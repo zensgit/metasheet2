@@ -1,0 +1,640 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, applyPackage, migrations, parseRunnerReceipt, runMigrationRunner, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
+import { buildBundle } from './metasheet-r88-test-build.mjs'
+
+const index = 'apps/web/dist/index.html'
+const assets = 'apps/web/dist/assets/'
+const backendEntry = 'packages/core-backend/dist/src/index.js'
+const ownerRoute = 'packages/core-backend/dist/src/routes/integration-yida-owner.js'
+const html = asset => '<script type="module" src="/assets/' + asset + '"></script>'
+const runnerDependencies = ['db/db.js', 'db/migrate.js', 'db/migration-provider.js', 'integration/db/connection-pool.js',
+  'integration/db/connection-config.js', 'security/SecretManager.js'].map(rel => 'packages/core-backend/dist/src/' + rel)
+const serverFiles = [backendEntry, ownerRoute, ...runnerDependencies, 'plugins/plugin-integration-core/lib/yida-connection-probe.cjs',
+  'scripts/ops/multitable-onprem-network-selfcheck.ps1']
+const dbUrl = 'postgres://fixture-user@db.invalid:5432/metasheet'
+
+function fixture(t) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'metasheet-r88-test-'))
+  t.after(() => {
+    assert.equal(path.dirname(fs.realpathSync.native(temp)), fs.realpathSync.native(os.tmpdir()))
+    fs.rmSync(temp, { recursive: true, force: true })
+  })
+  const root = path.join(temp, 'install'), staging = path.join(temp, 'staging'), bundle = path.join(temp, 'bundle')
+  function write(dir, rel, value) {
+    const target = path.join(dir, rel)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, value)
+  }
+  write(root, index, html('old-11111111.js'))
+  write(root, assets + 'old-11111111.js', 'old asset')
+  for (const rel of serverFiles) write(root, rel, 'old-' + rel)
+  write(staging, index, html('new-22222222.js'))
+  write(staging, assets + 'new-22222222.js', 'new asset')
+  for (const rel of serverFiles) write(staging, rel, 'new-' + rel)
+  buildBundle(staging, bundle)
+  const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+  // Shaped like real `pm2 jlist` output: the state lives in pm2_env.status, with no top-level status.
+  const instance = ({ pid = 4242, restarts = 1, top, database = dbUrl, topEnv = {}, ...rest } = {}) => {
+    const status = 'status' in rest ? rest.status : 'online'
+    return {
+      name: 'metasheet-backend',
+      pm_id: 0,
+      pid,
+      ...(top === undefined ? {} : { status: top }),
+      pm2_env: {
+        pm_cwd: root,
+        pm_exec_path: path.join(root, backendEntry),
+        restart_time: restarts,
+        ...(status === undefined ? {} : { status }),
+        env: database === null ? {} : { DATABASE_URL: database, NODE_ENV: 'production', APP_NAME: 'metasheet-backend' },
+        ...topEnv,
+      },
+    }
+  }
+  const pm2 = () => JSON.stringify([instance()])
+  const run = (mode, { restart = async () => {}, prepareRestart = () => restart, ...options } = {}) =>
+    applyPackage({ root, bundle, mode, pm2, prepareRestart, ...options })
+  return { root, bundle, run, read, write, instance }
+}
+
+test('check reports the install without writing, and install moves the web entry only after a healthy restart', async t => {
+  const { root, read, run } = fixture(t)
+  const checked = await run('check')
+  assert.equal(checked.checked, true)
+  assert.equal(checked.pm2.id, 0)
+  assert.equal(checked.pm2.online, true)
+  assert.equal(checked.currentIndex, createHash('sha256').update(html('old-11111111.js')).digest('hex'))
+  assert.equal(fs.existsSync(path.join(root, 'output')), false)
+  assert.deepEqual(checked.migrationsNotRunByInstaller, MIGRATIONS_NOT_RUN)
+  const restart = async () => {
+    assert.equal(read(index), html('old-11111111.js'))
+    for (const rel of serverFiles) assert.match(read(rel), /^new-/)
+    assert.equal(read(assets + 'new-22222222.js'), 'new asset')
+  }
+  const installed = await run('install', { restart })
+  assert.deepEqual(installed.migrationsNotRunByInstaller, MIGRATIONS_NOT_RUN)
+  assert.equal(read(index), html('new-22222222.js'))
+  assert.equal(read(assets + 'old-11111111.js'), 'old asset')
+  assert.equal(fs.readFileSync(path.join(installed.backup, index), 'utf8'), html('old-11111111.js'))
+  assert.equal(fs.readFileSync(path.join(installed.backup, ownerRoute), 'utf8'), 'old-' + ownerRoute)
+  await run('rollback', { dryRun: true })
+  assert.equal(read(index), html('new-22222222.js'))
+  await run('rollback')
+  assert.equal(read(index), html('old-11111111.js'))
+  for (const rel of serverFiles) assert.match(read(rel), /^old-/)
+  assert.equal(read(assets + 'new-22222222.js'), 'new asset')
+  await run('install', { restart })
+  assert.equal(read(index), html('new-22222222.js'))
+})
+
+test('a failed health check restores every server file and never publishes the new entry', async t => {
+  const { read, run } = fixture(t)
+  let restarts = 0
+  await assert.rejects(run('install', { restart: async () => {
+    if (++restarts === 1) throw new Error('synthetic failed health check')
+  } }), /restored the previous release/)
+  assert.equal(restarts, 2)
+  assert.equal(read(index), html('old-11111111.js'))
+  for (const rel of serverFiles) assert.match(read(rel), /^old-/)
+})
+
+test('refuses a colliding asset and a tampered payload before any live write', async t => {
+  const { root, bundle, read, run, write } = fixture(t)
+  write(root, assets + 'new-22222222.js', 'local content')
+  await assert.rejects(run('install'), /collision/)
+  assert.equal(read(assets + 'new-22222222.js'), 'local content')
+  assert.equal(fs.existsSync(path.join(root, 'output')), false)
+
+  fs.unlinkSync(path.join(root, assets + 'new-22222222.js'))
+  fs.writeFileSync(path.join(bundle, 'payload', ownerRoute), 'tampered')
+  await assert.rejects(run('install'), /File hash mismatch/)
+  assert.equal(read(ownerRoute), 'old-' + ownerRoute)
+  assert.equal(read(index), html('old-11111111.js'))
+})
+
+test('refuses a PM2 backend started from another directory or entry script', async t => {
+  const { root, bundle } = fixture(t)
+  const other = () => JSON.stringify([{
+    name: 'metasheet-backend',
+    pm_id: 0,
+    pid: 4242,
+    pm2_env: {
+      pm_cwd: path.dirname(root),
+      pm_exec_path: path.join(path.dirname(root), backendEntry),
+      restart_time: 1,
+      status: 'online',
+    },
+  }])
+  await assert.rejects(applyPackage({ root, bundle, mode: 'check', pm2: other }),
+    /PM2 backend does not match the installation directory and entry script/)
+})
+
+test('rollback without a backup is refused', async t => {
+  const { run } = fixture(t)
+  await assert.rejects(run('rollback'), /Missing backup for rollback/)
+})
+
+test('verify checks the package offline, before an installation is named', async t => {
+  const { bundle } = fixture(t)
+  const result = verifyPackage(bundle)
+  assert.equal(result.verified, true)
+  assert.equal(result.frozenCommit, FROZEN_COMMIT)
+  assert.equal(result.files, serverFiles.length + 2)
+})
+
+test('a bundle built for another frozen commit is refused', async t => {
+  const { root, bundle } = fixture(t)
+  const manifest = JSON.parse(fs.readFileSync(path.join(bundle, 'manifest.json'), 'utf8'))
+  fs.writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({ ...manifest, frozenCommit: 'deadbeef' }))
+  await assert.rejects(applyPackage({ root, bundle, mode: 'check', pm2: () => '[]' }), /Invalid package manifest/)
+})
+
+test('online is read from pm2_env.status, the field pm2 jlist and pm2 describe report', async t => {
+  const { run, instance } = fixture(t)
+  const online = async jlist => {
+    const pm2 = () => JSON.stringify([jlist])
+    const checked = await run('check', { pm2 })
+    if (checked.pm2.online) {
+      assert.equal((await run('install', { pm2, dryRun: true })).pm2.online, true)
+    } else {
+      await assert.rejects(run('install', { pm2, dryRun: true }), /not online; install refused/)
+    }
+    return checked.pm2.online
+  }
+  assert.equal(await online(instance()), true)
+  assert.equal(await online(instance({ status: 'stopped' })), false)
+  assert.equal(await online(instance({ status: 'errored' })), false)
+  assert.equal(await online(instance({ status: 'stopped', top: 'online' })), false)
+  assert.equal(await online(instance({ status: undefined, top: 'online' })), true)
+  assert.equal(await online(instance({ status: undefined })), false)
+  // A present but malformed pm2_env.status never falls back to the top-level value.
+  for (const status of [null, 0, false, '', 'ONLINE', {}, ['online']]) {
+    assert.equal(await online(instance({ status, top: 'online' })), false, JSON.stringify(status))
+  }
+})
+
+test('a restart is confirmed from pm2_env.status with a new PID and a healthy /health', async t => {
+  const { root, instance } = fixture(t)
+  const restart = async ({ after, health = async () => true }) => {
+    const calls = [], checked = []
+    let restarted = false
+    const pm2 = (...args) => {
+      calls.push(args[0])
+      if (args[0] === 'restart') restarted = true
+      return JSON.stringify([restarted ? after : instance({ pid: 4242, restarts: 1 })])
+    }
+    const confirm = preparePm2Restart(root, 8900, {
+      pm2,
+      health: async (port, pid) => { checked.push(pid); return health(port, pid) },
+      wait: async () => {},
+    })
+    await confirm()
+    return { calls, checked }
+  }
+
+  const ok = await restart({ after: instance({ pid: 5151, restarts: 2 }) })
+  assert.deepEqual(ok.checked, [5151])
+  assert.equal(ok.calls.filter(call => call === 'restart').length, 1)
+
+  await assert.rejects(restart({ after: instance({ pid: 5151, restarts: 2, status: 'stopped' }) }),
+    /Could not confirm \/health/)
+  await assert.rejects(restart({ after: instance({ pid: 0, restarts: 2, status: 'errored' }) }),
+    /Could not confirm \/health/)
+  await assert.rejects(restart({ after: instance({ pid: 5151, restarts: 2 }), health: async () => false }),
+    /Could not confirm \/health/)
+  await assert.rejects(restart({ after: instance({ pid: 5151, restarts: 2, status: null, top: 'online' }) }),
+    /Could not confirm \/health/)
+})
+
+test('the migration reminder names every migration the frozen backend adds over the 222 baseline', () => {
+  assert.equal(FROZEN_COMMIT, 'b4e7855108d9dbdb431c9992d7c4c944d2da9d92')
+  assert.equal(new Set(MIGRATIONS_NOT_RUN).size, 7)
+  for (const name of MIGRATIONS_NOT_RUN) assert.match(name, /^zzzz\d{14}_[a-z0-9_]+$/)
+})
+
+test('install refuses an offline backend before any write, also when it stops after the pre-check', async t => {
+  const { root, read, run, instance } = fixture(t)
+  const stopped = () => JSON.stringify([instance({ status: 'stopped' })])
+  let restarted = false
+  await assert.rejects(run('install', { pm2: stopped, restart: async () => { restarted = true } }), /not online; install refused before any write/)
+  let calls = 0
+  const goesDown = () => JSON.stringify([instance(++calls === 1 ? {} : { status: 'stopped' })])
+  await assert.rejects(run('install', { pm2: goesDown, restart: async () => { restarted = true } }), /not online; install refused before any write/)
+  assert.equal(restarted, false)
+  assert.equal(fs.existsSync(path.join(root, 'output')), false)
+  assert.equal(read(index), html('old-11111111.js'))
+  for (const rel of serverFiles) assert.match(read(rel), /^old-/)
+})
+
+test('rollback refuses an installed file changed after the install, before any write', async t => {
+  const { read, write, root, run } = fixture(t)
+  await run('install')
+  write(root, index, html('hand-edited.js'))
+  let restarted = false
+  await assert.rejects(run('rollback', { dryRun: true }), /changed after this package was installed; rollback refused/)
+  await assert.rejects(run('rollback', { restart: async () => { restarted = true } }), /rollback refused before any write: apps\/web\/dist\/index.html/)
+  assert.equal(restarted, false)
+  assert.equal(read(index), html('hand-edited.js'))
+  for (const rel of serverFiles) assert.match(read(rel), /^new-/)
+
+  // A removed file is a change too; restoring the package file makes rollback possible again.
+  write(root, index, html('new-22222222.js'))
+  fs.unlinkSync(path.join(root, ownerRoute))
+  await assert.rejects(run('rollback'), /rollback refused before any write: .*integration-yida-owner\.js/)
+  write(root, ownerRoute, 'new-' + ownerRoute)
+  await run('rollback')
+  for (const rel of serverFiles) assert.match(read(rel), /^old-/)
+  // Files already back at their pre-install content are not a later change.
+  await run('rollback')
+  assert.equal(read(index), html('old-11111111.js'))
+})
+
+const target = 'a1b2c3d4e5f60718'
+const t5 = MIGRATIONS_NOT_RUN.slice(2)
+
+const since = '2026-12-11T00:00:00.000000Z'
+function migrationFixture(t, { listed = { ok: true, target, pending: [...t5], serverNow: since }, applied, afterApply, restartFails = false, onRestart = () => {}, lists, confirms, onRun = () => {} } = {}) {
+  const base = fixture(t)
+  const calls = []
+  let applies = 0
+  const runner = (_bundle, root, args, env, extra = {}) => {
+    calls.push({ args, env, root, gated: typeof extra.gate === 'function' })
+    onRun(args, calls.length)
+    if (args[0] === 'list') return applies && afterApply ? afterApply : lists ? lists.shift() ?? listed : listed
+    if (args[0] === 'confirm') return (confirms && confirms.shift()) ?? { ok: true, phase: 'confirm', target, sessions: 2 }
+    applies++
+    // Like the real runner: the gate is asked right before COMMIT, and anything but true rolls back.
+    if (args[0] === 'apply' && !applied && (typeof extra.gate !== 'function' || extra.gate() !== true)) {
+      return { ok: false, phase: 'migrate', committed: false, reason: 'PM2 no longer runs the confirmed backend instance (or the installer did not confirm it) right before COMMIT; the run was rolled back', failed: [] }
+    }
+    return applied ?? { ok: true, phase: 'committed', committed: true, target, migrated: [...t5], pendingAfter: [], committedAt: since }
+  }
+  const restarts = { count: 0 }
+  const go = (options = {}) => migrations({ root: base.root, bundle: base.bundle, pm2: () => JSON.stringify([base.instance()]), runner,
+    prepareRestart: () => async () => { restarts.count++; onRestart(restarts.count); if (restartFails === true || restartFails === restarts.count) throw new Error('synthetic restart failure') }, ...options })
+  return { ...base, calls, go, restarts }
+}
+
+test('migrations refuses before the package is installed and when PM2 env values conflict', async t => {
+  const { run, instance, calls, go } = migrationFixture(t)
+  await assert.rejects(go(), /install the package first/)
+  await run('install')
+  await assert.rejects(go({ pm2: () => JSON.stringify([instance({ topEnv: { DATABASE_URL: 'postgres://other@db.invalid/x' } })]) }),
+    /conflicting environment values for the backend; the target database cannot be confirmed/)
+  assert.equal(calls.length, 0)
+})
+
+test('migrations lists read-only with the running backend environment only, and stops outside the package scope', async t => {
+  process.env.R88_INSTALLER_ONLY_MARKER = 'not-for-the-backend'
+  t.after(() => { delete process.env.R88_INSTALLER_ONLY_MARKER })
+  const ctx = migrationFixture(t)
+  await ctx.run('install')
+  const listed = await ctx.go()
+  assert.deepEqual(listed.pending, t5)
+  assert.equal(listed.target, target)
+  assert.equal(listed.listed, true)
+  assert.equal(JSON.stringify(listed).includes('db.invalid'), false)
+  assert.deepEqual(ctx.calls.map(call => call.args), [['list']])
+  const env = ctx.calls[0].env
+  assert.equal(env.DATABASE_URL, dbUrl)
+  assert.equal(env.APP_NAME, 'metasheet-backend')
+  assert.equal(env.R88_INSTALLER_ONLY_MARKER, undefined)
+  assert.equal(ctx.calls[0].root, fs.realpathSync.native(ctx.root))
+
+  const outside = migrationFixture(t, { listed: { ok: true, target, pending: ['zzzz20990101000000_not_in_scope'] } })
+  await outside.run('install')
+  await assert.rejects(outside.go(), /outside this package scope; stopped: zzzz20990101000000_not_in_scope/)
+  const unresolved = migrationFixture(t, { listed: { ok: false, phase: 'target', reason: 'The backend resolves no DATABASE_URL; the target database cannot be confirmed' } })
+  await unresolved.run('install')
+  await assert.rejects(unresolved.go(), /resolves no DATABASE_URL/)
+})
+
+test('migrations --apply is bound to the listed target and the exact approved list before the runner applies', async t => {
+  const ctx = migrationFixture(t)
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5 }), /needs --target/)
+  await assert.rejects(ctx.go({ approved: t5, target: 'ffffffffffffffff' }), /different database than the approved listing; stopped/)
+  await assert.rejects(ctx.go({ approved: t5.slice(1), target }), /do not match the approved list; stopped/)
+  await assert.rejects(ctx.go({ approved: [], target }), /do not match the approved list/)
+  assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
+
+  const applied = await ctx.go({ approved: [...t5].reverse(), target })
+  assert.deepEqual(ctx.calls.map(call => call.args[0]).slice(-4), ['list', 'confirm', 'apply', 'confirm'])
+  assert.deepEqual(ctx.calls.at(-3).args, ['confirm', target, '4242'])
+  assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(','), '4242'])
+  assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, '4242'])
+  assert.equal(ctx.calls.at(-1).env.METASHEET_R88_DIST_ROOT, path.join(ctx.bundle, 'payload'))
+  assert.deepEqual(applied.migrated, t5)
+  assert.equal(applied.committed, true)
+  assert.equal(applied.restarted, true)
+  assert.equal(ctx.restarts.count, 1)
+})
+
+test('a run that did not commit says the database is unchanged and does not restart', async t => {
+  const ctx = migrationFixture(t, { applied: { ok: false, phase: 'migrate', committed: false,
+    reason: 'Pending migrations inside the migration lock differ from the approved list; stopped. Pending: x', failed: [] } })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target }), error =>
+    !(error instanceof MigrationsCommittedError) && /not committed; the database is unchanged by this run: Pending migrations inside the migration lock differ/.test(error.message))
+  assert.equal(ctx.restarts.count, 0)
+})
+
+test('committed migrations are reported, not called rolled back, when the restart fails afterwards', async t => {
+  const ctx = migrationFixture(t, { restartFails: true })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target }), error => {
+    assert.ok(error instanceof MigrationsCommittedError)
+    assert.match(error.message, /Migrations committed; the database is NOT rolled back\. Committed: .*multitable_base_creator.*Backend restart failed: synthetic restart failure/)
+    assert.deepEqual(error.result.migrated, t5)
+    assert.equal(error.result.committed, true)
+    assert.equal(error.result.restarted, false)
+    return true
+  })
+  assert.equal(ctx.restarts.count, 1)
+
+  const partial = migrationFixture(t, { applied: { ok: false, phase: 'committed', committed: true, target, migrated: t5.slice(0, 2), pendingAfter: t5.slice(2) } })
+  await partial.run('install')
+  await assert.rejects(partial.go({ approved: t5, target }), error =>
+    error instanceof MigrationsCommittedError && /did not match the approved list exactly; the database is NOT rolled back/.test(error.message))
+  assert.equal(partial.restarts.count, 0)
+})
+
+test('migrations needs the backend online and reports where its DATABASE_URL comes from', async t => {
+  const ctx = migrationFixture(t)
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online so the database it uses can be confirmed/)
+  assert.equal(ctx.calls.length, 0)
+  assert.equal((await ctx.go()).secretSource, 'env')
+})
+
+test('a missing receipt reports the commit state as unknown with a read-only ledger check, and never restarts', async t => {
+  for (const [applied, label] of [[{ ok: false, phase: 'receipt', committed: 'unknown', reason: 'The migration runner returned no result (exit null)' }, 'no receipt'],
+    [{ ok: false, phase: 'commit', committed: 'unknown', migrated: t5, reason: 'The COMMIT did not confirm; the commit state is unknown' }, 'commit unconfirmed']]) {
+    const ctx = migrationFixture(t, { applied, afterApply: { ok: true, target, pending: [] } })
+    await ctx.run('install')
+    await assert.rejects(ctx.go({ approved: t5, target }), error => {
+      assert.ok(error instanceof MigrationsUnknownError, label)
+      assert.match(error.message, /^Commit state unknown: .*Read-only ledger check: executed .*multitable_base_creator.*; not executed \(none\)\. Do not restart or re-run/)
+      assert.equal(error.result.committed, 'unknown')
+      assert.deepEqual(error.result.ledger.executed, t5)
+      assert.equal(error.result.restarted, false)
+      return true
+    })
+    assert.equal(ctx.restarts.count, 0)
+    assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'confirm', 'apply', 'list'])
+  }
+  const blind = migrationFixture(t, { applied: { ok: false, phase: 'receipt', committed: 'unknown', reason: 'no result' },
+    afterApply: { ok: false, phase: 'runner', committed: false, reason: 'ledger unreachable' } })
+  await blind.run('install')
+  await assert.rejects(blind.go({ approved: t5, target }), error =>
+    error instanceof MigrationsUnknownError && /Read-only ledger check: failed \(ledger unreachable\)/.test(error.message))
+  assert.equal(blind.restarts.count, 0)
+})
+
+test('the ledger check after a lost receipt reads only the approved target, else the outcome stays unknown', async t => {
+  const moved = migrationFixture(t, { applied: { ok: false, phase: 'receipt', committed: 'unknown', reason: 'no result' },
+    afterApply: { ok: true, target: 'ffffffffffffffff', pending: [] } })
+  await moved.run('install')
+  await assert.rejects(moved.go({ approved: t5, target }), error => {
+    assert.ok(error instanceof MigrationsUnknownError)
+    assert.match(error.message, /Read-only ledger check: failed \(the backend now resolves another database than the approved target\)/)
+    assert.equal(error.result.ledger.executed, undefined)
+    return true
+  })
+  assert.equal(moved.restarts.count, 0)
+
+  const foreign = migrationFixture(t, { applied: { ok: true, phase: 'committed', committed: true, target: 'ffffffffffffffff', migrated: t5, pendingAfter: [] },
+    afterApply: { ok: true, target, pending: t5 } })
+  await foreign.run('install')
+  await assert.rejects(foreign.go({ approved: t5, target }), error =>
+    error instanceof MigrationsUnknownError && /receipt names another database than the approved target/.test(error.message) &&
+    /not executed .*multitable_base_creator/.test(error.message))
+  assert.equal(foreign.restarts.count, 0)
+})
+
+test('only a complete, well-formed receipt is trusted; truncated or malformed ones read as unknown', () => {
+  const prefix = '@@metasheet-r88-migrations@@'
+  const good = { ok: true, phase: 'committed', committed: true, target, migrated: t5, pendingAfter: [] }
+  assert.deepEqual(parseRunnerReceipt('noise\n' + prefix + JSON.stringify(good) + '\n', 0), good)
+  const full = prefix + JSON.stringify(good)
+  for (const [stdout, why] of [['', /no result/], ['log line only\n', /no result/], [full.slice(0, full.length - 7), /unreadable or truncated/],
+    [prefix + JSON.stringify({ ...good, migrated: 'x' }), /malformed/], [prefix + JSON.stringify({ ...good, target: undefined }), /malformed/],
+    [prefix + JSON.stringify({ ...good, committed: 'yes' }), /malformed/], [prefix + 'null', /malformed/]]) {
+    const parsed = parseRunnerReceipt(stdout, 0)
+    assert.equal(parsed.committed, 'unknown', stdout.slice(0, 40))
+    assert.match(parsed.reason, why)
+  }
+  const list = { ok: true, target, pending: t5 }
+  assert.deepEqual(parseRunnerReceipt(prefix + JSON.stringify(list), 0), list)
+})
+
+function fileSecretFixture(t, options = {}) {
+  const ctx = migrationFixture(t, options)
+  ctx.write(ctx.root, 'secrets.json', JSON.stringify({ DATABASE_URL: dbUrl }))
+  const pm2 = () => JSON.stringify([ctx.instance({ database: null, topEnv: { SECRET_PROVIDER: 'file', SECRET_FILE_PATH: 'secrets.json', NODE_ENV: 'production' } })])
+  const go = (more = {}) => ctx.go({ pm2, ...more })
+  const sha = () => createHash('sha256').update(fs.readFileSync(path.join(ctx.root, 'secrets.json'))).digest('hex')
+  return { ...ctx, go, sha }
+}
+
+test('a file secret is supported: apply restarts the backend on the current file, then binds the run to those exact bytes', async t => {
+  const ctx = fileSecretFixture(t)
+  await ctx.run('install')
+  const listed = await ctx.go()
+  assert.equal(listed.secretSource, 'file')
+  assert.equal(listed.applyRestartsBackendFirst, true)
+  const applied = await ctx.go({ approved: t5, target })
+  assert.equal(applied.restarted, true)
+  assert.equal(ctx.restarts.count, 2) // once on the current file before migrating, once after committing
+  assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'list', 'list', 'confirm', 'apply', 'confirm'])
+  assert.deepEqual(ctx.calls.at(-3).args, ['confirm', target, '4242', ctx.sha()])
+  assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(','), '4242', ctx.sha()])
+  assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, '4242', ctx.sha()])
+  assert.equal(applied.backendConfirmed, true)
+  assert.equal(ctx.calls.at(-1).env.SECRET_FILE_PATH, 'secrets.json')
+})
+
+test('with a file secret nothing is migrated when the file moves away, changes across the restart, or the restart fails', async t => {
+  const moved = fileSecretFixture(t, { lists: [{ ok: true, target, pending: [...t5] }, { ok: true, target: 'ffffffffffffffff', pending: [...t5] }] })
+  await moved.run('install')
+  await assert.rejects(moved.go({ approved: t5, target }), /no longer resolves the approved target and list; nothing was migrated/)
+  assert.equal(moved.restarts.count, 0)
+
+  const changed = fileSecretFixture(t, { onRestart: count => { if (count === 1) changed.write(changed.root, 'secrets.json', JSON.stringify({ DATABASE_URL: 'postgres://other@db.invalid/x' })) } })
+  await changed.run('install')
+  await assert.rejects(changed.go({ approved: t5, target }), /changed while the backend restarted; nothing was migrated/)
+
+  const down = fileSecretFixture(t, { restartFails: 1 })
+  await down.run('install')
+  await assert.rejects(down.go({ approved: t5, target }), /restart before migrating failed; nothing was migrated: synthetic restart failure/)
+  for (const ctx of [moved, changed, down]) assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
+})
+
+test('the backend process must be confirmed on the approved database before migrating and after committing', async t => {
+  const notThere = { ok: false, phase: 'confirm', target, reason: 'No connection of backend process 4242 matches a session of this role on the approved database (a port forward or proxy in between also prevents the match); not confirmed' }
+  // Before migrating, for both secret sources: nothing is migrated.
+  for (const ctx of [migrationFixture(t, { confirms: [notThere] }), fileSecretFixture(t, { confirms: [notThere] })]) {
+    await ctx.run('install')
+    await assert.rejects(ctx.go({ approved: t5, target }), /running backend is not confirmed on the approved database; nothing was migrated: No connection of backend process 4242/)
+    assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
+  }
+  // After committing: the committed list is kept and reported (exit 3 path).
+  for (const ctx of [migrationFixture(t, { confirms: [{ ok: true, phase: 'confirm', target, sessions: 1 }, notThere] }),
+    fileSecretFixture(t, { confirms: [{ ok: true, phase: 'confirm', target, sessions: 1 }, notThere] })]) {
+    await ctx.run('install')
+    await assert.rejects(ctx.go({ approved: t5, target }), error => {
+      assert.ok(error instanceof MigrationsCommittedError)
+      assert.match(error.message, /Migrations committed; the database is NOT rolled back\..*restarted backend is not confirmed on the approved database/)
+      assert.equal(error.result.backendConfirmed, false)
+      assert.equal(error.result.restarted, true)
+      assert.deepEqual(error.result.migrated, t5)
+      return true
+    })
+  }
+  // A confirmation naming another target does not count.
+  const elsewhere = migrationFixture(t, { confirms: [{ ok: true, phase: 'confirm', target, sessions: 1 }, { ok: true, phase: 'confirm', target: 'ffffffffffffffff', sessions: 3 }] })
+  await elsewhere.run('install')
+  await assert.rejects(elsewhere.go({ approved: t5, target }), error => error instanceof MigrationsCommittedError && error.result.backendConfirmed === false)
+  // The secret file changing after the run means the post-commit confirmation cannot be bound.
+  const drift = fileSecretFixture(t, { onRestart: count => { if (count === 2) drift.write(drift.root, 'secrets.json', '{"DATABASE_URL":"postgres://other@db.invalid/x"}') } })
+  await drift.run('install')
+  await assert.rejects(drift.go({ approved: t5, target }), error =>
+    error instanceof MigrationsCommittedError && /not confirmed on the approved database: the secret file changed after the migration started/.test(error.message))
+  assert.equal(drift.calls.at(-1).args[0], 'apply')
+})
+
+test('any failure after the commit keeps the committed list, also when PM2 goes offline before the check', async t => {
+  let offline = false
+  const ctx = migrationFixture(t, { onRestart: () => { offline = true } })
+  await ctx.run('install')
+  const pm2 = () => JSON.stringify([ctx.instance(offline ? { status: 'stopped' } : {})])
+  await assert.rejects(ctx.go({ approved: t5, target, pm2 }), error => {
+    assert.ok(error instanceof MigrationsCommittedError)
+    assert.match(error.message, /Migrations committed; the database is NOT rolled back\. Committed: .*must be online/)
+    assert.deepEqual(error.result.migrated, t5)
+    assert.equal(error.result.committed, true)
+    return true
+  })
+})
+
+test('preflight lists read-only before installing, from the package backend and the installation dependencies', async t => {
+  const ctx = migrationFixture(t)
+  const result = await ctx.go({ preflight: true })
+  assert.equal(result.preflight, true)
+  assert.equal(result.target, target)
+  assert.equal(result.secretSource, 'env')
+  assert.deepEqual(result.pending, t5)
+  assert.equal(result.backendConnectionConfirmed, true)
+  const [call, probe] = ctx.calls
+  assert.deepEqual(call.args, ['list'])
+  assert.deepEqual(probe.args, ['confirm', target, '4242'])
+  assert.equal(call.env.METASHEET_R88_DIST_ROOT, path.join(ctx.bundle, 'payload'))
+  assert.equal(call.env.NODE_PATH.split(path.delimiter)[0], path.join(fs.realpathSync.native(ctx.root), 'packages', 'core-backend', 'node_modules'))
+  assert.equal(call.env.DATABASE_URL, dbUrl)
+  assert.equal(fs.existsSync(path.join(ctx.root, 'output')), false)
+  await assert.rejects(ctx.go({ preflight: true, approved: t5, target }), /--preflight only lists/)
+  const forwarded = migrationFixture(t, { confirms: [{ ok: false, phase: 'confirm', target, reason: 'No connection of backend process 4242 matches a session' }] })
+  const seen = await forwarded.go({ preflight: true })
+  assert.equal(seen.backendConnectionConfirmed, false)
+  assert.match(seen.backendConnectionReason, /No connection of backend process 4242/)
+  await assert.rejects(ctx.go({ preflight: true, pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online/)
+})
+
+test('the confirmed backend is bound to its PID and PM2 restart count before writing and after committing', async t => {
+  // PM2 state the fake reports: { pid, restarts }.
+  const state = { pid: 4242, restarts: 1 }
+  const bump = () => { state.pid += 1; state.restarts += 1 }
+  const make = (options = {}) => {
+    const ctx = migrationFixture(t, options)
+    ctx.pm2 = () => JSON.stringify([ctx.instance({ pid: state.pid, restarts: state.restarts })])
+    return ctx
+  }
+
+  // Replaced during the pre-migration confirmation: not confirmed, nothing migrated.
+  state.pid = 4242; state.restarts = 1
+  let ctx = make({ onRun: args => { if (args[0] === 'confirm') bump() } })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target, pm2: ctx.pm2 }), /not confirmed on the approved database; nothing was migrated: PM2 replaced or restarted the backend during the confirmation/)
+  assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
+
+  // Replaced after the confirmation, before writing: the new process is confirmed again and bound.
+  state.pid = 4242; state.restarts = 1
+  let armed = null
+  ctx = make({ onRun: args => { if (args[0] === 'confirm' && armed === null) armed = 0 } })
+  await ctx.run('install')
+  // After the first confirmation: read 1 is its own re-read (unchanged), read 2 is the check before writing.
+  const pm2Late = () => { if (armed !== null && ++armed === 2) bump(); return ctx.pm2() }
+  const applied = await ctx.go({ approved: t5, target, pm2: pm2Late })
+  assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'confirm', 'confirm', 'apply', 'confirm'])
+  assert.equal(ctx.calls[1].args[2], '4242')
+  assert.equal(ctx.calls[2].args[2], '4243')
+  assert.equal(ctx.calls[3].args[3], '4243') // apply carries the re-confirmed PID
+  assert.equal(applied.backendConfirmed, true)
+
+  // Replaced during the post-commit confirmation: committed list kept, exit-3 path, never confirmed.
+  state.pid = 4242; state.restarts = 1
+  let confirms = 0
+  ctx = make({ onRun: args => { if (args[0] === 'confirm' && ++confirms === 2) bump() } })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target, pm2: ctx.pm2 }), error => {
+    assert.ok(error instanceof MigrationsCommittedError)
+    assert.match(error.message, /restarted backend is not confirmed on the approved database: PM2 replaced or restarted the backend during the confirmation/)
+    assert.equal(error.result.backendConfirmed, false)
+    assert.deepEqual(error.result.migrated, t5)
+    return true
+  })
+
+  // A runner that found the confirmed process gone before COMMIT rolled back: not committed.
+  state.pid = 4242; state.restarts = 1
+  ctx = make({ applied: { ok: false, phase: 'migrate', committed: false, reason: 'The confirmed backend process 4242 is gone (PM2 replaced or restarted it); the run was rolled back', failed: [] } })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target, pm2: ctx.pm2 }), error =>
+    !(error instanceof MigrationsCommittedError) && /not committed; the database is unchanged by this run: The confirmed backend process 4242 is gone/.test(error.message))
+})
+
+test('right before COMMIT PM2 must still run the confirmed instance, even while the old process is alive', async t => {
+  const state = { pid: 4242, restarts: 1 }
+  const ctx = migrationFixture(t, { onRun: args => { if (args[0] === 'apply') { state.pid = 5151; state.restarts = 2 } } })
+  await ctx.run('install')
+  const pm2 = () => JSON.stringify([ctx.instance({ pid: state.pid, restarts: state.restarts })])
+  await assert.rejects(ctx.go({ approved: t5, target, pm2 }), error =>
+    !(error instanceof MigrationsCommittedError) && /not committed; the database is unchanged by this run: PM2 no longer runs the confirmed backend instance/.test(error.message))
+  const apply = ctx.calls.find(call => call.args[0] === 'apply')
+  assert.equal(apply.gated, true)
+  assert.equal(apply.args[3], '4242')
+  assert.equal(ctx.restarts.count, 0)
+  // Same instance throughout: the gate answers COMMIT.
+  const ok = migrationFixture(t)
+  await ok.run('install')
+  assert.equal((await ok.go({ approved: t5, target })).committed, true)
+})
+
+test('the runner gate protocol: COMMIT only on a true answer; false, a throw or no gate never commits', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'metasheet-r88-gate-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  // A stand-in runner speaking the same protocol: GATE line, one answer line, then the receipt.
+  fs.writeFileSync(path.join(dir, 'metasheet-r88-migration-runner.cjs'), `
+    const out = r => process.stdout.write('\\n@@metasheet-r88-migrations@@' + JSON.stringify(r) + '\\n')
+    if (process.argv[2] !== 'apply') { out({ ok: true, target: '${target}', pending: [] }); process.exit(0) }
+    let buffer = ''
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', c => { buffer += c })
+    process.stdin.on('end', () => {
+      const commit = buffer.split('\\n')[0].trim() === 'COMMIT'
+      out(commit ? { ok: true, phase: 'committed', committed: true, target: '${target}', migrated: ['m1'], pendingAfter: [] }
+        : { ok: false, phase: 'migrate', committed: false, reason: 'rolled back' })
+    })
+    process.stdout.write('noise\\n@@metasheet-r88-gate@@4242\\n')
+  `)
+  const apply = gate => runMigrationRunner(dir, dir, ['apply', target, 'm1', '4242'], process.env, { gate })
+  assert.equal((await apply(() => true)).committed, true)
+  assert.equal((await apply(() => false)).committed, false)
+  assert.equal((await apply(() => { throw new Error('pm2 down') })).committed, false)
+  assert.equal((await apply(() => 'yes')).committed, false)
+  assert.equal(runMigrationRunner(dir, dir, ['list'], process.env).ok, true)
+})
