@@ -6,6 +6,7 @@ import {
   toPayloadSteps,
   type AttendanceApprovalStep,
 } from '../src/views/attendance/attendanceApprovalSteps'
+import { emptyApproverStepWarningCopy } from '../src/views/attendance/attendanceApprovalWarningCopy'
 
 // Stub the user picker (its own composable hits the users API) — emit a chosen
 // user id on demand via a button so the editor's add-user path is exercised.
@@ -42,6 +43,7 @@ function mountEditor(
   initial: AttendanceApprovalStep[],
   extras: {
     maxManagerChainLevels?: number | null
+    requestType?: string
   } = {},
 ) {
   const model = ref<AttendanceApprovalStep[]>(initial)
@@ -53,6 +55,7 @@ function mountEditor(
         modelValue: model.value,
         tr,
         maxManagerChainLevels: extras.maxManagerChainLevels,
+        requestType: extras.requestType,
         'onUpdate:modelValue': (v: AttendanceApprovalStep[]) => { model.value = v },
       })
     },
@@ -69,7 +72,27 @@ describe('AttendanceApprovalFlowStepsEditor', () => {
     await nextTick()
     expect(model.value).toHaveLength(1)
     await nextTick()
-    expect(get().querySelector('[data-testid="attendance-approval-step-warning"]')).toBeTruthy()
+    const warning = get().querySelector('[data-testid="attendance-approval-step-warning"]')
+    expect(warning).toBeTruthy()
+    expect(warning?.textContent?.trim()).toBe(tr(...emptyApproverStepWarningCopy()))
+  })
+
+  it('shows the schedule dispatch empty-approver sentence when requestType is schedule_dispatch', async () => {
+    const { get } = mountEditor([{ name: 'L1', approverUserIds: [], approverRoleIds: [] }], { requestType: 'schedule_dispatch' })
+    await nextTick()
+    const warning = get().querySelector('[data-testid="attendance-approval-step-warning"]')
+    expect(warning).toBeTruthy()
+    expect(warning?.textContent?.trim()).toBe(tr(...emptyApproverStepWarningCopy('schedule_dispatch')))
+    expect(warning?.textContent?.trim()).not.toBe(tr(...emptyApproverStepWarningCopy()))
+  })
+
+  it('shows the generic empty-approver sentence when requestType is leave', async () => {
+    const { get } = mountEditor([{ name: 'L1', approverUserIds: [], approverRoleIds: [] }], { requestType: 'leave' })
+    await nextTick()
+    const warning = get().querySelector('[data-testid="attendance-approval-step-warning"]')
+    expect(warning).toBeTruthy()
+    expect(warning?.textContent?.trim()).toBe(tr(...emptyApproverStepWarningCopy()))
+    expect(warning?.textContent?.trim()).not.toBe(tr(...emptyApproverStepWarningCopy('schedule_dispatch')))
   })
 
   it('adds an approver role via the chip input and clears the empty warning', async () => {
