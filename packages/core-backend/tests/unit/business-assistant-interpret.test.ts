@@ -12,9 +12,10 @@ vi.mock('../../src/services/ai-bulk-shared', () => ({ runShortcutCore: vi.fn() }
 vi.mock('../../src/integration/db/connection-pool', () => ({
   poolManager: { get: () => ({ getInternalPool: () => null, query: async () => ({ rows: [{ business_assistant_disabled: false }] }) }) },
 }))
+const canReadSheet = vi.hoisted(() => vi.fn(() => true))
 vi.mock('../../src/multitable/permission-service', () => ({
   resolveSheetReadableCapabilities: async () => ({
-    access: { userId: 'member', permissions: [], isAdminRole: false }, capabilities: { canRead: true }, sheetLiveness: 'live',
+    access: { userId: 'member', permissions: [], isAdminRole: false }, capabilities: { canRead: canReadSheet() }, sheetLiveness: 'live',
   }),
 }))
 vi.mock('../../src/multitable/recovery-authorization-stability', () => ({
@@ -32,6 +33,7 @@ describe('business assistant interpretation only suggests an allowlisted operati
     // The pinned test router replays the entire synthetic batch in one rate-limit window.
     vi.stubEnv('MULTITABLE_AI_TENANT_BURST_RPM', '60')
     vi.clearAllMocks()
+    canReadSheet.mockReset().mockReturnValue(true)
     // Pin the listener, but keep a fresh policy and rate-limit window per case.
     const app = express()
     app.use(express.json())
@@ -74,6 +76,23 @@ describe('business assistant interpretation only suggests an allowlisted operati
     vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'false')
     expect((await brief({ focus: 'soon' })).status).toBe(403)
     expect(core).toHaveBeenCalledTimes(3)
+  })
+
+  it('checks sheet access before requesting a procurement brief and again before releasing it', async () => {
+    const brief = () => request(pinned.url()).post('/sheets/s1/business-assistant/procurement-brief').send({ focus: 'soon' })
+    canReadSheet.mockReturnValueOnce(false)
+    expect((await brief()).status).toBe(403)
+    expect(runShortcutCore).not.toHaveBeenCalled()
+
+    const text = '请先核对近期交付计划。'
+    vi.mocked(runShortcutCore).mockImplementationOnce(async () => {
+      canReadSheet.mockReturnValue(false)
+      return { kind: 'charged', result: { status: 'succeeded', text } } as ShortcutCoreOutcome
+    })
+    const denied = await brief()
+    expect(runShortcutCore).toHaveBeenCalledTimes(1)
+    expect(denied.status).toBe(403)
+    expect(denied.text).not.toContain(text)
   })
 
   it('applies quota and secret refusals and never returns raw provider output', async () => {

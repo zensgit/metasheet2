@@ -193,21 +193,23 @@ export function createBusinessAssistantRoutes(): Router {
     } catch (e) { return handleFailure(res, e) }
   }
   router.post('/sheets/:sheetId/business-assistant/interpret', requireSession, burst, suggest)
-  router.post(path + '/procurement-brief', requireSession, burst, async (req, res) => {
+  router.post('/sheets/:sheetId/business-assistant/procurement-brief', requireSession, burst, async (req, res) => {
     const input = briefInput.safeParse(req.body)
     if (!input.success) return fail(res, 400, 'VALIDATION_ERROR')
     if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
     try {
       const pool = poolManager.get()
-      const check = () => sheetPolicy(req, pool.query.bind(pool), null)
-      if (!(await check())?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
+      const query = pool.query.bind(pool)
+      const before = await sheetPolicy(req, query, null)
+      if (!before?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
       const { focus } = input.data
       const result = await runShortcutCore(client, {
         pool: pool as unknown as PoolLike, userId: assistantSessionUser(req)!, sheetId: req.params.sheetId,
         action: 'suggest', fieldId: null, recordId: null,
       }, 'Qian procurement brief v1. Return one permitted action sentence for this category.\n' + JSON.stringify(focus))
       if (result.kind === 'quota_exhausted') return fail(res, 429, 'AI_QUOTA_EXHAUSTED')
-      if (!(await check())?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
+      const after = await sheetPolicy(req, query, null)
+      if (!after?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
       const action = result.kind === 'charged' && result.result.status === 'succeeded' ? result.result.text?.trim() : null
       return res.json({ ok: true, data: { action: action && briefActions[focus].includes(action) ? action : null } })
     } catch (e) { return handleFailure(res, e) }
