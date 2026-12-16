@@ -423,42 +423,80 @@ function writeDurable(file, data, { createOnly = false, mode = 0o600 } = {}) {
   }
 }
 
+// On Windows a variable name is case-insensitive: another letter case of one of the seven (e.g. a
+// lower-case integration_yida_owner_send_enabled) is the same switch, both for the start script that
+// reads app.env and for the backend process. Same rule as the R88 switch tool r88-yida-switches.cjs.
+const isSwitchKey = (key, caseInsensitive) => YIDA_PUSH_FLAGS.includes(key) || (caseInsensitive && YIDA_PUSH_FLAGS.includes(key.toUpperCase()))
+const switchVariants = (env, caseInsensitive) => Object.keys(env).filter(key => !YIDA_PUSH_FLAGS.includes(key) && isSwitchKey(key, caseInsensitive)).sort()
+// Active lines of the config file whose key is one of the seven in another letter case. The start
+// script imports the file line by line, so on Windows such a line later in the file overrides the
+// exact one: the installer refuses it before any write, like the switch tool.
+export function switchCaseConflicts(text) {
+  const out = []
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    if (!YIDA_PUSH_FLAGS.includes(key) && YIDA_PUSH_FLAGS.includes(key.toUpperCase()) && !out.includes(key)) out.push(key)
+  }
+  return out
+}
+
 // `pm2 restart --update-env` merges the PM2 CLI environment into the instance's. The CLI environment
 // is therefore the instance's own application environment with only the YiDa keys set: nothing from
-// the operator's shell and nothing else from docker/app.env reaches the running backend. PM2 puts
+// the operator's shell and nothing else from the config file reaches the running backend. PM2 puts
 // PM2_HOME into every application environment, so the CLI reaches the daemon that runs the instance.
-function switchEnv(instance, values) {
+// Other letter cases of the seven stay out of it: on Windows a process environment holds one spelling
+// per name, so with both present the exact one might not be the one that arrives.
+function switchEnv(instance, values, caseInsensitive = false) {
   const env = instance.appEnv
   if (!env || typeof env.PM2_HOME !== 'string' || !env.PM2_HOME) {
     throw new Error('PM2 does not report the backend application environment; the YiDa switches cannot be applied without touching other settings')
   }
-  return { ...env, ...values }
+  const variants = switchVariants(env, caseInsensitive)
+  return { ...Object.fromEntries(Object.entries(env).filter(([key]) => !variants.includes(key))), ...values }
 }
 
-// The keys of an application environment other than the seven, each as a SHA-256 of its value: what
-// the backup record keeps to check a later rollback against, without keeping a second copy of values.
-const otherKeysOf = env => Object.fromEntries(Object.entries(env).filter(([key]) => !YIDA_PUSH_FLAGS.includes(key))
+// The keys of an application environment other than the seven (and, on Windows, their other letter
+// cases), each as a SHA-256 of its value: what the backup record keeps to check a later rollback
+// against, without keeping a second copy of values.
+const otherKeysOf = (env, caseInsensitive = false) => Object.fromEntries(Object.entries(env).filter(([key]) => !isSwitchKey(key, caseInsensitive))
   .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, value]) => [key, sha256(value)]))
 const differingKeys = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => a[key] !== b[key]).sort()
 // A switch wanted as null (the instance did not have it) is off when it is absent or the literal false:
 // PM2 cannot unset a key on restart, and these switches are on only at the literal true.
 const switchAs = (value, wanted) => wanted === null ? value === undefined || value === 'false' : value === wanted
+// What another letter case of a switch must hold: the same value as the exact name (false for a
+// name wanted absent), so whichever spelling reaches the process, it gets the approved value.
+const variantTarget = (key, wanted) => wanted[key.toUpperCase()] ?? 'false'
+// Other letter cases of the seven, in PM2's record or in the started process, not holding their target.
+function staleVariants(instance, wanted, caseInsensitive) {
+  const stale = new Set()
+  for (const env of [instance.appEnv ?? {}, instance.processEnv ?? {}]) {
+    for (const key of switchVariants(env, caseInsensitive)) if (env[key] !== variantTarget(key, wanted)) stale.add(key)
+  }
+  return [...stale].sort()
+}
 
 // After the restart every other key must be exactly as before and the YiDa keys exactly as intended,
-// in PM2's application environment and in the environment the process was started with. Only key
-// names are reported, never values.
-function expectSwitchEnv(before, instance, values) {
+// in PM2's application environment and in the environment the process was started with (another
+// letter case of a switch included). Only key names are reported, never values.
+function expectSwitchEnv(before, instance, values, caseInsensitive = false) {
   const after = instance.appEnv
   if (!after) throw new Error('PM2 does not report the backend application environment after the restart')
   const expected = { ...before, ...values }
-  const off = new Set([...Object.keys(expected), ...Object.keys(after)].filter(key => expected[key] !== after[key]))
+  const off = new Set([...Object.keys(expected), ...Object.keys(after)]
+    .filter(key => !(isSwitchKey(key, caseInsensitive) && !YIDA_PUSH_FLAGS.includes(key)) && expected[key] !== after[key]))
   const started = instance.processEnv
   if (!started) off.add('(process environment unreadable)')
   else for (const key of YIDA_PUSH_FLAGS) if (started[key] !== expected[key]) off.add(key)
+  for (const key of staleVariants(instance, expected, caseInsensitive)) off.add(key)
   if (off.size) throw new Error('The restarted backend environment differs from the approved change: ' + [...off].sort().join(', '))
 }
 
-export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = false, yidaPush = false, prepareRestart = preparePm2Restart, pm2 = runPm2 }) {
+export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = false, yidaPush = false, prepareRestart = preparePm2Restart, pm2 = runPm2, caseInsensitive = windows }) {
   if (!['check', 'install', 'rollback'].includes(mode)) throw new Error('Unknown package operation')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
   root = fs.realpathSync.native(root)
@@ -520,7 +558,12 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     const raw = fs.readFileSync(regularFile(appEnv))
     const before = raw.toString('utf8')
     if (!Buffer.from(before, 'utf8').equals(raw)) throw new Error(appEnvRel + ' is not plain UTF-8; the YiDa push switches are not written into it')
-    const running = switchEnv(instance, {})
+    const conflicts = switchCaseConflicts(before)
+    if (conflicts.length) {
+      throw new Error(appEnvRel + ' has lines of the seven YiDa switches in another letter case (on Windows the start script lets them override the approved value): ' +
+        conflicts.join(', ') + '; remove those lines first; nothing changed')
+    }
+    const running = switchEnv(instance, {}, caseInsensitive)
     const record = readAppEnvBackup()
     if (record) sameConfigFile(record)
     const hash = sha256(raw)
@@ -534,6 +577,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     return { raw, before, text, changed, record, fileMode: fs.statSync(appEnv).mode & 0o777, baseline: running,
       runningNow: Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, running[key] ?? null])) }
   }
+
 
   const recorded = guard(mode === 'rollback')
   const instance = readPm2Instance(root, pm2)
@@ -579,6 +623,32 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     if (mode === 'install' && !locked.online) throw new Error(offline)
     const restart = prepareRestart(root, port)
 
+    // Restarts the instance so that PM2's record and the new process hold the seven as wanted (null =
+    // absent or false) and every other key as `others` says, then, on Windows, gives each other letter
+    // case of a switch left in PM2's record the same value by one more restart whose CLI environment
+    // carries that spelling and not the exact name (PM2 merges and cannot drop a key; this way that
+    // spelling is the one that arrives). The exact names keep their value through the merge.
+    async function applySwitches(wanted, others = {}) {
+      const live = readPm2Instance(root, pm2)
+      const current = switchEnv(live, {}, caseInsensitive)
+      const values = { ...others }
+      for (const key of YIDA_PUSH_FLAGS) if (!switchAs(current[key], wanted[key])) values[key] = wanted[key] ?? 'false'
+      const stale = staleVariants(live, wanted, caseInsensitive)
+      if (Object.keys(values).length || stale.length) await restart({ env: switchEnv(live, values, caseInsensitive) })
+      else await restart()
+      // One spelling per name per round (a name could have been left in more than one other case).
+      for (let round = 0; round < 4; round++) {
+        const now = readPm2Instance(root, pm2)
+        const left = staleVariants(now, wanted, caseInsensitive).filter(key => Object.hasOwn(now.appEnv ?? {}, key))
+        if (!left.length) break
+        const pick = {}
+        for (const key of left) pick[key.toUpperCase()] ??= key
+        const env = Object.fromEntries(Object.entries(switchEnv(now, {}, caseInsensitive)).filter(([key]) => !isSwitchKey(key, caseInsensitive)))
+        await restart({ env: { ...env, ...Object.fromEntries(Object.values(pick).map(key => [key, variantTarget(key, wanted)])) } })
+      }
+      return { before: live.appEnv, values }
+    }
+
     function appEnvUnchangedSinceInstall(record) {
       sameConfigFile(record)
       const current = fs.existsSync(appEnv) ? hashFile(appEnv) : null
@@ -617,28 +687,27 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
           incomplete.push(appEnvRel + ' changed after the installer wrote it and was left as it is')
         }
       }
-      const live = readPm2Instance(root, pm2)
-      const current = switchEnv(live, {})
       const wanted = failed
         ? Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, failed.switches.baseline[key] ?? null]))
         : record.runningBefore
-      const values = {}
-      for (const key of YIDA_PUSH_FLAGS) if (!switchAs(current[key], wanted[key])) values[key] = wanted[key] ?? 'false'
       // After a failed install every other key also goes back to the value this run found.
+      const others = {}
       if (failed) {
+        const current = switchEnv(readPm2Instance(root, pm2), {}, caseInsensitive)
         for (const [key, value] of Object.entries(failed.switches.baseline)) {
-          if (!YIDA_PUSH_FLAGS.includes(key) && current[key] !== value) values[key] = value
+          if (!isSwitchKey(key, caseInsensitive) && current[key] !== value) others[key] = value
         }
       }
-      await restart(Object.keys(values).length ? { env: switchEnv(live, values) } : {})
+      await applySwitches(wanted, others)
       const after = readPm2Instance(root, pm2)
       if (!after.appEnv) incomplete.push('PM2 does not report the backend application environment after the restart')
       else {
         const started = after.processEnv
         const off = YIDA_PUSH_FLAGS.filter(key => !switchAs(after.appEnv[key], wanted[key]) || !started || !switchAs(started[key], wanted[key]))
+        off.push(...staleVariants(after, wanted, caseInsensitive))
         if (off.length) incomplete.push('the running backend does not have these YiDa switches as before: ' + off.join(', '))
-        const baseline = failed ? otherKeysOf(failed.switches.baseline) : record.otherKeysBefore
-        const others = differingKeys(baseline, otherKeysOf(after.appEnv))
+        const baseline = failed ? otherKeysOf(failed.switches.baseline, caseInsensitive) : record.otherKeysBefore
+        const others = differingKeys(baseline, otherKeysOf(after.appEnv, caseInsensitive))
         if (others.length) incomplete.push(others.length + ' other setting(s) of the running backend differ from before the install: ' + others.join(', '))
       }
       if (incomplete.length) {
@@ -689,7 +758,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
           fs.mkdirSync(appEnvBackup, { recursive: true })
           if (!fs.existsSync(appEnvCopy)) writeDurable(appEnvCopy, switches.raw, { createOnly: true })
           record = { version: 3, file: appEnvRel, before: sha256(switches.raw), runningBefore: switches.runningNow,
-            otherKeysBefore: otherKeysOf(switches.baseline) }
+            otherKeysBefore: otherKeysOf(switches.baseline, caseInsensitive) }
         }
         record = { ...record, after: sha256(switches.text) }
         writeDurable(appEnvMeta, JSON.stringify(record, null, 2) + '\n', { mode: 0o644 })
@@ -722,11 +791,11 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
           thisRun.wrote = switches.record.after
         }
         if (hashFile(appEnv) !== switches.record.after) throw new Error(appEnvRel + ' does not hold what the installer wrote')
-        // Restart with only the seven keys changed, then check exactly that in the new process.
+        // Restart with only the seven keys changed (and, on Windows, any other letter case of them
+        // left in PM2's record set to the same value), then check exactly that in the new process.
         const values = Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, 'true']))
-        const live = readPm2Instance(root, pm2)
-        await restart({ env: switchEnv(live, values) })
-        expectSwitchEnv(live.appEnv, readPm2Instance(root, pm2), values)
+        const applied = await applySwitches(values)
+        expectSwitchEnv(applied.before, readPm2Instance(root, pm2), values, caseInsensitive)
       } else {
         await restart()
       }

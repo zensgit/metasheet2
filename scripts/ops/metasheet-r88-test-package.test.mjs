@@ -1004,3 +1004,93 @@ test('a backup of one config file is never used for another', async t => {
   assert.equal(fs.readFileSync(path.join(ctx.root, 'app.env'), 'utf8'), 'INTEGRATION_YIDA_OWNER_SEND_ENABLED=false\n')
   assert.equal(ctx.read(index), html('new-22222222.js'))
 })
+
+// Review on d7c4d2c4d: a switch line in another letter case could override the approved value.
+// How attendance-onprem-start-pm2.ps1 sees the file on Windows: line by line, names case-insensitive,
+// the later line wins.
+const startScriptView = text => {
+  const out = {}
+  for (const [key, value] of Object.entries(parseEnvText(text))) out[key.toUpperCase()] = value
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    const eq = line.indexOf('=')
+    if (!line || line.startsWith('#') || eq <= 0) continue
+    let value = line.slice(eq + 1).trim()
+    if (value.length >= 2 && /^(["']).*\1$/.test(value)) value = value.slice(1, -1)
+    out[line.slice(0, eq).trim().toUpperCase()] = value
+  }
+  return out
+}
+
+test('a config file with a switch line in another letter case is refused before any write, on every platform', async t => {
+  for (const caseInsensitive of [true, false]) {
+    const text = 'DATABASE_URL=postgres://file-says@db.invalid/other\r\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=false\r\n# integration_yida_sheet_source_enabled=false\r\nintegration_yida_owner_send_enabled=false\r\nIntegration_Yida_Setup_Drafts_Enabled=false\r\n'
+    const ctx = yidaFixture(t, text)
+    for (const mode of ['check', 'install']) {
+      await assert.rejects(ctx.go(mode, { caseInsensitive }),
+        /docker\/app.env has lines of the seven YiDa switches in another letter case .*: integration_yida_owner_send_enabled, Integration_Yida_Setup_Drafts_Enabled; remove those lines first; nothing changed/)
+    }
+    assert.equal(ctx.appEnv(), text)
+    assert.equal(fs.existsSync(path.join(ctx.root, 'output')), false)
+    assert.deepEqual(ctx.restarts, [])
+    assert.deepEqual(ctx.running(), ctx.original)
+    // A commented-out line is no conflict: once the active ones are gone the install goes through,
+    // and the start script then reads all seven as true; after rollback it reads the original values.
+    const clean = text.replace('integration_yida_owner_send_enabled=false\r\n', '').replace('Integration_Yida_Setup_Drafts_Enabled=false\r\n', '')
+    ctx.write(ctx.root, 'docker/app.env', clean)
+    await ctx.go('install', { caseInsensitive })
+    const view = startScriptView(ctx.appEnv())
+    for (const key of YIDA_PUSH_FLAGS) assert.equal(view[key], 'true', key)
+    await ctx.go('rollback', { yidaPush: false, caseInsensitive })
+    assert.equal(ctx.appEnv(), clean)
+    assert.equal(startScriptView(ctx.appEnv()).INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
+  }
+})
+
+test('on Windows another letter case of a switch in the PM2 record ends with the approved value, and rollback turns it back', async t => {
+  const ctx = yidaFixture(t)
+  ctx.setRunning({ ...ctx.running(), integration_yida_owner_send_enabled: 'false', Integration_Yida_Setup_Drafts_Enabled: 'false' })
+  const before = ctx.running()
+  const variants = { integration_yida_owner_send_enabled: 'true', Integration_Yida_Setup_Drafts_Enabled: 'true' }
+  const installed = await ctx.go('install', { caseInsensitive: true })
+  assert.equal(installed.yidaPush.verifiedInBackendProcess, true)
+  // 1st restart: the exact seven, no other casing in the CLI environment.
+  assert.deepEqual(ctx.restarts[0], { ...ctx.original, ...allTrue })
+  // 2nd restart: only the other casings carry a switch, so that spelling is the one that arrives.
+  assert.deepEqual(ctx.restarts[1], { ...Object.fromEntries(Object.entries(ctx.original).filter(([key]) => !YIDA_PUSH_FLAGS.includes(key))), ...variants })
+  assert.equal(ctx.restarts.length, 2)
+  assert.deepEqual(ctx.running(), { ...before, ...allTrue, ...variants })
+  // The record's baseline of other keys leaves the casings out (they are switches on Windows).
+  assert.deepEqual(Object.keys(ctx.record(installed.backup).otherKeysBefore), ['DATABASE_URL', 'OTHER_SWITCH', 'PATH', 'PM2_HOME'])
+  const rolled = await ctx.go('rollback', { yidaPush: false, caseInsensitive: true })
+  assert.equal(rolled.otherSettingsAsBeforeInstall, true)
+  const off = Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, ctx.original[key] ?? 'false']))
+  assert.deepEqual(ctx.running(), { ...before, ...off, integration_yida_owner_send_enabled: 'false', Integration_Yida_Setup_Drafts_Enabled: 'false' })
+  for (const [key, value] of Object.entries(ctx.running())) if (key.toUpperCase().startsWith('INTEGRATION_YIDA_')) assert.notEqual(value, 'true', key)
+})
+
+test('a PM2 that does not take the other-casing restart fails the install and restores', async t => {
+  const ctx = yidaFixture(t)
+  ctx.setRunning({ ...ctx.running(), integration_yida_owner_send_enabled: 'false' })
+  // This PM2 applies a CLI environment only when it carries the exact names.
+  const restart = async ({ env } = {}) => {
+    ctx.restarts.push(env ?? null)
+    if (env && YIDA_PUSH_FLAGS.some(key => key in env)) ctx.setRunning({ ...ctx.running(), ...env })
+  }
+  await assert.rejects(ctx.go('install', { restart, caseInsensitive: true }),
+    /environment differs from the approved change: integration_yida_owner_send_enabled; restored the previous release/)
+  assert.equal(ctx.read(index), html('old-11111111.js'))
+  for (const [key, value] of Object.entries(ctx.running())) if (key.toUpperCase().startsWith('INTEGRATION_YIDA_')) assert.notEqual(value, 'true', key)
+})
+
+test('on Linux another letter case is an ordinary other setting and is left exactly as it was', async t => {
+  const ctx = yidaFixture(t)
+  ctx.setRunning({ ...ctx.running(), integration_yida_owner_send_enabled: 'false' })
+  const before = ctx.running()
+  await ctx.go('install', { caseInsensitive: false })
+  assert.equal(ctx.restarts.length, 1)
+  assert.equal(ctx.restarts[0].integration_yida_owner_send_enabled, 'false')
+  assert.deepEqual(ctx.running(), { ...before, ...allTrue })
+  await ctx.go('rollback', { yidaPush: false, caseInsensitive: false })
+  assert.equal(ctx.running().integration_yida_owner_send_enabled, 'false')
+})
