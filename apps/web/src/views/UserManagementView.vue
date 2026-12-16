@@ -1484,14 +1484,15 @@
 
         </template>
 
-        <div v-else-if="waitingForProfile && memberTokenCurrent(waitingForProfile)" class="user-admin__section">
+        <div v-else-if="selectedUserId" class="user-admin__section">
           <div class="user-admin__section-head">
-            <p class="user-admin__hint" role="status">正在等待资料保存完成…</p>
+            <p v-if="waitingForCurrentProfile" class="user-admin__hint" role="status">正在等待资料保存完成…</p>
+            <h3 v-else>成员详情</h3>
             <button class="user-admin__button user-admin__button--secondary user-admin__detail-close" type="button" @click="closeUserDetail()">关闭</button>
           </div>
-        </div>
-        <div v-else-if="selectedUserId" class="user-admin__empty" data-testid="user-access-unread">
-          该用户的访问快照未读，不能把上一名用户的角色或空列表当作当前状态。
+          <div v-if="!waitingForCurrentProfile" class="user-admin__empty" data-testid="user-access-unread">
+            该用户的访问快照未读，不能把上一名用户的角色或空列表当作当前状态。
+          </div>
         </div>
         <div v-else class="user-admin__empty">
           请选择一个用户查看访问详情
@@ -3076,12 +3077,14 @@ const directoryNavigationNotice = computed(() => {
 
 const statusScope = ref<'page' | 'member' | 'invite'>('page')
 let statusMemberId = ''
+let memberAccessReadFailed = false
 let busyToken: MemberToken | null = null
 
 type MemberToken = { userId: string; generation: number }
 
 const profileWrites = useProfileWrites()
 const waitingForProfile = shallowRef<MemberToken | null>(null)
+const waitingForCurrentProfile = computed(() => waitingForProfile.value !== null && memberTokenCurrent(waitingForProfile.value))
 const profileSaveToken = shallowRef<MemberToken | null>(null)
 const userProfileSavePending = computed(() => profileSaveToken.value !== null && memberTokenCurrent(profileSaveToken.value))
 
@@ -3142,7 +3145,7 @@ function dismissReimportOutcome(): void {
   clearReimportStatus()
 }
 
-function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'error' = 'info'): void {
+function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'error' = 'info', source?: 'access-read'): void {
   if (!memberTokenCurrent(token)) return
   reimportStatusOwned = false
   singleInviteEmailStatusOwned = false
@@ -3150,6 +3153,7 @@ function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'er
   statusTone.value = tone
   statusScope.value = 'member'
   statusMemberId = token.userId
+  memberAccessReadFailed = source === 'access-read'
 }
 
 let inviteReadSerial = 0
@@ -4278,9 +4282,10 @@ async function selectUser(userId: string): Promise<void> {
     const snapshot = await fetchUserAccessOrThrow(userId)
     if (!current()) return
     if (!assignAccessSnapshot(token, snapshot)) {
-      setMemberStatus(token, '用户访问快照与当前选择不一致，未覆盖角色状态', 'error')
+      setMemberStatus(token, '用户访问快照与当前选择不一致，未覆盖角色状态', 'error', 'access-read')
       return
     }
+    if (memberAccessReadFailed && statusScope.value === 'member' && statusMemberId === userId) setStatus('')
     const navigationKey = buildUserNavigationKey(userNavigation.value)
     if (userNavigation.value.userId === userId && appliedUserNavigationKey.value !== navigationKey) {
       if (userNavigation.value.source === 'directory-sync') {
@@ -4293,7 +4298,7 @@ async function selectUser(userId: string): Promise<void> {
   } catch (error) {
     if (!current()) return
     access.value = null
-    setMemberStatus(token, error instanceof Error ? error.message : '加载用户权限失败', 'error')
+    setMemberStatus(token, error instanceof Error ? error.message : '加载用户权限失败', 'error', 'access-read')
   } finally {
     if (waitingForProfile.value === token) waitingForProfile.value = null
   }

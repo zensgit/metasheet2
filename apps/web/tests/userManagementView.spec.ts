@@ -1786,6 +1786,81 @@ describe('UserManagementView', () => {
       await flushUi(20)
     })
 
+    it('closes unread member details while loading without replacing the next member', async () => {
+      const base = createApiImplementation(callLog)
+      let finish!: () => void
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        if (String(input) === '/api/admin/users/user-1/access') {
+          await new Promise<void>(resolve => { finish = resolve })
+        }
+        return base(input, init)
+      })
+      onTestFinished(() => finish?.())
+      findUserRow(container!, 'Alpha').querySelector<HTMLButtonElement>('button.user-admin__user-body')!.click()
+      await waitForCondition(() => !!finish)
+      const panel = container!.querySelector<HTMLElement>('.user-admin__panel--detail-open')!
+      expect(panel.querySelector('[data-testid="user-access-unread"]')).not.toBeNull()
+      expect(job()).toBeNull()
+      findButtonByText(panel, '关闭').click()
+      await nextTick()
+      expect(panel.classList.contains('user-admin__panel--detail-open')).toBe(false)
+      await edit('Bravo', 'Keep')
+      finish()
+      await flushUi(20)
+      expect(panel.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+      expect(job().value).toBe('Keep')
+    })
+
+    it.each(['retry', 'later list error', 'wrong member'])('closes unread member details and retries only the read (%s)', async scenario => {
+      const base = createApiImplementation(callLog)
+      let finish!: () => void
+      let reads = 0
+      let saves = 0
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        if (String(input).endsWith('/profile')) {
+          saves++
+          await new Promise<void>(resolve => { finish = resolve })
+        }
+        if (scenario === 'later list error' && reads === 2 && String(input).startsWith('/api/admin/users?')) {
+          return createJsonResponse({ ok: false }, 503)
+        }
+        if (String(input) === '/api/admin/users/user-1/access' && ++reads === 2) {
+          if (scenario === 'wrong member') return base('/api/admin/users/user-2/access', init)
+          return createJsonResponse({ ok: false }, 503)
+        }
+        return base(input, init)
+      })
+      onTestFinished(() => finish?.())
+      const button = await edit('Alpha', 'First')
+      button.click()
+      await waitForCondition(() => !!finish)
+      const panel = container!.querySelector<HTMLElement>('.user-admin__panel--detail')!
+      const close = () => panel.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      close()
+      await openListedUser(container!, 'Bravo')
+      close()
+      findUserRow(container!, 'Alpha').querySelector<HTMLButtonElement>('button.user-admin__user-body')!.click()
+      await waitForCondition(() => panel.textContent!.includes('正在等待资料保存完成'))
+      finish()
+      await waitForCondition(() => !!panel.querySelector('[data-testid="user-access-unread"]'))
+      const error = () => container!.querySelector('.user-admin__status--error')?.textContent
+      expect(error()).toContain(scenario === 'wrong member' ? '用户访问快照与当前选择不一致' : '加载用户权限失败')
+      expect(reads).toBe(2)
+      expect(job()).toBeNull()
+      findButtonByText(panel, '关闭').click()
+      await nextTick()
+      expect(panel.classList.contains('user-admin__panel--detail-open')).toBe(false)
+      if (scenario === 'later list error') {
+        findButtonByText(container!, '查询').click()
+        await waitForCondition(() => !!error()?.includes('加载用户失败'))
+      }
+      await openListedUser(container!, 'Alpha')
+      expect(job().value).toBe('First')
+      if (scenario === 'later list error') expect(error()).toContain('加载用户失败')
+      else expect(error()).toBeUndefined()
+      expect({ reads, saves }).toEqual({ reads: 3, saves: 1 })
+    })
+
     it.each(['success', 'rejected', 'offline', 'lost receipt', 'delayed receipt', 'remount', 'leave', 'different session'])('waits for the original profile write before returning to that member (%s)', async scenario => {
       const mounted = ref(true)
       const original = localStorage.getItem('auth_token')!
