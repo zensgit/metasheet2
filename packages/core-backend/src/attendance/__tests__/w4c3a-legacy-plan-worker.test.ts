@@ -321,6 +321,8 @@ async function callbacks(
     targetIdentities: vi.fn(() => [ids.target]),
     acquireClass11: vi.fn(async () => { calls.push('11') }),
     recheckPreconditions: vi.fn(async () => { calls.push('preconditions'); return true }),
+    openPlanEffectsSavepoint: vi.fn(async () => { calls.push('savepoint') }),
+    rollbackToPlanEffectsSavepoint: vi.fn(async () => { calls.push('savepoint-rollback') }),
     executeVerifiedPlan: vi.fn(async () => { calls.push('effect'); return COMPLETED_RESPONSE }),
     storeCompletedResponseAndTerminalize: vi.fn(async () => { calls.push('terminal') }),
     loadCompletedResponse: vi.fn(async (_trx, _jobId, _orgId) => {
@@ -644,6 +646,8 @@ describe('createAttendanceLegacyPlanWorkerV1', () => {
       targetIdentities: vi.fn(() => [ids.target]),
       acquireClass11: vi.fn(async () => { calls.push('11') }),
       recheckPreconditions: vi.fn(async () => { calls.push('preconditions'); return true }),
+      openPlanEffectsSavepoint: vi.fn(async () => { calls.push('savepoint') }),
+      rollbackToPlanEffectsSavepoint: vi.fn(async () => { calls.push('savepoint-rollback') }),
       executeVerifiedPlan: vi.fn(async (_trx, _job, verified) => {
         calls.push('effect')
         seenPlan = verified
@@ -856,6 +860,7 @@ describe('createAttendanceLegacyPlanWorkerV1', () => {
       'plan',
       '11',
       'preconditions',
+      'savepoint',
       'registry',
       'effect',
       'terminal',
@@ -1060,6 +1065,7 @@ describe('createAttendanceLegacyPlanWorkerV1', () => {
       'plan',
       '11',
       'preconditions',
+      'savepoint',
       'registry',
       'effect',
       'terminal',
@@ -1071,5 +1077,54 @@ describe('createAttendanceLegacyPlanWorkerV1', () => {
       COMPLETED_RESPONSE,
       computeLegacyImportAsyncJobSummaryDigestV1(COMPLETED_RESPONSE),
     )
+  })
+})
+
+describe('a verified plan the frozen-zone guard refuses', () => {
+  // The database refusal from #7289's trigger. The message is localized on purpose: the worker
+  // must recognise the refusal by SQLSTATE and constraint name only, never by message text.
+  const frozenZoneRefusal = () => Object.assign(new Error('违反检查约束'), {
+    code: '23514',
+    constraint: 'attendance_records_frozen_timezone_guard',
+  })
+
+  it('rolls the claim and effects back to the savepoint and fails the job PRECONDITION_CHANGED', async () => {
+    const refusal = frozenZoneRefusal()
+    const base = await callbacks({ executeVerifiedPlan: vi.fn(async () => { throw refusal }) })
+    await expect(createAttendanceLegacyPlanWorkerV1(base.hooks).process(JOB_ID)).resolves.toEqual({
+      kind: 'failed',
+      reason: 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED',
+    })
+    expect(base.calls).toEqual([
+      '00', 'posture', 'job-read', 'auth', '10', 'registry-read', 'job', 'auth', 'plan', '11',
+      'preconditions', 'savepoint', 'registry', 'savepoint-rollback',
+      'failed:ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED',
+    ])
+    // No error detail: the failure uses the plain reason-code update (error stays NULL).
+    expect(base.hooks.markPlanFailed).toHaveBeenCalledWith(
+      expect.anything(), JOB_ID, ORG_ID, 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED', undefined,
+    )
+    expect(base.hooks.storeCompletedResponseAndTerminalize).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['23514 with another constraint', () => Object.assign(new Error('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'), {
+      code: '23514', constraint: 'attendance_records_status_check',
+    })],
+    ['23514 without a constraint', () => Object.assign(new Error('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_IMMUTABLE'), {
+      code: '23514',
+    })],
+    ['40001 serialization failure', () => Object.assign(new Error('could not serialize access'), {
+      code: '40001', constraint: 'attendance_records_frozen_timezone_guard',
+    })],
+    ['40P01 deadlock', () => Object.assign(new Error('deadlock detected'), { code: '40P01' })],
+    ['a non-SQL error', () => new Error('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')],
+  ])('lets %s escape unchanged with nothing marked failed', async (_label, makeError) => {
+    const error = makeError()
+    const base = await callbacks({ executeVerifiedPlan: vi.fn(async () => { throw error }) })
+    await expect(createAttendanceLegacyPlanWorkerV1(base.hooks).process(JOB_ID)).rejects.toBe(error)
+    expect(base.calls).not.toContain('savepoint-rollback')
+    expect(base.hooks.markPlanFailed).not.toHaveBeenCalled()
+    expect(base.hooks.storeCompletedResponseAndTerminalize).not.toHaveBeenCalled()
   })
 })

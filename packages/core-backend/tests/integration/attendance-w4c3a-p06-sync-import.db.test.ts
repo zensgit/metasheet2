@@ -11,6 +11,10 @@ import { Pool } from 'pg'
 import { up as w4c0Up } from '../../src/db/migrations/zzzz20260725120000_w4c0_attendance_segment_calculation_durable_storage'
 import { up as w4c3aUp } from '../../src/db/migrations/zzzz20260730120000_w4c3a_durable_legacy_execution_plan'
 import { up as rollbackUp } from '../../src/db/migrations/zzzz20260731120000_w4c3a_import_rollback_foundation'
+import { up as timezoneCompanionsUp } from '../../src/db/migrations/zzzz20261012120000_create_attendance_timezone_context_companions'
+import { up as frozenTimezoneGuardUp } from '../../src/db/migrations/zzzz20261216190000_attendance_records_frozen_timezone_guard'
+import { createAttendanceLegacyPlanProcessorV1 } from '../../src/attendance/w4c3a-legacy-plan-processor'
+import { createAttendanceLegacyPlanReservationHostV1 } from '../../src/attendance/w4c3a-legacy-plan-reservation-host'
 import {
   __setW4C3aSyncImportAfterPreconditionsForTests,
   createAttendanceSyncImportHostV1,
@@ -346,6 +350,8 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
     await rollbackUp(db)
     await pool.query("CREATE TABLE attendance_rules (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), timezone text NOT NULL DEFAULT 'UTC')")
     await timezonePolicyUp(db)
+    await timezoneCompanionsUp(db)
+    await frozenTimezoneGuardUp(db)
     // This fixture proves import/rollback semantics; runtime guards have their own real-server lane.
     registerAttendanceRequestTimezoneSourceGuardV1(async () => async () => {})
   }, 120000)
@@ -1005,4 +1011,184 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
 
     delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
   })
+
+  // #7289's trigger refuses an import write that re-zones a record whose timezone context is
+  // frozen. The record holds 'UTC' and a companion freezes 'UTC'; the import plan writes
+  // 'Asia/Shanghai' to it. On this base nothing before the record write looks at the companion.
+  async function frozenZoneFixture(posture: 'legacy' | 'shadow', label: string) {
+    const orgId = crypto.randomUUID()
+    const actorId = `admin-frozen-${label}-${posture}-${run}`
+    const userId = crypto.randomUUID()
+    const workDate = '2026-08-03'
+    await pool.query(
+      `INSERT INTO users (id, is_active, activation_status, permissions)
+       VALUES ($1, true, 'activated', '["attendance:admin"]'::jsonb),
+              ($2, true, 'activated', '[]'::jsonb)`,
+      [actorId, userId],
+    )
+    await pool.query(
+      `INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $3, true), ($2, $3, true)`,
+      [actorId, userId, orgId],
+    )
+    await pool.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [actorId])
+    if (posture === 'shadow') {
+      await pool.query(
+        `INSERT INTO attendance_calculation_rollout_state
+           (org_id, state, engine_version, reason_code, actor_id, version, prior_state, scope)
+         VALUES ($1, 'legacy', 'w4c3a-p06-frozen', 'TEST_FIXTURE', $2, 1, NULL, 'synthetic_staging')`,
+        [orgId, actorId],
+      )
+      await pool.query(
+        `UPDATE attendance_calculation_rollout_state
+            SET state = 'shadow', prior_state = 'legacy', version = 2
+          WHERE org_id = $1`,
+        [orgId],
+      )
+    }
+    const recordId = crypto.randomUUID()
+    await pool.query(
+      `INSERT INTO attendance_records (id, org_id, user_id, work_date, timezone, status, is_workday, work_minutes)
+       VALUES ($1::uuid, $2, $3, $4::date, 'UTC', 'normal', true, 0)`,
+      [recordId, orgId, userId, workDate],
+    )
+    const freeze = async () => {
+      await pool.query(
+        `INSERT INTO attendance_timezone_context_companions (
+           record_id, org_id, user_id, work_date, timezone,
+           absolute_start_at, absolute_end_at, attribution_start_at, attribution_end_at,
+           context_fingerprint, original_freeze_fingerprint, frame_snapshot, original_freeze_snapshot
+         ) VALUES ($1::uuid, $2, $3, $4::date, 'UTC',
+           $5::timestamptz, $6::timestamptz, $5::timestamptz, $6::timestamptz,
+           repeat('a', 64), repeat('b', 64), '{}'::jsonb, '{}'::jsonb)`,
+        [recordId, orgId, userId, workDate, `${workDate}T00:00:00.000Z`, `${workDate}T23:59:59.000Z`],
+      )
+    }
+    const state = async (batchId: string) => ({
+      record: (await pool.query(
+        `SELECT to_jsonb(r) AS row FROM attendance_records r WHERE r.org_id = $1`,
+        [orgId],
+      )).rows.map((row) => row.row),
+      companion: (await pool.query(
+        `SELECT to_jsonb(c) AS row FROM attendance_timezone_context_companions c WHERE c.org_id = $1`,
+        [orgId],
+      )).rows.map((row) => row.row),
+      batches: (await pool.query(
+        `SELECT id FROM attendance_import_batches WHERE org_id = $1 AND id = $2::uuid`,
+        [orgId, batchId],
+      )).rows.length,
+      items: (await pool.query(
+        `SELECT id FROM attendance_import_items WHERE org_id = $1 AND batch_id = $2::uuid`,
+        [orgId, batchId],
+      )).rows.length,
+      operationBatches: (await pool.query(
+        `SELECT 1 FROM attendance_result_operation_batches WHERE org_id = $1`,
+        [orgId],
+      )).rows.length,
+      operations: (await pool.query(
+        `SELECT 1 FROM attendance_result_operations WHERE org_id = $1`,
+        [orgId],
+      )).rows.length,
+      calculations: (await pool.query(
+        `SELECT 1 FROM attendance_record_calculations WHERE org_id = $1`,
+        [orgId],
+      )).rows.length,
+      terminals: (await pool.query(
+        `SELECT 1 FROM attendance_import_legacy_terminal_responses WHERE org_id = $1`,
+        [orgId],
+      )).rows.length,
+    })
+    return { orgId, actorId, userId, workDate, recordId, freeze, state }
+  }
+
+  it.each(['legacy', 'shadow'] as const)(
+    'ends a %s async import failed when the frozen-zone guard refuses the reserved plan',
+    async (posture) => {
+      const previousAllowlist = process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+      const fixture = await frozenZoneFixture(posture, 'async')
+      if (posture === 'shadow') process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = fixture.orgId
+      try {
+        const batchId = crypto.randomUUID()
+        const {
+          itemReturnPolicy: _itemReturnPolicy,
+          csvWarnings: _csvWarnings,
+          groupWarnings: _groupWarnings,
+          ...syncInput
+        } = hostInput({ ...fixture, batchId, strategy: 'values' })
+        const connection = async () => {
+          const client = await pool.connect()
+          return { client, release: () => client.release() }
+        }
+        const reserved = await createAttendanceLegacyPlanReservationHostV1({ acquireConnection: connection })
+          .reserveLegacyImportPlanV1({ ...syncInput, legacyInputFingerprint: 'e'.repeat(64) })
+        if (reserved.kind !== 'created') throw new Error(`expected a created job, got ${reserved.kind}`)
+        // The day is frozen after the plan was reserved.
+        await fixture.freeze()
+        const before = await fixture.state(batchId)
+        expect(before.record).toHaveLength(1)
+        expect(before.record[0]).toMatchObject({ id: fixture.recordId, timezone: 'UTC' })
+        expect(before.companion).toHaveLength(1)
+
+        await expect(
+          createAttendanceLegacyPlanProcessorV1({ acquireConnection: connection })
+            .processLegacyImportPlanV1(reserved.jobId),
+        ).resolves.toEqual({ kind: 'failed', reason: 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED' })
+
+        const job = await pool.query(
+          `SELECT status, w4_execution_reason_code, error, finished_at IS NOT NULL AS finished
+             FROM attendance_import_jobs WHERE id = $1::uuid AND org_id = $2`,
+          [reserved.jobId, fixture.orgId],
+        )
+        expect(job.rows).toEqual([{
+          status: 'failed',
+          w4_execution_reason_code: 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED',
+          error: null,
+          finished: true,
+        }])
+        // All or nothing: the record and its companion are untouched, and neither the batch,
+        // its items, the operation-row claim nor a calculation survives.
+        expect(await fixture.state(batchId)).toEqual(before)
+        expect(before).toMatchObject({
+          batches: 0, items: 0, operationBatches: 0, operations: 0, calculations: 0, terminals: 0,
+        })
+        // A second run of the terminal job writes nothing.
+        await expect(
+          createAttendanceLegacyPlanProcessorV1({ acquireConnection: connection })
+            .processLegacyImportPlanV1(reserved.jobId),
+        ).resolves.toEqual({ kind: 'not_found' })
+        expect(await fixture.state(batchId)).toEqual(before)
+      } finally {
+        if (previousAllowlist === undefined) delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+        else process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = previousAllowlist
+      }
+    },
+    30000,
+  )
+
+  it.each(['legacy', 'shadow'] as const)(
+    'surfaces the frozen-zone refusal of a %s sync import with its code and constraint and writes nothing',
+    async (posture) => {
+      const previousAllowlist = process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+      const fixture = await frozenZoneFixture(posture, 'sync')
+      if (posture === 'shadow') process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = fixture.orgId
+      try {
+        await fixture.freeze()
+        const batchId = crypto.randomUUID()
+        const before = await fixture.state(batchId)
+        // The plugin routes map exactly this shape: the pg error object, unchanged by the host.
+        await expect(
+          syncHost().commitSyncImportPlanV1(hostInput({ ...fixture, batchId, strategy: 'values' })),
+        ).rejects.toMatchObject({
+          code: '23514',
+          constraint: 'attendance_records_frozen_timezone_guard',
+          table: 'attendance_records',
+        })
+        expect(await fixture.state(batchId)).toEqual(before)
+        expect(before).toMatchObject({ batches: 0, items: 0, operationBatches: 0, operations: 0, calculations: 0 })
+      } finally {
+        if (previousAllowlist === undefined) delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+        else process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = previousAllowlist
+      }
+    },
+    30000,
+  )
 })
