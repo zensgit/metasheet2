@@ -79,6 +79,45 @@ it('reopens quick search after Escape with a fresh read-only listing for a publi
   expect(dialog.querySelector('.editor')).toBeNull()
 })
 
+it.each(['page', 'quick', 'denied', 'search', 'switch'])('reserves space only during the active directory refresh (%s)', async action => {
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  let newer!: (response: Response) => void
+  const replacement = new Promise<Response>(resolve => { newer = resolve })
+  request.mockResolvedValueOnce(card()).mockReturnValueOnce(pending).mockReturnValueOnce(replacement)
+  mount(action === 'quick')
+  await vi.waitFor(() => expect(root.querySelector('li')).toBeTruthy())
+  const panel = root.querySelector<HTMLElement>('.directory')!
+  Object.defineProperty(panel, 'offsetHeight', { value: 2400 })
+  expect(panel.style.minHeight).toBe('')
+  window.dispatchEvent(new Event('focus'))
+  await nextTick()
+  expect(panel.style.minHeight).toBe('2400px')
+  expect(root.querySelector('li')).toBeNull()
+  expect(request.mock.calls[1][0]).toBe(request.mock.calls[0][0])
+  const replaced = action === 'search' || action === 'switch'
+  if (action === 'switch') {
+    localStorage.setItem('auth_token', 'second')
+    window.dispatchEvent(new Event('storage'))
+  } else if (action === 'search') {
+    root.querySelector('form')!.dispatchEvent(new Event('submit'))
+  }
+  if (replaced) {
+    await nextTick()
+    expect(panel.style.minHeight).toBe('')
+    newer(card(false, []))
+    await vi.waitFor(() => expect(panel.textContent).toContain('没有找到符合条件的成员'))
+  }
+  finish(action === 'denied' ? Response.json({ ok: false }, { status: 403 }) : card())
+  if (replaced) await new Promise(resolve => setTimeout(resolve, 0))
+  await vi.waitFor(() => expect(panel.querySelector('[role="status"]')).toBeNull())
+  expect(panel.style.minHeight).toBe('')
+  expect(panel.querySelector('li') !== null).toBe(!replaced && action !== 'denied')
+  expect(panel.querySelector('[role="alert"]') !== null).toBe(action === 'denied')
+  expect(request).toHaveBeenCalledTimes(replaced ? 3 : 2)
+})
+
+
 it('returns to page one when the last member on page two is removed', async () => {
   const page = (items: typeof member[], total: number) => Response.json({
     ok: true, data: { canPublish: false, departments: ['装配'], items, total, pageSize: 1 },

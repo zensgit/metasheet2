@@ -1,5 +1,5 @@
 <template>
-  <component :is="quickSearch ? 'section' : 'main'" class="directory" :class="{ compact: quickSearch }">
+  <component :is="quickSearch ? 'section' : 'main'" ref="panel" class="directory" :style="{ minHeight }" :class="{ compact: quickSearch }">
     <router-link v-if="!quickSearch" to="/home">我的应用</router-link>
     <h1 v-if="!quickSearch">内部通讯录</h1>
     <form class="filters" @submit.prevent="search">
@@ -11,8 +11,8 @@
       <button>查询</button>
     </form>
     <p v-if="message" role="status">{{ message }}</p>
-    <p v-if="loading" role="status">正在读取通讯录…</p>
-    <p v-else-if="readError" role="alert">{{ readError }} <button class="secondary" @click="load">重试</button></p>
+    <p v-if="loading" class="loading" role="status">正在读取通讯录…</p>
+    <p v-else-if="readError" role="alert">{{ readError }} <button class="secondary" @click="load()">重试</button></p>
     <template v-else>
       <p v-if="!members.length">没有找到符合条件的成员。</p>
       <template v-else>
@@ -51,6 +51,8 @@ import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/au
 const props = defineProps<{ quickSearch?: boolean }>()
 
 type Member = { id: string; name: string | null; department: string | null; position: string | null; workEmail: string | null }
+const panel = ref<HTMLElement>()
+const minHeight = ref('')
 const members = ref<Member[]>([])
 const departments = ref<string[]>([])
 const keyword = ref('')
@@ -94,9 +96,11 @@ async function cancelEmail() {
   emailButtons.get(id)?.focus()
 }
 
-async function load() {
+async function load(keepPosition = false) {
   generation++
   const { current, assertSession } = directoryRequest()
+  // Keep the scroll range while stale contacts are absent from the DOM.
+  minHeight.value = keepPosition && panel.value ? `${panel.value.offsetHeight}px` : ''
   loading.value = true
   members.value = []
   canPublish.value = false
@@ -129,7 +133,10 @@ async function load() {
   } catch {
     if (current()) readError.value = '暂时无法读取通讯录。'
   } finally {
-    if (current()) loading.value = false
+    if (current()) {
+      loading.value = false
+      minHeight.value = ''
+    }
   }
 }
 function search() {
@@ -177,7 +184,7 @@ function syncSession() {
   saving.value = false
   search()
 }
-function focused() { syncSession(); if (!loading.value && !editing.value) void load() }
+function focused() { syncSession(); if (!loading.value && !editing.value) void load(true) }
 const unsubscribe = onAuthSessionSwitch(syncSession)
 onMounted(() => {
   window.addEventListener('storage', syncSession)
@@ -196,6 +203,7 @@ onUnmounted(() => {
 <style scoped>
 .directory { max-width: 70rem; margin: 0 auto; padding: clamp(16px, 4vw, 48px); color: #223047; }
 .directory.compact { padding: 0; }
+.loading { position: sticky; top: 12px; }
 .directory h1 { margin: 12px 0 22px; }
 .directory a, .link { color: #2455a4; }
 .filters, nav, .editor { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
