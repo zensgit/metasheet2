@@ -52,6 +52,7 @@ BUYER_PREAMBLE = re.compile(
 # Consume whole words. An unrecognised supplier or material before the
 # purchase subject must not silently disappear from a broader search.
 REPLY_WORDS = re.compile(
+    r'从外(?:面|头|边)买(?:来)?|想看一?下|'
     r'欠(?:一?个)?(?:回复|反馈|回话|答复)|摊开|瞄一?下|瞄一?眼|翻一下|看眼|那拨|能让我|东西|呗|'
     r'没等到|没等来|没听到|没有等到|给出过|给过|没发来|尚未收到|还未收到|没有收到|没有得到|'
     r'跟单|清点一下|看看哪些|没回过|采购组|暂时|一直以来|仍然|至今没|至今未|一丁点|任何|'
@@ -115,11 +116,12 @@ OTHER_SUBJECT = re.compile(
     r'not (?:this|the current)|factory|workshop|production line|outside (?:this|the))\b', re.I,
 )
 CURRENT_SCOPE = re.compile(
-    r'(?:我想知道|想了解|看看|看下|说一?下|报一?下|翻到|翻看|这份|现场更新让)$|'
+    r'(?:想知道|想了解|看下|说一?下|报一?下|翻到|翻看|这份|现场更新让)$|'
     r'(?:^|[，,。?？\s]|本|这|这个|当前|本次|手头|现在|目前|备料|该|咱们|这个单子|'
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自|咱|数数)$',
 )
 ACTION = re.compile(
+    r'(?<!未)(?<!没)(?<!没有)建(?:立)?(?:零件|物料|子件|部件)(?:档|主档)|'
     r'发(?:份|张|封|条)|打个(?:采购|仓库)?(?:已)?完成[勾钩]|按(?:同意|通过|拒绝|确认|批准)(?:来)?处[置理]|'
     r'(?:都|全|全部|统一)(?:给我?|帮我)?过(?:了|掉|一下|吧)|(?:在|到).{0,10}库(?:里)?建一?下|'
     r'(?:请|把|将|替我|给我|帮我|直接|麻烦).{0,36}(?:(?:归档|存档)(?:一|1)[批份版]|拉进来|拉进去|拉过来|'
@@ -226,6 +228,7 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
+    r'开始备料|这[儿里]|交到哪|'
     r'拢共|传递到|存下来|做过几批|刚从现场|'
     r'变化|变动|差异|改动|'
     r'目录|算下来|算起来|留存|留了|留过|已存|共有|[啊呀呢吗][。?]?$|'
@@ -239,6 +242,7 @@ AFTER_PROJECT = re.compile(
 def named_project(question):
     scope = re.sub(r'((?:本|当前|这个)项目)\s+active\s*的(?=备料|明细|记录)', r'\1有效的', question)
     scope = re.sub(r'\bour project board\b', 'this project board', scope)
+    scope = re.sub(r'\bour project (?=decision (?:log|ledger)\b)', 'this project ', scope)
     if PROJECT_REF.search(scope) or OTHER_SUBJECT.search(question):
         return True
     for match in re.finditer('项目', question):
@@ -257,6 +261,7 @@ def context_clauses(q):
     q = re.sub(r'^(?:我在|我正|我正在)?整理项目(?:资料|档案)(?:呢|时)?[,。 ]+', '', q)
     if ARCHIVE.search(q):
         q = q.replace('最新存档', '最新的存档')
+        q = re.sub(r'(?:实际|到底|究竟)应该是(?=(?:几|多少)[批份次][?。 ]*$)', '是', q)
         q = re.sub(r'\b(?:our project|this project) (?=archive|snapshots?)', 'the current project ', q)
         # Checking a total with a colleague does not compare two snapshots.
         if COUNT.search(q):
@@ -295,8 +300,9 @@ def context_clauses(q):
     if HANDOFF.search(q):
         q = re.sub(r'[,。 ]+(?:会上|待会|等下)?(?:我)?好让他们(?:接着|继续)?(?:讲|说|汇报)[。?]?$', '', q)
         q = re.sub(r'(?:帮我|请我?)看(?:看|一?下)(?=(?:本|这个|当前)?项目流转到哪)', '', q)
-    if ACTIVE.search(q) and ROWS.search(q):
+    if (ACTIVE.search(q) and ROWS.search(q)) or PENDING.search(q):
         q = re.sub(r'^what (?:total|count|number) should i (?:put down|report|record) for\b', 'count', q)
+    if ACTIVE.search(q) and ROWS.search(q):
         q = re.sub(r'只算(?:还|仍然|目前)?有效的', '只算有效的', q)
     return q
 
@@ -331,7 +337,14 @@ def read_phrasing(q):
         # about a reply not yet entered can use the passive read instead.
         if 'put in a ' in q and REPLY_READ_EN.fullmatch(q):
             q = re.sub(r'put in a (?:reply|response)', 'replied', q)
-    q = re.sub(r'^我(?:正在|在)(?:整理催办清单|催反馈|做催办统计)[,。 ]+(?=外购|采购)', '', q)
+    q = re.sub(r'^我(?:正在|在)(?:整理催办(?:清单|名单)|催反馈|做催办统计)[,。 ]+'
+               r'(?=(?:想看一?下)?(?:外购|采购))', '', q)
+    # A passive completion predicate is safe only as a complete list
+    # request. In particular, do not strip a second command or a vendor.
+    if re.fullmatch(r'(?:show(?: me)?|list|which) (?:the )?(?:parts|items|lines|rows) '
+                    r'(?:that )?(?:are )?(?:still )?waiting for (?:purchasing|procurement) '
+                    r'to mark them (?:as )?(?:complete|done)[?.]?', q):
+        q = re.sub(r'to mark them .+$', 'to finish', q)
     if REPLY.search(q) and re.search(r'\b(?:purchas\w*|procurement|buyers?)\b', q):
         q = re.sub(r'\bfrom (?:the|our) buyer[?.]?$', 'from procurement', q)
     if ARCHIVE.search(q):
@@ -446,6 +459,11 @@ def local_board_intent(labels, prompt):
     if ARCHIVE_TALLY.fullmatch(q):
         return 'archive_batches'
     q = read_phrasing(q)
+    # There is no prior turn in the question-only gateway. Never let
+    # the model guess the subject of a reference to a previous answer.
+    if re.search(r'(?:刚才|刚刚|之前|上面|上次|前面).{0,8}(?:那个数|那项|那条|那件事|说的数|那几个)|'
+                 r'\b(?:that|the) (?:count|number|figure|one) (?:again|you (?:gave|mentioned|said))\b', q):
+        return 'clarify'
     if BOM.search(q) or LIVE.search(q):
         # Limit the grammatical rewrite to a negated catalog entry.
         q = re.sub(r'(?:还)?(?:没|未)(?:有)?在(?:零件|物料|部件|子件)库(?:里)?建档', '未建档', q)

@@ -76,6 +76,29 @@ class Paraphrases(unittest.TestCase):
 
 
 class ReportScope(unittest.TestCase):
+    def test_anaphora_and_two_requests_must_not_choose_one_read(self):
+        for q in [
+            '备料上面提过的那个数是多少？', 'What was that figure again for the prep lines?',
+            '备料这单几件事等着确认，仓库干完没？', '还有几件事要确认；库管忙完没有？',
+            'Mark them complete for purchasing.', 'List the parts waiting for purchasing to mark them done and email me.',
+            '催办名单里的外购件还没回复，帮我催反馈。', '帮我建零件档，把 BOM 再拉一次。',
+            'How many items on their project decision ledger remain unconfirmed?',
+        ]:
+            with self.subTest(q=q):
+                self.assertEqual(local(q), 'clarify')
+
+    def test_distinguish_reporting_language_from_an_instruction(self):
+        for intent, q in [
+            ('archive_batches', '从本项目开始备料至今，归档总数是多少？'),
+            ('pending_decisions', 'What count should I report for decisions still pending?'),
+            ('pending_decisions', 'How many items on our project decision ledger are still unconfirmed?'),
+            ('unanswered_purchases', '我正在整理催办清单，想看一下外购件哪些没回音。'),
+            ('unfinished_purchases', 'List the lines still waiting for procurement to mark them done.'),
+            ('missing_components', '拉取物料清单时没建子件档案的是哪些？'),
+        ]:
+            with self.subTest(q=q):
+                self.assertEqual(local(q), intent)
+
     def test_read_lead_ins_do_not_authorize_other_projects_or_writes(self):
         for intent, read, restricted in [
             ('archive_batches', '帮我翻看项目档案，备料存了多少批档？',

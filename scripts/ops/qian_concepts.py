@@ -44,6 +44,7 @@ LOOKUP_FAILED = term(
     r"unrecogni[sz]ed|(?:have|has) no match",
 )
 MISSING = term(
+    r'(?:未|没)(?:有)?建(?:立)?(?:零件|物料|子件|部件)(?:主档|档案|档)|'
     r'(?:没|未)(?:有)?建过档|(?:主档|主数据|档案|资料库|零件库|物料库)[里中]?(?:还|仍)?没(?:有)?找到|'
     r'缺(?:主档|主数据|档案|资料)|缺.{0,12}(?:的档案|的记录|的主档)|'
     r'缺档|无档|无记录|无资料|未建|查不着|找不着|没(?:有)?(?:主档|档案|资料)|没有匹配|匹配不上|'
@@ -90,7 +91,7 @@ ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|算数的
               r'(?:剔掉|去掉|扣掉|扣除)无效(?:项|行|记录)', r'active|valid|in effect|in use')
 ROWS = term(r'记录|备料|明细|行|条目|料表', r'rows?|lines?|records?|entries|prep list')
 PENDING = term(
-    r'(?:还差|还没拿到|需要|得|还得|要)确认(?:的?事|一下|的|[?。 ]|$)|'
+    r'(?:还差|还没拿到|需要|得|还得|要)确认(?:的?事|一下|的|[,;?。 ]|$)|'
     r'(?:确认台账|确认账本).{0,14}(?:还没|未|没有)确认|'
     r'(?:事项|事情|决定)(?:还|仍|尚)?没(?:有)?确认(?:的|完)?[呢呀啊吗?。 ]*$|'
     r'未拍板|没拍板|(?:还|尚|暂)?没(?:有)?(?:给出|得到|做出|作出)?确认(?:结论|结果|意见)|'
@@ -98,6 +99,7 @@ PENDING = term(
     r'待.{0,2}确认|等.{0,5}确认|需.{0,3}确认|要人确认|未确认|没确认的?事项|事情没确认|确认事项|确认清单|'
     r'(?:待|等|得|要).{0,4}拍板|尚未确定|还没定|待定|待决|未决|待处理的确认|待裁决|没定下来|悬而未决|待核实',
     r"items? (?:that )?(?:haven't been confirmed|have not been confirmed|still to confirm)|"
+    r'decision (?:log|ledger) (?:are |remain |still )*(?:unconfirmed|undecided|outstanding)|'
     r'pending|unresolved|awaiting confirmation|outstanding (?:decisions?|confirmations?)|'
     r'decisions? (?:are |still )*(?:waiting to be made|left to make|yet to be made|needed)|'
     r'(?:decisions?|confirmations?|confirmation requests?) (?:are |still |remain )*(?:open|left|outstanding)|'
