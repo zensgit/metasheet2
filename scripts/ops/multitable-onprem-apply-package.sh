@@ -14,11 +14,14 @@ INSTALL_DEPS="${INSTALL_DEPS:-1}"
 BUILD_WEB="${BUILD_WEB:-0}"
 BUILD_BACKEND="${BUILD_BACKEND:-0}"
 RUN_MIGRATIONS="${RUN_MIGRATIONS:-1}"
+RESUME_ACTIVATION="${RESUME_ACTIVATION:-0}"
 RESTART_SERVICE="${RESTART_SERVICE:-1}"
 RELOAD_NGINX="${RELOAD_NGINX:-1}"
 RUN_HEALTHCHECK="${RUN_HEALTHCHECK:-1}"
 
 extract_root=""
+activation_state=""
+activation_pending=0
 
 function die() {
   echo "[multitable-onprem-apply-package] ERROR: $*" >&2
@@ -80,13 +83,18 @@ function find_package_root() {
 }
 
 function cleanup() {
+  local result=$?
+  if [[ "$result" != 0 && "$activation_pending" == 1 ]]; then
+    info "PACKAGE_ACTIVATION_INCOMPLETE (exit ${result}): database migration succeeded; activation is incomplete."
+    info "After correcting the failure, rerun the same command with RESUME_ACTIVATION=1 and the original archive, env file and approved migration plan."
+    info "Recovery state: ${activation_state}"
+  fi
   [[ -n "$extract_root" ]] && rm -rf "$extract_root" || true
 }
 trap cleanup EXIT
 
-function migrate_staged_package() (
+function prepare_staged_backend() (
   local -r staged_root="$1"
-  local -r approved_plan="$MIGRATION_PLAN"
   local -r runtime_dir="${staged_root}/packages/core-backend/dist/src/db"
 
   run env ENV_FILE="$ENV_FILE" REQUIRE_ATTENDANCE_ONLY="${REQUIRE_ATTENDANCE_ONLY:-0}" \
@@ -108,6 +116,11 @@ function migrate_staged_package() (
     (cd "$staged_root" && run pnpm --filter @metasheet/core-backend build)
   fi
   [[ -f "${runtime_dir}/migrate.js" ]] || die 'Staged backend migration entry point is missing'
+)
+
+function staged_database_command() (
+  local -r migrate="$1"
+  shift
   # Match the installed runtime's working directory for relative secret-file paths.
   if [[ -d "$DEPLOY_ROOT" ]]; then cd "$DEPLOY_ROOT"; fi
   set +u
@@ -116,11 +129,32 @@ function migrate_staged_package() (
   source "$ENV_FILE"
   set +a
   set -u
-  run env NODE_ENV=production node "${runtime_dir}/migrate.js" --apply-package-plan "$approved_plan" up
+  run env NODE_ENV=production node "$migrate" "$@"
 )
+
+function hash_file() {
+  # Hash stdin so unusual file names do not affect the digest format.
+  sha256sum < "$1" | cut -d ' ' -f 1
+}
+
+function activation_identity() {
+  local archive plan config
+  archive="$(hash_file "$PACKAGE_ARCHIVE")" || return
+  plan="$(hash_file "$MIGRATION_PLAN")" || return
+  config="$(hash_file "$ENV_FILE")" || return
+  printf '%s\0' "$DEPLOY_ROOT" "$archive" "$plan" "$ENV_FILE" "$config" "$INSTALL_DEPS" "$BUILD_BACKEND" \
+    "$BUILD_WEB" "$SERVICE_MANAGER" "$RESTART_SERVICE" "$RELOAD_NGINX" "$RUN_HEALTHCHECK" "$CHECK_NGINX" \
+    "$API_BASE" "$BASE_URL" "${PM2_APP_NAME:-metasheet-backend}" "${SYSTEMD_SERVICE_NAME:-metasheet-backend.service}" \
+    "${PM2_HOME:-}" "${ROOT_DIR_OVERRIDE:-}" "${WEB_DIST_SOURCE:-}" "${WEB_DIST_TARGET:-}" \
+    | sha256sum | cut -d ' ' -f 1
+}
 
 [[ -n "$PACKAGE_ARCHIVE" ]] || die "Usage: scripts/ops/multitable-onprem-apply-package.sh <package.zip|package.tgz>"
 [[ -f "$PACKAGE_ARCHIVE" ]] || die "Package archive not found: ${PACKAGE_ARCHIVE}"
+[[ "$RESUME_ACTIVATION" == 0 || "$RESUME_ACTIVATION" == 1 ]] || die 'RESUME_ACTIVATION must be 0 or 1'
+if [[ "$RESUME_ACTIVATION" == 1 && "$RUN_MIGRATIONS" != 1 ]]; then
+  die 'Resume requires the original migration-enabled invocation (RUN_MIGRATIONS=1)'
+fi
 if [[ "$RUN_MIGRATIONS" == "1" ]]; then
   [[ -n "${MIGRATION_PLAN:-}" && -f "$MIGRATION_PLAN" ]] || die "MIGRATION_PLAN must name the approved database migration plan"
   MIGRATION_PLAN="$(abs_path "$MIGRATION_PLAN")"
@@ -132,8 +166,27 @@ DEPLOY_ROOT="$(realpath -m -- "$DEPLOY_ROOT")"
 EXTRACT_PARENT="$(realpath -m -- "$EXTRACT_PARENT")"
 [[ -f "$ENV_FILE" ]] || die "ENV_FILE not found: ${ENV_FILE}"
 ENV_FILE="$(abs_path "$ENV_FILE")"
+activation_state="${DEPLOY_ROOT}/.metasheet-package-activation"
+if [[ -d "$DEPLOY_ROOT" ]]; then
+  require_cmd flock
+  exec {deploy_lock}<"$DEPLOY_ROOT"
+  flock -n "$deploy_lock" || die 'An installer already holds the deployment lock'
+fi
+if [[ "$RESUME_ACTIVATION" == 1 ]]; then
+  [[ -f "$activation_state" && ! -L "$activation_state" ]] || die 'No committed activation state to resume'
+elif [[ -e "$activation_state" || -L "$activation_state" ]]; then
+  die 'Activation is incomplete. Correct the previous failure and rerun with RESUME_ACTIVATION=1 using the original inputs.'
+fi
 if [[ "$RUN_MIGRATIONS" == "1" && ( "$EXTRACT_PARENT" == "$DEPLOY_ROOT" || "$EXTRACT_PARENT" == "$DEPLOY_ROOT/"* ) ]]; then
   die 'EXTRACT_PARENT must be outside the deployment root for a migration upgrade'
+fi
+if [[ "$RUN_MIGRATIONS" == 1 ]]; then
+  require_cmd sha256sum
+  install_identity="$(activation_identity)"
+  if [[ "$RESUME_ACTIVATION" == 1 ]]; then
+    [[ "$(cat -- "$activation_state")" == "$install_identity" ]] || die 'Activation inputs differ from the recorded attempt'
+    activation_pending=1
+  fi
 fi
 mkdir -p "$EXTRACT_PARENT"
 
@@ -147,11 +200,34 @@ extract_package "$PACKAGE_ARCHIVE" "$extract_root"
 package_root="$(find_package_root "$extract_root")"
 
 [[ -f "${package_root}/scripts/ops/multitable-onprem-package-upgrade.sh" ]] || die "Extracted package is missing multitable upgrade helper"
+[[ ! -e "${package_root}/.metasheet-package-activation" && ! -L "${package_root}/.metasheet-package-activation" ]] \
+  || die 'Archive contains the reserved activation state path'
 
 if [[ "$RUN_MIGRATIONS" == "1" ]]; then
-  info 'Running approved migrations from staging before changing live files'
-  (cd "$package_root" && migrate_staged_package "$package_root")
-  info 'Approved migrations complete; activating the package'
+  prepare_staged_backend "$package_root"
+  [[ "$(activation_identity)" == "$install_identity" ]] || die 'Activation inputs changed during staging'
+  staged_migrate="${package_root}/packages/core-backend/dist/src/db/migrate.js"
+  if [[ "$RESUME_ACTIVATION" == 1 ]]; then
+    expected_ledger="$(node -e '
+      const plan = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      if (plan.direction !== "up" || !/^[a-f0-9]{64}$/.test(plan.after)) process.exit(1);
+      console.log(`MIGRATION_LEDGER_SHA256=${plan.after}`);
+    ' "$MIGRATION_PLAN")"
+    ledger="$(staged_database_command "$staged_migrate" --ledger | sed -n '/^MIGRATION_LEDGER_SHA256=/p')"
+    [[ "$ledger" == "$expected_ledger" ]] || die 'Current database ledger does not match the approved post-migration ledger'
+    info 'Confirmed the committed ledger; resuming activation without running migrations'
+  else
+    info 'Running approved migrations from staging before changing live files'
+    staged_database_command "$staged_migrate" --apply-package-plan "$MIGRATION_PLAN" up
+    activation_pending=1
+    run mkdir -p "$DEPLOY_ROOT"
+    # Use an atomic rename so a re-run never accepts a partially written record.
+    state_temp="$(mktemp "${DEPLOY_ROOT}/.metasheet-package-activation.XXXXXX")"
+    printf '%s\n' "$install_identity" > "$state_temp"
+    mv -T -- "$state_temp" "$activation_state"
+    info 'Approved migrations complete; activating the package'
+  fi
+  [[ "$(activation_identity)" == "$install_identity" ]] || die 'Activation inputs changed before updating live files'
   # Dependency preflight installs a disposable tree. The live helper activates its own
   # dependencies at the installation path. Removing staged symlinks leaves live deps intact.
   find "$package_root" -name node_modules -prune -exec rm -rf -- {} +
@@ -164,7 +240,10 @@ run cp -R "${package_root}/." "${DEPLOY_ROOT}"
 run chmod +x "${DEPLOY_ROOT}/scripts/ops/"*.sh
 
 cd "$DEPLOY_ROOT"
-run env \
+(
+  # The installer holds the lock. A service started by the helper must not inherit it.
+  if [[ -v deploy_lock ]]; then exec {deploy_lock}<&-; fi
+  run env \
   ENV_FILE="$ENV_FILE" \
   API_BASE="$API_BASE" \
   BASE_URL="$BASE_URL" \
@@ -178,6 +257,12 @@ run env \
   RELOAD_NGINX="$RELOAD_NGINX" \
   RUN_HEALTHCHECK="$RUN_HEALTHCHECK" \
   "${DEPLOY_ROOT}/scripts/ops/multitable-onprem-package-upgrade.sh"
+)
+
+if [[ "$activation_pending" == 1 ]]; then
+  rm -- "$activation_state"
+  activation_pending=0
+fi
 
 info "Package deploy complete"
 info "Archive applied: ${PACKAGE_ARCHIVE}"

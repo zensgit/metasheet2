@@ -29,6 +29,7 @@ test('Linux apply leaves the live tree intact on staged migration refusal and ac
   const archive = path.join(root, 'candidate.tgz')
   const staging = path.join(root, 'stage')
   const report = path.join(root, 'events')
+  const ledger = path.join(root, 'ledger')
   const bin = path.join(root, 'bin')
   const plan = path.join(root, 'approved-plan.json')
   const envFile = path.join(live, 'app.env')
@@ -73,6 +74,11 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const [arg, plan, direction] = process.argv.slice(2)
+if (arg === '--ledger') {
+  fs.appendFileSync(process.env.FIXTURE_REPORT, 'ledger\n')
+  console.log('MIGRATION_LEDGER_SHA256=' + fs.readFileSync(process.env.FIXTURE_LEDGER, 'utf8'))
+  process.exit(0)
+}
 assert.deepEqual([arg, plan, direction], ['--apply-package-plan', process.env.FIXTURE_PLAN, 'up'])
 assert.equal(process.env.DB_FOR_TEST, 'approved')
 fs.appendFileSync(process.env.FIXTURE_REPORT, 'migration\n')
@@ -84,27 +90,42 @@ assert.equal(process.cwd(), process.env.FIXTURE_LIVE)
 assert.notEqual(__filename, path.join(process.cwd(), '${migration}'))
 assert.equal(fs.readFileSync('release.txt', 'utf8'), 'r88-v12')
 assert.equal(require('fixture/receipt.cjs'), process.env.FIXTURE_DEPS)
+fs.writeFileSync(process.env.FIXTURE_LEDGER, JSON.parse(fs.readFileSync(plan, 'utf8')).after)
 `)
   write(bin, 'pnpm', `#!/bin/bash
 set -eu
 test "$*" = 'install --frozen-lockfile'
 mkdir -p ${backend}/node_modules/fixture
 printf 'module.exports = "staged dependencies"' > ${backend}/node_modules/fixture/receipt.cjs
-if [[ "$PWD" != "$FIXTURE_LIVE" ]]; then printf 'preflight\n' >> "$FIXTURE_REPORT"; fi
+if [[ "$PWD" != "$FIXTURE_LIVE" ]]; then
+  printf 'preflight\n' >> "$FIXTURE_REPORT"
+elif [[ "$FIXTURE_FAIL" == deps ]]; then
+  exit 52
+fi
+`, 0o755)
+  write(bin, 'pm2', `#!/bin/bash
+if [[ "$1" == restart ]]; then
+  printf 'restart\n' >> "$FIXTURE_REPORT"
+  if [[ "$FIXTURE_FAIL" == restart ]]; then exit 53; fi
+fi
+exit 0
 `, 0o755)
   fs.mkdirSync(staging)
   const tar = spawnSync('tar', ['-czf', archive, '-C', root, 'candidate'], { encoding: 'utf8' })
   assert.equal(tar.status, 0, tar.stderr)
 
-  function run(installDeps, stale) {
-    fs.writeFileSync(plan, JSON.stringify({ stale }))
+  const upgradedLedger = 'a'.repeat(64)
+  const state = path.join(live, '.metasheet-package-activation')
+  function run(installDeps, stale, { resume = false, fail = '', restart = false, migration = '1', archivePath = archive } = {}) {
+    fs.writeFileSync(plan, JSON.stringify({ stale, direction: 'up', after: upgradedLedger }))
     fs.writeFileSync(report, '')
-    return spawnSync('bash', [path.join(repoRoot, ops, 'multitable-onprem-apply-package.sh'), archive], {
+    return spawnSync('bash', [path.join(repoRoot, ops, 'multitable-onprem-apply-package.sh'), archivePath], {
       cwd: live, encoding: 'utf8', env: {
         ...process.env, PATH: bin + path.delimiter + process.env.PATH, DEPLOY_ROOT: live, ENV_FILE: envFile,
-        EXTRACT_PARENT: staging, MIGRATION_PLAN: plan, RUN_MIGRATIONS: '1', INSTALL_DEPS: installDeps,
-        BUILD_BACKEND: '0', BUILD_WEB: '0', RUN_HEALTHCHECK: '0', RESTART_SERVICE: '0', RELOAD_NGINX: '0',
-        FIXTURE_LIVE: fs.realpathSync(live), FIXTURE_PLAN: plan, FIXTURE_REPORT: report,
+        EXTRACT_PARENT: staging, MIGRATION_PLAN: plan, RUN_MIGRATIONS: migration, INSTALL_DEPS: installDeps,
+        BUILD_BACKEND: '0', BUILD_WEB: '0', RUN_HEALTHCHECK: '0', RESTART_SERVICE: restart ? '1' : '0',
+        RELOAD_NGINX: '0', SERVICE_MANAGER: 'pm2', RESUME_ACTIVATION: resume ? '1' : '0',
+        FIXTURE_LIVE: fs.realpathSync(live), FIXTURE_PLAN: plan, FIXTURE_REPORT: report, FIXTURE_LEDGER: ledger, FIXTURE_FAIL: fail,
         FIXTURE_DEPS: installDeps === '1' ? 'staged dependencies' : 'installed dependencies',
       },
     })
@@ -130,6 +151,48 @@ if [[ "$PWD" != "$FIXTURE_LIVE" ]]; then printf 'preflight\n' >> "$FIXTURE_REPOR
   assert.equal(fs.readFileSync(path.join(live, 'release.txt'), 'utf8'), 'corrected-package')
   assert.equal(fs.readFileSync(path.join(live, 'new-file.txt'), 'utf8'), 'introduced by the corrected package')
   assert.deepEqual(fs.readdirSync(staging), [])
+
+  const unrecorded = run('1', false, { resume: true })
+  assert.equal(unrecorded.status, 1)
+  assert.match(unrecorded.stderr, /No committed activation state/)
+
+  for (const [fail, exitCode, events] of [
+    ['deps', 52, 'preflight\nmigration\n'],
+    ['restart', 53, 'preflight\nmigration\npublish\nrestart\n'],
+  ]) {
+    write(live, 'release.txt', 'r88-v12')
+    const broken = run('1', false, { fail, restart: true })
+    assert.equal(broken.status, exitCode, broken.stderr)
+    assert.match(broken.stderr, /PACKAGE_ACTIVATION_INCOMPLETE/)
+    assert.match(broken.stderr, /RESUME_ACTIVATION=1/)
+    assert.equal(fs.readFileSync(report, 'utf8'), events)
+    assert.equal(fs.readFileSync(path.join(live, 'release.txt'), 'utf8'), 'corrected-package')
+    assert.ok(fs.existsSync(state))
+
+    for (const migration of ['0', '1']) {
+      assert.match(run('1', false, { migration }).stderr, /Activation is incomplete/)
+      assert.equal(fs.readFileSync(report, 'utf8'), '')
+    }
+    assert.match(run('1', true, { resume: true, restart: true }).stderr, /Activation inputs differ/)
+    assert.match(run('1', false, { resume: true }).stderr, /Activation inputs differ/)
+    const differentArchive = path.join(root, 'other.tgz')
+    fs.writeFileSync(differentArchive, Buffer.concat([fs.readFileSync(archive), Buffer.from('different')]))
+    assert.match(run('1', false, { resume: true, restart: true, archivePath: differentArchive }).stderr, /Activation inputs differ/)
+
+    fs.writeFileSync(ledger, 'b'.repeat(64))
+    const wrongTarget = run('1', false, { resume: true, restart: true })
+    assert.equal(wrongTarget.status, 1, wrongTarget.stderr)
+    assert.match(wrongTarget.stderr, /Current database ledger does not match/)
+    assert.equal(fs.readFileSync(report, 'utf8'), 'preflight\nledger\n')
+    assert.ok(fs.existsSync(state))
+
+    fs.writeFileSync(ledger, upgradedLedger)
+    const resumed = run('1', false, { resume: true, restart: true })
+    assert.equal(resumed.status, 0, resumed.stderr)
+    assert.equal(fs.readFileSync(report, 'utf8'), 'preflight\nledger\npublish\nrestart\n')
+    assert.equal(fs.existsSync(state), false)
+    assert.deepEqual(fs.readdirSync(staging), [])
+  }
 })
 
 test('on-prem verifier requires the superseded audit migration marker', () => {
