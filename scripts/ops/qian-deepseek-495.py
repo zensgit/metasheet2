@@ -85,6 +85,13 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.profile:
         gateway = Gateway(adapter(json.loads(args.profile.read_text(encoding='utf8'))))
+    # An operator installs the pinned local bundle alongside this bridge.
+    # Older deployments need no optional runtime. A damaged bundle must
+    # fail the startup check instead of silently running a different policy.
+    assets = ROOT / 'qian-e5-v1'
+    if assets.exists() or assets.is_symlink():
+        from qian_confidence import installed
+        gateway.resolver = installed(assets)
     if args.check:
         print(gateway.provider.evidence_alias)
         sys.exit(0)

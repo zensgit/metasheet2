@@ -169,6 +169,10 @@ ACTION = re.compile(
 QUALIFIER = re.compile(
     # Do not silently reduce extra filters or a second request to a single
     # read. In particular, a drawing prefix and a part family select a subset.
+    r'昨儿|今儿|前天|后天|(?:我们|咱们|俺们|本|我)(?:的小?|小)?(?:组|部门|车间|班组|工段)|'
+    r'\b(?:for|in|from|within|by) (?:my|our) (?:department|team|group|workshop)\b|'
+    r'\b(?:for|in|from|within|by) (?:one|a single|a specific|a particular) '
+    r'(?:departments?|teams?|groups?|workshops?|materials?|components?|parts?|vendors?|suppliers?)\b|'
     r'(?:只|仅)(?:数|点数|清点)|(?:,|。|只|仅|局)限(?:于)?[\u4e00-\u9fff\w]|'
     r'(?:挑|选|筛)出(?!来|要|因|待|未|还|需|没有|没|采购|外购)[\u4e00-\u9fff]{1,8}(?:件|组|部门|类|材料)|'
     r'(?:小额|大额|高价|低价)|不用(?:再)?(?:给|列|算|统计|显示)|'

@@ -201,9 +201,10 @@ def adapter(config):
 class Gateway:
     """No automatic cross-provider retry. Existing UI falls back to local reads."""
 
-    def __init__(self, provider, clock=time.monotonic):
+    def __init__(self, provider, clock=time.monotonic, *, resolver=None):
         self.provider = provider
         self.clock = clock
+        self.resolver = resolver
         self.failures = 0
         self.retry_after = 0
 
@@ -211,6 +212,8 @@ class Gateway:
         # No provider call, reservation of the inference slot or change to the
         # circuit. The backend still authenticates, rate limits and audits.
         intent = local_board_intent(labels, prompt)
+        if self.resolver is not None and (labels is BOARD_LABELS or labels is PURCHASE_LABELS):
+            intent = self.resolver.resolve(board_question(labels, prompt), intent).intent
         if intent is not None:
             return self.response(intent, {'prompt_tokens': 0, 'completion_tokens': 0})
 
@@ -222,6 +225,8 @@ class Gateway:
             text = decode(labels, prompt, token)
             if labels is BOARD_LABELS and token not in model_letters(labels, prompt):
                 text = 'clarify'
+            if self.resolver is not None and (labels is BOARD_LABELS or labels is PURCHASE_LABELS):
+                text = self.resolver.reviewed_vote(board_question(labels, prompt), text)
         except UnsupportedTask:
             raise
         except Exception:
