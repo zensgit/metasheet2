@@ -33,6 +33,18 @@ ${VISIBLE_ATTEMPTS}
  GROUP BY v.id, v.title, v.version
  ORDER BY v.title, v.version DESC, v.id`
 
+// One snapshot keeps a course in exactly one list even as submissions or access change.
+const COURSES_WITH_REVOCATIONS = `WITH visible AS (${COURSE_LIST})
+SELECT * FROM visible
+UNION ALL
+SELECT v.id, v.title, v.version, 0, t.id
+  FROM elearning_private_grade_tables t
+  JOIN elearning_course_versions v ON v.org_id = t.org_id AND v.id = t.course_version_id
+ WHERE t.org_id = $1 AND t.owner_id = $4
+   AND EXISTS (SELECT 1 FROM elearning_grade_table_members m WHERE m.org_id = t.org_id AND m.table_id = t.id)
+   AND NOT EXISTS (SELECT 1 FROM visible WHERE "courseVersionId" = v.id)
+ ORDER BY title, version DESC, "courseVersionId"`
+
 const GRADES = `, scope_snapshot AS (
   SELECT count(*)::int AS scope_count,
          encode(digest(string_agg(department_id::text, ',' ORDER BY department_id), 'sha256'), 'hex') AS scope_digest
@@ -111,7 +123,7 @@ export async function readGradeRows(
 }
 
 export type GradebookRequest =
-  | { kind: 'courses' }
+  | { kind: 'courses'; includeRevocable?: boolean }
   | { kind: 'table'; tableId: string }
   | { kind: 'edit'; tableId: string; body: unknown }
   | { kind: 'results' | 'export' | 'saveTable'; versionId: string }
@@ -128,9 +140,15 @@ export async function readElearningGradebook(
     }
     const params = [input.orgId, scopeActorId, STATUSES]
     if (request.kind === 'courses') {
-      const { rows } = await tx.query(COURSE_LIST, [...params, input.actorId])
-      return { items: rows.map(({ courseVersionId, title, version, attemptCount, privateTableId }) =>
-        ({ courseVersionId, title, version, attemptCount, privateTableId })) }
+      const sql = request.includeRevocable ? COURSES_WITH_REVOCATIONS : COURSE_LIST
+      const { rows } = await tx.query(sql, [...params, input.actorId])
+      const items = []
+      const revocable = []
+      for (const { courseVersionId, title, version, attemptCount, privateTableId } of rows) {
+        if (attemptCount === 0) revocable.push({ courseVersionId, title, version, privateTableId })
+        else items.push({ courseVersionId, title, version, attemptCount, privateTableId })
+      }
+      return revocable.length ? { items, revocable } : { items }
     }
 
     const owner = [input.orgId, input.actorId]

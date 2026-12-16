@@ -18216,6 +18216,34 @@
                 }
               }
             }
+          },
+          "revocable": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "courseVersionId",
+                "title",
+                "version",
+                "privateTableId"
+              ],
+              "properties": {
+                "courseVersionId": {
+                  "$ref": "#/components/schemas/ElearningUuid"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "privateTableId": {
+                  "$ref": "#/components/schemas/ElearningUuid"
+                }
+              }
+            }
           }
         }
       },
@@ -18696,6 +18724,10 @@
                   "maxLength": 256
                 },
                 "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "department": {
                   "type": "string",
                   "minLength": 1
                 },
@@ -43191,7 +43223,7 @@
       "get": {
         "operationId": "listElearningGradebookCourses",
         "summary": "List course versions with visible submitted attempts",
-        "description": "Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.\nCounts only submitted attempts in the actor's current organization and management scope.\n",
+        "description": "Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.\nCounts only submitted attempts in the actor's current organization and management scope.\nWhen sharing is enabled, revocable lists only this owner's tables with existing\ngrants and no visible submissions. These entries permit revocation only.\n",
         "security": [
           {
             "bearerAuth": []
@@ -43452,7 +43484,7 @@
       "get": {
         "operationId": "listElearningGradeTableMembers",
         "summary": "List collaborators on a teacher-owned grade table",
-        "description": "Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.\nOnly the owner with `elearning:admin` in the current organization may inspect\ngrants. The revision is shared with edits to the same table.\n",
+        "description": "Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.\nOnly the owner with `elearning:admin` in the current organization may inspect\ngrants. The revision is shared with edits to the same table.\nMembers may include a department attributable to this organization.\nWith no visible submissions the owner can still list and revoke grants.\n",
         "security": [
           {
             "bearerAuth": []

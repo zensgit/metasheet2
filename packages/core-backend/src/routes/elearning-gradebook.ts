@@ -50,7 +50,8 @@ export function createElearningGradebookRouter(deps: GradebookDeps): Router | nu
         res.json(await manageGradeMembers(deps.db, owner, id.toLowerCase(), body))
         return
       }
-      const operation: GradebookRequest = kind === 'courses' ? { kind }
+      const operation: GradebookRequest = kind === 'courses'
+        ? { kind, includeRevocable: isElearningGradeSharingEnabled(deps.env ?? process.env) }
         : kind === 'edit' ? { kind, tableId: id.toLowerCase(), body: req.body }
         : kind === 'table' ? { kind, tableId: id.toLowerCase() }
           : { kind, versionId: id.toLowerCase() }

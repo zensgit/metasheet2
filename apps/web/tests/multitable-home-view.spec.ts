@@ -266,6 +266,18 @@ describe('MultitableHomeView', () => {
     expect(root.textContent).not.toContain(invited.ownerName)
   })
 
+  it('never lists a revoke-only table as an accessible Base', async () => {
+    sharingEnabled.value = true
+    mocks.listGradebookCourses.mockResolvedValue([saved, {
+      ...saved, courseVersionId: 'v1', title: '撤销专用', privateTableId: 'table-1', attemptCount: 0,
+    }])
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目跟进', '入职培训 · v2 成绩表'])
+    expect(root.textContent).not.toContain('撤销专用')
+    expect(root.textContent).toContain('2 个')
+  })
+
   it('lists only exported grade tables alongside accessible bases without ordinary Base actions', async () => {
     mocks.listGradebookCourses.mockResolvedValue([
       saved,

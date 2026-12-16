@@ -78,11 +78,27 @@ export async function manageGradeMembers(
       }
     }
     const { rows } = await tx.query(
-      `SELECT m.user_id AS "userId", coalesce(nullif(btrim(u.name), ''), '—') AS name, m.role
+      `SELECT m.user_id AS "userId", coalesce(nullif(btrim(u.name), ''), '—') AS name, m.role,
+              CASE WHEN membership.is_active THEN coalesce(
+                (SELECT d.name
+                   FROM directory_account_links l
+                   JOIN directory_accounts a ON a.id = l.directory_account_id AND a.is_active
+                   JOIN directory_integrations i ON i.id = a.integration_id AND i.org_id = m.org_id AND i.status = 'active'
+                   JOIN directory_account_departments ad ON ad.directory_account_id = a.id
+                   JOIN directory_departments d ON d.id = ad.directory_department_id AND d.integration_id = i.id AND d.is_active
+                  WHERE l.local_user_id = m.user_id AND l.link_status = 'linked' AND d.name ~ '[^[:space:]]'
+                  ORDER BY ad.is_primary DESC, d.name, d.id LIMIT 1),
+                CASE WHEN NOT EXISTS (
+                  SELECT 1 FROM user_orgs other WHERE other.user_id = m.user_id AND other.org_id <> m.org_id
+                ) THEN u.department END
+              ) END AS department
        FROM elearning_grade_table_members m JOIN users u ON u.id = m.user_id
+       JOIN user_orgs membership ON membership.user_id = m.user_id AND membership.org_id = m.org_id
        WHERE m.org_id = $1 AND m.table_id = $2 ORDER BY name, m.user_id`, key,
     )
-    return { revision, members: rows }
+    const members = rows.map(({ department, ...member }) =>
+      typeof department === 'string' && department.trim() ? { ...member, department: department.trim() } : member)
+    return { revision, members }
   })
 }
 
