@@ -319,7 +319,7 @@
                   v-if="isEditing(row.id, field.id)"
                   :field="field"
                   :model-value="editCell!.value"
-                  :record-id="isManualFillableCell(row.id, field.id) ? null : row.id"
+                  :record-id="disableCollaboration || isManualFillableCell(row.id, field.id) ? null : row.id"
                   :capture-realtime-owner="isYjsCollabEnabled() ? props.captureRealtimeOwner : undefined"
                   :upload-fn="props.uploadFn"
                   :delete-attachment-fn="props.deleteAttachmentFn"
@@ -633,6 +633,8 @@ const props = defineProps<{
   frozenTopRowCount?: number
   rowActionOverrides?: Record<string, MetaRowActions>
   fieldReadOnlyIds?: string[]
+  /** Private grids save through their own endpoint and never bind a shared Yjs document. */
+  disableCollaboration?: boolean
   /** 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.4): the manual rows (record ids) whose fillable
    *  columns (`manualRowFieldIds`) open as SINGLE-cell editors although the columns are PLM-locked for every other row —
    *  the workbench routes their patch to PATCH /records/:recordId/manual-fields. Both lists come from the workbench,
@@ -2302,7 +2304,7 @@ function onKeydown(e: KeyboardEvent) {
     const r = navRows[focusRow.value]
     const f = props.visibleFields[focusCol.value]
     if (r && f && isEditable(r.id, f)) {
-      if (isYjsCollabEnabled() && isYjsTextEligible(f, groupedRows.value ? null : r.id, r.data[f.id])) {
+      if (isYjsCollabEnabled() && isYjsTextEligible(f, props.disableCollaboration || groupedRows.value ? null : r.id, r.data[f.id])) {
         e.preventDefault()
         e.stopPropagation()
         yjsHandledCellKey.value = null

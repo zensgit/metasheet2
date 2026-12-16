@@ -55,6 +55,7 @@
     "packages/core-backend/src/routes/elearning-content.ts",
     "packages/core-backend/src/routes/elearning-credit.ts",
     "packages/core-backend/src/routes/elearning-enrollment.ts",
+    "packages/core-backend/src/routes/elearning-gradebook.ts",
     "packages/core-backend/src/routes/elearning-manual-grading-read.ts",
     "packages/core-backend/src/routes/elearning-manual-grading.ts",
     "packages/core-backend/src/routes/elearning-media-playback.ts",
@@ -962,6 +963,38 @@
       "kind": "require",
       "sourceHash": "ec1b5e508f2a26141daf046e892ce31788ecf435ef78a788b27fbfe09fa8fb80",
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
     },
     {
       "from": "scripts/ops/r88-v15-acceptance-db.cjs",

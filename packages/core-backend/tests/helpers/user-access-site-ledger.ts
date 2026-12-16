@@ -179,6 +179,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/PluginRbacProvisioningService.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/services/approval-instance-readability.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Bound stock-preparation actions lock the active viewer and their project organization membership FOR SHARE while verifying access.' },
   'packages/core-backend/src/services/approval-record-link-txn-auth.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/elearning-active-member.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Gradebook, grade collaboration and daily report sync check the active account and organization membership with FOR SHARE.' },
   'packages/core-backend/src/services/elearning-admin-access.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-analytics-export.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-audience-resolver.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },

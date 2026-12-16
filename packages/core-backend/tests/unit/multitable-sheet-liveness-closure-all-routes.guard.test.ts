@@ -1177,7 +1177,40 @@ function guardedYidaSettings(): Exemption {
   }
 }
 
+const privateGradeRoute: Exemption = {
+  reason: 'The gradebook dispatcher reads req.params.tableId for private grade workspaces only. '
+    + 'Those ids reference elearning_private_grade_tables within the current org, independent of multitable sheets.',
+  stillTrue: h => {
+    const workspace = readSource('services/elearning-grade-workspace.ts')
+    const sharing = readSource('services/elearning-grade-sharing.ts')
+    return h.code.includes('req.params.tableId ?? req.params.courseVersionId')
+      && workspace.includes('FROM elearning_private_grade_tables')
+      && workspace.includes('WHERE org_id = $1 AND owner_id = $2 AND id = $3')
+      && sharing.includes('FROM elearning_private_grade_tables t')
+      && sharing.includes('JOIN elearning_grade_table_members m ON m.org_id=t.org_id AND m.table_id=t.id')
+      && [h.code, workspace, sharing, readSource('services/elearning-gradebook.ts').replace('../multitable/xlsx-service', '')]
+        .every(source => !/\b(?:meta_sheets|meta_records|meta_bases|sheet_id|multitable)\b/.test(source))
+  },
+}
+
 const COVERED: Record<string, CoveredFile> = {
+  'routes/elearning-gradebook.ts': {
+    minHandlers: 11,
+    minInScope: 11,
+    exempt: {
+      'GET /api/elearning/admin/gradebook/courses': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/:courseVersionId': privateGradeRoute,
+      'POST /api/elearning/admin/gradebook/:courseVersionId/export': privateGradeRoute,
+      'POST /api/elearning/admin/gradebook/:courseVersionId/private-table': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/private-tables/:tableId': privateGradeRoute,
+      'PATCH /api/elearning/admin/gradebook/private-tables/:tableId': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/private-tables/:tableId/members': privateGradeRoute,
+      'PATCH /api/elearning/admin/gradebook/private-tables/:tableId/members': privateGradeRoute,
+      'GET /api/elearning/grade-tables': privateGradeRoute,
+      'GET /api/elearning/grade-tables/:tableId': privateGradeRoute,
+      'PATCH /api/elearning/grade-tables/:tableId': privateGradeRoute,
+    },
+  },
   [BATCH_ROUTES]: {
     minHandlers: 13,
     minInScope: 13,
