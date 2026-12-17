@@ -5,12 +5,13 @@
 | 核对点 | 依据 |
 | --- | --- |
 | 起点 | `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`，官方 v15 ZIP SHA-256 为 `3dbff22c21c50cdb8f11d6489b895f42a7db77f01d0d465ab87ad93e1c955b40` |
-| 新版应用 | `c83eaee65cc51f7dc252f3f9f8f6dbd6579a3bf1`。安装器和新版验收工具随包独立校验。以交付时单独提供的 ZIP SHA-256 核对整个包 |
+| 新版应用 | `24295c9a0e2873dfe37945b833eeda8ac1c1b050`。安装器和新版验收工具随包独立校验。以交付时单独提供的 ZIP SHA-256 核对整个包 |
+| #7282 | `1a79398632`，4c 静态核对批量确认授权、独立发送和后端逐项校验入口。检查本身不授权、不发送 |
 | #7260 | `ab1d46d9c`，前端 `sp-yida-reuse-save` 与后端 `/connections/from-initialized` |
 | #7261 | `dd0dc5936`，前端 `sp-target-send-approved`、后端 `createYidaTargetSettings`、目标配置与重试事件迁移 |
 | #7255 | `5c586980f`，原版三个验收程序和 `r88-v15-post-install-acceptance.md` 原样保留。原版只核验 v15，新版使用 `r88-yida-acceptance-readonly.mjs` |
 
-冻结版本包含同期主干改动，文末列出全部 23 项增量。保留原有逐项授权、一次发送已授权项的操作。批量一次确认授权由 #7279 单独跟进。后端新增的 `jpeg-js@0.4.4` 和许可文件随 `dist/node_modules` 交付，无需在现场联网安装依赖。
+冻结版本包含同期主干改动，文末列出全部 23 项增量。逐项授权仍可用，批量操作见随包的 [批量授权说明](yida-batch-confirmation.md)。本版使用表格勾选框选行，尚未包含 #7293 的面板独立选行。后端新增的 `jpeg-js@0.4.4` 和许可文件随 `dist/node_modules` 交付，无需在现场联网安装依赖。
 
 ## 1. 进入维护窗口并只读预检
 

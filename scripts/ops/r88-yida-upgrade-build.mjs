@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildBundle } from './metasheet-r88-test-build.mjs'
 import { copyNew, hashFile, verifyPackage } from './metasheet-r88-test-package.mjs'
 import { buildYidaAcceptance } from './r88-yida-acceptance-build.mjs'
-import { FROZEN_COMMIT, V15_MANIFEST_SHA256, V15_COMMIT } from './r88-yida-upgrade-contract.mjs'
+import { checkBatchAuthorization, FROZEN_COMMIT, V15_MANIFEST_SHA256, V15_COMMIT } from './r88-yida-upgrade-contract.mjs'
 
 const script = fileURLToPath(import.meta.url)
 const ops = path.dirname(script)
@@ -21,6 +21,7 @@ const required = [
   'ab1d46d9ccb25dd21ee5c595de6c8dc19d892df8',
   'dd0dc5936f5fd3710adbc10193472f1a48ce7bca',
   '5c586980f156f447ac39251440af0a12ca5c8602',
+  '1a79398632d512848a5de49ebd7591912813848f', // #7282 batch authorization
 ]
 
 function compile(temp) {
@@ -120,12 +121,14 @@ function inspect(files, payload, previous) {
     } else if (!files[name]) throw new Error('Unsupported v15 deletion: ' + name)
   }
   const js = names.filter(n => /^apps\/web\/dist\/assets\/.*\.js$/.test(n))
-  for (const marker of ['sp-yida-reuse-save', 'sp-target-send-approved']) {
-    if (!js.some(n => read(path.join(payload, n)).includes(marker))) throw new Error('Missing web code: ' + marker)
-  }
-  for (const [file, marker] of [['routes/integration-yida-owner.js', '/connections/from-initialized'],
+  const contains = (name, text) => Object.hasOwn(files, name) && read(path.join(payload, name)).includes(text)
+  const marker = text => js.some(name => contains(name, text))
+  if (!marker('sp-yida-reuse-save')) throw new Error('Missing web code: sp-yida-reuse-save')
+  const { batchWeb, batchBackend } = checkBatchAuthorization(marker, contains)
+  if (!batchWeb || !batchBackend) throw new Error('Missing batch authorization code (4c)')
+  for (const [file, key] of [['routes/integration-yida-owner.js', '/connections/from-initialized'],
     ['integration/yida-target-settings.js', 'createYidaTargetSettings']]) {
-    if (!read(path.join(payload, backend, 'dist/src', file)).includes(marker)) throw new Error('Missing backend code: ' + marker)
+    if (!contains(backend + '/dist/src/' + file, key)) throw new Error('Missing backend code: ' + key)
   }
 }
 
@@ -146,6 +149,9 @@ async function build(v15, out) {
     for (const name of ['r88-yida-switches.cjs', 'r88-v15-post-install-acceptance.md', 'r88-yida-upgrade.md']) {
       copyNew(path.join(repo, 'docs/operations', name), path.join(out, name))
     }
+    // Later versions describe independent row selection, absent from this frozen application.
+    const guide = 'yida-batch-confirmation.md'
+    fs.writeFileSync(path.join(out, guide), git('show', FROZEN_COMMIT + ':docs/operations/' + guide), { flag: 'wx' })
     // CommonJS resolution must also work if the archive is extracted inside an ESM project.
     fs.writeFileSync(path.join(out, 'package.json'), '{"type":"commonjs"}\n', { flag: 'wx' })
     const entry = path.join(out, installer)
