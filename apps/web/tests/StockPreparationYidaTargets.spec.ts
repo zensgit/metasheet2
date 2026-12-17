@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, h, nextTick, ref, shallowRef, type App } from 'vue'
 import StockPreparationYidaTargets from '../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import { approval, catalog, commandId, connection, draft, fields, id, initialized, list, observation,
   ok, preview, setting, submitted, token } from './fixtures/yidaTargetSettings'
@@ -8,9 +8,12 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   let app: App, root: HTMLDivElement
   const fetchSpy = vi.fn()
   const selectedIds = ref(['record1'])
+  const availableRows = shallowRef<{ id: string; label: string }[]>()
+  const visibleRows = [{ id: 'record1', label: '物料甲' }, { id: 'record2', label: '物料乙' }]
   beforeEach(() => {
     root = document.createElement('div'); document.body.append(root)
     selectedIds.value = ['record1']
+    availableRows.value = undefined
     localStorage.setItem('auth_token', token); vi.stubGlobal('fetch', fetchSpy); fetchSpy.mockReset()
   })
   afterEach(() => { app.unmount(); root.remove(); vi.unstubAllGlobals() })
@@ -31,8 +34,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     .map(([, req]) => JSON.parse(req.body))
   async function mount(options = {}) {
     fetchSpy.mockResolvedValueOnce(ok({ ...initialized, ...options }))
-    app = createApp(StockPreparationYidaTargets, { sheetId: 'sheet1', fields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
-      selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } })
+    app = createApp({ render: () => h(StockPreparationYidaTargets, { sheetId: 'sheet1', fields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
+      availableRows: availableRows.value, selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } }) })
     app.mount(root)
     await flush()
   }
@@ -67,11 +70,101 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
   it('permits settings without opening send, and hides editing without saved connections', async () => {
+    availableRows.value = visibleRows
     await open([1], [1], { sendEnabled: false, savedConnectionsEnabled: false })
+    expect(find('sp-source-toggle')).toBeNull()
     expect(find('sp-target-add')).toBeNull()
     expect(find('sp-target-edit-1')).toBeNull()
     expect(find('sp-target-preview')).toBeNull()
     expect(q('sp-target-pick-1').disabled).toBe(true)
+  })
+  it('lets an owner without grid selection select only visible rows without changing the grid or making requests', async () => {
+    selectedIds.value = []
+    availableRows.value = [...visibleRows, visibleRows[0]]
+    await open([1], [1], { savedConnectionsEnabled: false })
+    expect(q('sp-source-toggle').closest('details')?.open).toBe(true)
+    expect(document.querySelectorAll('[data-testid^="sp-source-row-"]')).toHaveLength(2)
+    const requests = fetchSpy.mock.calls.length
+    await click('sp-target-pick-1')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    await click('sp-source-row-record1')
+    expect(q('sp-source-all').indeterminate).toBe(true)
+    expect(q('sp-target-preview').textContent).toContain('1 条记录')
+    await click('sp-source-all')
+    expect(q('sp-target-preview').textContent).toContain('2 条记录')
+    await click('sp-source-all')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(requests)
+    expect(selectedIds.value).toEqual([])
+  })
+  it('intersects grid defaults with the current page, discarding panel overrides when reopened', async () => {
+    selectedIds.value = ['record2', 'offpage', 'record2']
+    availableRows.value = visibleRows
+    await open([1])
+    expect(q('sp-source-row-record2').checked).toBe(true)
+    expect(q('sp-target-dialog').textContent).not.toContain('offpage')
+    await click('sp-source-row-record2')
+    await click('sp-source-row-record1')
+    await prepare([1])
+    expect(sent('/target-settings/draft').map(i => i.recordId)).toEqual(['record1'])
+    expect(row(1).textContent).toContain('物料甲')
+    await click('sp-batch-all'); await click('sp-batch-review')
+    expect(find('sp-batch-final')).toBeTruthy()
+    await click('sp-source-row-record2')
+    expect(find('sp-batch-final')).toBeNull()
+    expect(find('sp-batch-counts')).toBeNull()
+    await click('sp-target-close')
+    fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(1)] }))
+    await click('sp-target-open')
+    expect(q('sp-source-row-record1').checked).toBe(false)
+    expect(q('sp-source-row-record2').checked).toBe(true)
+    expect(selectedIds.value).toEqual(['record2', 'offpage', 'record2'])
+    expect(sent('/approvals')).toEqual([])
+  })
+  it('drops the send list and old labels on a source refresh even when ids match', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await prepare([1]); await approve(1)
+    expect(q('sp-target-send-approved').disabled).toBe(false)
+    availableRows.value = [{ id: 'record1', label: 'record1' }]
+    await flush()
+    expect(q('sp-target-send-approved').disabled).toBe(true)
+    expect(find('sp-observe')).toBeNull()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(q('sp-source-row-record1').checked).toBe(false)
+    expect(sent('/submissions')).toEqual([])
+  })
+  it('cancels a pending preview when rows disappear without trapping the owner in the panel', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await click('sp-target-pick-1')
+    let finish!: (value: Response) => void
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    await click('sp-target-preview')
+    expect(q('sp-source-row-record1').disabled).toBe(true)
+    availableRows.value = []
+    await flush()
+    finish(ok({ matched: true, draft: draft(1) }))
+    await flush()
+    expect(find('sp-source-row-record1')).toBeNull()
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(q('sp-target-close').disabled).toBe(false)
+    expect(find('sp-batch-counts')).toBeNull()
+    expect(q('sp-target-dialog').textContent).toContain('本次清单已清除')
+    expect(sent('/previews')).toEqual([])
+  })
+  it('withholds row labels on a denied preview and hides the picker on a denied reload', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await click('sp-target-pick-1')
+    const denied = () => new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SHEET_SOURCE_DENIED' } }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } })
+    fetchSpy.mockResolvedValueOnce(denied())
+    await click('sp-target-preview')
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-dialog').textContent).toContain('物料乙')
+    fetchSpy.mockResolvedValueOnce(denied())
+    await click('sp-target-reload')
+    expect(find('sp-source-toggle')).toBeNull()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料乙')
   })
   it('registers B with a synthetic sample and saves the selected mapping only after explicit review', async () => {
     await open([1], [1])
@@ -268,6 +361,19 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     function denied(code: string, status = 409) {
       return new Response(JSON.stringify({ ok: false, error: { code } }), { status, headers: { 'Content-Type': 'application/json' } })
     }
+    it('uses the existing four-item review and explicit send for two independently selected records', async () => {
+      availableRows.value = visibleRows
+      selectedIds.value = []
+      await open([1, 2])
+      await click('sp-source-all')
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      grid.forEach(matched)
+      await click('sp-target-preview')
+      await click('sp-batch-all')
+      await confirm(grid)
+      await send(grid)
+      expect(selectedIds.value).toEqual([])
+    })
     async function arrange(filtered = false) {
       selectedIds.value = ['record1', 'record2']
       await open()

@@ -43,7 +43,7 @@ export function deliverySize(items: readonly YidaDelivery[]) {
   return `${rows} 行 · ${targets} 个目标 · ${items.length} 项`
 }
 
-function failure(item: YidaDelivery, error: unknown) {
+function markFailure(item: YidaDelivery, error: unknown) {
   const code = error instanceof YidaOwnerClientError ? error.code : ''
   // A lost read permission can also surface as a conflict or a masked submission
   // failure. A later grant lookup only proves metadata, never source readability.
@@ -82,9 +82,13 @@ function accept(item: YidaDelivery, result: YidaOwnerObservation) {
   item.grant = grant; item.observed = result; item.uncertain = false; item.retryChecked = false; item.excluded = undefined
 }
 
-export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boolean) => void) {
+export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boolean) => void, hideLabel: (id: string) => void) {
   const lifetime = new AbortController()
   const { signal } = lifetime
+  function failure(item: YidaDelivery, error: unknown) {
+    if (!signal.aborted) hideLabel(item.recordId)
+    return markFailure(item, error)
+  }
   const busy = ref(false)
   const progress = ref('')
   const active = shallowRef<YidaDelivery[]>([])

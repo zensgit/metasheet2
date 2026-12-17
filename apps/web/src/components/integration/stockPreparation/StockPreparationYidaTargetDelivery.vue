@@ -120,10 +120,10 @@ const props = defineProps<{
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
 }>()
-const emit = defineEmits<{ busy: [busy: boolean] }>()
+const emit = defineEmits<{ busy: [busy: boolean]; hideLabel: [recordId: string] }>()
 const { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
   current, eligible, observe, preview, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary } =
-  useYidaTargetDelivery(props, value => emit('busy', value))
+  useYidaTargetDelivery(props, value => emit('busy', value), id => emit('hideLabel', id))
 
 function allSelected(items: YidaDelivery[]) { return !!items.length && items.every(item => item.selected) }
 function partial(items: YidaDelivery[]) { return items.some(item => item.selected) && !allSelected(items) }

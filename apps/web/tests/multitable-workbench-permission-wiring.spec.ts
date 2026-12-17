@@ -48,6 +48,7 @@ vi.mock('../src/multitable/composables/useMultitableCommentRealtime', () => ({
 }))
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
+    hasPermission: (name: string) => name === 'integration:admin',
     getCurrentUserId: vi.fn().mockResolvedValue('user_1'),
     getAccessSnapshot: () => ({ userId: 'user_1', isAdmin: false, permissions: [] }),
     // useMultitableSheetPresence calls auth.getToken() unconditionally before opening the
@@ -60,7 +61,30 @@ vi.mock('../src/composables/useToast', () => ({
 }))
 
 // Stub heavy sub-components that aren't under test
-vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: stubComponent('MetaGridTable') }))
+vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
+  default: defineComponent({
+    inheritAttrs: false,
+    emits: ['selection-change'],
+    setup(_, { expose, emit, attrs }) {
+      expose({ displayedRecords: gridMock.displayedRecords })
+      return () => h('button', {
+        'data-test-grid': String(attrs['enable-multi-select']),
+        onClick: () => emit('selection-change', ['visible', 'collapsed', 'old-page']),
+      })
+    },
+  }),
+}))
+let yidaProps: { availableRows?: unknown; labels?: unknown; selectedIds?: unknown }
+vi.mock('../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue', () => ({
+  default: defineComponent({
+    inheritAttrs: false,
+    props: ['availableRows', 'selectedIds', 'labels'],
+    setup(props) {
+      yidaProps = props
+      return () => h('div', { 'data-test-yida': '' })
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubComponent('MetaFormView') }))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: stubComponent('MetaKanbanView') }))
 vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({ default: stubComponent('MetaGalleryView') }))
@@ -161,6 +185,7 @@ function createWorkbenchMock() {
 function createGridMock() {
   return {
     fields: ref(fields), rows: ref([]), loading: ref(false),
+    displayedRecords: ref([]), rowsMatchQuery: ref(true),
     currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }),
     visibleFields: ref(fields), sortRules: ref([]), filterRules: ref([]),
@@ -212,6 +237,57 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     if (container) container.remove()
     app = null; container = null
     vi.clearAllMocks()
+  })
+
+  it('limits YiDa choices to displayed readable rows independently of edit and delete rights', async () => {
+    const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
+    capsMock.canEditRecord.value = capsMock.canDeleteRecord.value = false
+    workbenchMock.capabilities.value.canEditRecord = workbenchMock.capabilities.value.canDeleteRecord = false
+    gridMock.fields.value = [...fields, { id: 'marker', property: { stockPreparation: { key: true } } }]
+    gridMock.rows.value = [
+      { id: 'visible', version: 1, data: { marker: 'secret', fld_1: 'Visible title', fld_2: 'Next' } },
+      { id: 'collapsed', version: 1, data: { fld_1: 'Collapsed title' } },
+    ]
+    gridMock.displayedRecords.value = [{ id: 'visible', version: 1 }, { id: 'old-page', version: 1 }]
+    app = createApp(MultitableWorkbench as Component)
+    app.mount(container!)
+    await flushUi()
+    const gridButton = container!.querySelector<HTMLButtonElement>('[data-test-grid]')!
+    expect(gridButton.dataset.testGrid).toBe('false')
+    const initial = yidaProps.availableRows
+    expect(initial).toEqual([{ id: 'visible', label: 'Visible title' }])
+    expect(yidaProps.selectedIds).toEqual([])
+    gridButton.click()
+    await nextTick()
+    expect(yidaProps.availableRows).toBe(initial)
+    expect(yidaProps.selectedIds).toEqual(['visible'])
+    gridMock.rows.value[0].version++
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([])
+    gridMock.displayedRecords.value[0].version++
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual(initial)
+    expect(yidaProps.availableRows).not.toBe(initial)
+    workbenchMock.fieldPermissions.value = { fld_1: { visible: false } }
+    await nextTick()
+    expect(yidaProps.labels).toEqual({ visible: 'Next' })
+    gridMock.fieldPermissions.value = { fld_2: { visible: false } }
+    await nextTick()
+    expect(yidaProps.labels).toEqual({ visible: 'visible' })
+    gridMock.rowsMatchQuery.value = false
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([])
+    expect(yidaProps.selectedIds).toEqual([])
+    gridMock.rowsMatchQuery.value = true
+    gridMock.viewPermission.value = { canAccess: false }
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([])
+    gridMock.viewPermission.value = { canAccess: true }
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([{ id: 'visible', label: 'visible' }])
+    workbenchMock.capabilities.value.canExport = false
+    await nextTick()
+    expect(container!.querySelector('[data-test-yida]')).toBeNull()
   })
 
   it('opens Access panel and loads field/view permission entries via client API', async () => {
