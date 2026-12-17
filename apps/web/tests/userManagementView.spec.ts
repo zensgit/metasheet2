@@ -3993,7 +3993,7 @@ describe('UserManagementView', () => {
     const PROFILE_PATH = '/api/admin/directory/local/member-profiles'
     const ADMISSION_PATH = '/api/admin/users/user-1/member-admission'
     const SERVER_TEXT = 'MKLOCALPROFILE private backend failure text'
-    const GENERIC_FAILURE = '补建本地目录档案失败，请稍后重试'
+    const GENERIC_FAILURE = '未能确认补建结果。请先点击「刷新准入状态」核对本地目录档案。'
     const DEFAULT_ORGANIZATIONS = {
       active: [{ orgId: 'default' }],
       hasTenantContext: true,
@@ -4429,6 +4429,30 @@ describe('UserManagementView', () => {
       expect(container!.textContent).toContain('本地目录档案 1')
     })
 
+    it('checks the saved profile on manual refresh after an incomplete receipt without resubmitting', async () => {
+      installLocalProfile({
+        departments: DEPARTMENTS,
+        respond: () => createJsonResponse({ ok: true, data: {} }),
+      })
+      await mountPage()
+      await chooseAndOpen()
+      const loadsBefore = admissionLoads()
+      confirmButton()!.click()
+      await waitForCondition(() => errorText() !== '')
+      expect(errorText()).toBe(GENERIC_FAILURE)
+      expect(admissionLoads()).toBe(loadsBefore)
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+
+      findButtonByText(container!, '刷新准入状态').click()
+      await waitForCondition(() => profilePanel() === null)
+      await flushUi()
+      expect(admissionLoads()).toBe(loadsBefore + 1)
+      expect(profileCalls).toHaveLength(1)
+      expect(container!.textContent).toContain('本地目录档案 · Alpha')
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+      expect(errorText()).toBe('')
+    })
+
     it('does not attach a department receipt to a different directory account in the refreshed details', async () => {
       installLocalProfile({
         departments: DEPARTMENTS,
@@ -4483,6 +4507,7 @@ describe('UserManagementView', () => {
 
     for (const [label, respond] of [
       ['a server failure', () => createJsonResponse({ ok: false, error: { message: SERVER_TEXT } }, 500)],
+      ['an unavailable response', () => createJsonResponse({ ok: false, error: { message: SERVER_TEXT } }, 503)],
       ['payload ok false', () => createJsonResponse({ ok: false, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'local-account-1' }, error: { message: SERVER_TEXT } })],
       ['a different local user', () => createJsonResponse({ ok: true, data: { localUserId: 'user-2', departmentId: 'dept-production-b', accountId: 'local-account-1' } })],
       ['a different department', () => createJsonResponse({ ok: true, data: { localUserId: 'user-1', departmentId: 'dept-quality', accountId: 'local-account-1' } })],

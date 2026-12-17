@@ -99,7 +99,7 @@ const emit = defineEmits<{
   completed: [receipt: { localUserId: string; department: string; accountId: string }]
 }>()
 
-const FAILURE_MESSAGE = '补建本地目录档案失败，请稍后重试'
+const FAILURE_MESSAGE = '未能确认补建结果。请先点击「刷新准入状态」核对本地目录档案。'
 const departmentField = ref<HTMLSelectElement>()
 const nextButton = ref<HTMLButtonElement>()
 const confirmation = ref<HTMLElement>()
