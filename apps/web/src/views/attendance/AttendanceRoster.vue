@@ -9,10 +9,10 @@
       </select></label>
       <button :disabled="saving">查询</button>
     </form>
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="notice" ref="feedback" role="status" tabindex="-1">{{ notice }}</p>
     <p v-if="loading">正在读取…</p>
     <template v-else-if="loaded">
-      <p>符合条件 {{ total }} 人</p>
+      <p ref="pageResult" tabindex="-1"><span v-if="total > size">第 {{ page }} 页 · </span>符合条件 {{ total }} 人</p>
       <div v-if="items.length" class="roster-table">
         <table>
           <thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>职能部门</th><th>操作</th></tr></thead>
@@ -72,6 +72,7 @@ const groupKey = (g: Group) => g.department === null ? 'none' : 'dept:' + g.depa
 const items = ref<Person[]>([]), groups = ref<Group[]>([])
 const keyword = ref(''), filter = ref('all'), page = ref(1), total = ref(0), size = ref(30)
 const notice = ref(''), loading = ref(false), loaded = ref(false), saving = ref(false)
+const pageResult = ref<HTMLElement | null>(null), feedback = ref<HTMLElement | null>(null)
 const editing = ref<Person | null>(null), draft = ref('')
 const base = '/api/attendance-admin/roster'
 let open = false, applied = '', version = 0
@@ -95,7 +96,7 @@ function rosterRequest() {
   }
   return { current, assertSession, sameSession }
 }
-async function load() {
+async function load(reason?: 'page') {
   version++
   const { current, assertSession } = rosterRequest()
   editing.value = null
@@ -118,9 +119,9 @@ async function load() {
     if (!current()) return
     groups.value = data.groups
     if (filter.value !== 'all' && !data.groups.some((g: Group) => groupKey(g) === filter.value)) {
-      filter.value = 'all'; page.value = 1; return void load()
+      filter.value = 'all'; page.value = 1; return void load(reason)
     }
-    if (page.value > 1 && !data.items.length) { page.value = 1; return void load() }
+    if (page.value > 1 && !data.items.length) { page.value = 1; return void load(reason) }
     items.value = data.items; total.value = data.total; size.value = data.pageSize; loaded.value = true
   } catch (e) {
     if (current()) {
@@ -128,9 +129,15 @@ async function load() {
       notice.value = e instanceof Error ? e.message : '读取失败，请重新查询。'
     }
   } finally { if (current()) loading.value = false }
+  if (reason !== 'page') return
+  await nextTick()
+  if (!current() || document.activeElement !== document.body) return
+  const result = loaded.value ? pageResult.value : feedback.value
+  result?.focus({ preventScroll: true })
+  result?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
 }
 function search() { applied = keyword.value; page.value = 1; notice.value = ''; void load() }
-function turn(delta: number) { page.value += delta; void load() }
+function turn(delta: number) { page.value += delta; void load('page') }
 async function edit(person: Person, event: Event) {
   const row = (event.currentTarget as HTMLElement).closest('tr')
   if (editing.value?.id !== person.id) {

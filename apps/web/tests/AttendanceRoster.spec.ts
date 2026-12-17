@@ -135,6 +135,52 @@ it.each([
   } finally { app.unmount() }
 })
 
+it.each(['next', 'emptyPage', 'failure', 'moved', 'newSearch'])('restores roster page focus only for the active turn: %s', async outcome => {
+  const read = (id: string) => Response.json({ ok: true, data: {
+    items: id ? [{ id, name: id, editable: true }] : [], total: id ? 2 : 0, pageSize: 1, groups: [],
+  } })
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  const fetch = vi.mocked(apiFetch).mockReset().mockResolvedValueOnce(read('甲'))
+    .mockReturnValueOnce(pending).mockResolvedValueOnce(read('丙'))
+  const root = document.body.appendChild(document.createElement('div'))
+  const app = createApp(AttendanceRoster)
+  app.mount(root)
+  try {
+    root.querySelector('details')!.open = true
+    await vi.waitFor(() => expect(root.querySelector('td')?.textContent).toBe('甲'))
+    expect(document.activeElement).toBe(document.body)
+    const next = root.querySelector<HTMLButtonElement>('nav button:last-child')!
+    next.focus()
+    next.click()
+    await nextTick()
+    expect(root.querySelector('nav')).toBeNull()
+    const input = root.querySelector('input')!
+    if (outcome === 'moved') input.focus()
+    if (outcome === 'newSearch') {
+      input.form!.dispatchEvent(new Event('submit'))
+      await vi.waitFor(() => expect(root.querySelector('td')?.textContent).toBe('丙'))
+    }
+    finish(outcome === 'failure' ? new Response(null, { status: 503 }) : read(outcome === 'emptyPage' ? '' : '乙'))
+    await pending
+    await nextTick()
+    await vi.waitFor(() => {
+      if (outcome === 'failure') {
+        expect(document.activeElement).toBe(root.querySelector('[role="status"]'))
+        expect(document.activeElement?.textContent).toBe('读取失败，请重新查询。')
+      } else {
+        const fallback = outcome === 'emptyPage' || outcome === 'newSearch'
+        expect(root.querySelector('td')?.textContent).toBe(fallback ? '丙' : '乙')
+        if (outcome === 'moved') expect(document.activeElement).toBe(input)
+        else if (outcome === 'newSearch') expect(document.activeElement).toBe(document.body)
+        else expect(document.activeElement?.textContent).toBe(`第 ${fallback ? 1 : 2} 页 · 符合条件 2 人`)
+      }
+    })
+    expect(fetch.mock.calls.map(([url]) => new URL(String(url), location.href).searchParams.get('page')))
+      .toEqual(outcome === 'emptyPage' || outcome === 'newSearch' ? ['1', '2', '1'] : ['1', '2'])
+  } finally { app.unmount(); root.remove() }
+})
+
 it('keeps the original employee and draft locked until the department save returns', async () => {
   const fetch = vi.mocked(apiFetch).mockReset()
   let finish!: (value: Response) => void
