@@ -55,6 +55,7 @@
     "packages/core-backend/src/routes/elearning-content.ts",
     "packages/core-backend/src/routes/elearning-credit.ts",
     "packages/core-backend/src/routes/elearning-enrollment.ts",
+    "packages/core-backend/src/routes/elearning-gradebook.ts",
     "packages/core-backend/src/routes/elearning-manual-grading-read.ts",
     "packages/core-backend/src/routes/elearning-manual-grading.ts",
     "packages/core-backend/src/routes/elearning-media-playback.ts",
@@ -964,6 +965,38 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
       "from": "scripts/ops/r88-v15-acceptance-db.cjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
@@ -986,6 +1019,14 @@
       "kind": "dynamic-import",
       "sourceHash": "e5938ba1fd29836c85f3ae4e93daf7889cfa964b3b0096c40433af8ca4b4cb2a",
       "review": "The standalone acceptance command loads the v15 installer from the operator-selected trusted bundle. This import precedes its own package checks, so operators must independently verify the bundle source."
+    },
+    {
+      "from": "scripts/ops/r88-yida-upgrade-build.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "308fee2907e9322f73839fee517546a7cae9c51ad2043d5b4e6cc43005da6500",
+      "review": "The offline builder imports only the metasheet-r88-test-package.mjs entry it just generated in a new bundle directory from the pinned installer template. It calls verifyPackage on the compiled payload. The build output directory must be trusted."
     },
     {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",

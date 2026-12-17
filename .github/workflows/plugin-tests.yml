@@ -1280,6 +1280,7 @@ jobs:
             tests/unit/elearning-learner-courses.test.ts \
             tests/unit/elearning-learning-profile.test.ts \
             tests/unit/elearning-manual-grading-migration-contract.test.ts \
+            tests/unit/elearning-gradebook-routes.test.ts \
             tests/unit/elearning-manual-grading-read-routes.test.ts \
             tests/unit/elearning-manual-grading-read.test.ts \
             tests/unit/elearning-manual-grading-routes.test.ts \

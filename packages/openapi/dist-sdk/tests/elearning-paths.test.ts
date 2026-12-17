@@ -446,6 +446,240 @@ describe('elearning V0.1 OpenAPI paths', () => {
     >().toEqualTypeOf<AnalyticsExportResult>()
   })
 
+  it('limits gradebook rows to submitted scores and keeps XLSX separate from aggregates', () => {
+    const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
+    const schemas = doc.components.schemas
+    const base = '/api/elearning/admin/gradebook'
+    const version = base + '/{courseVersionId}'
+    const projection = '/api/elearning/admin/analytics/departments/{departmentId}/daily/{statsDate}/multitable'
+    const download = doc.paths[version + '/export']?.post
+    const sync = doc.paths[projection]?.post
+    for (const route of [doc.paths[base + '/courses']?.get, doc.paths[version]?.get, download, sync]) {
+      expect(route?.security).toEqual([{ bearerAuth: [] }])
+      expect(route?.responses['403']).toEqual({ $ref: '#/components/responses/ElearningError' })
+    }
+    expect(jsonSchemaAt(doc, base + '/courses', 'get', '200'))
+      .toEqual({ $ref: '#/components/schemas/ElearningGradebookCourses' })
+    expect(jsonSchemaAt(doc, version, 'get', '200'))
+      .toEqual({ $ref: '#/components/schemas/ElearningGradebookResult' })
+    expect(schemas.ElearningGradebookResult.properties.items)
+      .toEqual({ $ref: '#/components/schemas/ElearningGradebookItems' })
+    expect(schemas.ElearningGradebookItems.maxItems).toBe(5000)
+    expect(download.requestBody).toBeUndefined()
+    expect(download.responses['200'].content).toEqual({
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+        schema: { type: 'string', format: 'binary' },
+      },
+    })
+    expect(sync.requestBody.content['application/json'].schema)
+      .toEqual({ $ref: '#/components/schemas/ElearningEmptyObject' })
+    expect(jsonSchemaAt(doc, projection, 'post', '200'))
+      .toEqual({ $ref: '#/components/schemas/ElearningDailyProjectionResult' })
+    const courses = schemas.ElearningGradebookCourses
+    expect(courses.required).toEqual(['items'])
+    expect(courses.properties.revocable).toEqual({
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['courseVersionId', 'title', 'version', 'privateTableId'],
+        properties: {
+          courseVersionId: { $ref: '#/components/schemas/ElearningUuid' },
+          title: { type: 'string' },
+          version: { type: 'integer', minimum: 1 },
+          privateTableId: { $ref: '#/components/schemas/ElearningUuid' },
+        },
+      },
+    })
+    const course = courses.properties.items.items
+    const row = schemas.ElearningGradebookItems.items
+    for (const [schema, fields] of [
+      [course, ['courseVersionId', 'title', 'version', 'attemptCount', 'privateTableId']],
+      [row, ['learnerName', 'examTitle', 'attemptNo', 'submittedAt', 'autoScore', 'manualScore',
+        'earnedScore', 'paperMaxScore', 'status', 'passed']],
+      [schemas.ElearningDailyProjectionResult, ['outcome', 'baseId', 'sheetId', 'suppressed']],
+    ] as const) {
+      expect(schema.additionalProperties).toBe(false)
+      expect(Object.keys(schema.properties).sort()).toEqual([...fields].sort())
+      expect([...schema.required].sort()).toEqual([...fields].sort())
+    }
+    expect(row.properties.status.enum).toEqual(['graded', 'awaiting_manual'])
+    for (const field of ['manualScore', 'earnedScore', 'paperMaxScore', 'passed']) {
+      expect(row.properties[field].nullable).toBe(true)
+    }
+  })
+
+  it('keeps private gradebook results scoped to attempts and teacher-owned columns', () => {
+    const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
+    const schemas = doc.components.schemas
+    const create = '/api/elearning/admin/gradebook/{courseVersionId}/private-table'
+    const read = '/api/elearning/admin/gradebook/private-tables/{tableId}'
+    const uuid = { $ref: '#/components/schemas/ElearningUuid' }
+    for (const [route, name] of [[doc.paths[create]?.post, 'courseVersionId'], [doc.paths[read]?.get, 'tableId']]) {
+      expect(route?.security).toEqual([{ bearerAuth: [] }])
+      expect(route.parameters).toEqual([{ in: 'path', name, required: true, schema: uuid }])
+      expect(route.requestBody).toBeUndefined()
+      expect(Object.keys(route.responses).sort()).toEqual(['200', '400', '401', '403', '404', '413', '500'])
+      expect(route.responses['404']).toEqual({ $ref: '#/components/responses/ElearningError' })
+    }
+    expect(jsonSchemaAt(doc, create, 'post', '200'))
+      .toEqual({ $ref: '#/components/schemas/ElearningPrivateGradebookReference' })
+    expect(jsonSchemaAt(doc, read, 'get', '200'))
+      .toEqual({ $ref: '#/components/schemas/ElearningPrivateGradebookResult' })
+    expect(schemas.ElearningGradebookCourses.properties.items.items.properties.privateTableId)
+      .toMatchObject({ type: 'string', format: 'uuid', nullable: true })
+    expect(schemas.ElearningPrivateGradebookReference).toEqual({
+      type: 'object', additionalProperties: false, required: ['tableId'], properties: { tableId: uuid },
+    })
+    const result = schemas.ElearningPrivateGradebookResult
+    expect(result.additionalProperties).toBe(false)
+    expect(result.required).toEqual(['courseVersionId', 'revision', 'columns', 'items'])
+    expect(Object.keys(result.properties)).toEqual(result.required)
+    expect(result.properties.courseVersionId).toEqual(uuid)
+    expect(result.properties.revision).toEqual({ type: 'integer', minimum: 0 })
+    expect(result.properties.columns).toEqual({
+      type: 'array', maxItems: 20, items: { $ref: '#/components/schemas/ElearningPrivateGradebookColumn' },
+    })
+    const source = schemas.ElearningGradebookItems.items
+    expect(result.properties.items).toEqual({
+      type: 'array', maxItems: 5000, items: {
+        type: 'object', additionalProperties: false,
+        required: [...source.required, 'attemptId', 'cells'],
+        properties: {
+          ...source.properties, attemptId: uuid,
+          cells: {
+            type: 'object', maxProperties: 20,
+            additionalProperties: { $ref: '#/components/schemas/ElearningPrivateGradebookCell' },
+          },
+        },
+      },
+    })
+  })
+
+  it('limits private table edits to versioned custom columns and individual cells', () => {
+    const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
+    const schemas = doc.components.schemas
+    const path = '/api/elearning/admin/gradebook/private-tables/{tableId}'
+    const { get, patch } = doc.paths[path]
+    expect(Object.keys(doc.paths[path]).sort()).toEqual(['get', 'patch'])
+    expect(patch.security).toEqual([{ bearerAuth: [] }])
+    expect(patch.parameters).toEqual(get.parameters)
+    expect(patch.requestBody).toEqual({
+      required: true, content: { 'application/json': {
+        schema: { $ref: '#/components/schemas/ElearningPrivateGradebookChange' },
+      } },
+    })
+    expect(jsonSchemaAt(doc, path, 'patch', '200')).toEqual(jsonSchemaAt(doc, path, 'get', '200'))
+    expect(Object.keys(patch.responses).sort()).toEqual(['200', '400', '401', '403', '404', '409', '413', '422', '500'])
+    for (const code of ['400', '403', '404', '409', '422']) {
+      expect(patch.responses[code]).toEqual({ $ref: '#/components/responses/ElearningError' })
+    }
+    const uuid = { $ref: '#/components/schemas/ElearningUuid' }
+    const revision = { type: 'integer', minimum: 0, maximum: 2147483646 }
+    const name = { type: 'string', minLength: 1, maxLength: 40 }
+    const expression = { type: 'string', minLength: 1, maxLength: 300 }
+    const plain = { type: 'string', enum: ['text', 'number'] }
+    const formula = { type: 'string', enum: ['formula'] }
+    const closed = (properties: Record<string, unknown>) => ({
+      type: 'object', additionalProperties: false, required: Object.keys(properties), properties,
+    })
+    expect(schemas.ElearningPrivateGradebookColumn.oneOf).toEqual([
+      closed({ id: uuid, name, type: plain }),
+      closed({ id: uuid, name, type: formula, expression }),
+    ])
+    const add = { type: 'string', enum: ['addColumn'] }
+    expect(schemas.ElearningPrivateGradebookChange.oneOf).toEqual([
+      closed({ revision, op: add, name, type: plain }),
+      closed({ revision, op: add, name, type: formula, expression }),
+      closed({
+        revision, op: { type: 'string', enum: ['setCell'] }, attemptId: uuid,
+        columnId: uuid, value: { oneOf: [
+          { type: 'string', maxLength: 500, nullable: true, pattern: '^[^\\x00]*$' },
+          { type: 'number', minimum: -9007199254740991, maximum: 9007199254740991 },
+        ] },
+      }),
+      closed({ revision, op: { type: 'string', enum: ['removeColumn'] }, columnId: uuid }),
+    ])
+    expect(schemas.ElearningPrivateGradebookCell.oneOf).toEqual([
+      { type: 'string', maxLength: 500, nullable: true }, { type: 'number' },
+    ])
+    type Routes = paths[typeof path]
+    expectTypeOf<Routes['patch']['responses'][200]['content']['application/json']>()
+      .toEqualTypeOf<Routes['get']['responses'][200]['content']['application/json']>()
+    expectTypeOf<Routes['patch']['requestBody']['content']['application/json']>().toEqualTypeOf<
+      | { revision: number; op: 'addColumn'; name: string; type: 'text' | 'number' }
+      | { revision: number; op: 'addColumn'; name: string; type: 'formula'; expression: string }
+      | { revision: number; op: 'setCell'; attemptId: string; columnId: string; value: string | number | null }
+      | { revision: number; op: 'removeColumn'; columnId: string }
+    >()
+  })
+
+  it('keeps table membership owner-managed and restricts invited editors to setCell', () => {
+    const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
+    const schemas = doc.components.schemas
+    const members = '/api/elearning/admin/gradebook/private-tables/{tableId}/members'
+    const list = '/api/elearning/grade-tables'
+    const shared = '/api/elearning/grade-tables/{tableId}'
+    const uuid = { $ref: '#/components/schemas/ElearningUuid' }
+    const common = ['200', '400', '401', '403', '404', '500']
+    for (const [path, response, change] of [
+      [members, 'ElearningGradeTableMembers', 'ElearningGradeTableMemberChange'],
+      [list, 'ElearningSharedGradeTables', null],
+      [shared, 'ElearningSharedGradeTable', 'ElearningSharedGradeCellChange'],
+    ] as const) {
+      expect(Object.keys(doc.paths[path]).sort()).toEqual(change ? ['get', 'patch'] : ['get'])
+      for (const method of Object.keys(doc.paths[path])) {
+        const operation = doc.paths[path][method]
+        expect(operation.security).toEqual([{ bearerAuth: [] }])
+        expect(operation.parameters).toEqual(path === list ? undefined
+          : [{ in: 'path', name: 'tableId', required: true, schema: uuid }])
+        const statuses = [...common]
+        if (path === shared) statuses.push('413')
+        if (method === 'patch') {
+          statuses.push('409')
+          if (path === members) statuses.push('422')
+          expect(operation.requestBody).toEqual({
+            required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/' + change } } },
+          })
+        } else expect(operation.requestBody).toBeUndefined()
+        expect(Object.keys(operation.responses).sort()).toEqual(statuses.sort())
+        expect(jsonSchemaAt(doc, path, method, '200')).toEqual({ $ref: '#/components/schemas/' + response })
+      }
+    }
+    const closed = (properties: Record<string, unknown>) => ({
+      type: 'object', additionalProperties: false, required: Object.keys(properties), properties,
+    })
+    const role = { type: 'string', enum: ['viewer', 'editor'] }
+    const userId = { type: 'string', minLength: 1, maxLength: 256 }
+    const name = { type: 'string', minLength: 1 }
+    expect(schemas.ElearningGradeTableMembers).toEqual(closed({
+      revision: { type: 'integer', minimum: 0 },
+      members: { type: 'array', items: {
+        ...closed({ userId, name, role }),
+        properties: { userId, name, role, department: { type: 'string', minLength: 1 } },
+      } },
+    }))
+    expect(schemas.ElearningGradeTableMemberChange).toEqual(closed({
+      revision: { type: 'integer', minimum: 0, maximum: 2147483646 },
+      userId, role: { type: 'string', enum: ['viewer', 'editor', 'revoke'] },
+    }))
+    expect(schemas.ElearningSharedGradeTables).toEqual(closed({
+      items: { type: 'array', items: closed({
+        tableId: uuid, courseVersionId: uuid, title: name, version: { type: 'integer', minimum: 1 },
+        ownerName: name, role,
+      }) },
+    }))
+    expect(schemas.ElearningSharedGradeTable).toEqual(closed({
+      role, table: { $ref: '#/components/schemas/ElearningPrivateGradebookResult' },
+    }))
+    expect(schemas.ElearningSharedGradeCellChange).toEqual(schemas.ElearningPrivateGradebookChange.oneOf[2])
+    expectTypeOf<paths[typeof shared]['patch']['requestBody']['content']['application/json']>().toEqualTypeOf<{
+      revision: number; op: 'setCell'; attemptId: string; columnId: string; value: string | number | null
+    }>()
+    expectTypeOf<paths[typeof members]['patch']['requestBody']['content']['application/json']>().toEqualTypeOf<{
+      revision: number; userId: string; role: 'viewer' | 'editor' | 'revoke'
+    }>()
+  })
+
   it('keeps aggregate export commands and status results closed and values-free', () => {
     expectTypeOf<AnalyticsExportCreateRequest>().toEqualTypeOf<{
       requestId: string
