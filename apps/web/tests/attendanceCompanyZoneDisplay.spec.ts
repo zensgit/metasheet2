@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest'
+import {
+  companyZoneDegradedHint,
+  companyZoneFromCurrentContext,
+  companyZoneFromDefaultRule,
+  companyZoneFromRulesMe,
+  companyZonePageHint,
+  deviceLocalLine,
+  formatCompanyInstant,
+  formatDeviceInstant,
+  offsetsDiffer,
+  zoneSecondaryLine,
+} from '../src/views/attendance/attendanceCompanyZoneDisplay'
+import { parseAttendanceCurrentTimeContext } from '../src/views/attendance/attendanceCurrentTimeContext'
+
+const FORBIDDEN = /utc|gmt/i
+
+function context(zone: string, source = 'system_default', mode = 'default_only') {
+  return {
+    resolvedForInstant: '2026-12-13T01:00:00.000Z',
+    effectiveTimezone: zone,
+    timezoneSource: source,
+    mode,
+    policyVersion: 1,
+    referenceId: 'rule-a',
+    version: 1,
+    currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date('2026-12-13T01:00:00.000Z')),
+    nextEffectiveBoundary: null,
+  }
+}
+
+describe('company zone sources', () => {
+  it('takes only a system_default context as the company zone', () => {
+    expect(companyZoneFromCurrentContext(parseAttendanceCurrentTimeContext(context('Asia/Shanghai')))).toBe('Asia/Shanghai')
+    expect(companyZoneFromCurrentContext(parseAttendanceCurrentTimeContext(context('Asia/Tokyo', 'trip', 'multi_timezone')))).toBeNull()
+    expect(companyZoneFromCurrentContext(null)).toBeNull()
+  })
+
+  it('reads rules/me data and refuses an organization mismatch', () => {
+    const data = { orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }
+    expect(companyZoneFromRulesMe(data)).toBe('Asia/Shanghai')
+    expect(companyZoneFromRulesMe(data, 'org-a')).toBe('Asia/Shanghai')
+    expect(companyZoneFromRulesMe(data, 'org-b')).toBeNull()
+    expect(companyZoneFromRulesMe(data, '')).toBeNull()
+    expect(companyZoneFromRulesMe(data, null)).toBeNull()
+    expect(companyZoneFromRulesMe({ orgId: 'org-a', attendanceTimeContext: { effectiveTimezone: 'Asia/Shanghai' } })).toBeNull()
+    expect(companyZoneFromRulesMe(null)).toBeNull()
+  })
+
+  it('accepts a default rule only when it is this organization\'s own saved rule with a real zone', () => {
+    expect(companyZoneFromDefaultRule({ id: 'r', orgId: 'org-a', timezone: 'Asia/Shanghai' }, 'org-a')).toBe('Asia/Shanghai')
+    expect(companyZoneFromDefaultRule({ id: 'r', orgId: 'org-x', timezone: 'Asia/Shanghai' }, 'org-a')).toBeNull()
+    expect(companyZoneFromDefaultRule({ timezone: 'UTC' }, 'org-a')).toBeNull()
+    expect(companyZoneFromDefaultRule({ id: 'r', orgId: 'org-a', timezone: 'UTC' }, 'org-a')).toBeNull()
+    expect(companyZoneFromDefaultRule({ id: 'r', orgId: 'org-a', timezone: 'Asia/Shanghai' }, '')).toBeNull()
+  })
+})
+
+describe('offset comparison', () => {
+  const winter = new Date('2026-12-13T01:00:00Z')
+  it('compares offsets, not ids', () => {
+    expect(offsetsDiffer('Asia/Taipei', 'Asia/Shanghai', winter)).toBe(false)
+    expect(offsetsDiffer('Asia/Tokyo', 'Asia/Shanghai', winter)).toBe(true)
+    expect(offsetsDiffer('Europe/London', 'UTC', winter)).toBe(false)
+    expect(offsetsDiffer('Europe/London', 'UTC', new Date('2026-07-01T12:00:00Z'))).toBe(true)
+    expect(offsetsDiffer('invalid/zone', 'Asia/Shanghai', winter)).toBe(false)
+    expect(offsetsDiffer(null, 'Asia/Shanghai', winter)).toBe(false)
+  })
+
+  it('follows New York across both 2026 DST changes', () => {
+    // Bogota stays -05:00; New York is -05:00 before 2026-03-08 07:00Z and from 2026-11-01 06:00Z.
+    expect(offsetsDiffer('America/New_York', 'America/Bogota', new Date('2026-03-08T06:59:00Z'))).toBe(false)
+    expect(offsetsDiffer('America/New_York', 'America/Bogota', new Date('2026-03-08T07:00:00Z'))).toBe(true)
+    expect(offsetsDiffer('America/New_York', 'America/Bogota', new Date('2026-11-01T05:59:00Z'))).toBe(true)
+    expect(offsetsDiffer('America/New_York', 'America/Bogota', new Date('2026-11-01T06:00:00Z'))).toBe(false)
+  })
+})
+
+describe('company instants and secondary lines', () => {
+  const value = '2026-12-13T01:00:00.000Z'
+  it('formats the company instant with the offset-first label', () => {
+    expect(formatCompanyInstant(value, 'zh-CN', 'Asia/Shanghai')).toBe('2026/12/13 09:00:00 (+08:00 · 北京)')
+    expect(formatCompanyInstant(value, 'en-US', 'Asia/Shanghai')).toBe('12/13/2026, 9:00:00 AM (+08:00 · Asia/Shanghai)')
+    expect(formatCompanyInstant(value, 'zh-CN', 'UTC')).toBe('2026/12/13 01:00:00 (+00:00)')
+    expect(formatCompanyInstant(value, 'zh-CN', null)).toBeNull()
+    expect(formatCompanyInstant('not-a-date', 'zh-CN', 'Asia/Shanghai')).toBeNull()
+  })
+
+  it('adds the own-zone line only when its offset differs', () => {
+    expect(zoneSecondaryLine(value, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 10:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryLine(value, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false)).toBe('Attendance timezone: 12/13/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)')
+    expect(zoneSecondaryLine(value, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true, 'destination')).toBe('目的地时间 2026/12/13 10:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryLine(value, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false, 'destination')).toBe('Destination time: 12/13/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)')
+    expect(zoneSecondaryLine(value, 'zh-CN', 'Asia/Taipei', 'Asia/Shanghai', true)).toBeNull()
+    expect(zoneSecondaryLine(value, 'zh-CN', 'Asia/Shanghai', 'Asia/Shanghai', true)).toBeNull()
+    expect(zoneSecondaryLine(value, 'zh-CN', 'Asia/Tokyo', null, true)).toBeNull()
+    expect(zoneSecondaryLine(value, 'zh-CN', null, 'Asia/Shanghai', true)).toBeNull()
+    expect(zoneSecondaryLine(value, 'zh-CN', 'UTC', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 01:00:00（+00:00）')
+  })
+
+  it('shows a crossed date in the own zone', () => {
+    expect(zoneSecondaryLine('2026-12-13T15:30:00.000Z', 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true))
+      .toBe('考勤时区 2026/12/14 00:30:00（+09:00 · 东京）')
+  })
+})
+
+describe('device-local line', () => {
+  const now = new Date('2026-12-13T00:05:00Z')
+  it('shows the device time with the place, only when the offset differs', () => {
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Tokyo', true)).toBe('当地 09:05（东京）')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Tokyo', false)).toBe('Local 09:05 (Asia/Tokyo)')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Taipei', true)).toBeNull()
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Shanghai', true)).toBeNull()
+    expect(deviceLocalLine(now, null, 'Asia/Tokyo', true)).toBeNull()
+    expect(deviceLocalLine(now, 'Asia/Shanghai', null, true)).toBeNull()
+  })
+
+  it('shows only the offset for a device zone without a place', () => {
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Etc/GMT-9', true)).toBe('当地 09:05（+09:00）')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'UTC', false)).toBe('Local 00:05 (+00:00)')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Etc/UTC', true)).toBe('当地 00:05（+00:00）')
+  })
+
+  it('adds the month and day when the device date differs from the company date', () => {
+    expect(deviceLocalLine(new Date('2026-12-13T15:30:00Z'), 'Asia/Shanghai', 'Asia/Tokyo', true)).toBe('当地 12-14 00:30（东京）')
+    expect(deviceLocalLine(new Date('2026-12-13T02:00:00Z'), 'Asia/Shanghai', 'America/New_York', true)).toBe('当地 12-12 21:00（纽约）')
+  })
+
+  it('follows DST in the device zone', () => {
+    // Company Bogota (-05:00): New York matches it in winter and differs in summer.
+    expect(deviceLocalLine(new Date('2026-03-08T06:30:00Z'), 'America/Bogota', 'America/New_York', true)).toBeNull()
+    expect(deviceLocalLine(new Date('2026-03-08T07:30:00Z'), 'America/Bogota', 'America/New_York', true)).toBe('当地 03:30（纽约）')
+    expect(deviceLocalLine(new Date('2026-11-01T05:30:00Z'), 'America/Bogota', 'America/New_York', true)).toBe('当地 01:30（纽约）')
+    expect(deviceLocalLine(new Date('2026-11-01T06:30:00Z'), 'America/Bogota', 'America/New_York', true)).toBeNull()
+  })
+})
+
+describe('page hints', () => {
+  const at = new Date('2026-12-13T01:00:00Z')
+  it('states the company zone, or that it could not be read', () => {
+    expect(companyZonePageHint('Asia/Shanghai', at, true)).toBe('以下时间为公司时区 +08:00 · 北京')
+    expect(companyZonePageHint('Asia/Shanghai', at, false)).toBe('Times below are in the company timezone: +08:00 · Asia/Shanghai')
+    expect(companyZonePageHint('UTC', at, true)).toBe('以下时间为公司时区 +00:00')
+    expect(companyZonePageHint(null, at, true)).toBe('公司时区未能读取，以下时间按各记录的考勤时区显示')
+    expect(companyZonePageHint(null, at, false)).toBe("The company timezone could not be read. Times below use each record's attendance timezone.")
+    expect(companyZoneDegradedHint(true)).toBe('公司时区未能读取，以下时间按本机时区显示')
+    expect(companyZoneDegradedHint(false)).toBe("The company timezone could not be read. Times below use this device's timezone.")
+  })
+})
+
+describe('no UTC or GMT letters', () => {
+  const zones = ['UTC', 'Etc/UTC', 'GMT', 'Etc/GMT-9', 'Asia/Shanghai', 'Asia/Tokyo', 'America/New_York']
+  const instants = ['2026-03-08T07:30:00.000Z', '2026-12-13T01:00:00.000Z']
+  it('keeps every output free of the letters, in zh and en, as company and device zone', () => {
+    const outputs: string[] = []
+    for (const company of zones) {
+      for (const device of zones) {
+        for (const value of instants) {
+          for (const isZh of [true, false]) {
+            const locale = isZh ? 'zh-CN' : 'en-US'
+            outputs.push(
+              formatCompanyInstant(value, locale, company) ?? '',
+              formatDeviceInstant(value, locale, device) ?? '',
+              zoneSecondaryLine(value, locale, device, company, isZh) ?? '',
+              zoneSecondaryLine(value, locale, device, company, isZh, 'destination') ?? '',
+              deviceLocalLine(new Date(value), company, device, isZh) ?? '',
+              companyZonePageHint(company, new Date(value), isZh),
+            )
+          }
+        }
+      }
+    }
+    expect(outputs.filter(text => FORBIDDEN.test(text))).toEqual([])
+    expect(outputs.some(text => text.includes('当地'))).toBe(true)
+    expect(outputs.some(text => text.includes('Local'))).toBe(true)
+  })
+})
