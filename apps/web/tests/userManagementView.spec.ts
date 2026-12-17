@@ -8967,7 +8967,12 @@ describe('UserManagementView authorization handlers', () => {
     expect(postCalls()).toHaveLength(1)
   })
 
-  it.each(['normal', 'pending send', 'pending list'])('isolates a resent invitation from a new form (%s)', async phase => {
+  it.each(['resend', 'revoke'].flatMap(action =>
+    ['normal', 'error', 'pending send', 'pending error', 'pending list'].map(phase => ({ action, phase })),
+  ))('isolates the invitation $action result from a new form ($phase)', async ({ action, phase }) => {
+    const success = action === 'resend' ? '邀请已重发' : '邀请已撤销'
+    const failed = phase === 'pending error' || phase === 'error'
+    const overlap = phase.startsWith('pending')
     install()
     const base = apiFetchMock.getMockImplementation()!
     let finish!: () => void
@@ -8985,9 +8990,11 @@ describe('UserManagementView authorization handlers', () => {
         }
         return createJsonResponse({ ok: true, data: { items: [record] } })
       }
-      if (path !== '/api/admin/invites/prior/resend') return base(input, init)
+      if (path !== `/api/admin/invites/prior/${action}`) return base(input, init)
       sent++
-      if (phase === 'pending send') await pending
+      if (phase !== 'pending list') await pending
+      if (failed) return createJsonResponse({ ok: false, error: { message: '原邀请操作失败' } }, 503)
+      if (action === 'revoke') return createJsonResponse({ ok: true, data: { item: { ...record, status: 'revoked' } } })
       return createJsonResponse({ ok: true, data: { onboarding: {
         inviteMessage: 'Prior recipient', acceptInviteUrl: 'https://example.test/welcome',
       } } })
@@ -8996,11 +9003,12 @@ describe('UserManagementView authorization handlers', () => {
     root.querySelector<HTMLButtonElement>('[data-testid="pending-invites-tab"]')!.click()
     await flushUi()
     const initial = reads
-    findButtonByText(root, '重发邀请').click()
+    const trigger = findButtonByText(root, action === 'resend' ? '重发邀请' : '撤销邀请')
+    trigger.click()
     await flushUi()
     expect(sent).toBe(1)
     const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
-    if (phase !== 'normal') {
+    if (overlap) {
       findButtonByText(root, '邀请用户').click()
       await flushUi()
       const note = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!
@@ -9009,16 +9017,18 @@ describe('UserManagementView authorization handlers', () => {
     }
     if (phase === 'pending list') expect(reads).toBeGreaterThan(initial)
     finish()
-    await waitForCondition(() => reads > initial)
+    await waitForCondition(() => !trigger.disabled)
+    expect(reads - initial).toBe(failed ? 0 : 1)
     await flushUi()
-    if (phase !== 'normal') {
+    if (overlap) {
       expect(panel.textContent).not.toContain('Prior recipient')
-      expect(panel.textContent).not.toContain('邀请已重发')
+      expect(panel.textContent).not.toContain(success)
+      expect(panel.textContent).not.toContain('原邀请操作失败')
       expect(panel.textContent).not.toContain('先前列表刷新失败')
       expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!.value).toBe('下一位的附言')
     } else {
-      expect(root.textContent).toContain('邀请已重发')
-      expect(root.querySelector('.user-admin__invite-list a')?.getAttribute('href')).toBe('https://example.test/welcome?token=sample')
+      expect(root.textContent).toContain(failed ? '原邀请操作失败' : success)
+      if (action === 'resend' && !failed) expect(root.querySelector('.user-admin__invite-list a')?.getAttribute('href')).toBe('https://example.test/welcome?token=sample')
     }
   })
 

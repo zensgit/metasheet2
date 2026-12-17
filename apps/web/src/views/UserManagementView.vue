@@ -5281,20 +5281,22 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
 }
 
 async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
+  const session = inviteSession
   managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/revoke`, {
       method: 'POST',
     })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '撤销邀请失败'))
     }
 
     await loadInviteRecords(selectedUserId.value || undefined)
-    setStatus(`邀请已撤销：${record.email}`)
+    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(`邀请已撤销：${record.email}`)
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '撤销邀请失败', 'error')
+    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(error instanceof Error ? error.message : '撤销邀请失败', 'error')
   } finally {
     managementBusy.value = false
   }
