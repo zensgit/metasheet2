@@ -24,10 +24,12 @@ const deepseek: AssistantModel = {
   id: 'deepseek-495', label: 'DeepSeek · 495', provider: 'deepseek', model: 'deepseek-test',
   quick: true, chat: true, ready: true, reason: null,
 }
-const internal = { baseUrl: 'https://fixture.invalid/v1', timeoutSeconds: 60, hasKey: true, scope: 'private' } as const
+const grants = { history: false, results: false, details: false }
+const internal = { ...grants, baseUrl: 'https://fixture.invalid/v1', timeoutSeconds: 60, hasKey: true, scope: 'private' } as const
 const defaults: AssistantModelAdmin = {
   canManage: true, revision: 'initial', updatedAt: null, settings: initial, chatLabel: deepseek.label,
   managementScope: 'organization', testOwner: true, chatEnabled: true, cloudChat: false,
+  cloudQuick: false, quickLabel: '—', cloudHistory: false, cloudResults: false, cloudDetails: false,
   chatFallbackLabel: null, limits: { dailyTokens: 5000, weeklyTokens: 20000 },
   models: [
     deepseek,
@@ -283,8 +285,10 @@ const custom: AssistantModel = {
   chat: true, quick: false, ready: true, reason: null, custom: internal,
 }
 const inputProfile = {
+  ...grants,
   label: custom.label, baseUrl: internal.baseUrl, model: custom.model, quick: false, chat: true, timeoutSeconds: 60,
 }
+const check = (root: HTMLElement, name: string) => root.querySelector<HTMLInputElement>('input[name="' + name + '"]')!
 const secret = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[type=password]')!
 
 describe('organization OpenAI-compatible models', () => {
@@ -324,6 +328,12 @@ describe('organization OpenAI-compatible models', () => {
     expect(root.textContent).toContain('请填写 API Key')
     expect(api).toHaveBeenCalledTimes(1)
     box.value = 'synthetic-one-time'
+    submit().click()
+    await nextTick()
+    expect(root.textContent).toContain('请核对服务地址并确认企业授权')
+    expect(api).toHaveBeenCalledTimes(1)
+    check(root, 'cloudAuthorized').click()
+    await nextTick()
     let finish!: (res: Response) => void
     api.mockImplementationOnce(() => new Promise(res => { finish = res }))
     submit().click()
@@ -332,7 +342,7 @@ describe('organization OpenAI-compatible models', () => {
     expect(api.mock.calls[1][0]).toBe(path + '/models')
     expect(api.mock.calls[1][1]).toMatchObject({ method: 'POST', cache: 'no-store', redirect: 'error' })
     expect(JSON.parse(String(api.mock.calls[1][1]?.body))).toEqual({
-      revision: 'initial', ...inputProfile, apiKey: 'synthetic-one-time',
+      revision: 'initial', ...inputProfile, cloudAuthorized: true, apiKey: 'synthetic-one-time',
     })
     finish(ok({ ...enterprise, revision: 'r2', models: [custom] }))
     await until(() => expect(root.textContent).toContain('模型已保存'))
@@ -359,6 +369,11 @@ describe('organization OpenAI-compatible models', () => {
       await click('保存模型')
       expect(api).toHaveBeenCalledTimes(1)
       expect(root.textContent).toContain('请重新输入密钥')
+      expect(check(root, 'chat').checked).toBe(false)
+      check(root, 'chat').click()
+      await nextTick()
+      check(root, 'cloudAuthorized')?.click()
+      await nextTick()
       secret(root).value = 'synthetic-replacement'
       api.mockResolvedValueOnce(fail(400))
       await click('保存模型')
@@ -457,9 +472,10 @@ describe('organization OpenAI-compatible models', () => {
     expect(root.querySelector('[data-testid="qian-open-model-center"]')).toBeNull()
   })
 
-  it('exposes pending approval only for editing and excludes cloud models from fallback and business use', async () => {
+  it('lists authorized public profiles for business interpretation but never for automatic fallback', async () => {
     const { root, select, button } = await admin({ ...enterprise, models: [
-      { ...custom, custom: { ...internal, scope: 'cloud' } },
+      { ...custom, quick: true, custom: { ...internal, scope: 'cloud', cloudAuthorized: true } },
+      { ...custom, id: 'legacy', label: '旧版', ready: false, reason: 'blocked', custom: { ...internal, scope: 'cloud' } },
       { ...custom, id: 'custom-b', label: '尚未批准', ready: false, reason: 'blocked', custom: { ...internal, scope: 'unapproved' } },
     ] })
     expect(root.textContent).toContain('尚未获批准')
@@ -468,12 +484,14 @@ describe('organization OpenAI-compatible models', () => {
     expect(select('chatModel').textContent).toContain(custom.label)
     expect(select('chatModel').textContent).not.toContain('尚未批准')
     expect(select('fallbackModel').textContent).not.toContain(custom.label)
-    expect(select('quickModel').textContent).not.toContain(custom.label)
+    expect(select('quickModel').textContent).toContain(custom.label)
+    expect(select('quickModel').textContent).not.toContain('旧版')
+    expect(root.textContent).toContain('编辑并确认企业公网授权')
   })
 
   it('requires fresh cloud consent after every change and send, without forwarding history or credentials', async () => {
     const cloudModelId = 'a'.repeat(64)
-    const { root, click } = await admin({ ...enterprise, cloudChat: true, cloudModelId, chatEnabled: true, chatLabel: '外部服务' })
+    const { root, click } = await admin({ ...enterprise, cloudChat: true, cloudModelId, cloudHost: 'fixture.invalid', chatEnabled: true, chatLabel: '外部服务' })
     await click('通用问答')
     const input = root.querySelector('textarea')!
     const agree = root.querySelector<HTMLInputElement>('input[type=checkbox]')!
@@ -500,5 +518,185 @@ describe('organization OpenAI-compatible models', () => {
       expect(JSON.parse(String(api.mock.calls[i + 1][1]?.body))).toEqual({ question, history: [], cloudConsent: true, cloudModelId })
       expect(agree.checked).toBe(false)
     }
+  })
+})
+
+describe('organization-controlled public AI use', () => {
+  const cloudModelId = 'b'.repeat(64)
+  const quickCloudModelId = 'c'.repeat(64)
+  const summary = {
+    ...enterprise, chatEnabled: true, chatLabel: '采购顾问', cloudChat: true, cloudHost: 'chat.invalid',
+    cloudModelId, cloudHistory: true, cloudQuick: true, quickLabel: '语义查询', quickCloudModelId,
+    quickCloudHost: 'query.invalid', cloudResults: true, cloudDetails: true,
+  }
+
+  it('clears the grant whenever the model, destination or chosen data scope changes', async () => {
+    const { click, root, set } = await admin(enterprise)
+    await click('添加模型')
+    await set('label', '公共服务')
+    await set('baseUrl', 'https://chat.invalid')
+    await set('model', 'company/own-model:2026')
+    const box = (name: string) => check(root, name)
+    expect(box('details').disabled).toBe(true)
+    for (const name of ['results', 'details', 'history', 'quick', 'cloudAuthorized']) {
+      box(name).click()
+      await nextTick()
+      expect(box(name).checked).toBe(true)
+    }
+    box('results').click()
+    await nextTick()
+    expect(box('details').disabled).toBe(true)
+    expect(box('details').checked).toBe(false)
+    expect(box('cloudAuthorized').checked).toBe(false)
+    box('cloudAuthorized').click()
+    await nextTick()
+    secret(root).value = 'synthetic-key'
+    await set('model', 'company/another')
+    for (const name of ['history', 'chat', 'quick', 'cloudAuthorized']) expect(box(name).checked, name).toBe(false)
+    expect(secret(root).value).toBe('')
+    box('chat').click()
+    await nextTick()
+    box('history').click()
+    await nextTick()
+    box('cloudAuthorized').click()
+    await nextTick()
+    secret(root).value = 'synthetic-key'
+    await set('baseUrl', 'https://another.invalid')
+    expect(box('cloudAuthorized').checked).toBe(false)
+    expect(secret(root).value).toBe('')
+    expect(root.textContent).toContain('another.invalid')
+    for (const name of ['chat', 'quick', 'results', 'details', 'history', 'cloudAuthorized']) {
+      box(name).click()
+      await nextTick()
+    }
+    secret(root).value = 'synthetic-final'
+    api.mockResolvedValueOnce(ok(enterprise))
+    await click('保存模型')
+    await until(() => expect(api).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(String(api.mock.calls[1][1]?.body))).toEqual({
+      label: '公共服务', model: 'company/another', baseUrl: 'https://another.invalid', apiKey: 'synthetic-final',
+      timeoutSeconds: 60, revision: 'initial', chat: true, quick: true, history: true, results: true, details: true, cloudAuthorized: true,
+    })
+  })
+
+  it('includes at most three prior turns after each consent and clears history on a panel switch', async () => {
+    const { click, root } = await mount({ ...summary, canManage: false })
+    await click('通用问答')
+    await until(() => expect(root.textContent).toContain('chat.invalid'))
+    const history: Array<{ question: string; answer: string }> = []
+    for (let i = 1; i <= 6; i++) {
+      const question = '问题' + i
+      const answer = '答案' + i
+      const input = root.querySelector('textarea')!
+      input.value = question
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      const agree = root.querySelector<HTMLInputElement>('input[type=checkbox]')!
+      expect(agree.checked).toBe(false)
+      if (history.length) expect(agree.parentElement?.textContent).toContain('最近 ' + Math.min(history.length, 3) + ' 轮对话')
+      agree.click()
+      await nextTick()
+      api.mockResolvedValueOnce(ok({ available: true, answer }))
+      await click('发送')
+      await until(() => expect(root.textContent).toContain(answer))
+      expect(JSON.parse(String(api.mock.calls[i][1]?.body))).toEqual({
+        question, history: history.slice(-3), cloudConsent: true, cloudModelId,
+      })
+      history.push({ question, answer })
+      if (i === 5) {
+        await click('看板查询')
+        await click('通用问答')
+        history.length = 0
+      }
+    }
+  })
+
+  it('requests public interpretation only after confirmation of this question for this specific model', async () => {
+    const { root, click } = await mount({ ...summary, canManage: false })
+    const input = root.querySelector<HTMLInputElement>('input[type=text]')!
+    const set = async (text: string) => {
+      input.value = text
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    await set('什么是库存周转率？')
+    await click('查询')
+    await until(() => expect(root.textContent).toContain('query.invalid'))
+    expect(api).toHaveBeenCalledTimes(1)
+    const question = '作废行不算，咱还有多少行备料明细'
+    await set(question)
+    expect(root.querySelector('[data-testid=qian-public-query]')).toBeNull()
+    await click('查询')
+    await until(() => expect(root.textContent).toContain('同意发送问题'))
+    await click('取消')
+    expect(api).toHaveBeenCalledTimes(1)
+    await click('查询')
+    await until(() => expect(root.textContent).toContain('同意发送问题'))
+    api.mockResolvedValueOnce(ok({ available: true, intent: 'active_rows' }))
+    await click('同意发送问题')
+    await until(() => expect(root.textContent).toContain('按这个问题查询'))
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.calls[1][0]).toContain('stock-preparation-interpret')
+    expect(JSON.parse(String(api.mock.calls[1][1]?.body))).toEqual({ question, cloudConsent: true, cloudModelId: quickCloudModelId })
+    await click('当前项目有多少有效备料行？')
+    expect(root.querySelector('[data-testid=qian-public-query]')).toBeNull()
+    expect(api).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([true, false])('offers purchase analysis only for a verified query and sends its definition (details %s)', async cloudDetails => {
+    const { root, click } = await mount({ ...summary, canManage: false, cloudDetails })
+    const bindings = { projectNo: 'project', active: 'active', makeOrBuy: 'choice' }
+    const target = { sheetId: 'test-sheet', viewId: 'test-view' }
+    const ids = Object.values(bindings)
+    const policy = { enabled: true, mode: 'inherit', canManage: false, purchaseQuery: true }
+    api.mockResolvedValueOnce(ok(policy)).mockResolvedValueOnce(ok({
+      id: target.sheetId, view: { id: target.viewId, sheetId: target.sheetId, name: 'Test', type: 'grid' },
+      fields: ids.map(id => ({ id, name: id, type: id === 'choice' ? 'select' : 'string',
+        options: id === 'choice' ? [{ value: '外购' }] : undefined })),
+      rows: [], meta: {
+        stockPreparationProcurementFields: bindings,
+        permissions: { viewPermissions: { [target.viewId]: { canAccess: true } },
+          fieldPermissions: Object.fromEntries(ids.map(id => [id, { visible: true, readOnly: true }])) },
+      },
+    })).mockResolvedValueOnce(ok(policy)).mockResolvedValueOnce(ok({
+      ...target, projectNo: 'test-project', viewName: 'Test', reviewed: 3, matched: 1, distinctMaterials: 1,
+      truncated: false, rows: [{ id: 'row', group: 'purchased', manual: false, label: 'part-name', replyDate: null }],
+    }))
+    await click('查看全部外购件')
+    await until(() => expect(root.textContent).toContain('哪个选项代表外购'))
+    expect(root.querySelector('[data-testid=qian-public-analysis]')).toBeNull()
+    await click('外购')
+    await until(() => expect(root.textContent).toContain('同意发送汇总'))
+    expect(root.textContent?.includes('同意发送汇总和脱敏明细')).toBe(cloudDetails)
+    expect(root.textContent).toContain('chat.invalid')
+    expect(api).toHaveBeenCalledTimes(5)
+    api.mockResolvedValueOnce(ok({ available: true, answer: '根据统计建议复核' }))
+    await click(cloudDetails ? '同意发送汇总和脱敏明细' : '同意发送汇总')
+    await until(() => expect(root.textContent).toContain('根据统计建议复核'))
+    expect(api.mock.calls[5][0]).toContain('/business-assistant/purchase-analysis')
+    const source = JSON.parse(String(api.mock.calls[4][1]?.body))
+    expect(JSON.parse(String(api.mock.calls[5][1]?.body))).toEqual({
+      source, mode: cloudDetails ? 'details' : 'summary', cloudConsent: true, cloudModelId,
+    })
+    expect(api.mock.calls[5][1]?.body).not.toContain('part-name')
+    let finish!: (value: Response) => void
+    api.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await click('同意发送汇总')
+    await click('通用问答')
+    expect(api.mock.calls[6][1]?.signal?.aborted).toBe(true)
+    finish(ok({ available: true, answer: 'expired answer' }))
+    await nextTick()
+    expect(root.textContent).not.toContain('expired answer')
+  })
+
+  it.each([
+    { cloudHost: undefined }, { quickCloudHost: undefined }, { quickCloudModelId: 'bad-id' },
+    { cloudResults: false, cloudDetails: true }, { cloudChat: false, cloudHistory: true },
+  ])('rejects invalid public authorization metadata %j', async patch => {
+    const { button, click, root } = await mount({ ...summary, ...patch })
+    await click('通用问答')
+    expect(button('qian-open-model-center')).toBeNull()
+    expect(root.querySelector('input[type=checkbox]')).toBeNull()
+    expect(root.textContent).not.toContain('chat.invalid')
   })
 })

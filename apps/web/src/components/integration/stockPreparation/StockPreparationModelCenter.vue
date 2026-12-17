@@ -18,7 +18,7 @@
           'No organization model configured. Add an OpenAI-compatible service and API key, then assign the model. Common board questions still work.') }}
       </p>
       <p v-else class="qian-models__hint">
-        {{ t('测试使用固定样例，不发送项目数据。仅已获批准的模型可分配。', 'Tests use a fixed example without project data. Only approved models can be assigned.') }}
+        {{ t('测试连接只发送固定样例，可能产生费用。分配前请核对服务商和授权范围。', 'Tests send a fixed sample and may incur charges. Check the provider and permissions before assignment.') }}
       </p>
       <p v-if="full" class="qian-models__hint">{{ t('企业最多可添加 12 个模型。', 'An organization can have up to 12 models.') }}</p>
       <p v-if="notice" role="status" class="qian-models__ok">{{ notice }}</p>
@@ -54,8 +54,12 @@
                     :data-testid="'qian-delete-' + m.id" @click="edit(m, true)">{{ t('删除', 'Delete') }}</button>
                 </div>
               </div>
-              <p v-if="!m.ready" class="qian-models__hint">{{ m.custom?.scope === 'unapproved'
-                ? t('地址尚未获批准，仅可保存。请联系部署管理员。', 'Endpoint pending approval. Contact the deployment administrator to enable it.')
+              <p v-if="m.custom?.scope === 'cloud' && !m.custom.cloudAuthorized" class="qian-models__hint">
+                {{ assigned(m.id) ? t('请先取消分配，再编辑并确认企业公网授权。', 'Unassign this model, then edit it to confirm public access.')
+                  : t('请编辑并确认企业公网授权。', 'Edit this model to confirm public access.') }}
+              </p>
+              <p v-else-if="!m.ready" class="qian-models__hint">{{ m.custom?.scope === 'unapproved'
+                ? t('内网地址尚未获批准，仅可保存。请联系部署管理员。', 'Internal address awaiting approval. Contact the deployment administrator.')
                 : t('当前不可用，请核对服务配置与使用策略。', 'Unavailable. Check service settings and access policy.') }}</p>
               <p v-if="m.custom && assigned(m.id)" class="qian-models__hint">{{ t('编辑或删除前请先取消分配并保存。', 'Remove assignments and save before editing or deleting.') }}</p>
               <div role="status">
@@ -72,8 +76,8 @@
       <form novalidate @submit.prevent="run('save')">
         <h3>{{ t('模型分配', 'Model selection') }}</h3>
         <p class="qian-models__hint">{{ t(
-          '保存后对本企业的备料项目生效。快速查询仅使用内网模型。若默认模型不支持某个场景，跟随默认时该场景将不调用模型。',
-          'Applies to this organization’s stock projects. Quick queries use internal services only. Tasks the default model does not support will skip AI when set to follow it.',
+          '保存后对本企业的备料项目生效。公网模型按授权范围使用，每次发送前由提问人确认。若默认模型不支持某个场景，跟随默认时该场景将不调用模型。',
+          'Applies to this organization’s stock projects. Users confirm each public request within the authorized scope. Tasks the default model does not support will skip AI when set to follow it.',
         ) }}</p>
         <div class="qian-models__grid">
           <label v-for="field in fields" :key="field.key">
@@ -139,8 +143,12 @@ const emit = defineEmits<{
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const number = (value: number) => value.toLocaleString(locale.value)
-const capability = (m: AssistantModel) => m.quick && m.chat ? t('查询和问答', 'Queries and chat')
-  : m.quick ? t('仅快速查询', 'Queries only') : t('仅通用问答', 'Chat only')
+const capability = (m: AssistantModel) => [
+  m.quick && m.chat ? t('查询和问答', 'Queries and chat') : m.quick ? t('仅快速查询', 'Queries only') : t('仅通用问答', 'Chat only'),
+  m.custom?.history && t('多轮对话', 'History'),
+  m.custom?.results && t('采购汇总', 'Summaries'),
+  m.custom?.details && t('脱敏明细', 'De-identified details'),
+].filter(Boolean).join(' · ')
 const updated = computed(() => props.center.updatedAt ? new Date(props.center.updatedAt).toLocaleString(locale.value) : '')
 const connections = computed(() => props.center.models.filter(m => m.custom))
 const full = computed(() => connections.value.length >= 12)
@@ -151,12 +159,12 @@ const groups = computed(() => [
 const ready = computed(() => connections.value.filter(m => m.ready && m.custom?.scope !== 'unapproved'))
 function scopeLabel(scope: string) {
   if (scope === 'private') return t('可信内网', 'Internal')
-  return scope === 'cloud' ? t('云端', 'Cloud') : t('未批准', 'Unapproved')
+  return scope === 'cloud' ? t('公网', 'Public') : t('未批准', 'Unapproved')
 }
 const fields = computed(() => [
   { key: 'defaultModel', label: t('默认模型', 'Default model'), options: ready.value.filter(m => m.quick || m.chat) },
   { key: 'fallbackModel', label: t('备用模型', 'Fallback model'), options: ready.value.filter(m => m.custom?.scope === 'private') },
-  { key: 'quickModel', label: t('快速查询', 'Quick queries'), options: ready.value.filter(m => m.quick && m.custom?.scope === 'private') },
+  { key: 'quickModel', label: t('快速查询', 'Quick queries'), options: ready.value.filter(m => m.quick) },
   { key: 'chatModel', label: t('通用问答', 'General chat'), options: ready.value.filter(m => m.chat) },
 ] as const)
 const caps = computed(() => [
@@ -228,7 +236,7 @@ function profileChanged(center: AssistantModelAdmin) {
   results.value = {}
   resetDraft(center.settings)
   notice.value = deleting ? t('模型已删除。', 'Model deleted.')
-    : t('模型已保存。请在下方核对状态和分配。', 'Model saved. Check approval and assignments below.')
+    : t('模型已保存。请在下方核对状态和分配。', 'Model saved. Check status and assignments below.')
 }
 function profileConflict() {
   editor.value = null

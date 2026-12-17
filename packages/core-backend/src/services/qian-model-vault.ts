@@ -28,14 +28,27 @@ function validBaseUrl(value: string): boolean {
 
 const key = z.string().min(1).max(2048).regex(/^[!-~]+$/)
 const id = z.string().regex(/^byo-[0-9a-f]{32}$/)
+// A missing grant in a legacy record or an edit is a denial. In particular,
+// old HTTPS profiles must not become public connections on upgrade.
+const grants = {
+  cloudAuthorized: z.boolean().default(false),
+  history: z.boolean().default(false),
+  results: z.boolean().default(false),
+  details: z.boolean().default(false),
+}
 const fields = z.object({
   label: z.string().min(1).max(40).refine(publicText),
   baseUrl: z.string().min(1).max(512).refine(validBaseUrl),
   model: z.string().max(96).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/).refine(publicText),
   quick: z.boolean(),
   chat: z.boolean(),
+  ...grants,
   timeoutSeconds: z.number().int().min(5).max(120),
 }).strict()
+
+function validCapabilities(p: z.infer<typeof fields>): boolean {
+  return (p.quick || p.chat) && (!p.history || p.chat) && (!p.results || p.chat) && (!p.details || p.results)
+}
 
 function containsKey(value: string, apiKey: string): boolean {
   const normalized = value.normalize('NFKC')
@@ -45,7 +58,7 @@ function containsKey(value: string, apiKey: string): boolean {
 const input = fields.extend({ apiKey: key.optional() })
 type ProfileInput = Required<z.infer<typeof fields>> & { apiKey?: string }
 export const qianProfileInput = input.refine((p): p is ProfileInput =>
-  (p.quick || p.chat) && (!p.apiKey || ![p.label, p.baseUrl, p.model].some(text => containsKey(text, p.apiKey))),
+  validCapabilities(p) && (!p.apiKey || ![p.label, p.baseUrl, p.model].some(text => containsKey(text, p.apiKey))),
 )
 
 const storedProfile = fields.extend({ id, apiKey: key })
@@ -58,10 +71,10 @@ export type QianVault = {
 }
 
 const checkedProfile = storedProfile.refine((p): p is QianProfile =>
-  (p.quick || p.chat) && ![p.id, p.label, p.baseUrl, p.model].some(text => containsKey(text, p.apiKey)),
+  validCapabilities(p) && ![p.id, p.label, p.baseUrl, p.model].some(text => containsKey(text, p.apiKey)),
 )
 
-export function editQianProfile(raw: z.infer<typeof qianProfileInput>, previous?: QianProfile): QianProfile | null {
+export function editQianProfile(raw: z.input<typeof qianProfileInput>, previous?: QianProfile): QianProfile | null {
   const parsed = qianProfileInput.safeParse(raw)
   if (!parsed.success) return null
   const profile = parsed.data

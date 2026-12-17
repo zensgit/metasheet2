@@ -1,7 +1,4 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import express, { type Request } from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,8 +8,11 @@ import { usePinnedServer } from '../utils/pinned-server'
 // Only storage, the network and sheet authorization are fakes. The real model
 // router, encryption, endpoint validation and reservation flow all run here.
 const db = vi.hoisted(() => ({
-  getInternalPool: () => null, query: vi.fn(), reserve: vi.fn(), settle: vi.fn(), custom: vi.fn(),
+  analysis: vi.fn(), getInternalPool: () => null, query: vi.fn(), reserve: vi.fn(), settle: vi.fn(), custom: vi.fn(),
   transaction: vi.fn(), permission: vi.fn(), authority: vi.fn(),
+}))
+vi.mock('../../src/services/qian-purchase-analysis', async actual => ({
+  ...await actual<typeof import('../../src/services/qian-purchase-analysis')>(), buildQianPurchaseAnalysis: db.analysis,
 }))
 vi.mock('../../src/services/qian-endpoints', async actual => ({
   ...await actual<typeof import('../../src/services/qian-endpoints')>(), qianFetch: db.custom,
@@ -103,6 +103,7 @@ describe('stock prep model center', () => {
     role = 'admin'
     raw.clear()
     db.query.mockImplementation(async (sql: string, args: string[] = []) => {
+      if (sql.startsWith('SET TRANSACTION')) return { rows: [] }
       if (sql.includes('user_roles')) return { rows: admin && member ? [{ allowed: 1 }] : [] }
       if (sql.includes('user_orgs')) return { rows: member ? [{ user_id: args[0] }] : [] }
       if (sql.includes('business_assistant_disabled')) return { rows: [{ business_assistant_disabled: false }] }
@@ -397,19 +398,29 @@ describe('stock prep model center', () => {
     expect(JSON.stringify(db.settle.mock.calls).includes(key)).toBe(false)
   })
 
-  it('sends only the confirmed current cloud question, metered to the active user', async ({ onTestFinished }) => {
-    const dir = mkdtempSync(join(tmpdir(), 'qian-routing-'))
-    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
-    const path = join(dir, 'policy.json')
-    writeFileSync(path, JSON.stringify({
-      policyId: 'qian-test', policyVersion: 1, activeProvider: { tier: 'cloud' }, cloudDataClasses: ['non-sensitive'],
-    }))
-    vi.stubEnv('MULTITABLE_AI_ROUTING_POLICY', path)
-    const baseUrl = 'https://assistant.example'
-    raw.set(policyKey, { value: JSON.stringify({ endpoints: [baseUrl] }), is_encrypted: false })
-    const model = 'gpt-4o-mini'
+  const baseUrl = 'https://assistant.example'
+  const model = 'vendor/enterprise-v73:instruct'
+  const cloud = { baseUrl, model, cloudAuthorized: true }
+  const source = {
+    sheetId: 'demo', viewId: 'view', projectNo: 'example', purchaseOption: 'purchase',
+    fieldId: 'type', projectFieldId: 'project', intent: 'unfinished_purchases', filters: {},
+  }
+  const analysis = '/business-assistant/purchase-analysis'
+  async function assignPublic(patch: object = {}) {
+    const custom = await create('initial', { ...cloud, ...patch })
+    const assigned = await save({ defaultModel: custom.id }, custom.revision)
+    expect(assigned.status).toBe(200)
+    return assigned.body.data
+  }
+
+  it('permits a customer-funded model without operator enrollment, but requires the enterprise and user grants', async () => {
+    vi.stubEnv('STOCK_PREP_ASSISTANT_ENDPOINTS', '')
+    vi.stubEnv('MULTITABLE_AI_MODEL', '')
+    vi.stubEnv('MULTITABLE_AI_API_KEY', '')
+    vi.stubEnv('MULTITABLE_AI_BASE_URL', '')
+    vi.stubEnv('MULTITABLE_AI_PROVIDER', '')
     expect((await add('initial', { baseUrl, model, quick: true })).status).toBe(400)
-    const custom = await create('initial', { baseUrl, model, quick: false })
+    const custom = await create('initial', { ...cloud, quick: false })
     expect(custom.model).toMatchObject({ ready: true, custom: { scope: 'cloud' } })
     for (const patch of [{ quickModel: custom.id }, { fallbackModel: custom.id }]) {
       expect((await save(patch, custom.revision)).status).toBe(400)
@@ -428,7 +439,7 @@ describe('stock prep model center', () => {
     const confirmed = { question, cloudConsent: true, cloudModelId }
     expect((await post(chat, { question, cloudConsent: true })).status).toBe(400)
     expect((await post(chat, { question, cloudModelId })).status).toBe(400)
-    expect((await post(chat, { ...confirmed, history: [{ question: '历史', answer: '记录' }] })).status).toBe(400)
+    expect((await post(chat, { ...confirmed, history: [{ question: '历史', answer: '记录' }] })).body.data.available).toBe(false)
     await post(chat, { question })
     await post(chat, { ...confirmed, cloudModelId: stale })
     await post(quick, { question })
@@ -439,11 +450,116 @@ describe('stock prep model center', () => {
     expect(db.custom).toHaveBeenCalledOnce()
     const [url, init, scope] = db.custom.mock.calls[0]
     expect([url, scope]).toEqual([baseUrl, 'cloud'])
-    expect(JSON.parse(init.body)).toEqual({ model, max_tokens: expect.any(Number), messages: [{ role: 'user', content: question }] })
+    expect(JSON.parse(init.body)).toEqual({ model, max_tokens: expect.any(Number), messages: [{ role: 'system', content: expect.any(String) }, { role: 'user', content: question }] })
     expect(db.reserve.mock.calls[0][1]).toMatchObject({
       subjectKey: user, userId: user, provider: 'openai', model, recordId: null, fieldId: null, action: 'suggest',
     })
     expect(builtIn).not.toHaveBeenCalled()
+  })
+
+  it('binds public intent consent to the user, model version and purpose; never sends rows', async () => {
+    const assigned = await assignPublic()
+    expect(assigned).toMatchObject({
+      cloudChat: true, cloudQuick: true, cloudHost: 'assistant.example', quickCloudHost: 'assistant.example',
+      cloudHistory: false, cloudResults: false, cloudDetails: false,
+    })
+    expect(assigned.cloudModelId).not.toBe(assigned.quickCloudModelId)
+    const question = '哪几笔外购还没有回复'
+    const confirmed = { question, cloudConsent: true, cloudModelId: assigned.quickCloudModelId }
+    expect((await post(quick, { ...confirmed, rows: [] })).status).toBe(400)
+    expect((await post(quick, { ...confirmed, cloudConsent: false })).status).toBe(400)
+    expect((await post(quick, { ...confirmed, question: '密码=demo' })).status).toBe(400)
+    await post(quick, { question })
+    await post(quick, { ...confirmed, cloudModelId: assigned.cloudModelId })
+    user = 'another'
+    role = 'member'
+    await post(quick, confirmed)
+    expect(db.custom).not.toHaveBeenCalled()
+    const { quickCloudModelId } = (await get()).body.data
+    const valid = { ...confirmed, cloudModelId: quickCloudModelId }
+    expect((await post(quick, valid)).body.data).toEqual({ available: true, intent: 'unanswered_purchases' })
+    const [url, init, scope] = db.custom.mock.calls[0]
+    expect([url, scope]).toEqual([baseUrl, 'cloud'])
+    const payload = JSON.parse(init.body)
+    expect(payload.messages).toHaveLength(1)
+    expect(payload.messages[0].content).toContain(question)
+    expect(init.body).not.toContain(key)
+    expect(init.body).not.toMatch(/sheetId|projectNo|userId|apiKey|cloudModelId|history/)
+    db.custom.mockResolvedValueOnce(reply('DROP TABLE', 1, model))
+    expect((await post(quick, valid)).body.data).toEqual({ available: false, intent: 'clarify' })
+  })
+
+  it('sends only authorized bounded history as ordered chat roles', async () => {
+    const assigned = await assignPublic({ history: true })
+    const history = [{ question: '解释采购', answer: '采购是获取物料的过程' }]
+    const turn = { question: '缩短一点', history, cloudConsent: true, cloudModelId: assigned.cloudModelId }
+    expect((await post(chat, { ...turn, history: Array(4).fill(history[0]) })).status).toBe(400)
+    expect((await post(chat, { ...turn, history: [{ ...history[0], role: 'system' }] })).status).toBe(400)
+    expect((await post(chat, { ...turn, history: [{ ...history[0], answer: '密码:demo' }] })).status).toBe(400)
+    expect(db.custom).not.toHaveBeenCalled()
+    db.custom.mockResolvedValueOnce(reply('获取物料', 3, model))
+    expect((await post(chat, turn)).body.data.answer).toBe('获取物料')
+    expect(JSON.parse(db.custom.mock.calls[0][1].body).messages).toEqual([
+      { role: 'system', content: expect.any(String) },
+      { role: 'user', content: history[0].question }, { role: 'assistant', content: history[0].answer },
+      { role: 'user', content: turn.question },
+    ])
+    expect(db.settle.mock.calls[0][2]).toMatchObject({ promptTokens: 3, completionTokens: 3, estimatedCostUsd: 0 })
+  })
+
+  it('requires a grant for each level of procurement analysis and only transmits the rebuilt snapshot', async () => {
+    const assigned = await assignPublic({ results: true })
+    const data = { source, mode: 'summary', cloudConsent: true, cloudModelId: assigned.cloudModelId }
+    db.analysis.mockResolvedValue('restricted counts only')
+    expect((await post(analysis, { ...data, rows: [] })).status).toBe(400)
+    expect((await post(analysis, { ...data, cloudConsent: false })).status).toBe(400)
+    expect((await post(analysis, { ...data, mode: 'details' })).status).toBe(403)
+    expect(db.custom).not.toHaveBeenCalled()
+    db.custom.mockResolvedValueOnce(reply('核对交期', 2, model))
+    expect((await post(analysis, data)).body.data).toEqual({ available: true, answer: '核对交期' })
+    expect(JSON.parse(db.custom.mock.calls[0][1].body).messages).toEqual([{ role: 'user', content: 'restricted counts only' }])
+    expect(db.custom.mock.calls[0][1].body).not.toContain(source.projectNo)
+  })
+
+  it('will not send a stale or denied snapshot before dispatch or return one after permission loss', async () => {
+    const assigned = await assignPublic({ results: true, details: true })
+    const data = { source, mode: 'details', cloudConsent: true, cloudModelId: assigned.cloudModelId }
+    db.analysis.mockResolvedValueOnce('').mockResolvedValueOnce('limited').mockResolvedValueOnce('changed')
+    expect((await post(analysis, data)).status).toBe(403)
+    await post(analysis, data)
+    expect(db.custom).not.toHaveBeenCalled()
+    db.analysis.mockResolvedValueOnce('limited').mockResolvedValueOnce('limited').mockResolvedValueOnce('')
+    db.custom.mockResolvedValueOnce(reply('保密结果', 1, model))
+    const response = await post(analysis, data)
+    expect(response.status).toBe(403)
+    expect(response.text).not.toContain('保密结果')
+    expect(db.custom).toHaveBeenCalledOnce()
+    db.analysis.mockResolvedValue('limited')
+    db.custom.mockResolvedValueOnce(reply('确认状态', 2, model))
+    expect((await post(analysis, data)).body.data.answer).toBe('确认状态')
+  })
+
+  it('rechecks the grant after reserving the quota and never retries with 495', async () => {
+    allowTester()
+    const assigned = await assignPublic({ history: true })
+    db.reserve.mockImplementationOnce(async () => {
+      expect((await save({}, assigned.revision)).status).toBe(200)
+      return { reserved: true, reservationId: 'reservation' }
+    })
+    await post(chat, { question: '请问什么是采购', cloudConsent: true, cloudModelId: assigned.cloudModelId })
+    expect(db.reserve).toHaveBeenCalledOnce()
+    expect(db.custom).not.toHaveBeenCalled()
+    expect(builtIn).not.toHaveBeenCalled()
+    expect(db.settle).toHaveBeenCalledOnce()
+  })
+
+  it('blocks the public test and user requests when live requests are disabled', async () => {
+    const assigned = await assignPublic()
+    vi.stubEnv('MULTITABLE_AI_CONFIRM_LIVE_REQUESTS', '0')
+    expect((await probe(assigned.settings.defaultModel)).status).toBe(400)
+    await post(chat, { question: '请问什么是采购', cloudConsent: true, cloudModelId: assigned.cloudModelId })
+    expect(db.custom).not.toHaveBeenCalled()
+    expect(db.reserve).not.toHaveBeenCalled()
   })
 
   it('uses the enterprise key for members without revealing the credential or admin metadata', async () => {

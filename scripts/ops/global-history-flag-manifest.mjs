@@ -60,11 +60,11 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
   {
     key: 'STOCK_PREP_ASSISTANT_ENDPOINTS',
     type: 'list',
-    activationValue: 'Comma-separated approved OpenAI-compatible service roots. Empty by default.',
+    activationValue: 'Comma-separated approved private OpenAI-compatible service roots. Empty by default.',
     dependsOn: [],
     conflictsWith: [],
     danger: 'high',
-    purpose: 'Restrict tenant-supplied keys to explicitly approved destinations. Public destinations additionally require the cloud policy and per-turn confirmation.',
+    purpose: 'Allow specific private destinations. Public HTTPS requires enterprise authorization, user confirmation and network checks on every call.',
     source: 'packages/core-backend/src/services/qian-endpoints.ts#qianEndpoint',
   },
   {

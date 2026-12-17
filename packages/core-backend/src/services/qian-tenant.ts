@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { QueryFn } from '../multitable/permission-service'
 import { qianEndpoint } from './qian-endpoints'
-import { readQianVault, type QianProfile, type QianVault } from './qian-model-vault'
+import { readQianVault, type QianProfile } from './qian-model-vault'
 import type { QianSettings } from './stock-prep-model-settings'
 
 export type QianActor = { userId: string; tenantId: string }
@@ -79,4 +79,5 @@ export function referencesModel(s: QianSettings, id: string) {
   return [s.defaultModel, s.quickModel, s.chatModel, s.fallbackModel].includes(id)
 }
 
-export const publicModelConsentId = (vault: QianVault, target: QianTarget) => hash(JSON.stringify([vault.revision, target.id]))
+export const publicModelConsentId = (center: QianCenter, target: QianTarget, use: QianUse) =>
+  hash(JSON.stringify(['v2', center.scope, center.actor.userId, center.vault.revision, target.id, use, target.destination?.baseUrl]))

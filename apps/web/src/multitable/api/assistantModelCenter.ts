@@ -7,7 +7,14 @@ export interface AssistantModelSettings {
   weeklyTokens: number | null
 }
 
-export interface AssistantModelProfile {
+interface CloudPermissions {
+  history: boolean
+  results: boolean
+  details: boolean
+  cloudAuthorized?: boolean
+}
+
+export interface AssistantModelProfile extends CloudPermissions {
   label: string
   model: string
   baseUrl: string
@@ -16,7 +23,7 @@ export interface AssistantModelProfile {
   chat: boolean
 }
 
-export interface AssistantModelConnection {
+export interface AssistantModelConnection extends CloudPermissions {
   baseUrl: string
   timeoutSeconds: number
   hasKey: true
@@ -41,6 +48,14 @@ interface ChatLabels {
   chatEnabled: boolean
   cloudChat: boolean
   cloudModelId?: string
+  cloudHost?: string
+  cloudHistory: boolean
+  cloudResults: boolean
+  cloudDetails: boolean
+  quickLabel: string
+  cloudQuick: boolean
+  quickCloudModelId?: string
+  quickCloudHost?: string
 }
 
 export interface AssistantModelAdmin extends ChatLabels {
@@ -74,17 +89,33 @@ function validConnection(m: AssistantModel) {
     const url = new URL(c.baseUrl)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search) return false
   } catch { return false }
-  return c.scope === 'private' || (c.scope === 'cloud' && !m.quick) || (c.scope === 'unapproved' && !m.ready)
+  if (![c.history, c.results, c.details].every(v => typeof v === 'boolean')
+    || (c.cloudAuthorized !== undefined && typeof c.cloudAuthorized !== 'boolean')) return false
+  return c.scope === 'private' || (c.scope === 'cloud' && (!m.ready || c.cloudAuthorized === true))
+    || (c.scope === 'unapproved' && !m.ready)
+}
+
+function validDestination(id: unknown, host: unknown) {
+  if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id) || typeof host !== 'string' || !host) return false
+  try { return new URL('https://' + host).host === host } catch { return false }
 }
 
 export function requireModelCenter(data: AssistantModelCenter): AssistantModelCenter {
   const invalid = () => { throw new Error('Invalid model center response') }
   if (!text(data?.chatLabel) || !(data.chatFallbackLabel === null || text(data.chatFallbackLabel))) return invalid()
-  if (typeof data.chatEnabled !== 'boolean' || typeof data.cloudChat !== 'boolean'
-    || (data.cloudChat && (!data.chatEnabled || typeof data.cloudModelId !== 'string' || !/^[0-9a-f]{64}$/.test(data.cloudModelId))) || 'apiKey' in data) return invalid()
+  const { chatLabel, chatFallbackLabel, chatEnabled, cloudChat, cloudModelId, cloudHost, cloudHistory,
+    cloudResults, cloudDetails, quickLabel, cloudQuick, quickCloudModelId, quickCloudHost } = data
+  if (![chatEnabled, cloudChat, cloudHistory, cloudResults, cloudDetails, cloudQuick].every(v => typeof v === 'boolean')
+    || !text(quickLabel) || 'apiKey' in data || (cloudHistory && !cloudChat) || (cloudResults && !cloudChat)
+    || (cloudDetails && !cloudResults)
+    || (cloudChat && (!chatEnabled || !validDestination(cloudModelId, cloudHost)))
+    || (cloudQuick && !validDestination(quickCloudModelId, quickCloudHost))) return invalid()
   if (data.canManage === false) {
-    const { chatLabel, chatFallbackLabel, chatEnabled, cloudChat, cloudModelId } = data
-    return { canManage: false, chatLabel, chatFallbackLabel, chatEnabled, cloudChat, ...(cloudChat ? { cloudModelId } : {}) }
+    return {
+      canManage: false, chatLabel, chatFallbackLabel, chatEnabled, cloudChat, cloudHistory, cloudResults, cloudDetails,
+      quickLabel, cloudQuick, ...(cloudChat ? { cloudModelId, cloudHost } : {}),
+      ...(cloudQuick ? { quickCloudModelId, quickCloudHost } : {}),
+    }
   }
   if (data.canManage !== true || typeof data.testOwner !== 'boolean'
     || data.managementScope !== 'organization' || !text(data.revision) || !positive(data.limits?.dailyTokens)

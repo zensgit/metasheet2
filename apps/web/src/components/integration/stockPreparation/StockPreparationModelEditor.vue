@@ -17,8 +17,8 @@
     </template>
     <form v-else autocomplete="off" novalidate @submit.prevent="submit">
       <p class="qian-editor__note">{{ t(
-        '仅已获批准的连接可用于问答。业务问题限可信内网服务，云端只接受本人逐次确认的非敏感问题。',
-        'Only approved connections can be used. Business queries stay on trusted internal services. Cloud chat requires your consent for each non-sensitive question.',
+        '企业自行选择服务商并承担调用费用。公网 HTTPS 接口通过安全校验即可使用，内网地址仍需部署管理员批准。',
+        'Your organization chooses and pays the provider. Public HTTPS services require automatic safety checks. Internal endpoints still require deployment approval.',
       ) }}</p>
       <fieldset :disabled="busy">
         <label>
@@ -57,11 +57,23 @@
           ? t('地址或模型 ID 已更改，请重新输入密钥。', 'The address or model ID changed. Enter the key again.')
           : t('密钥加密保存，保存后无法查看。', 'Keys are encrypted and cannot be viewed after saving.') }}</small>
         <fieldset>
-          <legend>{{ t('使用场景', 'Use for') }}</legend>
+          <legend>{{ t('企业授权范围', 'Organization permissions') }}</legend>
           <div class="qian-editor__checks">
             <label><input v-model="chat" type="checkbox" name="chat" /> {{ t('通用问答', 'Chat') }}</label>
-            <label><input v-model="quick" type="checkbox" name="quick" /> {{ t('快速查询（仅内网）', 'Queries (internal only)') }}</label>
+            <label><input v-model="quick" type="checkbox" name="quick" /> {{ t('业务查询语义理解', 'Interpret business questions') }}</label>
           </div>
+          <template v-if="publicConsent">
+            <div class="qian-editor__grants">
+              <label><input v-model="history" type="checkbox" name="history" :disabled="!chat" /> {{ t('多轮对话（最近 3 轮）', 'Chat history (last 3 exchanges)') }}</label>
+              <label><input v-model="results" type="checkbox" name="results" :disabled="!chat" /> {{ t('分析采购汇总', 'Analyze purchase summaries') }}</label>
+              <label><input v-model="details" type="checkbox" name="details" :disabled="!results" /> {{ t('分析脱敏采购明细', 'Analyze de-identified purchase details') }}</label>
+            </div>
+            <small>{{ t('语义理解只发送问题。多轮对话和采购分析需启用通用问答。每次向公网发送前，用户须确认范围。', 'Interpretation sends only the question. History and analysis require chat. Users confirm what to send before each public request.') }}</small>
+            <label class="qian-editor__approval">
+              <input v-model="authorized" name="cloudAuthorized" type="checkbox" />
+              <span>{{ t('若为公网服务，我代表企业授权向此地址发送以上勾选的内容', 'For public services, I authorize sending the selected data to this address on behalf of my organization') }}<strong v-if="host"> · {{ host }}</strong></span>
+            </label>
+          </template>
         </fieldset>
       </fieldset>
       <div class="qian-editor__row">
@@ -76,7 +88,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { AssistantModel, AssistantModelAdmin, AssistantModelProfile } from '../../../multitable/api/assistantModelCenter'
@@ -105,10 +117,43 @@ const baseUrl = ref(props.model?.custom?.baseUrl ?? '')
 const timeout = ref(String(props.model?.custom?.timeoutSeconds ?? 60))
 const chat = ref(props.model?.chat ?? true)
 const quick = ref(props.model?.quick ?? false)
+const history = ref(props.model?.custom?.history ?? false)
+const results = ref(props.model?.custom?.results ?? false)
+const details = ref(props.model?.custom?.details ?? false)
+const authorized = ref(false)
+const host = computed(() => {
+  try { return new URL(baseUrl.value.trim()).host } catch { return '' }
+})
+const publicConsent = computed(() => /^https:\/\//i.test(baseUrl.value.trim()) &&
+  !(props.model?.custom?.scope === 'private' && props.model.custom.baseUrl === baseUrl.value.trim()))
 const busy = ref(false)
 const error = ref('')
 const keyRequired = computed(() => !props.model || props.model.custom?.baseUrl !== baseUrl.value.trim()
   || props.model.model !== modelId.value.trim())
+// Keep the initial chat preset until the administrator interacts with a grant.
+let grantEdited = false
+watch(authorized, () => { grantEdited = true }, { flush: 'sync' })
+// A different recipient must never inherit a typed key or a prior grant.
+watch([baseUrl, modelId], () => {
+  clearKey()
+  if (props.model || grantEdited) {
+    chat.value = false
+    quick.value = false
+  }
+  history.value = false
+  results.value = false
+  details.value = false
+  authorized.value = false
+}, { flush: 'sync' })
+watch([chat, quick, history, results, details], () => {
+  grantEdited = true
+  authorized.value = false
+  if (!chat.value) {
+    history.value = false
+    results.value = false
+  }
+  if (!results.value) details.value = false
+}, { flush: 'sync' })
 let controller: AbortController | undefined
 onMounted(() => heading.value?.focus())
 onBeforeUnmount(() => {
@@ -145,6 +190,7 @@ function validate(profile: AssistantModelProfile) {
   if (secret.value?.value && !/^[!-~]{1,2048}$/.test(secret.value.value)) {
     return t('请检查密钥格式，不得包含空格。', 'Check the key format. Spaces are not allowed.')
   }
+  if (publicConsent.value && !authorized.value) return t('请核对服务地址并确认企业授权。', 'Check the endpoint and confirm your organization’s authorization.')
   return ''
 }
 
@@ -154,6 +200,8 @@ async function submit() {
   const profile = {
     label: label.value.trim(), model: modelId.value.trim(), baseUrl: baseUrl.value.trim(),
     timeoutSeconds: Number(timeout.value), quick: quick.value, chat: chat.value,
+    history: publicConsent.value && history.value, results: publicConsent.value && results.value,
+    details: publicConsent.value && details.value, cloudAuthorized: publicConsent.value && authorized.value,
   }
   if (!props.deleting) {
     error.value = validate(profile)
@@ -218,7 +266,10 @@ async function submit() {
   box-sizing: border-box;
 }
 .qian-editor input:not([type=checkbox]) { display: block; width: 100%; margin: var(--ms-space-1) 0 var(--ms-space-2); }
-.qian-editor__checks label { display: flex; align-items: center; gap: var(--ms-space-1); }
+.qian-editor__checks label, .qian-editor__grants label, .qian-editor__approval { display: flex; align-items: flex-start; gap: var(--ms-space-1); }
+.qian-editor__checks input, .qian-editor__grants input, .qian-editor__approval input { width: auto; flex: 0 0 auto; }
+.qian-editor__grants { display: grid; margin-block: var(--ms-space-2); gap: var(--ms-space-1); }
+.qian-editor__approval { margin-top: var(--ms-space-2); padding: var(--ms-space-2); background: var(--ms-bg-page); border-radius: var(--ms-radius-sm); overflow-wrap: anywhere; }
 .qian-editor__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--ms-space-2); }
 .qian-editor .qian-editor__grid { margin-top: var(--ms-space-2); }
 .qian-editor button { cursor: pointer; }

@@ -47,6 +47,8 @@
       :fallback-label="modelCenter?.chatFallbackLabel"
       :disabled="modelCenter?.chatEnabled === false"
       :cloud-model-id="modelCenter?.cloudChat ? modelCenter.cloudModelId : undefined"
+      :cloud-history="modelCenter?.cloudHistory"
+      :cloud-host="modelCenter?.cloudHost"
       :can-manage="modelCenter?.canManage"
       @configure="openModelCenter"
       :sheet-id="target.sheetId"
@@ -61,6 +63,16 @@
         <button type="submit" :disabled="busy || creating || !question.trim()">{{ t('查询', 'Ask') }}</button>
       </form>
       <div class="board-assistant__answer" role="status" aria-live="polite">
+        <div v-if="cloudQuestion && modelCenter?.cloudQuick" class="board-assistant__cloud" data-testid="qian-public-query">
+          <strong>{{ t('使用公网模型理解问题', 'Interpret with a public model') }}</strong>
+          <p>{{ modelCenter.quickLabel }} · {{ modelCenter.quickCloudHost }}</p>
+          <p>{{ t('仅发送下方问题，请确认不含敏感信息。查询在系统内执行，不发送看板数据。', 'Only the question below will be sent. Check for sensitive information. The query runs here and board data stays here.') }}</p>
+          <p>“{{ cloudQuestion.question }}”</p>
+          <div class="board-assistant__questions">
+            <button type="button" :disabled="busy" @click="confirmCloudQuestion">{{ t('同意发送问题', 'Send question') }}</button>
+            <button type="button" :disabled="busy" @click="cloudQuestion = null">{{ t('取消', 'Cancel') }}</button>
+          </div>
+        </div>
         <p v-if="creating" data-testid="purchase-draft-hint">
           {{ committing
             ? t('正在提交，请等待结果。', 'Saving. Wait for confirmation.')
@@ -252,6 +264,24 @@ v-for="option in procurement.data.options" :key="option" type="button"
                 {{ t('命中记录涉及', 'Matching records cover') }} {{ procurement.data.distinctMaterials }} {{ t('种物料。', 'distinct materials.') }}
               </span>
             </p>
+            <div
+              v-if="procurement.data.projectTotal && !procurement.weekly && modelCenter?.cloudResults && modelCenter.cloudChat"
+              class="board-assistant__cloud" data-testid="qian-public-analysis">
+              <strong>{{ t('公网模型分析', 'Public analysis') }} · {{ modelCenter.chatLabel }}</strong>
+              <p>{{ modelCenter.cloudHost }}</p>
+              <p>{{ t('需有导出权限，系统会重新查询。汇总只含查询类型、计数和分类统计，不含金额、供应商、项目、物料或日期。', 'Export access is required. We refresh the query. Summaries include only the query type, counts and categories. They exclude amounts, suppliers, projects, materials and dates.') }}</p>
+              <p v-if="modelCenter.cloudDetails && procurement.data.rows.length">{{ t('选择明细会额外发送最多 10 行的脱敏状态。', 'Details also send de-identified statuses for up to 10 rows.') }}</p>
+              <div class="board-assistant__questions">
+                <button type="button" :disabled="busy || creating || !!analysisRequest" @click="analyze('summary')">{{ t('同意发送汇总', 'Send summary') }}</button>
+                <button v-if="modelCenter.cloudDetails && procurement.data.rows.length" type="button" :disabled="busy || creating || !!analysisRequest" @click="analyze('details')">{{ t('同意发送汇总和脱敏明细', 'Send summary and de-identified details') }}</button>
+              </div>
+              <p v-if="analysisRequest">{{ t('正在分析…', 'Analyzing…') }}</p>
+              <p v-else-if="analysisError">{{ analysisError }}</p>
+              <template v-else-if="analysis">
+                <strong>{{ t('模型建议，仅供参考', 'Model suggestion, for reference only') }}</strong>
+                <p class="board-assistant__analysis">{{ analysis }}</p>
+              </template>
+            </div>
             <StockPreparationPurchaseReport
               v-if="procurement.data.report" :report="procurement.data.report" :rows="procurement.data.rows"
               :truncated="procurement.data.truncated" :zh="locale === 'zh-CN'" :disabled="creating"
@@ -448,6 +478,7 @@ const questionForm = ref<HTMLFormElement | null>(null)
 const question = ref('')
 const chatDraft = ref<string | null>(null)
 const modelCenter = shallowRef<AssistantModelCenter | null>(null)
+const cloudQuestion = shallowRef<{ question: string; modelId: string } | null>(null)
 const managing = ref(false)
 const modelSaving = ref(false)
 const accessChanged = ref(false)
@@ -476,6 +507,53 @@ type ProcurementState = PurchaseConversation & {
 }
 const changes = shallowRef<{ intent: ChangeQuestionId; data: ChangeExplanation; readAt: Date } | null>(null)
 const procurement = shallowRef<ProcurementState | null>(null)
+const analysis = ref('')
+const analysisError = ref('')
+const analysisRequest = shallowRef<AbortController | null>(null)
+
+watch([procurement, modelCenter], () => {
+  analysisRequest.value?.abort()
+  analysisRequest.value = null
+  analysis.value = ''
+  analysisError.value = ''
+}, { flush: 'sync' })
+onBeforeUnmount(() => analysisRequest.value?.abort())
+
+async function analyze(mode: 'summary' | 'details') {
+  const state = procurement.value
+  const center = modelCenter.value
+  if (busy.value || creating.value || analysisRequest.value || sessionChanged()
+    || !center?.cloudChat || !center.cloudModelId || !center.cloudHost || !center.cloudResults
+    || state?.data.kind !== 'answer' || state.weekly || !state.data.projectTotal
+    || (mode === 'details' && (!center.cloudDetails || !state.data.rows.length))) return
+  const { sheetId, viewId, fieldId, projectFieldId, value } = state.data.choice
+  const controller = new AbortController()
+  analysisRequest.value = controller
+  analysisError.value = ''
+  analysis.value = ''
+  const timer = setTimeout(() => controller.abort(), 125_000)
+  const current = () => analysisRequest.value === controller && !sessionChanged()
+  try {
+    // Send a query definition to our server. Never forward rendered rows or a model-generated filter.
+    const response = await multitableClient.analyzeAssistantPurchases({
+      sheetId, viewId, fieldId, projectFieldId, purchaseOption: value,
+      projectNo: props.projectNo, intent: state.intent, filters: state.filters,
+    }, mode, center.cloudModelId, controller.signal)
+    if (!current()) return
+    if (controller.signal.aborted || response?.available !== true || typeof response.answer !== 'string'
+      || !response.answer.trim() || response.answer.length > 1200) throw new Error()
+    analysis.value = response.answer
+  } catch (e) {
+    if (!current()) return
+    const status = e && typeof e === 'object' && 'status' in e ? e.status : undefined
+    analysisError.value = status === 429
+      ? t('请求过多或额度不足，请稍后重试。', 'Rate limit or quota reached. Try again later.')
+      : t('未能完成分析，请重新核对导出权限、模型和查询结果。', 'Could not complete analysis. Check export access, model settings and query results.')
+  } finally {
+    clearTimeout(timer)
+    if (analysisRequest.value === controller) analysisRequest.value = null
+  }
+}
 type PreviousFilters = PurchaseConversation & Pick<ProcurementState, 'tenantId' | 'target'> & { choice: PurchaseChoice }
 const restorable = shallowRef<PreviousFilters | null>(null)
 function formatCny(cents: number) {
@@ -570,7 +648,12 @@ function suggestionKey(tenantId: string, input: string) {
   return JSON.stringify([tenantId, generic ? text.toLowerCase() : text])
 }
 
-async function readModelCenter() {
+let modelSnapshot: Promise<void> | undefined
+function readModelCenter() {
+  modelSnapshot = loadModelCenter()
+}
+
+async function loadModelCenter() {
   if (!open.value || !props.target?.sheetId || !props.target.viewId || !readStoredToken()) return
   const session = readAuthSessionSignature()
   if (session === 'invalid') return
@@ -627,6 +710,7 @@ function startChat(prefill: string) {
 function reset() {
   observedSession = readAuthSessionSignature()
   generation++
+  cloudQuestion.value = null
   operations.value = null
   suggestion.value = null
   purchaseRetry.value = null
@@ -650,6 +734,7 @@ watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, pro
 }, { flush: 'sync' })
 watch(question, () => {
   questionVersion++
+  cloudQuestion.value = null
   if (procurement.value?.actionPending) {
     procurement.value = { ...procurement.value, actionPending: false }
   }
@@ -894,7 +979,15 @@ async function checkChatAccess(signal: AbortSignal): Promise<string | null> {
   return board.tenantId
 }
 
-async function interpretQuestion(submitted: string) {
+function confirmCloudQuestion() {
+  const pending = cloudQuestion.value
+  cloudQuestion.value = null
+  if (busy.value || creating.value || sessionChanged() || !pending || question.value !== pending.question
+    || !modelCenter.value?.cloudQuick || modelCenter.value.quickCloudModelId !== pending.modelId) return
+  void interpretQuestion(pending.question, pending.modelId)
+}
+
+async function interpretQuestion(submitted: string, confirmedId?: string) {
   const current = ++generation
   const session = readAuthSessionSignature()
   const target = props.target
@@ -921,9 +1014,23 @@ async function interpretQuestion(submitted: string) {
       }
     }
     const local = suggestsPurchaseCompletion(submitted)
+    if (!local && !modelCenter.value && modelSnapshot) {
+      await modelSnapshot
+      if (!isCurrent()) return
+    }
+    if (!local && modelCenter.value?.cloudQuick) {
+      const modelId = modelCenter.value.quickCloudModelId
+      if (!modelId || !modelCenter.value.quickCloudHost) return
+      if (confirmedId !== modelId) {
+        cloudQuestion.value = { question: submitted, modelId }
+        return
+      }
+    }
     const result = local
       ? { available: true, intent: 'unfinished_purchases' as const }
-      : await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted)
+      : confirmedId
+        ? await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted, confirmedId)
+        : await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted)
     if (!isCurrent()) return
     // A topic match can offer new questions, never select an intent or start a read.
     if (result.intent === 'clarify' && typeof result.available === 'boolean'
@@ -1145,6 +1252,9 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
 </script>
 
 <style scoped>
+.board-assistant__cloud { margin-block: var(--ms-space-3); padding: var(--ms-space-3); overflow-wrap: anywhere; background: var(--ms-bg-page); border-radius: var(--ms-radius-sm); }
+.board-assistant__cloud p { margin-block: var(--ms-space-2); }
+.board-assistant__analysis { white-space: pre-wrap; }
 .board-assistant__modes {
   display: grid;
   grid-auto-flow: column;

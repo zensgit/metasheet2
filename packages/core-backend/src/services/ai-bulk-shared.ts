@@ -22,6 +22,7 @@
  * customer record data. See the gate-order note on `runShortcutCore`.
  */
 
+import type { PublicQianClient } from './stock-prep-models'
 import { redactString } from '../multitable/automation-log-redact'
 import {
   type AiProviderClient,
@@ -119,20 +120,20 @@ export async function runShortcutCore(
   return runMeteredCompletion(aiClient, ctx, prompt)
 }
 
-// Deliberately separate from all business callers. Only one explicitly
-// confirmed turn may reach this entry. No record fields, tools or history.
+// Only a customer-key Qian client can enter this lane. No changes to the
+// shared shortcut, bulk-fill, worker or governed-AI data-class rules.
 export async function runPublicQianTurn(
-  aiClient: AiProviderClient, ctx: ShortcutRequestContext, question: string, baseUrl: string, confirmed: boolean,
+  aiClient: PublicQianClient, ctx: ShortcutRequestContext, prompt: string,
 ): Promise<ShortcutCoreOutcome> {
-  if (!confirmed || !question.trim() || question.length > 400 || ctx.recordId !== null ||
-      ctx.fieldId !== null || ctx.action !== 'suggest' || redactString(question) !== question) {
-    return { kind: 'blocked', message: 'Public question not permitted.' }
+  if (ctx.recordId !== null || ctx.fieldId !== null || ctx.action !== 'suggest' ||
+      !prompt.trim() || prompt.length > 16000 || !aiClient.permitsPublicTurn(ctx, prompt)) {
+    return { kind: 'blocked', message: 'Public assistant request not permitted.' }
   }
-  return runMeteredCompletion(aiClient, ctx, question, { baseUrl })
+  return runMeteredCompletion(aiClient, ctx, prompt, aiClient)
 }
 
 async function runMeteredCompletion(
-  aiClient: AiProviderClient, ctx: ShortcutRequestContext, prompt: string, publicTurn?: { baseUrl: string },
+  aiClient: AiProviderClient, ctx: ShortcutRequestContext, prompt: string, publicTurn?: PublicQianClient,
 ): Promise<ShortcutCoreOutcome> {
   const baseEntry = {
     subjectKey: ctx.userId,
@@ -196,16 +197,14 @@ async function runMeteredCompletion(
   // handle — so the response shape, the zero-token ledger row, redaction, the
   // double-confirm gate and the quota discipline are all unchanged. This inserts
   // the routing gate; it does not rewrite the feature.
-  const routing = publicTurn
-    ? authorizeAiRoute(pre.provider, 'non-sensitive', { ...process.env, MULTITABLE_AI_BASE_URL: publicTurn.baseUrl })
-    : pre.routeBaseUrl
-      ? authorizeAiRoute(pre.provider, AI_SHORTCUT_DATA_CLASS, { ...process.env, MULTITABLE_AI_BASE_URL: pre.routeBaseUrl })
-      : authorizeAiRoute(pre.provider, AI_SHORTCUT_DATA_CLASS)
-  if (publicTurn && routing.allowed && (routing.tier !== 'cloud' || pre.provider !== 'openai')) {
-    return { kind: 'blocked', message: 'Invalid public question route.' }
+  if (publicTurn && (pre.provider !== 'openai' || !pre.routeBaseUrl || !publicTurn.permitsPublicTurn(ctx, prompt, pre.routeBaseUrl))) {
+    return { kind: 'blocked', message: 'Invalid enterprise model route.' }
   }
+  const routing = !publicTurn && (pre.routeBaseUrl
+      ? authorizeAiRoute(pre.provider, AI_SHORTCUT_DATA_CLASS, { ...process.env, MULTITABLE_AI_BASE_URL: pre.routeBaseUrl })
+      : authorizeAiRoute(pre.provider, AI_SHORTCUT_DATA_CLASS))
   // `in`-guard (not `!routing.allowed`): non-strict tsconfig, no boolean-discriminant narrowing.
-  if ('reason' in routing) {
+  if (routing && 'reason' in routing) {
     await insertLedgerBestEffort(query, {
       ...baseEntry,
       ...zeroUsage,

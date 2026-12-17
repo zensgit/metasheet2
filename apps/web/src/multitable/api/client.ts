@@ -3290,6 +3290,16 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async analyzeAssistantPurchases(
+    source: AssistantPurchaseQuery, mode: 'summary' | 'details', cloudModelId: string, signal: AbortSignal,
+  ): Promise<{ available: boolean; answer: string }> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/purchase-analysis', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ source, mode, cloudConsent: true, cloudModelId }),
+    })
+    return this.parseJson(res)
+  }
+
   async businessAssistantCapabilities(sheetId: string): Promise<BusinessAssistantCapabilities> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant`)
     return this.parseJson(res)
@@ -3348,9 +3358,10 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async interpretStockPreparationAssistant(sheetId: string, question: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
+  async interpretStockPreparationAssistant(sheetId: string, question: string, cloudModelId?: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cloudModelId ? { question, cloudConsent: true, cloudModelId } : { question }),
     })
     return this.parseJson(res)
   }
@@ -3381,6 +3392,8 @@ export class MultitableApiClient implements CommentsApiClient {
       body: JSON.stringify(profile ? {
         revision, label: profile.label, model: profile.model, baseUrl: profile.baseUrl,
         quick: profile.quick, chat: profile.chat, timeoutSeconds: profile.timeoutSeconds,
+        history: profile.history, results: profile.results, details: profile.details,
+        ...(profile.cloudAuthorized ? { cloudAuthorized: true } : {}),
         ...(apiKey ? { apiKey } : {}),
       } : { revision }),
     })
@@ -3430,7 +3443,7 @@ export class MultitableApiClient implements CommentsApiClient {
       })
     }
     let res = await post(cloudModelId
-      ? { question, history: [], cloudConsent: true, cloudModelId }
+      ? { question, history: turns, cloudConsent: true, cloudModelId }
       : { question, history: turns })
     let ticket: string | undefined
     while (res.status === 202) {

@@ -2,11 +2,12 @@ import { lookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import * as ipaddr from 'ipaddr.js'
 import { isBlockedEgressIp } from '../guards/egress-guard'
 import { redactString } from '../multitable/automation-log-redact'
-import { AI_BASE_URL_ENV, AI_LOCAL_PROVIDER } from './ai-provider-readiness'
-import { authorizeAiRoute, type AiReadEnv } from './ai-routing-policy'
+import { AI_BASE_URL_ENV } from './ai-provider-readiness'
+import { isProvablyLocalHost, loadAiRoutingPolicyFile, type AiReadEnv } from './ai-routing-policy'
 
 type Scope = 'private' | 'cloud'
 type Endpoint = { baseUrl: string; scope: Scope | 'unapproved' }
@@ -21,7 +22,15 @@ export function qianAddressAllowed(address: string, scope: Scope): boolean {
   if (scope === 'private') {
     return ip.range() === 'private' || (ip.range() === 'uniqueLocal' && ip.toString() !== 'fd00:ec2::254')
   }
-  return scope === 'cloud' && ip.range() === 'unicast' && !isBlockedEgressIp(address)
+  if (scope !== 'cloud' || ip.range() !== 'unicast' || isBlockedEgressIp(address)) return false
+  // Admit only global unicast v6 space, never an IPv4-compatible tunnel.
+  if (ip.kind() === 'ipv6' && (ip.toByteArray()[0] & 0xe0) !== 0x20) return false
+  try {
+    // A machine may have a public interface too. Do not allow a public DNS
+    // alias to turn an enterprise-configured request back onto this host.
+    return !Object.values(networkInterfaces()).some(entries =>
+      entries?.some(entry => ipaddr.process(entry.address).toString() === ip.toString()))
+  } catch { return false }
 }
 
 // Validate the raw shape before WHATWG URL normalization can elide credentials,
@@ -60,19 +69,18 @@ export function qianEndpoint(baseUrl: string, env: AiReadEnv = process.env): End
           reserved.protocol === url.protocol) return null
     } catch { return null }
   }
+  // Only consult the shared policy for the deployment's private host names.
+  // An enterprise public connection needs its own explicit data grants at
+  // dispatch. DNS is untrusted and must be checked again on every socket.
+  const host = url.hostname.replace(/^\[|\]$/g, '')
+  let privateHost: boolean
+  try {
+    privateHost = isProvablyLocalHost(host, loadAiRoutingPolicyFile(env)?.localHosts)
+  } catch { return null }
+  if (!privateHost) return url.protocol === 'https:' ? { baseUrl: root, scope: 'cloud' } : null
   const listed = (env.STOCK_PREP_ASSISTANT_ENDPOINTS ?? '').split(',').some(entry => canonicalRoot(entry.trim()) === root)
-  if (listed) {
-    const selected = { ...env, [AI_BASE_URL_ENV]: root }
-    const local = authorizeAiRoute(AI_LOCAL_PROVIDER, 'business', selected)
-    const host = url.hostname.replace(/^\[|\]$/g, '')
-    if (local.allowed && local.tier === 'local') {
-      if (!isIP(host) || qianAddressAllowed(host, 'private')) return { baseUrl: root, scope: 'private' }
-    } else if (url.protocol === 'https:') {
-      const cloud = authorizeAiRoute('openai', 'non-sensitive', selected)
-      if (cloud.allowed && cloud.tier === 'cloud') return { baseUrl: root, scope: 'cloud' }
-    }
-  }
-  // HTTPS profiles may be saved before deployment approval, but cannot run.
+  if (listed && (!isIP(host) || qianAddressAllowed(host, 'private'))) return { baseUrl: root, scope: 'private' }
+  // Private HTTPS profiles may be saved while awaiting deployment approval.
   return url.protocol === 'https:' ? { baseUrl: root, scope: 'unapproved' } : null
 }
 
@@ -88,6 +96,7 @@ export async function qianFetch(baseUrl: string, options: RequestInit, scope: Sc
     const auth = new Headers(options.headers).get('authorization')
     if (!auth || !/^Bearer [!-~]{1,2048}$/.test(auth)) throw unavailable()
     const hostname = url.hostname.replace(/^\[|\]$/g, '')
+    if (scope === 'cloud' && isProvablyLocalHost(hostname)) throw unavailable()
     const signal = options.signal ?? undefined
     const body = options.body
     return await new Promise<Response>((resolve, reject) => {
@@ -101,6 +110,7 @@ export async function qianFetch(baseUrl: string, options: RequestInit, scope: Sc
         ...(url.protocol === 'https:' ? { rejectUnauthorized: true } : {}),
         headers: { 'Content-Type': 'application/json', Authorization: auth, 'Content-Length': Buffer.byteLength(body) },
         lookup: (name, opts, cb) => {
+          if (name !== hostname) return cb(unavailable(), '', 0)
           lookup(name, { all: true }).then(rows => {
             if (!rows.length || signal?.aborted || rows.some(r => isIP(r.address) !== r.family || !qianAddressAllowed(r.address, scope))) {
               return cb(unavailable(), '', 0)

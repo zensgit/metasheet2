@@ -14,6 +14,8 @@ const input = {
   quick: true, chat: true, timeoutSeconds: 45,
 }
 const profile = editQianProfile({ ...input, apiKey: randomBytes(24).toString('hex') })!
+const grants = { history: true, cloudAuthorized: true, results: true, details: true }
+const denied = { history: false, cloudAuthorized: false, results: false, details: false }
 const patch = { profiles: [profile], settings: { ...defaults, chatModel: profile.id } }
 const scope = 'user:fixture-a'
 const failure = /^Assistant model vault unavailable$/
@@ -64,7 +66,19 @@ describe('Qian compatible model inputs', () => {
     for (const entry of [
       { label: '测'.repeat(40), quick: false, timeoutSeconds: 5, apiKey: 'x' },
       { baseUrl: baseUrl.padEnd(512, 'p'), model: 'M'.repeat(96), chat: false, apiKey: 'x'.repeat(2048) },
+      { baseUrl: baseUrl + 'proxy/compatible-mode/v1/', model: 'vendor/Model-4.1_frontier:fast', cloudAuthorized: true },
     ]) expect(qianProfileInput.safeParse({ ...input, ...entry }).success).toBe(true)
+  })
+
+  it('requires explicit grants on every edit even if the key stays unchanged', () => {
+    expect(profile).toMatchObject(denied)
+    const authorized = editQianProfile({ ...input, ...grants }, profile)!
+    expect(authorized).toEqual({ ...profile, ...grants })
+    expect(editQianProfile(input, authorized)).toEqual(profile)
+    const changed = editQianProfile({ ...input, model: 'Changed', apiKey: randomUUID() }, authorized)
+    expect(changed).toMatchObject(denied)
+    expect(editQianProfile({ ...input, chat: false, cloudAuthorized: true }, authorized))
+      .toMatchObject({ ...denied, chat: false, cloudAuthorized: true })
   })
 
   it.each([
@@ -81,6 +95,8 @@ describe('Qian compatible model inputs', () => {
     { apiKey: '' }, { apiKey: 'a'.repeat(2049) }, { apiKey: 'a\nb' }, { apiKey: 'a b' },
     { apiKey: null }, { apiKey: '示例' }, { apiKey: 'a\x7f' }, { timeoutSeconds: 4 }, { timeoutSeconds: 121 },
     { timeoutSeconds: 5.5 }, { timeoutSeconds: '10' }, { quick: false, chat: false }, { chat: 1 },
+    { chat: false, history: true }, { chat: false, results: true }, { details: true, results: false },
+    { details: true }, { cloudAuthorized: 'true' }, { results: 'true' }, { history: null }, { details: 0 },
   ])('rejects malformed input or unsafe metadata %#', item => {
     expect(qianProfileInput.safeParse({ ...input, ...item }).success).toBe(false)
   })
@@ -131,6 +147,22 @@ describe('encrypted Qian model vault', () => {
     expect(await readQianVault(db.query, scope, defaults)).toEqual(saved)
   })
 
+  it('reads legacy encrypted profiles without granting public access and protects newly granted scopes at rest', async () => {
+    const db = database()
+    const authorized = { ...profile, ...grants }
+    const updated = await writeQianVault(db.query, scope, 'initial', { ...patch, profiles: [authorized] }, 'owner')
+    expect((await readQianVault(db.query, scope, defaults)).profiles).toEqual([authorized])
+    const manager = new SecretManager()
+    const legacy = JSON.parse(await manager.decrypt(db.raw()))
+    for (const field of Object.keys(grants)) delete legacy.profiles[0][field]
+    db.rows.set([...db.rows.keys()][0], await manager.encrypt(JSON.stringify(legacy)))
+    const restored = await readQianVault(db.query, scope, defaults)
+    expect(restored).toEqual({ ...updated, profiles: [{ ...profile, ...denied }] })
+    legacy.profiles[0].details = true
+    db.rows.set([...db.rows.keys()][0], await manager.encrypt(JSON.stringify(legacy)))
+    await expect(readQianVault(db.query, scope, defaults)).rejects.toThrow(failure)
+  })
+
   it('isolates users, detects swaps, and refuses malformed rows without raw errors', async () => {
     const db = database()
     await writeQianVault(db.query, scope, 'initial', patch, 'actor')
@@ -171,6 +203,7 @@ describe('encrypted Qian model vault', () => {
     const profiles = Array.from({ length: 13 }, () => editQianProfile({ ...input, apiKey: randomUUID() })!)
     for (const list of [
       profiles, [profile, profile], [{ ...profile, id: 'built-in' }], [{ ...profile, quick: false, chat: false }],
+      [{ ...profile, details: true }], [{ ...profile, chat: false, history: true }], [{ ...profile, chat: false, results: true }],
       [profile, { ...profiles[1], model: profile.apiKey }], [{ ...profile, apiKey: '' }],
     ]) {
       await expect(writeQianVault(db.query, scope, 'initial', { profiles: list, settings: defaults }, 'editor'))

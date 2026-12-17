@@ -51,6 +51,11 @@ const briefActions: Record<string, readonly string[]> = {
   ]
 }
 const questionInput = z.object({ question: z.string().trim().min(1).max(1000) }).strict()
+const publicIntentInput = z.object({
+  question: z.string().max(240).trim().min(1),
+  cloudConsent: z.literal(true),
+  cloudModelId: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict()
 const chatQuestion = z.string().max(400).trim().min(1)
 const chatAnswer = z.string().max(1200).trim().min(1)
 const chatInput = z.union([z.object({
@@ -228,9 +233,17 @@ export function createBusinessAssistantRoutes(): Router {
             const next = editQianProfile(parsed.data, existing)
             if (!next) return 'MODEL_KEY_REQUIRED'
             const endpoint = destination(center, next.baseUrl)
-            if (!endpoint || (endpoint.scope === 'cloud' && next.quick) ||
+            if (!endpoint || (endpoint.scope === 'cloud' && !next.cloudAuthorized) ||
                 ['deepseek-v4.1-flash-495', 'qian-local-v1'].includes(next.model) ||
                 profiles.some(p => p.id !== next.id && p.label === next.label)) return 'INVALID_MODEL_PROFILE'
+            // Removing a private endpoint from the operator list must never
+            // promote the key to a public connection.
+            if (endpoint.scope !== 'cloud') {
+              next.cloudAuthorized = false
+              next.history = false
+              next.results = false
+              next.details = false
+            }
             profiles = existing ? profiles.map(p => p.id === next.id ? next : p) : [...profiles, next]
           }
         }
@@ -261,7 +274,7 @@ export function createBusinessAssistantRoutes(): Router {
       const connected = await probeQianModel(input.data.modelId, center, {
         pool: pool as unknown as PoolLike, userId: assistantSessionUser(req)!, sheetId: 'qian-model-probe',
         action: 'suggest', fieldId: null, recordId: null,
-      })
+      }, () => isQianModelAdmin(req, query))
       if (connected === null) return fail(res, 400, 'MODEL_UNAVAILABLE')
       if (connected === 'quota') return fail(res, 429, 'AI_QUOTA_EXHAUSTED')
       if (!await isQianModelAdmin(req, query)) throw new PolicyRefused()
@@ -308,7 +321,10 @@ export function createBusinessAssistantRoutes(): Router {
     } catch (e) { return handleFailure(res, e) }
   })
   async function suggest(req: Request, res: Response) {
-    const input = questionInput.safeParse(req.body)
+    const stockPreparationRequested = req.route.path === stockInterpretPath
+    const input = stockPreparationRequested
+      ? z.union([questionInput, publicIntentInput]).safeParse(req.body)
+      : questionInput.safeParse(req.body)
     if (!input.success) return fail(res, 400, 'VALIDATION_ERROR')
     try {
       const pool = poolManager.get()
@@ -316,12 +332,12 @@ export function createBusinessAssistantRoutes(): Router {
       if (!policy) return
       if (!policy.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
       const structureRequested = req.path.replace(/\/$/, '').endsWith('/table-structure')
-      // Check the registered route, including when Express accepted a case variant of its URL.
-      const stockPreparationRequested = req.route.path === stockInterpretPath
       if (stockPreparationRequested && process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') {
         return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
       }
       const question = input.data.question
+      const cloudModelId = 'cloudModelId' in input.data && typeof input.data.cloudModelId === 'string' ? input.data.cloudModelId : undefined
+      if (cloudModelId && unsafeChatText(question)) return fail(res, 400, 'AI_UNSAFE_INPUT')
       const zhTemplate = /^(创建|生成|新建)(一张|一个)?采购跟进表[。！？?]?$/.test(question)
       const enTemplate = /^create (a |an )?procurement (tracking|follow-up) table[.!?]?$/i.test(question)
       if (structureRequested && (zhTemplate || enTemplate)) {
@@ -354,7 +370,7 @@ export function createBusinessAssistantRoutes(): Router {
         action: 'suggest', fieldId: null, recordId: null,
       }
       const result = stockPreparationRequested
-        ? await runQianModel('quick', { ...ctx, ...modelActor(req) }, prompt, async () => process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true'
+        ? await runQianModel('quick', { ...ctx, ...modelActor(req), cloudModelId }, prompt, async () => process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true'
           && (await sheetPolicy(req, pool.query.bind(pool), null))?.enabled === true)
         : await runShortcutCore(client, ctx, prompt)
       if (result.kind === 'quota_exhausted') return fail(res, 429, 'AI_QUOTA_EXHAUSTED')
@@ -393,6 +409,40 @@ export function createBusinessAssistantRoutes(): Router {
     } catch (e) { return handleFailure(res, e) }
   })
   router.post(stockInterpretPath, requireSession, burst, suggest)
+  // Reconstruct a restricted snapshot under the same view, row, export and
+  // column rules as the purchase query. Never take records or prompts from
+  // the browser and never hold a database transaction over a model request.
+  router.post('/business-assistant/purchase-analysis', boardSession, burst, async (req, res) => {
+    try {
+      const { buildQianPurchaseAnalysis, qianPurchaseAnalysisSchema } = await import('../services/qian-purchase-analysis')
+      const input = qianPurchaseAnalysisSchema.safeParse(req.body)
+      if (!input.success) return fail(res, 400, 'VALIDATION_ERROR')
+      const pool = poolManager.get()
+      const actor = modelActor(req)
+      const { source, mode, cloudModelId } = input.data
+      const session = await resolveRequestAccess(req)
+      if (session.userId !== actor.userId || session.authenticatedTenantId !== actor.tenantId) throw new PolicyRefused()
+      const snapshot = () => pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY')
+        if (!await assistantSessionAuthorityCurrent(query, session) ||
+            await readBusinessAssistantMode(query, source.sheetId) !== 'inherit') throw new PolicyRefused()
+        return buildQianPurchaseAnalysis(query, session, input.data)
+      })
+      const prompt = await snapshot()
+      if (!prompt) throw new PolicyRefused()
+      const result = await runQianModel(mode, {
+        ...actor, cloudModelId, pool: pool as unknown as PoolLike, sheetId: source.sheetId,
+        action: 'suggest', fieldId: null, recordId: null,
+      }, prompt, async () => await snapshot() === prompt)
+      if (result.kind === 'quota_exhausted') return fail(res, 429, 'AI_QUOTA_EXHAUSTED')
+      if (result.kind === 'blocked') throw new PolicyRefused()
+      const parsed = chatAnswer.safeParse(result.kind === 'charged' && result.result.status === 'succeeded'
+        ? result.result.text : undefined)
+      const answer = parsed.success && !unsafeChatText(parsed.data) && !reservedAnswers.has(parsed.data) ? parsed.data : ''
+      if (answer && await snapshot() !== prompt) throw new PolicyRefused()
+      return res.json({ ok: true, data: { available: !!answer, answer } })
+    } catch (e) { return handleFailure(res, e) }
+  })
   // Explicit general chat only. No board fields, identifiers, tools or query
   // results are included. History comes from the UI and is untrusted text.
   const chatBurst = (req: Request, res: Response, next: NextFunction) =>
@@ -424,7 +474,7 @@ export function createBusinessAssistantRoutes(): Router {
       if ('ticket' in input.data) return chats.read(input.data.ticket, owner, res)
       if (!('question' in input.data)) return fail(res, 400, 'VALIDATION_ERROR')
       const { question, history, cloudModelId, cloudConsent } = input.data
-      if (!!cloudConsent !== !!cloudModelId || (cloudConsent && history.length)) return fail(res, 400, 'VALIDATION_ERROR')
+      if (!!cloudConsent !== !!cloudModelId) return fail(res, 400, 'VALIDATION_ERROR')
       if (unsafeChatText(question) || history.some(turn => unsafeChatText(turn.question) || unsafeChatText(turn.answer))) {
         return fail(res, 400, 'AI_UNSAFE_INPUT')
       }
