@@ -9,6 +9,8 @@
  * 2026-11-05：新增钉钉工作通知显式验证路由（`POST /dingtalk/work-notification/verify`），当前 76 条 / platform 69 条。
  * 2026-11-20：新增集成能力状态写路由（`PATCH /api/admin/directory/integration-capabilities/:integrationId`），
  *   登记表 79 → 80 条 / platform 70 → 71 条（挂载点此前已登记，当时零条写路由）。
+ * 2026-12-17：MO-A1b 新增目录来源的四条写路由（`POST /sources/enforcement`、`POST /sources/:sourceId/unbind`、
+ *   `POST /sources/:sourceId/rebind`、`DELETE /sources/:sourceId`），登记表 89 → 93 条 / platform 80 → 84 条。
  * 2026-12-05：新增企业档案根挂载（`this.app.use(orgProfileRouter())`，`PUT /api/admin/org-profile`），
  *   登记表 81 → 82 条 / platform 72 → 73 条。它的处理器包在 `answering` 里：RBAC 判据抛错时答固定 503，
  *   不是挂住，所以不进下面「拒绝传播、无响应」那张硬编码清单，另有一条专门用例。
@@ -198,6 +200,8 @@ vi.mock('../../src/services/ApprovalDirectoryOrg', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'approval-directory-org'))
 vi.mock('../../src/directory/pull-source-write-gate', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'pull-source-write-gate'))
+vi.mock('../../src/directory/org-directory-sources', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'org-directory-sources'))
 vi.mock('../../src/integrations/dingtalk/work-notification-settings', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'dingtalk-work-notification-settings'))
 vi.mock('../../src/integrations/dingtalk/work-notification-verify', async (importOriginal) =>
@@ -583,7 +587,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-users', method: 'post', path: '/api/admin/users/:id/activate', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/login-aliases/backfill', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
 
-  // --- routes/admin-directory.ts（29 条） ---
+  // --- routes/admin-directory.ts（35 条） ---
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/dingtalk/work-notification', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/verify', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -597,6 +601,11 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-directory', method: 'post', path: '/integrations/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync/preview', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  // MO-A1b：目录来源的切换与三条来源命令（命令的门在 helper 的第一条语句）
+  { mount: 'admin-directory', method: 'post', path: '/sources/enforcement', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/sources/:sourceId/unbind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts prepareSourceCommand -> ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/sources/:sourceId/rebind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts prepareSourceCommand -> ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'delete', path: '/sources/:sourceId', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts prepareSourceCommand -> ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/member-batch', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/single-member-intake', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -708,7 +717,7 @@ const NON_ADMIN_USER: Record<string, unknown> = Object.freeze({
  * 路径参数 fixture。`admin-directory` 的五个 id 形参用 uuid 形状：门之后的处理器会（或将会）对畸形 id
  * 答 400，非管理员用例不受影响（门在前），但只有 uuid 形状的值才能让管理员侧的控制组量到 400 之后的逻辑。
  */
-const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId', 'runId'] as const
+const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId', 'runId', 'sourceId'] as const
 
 const PARAM_VALUES: Readonly<Record<string, string>> = {
   templateId: 'tpl-1',
@@ -723,6 +732,7 @@ const PARAM_VALUES: Readonly<Record<string, string>> = {
   accountId: '33333333-3333-4333-8333-333333333333',
   alertId: '44444444-4444-4444-8444-444444444444',
   eventId: '11111111-1111-4111-8111-111111111111',
+  sourceId: '66666666-6666-4666-8666-666666666666',
   departmentId: 'dept-1',
   membershipId: 'mem-1',
   transferId: 'tr-1',
@@ -930,12 +940,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：89 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(89)
+  it('登记表条数与分族口径固定：93 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(93)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(80)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(84)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {
