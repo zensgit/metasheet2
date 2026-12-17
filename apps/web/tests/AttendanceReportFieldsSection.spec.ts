@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import { attendanceSessionGuardKey, createAttendanceSessionGuard } from '../src/composables/useAttendanceSessionGuard'
+import { attendanceTimezoneErrorMessage } from '../src/views/attendance/attendanceTimezoneError'
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: vi.fn(),
@@ -205,6 +206,80 @@ describe('AttendanceReportFieldsSection', () => {
       : outcome === 'consumed' ? 'Attendance updated; proposal consumed' : 'Correction not confirmed')
     expect(container!.textContent).not.toContain('SENSITIVE_SERVER_DETAIL')
     expect(container!.querySelector('[data-cleaning-review]') !== null).toBe(outcome !== 'consumed')
+  })
+
+  it.each([
+    { name: 'missing default rule', status: 422, code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', helper: true },
+    { name: 'invalid zone', status: 422, code: 'ATTENDANCE_TIMEZONE_INVALID_ZONE', helper: true },
+    { name: 'forbidden', status: 403, code: 'FORBIDDEN', helper: false },
+    { name: 'other failure', status: 500, code: 'INTERNAL_ERROR', helper: false },
+  ])('cleaning apply ($name) shows the fixed copy only for a known timezone code', async ({ status, code, helper }) => {
+    const catalog = populatedCatalogPayload() as any
+    catalog.data.cleaningReview = { enabled: true, orgId: 'org-1', sheetId: 'sheet-daily',
+      fieldIds: { cleaning_requested: 'fld_requested', cleaning_reason: 'fld_reason', employee_name: 'fld_name', work_date: 'fld_date' } }
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      if (String(url).includes('/cleaning-apply')) {
+        return jsonResponse(status, { ok: false, error: { code, message: 'PRIVATE_SENTINEL' } })
+      }
+      if (String(url).startsWith('/api/multitable/records?')) return jsonResponse(200, { ok: true, data: { records: [
+        { id: 'rec_test', version: 7, data: { fld_requested: true, fld_reason: 'Verified correction', fld_name: 'Synthetic employee', fld_date: '2026-09-01' } },
+      ], hasMore: false } })
+      return jsonResponse(200, catalog)
+    })
+    mountSection()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-cleaning-load]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-cleaning-review]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-cleaning-confirm]')!.click()
+    await flushUi()
+    const copy = attendanceTimezoneErrorMessage(code, (en, _zh) => en)
+    const defaultCopy = attendanceTimezoneErrorMessage('ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', (en, _zh) => en)
+    expect(container!.textContent).not.toContain('PRIVATE_SENTINEL')
+    if (helper) {
+      expect(copy).toBeTruthy()
+      expect(container!.textContent).toContain(copy)
+      expect(container!.textContent).not.toContain('Correction not confirmed')
+    } else {
+      expect(copy).toBeNull()
+      expect(container!.textContent).toContain('Correction not confirmed')
+      expect(container!.textContent).not.toContain(defaultCopy)
+    }
+  })
+
+  it.each(['en', 'zh-CN'])('cleaning apply shows the invalid-zone copy (%s)', async (locale) => {
+    const tr = (en: string, zh: string) => (locale === 'zh-CN' ? zh : en)
+    const copy = attendanceTimezoneErrorMessage('ATTENDANCE_TIMEZONE_INVALID_ZONE', tr)
+    if (!copy) throw new Error('expected fixed copy for ATTENDANCE_TIMEZONE_INVALID_ZONE')
+    const catalog = populatedCatalogPayload() as any
+    catalog.data.cleaningReview = { enabled: true, orgId: 'org-1', sheetId: 'sheet-daily',
+      fieldIds: { cleaning_requested: 'fld_requested', cleaning_reason: 'fld_reason', employee_name: 'fld_name', work_date: 'fld_date' } }
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      if (String(url).includes('/cleaning-apply')) {
+        return jsonResponse(422, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_INVALID_ZONE', message: 'PRIVATE_SENTINEL' } })
+      }
+      if (String(url).startsWith('/api/multitable/records?')) return jsonResponse(200, { ok: true, data: { records: [
+        { id: 'rec_test', version: 7, data: { fld_requested: true, fld_reason: 'Verified correction', fld_name: 'Synthetic employee', fld_date: '2026-09-01' } },
+      ], hasMore: false } })
+      return jsonResponse(200, catalog)
+    })
+    app = createApp(AttendanceReportFieldsSection, { tr, orgId: 'org-1' })
+    app.provide(attendanceSessionGuardKey, sessionGuard)
+    app.mount(container!)
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-cleaning-load]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-cleaning-review]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-cleaning-confirm]')!.click()
+    await flushUi()
+    expect(container!.textContent).toContain(copy)
+    expect(container!.textContent).not.toContain('PRIVATE_SENTINEL')
+    expect(container!.textContent).not.toContain(tr(
+      'Correction not confirmed. Reload to check permissions, source changes or a pending cleanup before retrying.',
+      '未确认更正结果。请重载检查权限、数据变化或待清理状态后再重试。',
+    ))
   })
 
   it.each([undefined, { enabled: false }, { enabled: true, orgId: 'other-org', sheetId: 'sheet-other',

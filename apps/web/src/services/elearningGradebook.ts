@@ -96,8 +96,26 @@ async function list<T>(url: string, validate: (row: unknown) => row is T, send: 
   return body.items
 }
 
-export async function listGradebookCourses(send: typeof apiFetch): Promise<GradebookCourse[]> {
-  return list(`${BASE}/courses`, course, send)
+export async function listGradebookCourses(send: typeof apiFetch, includeRevocable = false): Promise<GradebookCourse[]> {
+  const response = await request(`${BASE}/courses`, 'GET', send)
+  const body: unknown = await response.json()
+  if (!(record(body, ['items']) || record(body, ['items', 'revocable']))
+    || !Array.isArray(body.items) || !body.items.every(course)) invalid()
+  if (!('revocable' in body)) return body.items
+  if (!Array.isArray(body.revocable)) invalid()
+  const versions = new Set(body.items.map(item => item.courseVersionId))
+  const tables = new Set(body.items.map(item => item.privateTableId))
+  const empty = body.revocable.map((item): GradebookCourse => {
+    if (!record(item, ['courseVersionId', 'title', 'version', 'privateTableId'])
+      || !isGradeTableId(item.courseVersionId) || !isGradeTableId(item.privateTableId)
+      || !text(item.title) || !score(item.version) || !Number.isSafeInteger(item.version) || item.version < 1
+      || versions.has(item.courseVersionId) || tables.has(item.privateTableId)) invalid()
+    versions.add(item.courseVersionId)
+    tables.add(item.privateTableId)
+    return { courseVersionId: item.courseVersionId, title: item.title, version: item.version,
+      privateTableId: item.privateTableId, attemptCount: 0 }
+  })
+  return includeRevocable ? [...body.items, ...empty] : body.items
 }
 
 export async function listGradebookAttempts(id: string, send: typeof apiFetch): Promise<GradebookAttempt[]> {
@@ -176,6 +194,7 @@ export type GradeTableRole = 'viewer' | 'editor'
 export interface GradeTableMember {
   userId: string
   name: string
+  department?: string
   role: GradeTableRole
 }
 export interface SharedGradeTable {
@@ -202,7 +221,9 @@ function isRole(role: unknown): role is GradeTableRole {
 }
 
 function isMember(value: unknown): value is GradeTableMember {
-  return record(value, ['userId', 'name', 'role']) && text(value.userId) && value.userId.length <= 256
+  const keys = ['userId', 'name', 'role']
+  return (record(value, keys) || (record(value, [...keys, 'department']) && text(value.department)))
+    && text(value.userId) && value.userId.length <= 256
     && text(value.name) && isRole(value.role)
 }
 

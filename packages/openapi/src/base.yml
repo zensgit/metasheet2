@@ -10123,6 +10123,17 @@ components:
                 format: uuid
                 nullable: true
                 description: The authenticated actor's private table for this version, or null.
+        revocable:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [courseVersionId, title, version, privateTableId]
+            properties:
+              courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+              title: { type: string }
+              version: { type: integer, minimum: 1 }
+              privateTableId: { $ref: '#/components/schemas/ElearningUuid' }
     ElearningGradebookResult:
       type: object
       additionalProperties: false
@@ -10274,6 +10285,7 @@ components:
             properties:
               userId: *gradeMemberId
               name: { type: string, minLength: 1 }
+              department: { type: string, minLength: 1 }
               role: &gradeMemberRole { type: string, enum: [viewer, editor] }
     ElearningSharedGradeTables:
       type: object

@@ -1948,7 +1948,9 @@ function attachmentEditPending(): boolean {
   return props.visibleFields.some((field) => field.id === cell.fieldId && field.type === 'attachment')
 }
 
-defineExpose({ attachmentEditPending })
+// Share navigation order and collapsed-group visibility without enabling bulk actions.
+const displayedRecords = computed(() => displayRows.value.map(({ id, version }) => ({ id, version })))
+defineExpose({ attachmentEditPending, displayedRecords })
 
 // D3: Enter commits via the same confirmEdit() as blur/Tab, then explicitly
 // returns DOM focus to the grid root — the editor's <input> just unmounted,

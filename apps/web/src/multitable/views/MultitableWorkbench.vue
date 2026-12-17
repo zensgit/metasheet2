@@ -384,8 +384,8 @@
           <StockPreparationYidaTargets
             v-if="canOpenYidaTargets"
             :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-            :sheet-id="workbench.activeSheetId.value" :fields="scopedGridFields" :views="visibleWorkbenchViews"
-            :selected-ids="handoffSelection" :labels="gridSelectionLabels"
+            :sheet-id="workbench.activeSheetId.value" :fields="yidaVisibleFields" :views="visibleWorkbenchViews"
+            :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
           />
           <MetaBatchPush
             v-if="canSubmitApproval"
@@ -1410,6 +1410,7 @@ const rowsOwnerGeneration = ref(0)
 const grid = useMultitableGrid({
   sheetId: workbench.activeSheetId,
   viewId: workbench.activeViewId,
+  sessionEpoch: demandDateSessionEpoch,
   isPersonalMode: personalView.isPersonalMode,
   resolvePageSize: (sheetId) => readGridPageSize(gridPageSizeUserId.value, sheetId),
   // #6075 round 3 (S2): a rejected sort/filter write (403 for a viewer without canManageViews, 400 hidden-filter
@@ -2386,6 +2387,8 @@ const linkedHandoffId = computed(() => {
 })
 const canReadRowHandoffs = computed(() => capabilitySource.value?.stockPreparationRowHandoffs === true)
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
+  && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
+  && !gridExportClosed.value && !capabilitiesStale.value
   && auth.hasPermission?.('integration:admin') === true
   && (canReadRowHandoffs.value || capabilitySource.value?.stockPreparationManualRowsFilter === true
     || scopedAllFields.value.some(field => (field.property?.stockPreparation as { key?: boolean } | undefined)?.key === true)))
@@ -6695,6 +6698,30 @@ const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 // Selected row ids surfaced from the grid's existing multi-select (selection-change).
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
 const handoffSelection = ref<string[]>([])
+// YiDa has its own read/export selection. Use only loaded, displayed records and fresh
+// visible labels, never the off-page title cache used by the grid's batch restore.
+const yidaVisibleFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
+  .filter(field => workbench.fieldPermissions.value[field.id]?.visible !== false
+    && grid.fieldPermissions.value[field.id]?.visible !== false))
+const yidaAvailableRows = computed(() => {
+  const viewId = workbench.activeViewId.value
+  if (!canOpenYidaTargets.value || !grid.rowsMatchQuery.value || workbench.loading.value || workbench.error.value
+    || grid.viewPermission.value?.canAccess === false || currentViewPermission.value?.canAccess === false
+    || (viewId && workbench.viewPermissions.value[viewId]?.canAccess === false)) return []
+  const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
+  if (!displayed?.length) return []
+  const primary = resolvePrimaryField(yidaVisibleFields.value)
+  const records = new Map(grid.rows.value.map(row => [row.id, row]))
+  // Replacing the page or committing a non-title edit must also invalidate a preview.
+  return displayed.flatMap(({ id, version }) => {
+    const row = records.get(id)
+    if (!row || row.version !== version) return []
+    const value = primary && row.data[primary.id]
+    return [{ id, label: typeof value === 'string' && value.trim() ? value.trim() : id }]
+  })
+})
+const yidaRowLabels = computed(() => Object.fromEntries(yidaAvailableRows.value.map(row => [row.id, row.label])))
+const yidaGridSelection = computed(() => handoffSelection.value.filter(id => Object.hasOwn(yidaRowLabels.value, id)))
 // A new handoff must reflect the current page's checkboxes.
 watch(() => grid.rows.value, () => { handoffSelection.value = [] })
 // Follow-up replaces the grid without necessarily changing the loaded page.

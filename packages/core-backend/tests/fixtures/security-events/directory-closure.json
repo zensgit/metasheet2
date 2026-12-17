@@ -1361,6 +1361,42 @@
       "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
     ],
     [
+      "scripts/ops/r88-yida-acceptance-readonly.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/r88-yida-acceptance-readonly.mjs",
+      "createRequire",
+      "loader-reference",
+      "show",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/r88-yida-upgrade-build.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "pkg",
+      "904a217b52489569450d08b0ba6e3f00332305ad82d7871bd39c4d53051a2cff"
+    ],
+    [
+      "scripts/ops/r88-yida-upgrade-build.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/r88-yida-upgrade-build.mjs",
+      "createRequire",
+      "loader-reference",
+      "resolve",
+      "57a6ac753aa534e88bb7abf3d236f76e76c84c0289c2e9be1b45dffdb5552ecf"
+    ],
+    [
       "scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs",
       "createRequire",
       "loader-reference",
@@ -9365,7 +9401,7 @@
       "symbol": "manageGradeMembers",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "f5e708d034ac852c59f522d88a14b1be00e1c84a680e3372a950da8464e18fbd",
+      "sha256": "d9e57c34de4da59d415a86468f2217a3669884abb24ee5614f0d0a83933733c6",
       "coverage": "pending_other_source"
     },
     {
@@ -9405,7 +9441,7 @@
       "symbol": "readElearningGradebook",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "f2347d7454c605a4be76a89797473a238702ea3554db5b048099878b1c7a2991",
+      "sha256": "434723cbf14cc3ef598adf639a970a903d1562974267c2388300ef3b9b451bdd",
       "coverage": "pending_other_source"
     },
     {

@@ -1021,6 +1021,14 @@
       "review": "The standalone acceptance command loads the v15 installer from the operator-selected trusted bundle. This import precedes its own package checks, so operators must independently verify the bundle source."
     },
     {
+      "from": "scripts/ops/r88-yida-upgrade-build.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "308fee2907e9322f73839fee517546a7cae9c51ad2043d5b4e6cc43005da6500",
+      "review": "The offline builder imports only the metasheet-r88-test-package.mjs entry it just generated in a new bundle directory from the pinned installer template. It calls verifyPackage on the compiled payload. The build output directory must be trusted."
+    },
+    {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,

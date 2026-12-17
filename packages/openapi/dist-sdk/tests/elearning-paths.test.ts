@@ -475,7 +475,22 @@ describe('elearning V0.1 OpenAPI paths', () => {
       .toEqual({ $ref: '#/components/schemas/ElearningEmptyObject' })
     expect(jsonSchemaAt(doc, projection, 'post', '200'))
       .toEqual({ $ref: '#/components/schemas/ElearningDailyProjectionResult' })
-    const course = schemas.ElearningGradebookCourses.properties.items.items
+    const courses = schemas.ElearningGradebookCourses
+    expect(courses.required).toEqual(['items'])
+    expect(courses.properties.revocable).toEqual({
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['courseVersionId', 'title', 'version', 'privateTableId'],
+        properties: {
+          courseVersionId: { $ref: '#/components/schemas/ElearningUuid' },
+          title: { type: 'string' },
+          version: { type: 'integer', minimum: 1 },
+          privateTableId: { $ref: '#/components/schemas/ElearningUuid' },
+        },
+      },
+    })
+    const course = courses.properties.items.items
     const row = schemas.ElearningGradebookItems.items
     for (const [schema, fields] of [
       [course, ['courseVersionId', 'title', 'version', 'attemptCount', 'privateTableId']],
@@ -638,7 +653,10 @@ describe('elearning V0.1 OpenAPI paths', () => {
     const name = { type: 'string', minLength: 1 }
     expect(schemas.ElearningGradeTableMembers).toEqual(closed({
       revision: { type: 'integer', minimum: 0 },
-      members: { type: 'array', items: closed({ userId, name, role }) },
+      members: { type: 'array', items: {
+        ...closed({ userId, name, role }),
+        properties: { userId, name, role, department: { type: 'string', minLength: 1 } },
+      } },
     }))
     expect(schemas.ElearningGradeTableMemberChange).toEqual(closed({
       revision: { type: 'integer', minimum: 0, maximum: 2147483646 },
