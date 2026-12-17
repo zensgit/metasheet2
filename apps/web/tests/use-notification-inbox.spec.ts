@@ -212,6 +212,29 @@ describe('useNotificationInbox (S1b)', () => {
     expect(inbox.error.value).toBeNull()
   })
 
+  it.each([
+    { offset: 0, rows: 50 },
+    { offset: 50, rows: 0 },
+  ])('does not use an earlier short page as a bound at offset $offset with $rows rows', async ({ offset, rows }) => {
+    let release!: (value: number) => void
+    const held = new Promise<number>((resolve) => { release = resolve })
+    const get = vi.fn().mockReturnValue(held)
+    const read = '2026-06-16T01:00:00Z'
+    const list = vi.fn().mockResolvedValueOnce([notif('a', read)])
+      .mockResolvedValueOnce(Array.from({ length: rows }, (_, i) => notif(String(i), read)))
+    const inbox = useNotificationInbox(fakeClient({
+      listRecordSubscriptionNotifications: list,
+      getRecordSubscriptionUnreadCount: get,
+    }))
+
+    const pending = inbox.refreshUnreadCount()
+    await inbox.loadInbox({ limit: 50 })
+    await inbox.loadInbox({ limit: 50, offset })
+    release(2)
+    expect(await pending).toBe(2)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
   it('late unread count follows a fresh server total for the same list', async () => {
     const unread = vi.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(1)
     const inbox = useNotificationInbox(fakeClient({

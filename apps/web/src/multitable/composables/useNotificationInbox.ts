@@ -63,9 +63,9 @@ export function useNotificationInbox(client?: MultitableApiClient) {
       if (req !== listGeneration) return notifications.value
       // A short first page can also contradict a count that is still in flight.
       const limit = params?.limit ?? 0
-      const shortFirstPage = acceptedWindow === undefined && (params?.offset ?? 0) === 0
+      const shortFirstPage = (params?.offset ?? 0) === 0
         && Number.isInteger(limit) && limit >= 1 && limit <= 100 && items.length < limit
-      if (shortFirstPage) countBeforeShortPage = countGeneration
+      countBeforeShortPage = shortFirstPage ? countGeneration : 0
       // A failed initial count can hide unread rows beyond the first page.
       if (retryUnreadReconcile) {
         refreshCountAfterList = true
@@ -78,7 +78,7 @@ export function useNotificationInbox(client?: MultitableApiClient) {
         const newInWindow = acceptedWindow === windowKey && items.length === params?.limit
           && unread.some((n) => !previousUnread.has(n.id))
         if (readElsewhere || unread.length > unreadCount.value || newInWindow
-          || (shortFirstPage && unreadCount.value > unread.length)) refreshCountAfterList = true
+          || (acceptedWindow === undefined && shortFirstPage && unreadCount.value > unread.length)) refreshCountAfterList = true
       }
       acceptedWindow = windowKey
       // A later page may omit a row whose read was already confirmed while the write was pending.

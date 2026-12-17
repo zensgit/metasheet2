@@ -782,6 +782,32 @@ describe('MetaNotificationBell (S1b)', () => {
     expect(m.apiClient.markRecordSubscriptionNotificationsRead).toHaveBeenCalledTimes(1)
   })
 
+  it('rechecks a late positive count after a remote read on reopen', async () => {
+    const late = deferred<number>()
+    const count = vi.fn().mockResolvedValueOnce(0).mockReturnValueOnce(late.promise).mockResolvedValue(0)
+    const list = vi.fn().mockResolvedValueOnce([notif('a')]).mockResolvedValue([notif('a', '2026-06-16T01:00:00Z')])
+    const m = mounted = mount({
+      getRecordSubscriptionUnreadCount: count,
+      listRecordSubscriptionNotifications: list,
+    })
+
+    await flush()
+    toggle(m)
+    await flush()
+    expect(dots(m)).toHaveLength(1)
+    expect(count).toHaveBeenCalledTimes(2)
+    await reopen(m)
+    expect(dots(m)).toHaveLength(0)
+    late.resolve(1)
+    await flush()
+    expect(badge(m)).toBeUndefined()
+    expect(count).toHaveBeenCalledTimes(3)
+    await reopen(m)
+    expect(count).toHaveBeenCalledTimes(3)
+    expect(m.apiClient.markRecordSubscriptionNotificationsRead).not.toHaveBeenCalled()
+    expect(m.apiClient.markAllRecordSubscriptionNotificationsRead).not.toHaveBeenCalled()
+  })
+
   it.each(['success', 'failure', 'zero'])('late zero after reopen rechecks the count once on %s', async (outcome) => {
     const late = deferred<number>()
     const third = deferred<number>()
