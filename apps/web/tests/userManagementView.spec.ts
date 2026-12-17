@@ -3572,6 +3572,28 @@ describe('UserManagementView', () => {
         expect(creates()).toEqual([])
       })
 
+      it('lets the browser enter the date backwards without skipping its last segment', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        field<HTMLButtonElement>('[data-testid="open-create-user"]').click()
+        await flushUi()
+        const date = field<HTMLInputElement>('input[aria-label="入职日期（可选）"]')
+        const org = orgSelect()
+        for (const control of [name(), date, org]) {
+          Object.defineProperty(control, 'getClientRects', { value: () => [control.getBoundingClientRect()] })
+        }
+        const back = () => org.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Tab', shiftKey: true, bubbles: true, cancelable: true,
+        }))
+        org.focus()
+        expect(back()).toBe(true)
+        expect(document.activeElement).toBe(org)
+        date.disabled = true
+        expect(back()).toBe(false)
+        expect(document.activeElement).toBe(name())
+        expect(creates()).toEqual([])
+      })
+
       it('includes both disclosure controls when tabbing through the onboarding panel', async () => {
         mountCatalogues()
         await flushUi(20)

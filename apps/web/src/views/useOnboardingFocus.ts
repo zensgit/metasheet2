@@ -69,12 +69,14 @@ export function useOnboardingFocus(
       .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]'))
       .filter(el => el.matches('summary') || !el.closest('details:not([open])'))
       .filter(el => el.getClientRects().length > 0)
+    const index = controls.findIndex(el => el === active)
+    // Native reverse traversal enters the last date segment. Calling focus() starts at the first.
+    if (event.shiftKey && index > 0 && controls[index - 1].matches('input[type="date"]')) return
     event.preventDefault()
     if (!controls.length) {
       onboardingHeading.value?.focus()
       return
     }
-    const index = controls.findIndex(el => el === active)
     const next = event.shiftKey ? (index <= 0 ? controls.length - 1 : index - 1) : (index + 1) % controls.length
     controls[next].focus()
   }
