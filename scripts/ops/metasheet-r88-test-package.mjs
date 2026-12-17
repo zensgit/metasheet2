@@ -12,6 +12,8 @@ import { validateWebDist } from './web-dist-retain-assets.mjs'
 // App content is frozen at FROZEN_COMMIT (main on 2026-12-11). The installer ships
 // beside that payload and only ever moves files inside an existing on-prem install.
 export const FROZEN_COMMIT = 'b4e7855108d9dbdb431c9992d7c4c944d2da9d92'
+// R-108: only the full R89 installer offers this option. The R88 upgrade supplies its own profile.
+const allowYidaPush = true
 // The installer never runs migrate.js. These are the migrations the frozen backend reads that the
 // 222 baseline (396b65265) may not have applied yet; check and install print them so the operator
 // compares them with kysely_migration before and after an approved migration run.
@@ -511,6 +513,8 @@ function expectSwitchEnv(before, instance, values, caseInsensitive = false) {
 
 export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = false, yidaPush = false, prepareRestart = preparePm2Restart, pm2 = runPm2, caseInsensitive = windows }) {
   if (!['check', 'install', 'rollback'].includes(mode)) throw new Error('Unknown package operation')
+  if (yidaPush && !allowYidaPush) throw new Error('R88 upgrades do not support --enable-yida-push')
+  if (yidaPush && mode !== 'install' && mode !== 'check') throw new Error('--enable-yida-push applies to check and install only')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
   root = fs.realpathSync.native(root)
   for (const rel of [webDist, 'packages/core-backend/dist']) {
@@ -534,8 +538,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     return null
   }
 
-  if (yidaPush && mode !== 'install' && mode !== 'check') throw new Error('--enable-yida-push applies to check and install only')
-  const appEnvRel = effectiveAppEnv(root)
+  const appEnvRel = allowYidaPush ? effectiveAppEnv(root) : null
   const appEnv = appEnvRel && path.join(root, appEnvRel)
   const appEnvBackup = path.join(backup, 'app-env')
   const appEnvMeta = path.join(appEnvBackup, 'app-env.json')
@@ -546,7 +549,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
   // YiDa keys as the running instance had them before that first install (null = not set), and every
   // other key of that environment as a hash (the baseline a rollback is checked against).
   function readAppEnvBackup() {
-    if (!fs.existsSync(appEnvMeta)) return null
+    if (!allowYidaPush || !fs.existsSync(appEnvMeta)) return null
     const record = JSON.parse(fs.readFileSync(regularFile(appEnvMeta), 'utf8'))
     const running = record?.runningBefore
     const others = record?.otherKeysBefore
@@ -1184,7 +1187,8 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(scri
       const result = await migrations({ bundle: path.dirname(script), root: args[0], port: Number(args[1] ?? 8900), approved, target: target ?? null, preflight })
       console.log(JSON.stringify(result))
     } else if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
-      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--enable-yida-push] [--dry-run] | migrations <installation> [health-port] [--apply <names> --target <target>]')
+      const option = allowYidaPush ? ' [--enable-yida-push]' : ''
+      throw new Error('Usage: verify | check|install|rollback <installation> [health-port]' + option + ' [--dry-run] | migrations <installation> [health-port] [--apply <names> --target <target>]')
     } else {
       const result = await applyPackage({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, yidaPush, bundle: path.dirname(script) })
       console.log(JSON.stringify(result))

@@ -1025,8 +1025,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "c6c299a0c46efd280e5732d3d575b707867ebe487ccd315638c6e0bcac68cf7a",
-      "review": "The offline builder still imports only metasheet-r88-test-package.mjs from the new trusted bundle directory to verify the compiled payload. The R89 template pin and the install-lock baseline check change the rendered installer, not the import path."
+      "sourceHash": "87ddb3ac56bd96eaf40d3853c9dada17ed2e421e224c43b18ae3c61783bdc653",
+      "review": "The offline builder still imports only metasheet-r88-test-package.mjs from the new trusted bundle directory to verify the compiled payload. The pinned template uses the R88 profile with installer-managed YiDa switches disabled and rechecks the v15 baseline under the install lock."
     },
     {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",

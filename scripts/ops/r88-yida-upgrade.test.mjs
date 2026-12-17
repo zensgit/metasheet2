@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -44,6 +45,26 @@ function fixture(base) {
   write(path.join(bundle, script), renderInstaller(path.join(bundle, script), hashFile(path.join(bundle, 'manifest.json'))))
   return { v15, bundle }
 }
+
+test('the rendered R88 upgrade rejects the R89 switch option before accessing the installation', async t => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'r88-option-')))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const { bundle } = fixture(base)
+  const installer = path.join(bundle, script)
+  const pkg = await import(pathToFileURL(installer))
+  const root = path.join(base, 'absent')
+  const refused = /R88 upgrades do not support --enable-yida-push/
+  for (const mode of ['check', 'install']) {
+    await assert.rejects(pkg.applyPackage({ mode, root, bundle, yidaPush: true }), refused)
+    const cli = spawnSync(process.execPath, [installer, mode, root, '--enable-yida-push'], { encoding: 'utf8' })
+    assert.equal(cli.status, 1)
+    assert.match(cli.stderr, refused)
+  }
+  const help = spawnSync(process.execPath, [installer], { encoding: 'utf8' })
+  assert.match(help.stderr, /Usage:/)
+  assert.doesNotMatch(help.stderr, /--enable-yida-push/)
+  assert.equal(fs.existsSync(root), false)
+})
 
 test('upgrade a v15 copy, fail safely, preserve settings and roll back to the original bytes', async t => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'r88-qa-')))
@@ -103,6 +124,10 @@ test('upgrade a v15 copy, fail safely, preserve settings and roll back to the or
   const installed = await run('install')
   check(files)
   assert.equal(restarts, 3)
+  if (!full) {
+    // R88 rollback must ignore R89-only settings metadata, even if it was left in the backup.
+    write(path.join(installed.backup, 'app-env/app-env.json'), '{}')
+  }
   if (full) {
     const req = createRequire(path.join(root, entry))
     assert.equal(req.resolve('jpeg-js'), path.join(root, 'packages/core-backend/dist/node_modules/jpeg-js/index.js'))
