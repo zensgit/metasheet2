@@ -1491,7 +1491,12 @@
             <button class="user-admin__button user-admin__button--secondary user-admin__detail-close" type="button" @click="closeUserDetail()">关闭</button>
           </div>
           <div v-if="!waitingForCurrentProfile" class="user-admin__empty" data-testid="user-access-unread">
-            该用户的访问快照未读，不能把上一名用户的角色或空列表当作当前状态。
+            <span v-if="detailReadState === 'loading'" role="status">正在加载成员详情…</span>
+            <div v-else-if="detailReadState === 'failed'" class="user-admin__actions">
+              <span role="alert">成员详情加载失败，请重试。</span>
+              <button type="button" class="user-admin__button" @click="selectUser(selectedUserId)">重新加载</button>
+            </div>
+            <span v-else>该用户的访问快照未读，不能把上一名用户的角色或空列表当作当前状态。</span>
           </div>
         </div>
         <div v-else class="user-admin__empty">
@@ -3082,6 +3087,8 @@ let busyToken: MemberToken | null = null
 
 type MemberToken = { userId: string; generation: number }
 
+const detailRead = shallowRef<{ token: MemberToken; state: 'loading' | 'failed' } | null>(null)
+const detailReadState = computed(() => detailRead.value && memberTokenCurrent(detailRead.value.token) ? detailRead.value.state : null)
 const profileWrites = useProfileWrites()
 const waitingForProfile = shallowRef<MemberToken | null>(null)
 const waitingForCurrentProfile = computed(() => waitingForProfile.value !== null && memberTokenCurrent(waitingForProfile.value))
@@ -3154,6 +3161,7 @@ function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'er
   statusScope.value = 'member'
   statusMemberId = token.userId
   memberAccessReadFailed = source === 'access-read'
+  if (memberAccessReadFailed) detailRead.value = { token, state: 'failed' }
 }
 
 let inviteReadSerial = 0
@@ -3316,6 +3324,7 @@ function syncUserNavigationFromLocation(): boolean {
 }
 
 function syncProfileDraftFromAccess(): void {
+  detailRead.value = null
   profileDraftName.value = access.value?.user.name || ''
   profileDraftMobile.value = access.value?.user.mobile || ''
   profileDraftEmployeeNo.value = access.value?.user.employeeNo || ''
@@ -4279,6 +4288,7 @@ async function selectUser(userId: string): Promise<void> {
       await loadUsers(undefined, { ...token, sameSession: pending.sameSession })
       if (!current()) return
     }
+    detailRead.value = { token, state: 'loading' }
     const snapshot = await fetchUserAccessOrThrow(userId)
     if (!current()) return
     if (!assignAccessSnapshot(token, snapshot)) {
@@ -4300,6 +4310,7 @@ async function selectUser(userId: string): Promise<void> {
     access.value = null
     setMemberStatus(token, error instanceof Error ? error.message : '加载用户权限失败', 'error', 'access-read')
   } finally {
+    if (detailRead.value?.token === token && detailRead.value.state === 'loading') detailRead.value = null
     if (waitingForProfile.value === token) waitingForProfile.value = null
   }
 }

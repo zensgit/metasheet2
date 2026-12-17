@@ -1786,12 +1786,13 @@ describe('UserManagementView', () => {
       await flushUi(20)
     })
 
-    it('closes unread member details while loading without replacing the next member', async () => {
+    it.each(['success', 'failure'])('closes unread member details while loading without replacing the next member (%s)', async outcome => {
       const base = createApiImplementation(callLog)
       let finish!: () => void
       apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
         if (String(input) === '/api/admin/users/user-1/access') {
           await new Promise<void>(resolve => { finish = resolve })
+          if (outcome === 'failure') return createJsonResponse({ ok: false }, 503)
         }
         return base(input, init)
       })
@@ -1800,6 +1801,8 @@ describe('UserManagementView', () => {
       await waitForCondition(() => !!finish)
       const panel = container!.querySelector<HTMLElement>('.user-admin__panel--detail-open')!
       expect(panel.querySelector('[data-testid="user-access-unread"]')).not.toBeNull()
+      expect(panel.querySelector('[role="status"]')?.textContent).toContain('正在加载成员详情')
+      expect(panel.querySelector('[role="alert"]')).toBeNull()
       expect(job()).toBeNull()
       findButtonByText(panel, '关闭').click()
       await nextTick()
@@ -1809,9 +1812,11 @@ describe('UserManagementView', () => {
       await flushUi(20)
       expect(panel.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
       expect(job().value).toBe('Keep')
+      expect(container!.textContent).not.toContain('加载用户权限失败')
+      expect(panel.querySelector('[data-testid="user-access-unread"]')).toBeNull()
     })
 
-    it.each(['retry', 'later list error', 'wrong member'])('closes unread member details and retries only the read (%s)', async scenario => {
+    it.each(['retry', 'later list error', 'wrong member', 'inline retry'])('closes unread member details and retries only the read (%s)', async scenario => {
       const base = createApiImplementation(callLog)
       let finish!: () => void
       let reads = 0
@@ -1824,9 +1829,13 @@ describe('UserManagementView', () => {
         if (scenario === 'later list error' && reads === 2 && String(input).startsWith('/api/admin/users?')) {
           return createJsonResponse({ ok: false }, 503)
         }
-        if (String(input) === '/api/admin/users/user-1/access' && ++reads === 2) {
-          if (scenario === 'wrong member') return base('/api/admin/users/user-2/access', init)
-          return createJsonResponse({ ok: false }, 503)
+        if (String(input) === '/api/admin/users/user-1/access') {
+          reads++
+          if (reads === 2) {
+            if (scenario === 'wrong member') return base('/api/admin/users/user-2/access', init)
+            return createJsonResponse({ ok: false }, 503)
+          }
+          if (reads === 3 && scenario === 'inline retry') await new Promise<void>(resolve => { finish = resolve })
         }
         return base(input, init)
       })
@@ -1847,14 +1856,27 @@ describe('UserManagementView', () => {
       expect(error()).toContain(scenario === 'wrong member' ? '用户访问快照与当前选择不一致' : '加载用户权限失败')
       expect(reads).toBe(2)
       expect(job()).toBeNull()
-      findButtonByText(panel, '关闭').click()
-      await nextTick()
-      expect(panel.classList.contains('user-admin__panel--detail-open')).toBe(false)
-      if (scenario === 'later list error') {
-        findButtonByText(container!, '查询').click()
-        await waitForCondition(() => !!error()?.includes('加载用户失败'))
+      expect(panel.querySelector('[role="alert"]')?.textContent).toContain('成员详情加载失败')
+      expect(panel.querySelector('[role="status"]')).toBeNull()
+      if (scenario === 'inline retry') {
+        findButtonByText(panel, '重新加载').click()
+        await waitForCondition(() => reads === 3)
+        expect(panel.querySelector('[role="alert"]')).toBeNull()
+        expect(panel.querySelector('[role="status"]')?.textContent).toContain('正在加载成员详情')
+        expect(panel.textContent).not.toContain('重新加载')
+        finish()
+        await waitForCondition(() => !!job())
+      } else {
+        findButtonByText(panel, '关闭').click()
+        await nextTick()
+        expect(panel.classList.contains('user-admin__panel--detail-open')).toBe(false)
+        if (scenario === 'later list error') {
+          findButtonByText(container!, '查询').click()
+          await waitForCondition(() => !!error()?.includes('加载用户失败'))
+        }
+        await openListedUser(container!, 'Alpha')
       }
-      await openListedUser(container!, 'Alpha')
+      expect(panel.querySelector('[data-testid="user-access-unread"]')).toBeNull()
       expect(job().value).toBe('First')
       if (scenario === 'later list error') expect(error()).toContain('加载用户失败')
       else expect(error()).toBeUndefined()
@@ -7358,6 +7380,35 @@ describe('UserManagementView', () => {
     expect(userCheckbox('Bravo').checked).toBe(true)
   })
 
+  it('does not revive an old detail failure after a bulk read recovers and a role change is refused', async () => {
+    const state = createApiState()
+    state[0].role = 'admin'
+    const base = createApiImplementation(callLog, state)
+    let reads = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      if (String(input) === '/api/admin/users/user-1/access' && ++reads === 1) return createJsonResponse({ ok: false }, 503)
+      if (String(input) === '/api/admin/authorization-operations' && init?.method === 'POST') {
+        return createJsonResponse({ ok: false, error: { code: 'LAST_PLATFORM_ADMIN' } }, 409)
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    findUserRow(container!, 'Alpha').querySelector<HTMLButtonElement>('button.user-admin__user-body')!.click()
+    const panel = container!.querySelector<HTMLElement>('.user-admin__panel--detail')!
+    await waitForCondition(() => panel.textContent!.includes('成员详情加载失败'))
+    findButtonByText(panel, '关闭').click()
+    await openFinanceAdmissionConfirm('Alpha')
+    container!.querySelector<HTMLButtonElement>('[data-testid="bulk-confirm-submit"]')!.click()
+    await waitForCondition(() => pageStatus().includes('已批量开通 finance 插件使用'))
+    await openListedUser(container!, 'Alpha')
+    expect(reads).toBe(2)
+    panel.querySelector<HTMLButtonElement>('[data-testid="revoke-platform-admin-button"]')!.click()
+    await confirmAdminAuthorization(container!, '取消平台管理员')
+    await waitForCondition(() => pageStatus().includes('不能取消最后一名平台管理员'))
+    expect(panel.querySelector('[data-testid="user-access-unread"]')?.textContent).toContain('访问快照未读')
+    expect(panel.textContent).not.toContain('重新加载')
+  })
+
   it('posts bulk plugin admission once when confirm is clicked twice', async () => {
     await mountMembers()
     await openListedUser(container!, 'Bravo')
@@ -8411,6 +8462,7 @@ describe('UserManagementView authorization handlers', () => {
     expect(outcome).not.toContain('已撤销')
     expect(outcome).not.toContain('Cannot remove the last platform administrator')
     expect(root.querySelector('[data-testid="user-access-unread"]')).toBeTruthy()
+    expect(root.querySelector('[data-testid="user-access-unread"]')?.textContent).toContain('访问快照未读')
   })
 
   it('shows an unknown inherited list when unassigning a role the catalog does not describe', async () => {
