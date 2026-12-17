@@ -45,6 +45,10 @@
       :prefill="chatDraft"
       :model-label="modelCenter?.chatLabel"
       :fallback-label="modelCenter?.chatFallbackLabel"
+      :disabled="modelCenter?.chatEnabled === false"
+      :cloud-model-id="modelCenter?.cloudChat ? modelCenter.cloudModelId : undefined"
+      :can-manage="modelCenter?.canManage"
+      @configure="openModelCenter"
       :sheet-id="target.sheetId"
       :check-access="checkChatAccess"
     />

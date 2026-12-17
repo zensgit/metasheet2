@@ -1,84 +1,31 @@
-import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
-import { redactString } from '../multitable/automation-log-redact'
-import type { QueryFn } from '../multitable/permission-service'
 import { stockPreparationIntentPrompt } from '../multitable/stock-preparation-intent'
-import { runShortcutCore, type ShortcutCoreOutcome, type ShortcutRequestContext } from './ai-bulk-shared'
+import { runPublicQianTurn, runShortcutCore, type ShortcutCoreOutcome, type ShortcutRequestContext } from './ai-bulk-shared'
 import { AiProviderClient, type AiPreflightResult } from './ai-provider-client'
 import { AI_LOCAL_PROVIDER, resolveAiProviderReadiness } from './ai-provider-readiness'
 import { authorizeAiRoute } from './ai-routing-policy'
 import { AI_LOCAL_CHAT_TIMEOUT_MS } from './ai-usage-ledger'
-import { readQianSettings, type QianSettings, type QianSnapshot } from './stock-prep-model-settings'
-
-const providers = { deepseek: 'DeepSeek', grok: 'Grok', kimi: 'Kimi', openai: 'OpenAI', local: 'Local' } as const
-const defaultId = 'deepseek-495'
-const defaultModel = 'deepseek-v4.1-flash-495'
-const localId = 'qian-local'
-type Use = 'quick' | 'chat'
-type Target = {
-  id: string
-  provider: keyof typeof providers
-  model: string
-  quick: boolean
-  chat: boolean
-  // Present on operator-mounted profiles only. Never spread a Target into a DTO.
-  connection?: { baseUrl: string; apiKey?: string }
-}
-type Catalog = Map<string, Target>
-const profile = z.object({
-  provider: z.enum(['deepseek', 'grok', 'kimi', 'openai', 'local']),
-  model: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}$/).refine(v =>
-    redactString(v) === v && !v.startsWith('sk-') && ![defaultModel, 'qian-local-v1'].includes(v)),
-  quick: z.boolean(),
-  chat: z.boolean(),
-  baseUrl: z.string().url().max(512).refine(value => {
-    const u = new URL(value)
-    return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash
-  }),
-  apiKey: z.string().min(1).max(2048).regex(/^[!-~]+$/).optional(),
-}).strict().refine(v => v.quick || v.chat)
-
-// Every additional model is a deployment-owned, private OpenAI-compatible
-// service. Never accept hostnames, file paths, request headers or credentials
-// from the browser or system_configs. Missing profiles never become selectable.
-export async function qianCatalog(): Promise<Catalog> {
-  const catalog: Catalog = new Map([
-    [defaultId, { id: defaultId, model: defaultModel, provider: 'deepseek', quick: true, chat: true }],
-    [localId, { id: localId, model: 'qian-local-v1', provider: 'local', quick: true, chat: false }],
-  ])
-  const ids = (process.env.STOCK_PREP_ASSISTANT_MODELS ?? '').split(',').map(id => id.trim()).filter(Boolean)
-  if (ids.length > 16 || new Set(ids).size !== ids.length) return catalog
-  for (const id of ids) {
-    if (!/^[a-z][a-z0-9-]{0,39}$/.test(id) || catalog.has(id) || id.startsWith('absent-')) continue
-    try {
-      const raw = await readFile('/etc/metasheet/qian-models/' + id + '.json', 'utf8')
-      if (raw.length > 8192) continue
-      const { baseUrl, apiKey, provider, model, quick, chat } = profile.parse(JSON.parse(raw))
-      catalog.set(id, { id, provider, model, quick, chat, connection: { baseUrl, apiKey } })
-    } catch { /* invalid or unmounted profiles are unavailable */ }
-  }
-  return catalog
-}
-
-function label(target?: Target): string {
-  if (!target) return '—'
-  if (target.id === defaultId) return 'DeepSeek · 495'
-  if (target.id === localId) return '小千本地分类器'
-  return providers[target.provider] + ' · ' + target.model
-}
+import type { QianSettings } from './stock-prep-model-settings'
+import { qianFetch } from './qian-endpoints'
+import {
+  destination, loadQianCenter, publicModelConsentId, qianCatalog, selectedQianModel, testModel,
+  type QianCenter, type QianTarget, type QianUse,
+} from './qian-tenant'
 
 export function qianLimits() {
   const { caps } = resolveAiProviderReadiness(process.env)
   return { dailyTokens: caps.tenantDailyTokenCap, weeklyTokens: caps.tenantWeeklyTokenCap }
 }
 
-function environment(target: Target) {
-  const env = { ...process.env, MULTITABLE_AI_MODEL: target.model }
-  return target.connection ? {
-    ...env, MULTITABLE_AI_BASE_URL: target.connection.baseUrl,
-    // A keyless secondary must never inherit credentials from 495.
-    MULTITABLE_AI_API_KEY: target.connection.apiKey ?? '',
-  } : env
+function environment(target: QianTarget): NodeJS.ProcessEnv {
+  if (!target.custom) return { ...process.env, MULTITABLE_AI_MODEL: target.model }
+  return {
+    ...process.env,
+    MULTITABLE_AI_PROVIDER: target.destination?.scope === 'cloud' ? 'openai' : AI_LOCAL_PROVIDER,
+    MULTITABLE_AI_MODEL: target.model,
+    MULTITABLE_AI_BASE_URL: target.destination?.baseUrl ?? '',
+    MULTITABLE_AI_API_KEY: target.custom.apiKey,
+  }
 }
 
 const chatPrefix = 'Qian general chat v1.\n'
@@ -110,28 +57,38 @@ const privateReply = z.object({
 
 class QianClient extends AiProviderClient {
   transientFailure = false
-  constructor(private target: Target, private use: Use, private settings: QianSettings, private timeout?: number) {
+  constructor(
+    private center: QianCenter, private target: QianTarget, private use: QianUse, private timeout?: number,
+  ) {
     super({
       fetchFn: async (url, init) => {
         const options: RequestInit = { ...init, redirect: 'error' }
-        if (target.connection && use === 'chat') {
+        const endpoint = target.custom && destination(center, target.custom.baseUrl)
+        if (target.custom && (!endpoint || endpoint.scope === 'unapproved' ||
+            endpoint.scope !== target.destination?.scope || url !== endpoint.baseUrl + '/v1/chat/completions')) {
+          throw new Error('Model unavailable')
+        }
+        if (target.custom && use === 'chat' && endpoint.scope === 'private') {
           const body = JSON.parse(String(options.body))
           body.messages = chatMessages(body.messages[0].content)
           options.body = JSON.stringify(body)
         }
         let response: Response
         try {
-          response = await fetch(url, options)
+          response = endpoint && endpoint.scope !== 'unapproved'
+            ? await qianFetch(endpoint.baseUrl, options, endpoint.scope)
+            : await fetch(url, options)
         } catch {
           this.transientFailure = true
           throw new Error('Model transport failed')
         }
         this.transientFailure = [502, 503, 504].includes(response.status)
-        if (target.connection && response.ok) {
+        if (target.custom && response.ok) {
           const payload = await response.json()
           const result = privateReply.safeParse(payload)
-          // Preserve chargeable usage even on a refused tool/partial reply.
-          if (!result.success || result.data.model !== target.model) {
+          // Providers sometimes return a dated revision of the requested alias.
+          // Expose only the answer, never tool calls, headers, raw errors or a reflected key.
+          if (!result.success || result.data.choices[0].message.content.includes(target.custom.apiKey)) {
             const usage = z.object({ usage: z.unknown() }).safeParse(payload)
             return Response.json(usage.success ? usage.data : {}, { status: 502 })
           }
@@ -142,23 +99,33 @@ class QianClient extends AiProviderClient {
     })
   }
 
+  protected override permitsTestBridge(): boolean {
+    return !this.target.custom && this.center.testOwner
+  }
+
   override preflight(): AiPreflightResult {
     const env = environment(this.target)
+    const blocked = { ok: false, message: 'Model unavailable for this operation.' } as const
+    if (!this.target[this.use]) return blocked
+    if (this.target.custom) {
+      const endpoint = destination(this.center, this.target.custom.baseUrl)
+      if (!endpoint || endpoint.scope === 'unapproved' ||
+          endpoint.scope !== this.target.destination?.scope || (endpoint.scope === 'cloud' && this.use !== 'chat')) return blocked
+    } else if (!this.center.testOwner || process.env.MULTITABLE_AI_MODEL !== testModel ||
+      env.MULTITABLE_AI_PROVIDER !== AI_LOCAL_PROVIDER) return blocked
     const pre = super.preflight(env)
     if ('message' in pre) return pre
-    // Recheck the deployment identity at dispatch as well as at reservation.
-    // The shared shortcut gate additionally checks the deployment's own route.
-    if (process.env.MULTITABLE_AI_MODEL !== defaultModel || pre.provider !== AI_LOCAL_PROVIDER ||
-        !this.target[this.use] || !authorizeAiRoute(pre.provider, 'business', env).allowed) {
-      return { ok: false, message: 'Model unavailable for this operation.' }
-    }
+    const cloud = this.target.destination?.scope === 'cloud'
+    const routing = authorizeAiRoute(pre.provider, cloud ? 'non-sensitive' : 'business', env)
+    if (!routing.allowed || routing.tier !== (cloud ? 'cloud' : 'local')) return blocked
     const { caps } = pre
+    const { settings } = this.center.vault
     const duration = this.use === 'chat' ? AI_LOCAL_CHAT_TIMEOUT_MS : caps.requestTimeoutMs
-    return { ...pre, caps: {
+    return { ...pre, routeBaseUrl: this.target.destination?.baseUrl, caps: {
       ...caps,
-      requestTimeoutMs: Math.min(this.timeout ?? duration, duration),
-      tenantDailyTokenCap: Math.min(this.settings.dailyTokens ?? Infinity, caps.tenantDailyTokenCap),
-      tenantWeeklyTokenCap: Math.min(this.settings.weeklyTokens ?? Infinity, caps.tenantWeeklyTokenCap),
+      requestTimeoutMs: Math.min(this.timeout ?? duration, duration, (this.target.custom?.timeoutSeconds ?? Infinity) * 1000),
+      tenantDailyTokenCap: Math.min(settings.dailyTokens ?? Infinity, caps.tenantDailyTokenCap),
+      tenantWeeklyTokenCap: Math.min(settings.weeklyTokens ?? Infinity, caps.tenantWeeklyTokenCap),
     } }
   }
 
@@ -167,82 +134,112 @@ class QianClient extends AiProviderClient {
   }
 }
 
-function ready(target: Target, settings: QianSettings) {
-  return new QianClient(target, target.quick ? 'quick' : 'chat', settings).preflight().ok
+function ready(target: QianTarget, center: QianCenter) {
+  if (target.destination?.scope === 'cloud' && target.quick) return false
+  return new QianClient(center, target, target.quick ? 'quick' : 'chat').preflight().ok
 }
 
-export function acceptsQianSettings(s: QianSettings, catalog: Catalog) {
+export function acceptsQianSettings(s: QianSettings, center: QianCenter) {
   const limits = qianLimits()
   if ((s.dailyTokens !== null && s.dailyTokens > limits.dailyTokens) ||
       (s.weeklyTokens !== null && s.weeklyTokens > limits.weeklyTokens)) return false
-  const primary = catalog.get(s.defaultModel)
-  if (!primary?.quick || !primary.chat || !ready(primary, s)) return false
-  const fallback = s.fallbackModel ? catalog.get(s.fallbackModel) : null
-  if (s.fallbackModel && (!fallback || !ready(fallback, s))) return false
+  const catalog = qianCatalog(center)
+  for (const id of [s.defaultModel, s.quickModel, s.chatModel, s.fallbackModel]) {
+    if (!id || id === 'none') continue
+    const target = catalog.get(id)
+    if (!target?.custom || !ready(target, center)) return false
+  }
+  if (s.fallbackModel && catalog.get(s.fallbackModel)?.destination?.scope !== 'private') return false
   for (const use of ['quick', 'chat'] as const) {
-    const target = catalog.get((use === 'quick' ? s.quickModel : s.chatModel) ?? s.defaultModel)
-    if (!target?.[use] || !ready(target, s) || (fallback?.[use] && target.id === fallback.id)) return false
+    const id = use === 'quick' ? s.quickModel : s.chatModel
+    if (id && id !== 'none' && !catalog.get(id)?.[use]) return false
+    if (s.fallbackModel && s.fallbackModel === (id ?? s.defaultModel) && catalog.get(s.fallbackModel)?.[use]) return false
   }
   return true
 }
 
-export function describeQianModels(snapshot: QianSnapshot, catalog: Catalog, canManage: boolean) {
-  const { settings } = snapshot
-  const chat = catalog.get(settings.chatModel ?? settings.defaultModel)
-  const fallback = settings.fallbackModel && catalog.get(settings.fallbackModel)
-  const summary = { canManage, chatLabel: label(chat), chatFallbackLabel: fallback && fallback.chat ? label(fallback) : null }
+export function describeQianModels(center: QianCenter, canManage: boolean) {
+  const { vault, testOwner } = center
+  const { settings, revision, updatedAt } = vault
+  const catalog = qianCatalog(center)
+  const chat = selectedQianModel(center, 'chat')
+  const chatEnabled = !!chat && ready(chat, center)
+  const cloudChat = chatEnabled && chat?.destination?.scope === 'cloud'
+  const fallback = settings.fallbackModel ? catalog.get(settings.fallbackModel) : undefined
+  const summary = {
+    canManage, chatEnabled, cloudChat, chatLabel: chat?.label ?? '—',
+    chatFallbackLabel: !cloudChat && chatEnabled && fallback?.custom && fallback.chat &&
+      fallback.destination?.scope === 'private' && ready(fallback, center) ? fallback.label : null,
+    ...(cloudChat && chat ? { cloudModelId: publicModelConsentId(vault, chat) } : {}),
+  }
   if (!canManage) return summary
   const models = [...catalog.values()].map(target => {
-    const available = ready(target, settings)
-    return { id: target.id, label: label(target), provider: target.provider, model: target.model,
-      quick: target.quick, chat: target.chat, ready: available, reason: available ? null : 'blocked' }
-  })
-  for (const provider of ['grok', 'kimi', 'openai'] as const) {
-    if (!models.some(m => m.provider === provider)) {
-      models.push({ id: 'absent-' + provider, label: providers[provider], provider, model: null,
-        quick: false, chat: false, ready: false, reason: 'not_configured' })
+    const available = ready(target, center)
+    const { id, label, model, quick, chat, custom } = target
+    const scope = target.destination?.scope ?? 'unapproved'
+    return { id, label, model, quick: quick && scope !== 'cloud', chat,
+      provider: custom ? 'custom' : id === 'deepseek-495' ? 'deepseek' : 'local',
+      ready: available, reason: available ? null : 'blocked',
+      ...(custom ? { custom: { baseUrl: custom.baseUrl, timeoutSeconds: custom.timeoutSeconds, hasKey: true, scope } } : {}),
     }
-  }
-  return { ...summary, ...snapshot, limits: qianLimits(), models }
+  })
+  return { ...summary, managementScope: 'organization', testOwner, settings, revision, updatedAt, limits: qianLimits(), models }
 }
 
-export async function probeQianModel(id: string, settings: QianSettings, ctx: ShortcutRequestContext) {
-  const target = (await qianCatalog()).get(id)
-  if (!target || !ready(target, settings)) return null
-  const use = target.quick ? 'quick' : 'chat'
-  const local = id === localId
-  // The 495 probe exercises a real model vote, not a local classifier hit.
+export async function probeQianModel(id: string, center: QianCenter, ctx: ShortcutRequestContext) {
+  const target = qianCatalog(center).get(id)
+  if (!target || !ready(target, center)) return null
+  const use = target.chat && target.custom ? 'chat' : 'quick'
+  const local = id === 'qian-local'
   const prompt = use === 'chat' ? qianChatPrompt('请只回答 OK', []) : stockPreparationIntentPrompt(
     local ? '作废行不算，咱还有多少行备料明细' : '小千，帮我数数采购未回复的有多少条')
-  const result = await runShortcutCore(new QianClient(target, use, settings, 50_000), ctx, prompt)
+  const client = new QianClient(center, target, use, 50_000)
+  const result = target.destination?.scope === 'cloud'
+    ? await runPublicQianTurn(client, ctx, '请只回答 OK', target.destination.baseUrl, true)
+    : await runShortcutCore(client, ctx, prompt)
   if (result.kind === 'quota_exhausted') return 'quota'
   const expected = use === 'chat' ? 'OK' : local ? 'active_rows' : 'unanswered_purchases'
   return result.kind === 'charged' && result.result.status === 'succeeded' && result.result.text?.trim() === expected &&
     (local || (result.usage.promptTokens > 0 && result.usage.completionTokens > 0))
 }
 
+export interface QianRequest extends ShortcutRequestContext {
+  tenantId: string
+  cloudModelId?: string
+}
+
 export async function runQianModel(
-  use: Use | 'brief', ctx: ShortcutRequestContext, prompt: string, canRetry: () => Promise<boolean>,
+  use: QianUse | 'brief', ctx: QianRequest, prompt: string, canRetry: () => Promise<boolean>,
 ): Promise<ShortcutCoreOutcome> {
-  const query: QueryFn = ctx.pool.query.bind(ctx.pool)
-  const { settings, revision } = await readQianSettings(query)
-  const catalog = await qianCatalog()
-  // Procurement briefs use the pinned one-sentence 495 grammar.
-  const target = catalog.get(use === 'brief' ? defaultId :
-    (use === 'quick' ? settings.quickModel : settings.chatModel) ?? settings.defaultModel)
+  const blocked = { kind: 'blocked', message: 'Model unavailable for this operation.' } as const
+  if (!ctx.tenantId) return blocked
+  const query = ctx.pool.query.bind(ctx.pool)
+  const actor = { userId: ctx.userId, tenantId: ctx.tenantId }
+  const center = await loadQianCenter(query, actor)
   const lane = use === 'chat' ? 'chat' : 'quick'
-  if (!target?.[lane]) return { kind: 'blocked', message: 'Model unavailable for this operation.' }
+  const target = selectedQianModel(center, lane)
+  if (!target || (use === 'brief' && target.id !== 'deepseek-495')) return blocked
+  const client = new QianClient(center, target, lane)
+  if (target.destination?.scope === 'cloud') {
+    if (use !== 'chat' || target.quick || !ctx.cloudModelId ||
+        ctx.cloudModelId !== publicModelConsentId(center.vault, target) || !prompt.startsWith(chatPrefix)) return blocked
+    const turn = JSON.parse(prompt.slice(chatPrefix.length))
+    if (!Array.isArray(turn.history) || turn.history.length) return blocked
+    return runPublicQianTurn(client, ctx, turn.question, target.destination.baseUrl, true)
+  }
+  if (ctx.cloudModelId) return blocked
   const start = Date.now()
-  const client = new QianClient(target, lane, settings)
   const result = await runShortcutCore(client, ctx, prompt)
-  const fallback = settings.fallbackModel && catalog.get(settings.fallbackModel)
-  // Never retry a refusal, unsafe input, quota failure, charged request, or
-  // ambiguous classification. Reserve and settle a fresh attempt for backup.
-  if (!client.transientFailure || use === 'brief' || !fallback || !fallback[lane] || target.id === fallback.id ||
+  const { fallbackModel } = center.vault.settings
+  if (!target.custom || !client.transientFailure || use === 'brief' || !fallbackModel || target.id === fallbackModel ||
       result.kind !== 'generation_failed_before_usage' || result.code !== 'AI_PROVIDER_ERROR') return result
   const budget = lane === 'chat' ? AI_LOCAL_CHAT_TIMEOUT_MS : resolveAiProviderReadiness(process.env).caps.requestTimeoutMs
-  if (Date.now() - start >= budget || !(await canRetry()) || (await readQianSettings(query)).revision !== revision) return result
+  if (Date.now() - start >= budget || !(await canRetry())) return result
+  const current = await loadQianCenter(query, actor)
+  const fallback = qianCatalog(current).get(fallbackModel)
+  if (current.vault.revision !== center.vault.revision || !fallback?.custom || !fallback[lane] ||
+      fallback.destination?.scope !== 'private') return result
   const remaining = budget - (Date.now() - start)
   if (remaining < 1000) return result
-  return runShortcutCore(new QianClient(fallback, lane, settings, remaining), ctx, prompt)
+  return runShortcutCore(new QianClient(current, fallback, lane, remaining), ctx, prompt)
 }

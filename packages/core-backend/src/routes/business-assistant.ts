@@ -18,8 +18,10 @@ import { lockRecordLinkActorAuthorityRowsOnQuery } from '../services/approval-re
 import { runShortcutCore, type PoolLike, type ShortcutRequestContext } from '../services/ai-bulk-shared'
 import { AiProviderClient } from '../services/ai-provider-client'
 import { resolveAiProviderReadiness } from '../services/ai-provider-readiness'
-import { isQianModelAdmin, qianSettingsSchema, readQianSettings, writeQianSettings, type QianSettings } from '../services/stock-prep-model-settings'
-import { acceptsQianSettings, describeQianModels, probeQianModel, qianCatalog, qianChatPrompt, runQianModel } from '../services/stock-prep-models'
+import { isQianModelAdmin, qianSettingsSchema } from '../services/stock-prep-model-settings'
+import { acceptsQianSettings, describeQianModels, probeQianModel, qianChatPrompt, runQianModel, type QianRequest } from '../services/stock-prep-models'
+import { destination, loadQianCenter, referencesModel } from '../services/qian-tenant'
+import { editQianProfile, qianProfileInput, writeQianVault } from '../services/qian-model-vault'
 
 const path = '/sheets/:sheetId/business-assistant'
 const stockInterpretPath = '/sheets/:sheetId/business-assistant/stock-preparation-interpret'
@@ -52,6 +54,8 @@ const questionInput = z.object({ question: z.string().trim().min(1).max(1000) })
 const chatQuestion = z.string().max(400).trim().min(1)
 const chatAnswer = z.string().max(1200).trim().min(1)
 const chatInput = z.union([z.object({
+  cloudConsent: z.literal(true).optional(),
+  cloudModelId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   question: chatQuestion,
   history: z.array(z.object({ question: chatQuestion, answer: chatAnswer }).strict()).max(3).default([]),
 }).strict(), z.object({ ticket: z.string().uuid() }).strict()])
@@ -67,7 +71,7 @@ function unsafeChatText(value: string): boolean {
 
 type ChatOutcome = { answer: string } | { status: number, code: string }
 const reservedAnswers = new Set<string>([...stockPreparationIntents, 'clarify'])
-async function generateChat(ctx: ShortcutRequestContext, prompt: string, canRetry: () => Promise<boolean>): Promise<ChatOutcome> {
+async function generateChat(ctx: QianRequest, prompt: string, canRetry: () => Promise<boolean>): Promise<ChatOutcome> {
   const result = await runQianModel('chat', ctx, prompt, canRetry)
   if (result.kind === 'quota_exhausted') return { status: 429, code: 'AI_QUOTA_EXHAUSTED' }
   if (result.kind === 'unsafe_input') return { status: 400, code: 'AI_UNSAFE_INPUT' }
@@ -88,7 +92,7 @@ interface ChatJob {
 class BoardChatTickets {
   private jobs = new Map<string, ChatJob>()
 
-  async start(owner: string, ctx: ShortcutRequestContext, prompt: string, canRetry: () => Promise<boolean>) {
+  async start(owner: string, ctx: QianRequest, prompt: string, canRetry: () => Promise<boolean>) {
     if (this.jobs.size >= 32 || [...this.jobs.values()].filter(job => job.userId === ctx.userId).length >= 2) return
     const ticket = randomUUID()
     const expiry = setTimeout(() => this.jobs.delete(ticket), 300_000)
@@ -168,45 +172,83 @@ export function createBusinessAssistantRoutes(): Router {
     } catch (e) { return handleFailure(res, e) }
   }
   const modelCenter = '/business-assistant/model-center'
-  const saveModel = z.object({
-    revision: z.union([z.literal('initial'), z.string().uuid()]), settings: qianSettingsSchema,
-  }).strict()
+  const revisionSchema = z.union([z.literal('initial'), z.string().uuid()])
+  const saveModel = z.object({ revision: revisionSchema, settings: qianSettingsSchema }).strict()
   const probeModel = z.object({ modelId: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/) }).strict()
   const modelBurst = createRateLimiter({ windowMs: 60_000, maxRequests: 6,
     keyPrefix: 'business-assistant-probe', keyFn: assistantSessionUser })
+  const editBurst = createRateLimiter({ windowMs: 60_000, maxRequests: 20,
+    keyPrefix: 'business-assistant-models', keyFn: assistantSessionUser })
   function boardSession(req: Request, res: Response, next: NextFunction) {
+    res.setHeader('Cache-Control', 'no-store')
     if (!isBusinessAssistantEnabled() || process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') {
       return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
     }
     if (!/^Bearer \S+$/.test(req.headers.authorization ?? '')) return fail(res, 401, 'SESSION_REQUIRED')
+    if (!req.authenticatedTenantId?.trim()) return fail(res, 403, 'SESSION_ORG_REQUIRED')
+    if (Object.keys(req.query).length) return fail(res, 400, 'VALIDATION_ERROR')
     return requireSession(req, res, next)
   }
+  const modelActor = (req: Request) => ({ userId: assistantSessionUser(req)!, tenantId: req.authenticatedTenantId?.trim() ?? '' })
   router.get(modelCenter, boardSession, async (req, res) => {
     try {
       const pool = poolManager.get()
       const query = pool.query.bind(pool)
       const canManage = await isQianModelAdmin(req, query)
-      const snapshot = await readQianSettings(query)
-      return res.json({ ok: true, data: describeQianModels(snapshot, await qianCatalog(), canManage) })
+      const center = await loadQianCenter(query, modelActor(req))
+      return res.json({ ok: true, data: describeQianModels(center, canManage) })
     } catch (e) { return handleFailure(res, e) }
   })
-  router.put(modelCenter, boardSession, async (req, res) => {
+  const changeCenter = (operation: 'settings' | 'create' | 'update' | 'delete') => async (req: Request, res: Response) => {
     try {
-      const pool = poolManager.get()
-      const input = saveModel.safeParse(req.body)
-      if (!input.success) return fail(res, 400, 'VALIDATION_ERROR')
-      const settings = input.data.settings as QianSettings
-      const catalog = await qianCatalog()
-      const saved = await pool.transaction(async ({ query }) => {
+      const actor = modelActor(req)
+      const saved = await poolManager.get().transaction(async ({ query }) => {
         if (!await isQianModelAdmin(req, query)) throw new PolicyRefused()
-        if (!acceptsQianSettings(settings, catalog)) return false
-        return writeQianSettings(query, input.data.revision, settings, assistantSessionUser(req)!)
+        const input = z.object({ revision: revisionSchema }).passthrough().safeParse(req.body)
+        if (!input.success) return 'VALIDATION_ERROR'
+        const { revision, ...fields } = input.data
+        const center = await loadQianCenter(query, actor)
+        if (revision !== center.vault.revision) return 'MODEL_SETTINGS_CHANGED'
+        let { profiles, settings } = center.vault
+        if (operation === 'settings') {
+          const parsed = saveModel.safeParse(req.body)
+          if (!parsed.success || !acceptsQianSettings(parsed.data.settings, center)) return 'INVALID_MODEL_SETTINGS'
+          settings = parsed.data.settings
+        } else {
+          const id = req.params.id
+          const existing = profiles.find(p => p.id === id)
+          if (operation !== 'create' && !existing) return 'MODEL_NOT_FOUND'
+          if (existing && referencesModel(settings, existing.id)) return 'MODEL_IN_USE'
+          if (operation === 'delete') {
+            if (Object.keys(fields).length) return 'VALIDATION_ERROR'
+            profiles = profiles.filter(p => p.id !== id)
+          } else {
+            const parsed = qianProfileInput.safeParse(fields)
+            if (!parsed.success || (!existing && profiles.length >= 12)) return 'INVALID_MODEL_PROFILE'
+            const next = editQianProfile(parsed.data, existing)
+            if (!next) return 'MODEL_KEY_REQUIRED'
+            const endpoint = destination(center, next.baseUrl)
+            if (!endpoint || (endpoint.scope === 'cloud' && next.quick) ||
+                ['deepseek-v4.1-flash-495', 'qian-local-v1'].includes(next.model) ||
+                profiles.some(p => p.id !== next.id && p.label === next.label)) return 'INVALID_MODEL_PROFILE'
+            profiles = existing ? profiles.map(p => p.id === next.id ? next : p) : [...profiles, next]
+          }
+        }
+        const vault = await writeQianVault(query, center.scope, revision, { profiles, settings }, actor.userId)
+        if (!vault) return 'MODEL_SETTINGS_CHANGED'
+        return describeQianModels({ ...center, vault }, true)
       })
-      if (saved === false) return fail(res, 400, 'INVALID_MODEL_SETTINGS')
-      if (!saved) return fail(res, 409, 'MODEL_SETTINGS_CHANGED')
-      return res.json({ ok: true, data: describeQianModels(saved, catalog, true) })
+      if (typeof saved === 'string') {
+        const status = saved === 'MODEL_SETTINGS_CHANGED' || saved === 'MODEL_IN_USE' ? 409 : saved === 'MODEL_NOT_FOUND' ? 404 : 400
+        return fail(res, status, saved)
+      }
+      return res.json({ ok: true, data: saved })
     } catch (e) { return handleFailure(res, e) }
-  })
+  }
+  router.put(modelCenter, boardSession, editBurst, changeCenter('settings'))
+  router.post(modelCenter + '/models', boardSession, editBurst, changeCenter('create'))
+  router.put(modelCenter + '/models/:id', boardSession, editBurst, changeCenter('update'))
+  router.delete(modelCenter + '/models/:id', boardSession, editBurst, changeCenter('delete'))
   router.post(modelCenter + '/test', boardSession, modelBurst, burst, async (req, res) => {
     try {
       const pool = poolManager.get()
@@ -214,9 +256,9 @@ export function createBusinessAssistantRoutes(): Router {
       if (!await isQianModelAdmin(req, query)) throw new PolicyRefused()
       const input = probeModel.safeParse(req.body)
       if (!input.success) return fail(res, 400, 'VALIDATION_ERROR')
-      const { settings } = await readQianSettings(query)
+      const center = await loadQianCenter(query, modelActor(req))
       const started = Date.now()
-      const connected = await probeQianModel(input.data.modelId, settings, {
+      const connected = await probeQianModel(input.data.modelId, center, {
         pool: pool as unknown as PoolLike, userId: assistantSessionUser(req)!, sheetId: 'qian-model-probe',
         action: 'suggest', fieldId: null, recordId: null,
       })
@@ -312,7 +354,7 @@ export function createBusinessAssistantRoutes(): Router {
         action: 'suggest', fieldId: null, recordId: null,
       }
       const result = stockPreparationRequested
-        ? await runQianModel('quick', ctx, prompt, async () => process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true'
+        ? await runQianModel('quick', { ...ctx, ...modelActor(req) }, prompt, async () => process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true'
           && (await sheetPolicy(req, pool.query.bind(pool), null))?.enabled === true)
         : await runShortcutCore(client, ctx, prompt)
       if (result.kind === 'quota_exhausted') return fail(res, 429, 'AI_QUOTA_EXHAUSTED')
@@ -340,6 +382,7 @@ export function createBusinessAssistantRoutes(): Router {
       if (!(await check())?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
       const { focus } = input.data
       const result = await runQianModel('brief', {
+        tenantId: modelActor(req).tenantId,
         pool: pool as unknown as PoolLike, userId: assistantSessionUser(req)!, sheetId: req.params.sheetId,
         action: 'suggest', fieldId: null, recordId: null,
       }, 'Qian procurement brief v1. Return one permitted action sentence for this category.\n' + JSON.stringify(focus), async () => false)
@@ -380,11 +423,13 @@ export function createBusinessAssistantRoutes(): Router {
       if (!await check()) return
       if ('ticket' in input.data) return chats.read(input.data.ticket, owner, res)
       if (!('question' in input.data)) return fail(res, 400, 'VALIDATION_ERROR')
-      const { question, history } = input.data
+      const { question, history, cloudModelId, cloudConsent } = input.data
+      if (!!cloudConsent !== !!cloudModelId || (cloudConsent && history.length)) return fail(res, 400, 'VALIDATION_ERROR')
       if (unsafeChatText(question) || history.some(turn => unsafeChatText(turn.question) || unsafeChatText(turn.answer))) {
         return fail(res, 400, 'AI_UNSAFE_INPUT')
       }
       const ticket = await chats.start(owner, {
+        tenantId: modelActor(req).tenantId, cloudModelId,
         pool: pool as unknown as PoolLike, userId, sheetId,
         action: 'suggest', fieldId: null, recordId: null,
       }, qianChatPrompt(question, history), async () => process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true'

@@ -8,25 +8,35 @@ import { apiFetch } from '../src/utils/api'
 const locale = ref('zh-CN')
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale }) }))
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
+vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({
+  readStockPreparationProjectBoard: async () => ({
+    projectNo: 'test-project', tenantId: 'test-tenant', pullTargetReady: true, assistantEnabled: true,
+    fillTarget: { sheetId: 'test-sheet', viewId: 'test-view' },
+  }),
+}))
 
 const path = '/api/multitable/business-assistant/model-center'
 const api = vi.mocked(apiFetch)
 const initial = {
-  defaultModel: 'deepseek-495', quickModel: null, chatModel: null, fallbackModel: null, dailyTokens: null, weeklyTokens: null,
+  defaultModel: 'none', quickModel: null, chatModel: null, fallbackModel: null, dailyTokens: null, weeklyTokens: null,
 }
 const deepseek: AssistantModel = {
   id: 'deepseek-495', label: 'DeepSeek · 495', provider: 'deepseek', model: 'deepseek-test',
   quick: true, chat: true, ready: true, reason: null,
 }
+const internal = { baseUrl: 'https://fixture.invalid/v1', timeoutSeconds: 60, hasKey: true, scope: 'private' } as const
 const defaults: AssistantModelAdmin = {
   canManage: true, revision: 'initial', updatedAt: null, settings: initial, chatLabel: deepseek.label,
+  managementScope: 'organization', testOwner: true, chatEnabled: true, cloudChat: false,
   chatFallbackLabel: null, limits: { dailyTokens: 5000, weeklyTokens: 20000 },
   models: [
     deepseek,
     { ...deepseek, id: 'qian-local', label: '本地', provider: 'local', model: 'qian-local-v1', chat: false },
-    { ...deepseek, id: 'kimi', label: 'Kimi', provider: 'kimi', model: 'test-kimi', quick: false },
+    { ...deepseek, id: 'kimi', label: 'Kimi', provider: 'kimi', model: 'test-kimi', quick: false, custom: internal },
+    { ...deepseek, id: 'private-fast', label: '企业本地', model: 'private-fast', chat: false, custom: internal },
+    { ...deepseek, id: 'backup', label: '企业备用', model: 'private-backup', custom: internal },
     { ...deepseek, id: 'openai', provider: 'openai', label: 'OpenAI', model: null, ready: false, reason: 'not_configured' },
-    { ...deepseek, id: 'grok', provider: 'grok', label: 'Grok', model: null, ready: false, reason: 'blocked' },
+    { ...deepseek, id: 'grok', provider: 'grok', label: 'Grok', model: 'test-grok', ready: false, reason: 'blocked', custom: internal },
   ],
 }
 
@@ -116,10 +126,10 @@ describe('Qian model center', () => {
     },
   )
 
-  it('defaults to 495, limits choices by task, and only tests the selected model with its id', async () => {
+  it('keeps owner-only 495 out of assignments, limits choices by task and tests only the selected id', async () => {
     const { root, button, select, submit } = await admin()
-    expect(select('defaultModel').value).toBe('deepseek-495')
-    expect(select('defaultModel').options).toHaveLength(1)
+    expect(select('defaultModel').value).toBe('none')
+    expect([...select('defaultModel').options].map(o => o.value)).toEqual(['none', 'kimi', 'private-fast', 'backup'])
     expect(select('quickModel').textContent).toContain('本地')
     expect(select('quickModel').textContent).not.toContain('Kimi')
     expect(select('chatModel').textContent).not.toContain('本地')
@@ -127,7 +137,9 @@ describe('Qian model center', () => {
     expect(select('fallbackModel').textContent).not.toContain('OpenAI')
     expect(select('fallbackModel').textContent).not.toContain('Grok')
     expect(button('qian-test-openai')).toBeNull()
-    expect(root.textContent).toContain('等待服务端接入')
+    expect(root.textContent).not.toContain('等待服务端接入')
+    expect(root.textContent).toContain('个人专属试用')
+    expect(select('fallbackModel').textContent).not.toContain('495')
     expect(root.textContent).toContain('不可用')
     expect(submit().disabled).toBe(true)
     api.mockResolvedValueOnce(ok({ connected: true, durationMs: 423 }))
@@ -150,13 +162,13 @@ describe('Qian model center', () => {
 
   it('stores the revision and chosen routes only on submit, then updates chat labels', async () => {
     const { root, select, choose, click, set, submit } = await admin()
-    await choose('quickModel', 'qian-local')
+    await choose('quickModel', 'private-fast')
     await choose('chatModel', 'kimi')
-    await choose('fallbackModel', 'deepseek-495')
+    await choose('fallbackModel', 'backup')
     await set('dailyTokens', '1234')
     expect(api).toHaveBeenCalledTimes(1)
-    const settings = { ...initial, quickModel: 'qian-local', chatModel: 'kimi', fallbackModel: 'deepseek-495', dailyTokens: 1234 }
-    api.mockResolvedValueOnce(ok({ ...defaults, settings, chatLabel: 'Kimi', chatFallbackLabel: deepseek.label, revision: 'r2' }))
+    const settings = { ...initial, quickModel: 'private-fast', chatModel: 'kimi', fallbackModel: 'backup', dailyTokens: 1234 }
+    api.mockResolvedValueOnce(ok({ ...defaults, settings, chatLabel: 'Kimi', chatFallbackLabel: '企业备用', revision: 'r2' }))
     submit().click()
     await until(() => expect(root.textContent).toContain('配置已保存'))
     expect(api.mock.calls[1][0]).toBe(path)
@@ -166,7 +178,7 @@ describe('Qian model center', () => {
     expect(submit().disabled).toBe(true)
     await click('通用问答')
     expect(root.textContent).toContain('Kimi')
-    expect(root.textContent).toContain(deepseek.label)
+    expect(root.textContent).toContain('企业备用')
     await click('模型配置中心')
     await click('恢复默认')
     expect(api).toHaveBeenCalledTimes(2)
@@ -176,7 +188,7 @@ describe('Qian model center', () => {
     expect(JSON.parse(String(api.mock.calls[2][1]?.body))).toEqual({ revision: 'r2', settings: initial })
   })
 
-  it.each(['kimi', 'qian-local'])('rejects duplicate task assignments for a %s fallback', async id => {
+  it.each(['kimi', 'private-fast'])('rejects duplicate task assignments for a %s fallback', async id => {
     const { root, submit, choose } = await admin()
     await choose('fallbackModel', id)
     expect(submit().disabled).toBe(false)
@@ -212,9 +224,9 @@ describe('Qian model center', () => {
     expect(root.textContent).not.toContain('private deployment details')
     expect(submit().disabled).toBe(true)
     expect(api).toHaveBeenCalledTimes(2)
-    api.mockResolvedValueOnce(ok({ ...defaults, settings: { ...initial, quickModel: 'qian-local' } }))
+    api.mockResolvedValueOnce(ok({ ...defaults, settings: { ...initial, quickModel: 'private-fast' } }))
     await click('放弃修改并刷新')
-    await until(() => expect(select('quickModel').value).toBe('qian-local'))
+    await until(() => expect(select('quickModel').value).toBe('private-fast'))
     expect(api.mock.calls[2][0]).toBe(path)
     expect(api.mock.calls[2][1]?.method).toBeUndefined()
   })
@@ -246,7 +258,7 @@ describe('Qian model center', () => {
   it('renders localized controls and cancels an in-flight read on close', async () => {
     locale.value = 'en-US'
     const { root, click, open, button } = await admin()
-    expect(root.textContent).toContain('Model connections')
+    expect(root.textContent).toContain('Organization model connections')
     expect(root.textContent).toContain('Quick queries')
     await click('Close')
     let finish!: (value: Response) => void
@@ -260,5 +272,233 @@ describe('Qian model center', () => {
     open()
     await nextTick()
     expect(button('qian-open-model-center')).toBeNull()
+  })
+})
+
+const enterprise: AssistantModelAdmin = {
+  ...defaults, models: [], testOwner: false, chatEnabled: false, chatLabel: '—',
+}
+const custom: AssistantModel = {
+  id: 'custom-a', label: '采购助理', model: 'fixture-a', provider: 'custom',
+  chat: true, quick: false, ready: true, reason: null, custom: internal,
+}
+const inputProfile = {
+  label: custom.label, baseUrl: internal.baseUrl, model: custom.model, quick: false, chat: true, timeoutSeconds: 60,
+}
+const secret = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[type=password]')!
+
+describe('organization OpenAI-compatible models', () => {
+  it('starts with no model or preinstalled provider list and allows admins to configure from chat', async () => {
+    const { root, select, click, button } = await admin({ ...enterprise, models: [deepseek, defaults.models[1], defaults.models[5]] })
+    expect(root.textContent).toContain('尚未配置企业模型')
+    expect(root.textContent).not.toMatch(/495|OpenAI ·|Grok|Kimi|qian-local/)
+    expect(button('qian-test-deepseek-495')).toBeNull()
+    expect(select('defaultModel').value).toBe('none')
+    await click('通用问答')
+    expect(root.textContent).toContain('还没有可用的问答模型')
+    expect(root.querySelector('textarea')).toBeNull()
+    await click('去配置模型')
+    expect(button('qian-add-model')).toBeTruthy()
+  })
+
+  it('does not offer profile control or chat to an ordinary user without a model', async () => {
+    const { root, click } = await mount({ ...enterprise, canManage: false })
+    await click('通用问答')
+    await until(() => expect(root.textContent).toContain('请联系本企业管理员配置模型'))
+    expect(root.querySelector('textarea')).toBeNull()
+    expect(root.querySelector('[data-testid="qian-open-model-center"]')).toBeNull()
+    await click('看板查询')
+    expect(root.textContent).toContain('常用问题')
+  })
+
+  it('posts a masked, write-only key once, clears the input immediately and leaves assignments unchanged', async () => {
+    const { root, click, set, submit, select } = await admin(enterprise)
+    await click('添加模型')
+    await set('label', custom.label)
+    await set('baseUrl', internal.baseUrl)
+    await set('model', custom.model!)
+    const box = secret(root)
+    expect(box.autocomplete).toBe('new-password')
+    submit().click()
+    await nextTick()
+    expect(root.textContent).toContain('请填写 API Key')
+    expect(api).toHaveBeenCalledTimes(1)
+    box.value = 'synthetic-one-time'
+    let finish!: (res: Response) => void
+    api.mockImplementationOnce(() => new Promise(res => { finish = res }))
+    submit().click()
+    expect(box.value).toBe('')
+    expect(root.innerHTML).not.toContain('synthetic-one-time')
+    expect(api.mock.calls[1][0]).toBe(path + '/models')
+    expect(api.mock.calls[1][1]).toMatchObject({ method: 'POST', cache: 'no-store', redirect: 'error' })
+    expect(JSON.parse(String(api.mock.calls[1][1]?.body))).toEqual({
+      revision: 'initial', ...inputProfile, apiKey: 'synthetic-one-time',
+    })
+    finish(ok({ ...enterprise, revision: 'r2', models: [custom] }))
+    await until(() => expect(root.textContent).toContain('模型已保存'))
+    expect(select('defaultModel').value).toBe('none')
+    expect(select('chatModel').textContent).toContain(custom.label)
+    expect(select('quickModel').textContent).not.toContain(custom.label)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(localStorage) + JSON.stringify(sessionStorage)).not.toContain('synthetic-one-time')
+    await click('编辑')
+    expect(secret(root).value).toBe('')
+    await set('label', '新名称')
+    api.mockResolvedValueOnce(ok({ ...enterprise, models: [{ ...custom, label: '新名称' }] }))
+    await click('保存模型')
+    expect(api.mock.calls[2][0]).toBe(path + '/models/' + custom.id)
+    expect(api.mock.calls[2][1]?.method).toBe('PUT')
+    expect(JSON.parse(String(api.mock.calls[2][1]?.body))).toEqual({ revision: 'r2', ...inputProfile, label: '新名称' })
+  })
+
+  it.each([['baseUrl', 'https://changed.invalid/v1'], ['model', 'model-b']])(
+    'never carries a stored key across a changed %s', async (name, value) => {
+      const { root, set, click } = await admin({ ...enterprise, models: [custom] })
+      await click('编辑')
+      await set(name, value)
+      await click('保存模型')
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(root.textContent).toContain('请重新输入密钥')
+      secret(root).value = 'synthetic-replacement'
+      api.mockResolvedValueOnce(fail(400))
+      await click('保存模型')
+      await until(() => expect(root.textContent).toContain('请检查模型资料'))
+      expect(secret(root).value).toBe('')
+      expect(root.innerHTML).not.toMatch(/private deployment|synthetic-replacement/)
+    },
+  )
+
+  it('never posts credentials to a URL supplied as a profile and rejects credentials in URLs', async () => {
+    const { root, set, click } = await admin({ ...enterprise, models: [custom] })
+    await click('编辑')
+    await set('baseUrl', 'https://test@example.invalid/v1')
+    await click('保存模型')
+    expect(root.textContent).toContain('请检查服务地址')
+    await set('baseUrl', 'https://example.invalid/v1?key=fake')
+    await click('保存模型')
+    expect(root.textContent).toContain('请检查服务地址')
+    expect(api).toHaveBeenCalledTimes(1)
+    await set('baseUrl', internal.baseUrl)
+    await set('timeoutSeconds', '121')
+    await click('保存模型')
+    expect(root.textContent).toContain('5 至 120')
+  })
+
+  it('accepts an internal HTTP address for server approval and handles stale revisions safely', async () => {
+    const { root, click, set } = await admin(enterprise)
+    await click('添加模型')
+    await set('label', '内网模型')
+    await set('baseUrl', 'http://test.internal/v1')
+    await set('model', 'fixture-1')
+    const box = secret(root)
+    box.value = 'synthetic-send'
+    api.mockResolvedValueOnce(fail(409))
+    await click('保存模型')
+    await until(() => expect(root.textContent).toContain('请刷新核对'))
+    expect(box.value).toBe('')
+    expect(api.mock.calls[1][0]).toBe(path + '/models')
+    expect(root.textContent).not.toContain('synthetic-send')
+    api.mockResolvedValueOnce(ok(enterprise))
+    await click('放弃修改并刷新')
+    await until(() => expect(root.querySelector('[data-testid=qian-add-model]:disabled')).toBeNull())
+  })
+
+  it('requires explicit confirmation to delete a custom model and sends only the revision', async () => {
+    const { root, click } = await admin({ ...enterprise, models: [custom] })
+    await click('删除')
+    await click('取消')
+    await click('删除')
+    expect(api).toHaveBeenCalledTimes(1)
+    api.mockResolvedValueOnce(ok(enterprise))
+    await click('确认删除')
+    await until(() => expect(root.textContent).toContain('模型已删除'))
+    expect(api.mock.calls[1][0]).toBe(path + '/models/' + custom.id)
+    expect(api.mock.calls[1][1]?.method).toBe('DELETE')
+    expect(JSON.parse(String(api.mock.calls[1][1]?.body))).toEqual({ revision: 'initial' })
+    expect(root.textContent).not.toContain(custom.label)
+  })
+
+  it('prevents editing or deleting assigned models and protects uncommitted changes', async () => {
+    const { button, choose, click } = await admin({
+      ...enterprise, models: [custom], settings: { ...initial, chatModel: custom.id },
+    })
+    expect(button('qian-delete-custom-a').disabled).toBe(true)
+    expect(button('qian-edit-custom-a').disabled).toBe(true)
+    await choose('chatModel', 'none')
+    expect(button('qian-add-model').disabled).toBe(true)
+    await click('放弃修改')
+    expect(button('qian-add-model').disabled).toBe(false)
+  })
+
+  it('limits organization profiles to twelve without counting trial models', async () => {
+    const models = Array.from({ length: 12 }, (_, i) => ({ ...custom, id: 'custom-' + i, label: '内部' + i }))
+    const { button, root } = await admin({ ...defaults, models: [deepseek, ...models] })
+    expect(button('qian-add-model').disabled).toBe(true)
+    expect(root.textContent).toContain('最多可添加 12 个模型')
+    expect(button('qian-edit-custom-1').disabled).toBe(false)
+  })
+
+  it('drops secret input on session changes', async () => {
+    const { root, click } = await admin(enterprise)
+    await click('添加模型')
+    const box = secret(root)
+    box.value = 'synthetic-discard'
+    localStorage.setItem('auth_token', 'synthetic-next')
+    notifyAuthPrincipalChange()
+    await until(() => expect(secret(root)).toBeNull())
+    expect(box.value).toBe('')
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses responses containing a returned API key', async () => {
+    const { root } = await mount({ ...enterprise, models: [{ ...custom, custom: { ...internal, apiKey: 'synthetic-bad' } }] })
+    await nextTick()
+    expect(root.textContent).not.toContain('synthetic-bad')
+    expect(root.querySelector('[data-testid="qian-open-model-center"]')).toBeNull()
+  })
+
+  it('exposes pending approval only for editing and excludes cloud models from fallback and business use', async () => {
+    const { root, select, button } = await admin({ ...enterprise, models: [
+      { ...custom, custom: { ...internal, scope: 'cloud' } },
+      { ...custom, id: 'custom-b', label: '尚未批准', ready: false, reason: 'blocked', custom: { ...internal, scope: 'unapproved' } },
+    ] })
+    expect(root.textContent).toContain('尚未获批准')
+    expect(button('qian-edit-custom-b')).toBeTruthy()
+    expect(button('qian-test-custom-b')).toBeNull()
+    expect(select('chatModel').textContent).toContain(custom.label)
+    expect(select('chatModel').textContent).not.toContain('尚未批准')
+    expect(select('fallbackModel').textContent).not.toContain(custom.label)
+    expect(select('quickModel').textContent).not.toContain(custom.label)
+  })
+
+  it('requires fresh cloud consent after every change and send, without forwarding history or credentials', async () => {
+    const cloudModelId = 'a'.repeat(64)
+    const { root, click } = await admin({ ...enterprise, cloudChat: true, cloudModelId, chatEnabled: true, chatLabel: '外部服务' })
+    await click('通用问答')
+    const input = root.querySelector('textarea')!
+    const agree = root.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    const update = async (q: string) => {
+      input.value = q
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    await update('修改前')
+    agree.click()
+    await nextTick()
+    expect(agree.checked).toBe(true)
+    await update('修改后')
+    expect(agree.checked).toBe(false)
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    expect(api).toHaveBeenCalledTimes(1)
+    for (const [i, question] of ['问题一', '问题二'].entries()) {
+      await update(question)
+      agree.click()
+      await nextTick()
+      api.mockResolvedValueOnce(ok({ available: true, answer: '结果' }))
+      await click('发送')
+      await until(() => expect(root.querySelectorAll('[data-testid=chat-answer]')).toHaveLength(i + 1))
+      expect(JSON.parse(String(api.mock.calls[i + 1][1]?.body))).toEqual({ question, history: [], cloudConsent: true, cloudModelId })
+      expect(agree.checked).toBe(false)
+    }
   })
 })

@@ -24,7 +24,7 @@
 
 import { redactString } from '../multitable/automation-log-redact'
 import {
-  AiProviderClient,
+  type AiProviderClient,
   estimateAiCostUsd,
   type AiCompletionResult,
   type AiUsage,
@@ -116,6 +116,24 @@ export async function runShortcutCore(
   ctx: ShortcutRequestContext,
   prompt: string,
 ): Promise<ShortcutCoreOutcome> {
+  return runMeteredCompletion(aiClient, ctx, prompt)
+}
+
+// Deliberately separate from all business callers. Only one explicitly
+// confirmed turn may reach this entry. No record fields, tools or history.
+export async function runPublicQianTurn(
+  aiClient: AiProviderClient, ctx: ShortcutRequestContext, question: string, baseUrl: string, confirmed: boolean,
+): Promise<ShortcutCoreOutcome> {
+  if (!confirmed || !question.trim() || question.length > 400 || ctx.recordId !== null ||
+      ctx.fieldId !== null || ctx.action !== 'suggest' || redactString(question) !== question) {
+    return { kind: 'blocked', message: 'Public question not permitted.' }
+  }
+  return runMeteredCompletion(aiClient, ctx, question, { baseUrl })
+}
+
+async function runMeteredCompletion(
+  aiClient: AiProviderClient, ctx: ShortcutRequestContext, prompt: string, publicTurn?: { baseUrl: string },
+): Promise<ShortcutCoreOutcome> {
   const baseEntry = {
     subjectKey: ctx.userId,
     userId: ctx.userId,
@@ -162,7 +180,7 @@ export async function runShortcutCore(
   }
 
   // ── DATA-CLASS ROUTING GATE (governed AI boundary) ────────────────────────
-  // Every prompt on this path is assembled from CUSTOMER RECORD CONTENT
+  // Every prompt from runShortcutCore is treated as CUSTOMER RECORD CONTENT
   // (assembleMaskedPrompt in routes/multitable-ai.ts folds the record's captured
   // field data into the prompt), so this path is unconditionally `business`
   // class. Before this gate existed, `complete()` below sent that content to
@@ -178,7 +196,14 @@ export async function runShortcutCore(
   // handle — so the response shape, the zero-token ledger row, redaction, the
   // double-confirm gate and the quota discipline are all unchanged. This inserts
   // the routing gate; it does not rewrite the feature.
-  const routing = authorizeAiRoute(pre.provider, AI_SHORTCUT_DATA_CLASS)
+  const routing = publicTurn
+    ? authorizeAiRoute(pre.provider, 'non-sensitive', { ...process.env, MULTITABLE_AI_BASE_URL: publicTurn.baseUrl })
+    : pre.routeBaseUrl
+      ? authorizeAiRoute(pre.provider, AI_SHORTCUT_DATA_CLASS, { ...process.env, MULTITABLE_AI_BASE_URL: pre.routeBaseUrl })
+      : authorizeAiRoute(pre.provider, AI_SHORTCUT_DATA_CLASS)
+  if (publicTurn && routing.allowed && (routing.tier !== 'cloud' || pre.provider !== 'openai')) {
+    return { kind: 'blocked', message: 'Invalid public question route.' }
+  }
   // `in`-guard (not `!routing.allowed`): non-strict tsconfig, no boolean-discriminant narrowing.
   if ('reason' in routing) {
     await insertLedgerBestEffort(query, {

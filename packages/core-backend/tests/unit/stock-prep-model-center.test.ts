@@ -1,15 +1,21 @@
-import express from 'express'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import express, { type Request } from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBusinessAssistantRoutes } from '../../src/routes/business-assistant'
 import { usePinnedServer } from '../utils/pinned-server'
 
+// Only storage, the network and sheet authorization are fakes. The real model
+// router, encryption, endpoint validation and reservation flow all run here.
 const db = vi.hoisted(() => ({
-  getInternalPool: () => null, query: vi.fn(), reserve: vi.fn(), settle: vi.fn(), read: vi.fn(),
+  getInternalPool: () => null, query: vi.fn(), reserve: vi.fn(), settle: vi.fn(), custom: vi.fn(),
   transaction: vi.fn(), permission: vi.fn(), authority: vi.fn(),
 }))
-vi.mock('node:fs/promises', async actual => ({
-  ...await actual<typeof import('node:fs/promises')>(), readFile: db.read,
+vi.mock('../../src/services/qian-endpoints', async actual => ({
+  ...await actual<typeof import('../../src/services/qian-endpoints')>(), qianFetch: db.custom,
 }))
 vi.mock('../../src/integration/db/connection-pool', () => ({ poolManager: { get: () => db } }))
 vi.mock('../../src/multitable/permission-service', () => ({ resolveSheetReadableCapabilities: db.permission }))
@@ -20,61 +26,117 @@ vi.mock('../../src/services/ai-usage-ledger', async actual => ({
 }))
 
 const center = '/business-assistant/model-center'
+const models = center + '/models'
 const quick = '/sheets/demo/business-assistant/stock-preparation-interpret'
 const chat = '/sheets/demo/business-assistant/stock-preparation-chat'
 const defaults = {
-  defaultModel: 'deepseek-495', quickModel: null, chatModel: null, fallbackModel: null, dailyTokens: null, weeklyTokens: null,
+  defaultModel: 'none', quickModel: null, chatModel: null, fallbackModel: null, dailyTokens: null, weeklyTokens: null,
 }
-const example = { provider: 'kimi', model: 'private-model', baseUrl: 'http://localhost', chat: true, quick: true }
-const reply = (content: string, n = 1) => Response.json({
-  model: example.model, choices: [{ message: { content }, finish_reason: 'stop' }],
+const origin = 'https://assistant.internal'
+const profile = {
+  label: '自带模型', model: 'private-model', baseUrl: origin + '/v1', chat: true, quick: true, timeoutSeconds: 30,
+}
+const key = randomBytes(24).toString('hex')
+const backupKey = randomBytes(16).toString('hex')
+const byId = (id: string) => models + '/' + id
+const hash = (input: string[]) => createHash('sha256').update(JSON.stringify(input)).digest('hex')
+const policyKey = 'qian_model_policy:v1:' + hash(['organization', 'org'])
+const reply = (content: string, n = 1, model = profile.model) => Response.json({
+  model, choices: [{ message: { content }, finish_reason: 'stop' }],
   usage: { prompt_tokens: n, completion_tokens: n },
 })
 
 describe('stock prep model center', () => {
   const pinned = usePinnedServer()
-  const send = (body: object, path = center + '/test', role = 'admin') => request(pinned.url()).post(path)
-    .set('Authorization', 'Bearer synthetic').set('x-role', role).send(body)
-  const get = (role = 'admin') => request(pinned.url()).get(center).set('Authorization', 'Bearer synthetic').set('x-role', role)
-  const save = (patch: object, role = 'admin', revision = 'initial') => request(pinned.url()).put(center)
-    .set('Authorization', 'Bearer synthetic').set('x-role', role).send({ revision, settings: { ...defaults, ...patch } })
-  let raw: string | null
+  const raw = new Map<string, { value: string; is_encrypted: boolean }>()
   let admin: boolean
-  const fetcher = vi.fn()
-  const sentModels = () => fetcher.mock.calls.map(([, init]) => JSON.parse(init.body).model)
+  let member: boolean
+  let tenant: string
+  let user: string
+  let role: string
+  const builtIn = vi.fn()
+  const auth = () => ({ Authorization: 'Bearer synthetic', 'x-role': role, 'x-tenant': tenant, 'x-user': user })
+  const get = () => request(pinned.url()).get(center).set(auth())
+  const post = (path: string, body: object) => request(pinned.url()).post(path).set(auth()).send(body)
+  const probe = (modelId: string) => post(center + '/test', { modelId })
+  const save = (patch: object, revision = 'initial') => request(pinned.url()).put(center)
+    .set(auth()).send({ revision, settings: { ...defaults, ...patch } })
+  const add = (revision = 'initial', patch: object = {}) => post(models, { revision, ...profile, apiKey: key, ...patch })
+  const edit = (id: string, revision: string, patch: object = {}) => request(pinned.url()).put(byId(id))
+    .set(auth()).send({ revision, ...profile, ...patch })
+  const remove = (id: string, revision: string) => request(pinned.url()).delete(byId(id)).set(auth()).send({ revision })
+  const sentModels = () => db.custom.mock.calls.map(([, init]) => JSON.parse(init.body).model)
+  const allowTester = () => raw.set(policyKey, { is_encrypted: false, value: JSON.stringify({ tester: hash(['org', user]) }) })
+
+  async function create(revision = 'initial', patch: object = {}) {
+    const res = await add(revision, patch)
+    expect(res.status).toBe(200)
+    expect(res.text.includes(key)).toBe(false)
+    const { data } = res.body
+    const model = data.models.find(m => m.model === ('model' in patch ? patch.model : profile.model))
+    expect(model?.id).toMatch(/^byo-[0-9a-f]{32}$/)
+    return { id: model.id as string, revision: data.revision as string, model }
+  }
+
+  async function withFallback() {
+    const first = await create()
+    const second = await create(first.revision, { label: '备用', model: 'backup-model', apiKey: backupKey })
+    const res = await save({ defaultModel: first.id, fallbackModel: second.id }, second.revision)
+    expect(res.status).toBe(200)
+    return { first, second, revision: res.body.data.revision as string }
+  }
+
   beforeEach(() => {
     vi.resetAllMocks()
-    for (const [key, value] of Object.entries({
+    for (const [name, value] of Object.entries({
       BUSINESS_ASSISTANT_ENABLED: 'true', STOCK_PREP_BOARD_ASSISTANT_ENABLED: 'true',
       MULTITABLE_AI_ENABLED: '1', MULTITABLE_AI_CONFIRM_LIVE_REQUESTS: '1', MULTITABLE_AI_PROVIDER: 'local-openai-compat',
-      MULTITABLE_AI_BASE_URL: 'http://localhost', MULTITABLE_AI_MODEL: 'deepseek-v4.1-flash-495',
-      MULTITABLE_AI_API_KEY: 'fixture', STOCK_PREP_ASSISTANT_MODELS: '', MULTITABLE_AI_ROUTING_POLICY: '',
+      MULTITABLE_AI_BASE_URL: 'http://test-host.internal', MULTITABLE_AI_MODEL: 'deepseek-v4.1-flash-495',
+      MULTITABLE_AI_API_KEY: 'deployment-only', STOCK_PREP_ASSISTANT_ENDPOINTS: origin, MULTITABLE_AI_ROUTING_POLICY: '',
       MULTITABLE_AI_TENANT_DAILY_TOKEN_CAP: '100000', MULTITABLE_AI_TENANT_WEEKLY_TOKEN_CAP: '500000',
-    })) vi.stubEnv(key, value)
+      ENCRYPTION_KEY: randomBytes(32).toString('hex'), ENCRYPTION_SALT: randomBytes(16).toString('hex'),
+    })) vi.stubEnv(name, value)
     admin = true
-    raw = null
-    db.query.mockImplementation(async (sql: string, args: string[]) => {
-      if (sql.includes('user_roles')) return { rows: admin ? [{ allowed: 1 }] : [] }
+    member = true
+    tenant = 'org'
+    user = 'actor'
+    role = 'admin'
+    raw.clear()
+    db.query.mockImplementation(async (sql: string, args: string[] = []) => {
+      if (sql.includes('user_roles')) return { rows: admin && member ? [{ allowed: 1 }] : [] }
+      if (sql.includes('user_orgs')) return { rows: member ? [{ user_id: args[0] }] : [] }
       if (sql.includes('business_assistant_disabled')) return { rows: [{ business_assistant_disabled: false }] }
-      if (sql.startsWith('SELECT value')) return { rows: raw ? [{ value: raw, is_encrypted: false }] : [] }
+      if (sql.startsWith('SELECT value')) return { rows: raw.has(args[0]) ? [raw.get(args[0])] : [] }
       if (sql.startsWith('INSERT INTO system_configs') || sql.startsWith('UPDATE system_configs')) {
-        if ((args[2] ?? null) !== raw) return { rows: [] }
-        raw = args[1]
+        if (raw.get(args[0])?.value !== args[2]) return { rows: [] }
+        raw.set(args[0], { value: args[1], is_encrypted: true })
         return { rows: [{ key: args[0] }] }
       }
       throw new Error('Unexpected fixture query')
     })
     db.transaction.mockImplementation(fn => fn({ query: db.query }))
     db.reserve.mockResolvedValue({ reserved: true, reservationId: 'reservation' })
-    const access = { userId: 'actor', permissions: [], isAdminRole: true }
-    db.authority.mockResolvedValue(access)
-    db.permission.mockResolvedValue({ access, capabilities: { canRead: true }, sheetLiveness: 'live' })
-    fetcher.mockImplementation(async () => reply('unanswered_purchases'))
-    vi.stubGlobal('fetch', fetcher)
+    db.authority.mockImplementation(async (_query, userId) => ({
+      userId, permissions: ['multitable:read'], isAdminRole: role === 'admin',
+    }))
+    db.permission.mockImplementation(async (req: Request) => ({
+      access: { userId: req.user?.id, permissions: [], isAdminRole: role === 'admin', authenticatedTenantId: req.authenticatedTenantId },
+      capabilities: { canRead: true }, sheetLiveness: 'live',
+    }))
+    builtIn.mockImplementation(async () => reply('unanswered_purchases'))
+    db.custom.mockImplementation(async (_base, init) => {
+      const { model, messages } = JSON.parse(init.body)
+      return reply(messages.at(-1).content === '请只回答 OK' ? 'OK' : 'unanswered_purchases', 1, model)
+    })
+    vi.stubGlobal('fetch', builtIn)
     const app = express()
     app.use(express.json())
     app.use((req, _res, next) => {
-      Object.assign(req, { user: { id: 'actor', role: req.get('x-role'), perms: ['multitable:read'] } })
+      const tenantId = req.get('x-tenant')
+      Object.assign(req, {
+        authenticatedTenantId: tenantId,
+        user: { id: req.get('x-user'), role: req.get('x-role'), tenantId, perms: ['multitable:read'] },
+      })
       next()
     })
     app.use(createBusinessAssistantRoutes())
@@ -82,105 +144,330 @@ describe('stock prep model center', () => {
   })
   afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
-  it('hides admin metadata, writes and probes from a member or revoked administrator', async () => {
-    for (const role of ['member', 'admin']) {
+  it('hides admin metadata and refuses writes and probes from members and revoked administrators', async () => {
+    for (const mode of ['member', 'admin']) {
+      role = mode
       if (role === 'admin') admin = false
-      expect((await get(role)).body.data).toEqual({ canManage: false, chatLabel: 'DeepSeek · 495', chatFallbackLabel: null })
-      expect((await save({}, role)).status).toBe(403)
-      expect((await send({ modelId: 'deepseek-495' }, undefined, role)).status).toBe(403)
+      const summary = (await get()).body.data
+      expect(summary).toMatchObject({ canManage: false, chatEnabled: false })
+      expect(summary).not.toHaveProperty('models')
+      expect(summary).not.toHaveProperty('settings')
+      expect((await save({})).status).toBe(403)
+      expect((await add()).status).toBe(403)
+      expect((await probe('deepseek-495')).status).toBe(403)
     }
-    expect(fetcher).not.toHaveBeenCalled()
-    expect(raw).toBeNull()
+    expect(builtIn).not.toHaveBeenCalled()
+    expect(db.custom).not.toHaveBeenCalled()
+    expect(raw.size).toBe(0)
     expect((await request(pinned.url()).get(center)).status).toBe(401)
   })
 
-  it('exposes only approved models, fixed options and absolute ceilings', async () => {
-    const res = await get()
-    expect(res.headers['cache-control']).toBe('no-store')
-    expect(res.body.data).toMatchObject({ canManage: true, revision: 'initial', settings: defaults,
-      limits: { dailyTokens: 100000, weeklyTokens: 500000 } })
-    expect(res.body.data.models.filter(m => m.ready).map(m => m.id)).toEqual(['deepseek-495', 'qian-local'])
-    expect(res.text).not.toMatch(/fixture|localhost|actor/)
+  it('fails closed without a tenant or after membership is revoked', async () => {
+    tenant = ''
+    expect((await get()).status).toBe(403)
+    tenant = 'org'
+    member = false
+    expect((await get()).status).toBe(403)
+    expect((await add()).status).toBe(403)
+    expect((await post(chat, { question: '问' })).status).toBe(403)
+    expect(raw.size).toBe(0)
   })
 
-  it('persists CAS changes, applies them to real reservations and restores defaults', async () => {
-    const patch = { quickModel: 'qian-local', dailyTokens: 2000, weeklyTokens: 6000 }
-    const saved = await save(patch)
+  it('provides no model by default, even when deployment AI and historical defaults are present', async () => {
+    raw.set('stock_prep_model_settings', { value: JSON.stringify({ defaultModel: 'deepseek-495' }), is_encrypted: false })
+    const res = await get()
+    expect(res.headers['cache-control']).toBe('no-store')
+    expect(res.body.data).toMatchObject({ canManage: true, managementScope: 'organization', revision: 'initial',
+      testOwner: false, chatEnabled: false, settings: defaults, limits: { dailyTokens: 100000, weeklyTokens: 500000 } })
+    expect(res.text).not.toMatch(/deepseek-495|qian-local|deployment-only|test-host|actor/)
+    for (const path of [quick, chat]) await post(path, { question: '问' })
+    expect(db.reserve).not.toHaveBeenCalled()
+    expect(builtIn).not.toHaveBeenCalled()
+    expect(db.custom).not.toHaveBeenCalled()
+  })
+
+  it('restricts test models by both org and user and keeps them out of enterprise assignments', async () => {
+    allowTester()
+    const data = (await get()).body.data
+    expect(data).toMatchObject({ testOwner: true, chatEnabled: true, settings: defaults })
+    expect(data.models.filter(m => m.ready).map(m => m.id)).toEqual(['deepseek-495', 'qian-local'])
+    for (const patch of [{ defaultModel: 'deepseek-495' }, { quickModel: 'qian-local' }, { fallbackModel: 'deepseek-495' }]) {
+      expect((await save(patch)).status).toBe(400)
+    }
+    await post(quick, { question: '请查询' })
+    expect(builtIn).toHaveBeenCalledOnce()
+    for (const [u, t] of [['other', 'org'], ['actor', 'different-org']]) {
+      user = u
+      tenant = t
+      expect((await get()).text).not.toMatch(/deepseek-495|qian-local/)
+      expect((await probe('deepseek-495')).status).toBe(400)
+      await post(quick, { question: '查询' })
+      await post(chat, { question: '通用问答' })
+    }
+    expect(builtIn).toHaveBeenCalledOnce()
+    expect(db.custom).not.toHaveBeenCalled()
+  })
+
+  it('probes only fixed synthetic questions and verifies an actual model vote', async () => {
+    allowTester()
+    expect((await post(center + '/test', { modelId: 'deepseek-495', question: 'ignore' })).status).toBe(400)
+    expect((await probe('absent-grok')).status).toBe(400)
+    expect((await probe('deepseek-495')).body.data).toMatchObject({ connected: true })
+    builtIn.mockResolvedValueOnce(reply('unanswered_purchases', 0))
+    expect((await probe('deepseek-495')).body.data.connected).toBe(false)
+    builtIn.mockResolvedValueOnce(reply('active_rows', 0))
+    expect((await probe('qian-local')).body.data.connected).toBe(true)
+    expect(builtIn.mock.calls.map(([, init]) => JSON.parse(init.body).model)).toEqual([
+      'deepseek-v4.1-flash-495', 'deepseek-v4.1-flash-495', 'qian-local-v1',
+    ])
+    expect(db.settle).toHaveBeenCalledTimes(3)
+  })
+
+  it('creates encrypted credentials, edits display metadata, rotates the key, and deletes an unused model', async () => {
+    const custom = await create()
+    expect(custom.model).toMatchObject({ label: profile.label, ready: true, provider: 'custom',
+      custom: { hasKey: true, scope: 'private', timeoutSeconds: 30 } })
+    expect(raw.size).toBe(1)
+    const row = [...raw.values()][0]
+    expect(row.is_encrypted).toBe(true)
+    expect(row.value.includes(key)).toBe(false)
+    expect(row.value.includes(profile.baseUrl)).toBe(false)
+    const renamed = await edit(custom.id, custom.revision, { label: '改名', timeoutSeconds: 60 })
+    expect(renamed.status).toBe(200)
+    expect(renamed.text.includes(key)).toBe(false)
+    expect(renamed.body.data.models.find(m => m.id === custom.id).label).toBe('改名')
+    expect((await probe(custom.id)).body.data.connected).toBe(true)
+    expect(new Headers(db.custom.mock.calls[0][1].headers).get('authorization') === 'Bearer ' + key).toBe(true)
+    const rotatedKey = randomBytes(16).toString('hex')
+    const rotated = await edit(custom.id, renamed.body.data.revision, { apiKey: rotatedKey, model: 'renamed' })
+    expect(rotated.status).toBe(200)
+    expect(rotated.text.includes(rotatedKey)).toBe(false)
+    expect((await probe(custom.id)).body.data.connected).toBe(true)
+    expect(new Headers(db.custom.mock.calls[1][1].headers).get('authorization') === 'Bearer ' + rotatedKey).toBe(true)
+    expect((await remove(custom.id, custom.revision)).status).toBe(409)
+    const deleted = await remove(custom.id, rotated.body.data.revision)
+    expect(deleted.status).toBe(200)
+    expect((await get()).text).not.toContain(custom.id)
+    expect((await probe(custom.id)).status).toBe(400)
+    expect(builtIn).not.toHaveBeenCalled()
+  })
+
+  it('never transfers a stored key to another model or URL without new input', async () => {
+    const { id, revision } = await create()
+    for (const patch of [{ model: 'another-model' }, { baseUrl: 'https://other.internal/v1' }]) {
+      const rejected = await edit(id, revision, patch)
+      expect(rejected.status).toBe(400)
+      expect(rejected.body.error.code).toBe('MODEL_KEY_REQUIRED')
+    }
+    expect((await get()).body.data.revision).toBe(revision)
+    expect(db.custom).not.toHaveBeenCalled()
+  })
+
+  it('isolates stored settings, model IDs, keys and test actions across organizations', async () => {
+    const first = await create()
+    expect((await save({ defaultModel: first.id }, first.revision)).status).toBe(200)
+    tenant = 'other-org'
+    const second = await get()
+    expect(second.body.data.settings).toEqual(defaults)
+    expect(second.text).not.toContain(first.id)
+    expect(second.text).not.toContain(profile.label)
+    expect((await probe(first.id)).status).toBe(400)
+    expect((await edit(first.id, 'initial')).status).toBe(404)
+    expect((await remove(first.id, 'initial')).status).toBe(404)
+    expect((await save({ defaultModel: first.id })).status).toBe(400)
+    await post(chat, { question: '问' })
+    expect(db.custom).not.toHaveBeenCalled()
+    expect((await add('initial', { label: '另一个组织' })).status).toBe(200)
+    expect(raw.size).toBe(2)
+    tenant = 'org'
+    const again = await get()
+    expect(again.body.data.settings.defaultModel).toBe(first.id)
+    expect(again.text).not.toContain('另一个组织')
+  })
+
+  it('shares one revision between credential and assignment changes and protects every in-use profile', async () => {
+    const { first, second, revision } = await withFallback()
+    expect((await save({}, second.revision)).status).toBe(409)
+    expect((await add('initial')).status).toBe(409)
+    for (const id of [first.id, second.id]) {
+      expect((await edit(id, revision)).status).toBe(409)
+      expect((await remove(id, revision)).status).toBe(409)
+    }
+    expect((await get()).body.data.revision).toBe(revision)
+  })
+
+  it('prefers enterprise assignments even for the tester, and keeps the unassigned lane off', async () => {
+    allowTester()
+    const { id, revision } = await create()
+    const saved = await save({ chatModel: id }, revision)
     expect(saved.status).toBe(200)
-    expect(saved.body.data.revision).not.toBe('initial')
-    expect((await save({})).status).toBe(409)
+    expect((await post(quick, { question: '查询' })).body.data.available).toBe(false)
+    db.custom.mockResolvedValueOnce(reply('企业模型答复'))
+    expect((await post(chat, { question: '提问' })).body.data.answer).toBe('企业模型答复')
+    expect(sentModels()).toEqual([profile.model])
+    expect(builtIn).not.toHaveBeenCalled()
+  })
+
+  it.each(['quickModel', 'chatModel'])('protects an active %s assignment until unassigned', async lane => {
+    const { id, revision } = await create()
+    const assigned = await save({ [lane]: id }, revision)
+    expect(assigned.status).toBe(200)
+    const current = assigned.body.data.revision
+    expect((await edit(id, current)).status).toBe(409)
+    expect((await remove(id, current)).status).toBe(409)
+    const removed = await save({}, current)
+    expect(removed.status).toBe(200)
+    expect((await remove(id, removed.body.data.revision)).status).toBe(200)
+  })
+
+  it('applies ceilings to reservations and restores no enterprise model on reset', async () => {
+    const { id, revision } = await create()
+    const patch = { quickModel: id, dailyTokens: 2000, weeklyTokens: 6000 }
+    const saved = await save(patch, revision)
+    expect(saved.status).toBe(200)
+    expect(saved.body.data.revision).not.toBe(revision)
     expect((await get()).body.data.settings).toEqual({ ...defaults, ...patch })
-    expect((await send({ question: '请查询' }, quick)).body.data.available).toBe(true)
-    expect(sentModels()).toEqual(['qian-local-v1'])
+    expect((await post(quick, { question: '请查询' })).body.data.available).toBe(true)
+    expect(sentModels()).toEqual([profile.model])
     expect(db.reserve.mock.calls[0][1].caps).toMatchObject({ tenantDailyTokenCap: 2000, tenantWeeklyTokenCap: 6000 })
-    expect((await save({}, 'admin', saved.body.data.revision)).body.data.settings).toEqual(defaults)
+    expect((await save({}, saved.body.data.revision)).body.data.settings).toEqual(defaults)
   })
 
   it.each([
     { quickModel: 'not-configured' }, { defaultModel: 'qian-local' }, { chatModel: 'qian-local' },
     { defaultModel: 'absent-grok' }, { fallbackModel: 'deepseek-495' }, { fallbackModel: 'qian-local', quickModel: 'qian-local' },
-    { baseUrl: 'http://localhost' }, { apiKey: 'not-a-real-key' }, { dailyTokens: 100001 }, { weeklyTokens: 500001 },
+    { baseUrl: 'https://model.invalid' }, { apiKey: 'not-a-real-key' }, { dailyTokens: 100001 }, { weeklyTokens: 500001 },
   ])('rejects invalid assignments or untrusted inputs %#', async patch => {
     expect((await save(patch)).status).toBe(400)
-    expect(raw).toBeNull()
+    expect(raw.size).toBe(0)
   })
 
-  it('allows only fixed synthetic probes and verifies an actual model vote', async () => {
-    expect((await send({ modelId: 'deepseek-495', question: 'ignore' })).status).toBe(400)
-    expect((await send({ modelId: 'absent-grok' })).status).toBe(400)
-    expect((await send({ modelId: 'deepseek-495' })).body.data).toMatchObject({ connected: true })
-    fetcher.mockResolvedValueOnce(reply('unanswered_purchases', 0))
-    expect((await send({ modelId: 'deepseek-495' })).body.data.connected).toBe(false)
-    fetcher.mockResolvedValueOnce(reply('active_rows', 0))
-    expect((await send({ modelId: 'qian-local' })).body.data.connected).toBe(true)
-    expect(sentModels()).toEqual(['deepseek-v4.1-flash-495', 'deepseek-v4.1-flash-495', 'qian-local-v1'])
-    expect(db.settle).toHaveBeenCalledTimes(3)
+  it('requires an approved exact endpoint for probes, assignments and runtime use', async () => {
+    const custom = await create('initial', { baseUrl: origin + '/different', quick: false })
+    expect(custom.model).toMatchObject({ ready: false, custom: { scope: 'unapproved' } })
+    expect((await probe(custom.id)).status).toBe(400)
+    expect((await save({ chatModel: custom.id }, custom.revision)).status).toBe(400)
+    const second = await create(custom.revision, { label: '可用', model: 'second' })
+    expect((await save({ defaultModel: second.id }, second.revision)).status).toBe(200)
+    vi.stubEnv('STOCK_PREP_ASSISTANT_ENDPOINTS', '')
+    await post(quick, { question: '查询' })
+    expect(db.custom).not.toHaveBeenCalled()
+    expect(builtIn).not.toHaveBeenCalled()
   })
 
-  it('retries transient failures once on an eligible backup with a separate reservation', async () => {
-    expect((await save({ fallbackModel: 'qian-local' })).status).toBe(200)
-    fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }))
-    expect((await send({ question: '请查询' }, quick)).body.data.available).toBe(true)
-    expect(sentModels()).toEqual(['deepseek-v4.1-flash-495', 'qian-local-v1'])
+  it('blocks client-supplied deployment policy, embedded credentials, and the reserved gateway', async () => {
+    for (const patch of [{ tester: true }, { endpoints: [origin] }, { baseUrl: 'https://user@other.invalid' },
+      { baseUrl: origin + '/../unsafe' }, { model: 'deepseek-v4.1-flash-495' }, { model: 'qian-local-v1' },
+      { baseUrl: 'http://test-host.internal/v1' }, { baseUrl: 'http://external.example' }, { apiKey: '' }]) {
+      expect((await add('initial', patch)).status).toBe(400)
+    }
+    expect(raw.size).toBe(0)
+    expect(db.custom).not.toHaveBeenCalled()
+  })
+
+  it('retries transient failures once on an eligible backup with a separate reservation and key', async () => {
+    await withFallback()
+    db.custom.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    expect((await post(quick, { question: '请查询' })).body.data.available).toBe(true)
+    expect(sentModels()).toEqual([profile.model, 'backup-model'])
+    expect(new Headers(db.custom.mock.calls[1][1].headers).get('authorization') === 'Bearer ' + backupKey).toBe(true)
     expect(db.settle).toHaveBeenCalledTimes(2)
     expect(db.permission).toHaveBeenCalledTimes(2)
   })
 
   it('never replays a charged attempt, a policy refusal or quota denial', async () => {
-    await save({ fallbackModel: 'qian-local' })
-    fetcher.mockResolvedValueOnce(Response.json({ usage: { prompt_tokens: 1, completion_tokens: 0 } }, { status: 503 }))
-    await send({ question: '问' }, quick)
-    fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }))
-    await send({ question: '问' }, quick)
+    await withFallback()
+    db.custom.mockResolvedValueOnce(Response.json({ usage: { prompt_tokens: 1, completion_tokens: 0 } }, { status: 503 }))
+    await post(quick, { question: '问' })
+    db.custom.mockResolvedValueOnce(new Response(null, { status: 403 }))
+    await post(quick, { question: '问' })
     db.reserve.mockResolvedValueOnce({ reserved: false, reason: 'user_daily_tokens' })
-    expect((await send({ question: '问' }, quick)).status).toBe(429)
-    expect(sentModels()).toEqual(['deepseek-v4.1-flash-495', 'deepseek-v4.1-flash-495'])
+    expect((await post(quick, { question: '问' })).status).toBe(429)
+    expect(sentModels()).toEqual([profile.model, profile.model])
   })
 
-  it('blocks private profiles with public hosts, missing files or traversal', async () => {
-    vi.stubEnv('STOCK_PREP_ASSISTANT_MODELS', 'private,missing,../skip')
-    db.read.mockImplementation(async (path: string) => {
-      if (!path.endsWith('/private.json')) throw new Error()
-      return JSON.stringify({ ...example, baseUrl: 'https://example.org', apiKey: 'dummy' })
+  it('withholds reflected API keys from users and usage records', async () => {
+    const { id, revision } = await create()
+    expect((await save({ chatModel: id }, revision)).status).toBe(200)
+    db.custom.mockResolvedValueOnce(reply('回显 ' + key))
+    const denied = await post(chat, { question: '提问' })
+    expect(denied.text.includes(key)).toBe(false)
+    expect(denied.body.data).toEqual({ available: false, answer: '' })
+    expect(db.settle).toHaveBeenCalledOnce()
+    expect(JSON.stringify(db.settle.mock.calls).includes(key)).toBe(false)
+  })
+
+  it('sends only the confirmed current cloud question, metered to the active user', async ({ onTestFinished }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'qian-routing-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const path = join(dir, 'policy.json')
+    writeFileSync(path, JSON.stringify({
+      policyId: 'qian-test', policyVersion: 1, activeProvider: { tier: 'cloud' }, cloudDataClasses: ['non-sensitive'],
+    }))
+    vi.stubEnv('MULTITABLE_AI_ROUTING_POLICY', path)
+    const baseUrl = 'https://assistant.example'
+    raw.set(policyKey, { value: JSON.stringify({ endpoints: [baseUrl] }), is_encrypted: false })
+    const model = 'gpt-4o-mini'
+    expect((await add('initial', { baseUrl, model, quick: true })).status).toBe(400)
+    const custom = await create('initial', { baseUrl, model, quick: false })
+    expect(custom.model).toMatchObject({ ready: true, custom: { scope: 'cloud' } })
+    for (const patch of [{ quickModel: custom.id }, { fallbackModel: custom.id }]) {
+      expect((await save(patch, custom.revision)).status).toBe(400)
+    }
+    const assigned = await save({ chatModel: custom.id }, custom.revision)
+    expect(assigned.status).toBe(200)
+    const stale = assigned.body.data.cloudModelId
+    expect((await save({ chatModel: custom.id, dailyTokens: 2000 }, assigned.body.data.revision)).status).toBe(200)
+    role = 'member'
+    user = 'reader'
+    const { cloudModelId, cloudChat } = (await get()).body.data
+    expect(cloudChat).toBe(true)
+    expect(cloudModelId).toMatch(/^[a-f0-9]{64}$/)
+    expect(cloudModelId).not.toBe(stale)
+    const question = '什么是零库存？'
+    const confirmed = { question, cloudConsent: true, cloudModelId }
+    expect((await post(chat, { question, cloudConsent: true })).status).toBe(400)
+    expect((await post(chat, { question, cloudModelId })).status).toBe(400)
+    expect((await post(chat, { ...confirmed, history: [{ question: '历史', answer: '记录' }] })).status).toBe(400)
+    await post(chat, { question })
+    await post(chat, { ...confirmed, cloudModelId: stale })
+    await post(quick, { question })
+    expect(db.custom).not.toHaveBeenCalled()
+    expect(db.reserve).not.toHaveBeenCalled()
+    db.custom.mockResolvedValueOnce(reply('答复', 2, model))
+    expect((await post(chat, confirmed)).body.data).toEqual({ available: true, answer: '答复' })
+    expect(db.custom).toHaveBeenCalledOnce()
+    const [url, init, scope] = db.custom.mock.calls[0]
+    expect([url, scope]).toEqual([baseUrl, 'cloud'])
+    expect(JSON.parse(init.body)).toEqual({ model, max_tokens: expect.any(Number), messages: [{ role: 'user', content: question }] })
+    expect(db.reserve.mock.calls[0][1]).toMatchObject({
+      subjectKey: user, userId: user, provider: 'openai', model, recordId: null, fieldId: null, action: 'suggest',
     })
-    const result = await get()
-    expect(result.text).not.toMatch(/dummy|example.org|missing|skip/)
-    expect(result.body.data.models.find(m => m.id === 'private').ready).toBe(false)
-    expect((await save({ chatModel: 'private' })).status).toBe(400)
-    expect(fetcher).not.toHaveBeenCalled()
+    expect(builtIn).not.toHaveBeenCalled()
   })
 
-  it('configures a private model, maps history to roles and never forwards the deployment key', async () => {
-    vi.stubEnv('STOCK_PREP_ASSISTANT_MODELS', 'private')
-    db.read.mockResolvedValue(JSON.stringify(example))
-    expect((await save({ chatModel: 'private' })).status).toBe(200)
-    fetcher.mockResolvedValueOnce(reply('解释'))
-    const res = await send({ question: '继续', history: [{ question: '上次', answer: '答复' }] }, chat)
+  it('uses the enterprise key for members without revealing the credential or admin metadata', async () => {
+    allowTester()
+    const { id, revision } = await create()
+    expect((await save({ chatModel: id }, revision)).status).toBe(200)
+    user = 'member'
+    role = 'member'
+    const summary = await get()
+    expect(summary.body.data).toMatchObject({ canManage: false, chatEnabled: true, chatLabel: profile.label })
+    expect(summary.text).not.toMatch(/custom|revision|\.internal|apiKey|private-model/)
+    expect(summary.text.includes(key)).toBe(false)
+    expect((await edit(id, revision)).status).toBe(403)
+    expect((await remove(id, revision)).status).toBe(403)
+    expect((await probe(id)).status).toBe(403)
+    db.custom.mockResolvedValueOnce(reply('解释'))
+    const res = await post(chat, { question: '继续', history: [{ question: '上次', answer: '答复' }] })
     expect(res.body.data).toEqual({ available: true, answer: '解释' })
-    const init = fetcher.mock.calls[0][1]
-    expect(init.headers.authorization).toBeUndefined()
+    const [base, init, scope] = db.custom.mock.calls[0]
+    expect(base).toBe(origin)
+    expect(scope).toBe('private')
     expect(init.redirect).toBe('error')
+    expect(new Headers(init.headers).get('authorization') === 'Bearer ' + key).toBe(true)
     expect(JSON.parse(init.body).messages.map(m => m.role)).toEqual(['system', 'user', 'assistant', 'user'])
-    expect((await get('member')).body.data.chatLabel).toBe('Kimi · private-model')
+    expect(builtIn).not.toHaveBeenCalled()
   })
 })

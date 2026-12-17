@@ -1,5 +1,5 @@
 import type { AssistantPurchaseFollowUpSource, AssistantTableInput } from './businessAssistantDrafts'
-import { requireModelCenter, type AssistantModelCenter, type AssistantModelSettings, type AssistantModelTest } from './assistantModelCenter'
+import { requireModelCenter, type AssistantModelCenter, type AssistantModelProfile, type AssistantModelSettings, type AssistantModelTest } from './assistantModelCenter'
 import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
@@ -3369,6 +3369,36 @@ export class MultitableApiClient implements CommentsApiClient {
     return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
   }
 
+  private async changeAssistantModel(
+    method: 'POST' | 'PUT' | 'DELETE', modelId: string | null, revision: string,
+    signal: AbortSignal, profile?: AssistantModelProfile, apiKey?: string,
+  ): Promise<AssistantModelCenter> {
+    if (modelId !== null && !/^[A-Za-z0-9_-]+$/.test(modelId)) throw new Error('Invalid model id')
+    const models = '/api/multitable/business-assistant/model-center/models'
+    const target = modelId === null ? models : models + '/' + encodeURIComponent(modelId)
+    const res = await this.fetchAssistant(target, {
+      method, signal, redirect: 'error', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile ? {
+        revision, label: profile.label, model: profile.model, baseUrl: profile.baseUrl,
+        quick: profile.quick, chat: profile.chat, timeoutSeconds: profile.timeoutSeconds,
+        ...(apiKey ? { apiKey } : {}),
+      } : { revision }),
+    })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  createAssistantModel(revision: string, profile: AssistantModelProfile, apiKey: string, signal: AbortSignal) {
+    return this.changeAssistantModel('POST', null, revision, signal, profile, apiKey)
+  }
+
+  updateAssistantModel(modelId: string, revision: string, profile: AssistantModelProfile, apiKey: string | undefined, signal: AbortSignal) {
+    return this.changeAssistantModel('PUT', modelId, revision, signal, profile, apiKey)
+  }
+
+  deleteAssistantModel(modelId: string, revision: string, signal: AbortSignal) {
+    return this.changeAssistantModel('DELETE', modelId, revision, signal)
+  }
+
   async testAssistantModel(modelId: string, signal: AbortSignal): Promise<AssistantModelTest> {
     const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center/test', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }), signal,
@@ -3385,6 +3415,7 @@ export class MultitableApiClient implements CommentsApiClient {
     question: string,
     history: readonly { question: string; answer: string }[],
     signal: AbortSignal,
+    cloudModelId?: string,
   ): Promise<{ available: boolean; answer: string }> {
     // Never forward board fields or extra properties from a UI turn.
     const turns = history.slice(-3).map(({ question, answer }) => ({ question, answer }))
@@ -3398,7 +3429,9 @@ export class MultitableApiClient implements CommentsApiClient {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),
       })
     }
-    let res = await post({ question, history: turns })
+    let res = await post(cloudModelId
+      ? { question, history: [], cloudConsent: true, cloudModelId }
+      : { question, history: turns })
     let ticket: string | undefined
     while (res.status === 202) {
       const job = await this.parseJson<{ pending: boolean; ticket: string }>(res)
