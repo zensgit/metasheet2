@@ -24,8 +24,12 @@
         <p v-if="item.reason">{{ item.reason }}</p>
         <p v-if="item.metadata?.reason && !item.reason">{{ item.metadata.reason }}</p>
         <p v-if="item.metadata?.minutes">{{ tr('Minutes', '分钟') }} · {{ item.metadata.minutes }}</p>
-        <p v-if="item.requested_in_at || item.requested_out_at">{{ item.requested_in_at }} – {{ item.requested_out_at }}</p>
-        <AttendanceApprovalRequestDetails :request="item" @ready="detailsReady = $event" />
+        <template v-if="(item.requested_in_at || item.requested_out_at) && companyZoneState !== 'loading'">
+          <p data-attendance-request-time-hint>{{ requestTimeHint }}</p>
+          <p data-attendance-request-time>{{ tr('Requested time', '申请时间') }} · {{ requestInstant(item.requested_in_at) }} – {{ requestInstant(item.requested_out_at) }}</p>
+          <p v-if="requestZoneLine" data-attendance-request-zone>{{ requestZoneLine }}</p>
+        </template>
+        <AttendanceApprovalRequestDetails :request="item" :company-zone="companyZone" @ready="detailsReady = $event" />
         <button v-if="confirmNextStep" type="button" @click="confirmNextStep = false">{{ tr('Review this step', '核对并办理当前步骤') }}</button>
         <p v-if="item.status === 'pending' && canDecide && isRequestParty">{{ tr('You cannot review attendance requests that involve you.', '不能办理与本人有关的考勤单') }}</p>
         <form v-if="item.status === 'pending' && canReview && !confirmNextStep" @submit.prevent>
@@ -76,6 +80,11 @@ import AttendanceCancelRoundPanel from '../attendance/AttendanceCancelRoundPanel
 import { ATTENDANCE_TYPE_EN, ATTENDANCE_TYPE_ZH } from './approvalCenterLabels'
 import AttendanceApprovalRequestDetails from './AttendanceApprovalRequestDetails.vue'
 import { withdrawalResource, parseWithdrawalSnapshot, type RequestSnapshot } from './attendanceRequestWithdrawal'
+import {
+  companyZoneDegradedHint, companyZonePageHint, formatCompanyInstant, formatDeviceInstant, readDeviceTimezone, zoneSecondaryRangeLine,
+} from '../attendance/attendanceCompanyZoneDisplay'
+import { normalizeAttendanceTimeZone } from '../attendance/attendanceDateTimePresentation'
+import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 
 type Tab = 'pending' | 'mine' | 'processed' | 'dispatch'
 interface RequestDetail {
@@ -84,13 +93,15 @@ interface RequestDetail {
   user_name?: string | null
   delegate_id?: string | null
   delegate_name?: string | null
+  org_id?: string | null
   status: string
   request_type: string
   work_date: string
   reason?: string
   requested_in_at?: string
   requested_out_at?: string
-  metadata?: { resolution?: { comment?: string }, reason?: string, minutes?: number, leaveType?: { name?: string }, overtimeRule?: { name?: string } }
+  metadata?: { resolution?: { comment?: string }, reason?: string, minutes?: number, leaveType?: { name?: string }, overtimeRule?: { name?: string },
+    timezoneContextV1?: { timezone?: unknown } }
 }
 const route = useRoute()
 const auth = useAuth()
@@ -148,6 +159,35 @@ const canWithdraw = computed(() => item.value?.status === 'pending' && !!actor.v
   item.value.request_type === 'schedule_dispatch' ? dispatchWithdrawalAllowed.value : item.value.user_id === actor.value
 ))
 const detailsReady = ref(false)
+// Owner ruling 2026-12-17: request times are shown in the company zone (the org's default-rule
+// zone) with a page hint; a request saved in another zone shows that zone as a labeled secondary
+// line. Without a company zone they fall back to the request's own zone, then to this device's
+// zone, always labeled (never the raw server string, never GMT).
+const { zone: companyZone, state: companyZoneState } = useAttendanceCompanyTimezone({
+  send, enabled: () => !!item.value, expectedOrgId: () => item.value?.org_id ?? null, isCurrent: () => guard.isCurrent(),
+})
+const displayLocale = computed(() => isZh.value ? 'zh-CN' : 'en-US')
+const requestZone = computed(() => {
+  const zone = item.value?.metadata?.timezoneContextV1?.timezone
+  return typeof zone === 'string' ? normalizeAttendanceTimeZone(zone) : null
+})
+const requestTimeHint = computed(() => {
+  const at = new Date(item.value?.requested_in_at || item.value?.requested_out_at || Date.now())
+  if (companyZone.value || requestZone.value) return companyZonePageHint(companyZone.value, at, isZh.value)
+  return companyZoneDegradedHint(isZh.value)
+})
+function requestInstant(value: string | undefined): string {
+  if (!value) return '--'
+  const shown = companyZone.value
+    ? formatCompanyInstant(value, displayLocale.value, companyZone.value)
+    : requestZone.value
+      ? formatCompanyInstant(value, displayLocale.value, requestZone.value)
+      : formatDeviceInstant(value, displayLocale.value, readDeviceTimezone())
+  return shown ?? '--'
+}
+const requestZoneLine = computed(() => item.value && companyZone.value
+  ? zoneSecondaryRangeLine(item.value.requested_in_at, item.value.requested_out_at, displayLocale.value, requestZone.value, companyZone.value, isZh.value)
+  : null)
 const confirmNextStep = ref(false)
 const busy = ref(false)
 const loading = ref(false)

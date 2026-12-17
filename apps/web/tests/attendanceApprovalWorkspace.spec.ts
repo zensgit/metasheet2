@@ -17,7 +17,13 @@ vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
 vi.mock('../src/approvals/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/approvals/api')>(), listApprovals: vi.fn(),
 }))
-vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ isZh: ref(true) }) }))
+const zh = ref(true)
+let deviceZone: string | null = 'Asia/Shanghai'
+vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ isZh: zh }) }))
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => deviceZone,
+}))
 vi.mock('../src/composables/useAuth', () => ({ useAuth: () => ({
   buildAuthHeaders: () => ({}), getCurrentUserId: async () => actor,
   getAccessSnapshot: () => ({ isAdmin: false, permissions }),
@@ -52,6 +58,8 @@ beforeEach(() => {
   platformOnly = false
   permissions = []
   route.query = {}
+  zh.value = true
+  deviceZone = 'Asia/Shanghai'
   vi.clearAllMocks()
   vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
@@ -242,4 +250,79 @@ it('requires a fresh review before a second approval step', async () => {
   button('核对并办理当前步骤')!.click()
   await nextTick()
   expect(button('批准')?.disabled).toBe(false)
+})
+
+describe('company-zone request times (owner ruling 2026-12-17)', () => {
+  const timed = { ...first, id: 'b', request_type: 'time_correction', org_id: 'org-a',
+    requested_in_at: '2026-12-13T01:00:00.000Z', requested_out_at: '2026-12-13T10:00:00.000Z' }
+  function context(zone: string) {
+    return { resolvedForInstant: '2026-12-13T01:00:00.000Z', effectiveTimezone: zone, timezoneSource: 'system_default',
+      mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-13', nextEffectiveBoundary: null }
+  }
+  function serve(request: object, rulesMe: () => Response) {
+    send.mockImplementation(async path => String(path).startsWith('/api/attendance/rules/me') ? rulesMe() : reply({ request }))
+  }
+  const text = (selector: string) => root.querySelector(selector)?.textContent?.trim() ?? null
+  async function open(request: object, rulesMe: () => Response) {
+    route.query = { requestId: 'b' }
+    serve(request, rulesMe)
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(root.querySelector('[data-attendance-request-time]')).not.toBeNull())
+    await nextTick()
+  }
+
+  it('never prints the raw server instant', async () => {
+    route.query = { requestId: 'b' }
+    serve(timed, () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(root.querySelector('article')).not.toBeNull())
+    expect(root.querySelector('article')!.textContent).not.toContain('2026-12-13T01:00:00.000Z')
+  })
+
+  it('shows the company zone with a page hint and the differing request zone as a labeled secondary line', async () => {
+    await open({ ...timed, metadata: { timezoneContextV1: { timezone: 'Asia/Tokyo' } } },
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    expect(send).toHaveBeenCalledWith('/api/attendance/rules/me', expect.objectContaining({ omitHeaders: expect.arrayContaining(['x-tenant-id']) }))
+    expect(root.querySelector('article')!.textContent).not.toContain('T01:00:00.000Z')
+    expect(text('[data-attendance-request-time-hint]')).toBe('以下时间为公司时区 +08:00 · 北京')
+    expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/13 09:00:00 (+08:00 · 北京) – 2026/12/13 18:00:00 (+08:00 · 北京)')
+    expect(text('[data-attendance-request-zone]')).toBe('考勤时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）')
+    expect(root.querySelector('article')!.textContent).not.toMatch(/utc|gmt/i)
+  })
+
+  it('shows the same in English', async () => {
+    zh.value = false
+    await open({ ...timed, metadata: { timezoneContextV1: { timezone: 'Asia/Tokyo' } } },
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    expect(text('[data-attendance-request-time-hint]')).toBe('Times below are in the company timezone: +08:00 · Asia/Shanghai')
+    expect(text('[data-attendance-request-time]')).toBe('Requested time · 12/13/2026, 9:00:00 AM (+08:00 · Asia/Shanghai) – 12/13/2026, 6:00:00 PM (+08:00 · Asia/Shanghai)')
+    expect(text('[data-attendance-request-zone]')).toBe('Attendance timezone: 12/13/2026, 10:00:00 AM – 12/13/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+  })
+
+  it('hides the secondary line when the request zone has the company offset', async () => {
+    await open({ ...timed, metadata: { timezoneContextV1: { timezone: 'Asia/Taipei' } } },
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    expect(text('[data-attendance-request-time]')).toContain('09:00:00 (+08:00 · 北京)')
+    expect(root.querySelector('[data-attendance-request-zone]')).toBeNull()
+  })
+
+  it.each([
+    ['refused', () => reply({ code: 'FORBIDDEN' }, 403)],
+    ['for another organization', () => reply({ orgId: 'org-b', attendanceTimeContext: context('Asia/Shanghai') })],
+  ])('falls back to the labeled request zone when the company zone is %s', async (_name, rulesMe) => {
+    await open({ ...timed, metadata: { timezoneContextV1: { timezone: 'Asia/Tokyo' } } }, rulesMe)
+    expect(text('[data-attendance-request-time-hint]')).toBe('公司时区未能读取，以下时间按各记录的考勤时区显示')
+    expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/13 10:00:00 (+09:00 · 东京) – 2026/12/13 19:00:00 (+09:00 · 东京)')
+    expect(root.querySelector('[data-attendance-request-zone]')).toBeNull()
+  })
+
+  it('falls back to the labeled device zone, never GMT, when neither zone is known', async () => {
+    deviceZone = 'Asia/Tokyo'
+    await open(timed, () => reply({ code: 'FORBIDDEN' }, 403))
+    expect(text('[data-attendance-request-time-hint]')).toBe('公司时区未能读取，以下时间按本机时区显示')
+    expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/13 10:00:00 (+09:00 · 东京) – 2026/12/13 19:00:00 (+09:00 · 东京)')
+    expect(root.querySelector('article')!.textContent).not.toMatch(/utc|gmt|\.000Z/i)
+  })
 })

@@ -10,6 +10,7 @@ import {
   formatDeviceInstant,
   offsetsDiffer,
   zoneSecondaryLine,
+  zoneSecondaryRangeLine,
 } from '../src/views/attendance/attendanceCompanyZoneDisplay'
 import { parseAttendanceCurrentTimeContext } from '../src/views/attendance/attendanceCurrentTimeContext'
 
@@ -98,6 +99,17 @@ describe('company instants and secondary lines', () => {
     expect(zoneSecondaryLine(value, 'zh-CN', 'UTC', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 01:00:00（+00:00）')
   })
 
+  it('joins a requested pair into one line, labeling each end only across an offset change', () => {
+    const out = '2026-12-13T10:00:00.000Z'
+    expect(zoneSecondaryRangeLine(value, out, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryRangeLine(value, out, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false)).toBe('Attendance timezone: 12/13/2026, 10:00:00 AM – 12/13/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+    expect(zoneSecondaryRangeLine(value, null, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 10:00:00 – --（+09:00 · 东京）')
+    expect(zoneSecondaryRangeLine(value, out, 'zh-CN', 'Asia/Taipei', 'Asia/Shanghai', true)).toBeNull()
+    expect(zoneSecondaryRangeLine(value, out, 'zh-CN', 'Asia/Tokyo', null, true)).toBeNull()
+    expect(zoneSecondaryRangeLine('2026-03-07T12:00:00.000Z', '2026-03-09T12:00:00.000Z', 'zh-CN', 'America/New_York', 'Asia/Shanghai', true))
+      .toBe('考勤时区 2026/3/7 07:00:00（-05:00 · 纽约） – 2026/3/9 08:00:00（-04:00 · 纽约）')
+  })
+
   it('shows a crossed date in the own zone', () => {
     expect(zoneSecondaryLine('2026-12-13T15:30:00.000Z', 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true))
       .toBe('考勤时区 2026/12/14 00:30:00（+09:00 · 东京）')
@@ -163,6 +175,7 @@ describe('no UTC or GMT letters', () => {
               formatDeviceInstant(value, locale, device) ?? '',
               zoneSecondaryLine(value, locale, device, company, isZh) ?? '',
               zoneSecondaryLine(value, locale, device, company, isZh, 'destination') ?? '',
+              zoneSecondaryRangeLine(value, instants[0], locale, device, company, isZh) ?? '',
               deviceLocalLine(new Date(value), company, device, isZh) ?? '',
               companyZonePageHint(company, new Date(value), isZh),
             )

@@ -12,11 +12,11 @@ let app: App | null = null
 let root: HTMLDivElement
 let principal = 'person-a'
 const request = (type: string, metadata: unknown = {}) => ({ id: 'request-a', request_type: type, metadata })
-function mount(item = request('leave')) {
+function mount(item = request('leave'), companyZone?: string | null) {
   const props = reactive({ request: item })
   root = document.createElement('div')
   document.body.appendChild(root)
-  app = createApp({ render: () => h(Details, { request: props.request }) })
+  app = createApp({ render: () => h(Details, companyZone === undefined ? { request: props.request } : { request: props.request, companyZone }) })
   app.provide(attendanceSessionGuardKey, createAttendanceSessionGuard('org-a', () => principal))
   app.mount(root)
   return props
@@ -51,7 +51,7 @@ describe('attendance approval business details', () => {
   it('shows outdoor decision facts while keeping coordinates and arbitrary metadata out of the DOM', () => {
     mount(request('outdoor_punch', { outdoorPunch: { eventType: 'check_out', occurredAt: '2026-12-07T20:00:00Z', timezone: 'Asia/Shanghai', detection: 'outside_geofence',
       location: { latitude: 'private-coordinate' }, photoFileId: 'photo-a', secret: 'private-extra' } }))
-    expect(values()).toEqual(['下班卡', '2026-12-07T20:00:00Z', 'Asia/Shanghai', '围栏外', '已附照片'])
+    expect(values()).toEqual(['下班卡', '2026/12/8 04:00:00 (+08:00 · 北京)', '+08:00 · 北京', '围栏外', '已附照片'])
     expect(root.textContent).not.toContain('private-coordinate')
     expect(root.textContent).not.toContain('private-extra')
     expect(root.querySelector('img')).toBeNull()
@@ -64,8 +64,39 @@ describe('attendance approval business details', () => {
         startAt: '2026-12-08T01:00:00.000Z', endAt: '2026-12-10T10:00:00.000Z', arrangement: { effectiveEndAt: '2026-12-09T10:00:00.000Z' } } } })))
     mount(request('business_trip', { businessTrip: { destinationTimezone: 'untrusted-metadata' } })); await flush()
     expect(send.mock.calls).toEqual([['/api/attendance/business-trip-requests/request-a?orgId=org-a']])
-    expect(values()).toEqual(['traveller-a', 'Asia/Singapore', '2026-12-08 09:00:00', '2026-12-10 18:00:00', '2026-12-09 18:00:00'])
+    expect(values()).toEqual(['traveller-a', '+08:00 · 新加坡', '2026-12-08 09:00:00', '2026-12-10 18:00:00', '2026-12-09 18:00:00'])
     expect(root.textContent).not.toContain('untrusted-metadata')
+  })
+
+  it('shows outdoor punch times in the company zone with the differing punch zone as a labeled secondary value', () => {
+    mount(request('outdoor_punch', { outdoorPunch: { eventType: 'check_in', occurredAt: '2026-12-07T20:00:00Z', timezone: 'Asia/Tokyo', detection: 'marker' } }), 'Asia/Shanghai')
+    const [direction, instant, zone] = Array.from(root.querySelectorAll('dd'))
+    expect(direction.textContent).toBe('上班卡')
+    expect(instant.querySelector('[data-attendance-zone-primary]')?.textContent).toBe('2026/12/8 04:00:00 (+08:00 · 北京)')
+    expect(instant.querySelector('[data-attendance-zone-secondary]')?.textContent).toBe('考勤时区 2026/12/8 05:00:00（+09:00 · 东京）')
+    expect(zone.textContent).toBe('+09:00 · 东京')
+    expect(root.textContent).not.toMatch(/utc|gmt|T20:00/i)
+  })
+
+  it('hides the outdoor secondary value when the punch zone has the company offset', () => {
+    mount(request('outdoor_punch', { outdoorPunch: { eventType: 'check_in', occurredAt: '2026-12-07T20:00:00Z', timezone: 'Asia/Taipei', detection: 'marker' } }), 'Asia/Shanghai')
+    expect(root.querySelector('[data-attendance-zone-secondary]')).toBeNull()
+    expect(values()[1]).toBe('2026/12/8 04:00:00 (+08:00 · 北京)')
+  })
+
+  it.each([
+    ['Asia/Tokyo', ['目的地时间 2026/12/8 10:00:00（+09:00 · 东京）', '目的地时间 2026/12/10 19:00:00（+09:00 · 东京）', '目的地时间 2026/12/9 19:00:00（+09:00 · 东京）']],
+    ['Asia/Singapore', []],
+  ])('shows trip times in the company zone, with the %s destination time only when it differs', async (destination, secondary) => {
+    send.mockResolvedValue(new Response(JSON.stringify({ ok: true, data: { request: { id: 'request-a', request_type: 'business_trip' },
+      businessTrip: { requestId: 'request-a', orgId: 'org-a', userId: 'traveller-a', destinationTimezone: destination,
+        startAt: '2026-12-08T01:00:00.000Z', endAt: '2026-12-10T10:00:00.000Z', arrangement: { effectiveEndAt: '2026-12-09T10:00:00.000Z' } } } })))
+    mount(request('business_trip'), 'Asia/Shanghai'); await flush()
+    expect(Array.from(root.querySelectorAll('dt')).map(node => node.textContent)).toEqual(['出差员工', '目的地时区', '行程开始', '行程结束', '生效截止'])
+    expect(Array.from(root.querySelectorAll('[data-attendance-zone-primary]')).map(node => node.textContent))
+      .toEqual(['2026/12/8 09:00:00 (+08:00 · 北京)', '2026/12/10 18:00:00 (+08:00 · 北京)', '2026/12/9 18:00:00 (+08:00 · 北京)'])
+    expect(Array.from(root.querySelectorAll('[data-attendance-zone-secondary]')).map(node => node.textContent)).toEqual(secondary)
+    expect(root.textContent).not.toMatch(/utc|gmt/i)
   })
 
   it.each([{ orgId: 'org-b' }, { requestId: 'request-b' }])('rejects a mismatched trip detail %j', async (extra) => {

@@ -128,6 +128,32 @@ export function zoneSecondaryLine(
 }
 
 /**
+ * The secondary line for a requested from–to pair: `考勤时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）`.
+ * Shown when the own zone's offset differs from the company offset at either end. When the two
+ * ends sit on different offsets (a DST change in between) each end carries its own label.
+ */
+export function zoneSecondaryRangeLine(
+  inValue: string | null | undefined,
+  outValue: string | null | undefined,
+  locale: string,
+  ownZone: string | null | undefined,
+  companyZone: string | null | undefined,
+  isZh: boolean,
+): string | null {
+  const own = normalizeAttendanceTimeZone(ownZone)
+  const ends = [parseInstant(inValue), parseInstant(outValue)]
+  if (!own || !ends.some(end => end && offsetsDiffer(own, companyZone, end))) return null
+  const texts = ends.map(end => end ? end.toLocaleString(locale, { timeZone: own }) : '--')
+  const labels = ends.map(end => end ? formatTimezoneOptionLabel(own, end, labelLocale(isZh)) : '')
+  const present = labels.filter(Boolean)
+  const wrap = (label: string) => isZh ? `（${label}）` : ` (${label})`
+  const body = present.length === 2 && present[0] !== present[1]
+    ? `${texts[0]}${wrap(labels[0])} – ${texts[1]}${wrap(labels[1])}`
+    : `${texts[0]} – ${texts[1]}${wrap(present[0])}`
+  return isZh ? `考勤时区 ${body}` : `Attendance timezone: ${body}`
+}
+
+/**
  * The viewer's device-local line: `当地 09:05（东京）`, `Local 09:05 (Asia/Tokyo)`; a zone without
  * a place shows its offset (`当地 09:05（+09:00）`). When the device date differs from the company
  * date the month and day are added (`当地 12-18 01:05（东京）`). Null when the offsets match or
