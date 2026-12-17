@@ -964,7 +964,7 @@ test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, indepen
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED')])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED')])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,
@@ -2302,4 +2302,39 @@ test('account center read flag is independent and exact true', () => {
   assert.match(readFileSync(path.join(REPO_ROOT, spec.source.split('#')[0]), 'utf8'), /export function isAccountCenterReadEnabled\(/)
   for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1', 'yes']) assert.equal(isActivated(spec, value), false)
   assert.equal(isActivated(spec, 'true'), true)
+})
+
+// ── MO-A1b: the multi-organization family (ADR v5 C.0). Later slices add their keys (MULTI_ORG_ENABLED, MO-S1). ──
+
+function multiOrgTokensInSource() {
+  return grepFlagTokens('MULTI_ORG_[A-Z_0-9]+').sort()
+}
+
+function multiOrgFlagsInSource() {
+  return [...new Set(multiOrgTokensInSource().filter((t) => t.endsWith('_ENABLED')))].sort()
+}
+
+test('multi-organization family: the read-site scan finds exactly the registered key (non-vacuous), the refusal code is filtered out', () => {
+  assert.deepEqual(multiOrgFlagsInSource(), ['MULTI_ORG_DIRECTORY_SOURCES_ENABLED'])
+  assert.ok(multiOrgTokensInSource().includes('MULTI_ORG_DISABLED'), 'the family prefix also matches the refusal code; the suffix filter must be what excludes it')
+  assert.ok(multiOrgFlagsInSource().every((t) => GLOBAL_HISTORY_FLAG_KEYS.includes(t)))
+})
+
+test('MULTI_ORG_DIRECTORY_SOURCES_ENABLED: exact true (no case folding), danger high, independent, the predicate compares the literal', () => {
+  const key = 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/directory/org-directory-sources.ts#isDirectorySourceCommandsEnabled')
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isDirectorySourceCommandsEnabled\(\): boolean \{\n  return process\.env\.MULTI_ORG_DIRECTORY_SOURCES_ENABLED === 'true'\n\}/)
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /never relaxes the database/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
 })
