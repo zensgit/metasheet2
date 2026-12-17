@@ -113,7 +113,7 @@ onUpdated(() => {
 const PANEL_WIDTH = 320
 
 const GUTTER = 8
-const panelStyle = ref<{ transform: string } | undefined>()
+const panelStyle = ref<{ transform?: string; maxHeight: string }>()
 
 function placePanel(): void {
   const rect = btnRef.value?.getBoundingClientRect()
@@ -136,7 +136,13 @@ function placePanel(): void {
   const useRight = Math.abs(rightShift) <= Math.abs(leftShift)
   const shift = useRight ? rightShift : leftShift
   alignLeft.value = !useRight
-  panelStyle.value = shift === 0 ? undefined : { transform: `translateX(${shift}px)` }
+  // The panel starts 6px below the bell wrapper, which can be taller than the button.
+  const bottom = bellRef.value?.getBoundingClientRect().bottom ?? rect.bottom
+  const available = window.innerHeight - bottom - 6 - GUTTER
+  panelStyle.value = {
+    transform: shift === 0 ? undefined : `translateX(${shift}px)`,
+    maxHeight: `${Math.max(0, Math.min(420, available))}px`,
+  }
 }
 
 watch(open, (isOpen, _prev, onCleanup) => {

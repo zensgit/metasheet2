@@ -1268,6 +1268,42 @@ describe('MetaNotificationBell (S1b)', () => {
     expect(m.container.querySelector('[data-test="notification-panel"]')).toBeNull()
   })
 
+  it('fits the bell list below its anchor on rotation and toolbar wrapping without reloading', async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    let height = 844
+    Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => height })
+    try {
+      const m = mount(); mounted = m
+      await flush()
+      const bell = m.container.querySelector<HTMLElement>('[data-test="notification-bell"]')!
+      const btn = m.container.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!
+      let top = 60
+      btn.getBoundingClientRect = () => new DOMRect(120, top, 72, 24)
+      bell.getBoundingClientRect = () => new DOMRect(120, top, 72, 28)
+      toggle(m)
+      await flush()
+      const panel = m.container.querySelector<HTMLElement>('[data-test="notification-panel"]')!
+      expect(panel.style.maxHeight).toBe('420px')
+      height = 390
+      window.dispatchEvent(new Event('resize'))
+      await flush()
+      expect(panel.style.maxHeight).toBe('288px')
+      // A neighboring control wraps the toolbar without a viewport resize.
+      top = 100
+      m.container.prepend(document.createElement('button'))
+      await flush()
+      expect(panel.style.maxHeight).toBe('248px')
+      height = 844
+      window.dispatchEvent(new Event('resize'))
+      await flush()
+      expect(panel.style.maxHeight).toBe('420px')
+      expect(m.apiClient.listRecordSubscriptionNotifications).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previous) Object.defineProperty(window, 'innerHeight', previous)
+      else Reflect.deleteProperty(window, 'innerHeight')
+    }
+  })
+
   it('bell panel gutter: exact shift on 320, 390, and wide screens', async () => {
     const prev = Object.getOwnPropertyDescriptor(window, 'innerWidth')
     const setWidth = (value: number) => Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => value })
