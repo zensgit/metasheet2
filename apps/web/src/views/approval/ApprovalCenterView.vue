@@ -806,12 +806,16 @@ const allVisibleApprovals = computed<UnifiedApprovalDTO[]>(() => [
 // Each row's snapshot organization must equal the organization the zone was read for; any other
 // row, or no zone, gets the device zone with the attendance offset label (never `GMT`). Rows of
 // other approval kinds keep the shared formatter.
-const canReadAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value)
-  || !!approvalAccess?.value?.permissions.includes('attendance:read'))
+// Access without a permission list (not yet loaded) reads as "no attendance access": no zone read.
+const canReadAttendance = computed(() => {
+  const access = approvalAccess?.value
+  if (!access || !Array.isArray(access.permissions)) return false
+  return canDecideCancelRoundWith(access) || access.permissions.includes('attendance:read')
+})
 const hasAttendanceRow = computed(() => allVisibleApprovals.value.some(isAttendanceApproval))
 const attendanceCompanyZone = useAttendanceCompanyTimezone({
   send: apiFetch,
-  enabled: () => canReadAttendance.value && hasAttendanceRow.value,
+  enabled: () => hasAttendanceRow.value && canReadAttendance.value,
 })
 function attendanceRowInstant(row: UnifiedApprovalDTO, value: string): string | null {
   const orgId = row.formSnapshot?.orgId
