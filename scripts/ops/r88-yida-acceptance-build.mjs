@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN } from './r88-yida-upgrade-contract.mjs'
+import { checkBatchAuthorization, FROZEN_COMMIT, MIGRATIONS_NOT_RUN } from './r88-yida-upgrade-contract.mjs'
 
 const v15 = {
   'r88-v15-acceptance-readonly.mjs': 'e5938ba1fd29836c85f3ae4e93daf7889cfa964b3b0096c40433af8ca4b4cb2a',
@@ -77,6 +77,13 @@ export function buildYidaAcceptance(bundle) {
     const key = 'packages/core-backend/' + path
     if (manifest.files[key] !== sha(load('payload/' + key))) throw new Error('Missing or changed upgrade migration: ' + name)
   }
+
+  // Check the compiled batch entry points before writing either acceptance tool.
+  const assets = Object.keys(manifest.files).filter(name => /^apps\/web\/dist\/assets\/[^/]+\.js$/.test(name))
+  const contains = (name, text) => Object.hasOwn(manifest.files, name) && load('payload/' + name).includes(text)
+  const marker = text => assets.some(name => contains(name, text))
+  const { batchWeb, batchBackend } = checkBatchAuthorization(marker, contains)
+  if (!batchWeb || !batchBackend) throw new Error('Missing batch authorization code (4c)')
 
   const db = databaseProbe(load('r88-v15-acceptance-db.cjs').toString('utf8'))
   const inputs = [

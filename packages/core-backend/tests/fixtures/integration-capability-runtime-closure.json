@@ -1025,8 +1025,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "308fee2907e9322f73839fee517546a7cae9c51ad2043d5b4e6cc43005da6500",
-      "review": "The offline builder imports only the metasheet-r88-test-package.mjs entry it just generated in a new bundle directory from the pinned installer template. It calls verifyPackage on the compiled payload. The build output directory must be trusted."
+      "sourceHash": "87ddb3ac56bd96eaf40d3853c9dada17ed2e421e224c43b18ae3c61783bdc653",
+      "review": "The offline builder still imports only metasheet-r88-test-package.mjs from the new trusted bundle directory to verify the compiled payload. The pinned template uses the R88 profile with installer-managed YiDa switches disabled and rechecks the v15 baseline under the install lock."
     },
     {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",

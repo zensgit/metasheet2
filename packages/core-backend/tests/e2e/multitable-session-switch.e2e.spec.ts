@@ -98,3 +98,46 @@ test('A new edit after switching accounts cannot save on the still-open grid', a
   expect(await read()).toMatchObject({ data: { [text]: 'Saved' }, version: version + 1 })
   expect(patches.count()).toBe(1)
 })
+
+test('Keeps a queued edit when a late reply arrives after an organization change', async ({ page, request }) => {
+  const { read, title, amount, text, number, version, patches } = await openGrid(page, request)
+  const held = patches.holdNext()
+  try {
+    await edit(title, 'Alpha', 'First edit')
+    await held
+
+    await edit(amount, '1', '42')
+    await expect(amount.locator('.meta-cell-renderer')).toHaveText('42')
+
+    const previousTenantId = await page.evaluate(() => {
+      const previous = localStorage.getItem('tenantId')
+      localStorage.setItem('tenantId', 'synthetic-other-organization')
+      return previous
+    })
+
+    try {
+      await edit(amount, '42', '99')
+      await expect(amount.locator('.meta-cell-renderer')).toHaveText('42')
+      expect(patches.count()).toBe(1)
+    } finally {
+      await page.evaluate((tenantId) => {
+        if (tenantId === null) {
+          localStorage.removeItem('tenantId')
+        } else {
+          localStorage.setItem('tenantId', tenantId)
+        }
+      }, previousTenantId)
+    }
+  } finally {
+    patches.release()
+  }
+
+  await expect.poll(read).toMatchObject({
+    data: {
+      [text]: 'First edit',
+      [number]: 42,
+    },
+    version: version + 2,
+  })
+  expect(patches.count()).toBe(2)
+})

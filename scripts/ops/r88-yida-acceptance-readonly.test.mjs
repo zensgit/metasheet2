@@ -18,6 +18,18 @@ const index = 'apps/web/dist/index.html'
 const delta = MIGRATIONS_NOT_RUN
 
 const mockRuntime = `
+// Simulate a missing entry point at the final static check, after the kit and
+// installed bytes have passed verification. The builder rejects incomplete kits.
+const fs = require('node:fs')
+const read = fs.readFileSync
+fs.readFileSync = (file, encoding) => {
+  const data = read(file, encoding)
+  if (encoding !== 'utf8' || typeof file !== 'string' || !file.startsWith(root)) return data
+  if (file.endsWith('main.js') && mode === 'no-ui') return ''
+  if (file.endsWith('main.js') && mode === 'no-batch-ui') return data.replace('sp-batch-confirm', '')
+  if (file.endsWith('yida-send-approval-service.js') && mode === 'no-batch-backend') return data.replace('business_key_digest', '')
+  return data
+}
 const cp = require('node:child_process')
 const spawn = cp.spawnSync
 cp.spawnSync = (program, args, options) => {
@@ -92,7 +104,7 @@ function fixture(t, mode = 'good', enabled = false) {
   const policy = keys.map(name => name + '=' + (flags[name] ?? 'unset')).join('\n') + '\n'
   write('approved.txt', policy)
   write('changed.txt', policy.replace(keys[0] + '=true', keys[0] + '=unset').replace(keys[1] + '=unset', keys[1] + '=true'))
-  write('preload.cjs', 'const { root, flags } = ' + JSON.stringify({ root, flags }) + '\n' + mockRuntime)
+  write('preload.cjs', 'const { root, flags, mode } = ' + JSON.stringify({ root, flags, mode }) + '\n' + mockRuntime)
   write('installation/app.env', Object.entries(flags).map(([name, value]) => name + '=' + value).join('\n'))
   write('installation/package.json', '{"type":"commonjs"}')
   write('installation/node_modules/kysely/index.js', "module.exports = require('../../packages/core-backend/dist/src/db/db.js')")
@@ -103,11 +115,16 @@ function fixture(t, mode = 'good', enabled = false) {
     write('installation/' + name, body)
   }
   file(index, 'web')
-  file('apps/web/dist/assets/main.js', mode === 'no-ui' ? '' : 'sp-yida-reuse-save sp-target-send-approved')
+  file('apps/web/dist/assets/main.js', [
+    'sp-yida-reuse-save', 'sp-target-send-approved', 'sp-batch-review', 'sp-batch-final', 'sp-batch-send-list',
+    'sp-batch-confirm',
+  ].join(' '))
   const backend = 'packages/core-backend/'
   file(backend + 'dist/src/index.js', '')
-  file(backend + 'dist/src/routes/integration-yida-owner.js', '/connections/from-initialized')
-  file(backend + 'dist/src/integration/yida-target-settings.js', 'createYidaTargetSettings')
+  file(backend + 'dist/src/routes/integration-yida-owner.js', "/connections/from-initialized Object.hasOwn(input, 'rowPayloadDigest')")
+  file(backend + 'dist/src/integration/yida-target-settings.js', 'createYidaTargetSettings requireManaged')
+  file(backend + 'dist/src/integration/yida-send-approval-service.js',
+    'assertPreviewAvailable row_payload_digest business_key_digest')
   file(backend + 'dist/src/db/db.js', 'const mode = ' + JSON.stringify(mode) + '\n' + driver)
   for (const name of delta) {
     file(backend + (name.startsWith('109_') ? 'migrations/' + name + '.sql' : 'dist/src/db/migrations/' + name + '.js'), name)
@@ -171,6 +188,21 @@ test('the v15 entry still refuses the upgrade and the release entry checks all 2
   assert.equal(checks.yidaSwitches.mode, 'all-off')
   assert.deepEqual(checks.yida.slots, [1, 2])
   assert.equal(checks.yida.deliveryRowsTouchedSinceBackup, 0)
+  assert.deepEqual(checks.batchAuthorization, { batchWeb: true, batchBackend: true })
+  for (const mode of ['no-batch-ui', 'no-batch-backend']) {
+    const incomplete = fixture(t)
+    const key = mode === 'no-batch-ui' ? 'apps/web/dist/assets/main.js'
+      : 'packages/core-backend/dist/src/integration/yida-send-approval-service.js'
+    incomplete.write('kit/payload/' + key, '')
+    assert.throws(() => buildYidaAcceptance(incomplete.pkg), /Missing batch authorization code/)
+    const missing = fixture(t, mode)
+    buildYidaAcceptance(missing.pkg)
+    const result = missing.run()
+    assert.deepEqual(result.failures, ['4c'])
+    assert.deepEqual(result.checks.batchAuthorization, {
+      batchWeb: mode !== 'no-batch-ui', batchBackend: mode !== 'no-batch-backend',
+    })
+  }
 })
 
 test('5a compares the same installation against defaults and a separate approved baseline', t => {
@@ -208,6 +240,7 @@ test('do not import a replaced installer, or accept a package by frozen commit a
 })
 
 test('generation requires the exact v15 kit, correct frozen commit and the migration files', t => {
+  assert.equal(FROZEN_COMMIT, '24295c9a0e2873dfe37945b833eeda8ac1c1b050')
   const { pkg, write, files } = fixture(t)
   write('kit/manifest.json', JSON.stringify({ version: 1, frozenCommit: V15_COMMIT, files }))
   assert.throws(() => buildYidaAcceptance(pkg), /Wrong YiDa release/)

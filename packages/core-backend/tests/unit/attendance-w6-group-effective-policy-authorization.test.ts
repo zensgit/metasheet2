@@ -1114,8 +1114,8 @@ describe('the real app assembly (index.ts) registers this route behind the globa
  */
 describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', () => {
   const SCOPE = new Set(['setupMiddleware', 'constructor'])
-  const FROZEN_SAFE_COUNT = 62
-  const FROZEN_SAFE_HASH = '85b0b49bcfb67b1eac7ee211696834198b6c536c8d66c1cbdaaf2c2c9efe35fc'
+  const FROZEN_SAFE_COUNT = 63
+  const FROZEN_SAFE_HASH = 'a0cce797706b05bc0439e84b164e39667260b41d08daf0ebdb43b5f97d306696'
   // Frozen census as a LITERAL (owner + gate P2): deriving it live from the
   // same source it partitions makes UNKNOWN-empty vacuous (a novel this-use is
   // auto-added to SAFE). With the literal, a novel this-use lands in UNKNOWN.
@@ -1177,6 +1177,8 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yidaConnectionTestRuntime//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yidaInitializationRuntime//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yidaOwnerRuntime//#0",
+      // The history projection receives the decryption service, never the app or the server.
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression//.pluginRuntimeSecurityService//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression//.yidaSavedConnectionResolver//#0",
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ArrowFunction>Block>TryStatement>Block>ExpressionStatement>CallExpression>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.pluginLoader//#0",
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ArrowFunction>Block>TryStatement>Block>TryStatement>Block>ExpressionStatement>BinaryExpression>CallExpression>PropertyAccessExpression>ParenthesizedExpression>AsExpression>AsExpression>PropertyAccessExpression//.pluginLoader//#0",
@@ -1227,7 +1229,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       assertValidPartition(part, independentThisStarts(source, SCOPE))
     })
 
-    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 62, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
+    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 63, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
       expect(part.safe.length).toBe(FROZEN_SAFE_COUNT)
       for (const o of part.safe) expect(FROZEN_SAFE_KEYS.has(o.key)).toBe(true)
       const hash = createHash('sha256').update(part.safe.map((o) => o.key).sort().join('\n')).digest('hex')
@@ -1251,7 +1253,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
     })
 
     it.each(['yidaOwnerRuntime', 'yidaInitializationRuntime', 'yidaConnectionTestRuntime', 'yidaReconciliationRuntime',
-      'yidaSavedConnectionRuntime', 'yidaSetupDraftRuntime', 'yidaSavedConnectionResolver'])(
+      'yidaSavedConnectionRuntime', 'yidaSetupDraftRuntime', 'yidaSavedConnectionResolver', 'pluginRuntimeSecurityService'])(
       'a new use of the registered %s still lands in UNKNOWN rather than inheriting a property-name exemption',
       (property) => {
         const marker = 'private setupMiddleware(): void {'
@@ -1294,7 +1296,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       expect(indexText).toContain(marker)
       const mutated = indexText.replace(marker, marker + '\n    const __p2bUnrelated = 1; void __p2bUnrelated;')
       const msrc = ts.createSourceFile('mut.ts', mutated, ts.ScriptTarget.ES2022, true)
-      // the safe-eligible census is unchanged (same 62 keys)
+      // the safe-eligible census is unchanged (same 63 keys)
       expect(new Set(deriveSafeCensus(msrc, SCOPE))).toEqual(FROZEN_SAFE_KEYS)
       const mpart = buildThisPartition(msrc, FROZEN_SAFE_KEYS, SCOPE)
       expect(mpart.safe.length).toBe(FROZEN_SAFE_COUNT)

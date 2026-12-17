@@ -2263,6 +2263,7 @@ exec npx vitest run \
   StockPreparationWorkspace \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaPushHistory \
   StockPreparationYidaTargets \
   stockPrepPermissionMatrix \
   tasks-api-m3.spec.ts \

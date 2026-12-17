@@ -740,6 +740,10 @@ function jumpTo(root: HTMLElement, value: string, via: 'enter' | 'button' = 'ent
   else (root.querySelector('[data-testid="grid-row-jump-go"]') as HTMLButtonElement).click()
 }
 
+function lastButton(root: HTMLElement) {
+  return root.querySelector<HTMLButtonElement>('[data-testid="grid-row-jump-last"]')
+}
+
 function focusedRowNumber(root: HTMLElement): string | null {
   return root.querySelector('tr.meta-grid__row--focused .meta-grid__row-num span')?.textContent?.trim() ?? null
 }
@@ -752,6 +756,7 @@ describe('MetaGridTable footer row jump (客户反馈 2026-10-27)', () => {
     expect(root.querySelector('[data-testid="grid-row-jump-input"]')).not.toBeNull()
     expect(root.querySelector('.meta-grid__row-jump-label')?.textContent?.trim()).toBe('Go to row')
     expect(root.querySelector('[data-testid="grid-row-jump-go"]')?.textContent?.trim()).toBe('Go')
+    expect(lastButton(root)?.textContent?.trim()).toBe('Last row')
     expect(root.querySelector('[data-testid="grid-row-jump-input"]')?.getAttribute('aria-label')).toBe('Row number to go to')
     app!.unmount(); container!.remove()
 
@@ -766,6 +771,53 @@ describe('MetaGridTable footer row jump (客户反馈 2026-10-27)', () => {
     root = mountGrid({ infiniteScroll: true, totalPages: 4, pageSize: 50, pageSizeOptions: GRID_PAGE_SIZE_OPTIONS })
     await nextTick()
     expect(root.querySelector('[data-testid="grid-row-jump-input"]')).toBeNull()
+  })
+
+  it.each([undefined, 0, 1])('omits Last row when total is %s, even alongside other footer actions', async totalRows => {
+    const root = mountGrid({ totalRows, manualRowFilterAvailable: true })
+    await nextTick()
+    expect(root.querySelector('.meta-grid__pagination')).toBeTruthy()
+    expect(lastButton(root)).toBeNull()
+  })
+
+  it('selects the loaded end in display order, clearing the earlier hint without changing checkboxes', async () => {
+    const onSelectRecord = vi.fn(), onGoToPage = vi.fn(), onSelectionChange = vi.fn()
+    const root = mountGrid({ rows: makeRows(0, 10).reverse(), infiniteScroll: true, totalPages: 2, totalRows: 10,
+      pageSize: 5, enableMultiSelect: true, onSelectRecord, onGoToPage, onSelectionChange })
+    await nextTick()
+    jumpTo(root, '-1')
+    await nextTick()
+    expect(root.querySelector('[data-testid="grid-row-jump-hint"]')).toBeTruthy()
+    lastButton(root)!.click()
+    await nextTick()
+    expect(focusedRowNumber(root)).toBe('10')
+    expect(onSelectRecord).toHaveBeenLastCalledWith('r0')
+    expect((root.querySelector('[data-testid="grid-row-jump-input"]') as HTMLInputElement).value).toBe('10')
+    expect(root.querySelector('[data-testid="grid-row-jump-hint"]')).toBeNull()
+    expect(onGoToPage).not.toHaveBeenCalled()
+    expect(onSelectionChange).not.toHaveBeenCalled()
+  })
+
+  it('uses the last visible grouped record and preserves group collapse settings', async () => {
+    const onSelectRecord = vi.fn(), onToggleGroup = vi.fn()
+    const rows = makeRows(50, 56).map((r, i) => ({ ...r, data: { ...r.data, grp: i % 2 ? 'B' : 'A' } }))
+    const props = { rows, startIndex: 50, currentPage: 2, totalPages: 2, totalRows: 56, pageSize: 50,
+      groupFields: [{ id: 'grp', name: 'Group', type: 'string' }], onSelectRecord, onToggleGroup }
+    let root = mountGrid({ ...props, collapsedGroupKeys: ['B'] })
+    await nextTick()
+    lastButton(root)!.click()
+    await nextTick()
+    expect(focusedRowNumber(root)).toBe('53')
+    expect(onSelectRecord).toHaveBeenCalledWith('r54')
+    app!.unmount(); container!.remove()
+    onSelectRecord.mockClear()
+    root = mountGrid({ ...props, collapsedGroupKeys: ['A', 'B'] })
+    await nextTick()
+    lastButton(root)!.click()
+    await nextTick()
+    expect(root.querySelector('[data-testid="grid-row-jump-hint"]')?.textContent).toContain('Expand a group')
+    expect(onSelectRecord).not.toHaveBeenCalled()
+    expect(onToggleGroup).not.toHaveBeenCalled()
   })
 
   it('a loaded row is focused and selected with no page request (Enter and the Go button)', async () => {
@@ -942,6 +994,18 @@ describe('MetaGridTable footer row jump (客户反馈 2026-10-27)', () => {
     expect(focusedRowNumber(container)).toBe('120')
     // The flat grid now holds page 3, so it shows the pager (the 2026-10-21 rule) until page 1.
     expect(container.querySelector('.meta-grid__page-info')?.textContent?.trim()).toBe('3 / 4')
+
+    const count = backend.gets().length
+    const release = backend.holdNext('GET')
+    lastButton(container)!.click()
+    await nextTick()
+    expect(lastButton(container)!.disabled).toBe(true)
+    lastButton(container)!.click()
+    release()
+    await vi.waitFor(() => expect(onSelectRecord).toHaveBeenLastCalledWith('r153'))
+    expect(backend.gets()).toHaveLength(count + 1)
+    expect(backend.gets().at(-1)).toMatchObject({ offset: 150, limit: 50 })
+    expect(focusedRowNumber(container)).toBe('154')
   })
 
   it('grouped: row N is the visible row number; a loaded one is focused', async () => {
@@ -965,6 +1029,7 @@ describe('MetaGridTable footer row jump (客户反馈 2026-10-27)', () => {
     expect(root.querySelector('.meta-grid__row-jump-label')?.textContent?.trim()).toBe('跳转到第')
     expect(root.querySelector('.meta-grid__row-jump-suffix')?.textContent?.trim()).toBe('行')
     expect(root.querySelector('[data-testid="grid-row-jump-go"]')?.textContent?.trim()).toBe('前往')
+    expect(lastButton(root)?.textContent?.trim()).toBe('末行')
     expect(root.querySelector('[data-testid="grid-row-jump-input"]')?.getAttribute('aria-label')).toBe('要跳转到的行号')
     jumpTo(root, '999')
     await nextTick()
