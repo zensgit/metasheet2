@@ -29,7 +29,11 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import express from 'express'
+import request from 'supertest'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { usePinnedServer } from '../utils/pinned-server'
 
 const rbacState = vi.hoisted(() => ({ admin: {} as Record<string, boolean>, perms: {} as Record<string, string[]> }))
 vi.mock('../../src/rbac/service', () => ({
@@ -38,6 +42,82 @@ vi.mock('../../src/rbac/service', () => ({
   listUserPermissions: vi.fn(async (userId: string) => rbacState.perms[userId] ?? []),
   invalidateUserPerms: vi.fn(),
   getPermCacheStatus: vi.fn(),
+}))
+
+/**
+ * Route level (the R cases at the end): every statement channel of the automation runs API lands in ONE ordered
+ * list — the Kysely singleton (log, job and suspension services; the service's own reads, `dbClient` included,
+ * because the service is built on that same instance), the service's raw query function, and the main pool of
+ * `poolManager`. The gate cases above use none of the three.
+ */
+const routeState = vi.hoisted(() => ({
+  statements: [] as Array<{ channel: string; sql: string; params: unknown[] }>,
+  answer: (_channel: string, _sql: string, _params: unknown[]): unknown[] => [],
+}))
+vi.mock('../../src/db/db', async () => {
+  const kysely = await import('kysely')
+  const connection = {
+    async executeQuery(compiled: { sql: string; parameters: readonly unknown[] }) {
+      const params = [...compiled.parameters]
+      routeState.statements.push({
+        channel: 'kysely',
+        sql: compiled.sql.replace(/\s+/g, ' ').trim(),
+        params: JSON.parse(JSON.stringify(params)) as unknown[],
+      })
+      return { rows: routeState.answer('kysely', compiled.sql, params) }
+    },
+    // eslint-disable-next-line require-yield
+    async *streamQuery(): AsyncIterableIterator<never> {
+      throw new Error('streamQuery is not used by the runs API')
+    },
+  }
+  const driver = {
+    async init() {},
+    async acquireConnection() { return connection },
+    async beginTransaction() {},
+    async commitTransaction() {},
+    async rollbackTransaction() {},
+    async releaseConnection() {},
+    async destroy() {},
+  }
+  return {
+    db: new kysely.Kysely({
+      dialect: {
+        createAdapter: () => new kysely.PostgresAdapter(),
+        createDriver: () => driver as never,
+        createIntrospector: (instance: unknown) => new kysely.PostgresIntrospector(instance as never),
+        createQueryCompiler: () => new kysely.PostgresQueryCompiler(),
+      },
+    }),
+  }
+})
+vi.mock('../../src/integration/db/connection-pool', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/integration/db/connection-pool')>()
+  const query = async (sql: string, params: unknown[] = []) => {
+    routeState.statements.push({
+      channel: 'pool',
+      sql: sql.replace(/\s+/g, ' ').trim(),
+      params: JSON.parse(JSON.stringify(params)) as unknown[],
+    })
+    const rows = routeState.answer('pool', sql, params)
+    return { rows, rowCount: rows.length }
+  }
+  // Only `query` is recorded; everything else (the internal pg pool that db/pg.ts takes at import, never
+  // connected here) stays the real object.
+  const delegate = <T extends object>(target: T, override: Record<PropertyKey, unknown>): T => new Proxy(target, {
+    get(object, property) {
+      if (Object.prototype.hasOwnProperty.call(override, property)) return override[property]
+      const value = Reflect.get(object, property, object)
+      return typeof value === 'function' ? value.bind(object) : value
+    },
+  })
+  const pool = delegate(actual.poolManager.get(), { query })
+  return { ...actual, poolManager: delegate(actual.poolManager, { get: () => pool }) }
+})
+// The runs API sits behind requireAdminRole(); the guard is not under test here (it is unchanged), so it passes
+// through, and a stub middleware supplies the admin session the routes read.
+vi.mock('../../src/guards/audit-integration', () => ({
+  requireAdminRole: vi.fn(() => (_req: unknown, _res: unknown, next: () => void) => next()),
 }))
 
 const SWITCH = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1'
@@ -289,6 +369,272 @@ describe('AOI-13 mirror fence — byte identity where the fence does not apply',
       for (const statement of added) expect(statement.params[0], testCase.key).toEqual([DERIVED])
       const rest = observed.statements.filter((statement) => !isMirrorRegistryRead(statement))
       expect(JSON.stringify(rest), testCase.key).toBe(JSON.stringify(expected.statements))
+    }
+  }, 120_000)
+})
+
+// ── R: the automation runs API (list, detail, retry, resume) ───────────────────────────────────────────────
+//
+// The four routes of routes/automation.ts that hand a stored execution, its trigger event, its steps or its rule
+// snapshot to a platform administrator, driven through HTTP with the REAL route handlers and the REAL automation
+// service (log, job and suspension services, retry and resume), on the recording channels declared at the top.
+// Recorded per request: the status, the content type, the body text and the ordered statement list (collapsed text
+// plus parameters). Compared with tests/fixtures/attendance-mirror-fence-off-runs-api.json, captured the same way as
+// the gate capture (AOI13_CAPTURE_BASELINE set: this part writes `<that path minus .json>.runs-api.json`).
+//
+//   R1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
+//   R2  switch on, a request that meets no derived-shape sheet id: equal to the capture.
+//   R3  switch on, a request that meets a derived-shape sheet id no plugin registered: the same response, and
+//       exactly ONE more statement, the registry read of the fence, asked about the derived-shape id only.
+
+const RUNS_BASELINE_PATH = join(__dirname, '..', 'fixtures', 'attendance-mirror-fence-off-runs-api.json')
+const RUNS_CAPTURE_TARGET = CAPTURE_TARGET ? `${CAPTURE_TARGET.replace(/\.json$/, '')}.runs-api.json` : undefined
+const RUNS_ADMIN = 'u_aoi13_runs_admin'
+const T0 = '2026-12-01T00:00:00.000Z'
+const T1 = '2026-12-01T00:00:01.000Z'
+
+type RouteObservation = { status: number; contentType: string; body: string; statements: Array<Statement & { channel: string }> }
+
+/** One stored execution row as PostgreSQL hands it to the log service (timestamps as Date, JSONB as objects). */
+function executionRow(id: string, sheetId: string | null, status: string, over: Record<string, unknown> = {}) {
+  return {
+    id,
+    rule_id: 'atr_aoi13_runs',
+    triggered_by: 'event',
+    triggered_at: new Date(T0),
+    status,
+    steps: [{ actionType: 'update_record', status: status === 'success' ? 'success' : 'failed', durationMs: 3, output: { updatedFields: ['fld_a'] } }],
+    error: status === 'failed' ? 'synthetic failure' : null,
+    duration: 3,
+    sheet_id: sheetId,
+    trigger_event: { recordId: 'rec_aoi13_runs', sheetId, data: { fld_a: 'synthetic value' } },
+    rule_snapshot: { id: 'atr_aoi13_runs', name: 'synthetic rule' },
+    finished_at: new Date(T1),
+    schema_version: 1,
+    rule_action_fingerprint: null,
+    rerun_of_execution_id: null,
+    initiated_by: null,
+    created_at: new Date(T0),
+    ...over,
+  }
+}
+
+/** The stored executions. `axe_aoi13_f1` is the only one dated relative to now (the retry window reads the clock). */
+function storedExecutions(): Record<string, Record<string, unknown>> {
+  return {
+    axe_aoi13_m1: executionRow('axe_aoi13_m1', DERIVED, 'success'),
+    axe_aoi13_p1: executionRow('axe_aoi13_p1', PLAIN, 'failed', { trigger_event: {} }),
+    axe_aoi13_n1: executionRow('axe_aoi13_n1', null, 'skipped', { steps: [] }),
+    axe_aoi13_f1: executionRow('axe_aoi13_f1', DERIVED, 'failed', {
+      rule_id: 'atr_aoi13_gone', triggered_at: new Date(Date.now() - 60_000), created_at: new Date(Date.now() - 60_000),
+    }),
+  }
+}
+
+function suspensionRow(token: string, sheetId: string | null, status: string) {
+  return {
+    id: 'asu_' + token,
+    execution_id: 'axe_aoi13_s1',
+    root_execution_id: null,
+    ledger_kind: 'execution',
+    rule_id: 'atr_aoi13_gone',
+    sheet_id: sheetId,
+    record_id: 'rec_aoi13_runs',
+    step_index: 0,
+    resume_token: token,
+    reason: 'external_event',
+    action_fingerprint: { count: 1, hash: 'synthetic' },
+    trigger_event: { recordId: 'rec_aoi13_runs', data: { fld_a: 'synthetic value' } },
+    resume_cursor: null,
+    status,
+  }
+}
+
+const SUSPENSIONS: Record<string, ReturnType<typeof suspensionRow>> = {
+  rt_aoi13_derived_pending: suspensionRow('rt_aoi13_derived_pending', DERIVED, 'pending'),
+  rt_aoi13_derived_done: suspensionRow('rt_aoi13_derived_done', DERIVED, 'resumed'),
+  rt_aoi13_plain_pending: suspensionRow('rt_aoi13_plain_pending', PLAIN, 'pending'),
+}
+
+let listRows: string[] = []
+
+function answerRoute(_channel: string, sql: string, params: unknown[]): unknown[] {
+  const text = sql.replace(/\s+/g, ' ').trim()
+  const executions = storedExecutions()
+  if (text.startsWith('select * from "multitable_automation_executions" where "id" = $1')) {
+    const row = executions[String(params[0])]
+    return row ? [row] : []
+  }
+  if (text.startsWith('select * from "multitable_automation_executions"')) {
+    return listRows.map((id) => executions[id])
+  }
+  if (text.startsWith('select * from "multitable_automation_suspensions" where "resume_token" = $1')) {
+    const row = SUSPENSIONS[String(params[0])]
+    return row ? [row] : []
+  }
+  if (text.startsWith('select "id", "name" from "automation_rules"')) {
+    return params.includes('atr_aoi13_runs') ? [{ id: 'atr_aoi13_runs', name: 'synthetic rule' }] : []
+  }
+  if (text.startsWith('select "id", "name" from "meta_sheets"')) {
+    return params.filter((id) => id === DERIVED || id === PLAIN).map((id) => ({ id, name: `synthetic sheet ${String(id).slice(0, 5)}` }))
+  }
+  // Jobs, rules, approval bridges, the retry marker and the registry: no row.
+  return []
+}
+
+type RouteScenario = {
+  key: string
+  /** Whether the request meets a derived-shape sheet id (R3) or none (R2). */
+  meets: 'derived' | 'ordinary'
+  list?: string[]
+  method: 'get' | 'post'
+  path: string
+  body?: Record<string, unknown>
+}
+
+const CONFIRM = { confirmSideEffects: true }
+const ROUTE_SCENARIOS: RouteScenario[] = [
+  { key: 'list:mixed', meets: 'derived', list: ['axe_aoi13_m1', 'axe_aoi13_p1', 'axe_aoi13_n1'], method: 'get', path: '/automation-executions' },
+  { key: 'list:mixed-filtered', meets: 'derived', list: ['axe_aoi13_m1'], method: 'get', path: `/automation-executions?sheetId=${DERIVED}&limit=2` },
+  { key: 'list:ordinary', meets: 'ordinary', list: ['axe_aoi13_p1', 'axe_aoi13_n1'], method: 'get', path: '/automation-executions?status=failed&ruleId=atr_aoi13_runs' },
+  { key: 'list:empty', meets: 'ordinary', list: [], method: 'get', path: '/automation-executions?sheetId=sht_aoi13_none' },
+  { key: 'list:future-status', meets: 'ordinary', method: 'get', path: '/automation-executions?status=suspended' },
+  { key: 'list:invalid-status', meets: 'ordinary', method: 'get', path: '/automation-executions?status=bogus' },
+  { key: 'detail:derived', meets: 'derived', method: 'get', path: '/automation-executions/axe_aoi13_m1' },
+  { key: 'detail:ordinary', meets: 'ordinary', method: 'get', path: '/automation-executions/axe_aoi13_p1' },
+  { key: 'detail:no-sheet', meets: 'ordinary', method: 'get', path: '/automation-executions/axe_aoi13_n1' },
+  { key: 'detail:absent', meets: 'ordinary', method: 'get', path: '/automation-executions/axe_aoi13_absent' },
+  { key: 'retry:derived-not-retryable', meets: 'derived', method: 'post', path: '/automation-executions/axe_aoi13_m1/retry', body: CONFIRM },
+  { key: 'retry:derived-rule-missing', meets: 'derived', method: 'post', path: '/automation-executions/axe_aoi13_f1/retry', body: CONFIRM },
+  { key: 'retry:ordinary-missing-trigger', meets: 'ordinary', method: 'post', path: '/automation-executions/axe_aoi13_p1/retry', body: CONFIRM },
+  { key: 'retry:absent', meets: 'ordinary', method: 'post', path: '/automation-executions/axe_aoi13_absent/retry', body: CONFIRM },
+  { key: 'retry:unconfirmed', meets: 'ordinary', method: 'post', path: '/automation-executions/axe_aoi13_m1/retry', body: {} },
+  { key: 'resume:derived-rule-missing', meets: 'derived', method: 'post', path: '/automation/resume', body: { ...CONFIRM, resumeToken: 'rt_aoi13_derived_pending' } },
+  { key: 'resume:derived-already-resumed', meets: 'derived', method: 'post', path: '/automation/resume', body: { ...CONFIRM, resumeToken: 'rt_aoi13_derived_done' } },
+  { key: 'resume:ordinary-rule-missing', meets: 'ordinary', method: 'post', path: '/automation/resume', body: { ...CONFIRM, resumeToken: 'rt_aoi13_plain_pending' } },
+  { key: 'resume:absent', meets: 'ordinary', method: 'post', path: '/automation/resume', body: { ...CONFIRM, resumeToken: 'rt_aoi13_absent' } },
+  { key: 'resume:no-token', meets: 'ordinary', method: 'post', path: '/automation/resume', body: CONFIRM },
+]
+/** Every scenario once without and once with the session organization on the request. */
+const ROUTE_CASES = ROUTE_SCENARIOS.flatMap((scenario) => [false, true].map((withOrg) => ({
+  ...scenario, withOrg, caseKey: `${scenario.key}:${withOrg ? 'org' : 'no-org'}`,
+})))
+
+const pinned = usePinnedServer()
+let runsRoutes: typeof import('../../src/routes/automation')
+let runsService: unknown
+const runsCaptured: Record<string, RouteObservation> = {}
+let runsBaseline: Record<string, RouteObservation> = {}
+
+function runsApp(withOrg: boolean) {
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => {
+    const session = req as unknown as { user: { id: string }; authenticatedTenantId?: string }
+    session.user = { id: RUNS_ADMIN }
+    if (withOrg) session.authenticatedTenantId = ORG
+    next()
+  })
+  app.use('/api/multitable', runsRoutes.createAutomationRoutes(runsService as never))
+  return app
+}
+
+async function observeRoute(routeCase: (typeof ROUTE_CASES)[number]): Promise<RouteObservation> {
+  listRows = routeCase.list ?? []
+  pinned.setApp(runsApp(routeCase.withOrg))
+  routeState.statements = []
+  try {
+    const path = '/api/multitable' + routeCase.path
+    const res = routeCase.method === 'get'
+      ? await request(pinned.url()).get(path)
+      : await request(pinned.url()).post(path).send(routeCase.body ?? {})
+    return canonical({
+      status: res.status,
+      contentType: String(res.headers['content-type'] ?? ''),
+      body: res.text,
+      statements: routeState.statements,
+    }) as RouteObservation
+  } finally {
+    routeState.statements = []
+  }
+}
+
+describe('AOI-13 mirror fence — the automation runs API where the fence does not apply', () => {
+  beforeAll(async () => {
+    routeState.answer = answerRoute
+    runsRoutes = await import('../../src/routes/automation')
+    const { AutomationService } = await import('../../src/multitable/automation-service')
+    const { EventBus } = await import('../../src/integration/events/event-bus')
+    const { db } = await import('../../src/db/db')
+    const queryFn = async (sql: string, params: unknown[] = []) => {
+      routeState.statements.push({ channel: 'query', sql: collapse(sql), params: JSON.parse(JSON.stringify(params)) as unknown[] })
+      const rows = answerRoute('query', sql, params)
+      return { rows, rowCount: rows.length }
+    }
+    const service = new AutomationService(new EventBus(), db as never, queryFn as never)
+    // The retry lane kicks a time-gated ledger sweep that runs on its own; it is not part of any route's answer.
+    ;(service as unknown as { kickAutomationRetryLedgerSweepIfDue: (nowMs: number) => void }).kickAutomationRetryLedgerSweepIfDue = () => undefined
+    runsService = service
+    if (!RUNS_CAPTURE_TARGET) runsBaseline = JSON.parse(readFileSync(RUNS_BASELINE_PATH, 'utf8')) as Record<string, RouteObservation>
+  }, 180_000)
+
+  afterAll(() => {
+    if (RUNS_CAPTURE_TARGET) writeFileSync(RUNS_CAPTURE_TARGET, `${JSON.stringify(canonical(runsCaptured), null, 2)}\n`, 'utf8')
+  })
+
+  it.runIf(Boolean(RUNS_CAPTURE_TARGET))('capture: records every runs API case with the switch unset', async () => {
+    setSwitch(undefined)
+    for (const routeCase of ROUTE_CASES) runsCaptured[routeCase.caseKey] = await observeRoute(routeCase)
+    expect(Object.keys(runsCaptured)).toHaveLength(ROUTE_CASES.length)
+  }, 120_000)
+
+  it.skipIf(Boolean(RUNS_CAPTURE_TARGET))('the runs API capture holds exactly the cases this file runs, none of them a registry read', () => {
+    expect(Object.keys(runsBaseline).sort()).toEqual(ROUTE_CASES.map((routeCase) => routeCase.caseKey).sort())
+    for (const entry of Object.values(runsBaseline)) expect(entry.statements.filter(isMirrorRegistryRead)).toEqual([])
+    // Each route family answered with a body, and the capture saw statements on the paths that read.
+    for (const family of ['list', 'detail', 'retry', 'resume']) {
+      const entries = Object.entries(runsBaseline).filter(([key]) => key.startsWith(family + ':'))
+      expect(entries.length, family).toBeGreaterThan(0)
+      expect(entries.some(([, entry]) => entry.statements.length > 0), family).toBe(true)
+    }
+  })
+
+  const OFF_SPELLINGS: Array<[string, string | undefined]> = [
+    ['unset', undefined], ['empty', ''], ['false', 'false'], ['leading blank', ' true'], ['trailing blank', 'true '],
+    ['upper case', 'TRUE'], ['capitalized', 'True'], ['one', '1'], ['yes', 'yes'], ['on', 'on'],
+  ]
+  it.skipIf(Boolean(RUNS_CAPTURE_TARGET)).each(OFF_SPELLINGS)('R1 switch %s: every runs API response and statement equals the capture', async (_name, value) => {
+    for (const routeCase of ROUTE_CASES) {
+      setSwitch(value)
+      const observed = await observeRoute(routeCase)
+      expect(JSON.stringify(observed), routeCase.caseKey).toBe(JSON.stringify(runsBaseline[routeCase.caseKey]))
+    }
+  }, 120_000)
+
+  it.skipIf(Boolean(RUNS_CAPTURE_TARGET))('R2 switch on, no derived-shape sheet id met: equal to the capture, no statement added', async () => {
+    const untouched = ROUTE_CASES.filter((routeCase) => routeCase.meets === 'ordinary')
+    expect(untouched.length).toBeGreaterThan(0)
+    for (const routeCase of untouched) {
+      setSwitch('true')
+      const observed = await observeRoute(routeCase)
+      expect(JSON.stringify(observed), routeCase.caseKey).toBe(JSON.stringify(runsBaseline[routeCase.caseKey]))
+    }
+  }, 120_000)
+
+  it.skipIf(Boolean(RUNS_CAPTURE_TARGET))('R3 switch on, derived-shape sheet without a registry row: the same response; exactly one registry read added', async () => {
+    const candidates = ROUTE_CASES.filter((routeCase) => routeCase.meets === 'derived')
+    expect(new Set(candidates.map((routeCase) => routeCase.key.slice(0, routeCase.key.indexOf(':'))))).toEqual(new Set(['list', 'detail', 'retry', 'resume']))
+    for (const routeCase of candidates) {
+      setSwitch('true')
+      const observed = await observeRoute(routeCase)
+      const expected = runsBaseline[routeCase.caseKey]
+      expect({ status: observed.status, contentType: observed.contentType, body: observed.body }, routeCase.caseKey)
+        .toEqual({ status: expected.status, contentType: expected.contentType, body: expected.body })
+      const added = observed.statements.filter(isMirrorRegistryRead)
+      expect(added, routeCase.caseKey).toHaveLength(1)
+      expect(added[0].params[0], routeCase.caseKey).toEqual([DERIVED])
+      const rest = observed.statements.filter((statement) => !isMirrorRegistryRead(statement))
+      expect(JSON.stringify(rest), routeCase.caseKey).toBe(JSON.stringify(expected.statements))
     }
   }, 120_000)
 })
