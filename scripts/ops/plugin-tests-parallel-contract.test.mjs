@@ -213,8 +213,14 @@ const grantDbFiles = [
   'tests/integration/user-access-protocol.db.test.ts',
   // MO-A1a directory sources (own scratch database, all migrations).
   'tests/integration/org-directory-sources.db.test.ts',
+  // MO-A1a attack round 4: the reds (own scratch database) and the recovered regressions.
+  'tests/integration/org-directory-sources-attacks.db.test.ts',
+  'tests/integration/org-directory-sources-regression.db.test.ts',
   // MO-S2b reference manifests vs the migrated schema (own scratch database, all migrations).
   'tests/integration/org-reference-manifests.db.test.ts',
+  // MO-S2b attack round 4: the reds and the recovered regressions (own scratch database).
+  'tests/integration/org-reference-manifests-attacks.db.test.ts',
+  'tests/integration/org-reference-manifests-regression.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
