@@ -2373,6 +2373,8 @@ export class MetaSheetServer {
       // Issue #7066: the saved-connection port (without it the /connections paths and the connectionId bodies stay off even
       // with the switch ON) and the setup-draft port.
       this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime, createYidaTargetSettings({
+        security: this.pluginRuntimeSecurityService,
+        reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
         database: { transaction: yidaOwnerTransaction },
         enabled: () => this.yidaOwnerRuntime.multiTargetEnabled(),
         resolveSavedConnection: this.yidaSavedConnectionResolver,

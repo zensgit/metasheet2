@@ -463,31 +463,33 @@
          tied to showPager, which is off on the flat page 1) and a 「+ 新建记录」 that needs no scrolling.
          人工补充行 B3: on a registered project sheet in state `allowed` that place holds 「+ 新增人工补充行」 instead. -->
     <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__pagination">
-      <button
-        v-if="showFooterAdd"
-        type="button"
-        class="meta-grid__page-btn meta-grid__footer-add-btn"
-        data-testid="grid-footer-add-record"
-        @click="emit('create-record')"
-      >
-        <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
-      </button>
-      <button
-        v-if="showManualRowFooterAdd"
-        type="button"
-        class="meta-grid__page-btn meta-grid__footer-add-btn"
-        data-testid="grid-footer-add-manual-row"
-        @click="emit('create-manual-row')"
-      >
-        <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
-      </button>
-      <button
-        v-if="manualRowFilterAvailable"
-        type="button"
-        class="meta-grid__page-btn"
-        data-testid="grid-manual-row-filter"
-        @click="emit('toggle-manual-row-filter')"
-      >{{ manualRowLabel(manualRowsOnly ? 'filter.showAll' : 'filter.onlyManual', isZh) }}</button>
+      <div v-if="showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__footer-actions">
+        <button
+          v-if="showFooterAdd"
+          type="button"
+          class="meta-grid__page-btn meta-grid__footer-add-btn"
+          data-testid="grid-footer-add-record"
+          @click="emit('create-record')"
+        >
+          <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
+        </button>
+        <button
+          v-if="showManualRowFooterAdd"
+          type="button"
+          class="meta-grid__page-btn meta-grid__footer-add-btn"
+          data-testid="grid-footer-add-manual-row"
+          @click="emit('create-manual-row')"
+        >
+          <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
+        </button>
+        <button
+          v-if="manualRowFilterAvailable"
+          type="button"
+          class="meta-grid__page-btn"
+          data-testid="grid-manual-row-filter"
+          @click="emit('toggle-manual-row-filter')"
+        >{{ manualRowLabel(manualRowsOnly ? 'filter.showAll' : 'filter.onlyManual', isZh) }}</button>
+      </div>
       <template v-if="showPager">
         <button class="meta-grid__page-btn" :disabled="currentPage <= 1" @click="emit('go-to-page', currentPage - 1)">&lsaquo; {{ l('grid.prev') }}</button>
         <span class="meta-grid__page-info">{{ currentPage }} / {{ totalPages }}</span>
@@ -524,7 +526,13 @@
           <span v-if="jumpToRowSuffix(isZh)" class="meta-grid__row-jump-suffix">{{ jumpToRowSuffix(isZh) }}</span>
         </label>
         <button type="button" class="meta-grid__page-btn" data-testid="grid-row-jump-go" @click="onRowJumpSubmit">{{ l('grid.jumpToRowGo') }}</button>
-        <span v-if="rowJumpHint !== null" class="meta-grid__row-jump-hint" data-testid="grid-row-jump-hint" role="status">{{ jumpToRowTotal(rowJumpHint, isZh) }}</span>
+        <button
+          type="button" class="meta-grid__page-btn" data-testid="grid-row-jump-last"
+          :disabled="loading" :title="l('grid.jumpToLastRowTitle')" @click="jumpToLastRow"
+        >{{ l('grid.jumpToLastRow') }}</button>
+        <span v-if="rowJumpHint !== null" class="meta-grid__row-jump-hint" data-testid="grid-row-jump-hint" role="status">
+          {{ rowJumpHint === 'collapsed' ? l('grid.lastPageCollapsed') : jumpToRowTotal(rowJumpHint, isZh) }}
+        </span>
       </span>
     </div>
     <div v-if="loading" class="meta-grid__loading" aria-live="polite" :aria-label="l('grid.loading')">
@@ -993,10 +1001,16 @@ const showManualRowFooterAdd = computed(() => showManualRowAdd.value || (mayAddM
 // server order on the flat path; the visible order on the grouped path, where row numbers are nav indices).
 const showRowJump = computed(() => typeof props.totalRows === 'number' && props.totalRows > 1)
 const rowJumpInput = ref<string | number>('')
-// The total, shown when the typed row was out of range and got clamped; null hides the hint.
-const rowJumpHint = ref<number | null>(null)
-// A jump to a row that is not loaded: the 1-based row number, waiting for the requested page to land.
-const pendingRowJump = ref<number | null>(null)
+const rowJumpHint = ref<number | 'collapsed' | null>(null)
+// Keep the last-row intent until the final page lands. Its visible length can depend on collapsed groups.
+type RowJump = number | 'last'
+const pendingRowJump = ref<RowJump | null>(null)
+
+function jumpToLastRow() {
+  if (props.loading || !showRowJump.value) return
+  rowJumpHint.value = null
+  requestRowJump('last')
+}
 
 function onRowJumpSubmit() {
   const total = props.totalRows ?? 0
@@ -1010,23 +1024,40 @@ function onRowJumpSubmit() {
   const target = Math.min(Math.max(typed, 1), total)
   rowJumpHint.value = target === typed ? null : total
   // The box shows the row that is actually focused (12.7 -> 12, 2001 -> 2000 next to the 共 M 行 hint).
-  rowJumpInput.value = target
+  requestRowJump(target)
+}
+
+function requestRowJump(target: RowJump) {
+  const rowNumber = target === 'last' ? props.totalRows : target
+  if (!rowNumber) return
+  rowJumpInput.value = rowNumber
   pendingRowJump.value = null
   if (focusLoadedRow(target)) return
   // Not loaded: ask for its page. The flat grid then holds that page and shows the pager until page 1 (the
   // 2026-10-21 rule above). The same page cannot hold it either (a collapsed group): nothing to load.
   const size = typeof props.pageSize === 'number' && props.pageSize > 0 ? props.pageSize : 0
   if (size === 0) return
-  const page = Math.ceil(target / size)
+  const page = Math.ceil(rowNumber / size)
   if (page === props.currentPage) return
   pendingRowJump.value = target
   emit('go-to-page', page)
 }
 
-// Focus + select the row numbered `rowNumber` if it is loaded (as a cell click does: it selects, it does not open the
+// Focus + select the requested row if it is loaded (as a cell click does: it selects, it does not open the
 // inspector), then bring it on screen. Returns false when it is not among the loaded rows.
-function focusLoadedRow(rowNumber: number): boolean {
-  const navIndex = rowNumber - 1 - props.startIndex
+function focusLoadedRow(target: RowJump): boolean {
+  if (target === 'last') {
+    // An accumulating grid can already hold the entire result while currentPage is still 1.
+    // Don't mistake the last loaded row for the last result or change saved group visibility.
+    if (!props.totalRows || props.startIndex + props.rows.length !== props.totalRows) return false
+    if (!displayRows.value.length) {
+      rowJumpInput.value = ''
+      rowJumpHint.value = 'collapsed'
+      return false
+    }
+    rowJumpInput.value = props.startIndex + displayRows.value.length
+  }
+  const navIndex = target === 'last' ? displayRows.value.length - 1 : target - 1 - props.startIndex
   const row = navIndex >= 0 ? displayRows.value[navIndex] : undefined
   if (!row) return false
   focusRow.value = navIndex
@@ -1442,14 +1473,19 @@ watch(
   },
   { flush: 'post' },
 )
-// Another sheet / view or another grouping: the row numbers mean something else now.
+// A change of view, search, page size or grouping invalidates the pending destination.
 watch(
-  [() => props.rangeContextKey, () => JSON.stringify(effectiveGroupFields.value.map((f) => f.id))],
+  [() => props.rangeContextKey, () => props.searchText, () => props.pageSize,
+    () => JSON.stringify(effectiveGroupFields.value.map((f) => f.id))],
   () => {
     pendingRowJump.value = null
     rowJumpHint.value = null
   },
 )
+
+watch(collapsedGroups, () => {
+  if (rowJumpHint.value === 'collapsed') rowJumpHint.value = null
+})
 
 function toggleSelectAll() {
   if (allSelected.value) selectedIds.value = new Set()
@@ -2516,11 +2552,12 @@ thead .meta-grid__check-col {
 .meta-grid__page-info { font-size: 12px; color: #666; }
 .meta-grid__page-size { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #666; }
 .meta-grid__page-size-select { padding: 2px 6px; border: 1px solid #ddd; border-radius: 3px; background: #fff; font-size: 12px; }
-.meta-grid__row-jump { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #666; }
+.meta-grid__row-jump { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; font-size: 12px; color: #666; }
 .meta-grid__row-jump-field { display: inline-flex; align-items: center; gap: 4px; }
 .meta-grid__row-jump-input { width: 72px; padding: 2px 6px; border: 1px solid #ddd; border-radius: 3px; background: #fff; font-size: 12px; }
 .meta-grid__row-jump-hint { color: #999; }
-.meta-grid__footer-add-btn { display: inline-flex; align-items: center; gap: 4px; margin-right: auto; color: #4a5568; }
+.meta-grid__footer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-end: auto; }
+.meta-grid__footer-add-btn { display: inline-flex; align-items: center; gap: 4px; color: #4a5568; }
 .meta-grid__footer-add-btn:hover { color: #2563eb; }
 .meta-grid__loading { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: stretch; background: rgba(255,255,255,.85); z-index: 10; padding-top: 40px; }
 .meta-grid__skeleton { width: 100%; padding: 0 12px; }

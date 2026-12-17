@@ -1,0 +1,256 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick, shallowRef, type App } from 'vue'
+import StockPreparationPushHistory from '../src/components/integration/stockPreparation/StockPreparationPushHistory.vue'
+import { createYidaOwnerClient, type YidaHistoryItem, type YidaOwnerClient } from '../src/services/integration/yidaOwner'
+import { fields, id, ok, setting, token } from './fixtures/yidaTargetSettings'
+
+const scope = { sheetId: 'sheet1', targetRef: id(1), version: 1 }
+const recordId = 'record1', ledgerId = id(41), reviewToken = 'a'.repeat(64)
+const query = { ...scope, recordIds: [recordId] }
+const review = { ...scope, recordId, ledgerId, reviewToken, confirmReviewed: true as const }
+const changed: YidaHistoryItem = {
+  recordId, sourceKind: 'plm', ledgerId, status: 'acknowledged', updatedAt: '2026-12-12T13:30:00.000Z', settingVersion: 1,
+  comparison: 'changed', changes: [{ fieldId: 'column7', before: 10, after: 12 }], reviewToken, reviewedAt: null,
+}
+const reviewed: YidaHistoryItem = { ...changed, comparison: 'reviewed', reviewToken: null, reviewedAt: '2026-12-14T10:14:50.000Z' }
+const unsent: YidaHistoryItem = {
+  recordId, sourceKind: 'sheet', ledgerId: null, status: 'unsubmitted', updatedAt: null, settingVersion: 1,
+  comparison: 'none', changes: [], reviewToken: null, reviewedAt: null,
+}
+const history = (items: YidaHistoryItem[], slot = 1) => ok({ ...scope, targetRef: id(slot), items })
+const fetchSpy = vi.fn()
+let client: YidaOwnerClient
+beforeEach(() => {
+  localStorage.setItem('auth_token', token)
+  vi.stubGlobal('fetch', fetchSpy)
+  client = createYidaOwnerClient()
+})
+afterEach(() => {
+  client.dispose()
+  localStorage.removeItem('auth_token')
+  vi.unstubAllGlobals()
+  fetchSpy.mockReset()
+})
+
+describe('owner push history transport', () => {
+  it('allows only a bounded selection and an explicit review of one revision', () => {
+    for (const recordIds of [[], [recordId, recordId], Array.from({ length: 21 }, (_, i) => 'r' + i), ['']]) {
+      expect(() => client.history({ ...scope, recordIds })).toThrow('YIDA_OWNER_INPUT_INVALID')
+    }
+    for (const invalid of [{ confirmReviewed: false }, { reviewToken: 'x' }, { ledgerId: '' }, { send: true }]) {
+      expect(() => client.reviewChange({ ...review, ...invalid } as typeof review)).toThrow('YIDA_OWNER_INPUT_INVALID')
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+  it('rejects wrong table/target/version, missing rows and conflicting or duplicate results', async () => {
+    for (const data of [
+      { sheetId: 'sheet2' }, { targetRef: id(2) }, { version: 2 }, { items: [] },
+      { items: [{ ...changed, recordId: 'record2' }] }, { items: [changed, unsent] },
+      { items: [unsent, changed] }, { items: [changed, changed] }, { externalWriteAttempted: true },
+    ]) {
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: [changed], ...data }))
+      await expect(client.history(query)).rejects.toThrow('YIDA_OWNER_RESPONSE_INVALID')
+    }
+  })
+  it('rejects inconsistent delivery evidence and refuses a cross-row or unconfirmed review response', async () => {
+    for (const item of [
+      { ...changed, status: 'outcome_unknown' }, { ...changed, sourceKind: 'customer' },
+      { ...changed, changes: [] }, { ...changed, changes: [...changed.changes, ...changed.changes] },
+      { ...changed, changes: [{ fieldId: 'column7', before: 10, after: {} }] },
+      { ...changed, comparison: 'unchanged' }, { ...changed, updatedAt: 'yesterday' }, { ...changed, settingVersion: 3 },
+      { ...reviewed, reviewToken }, { ...reviewed, reviewedAt: null }, { ...unsent, ledgerId },
+      { ...unsent, comparison: 'unavailable' }, { ...unsent, sourceKind: 'plm', status: 'filtered' },
+    ]) {
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: [item] }))
+      await expect(client.history(query)).rejects.toThrow('YIDA_OWNER_RESPONSE_INVALID')
+    }
+    for (const item of [changed, { ...reviewed, recordId: 'record2' }, { ...reviewed, ledgerId: id(42) }]) {
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, item }))
+      await expect(client.reviewChange(review)).rejects.toThrow('YIDA_OWNER_RESPONSE_INVALID')
+    }
+  })
+})
+
+describe('stock preparation material changes (synthetic HTTP)', () => {
+  let app: App, root: HTMLElement
+  const rows = shallowRef<{ id: string; label: string }[]>([])
+  const hidden = vi.fn()
+  beforeEach(() => {
+    root = document.createElement('div')
+    document.body.append(root)
+    rows.value = [{ id: recordId, label: '模拟齿轮' }]
+    hidden.mockReset()
+  })
+  afterEach(() => { app.unmount(); root.remove() })
+  const find = (name: string) => root.querySelector<HTMLInputElement>(`[data-testid="sp-history-${name}"]`)
+  const sent = () => fetchSpy.mock.calls.map(([url, request]) => [url.split('/').pop(), JSON.parse(request.body)])
+  async function flush() { for (let i = 0; i < 100; i++) await Promise.resolve(); await nextTick() }
+  async function click(name: string) { find(name)!.click(); await flush() }
+  async function select(name: string, value: string) {
+    const select = find(name)!
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+  async function mount(settings = [setting(1)]) {
+    app = createApp({ render: () => h(StockPreparationPushHistory, {
+      client, sheetId: scope.sheetId, fields, settings, availableRows: rows.value, onHideLabel: hidden,
+    }) })
+    app.mount(root)
+    await flush()
+  }
+  it('compares a PLM row separately per target and records only an explicitly confirmed material change', async () => {
+    fetchSpy.mockResolvedValueOnce(history([changed])).mockResolvedValueOnce(history([unsent], 2))
+    await mount([setting(1), setting(2, { enabled: false })])
+    expect(sent()).toEqual([['history', query], ['history', { ...query, targetRef: id(2) }]])
+    expect(fetchSpy.mock.calls[0][1]).toMatchObject({ method: 'POST', cache: 'no-store', mode: 'same-origin', credentials: 'omit' })
+    expect(root.textContent).toContain('模拟齿轮 → 目标1')
+    expect(root.textContent).toContain('PLM 物料')
+    expect(root.textContent).toContain('当前已停用')
+    expect(root.textContent).toContain('物料变更待核对')
+    expect(Array.from(root.querySelectorAll('tbody th, tbody td'), node => node.textContent)).toEqual(['数量', '10', '12'])
+    expect(root.innerHTML).not.toContain(reviewToken)
+    expect(find('review')!.disabled).toBe(true)
+    await click('confirm')
+    await select('filter', 'unsent')
+    expect(root.querySelector('article')!.textContent).toContain('未推送')
+    expect(find('review')).toBeNull()
+    await select('filter', 'pending')
+    expect(find('review')!.disabled).toBe(true)
+    await click('confirm')
+    fetchSpy.mockResolvedValueOnce(ok({ ...scope, item: reviewed }))
+      .mockResolvedValueOnce(history([reviewed])).mockResolvedValueOnce(history([unsent], 2))
+    await click('review')
+    expect(sent().slice(2)).toEqual([['review', review], ['history', query], ['history', { ...query, targetRef: id(2) }]])
+    expect(root.textContent).toContain('已保存本次核对')
+    expect(find('review')).toBeNull()
+    await select('filter', 'reviewed')
+    expect(root.textContent).toContain('物料变更已核对')
+    fetchSpy.mockResolvedValueOnce(history([{ ...changed, reviewToken: 'b'.repeat(64),
+      changes: [{ fieldId: 'column7', before: 10, after: 13 }] }]))
+    await select('target', id(1))
+    await select('filter', 'changed')
+    expect(root.querySelector('td:last-child')!.textContent).toBe('13')
+    expect(find('review')!.disabled).toBe(true)
+    expect(fetchSpy.mock.calls.every(([url]) => /^\/api\/integration\/yida-owner-send\/target-settings\/(history|review)$/u.test(url))).toBe(true)
+    expect(localStorage.getItem('auth_token')).toBe(token)
+  })
+  it('shows separate ledger entries and keeps uncertain outcomes out of the not-pushed and review filters', async () => {
+    const uncertain: YidaHistoryItem = { ...changed, status: 'outcome_unknown', comparison: 'none', reviewToken: null, changes: [] }
+    const prior: YidaHistoryItem = { ...uncertain, ledgerId: id(42), status: 'not_sent' }
+    fetchSpy.mockResolvedValueOnce(history([uncertain, prior]))
+    await mount()
+    expect(root.querySelectorAll('article')).toHaveLength(2)
+    expect(root.textContent).toContain('勿重发')
+    expect(find('confirm')).toBeNull()
+    await select('filter', 'unsent')
+    expect(root.querySelectorAll('article')).toHaveLength(1)
+    expect(root.querySelector('article')!.textContent).toContain('本次未发送')
+    await select('filter', 'pending')
+    expect(root.querySelectorAll('article')).toHaveLength(0)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+  it('leaves evidence without a comparable delivery snapshot read-only', async () => {
+    fetchSpy.mockResolvedValueOnce(history([
+      { ...changed, comparison: 'unavailable', changes: [], reviewToken: null },
+      { ...changed, ledgerId: id(43), comparison: 'unchanged', changes: [], reviewToken: null },
+      { ...changed, ledgerId: id(44), status: 'reconciled_existing', comparison: 'none', changes: [], reviewToken: null },
+    ]))
+    await mount()
+    expect(root.textContent).toContain('无法可靠对比')
+    expect(root.textContent).toContain('推送字段未变化')
+    expect(root.textContent).toContain('已核对到已有记录')
+    expect(find('confirm')).toBeNull()
+    await select('filter', 'unavailable')
+    expect(root.querySelectorAll('article')).toHaveLength(1)
+    expect(root.querySelector('article')!.textContent).toContain(ledgerId)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+  it('paginates only visible records, never defaults to a full read and clears on scope change', async () => {
+    rows.value = []
+    await mount()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    const records = Array.from({ length: 21 }, (_, i) => ({ id: 'r' + i, label: '物料' + i }))
+    fetchSpy.mockResolvedValueOnce(history(records.slice(0, 20).map(r => ({ ...unsent, recordId: r.id }))))
+      .mockResolvedValueOnce(history([{ ...unsent, recordId: 'r20', status: 'filtered' }]))
+    rows.value = records
+    await flush()
+    expect(root.querySelectorAll('article')).toHaveLength(20)
+    await click('next')
+    expect(sent()[1][1].recordIds).toEqual(['r20'])
+    expect(root.querySelector('article')!.textContent).toContain('不在目标范围')
+    rows.value = []
+    await flush()
+    expect(root.querySelector('article')).toBeNull()
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+  it('finds a changed material beyond page one using only visible ids and offers a direct pending filter', async () => {
+    rows.value = [...Array.from({ length: 20 }, (_, i) => ({ id: 'r' + i, label: '物料' + i })), ...rows.value]
+    const firstPage = rows.value.slice(0, 20).map(r => ({ ...unsent, recordId: r.id }))
+    fetchSpy.mockResolvedValueOnce(history(firstPage)).mockResolvedValueOnce(history([changed]))
+      .mockResolvedValueOnce(history(firstPage))
+    await mount()
+    const field = find('keyword')!
+    field.value = '齿轮'
+    field.dispatchEvent(new Event('input'))
+    expect(sent()).toHaveLength(1)
+    await click('search')
+    expect(sent()[1]).toEqual(['history', query])
+    expect(root.querySelectorAll('article')).toHaveLength(1)
+    await click('pending')
+    expect(find('filter')!.value).toBe('pending')
+    await click('clear')
+    expect(sent()[2]).toEqual(sent()[0])
+    expect(find('review')).toBeNull()
+  })
+  it('ignores late responses even if the transport ignores abort', async () => {
+    let resolve!: (value: Response) => void
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>(done => { resolve = done }))
+    await mount()
+    rows.value = []
+    await flush()
+    expect(fetchSpy.mock.calls[0][1].signal.aborted).toBe(true)
+    resolve(history([changed]))
+    await flush()
+    expect(root.textContent).not.toContain(recordId)
+    expect(find('review')).toBeNull()
+  })
+  it('clears stale details on a conflicting review and never retries it implicitly', async () => {
+    fetchSpy.mockResolvedValueOnce(history([changed]))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_INITIALIZATION_CONFLICT' } }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }))
+    await mount()
+    await click('confirm')
+    await click('review')
+    expect(hidden).toHaveBeenCalledWith(recordId)
+    expect(root.textContent).toContain('重新核对')
+    expect(root.textContent).not.toContain('模拟齿轮')
+    expect(find('review')).toBeNull()
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+  it('does not double-submit or retain a receipt when the user navigates during confirmation', async () => {
+    let resolve!: (value: Response) => void
+    fetchSpy.mockResolvedValueOnce(history([changed]))
+      .mockImplementationOnce(() => new Promise<Response>(done => { resolve = done }))
+    await mount()
+    await click('confirm')
+    find('review')!.click()
+    find('review')!.click()
+    await flush()
+    expect(find('review')!.disabled).toBe(true)
+    rows.value = []
+    await flush()
+    resolve(ok({ ...scope, item: reviewed }))
+    await flush()
+    expect(fetchSpy.mock.calls[1][1].signal.aborted).toBe(true)
+    expect(root.textContent).not.toContain('已保存')
+    expect(sent()).toEqual([['history', query], ['review', review]])
+  })
+  it('rejects changes for an unavailable field without displaying values', async () => {
+    fetchSpy.mockResolvedValueOnce(history([{ ...changed, changes: [{ fieldId: 'unknown', before: null, after: '不可见' }] }]))
+    await mount()
+    expect(root.textContent).not.toContain('不可见')
+    expect(root.textContent).toContain('无法读取')
+    expect(find('review')).toBeNull()
+  })
+})
