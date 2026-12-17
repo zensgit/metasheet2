@@ -2,10 +2,10 @@
   <div v-if="state && client" class="sp-yida-targets">
     <MtPopover :open="menuOpen" @update:open="toggleMenu">
       <template #trigger>
-        <button
-          ref="pushButton" class="sp-yida-targets__open primary" type="button" data-testid="sp-push-open"
+        <MtButton
+          ref="pushButton" variant="primary" data-testid="sp-push-open" :title="pushTitle" :aria-label="pushTitle"
           :aria-expanded="menuOpen" aria-haspopup="dialog" :disabled="visible || (blocked && !menuOpen)"
-        >推送 <span aria-hidden="true">▾</span></button>
+        >推送 <span aria-hidden="true">▾</span></MtButton>
       </template>
       <section
         ref="menu" class="sp-yida-targets__menu sp-yida-targets__controls" data-testid="sp-push-menu" role="dialog" aria-label="选择推送目标"
@@ -39,12 +39,6 @@
         </div>
       </section>
     </MtPopover>
-    <button
-      ref="opener" class="sp-yida-targets__open" type="button" data-testid="sp-target-open"
-      :disabled="visible || blocked" @click="open('settings')"
-    >
-      推送与配置<span v-if="selectedIds.length">（已选 {{ selectedIds.length }} 条）</span>
-    </button>
     <Teleport to="body">
       <div v-if="opened" v-show="visible" class="sp-yida-targets__overlay" @click.self="close">
         <section
@@ -151,6 +145,7 @@ import { createYidaInitializationClient, type YidaInitializationState } from '..
 import { createYidaOwnerClient, YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
+import MtButton from '../../../multitable/ui/MtButton.vue'
 import MtPopover from '../../../multitable/ui/MtPopover.vue'
 import StockPreparationPushHistory from './StockPreparationPushHistory.vue'
 import StockPreparationYidaSourceRows from './StockPreparationYidaSourceRows.vue'
@@ -165,15 +160,14 @@ const props = defineProps<{
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
 }>()
-const opener = ref<HTMLButtonElement>(), dialog = ref<HTMLElement>()
-const pushButton = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
+const dialog = ref<HTMLElement>()
+const pushButton = ref<InstanceType<typeof MtButton>>(), menu = ref<HTMLElement>()
 const delivery = ref<InstanceType<typeof StockPreparationYidaTargetDelivery>>()
 const menuOpen = ref(false)
 const titles = { settings: '宜搭推送与配置', push: '推送到宜搭', history: '推送记录' }
 type Panel = keyof typeof titles
 const panel = ref<Panel>('settings')
 const title = computed(() => titles[panel.value])
-let fromMenu = false
 const visible = ref(false), opened = ref(false), busy = ref(false), loaded = ref(false)
 const delivering = ref(false)
 const blocked = computed(() => busy.value || delivering.value)
@@ -194,6 +188,7 @@ const sourceIds = computed(() => {
   const ids = new Set(manualIds.value ?? props.selectedIds)
   return sourceRows.value.filter(row => ids.has(row.id)).map(row => row.id)
 })
+const pushTitle = computed(() => props.selectedIds.length ? `推送（已选 ${props.selectedIds.length} 条）` : '推送')
 // A new page or access scope invalidates even a matching record id. Dispose the previous
 // delivery (including historical field values) and abort any remaining requests.
 function resetSource() {
@@ -259,7 +254,7 @@ async function toggleMenu(open: boolean) {
 }
 function dismissMenu() {
   void toggleMenu(false)
-  pushButton.value?.focus()
+  pushButton.value?.$el.focus()
 }
 function hideHistory(recordId: string) {
   hiddenLabels.value.add(recordId)
@@ -270,7 +265,6 @@ async function open(next: Panel) {
   if (next === 'push' && (!menuOpen.value || !selectedSettings.value.length)) return
   const needsLoad = !loaded.value || (!menuOpen.value && !visible.value)
   const version = sourceVersion.value
-  if (!visible.value) fromMenu = menuOpen.value
   // Leaving the send panel invalidates the current queue. Keep the delivery
   // component alive so prior grants can still be inspected and revoked.
   if (next === 'history') {
@@ -289,7 +283,7 @@ function close() {
   if (blocked.value) return
   editing.value = null; visible.value = false; loaded.value = false; picked.value = []
   manualIds.value = null
-  void nextTick(() => (fromMenu ? pushButton.value : opener.value)?.focus())
+  void nextTick(() => pushButton.value?.$el.focus())
 }
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape') { event.stopPropagation(); close(); return }
@@ -349,7 +343,7 @@ async function toggle(setting: YidaTargetSetting) {
 </script>
 
 <style scoped>
-.sp-yida-targets { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.sp-yida-targets { display: inline-flex; }
 .sp-yida-targets__menu { box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; width: min(320px, 92vw); max-height: 55vh; overflow: auto; overscroll-behavior: contain; font-size: 14px; padding: 10px 14px; color: var(--ms-text-1); overflow-wrap: anywhere; }
 .sp-yida-targets__choices { display: grid; gap: 6px; min-height: 32px; overflow: auto; overscroll-behavior: contain; }
 .sp-yida-targets__menu p { margin: 0; color: var(--ms-text-2); }
@@ -358,8 +352,6 @@ async function toggle(setting: YidaTargetSetting) {
 .sp-yida-targets__menu small { color: var(--ms-text-2); margin-left: 6px; }
 .sp-yida-targets__menu .sp-yida-targets__tools { padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--ms-border-light); }
 .sp-yida-targets__menu .sp-yida-targets__tools button { flex: auto; }
-.sp-yida-targets__open.primary { background: var(--ms-color-primary); color: white; border-color: transparent; }
-.sp-yida-targets__open { border: 1px solid var(--ms-border-light, #d5dae1); border-radius: 6px; background: var(--ms-bg-surface, white); padding: 6px 12px; color: inherit; cursor: pointer; }
 .sp-yida-targets__overlay { position: fixed; inset: 0; z-index: 2200; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px; background: rgb(15 23 42 / 36%); }
 .sp-yida-targets__panel { display: flex; flex-direction: column; width: min(940px, 100%); max-height: min(88vh, 920px); min-width: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; background: var(--ms-bg-card); color: var(--ms-text-1); border-radius: 12px; box-shadow: 0 18px 60px rgb(15 23 42 / 18%); }
 .sp-yida-targets__header, .sp-yida-targets__tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

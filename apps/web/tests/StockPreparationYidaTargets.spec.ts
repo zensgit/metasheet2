@@ -38,11 +38,16 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       availableRows: availableRows.value, selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } }) })
     app.mount(root)
     await flush()
+    // Vue ignores a nested MtButton click at the outer MtPopover if its timestamp
+    // equals the mount time. Cross that millisecond before a synthetic click.
+    const mounted = Date.now()
+    await vi.waitUntil(() => Date.now() > mounted, { interval: 1, timeout: 500 })
   }
   async function open(slots = [1, 2, 3], configured = slots, options = {}) {
     await mount(options)
     fetchSpy.mockResolvedValueOnce(ok(list(slots))).mockResolvedValueOnce(ok({ settings: configured.map(slot => setting(slot)) }))
-    await click('sp-target-open')
+    await click('sp-push-open')
+    await click('sp-push-settings')
   }
   async function readForm(slot: number) {
     fetchSpy.mockResolvedValueOnce(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
@@ -80,6 +85,9 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       selectedIds.value = ['offpage', 'record1']
       await mount()
       expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(root.querySelectorAll('button')).toHaveLength(1)
+      expect(root.textContent).not.toContain('推送与配置')
+      expect(find('sp-target-open')).toBeNull()
       await menu([setting(1), setting(2, { enabled: false }), setting(3)])
       expect(q('sp-push-open').getAttribute('aria-expanded')).toBe('true')
       expect(q('sp-push-menu').textContent).toContain('目标1')
@@ -269,7 +277,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(find('sp-batch-counts')).toBeNull()
     await click('sp-target-close')
     fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(1)] }))
-    await click('sp-target-open')
+    await click('sp-push-open')
+    await click('sp-push-settings')
     expect(q('sp-source-row-record1').checked).toBe(false)
     expect(q('sp-source-row-record2').checked).toBe(true)
     expect(selectedIds.value).toEqual(['record2', 'offpage', 'record2'])

@@ -326,7 +326,17 @@
       @set-group-fields="onSetGroupFields" @export-csv="onExportCsv" @export-xlsx="onExportXlsx" @import="onOpenImportModal" @update:search-text="onSearchTextUpdate"
       @print="onPrint" @set-row-density="onSetRowDensity" @auto-fit-columns="onAutoFitColumns"
       @reset-to-shared="onResetToShared"
-    />
+    >
+      <template #view-actions>
+        <StockPreparationYidaTargets
+          v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && canOpenYidaTargets"
+          class="meta-toolbar__view-action"
+          :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+          :sheet-id="workbench.activeSheetId.value" :fields="yidaVisibleFields" :views="visibleWorkbenchViews"
+          :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
+        />
+      </template>
+    </MetaToolbar>
     <div class="mt-workbench__content">
       <aside
         class="mt-workbench__rail"
@@ -380,12 +390,6 @@
             :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
             :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
-          />
-          <StockPreparationYidaTargets
-            v-if="canOpenYidaTargets"
-            :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-            :sheet-id="workbench.activeSheetId.value" :fields="yidaVisibleFields" :views="visibleWorkbenchViews"
-            :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
           />
           <MetaBatchPush
             v-if="canSubmitApproval"

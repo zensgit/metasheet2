@@ -160,6 +160,8 @@
         </div>
       </MtPopover>
 
+      <slot name="view-actions" />
+
       <!-- Undo/Redo (UI-P2-1c: migrated to shared MtIconButton — ghost, icon-only) -->
       <span class="meta-toolbar__divider" aria-hidden="true"></span>
       <MtIconButton :icon="ICON.undo" :disabled="!canUndo" :title="l('toolbar.undoTitle')" :aria-label="l('toolbar.undo')" @click="emit('undo')" />
@@ -479,6 +481,12 @@ function onAddFilterGroup() {
 <style scoped>
 .meta-toolbar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--ms-border-light, #e7e8ec); background: var(--ms-bg-card, #fff); }
 .meta-toolbar__left { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 2px; align-items: center; }
+/* Only compact the four view controls when a visible action also needs room. */
+@media (max-width: 440px) {
+  .meta-toolbar__left:has(> .meta-toolbar__view-action) > :deep(.mt-popover__trigger > .mt-button) {
+    padding-inline: clamp(3px, 5vw - 12px, 10px);
+  }
+}
 .meta-toolbar__right { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 4px; align-items: center; }
 .meta-toolbar__export-closed { display: inline-flex; gap: 4px; align-items: center; cursor: not-allowed; }
 .meta-toolbar__divider { display: inline-block; width: 1px; align-self: stretch; margin: 4px 6px; background: var(--ms-border-light, #e7e8ec); flex-shrink: 0; }
