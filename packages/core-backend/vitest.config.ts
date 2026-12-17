@@ -247,8 +247,14 @@ export default defineConfig({
       'tests/integration/directory-sync-run-lease.db.test.ts',
       // MO-A1a directory sources: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-directory-sources.db.test.ts',
+      // MO-A1a attack round 4: the reds (own scratch database) and the recovered regressions; approval-db lane.
+      'tests/integration/org-directory-sources-attacks.db.test.ts',
+      'tests/integration/org-directory-sources-regression.db.test.ts',
       // MO-S2b manifests vs the migrated schema: own scratch database; approval-db lane of plugin-tests.yml.
       'tests/integration/org-reference-manifests.db.test.ts',
+      // MO-S2b attack round 4: the reds and the recovered regressions; approval-db lane.
+      'tests/integration/org-reference-manifests-attacks.db.test.ts',
+      'tests/integration/org-reference-manifests-regression.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
