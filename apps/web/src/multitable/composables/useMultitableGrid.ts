@@ -1,4 +1,4 @@
-import { ref, computed, watch, type Ref, type ComputedRef, type WatchStopHandle } from 'vue'
+import { ref, shallowRef, computed, watch, type Ref, type ComputedRef, type WatchStopHandle } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import { authHeaders } from '../../utils/api'
@@ -627,6 +627,7 @@ export function resolveCreateRecordContext(args: {
 export function useMultitableGrid(opts: {
   sheetId: Ref<string>
   viewId: Ref<string>
+  sessionEpoch?: Ref<number>
   client?: MultitableApiClient
   // Initial rows per server page. Taken as given (specs drive small/large pages through it); a viewer's own choice
   // goes through setPageSize / resolvePageSize, which only ever apply GRID_PAGE_SIZE_OPTIONS.
@@ -877,6 +878,15 @@ export function useMultitableGrid(opts: {
 
   // Server-side search
   const searchQuery = ref('')
+  // A grid may still display its previous rows during search debounce or after a failed
+  // refresh. Consumers that send data elsewhere must only offer rows from this query.
+  const rowQuery = computed(() => ({
+    sheet: opts.sheetId.value, view: opts.viewId.value, session: opts.sessionEpoch?.value,
+    search: searchQuery.value, viewerFilter: viewerFilterParam.value, manual: manualRowsOnly.value,
+  }))
+  const loadedRowQuery = shallowRef<typeof rowQuery.value | null>(null)
+  const rowsMatchQuery = computed(() => !loading.value && !loadError.value && loadedRowQuery.value === rowQuery.value)
+
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
   function setSearchQuery(q: string) {
@@ -970,6 +980,7 @@ export function useMultitableGrid(opts: {
       if (writesAhead) await settleWithin(Promise.all([writesAhead, ownWrite]), SORT_FILTER_WRITE_WAIT_MS)
       else if (ownWrite) await ownWrite
       if (!isCurrentRequest()) return
+      const query = rowQuery.value
       loadIdentity = readGridWriteIdentity()
       const current = () => isCurrentRequest() && contextId === rangeContextId
         && sameGridWriteIdentity(loadIdentity, readGridWriteIdentity())
@@ -1016,6 +1027,7 @@ export function useMultitableGrid(opts: {
       fields.value = data.fields ?? []
       bindRows(loadIdentity)
       rows.value = serverRows
+      loadedRowQuery.value = (!vid || data.view?.id === vid) && current() ? query : null
       // A replacement starts a fresh accumulation.
       accumulationCapped.value = false
       linkSummaries.value = data.linkSummaries ?? {}
@@ -1111,6 +1123,7 @@ export function useMultitableGrid(opts: {
 
     const requestId = ++latestLoadRequestId
     const appendToken = appendGeneration
+    const query = rowQuery.value
     const onlyManual = manualRowsOnly.value
     loadingMore.value = true
     const startCount = rows.value.length
@@ -1140,7 +1153,10 @@ export function useMultitableGrid(opts: {
       if (serverRows.length) {
         const held = new Set(rows.value.map((r) => r.id))
         const fresh = serverRows.filter((r) => !held.has(r.id))
-        if (fresh.length) rows.value = [...rows.value, ...fresh]
+        if (fresh.length) {
+          if (query !== loadedRowQuery.value || (vid && data.view?.id !== vid)) loadedRowQuery.value = null
+          rows.value = [...rows.value, ...fresh]
+        }
       }
       // MERGE the three display-summary maps by recordId (never replace — see mergeSummaryMap).
       linkSummaries.value = mergeSummaryMap(linkSummaries.value, data.linkSummaries)
@@ -2599,7 +2615,7 @@ export function useMultitableGrid(opts: {
     viewerFilter, viewerFilterParam, manualRowsOnly,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,
-    searchQuery,
+    searchQuery, rowsMatchQuery,
     // Computed
     currentPage, totalPages, canLoadMore, pageSize,
     // Methods

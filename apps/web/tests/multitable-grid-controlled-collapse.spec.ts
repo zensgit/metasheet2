@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, type App } from 'vue'
+import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
@@ -60,6 +60,21 @@ describe('MetaGridTable group-collapse — controlled from parent', () => {
     expect(dataRows(root)).toHaveLength(1)
     // collapsed group shows ▶, expanded shows ▼
     expect(toggles(root).map((t) => t.textContent?.trim())).toEqual(['▶', '▼'])
+  })
+
+  it('exposes displayed record IDs in navigation order without granting read-only users bulk selection', async () => {
+    const table = ref<InstanceType<typeof MetaGridTable> | null>(null)
+    const collapsedGroupKeys = reactive(['todo'])
+    const onSelectionChange = vi.fn()
+    const root = mountGrid({
+      ref: table, collapsedGroupKeys, canEdit: false, canDelete: false, enableMultiSelect: false, onSelectionChange,
+    })
+    expect(table.value?.displayedRecords).toEqual([{ id: 'r3', version: 1 }])
+    collapsedGroupKeys.splice(0)
+    await nextTick()
+    expect(table.value?.displayedRecords).toEqual(ROWS.map(({ id, version }) => ({ id, version })))
+    expect(root.querySelector('input[type="checkbox"]')).toBeNull()
+    expect(onSelectionChange).not.toHaveBeenCalled()
   })
 
   it('emits toggle-group with the group key on header click (does NOT mutate locally)', () => {
