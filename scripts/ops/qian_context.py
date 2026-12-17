@@ -117,7 +117,9 @@ def focus_read(question: str) -> str:
 _ROLE = r'(?:项目|技术|设计|生产|工程|采购|仓库|现场|车间|资料)?(?:负责人|组长|主管|经理|同事|班长|师傅|人员|员)'
 _DOCUMENT = r'(?:本周|今天|今日|明天|明日|这次|本次)?(?:项目|备料|现场|工作|生产|交接|交班)?(?:概况|概览|汇报|周报|日报|月报|记录|简报|报告|纪要|报表|进度)'
 _INTRODUCTION = re.compile(
-    r'^(?:(?:昨天|上周|之前|刚才|今天)(?:有人问起|有人问我|没来得及看|开会说过)|'
+    r'^(?:(?:我在|我正|正在|我要|我得|我来)(?:对|核对|整理|准备)(?:回执|交接记录|交班本|台账|备料汇报)|'
+    r'(?:今天|明天|这次)?(?:交接|交班|早会|汇报|例会)(?:时|上)?(?:要|得)(?:讲|说|带一句|报数|报个数|用)|'
+    r'(?:昨天|上周|之前|刚才|今天)(?:有人问起|有人问我|没来得及看|开会说过)|'
     r'我(?:准备|打算|要)(?:去)?催(?:一下)?采购了?|'
     r'(?:会前|交班时|交班前|交接前)?我(?:这边)?(?:要|得)?(?:写|报|记)(?:一?个|下)数|'
     rf'我(?:正|在|正在|要|得)?(?:跟|和|找){_ROLE}(?:对进度|开会|碰个头)|'
@@ -130,7 +132,9 @@ _INTRODUCTION = re.compile(
     r"(?:i'm going over (?:yesterday's |the )?(?:meeting |shift )?notes|"
     r"for (?:our |my |the |today's |tomorrow's |yesterday's )?(?:(?:inventory|design|kickoff|team|project|engineering|weekly|daily|production|shift|status) )?"
     r'(?:meeting|huddle|stand[ -]?up|briefing|report|review|minutes|update|slides?|notes)|'
-    r"i(?:'m| am) (?:preparing|writing|checking) (?:the |my |our )?(?:handover|report|minutes|briefing)|"
+    r"i(?:'m| am) (?:preparing|writing|checking|filling in|updating) (?:the |my |our )?"
+    r"(?:(?:figures|numbers|notes) for )?(?:shift |team )?(?:handover|hand-over|report|minutes|briefing|meeting)"
+    r"(?: log| notes| form| book| report)?|"
     r'before we (?:wrap up|start|finish|hand over)))'
     r'[,.:。] *',
 )
@@ -148,11 +152,13 @@ _COMPARISON_LEAD = re.compile(
 def reporting_read(question):
     """Recognize a read within a report without discarding any free text."""
     q = _INTRODUCTION.sub('', question, count=1)
+    q = re.sub(r'^(?:交接|交班|例会|早会)(?:时|上)(?:要|得)(?:讲|说|提|报)(?=最近|最新|这次|这单)', '', q)
     q = _COMPARISON_LEAD.sub(r'\1, ', q)
     # A trailing purpose is removable only after an independent question.
     # A time window inside the actual read must remain intact.
     if _SUBJECT.search(q) and (_READ_CUE.search(q) or re.search(r'\bdifferences? between\b', q)):
-        q = re.sub(r'(?<=[?。])我(?:来|要|好|得|去)?(?:报|记|填|汇报)一?下[。.! ]*$|'
+        q = re.sub(r'[,。?]我(?:跟|和|拿)(?:台账|记录|报表|交接单)(?:核对|对)一?下[。.! ]*$|'
+                   r'(?<=[?。])我(?:来|要|好|得|去)?(?:报|记|填|汇报)一?下[。.! ]*$|'
                    r" for (?:my |our |the |today's |tomorrow's )?(?:shift |team |project )?"
                    r'(?:hand[- ]?over|notes|meeting|stand[- ]?up|report|briefing)(?: notes| log| book)?(?=[.?! ]*$)', '', q)
     if not _SUBJECT.search(q):

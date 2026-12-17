@@ -545,7 +545,7 @@ _NON_BOARD = term(
     r"why|what went wrong|what time|which person|which individual|first batch|last shift|"
     r"of (?:those|these) (?:lines|items|rows)|when the .{0,22} was|welding line|because loading failed|"
     r"(?:who|where) (?:in|is) (?:the )?current owner|owner department|responsible for (?:doing|what)|"
-    r"only|except|excluding|yesterday|earlier|specifically|either|assigned|limited|respectively",
+    r"only|except|excluding(?! voided (?:rows|lines)\b)|yesterday|earlier|specifically|either|assigned|limited|respectively",
 )
 _MORE_THAN_ONE = re.compile(
     r'也(?:要|说|让|一起|一并|看|列|告诉|报)|两份名单|同时|一并|另外|'
@@ -569,7 +569,10 @@ _MASTER_GAP = term(
     r"(?:master|catalog) (?:records?|entries) (?:are|were) (?:missing|absent)|unregistered|not on file",
 )
 _DIFF_ASK = _either(_DIFF, term(r'比一?下|比一比|差在|差了|差哪|有啥不一样', r'differ(?:s|ed)?|comparison|before and after'))
-_COUNT_ASK = _either(_COUNT, term(r'条目数|几条|多少行|计数|几笔|合计数|数出几批', r'how large|how big|size of'))
+_COUNT_ASK = _either(_COUNT, term(
+    r'条目数|几条|多少行|计数|几笔|合计数|数出几批|数一?下|算下|报个数',
+    r'how large|how big|size of|how much work',
+))
 _ASSIGNMENT = term(
     r'哪个部门|哪一?个组|哪个环节|哪一步|什么部门|当前.{0,8}部门|到哪|谁接|谁负责|交接进度|交接状态|'
     r'哪边|归谁|哪道|哪一站|谁手里|接手部门|移交进展|什么(?:交接|移交)?阶段|(?:现在|目前|现阶段).{0,8}(?:交接|接手|移交)',
@@ -584,7 +587,7 @@ _NARRATIVE = term(
     r'相邻|加一起|主数据组|碰个头|部门|近期|反馈|说下|对一?下|进度|资料员',
     r'briefing|meeting|minutes|standup|stand-up|update|slide|review|retrieval|failures?|traced|newer|every',
 )
-_RECHECK = term(r'技术复核|重新审核|重新核对', r'revalidation|verification|rechecking')
+_RECHECK = term(r'技术复核|重新审核|重新核对|人工复核', r'revalidation|verification|rechecking|manual review|checked again')
 
 
 # A universal question such as "has purchasing replied to every item?"
@@ -600,10 +603,11 @@ _ALL_PURCHASES = re.compile(
     r'(?: (?:in|on|for) this (?:project|order|job))?)(?: yet)?[.。? ]*',
 )
 _PURCHASE_UNIT = term(r'未完项|未结项|那部分|的部分|没采购完|缺几条', r'purchase requests?|buying team')
-_RESPONSE_DUE = term(r'还差.{0,5}才?齐|还差.{0,5}就齐|欠着|还缺', r'owes? (?:us )?(?:a )?(?:response|reply|answer)')
-_DECISION_QUEUE = term(r'(?:需要|等着?)(?:有)?人(?:来)?定|待拍板|待决定', r'(?:need|needs) someone to make a call|decision queue')
+_RESPONSE_DUE = term(r'还差.{0,5}才?齐|还差.{0,5}就齐|欠着|还缺|还差(?:采购|外购)(?:多少|几)[条项笔行]', r'owes? (?:us )?(?:a )?(?:response|reply|answer)')
+_DECISION_CONTEXT = term(r'待定事项|没定的事', r'on the table')
+_DECISION_QUEUE = term(r'(?:需要|等着?)(?:有)?人(?:来)?定|待拍板|待决定|没定(?:的事|下来)|待定事项', r'(?:need|needs) someone to make a call|decision queue')
 _IMPACT = term(
-    r'影响了?|波及|有哪些受影响|相同吗|一样吗|一致吗|对一对|对照|前后.{0,6}一样',
+    r'(?:相对|对比|相比).{0,8}更新|影响了?|波及|有哪些受影响|相同吗|一样吗|一致吗|对一对|对照|前后.{0,6}一样',
     r'did anything (?:move|change)|identical|have any differences',
 )
 _CHANGE_REVIEW = term(
@@ -625,7 +629,7 @@ def agreement_candidate(q, lexicon):
         return bool(pattern.search(q))
 
     archive = has(_ARCHIVE) or has(c.ARCHIVE) or bool(re.search(
-        r'入档|留的档|存的档|档案按批|档案里.{0,12}批|归过几次档', q))
+        r'入档|留的档|存的档|档案按批|档案里.{0,12}批|归过几次档|(?:最近|末|最后|最新)(?:的)?两(?:份|批|次)档案', q))
     live = has(c.LIVE) or bool(re.search(r'实时|重取|reload.{0,20}floor data', q))
     count = has(_COUNT_ASK)
     diff = _DIFF_ASK.search(re.sub(r'\b(?:project|report|weekly|status) update\b', '', q))
@@ -643,7 +647,8 @@ def agreement_candidate(q, lexicon):
             topics.add('archive_batches')
     if live and (diff or has(_IMPACT)):
         topics.add('live_changes')
-    if (has(_ACTIVE) or re.search(r'现在算在备料|作废的.{0,2}别算', q)) and has(c.ROWS) and count:
+    valid_rows = has(_ACTIVE) or re.search(r'现在算在备料|作废的.{0,2}别算|(?:剔掉|剔除|去掉)作废的|excluding voided (?:rows|lines)', q)
+    if valid_rows and has(c.ROWS) and count:
         topics.add('active_rows')
     if count and (has(_DECISION_QUEUE) or
                   has(_DECISION) and (has(_PENDING) or re.search(r"\b(?:haven't|hasn't|yet)\b", q))):
@@ -653,19 +658,24 @@ def agreement_candidate(q, lexicon):
     if (revision and (has(_REVIEW) or has(_RECHECK) or re.search(r'再核一遍|重新过目', q))
             and (listing or count or re.search(r'待复核|复核项|物料给我看|要重新核对的料', q))):
         topics.add('bom_review_candidates')
-    if ((has(_CATALOG) or has(c.LIBRARY) or '缺档零件' in q)
-            and has(_MASTER_GAP) and (listing or has(_PART_ASK))):
+    if ((has(_CATALOG) or has(c.LIBRARY) or re.search(r'缺档零件|零件缺档案?', q))
+            and has(_MASTER_GAP) and (listing or has(_PART_ASK) or
+                                      count and re.search(r'(?:取数失败|拉取失败|取不|没取|拉不到)', q))):
         topics.add('missing_components')
     if has(_HANDOFF) and has(_ASSIGNMENT):
         topics.add('handoff_status')
+    if has(c.WAREHOUSE) and has(_PURCHASE):
+        return None
     if ((has(c.WAREHOUSE) or re.search(r'\bstoreroom\b', q))
-            and (has(_STATE_READS['warehouse_status'][1]) or re.search(r'\b(?:any )?work left\b', q))
-            and (has(_STATUS_ASK) or re.search(r'\bdoes\b', q))):
+            and (has(_STATE_READS['warehouse_status'][1]) or re.search(r'做到什么程度|\b(?:any )?work left\b', q))
+            and (has(_STATUS_ASK) or re.search(r'做到什么程度|\bdoes\b', q))):
         topics.add('warehouse_status')
     universal = _ALL_PURCHASES.fullmatch(q)
     if (has(_PURCHASE) or 'buying team' in q) and (listing or count or universal or has(_PURCHASE_UNIT)):
         reply = has(_STATE_READS['unanswered_purchases'][1]) or '给信儿' in q
-        remaining = re.search(r'\bpurchasing work left to do\b|没采购完|未完项|未结项|没结项', q)
+        remaining = re.search(r'\bpurchasing work left to do\b|\b(?:lines?|items?|purchases?|tasks?) '
+                              r'(?:does (?:the )?(?:purchasing|procurement)(?: team)? have )?left to (?:complete|finish)\b|'
+                              r'没采购完|未完项|未结项|没结项|采购尾巴(?:还)?(?:有|剩)(?:几|多少)[笔条项行][呀呢吗?。 ]*$', q)
         completion = has(_STATE_READS['unfinished_purchases'][1]) or remaining
         if reply and completion:
             return None
@@ -681,6 +691,8 @@ def agreement_candidate(q, lexicon):
     if len(c.readings(q)) > 1 and _MORE_CLAUSES.search(q):
         return None
     context = (_NARRATIVE, _READ_SHAPE)
+    if name == 'pending_decisions':
+        context += (_DECISION_CONTEXT,)
     if name == 'missing_components':
         # The list is of all missing records. An explicit object immediately
         # after "which" must itself be a generic component or record.

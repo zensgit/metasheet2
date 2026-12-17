@@ -88,8 +88,13 @@ class Resolver:
         neighbour = (match.intent == 'clarify' and match.nearest == candidate and match.similarity >= .90
                      and match.support < .70 and match.margin < .25
                      and vote.support >= .60 and vote.margin >= .25)
-        if (candidate == vote.intent and (exact or neighbour)
-                and vote.support >= .40 and vote.margin >= (.05 if corroborated else .12)):
+        # A lower absolute score is usable only with the independent
+        # nearest-neighbour majority AND a clear win over the runner-up.
+        # Do not lower both thresholds or relax an abstaining index.
+        clear_win = vote.support >= .40 and vote.margin >= .12
+        backed = corroborated and ((vote.support >= .40 and vote.margin >= .05)
+                                   or (vote.support >= .35 and vote.margin >= .12))
+        if candidate == vote.intent and (neighbour or exact and (clear_win or backed)):
             return Decision(candidate, 'agreement')
         return Decision('clarify', 'insufficient')
 

@@ -38,16 +38,40 @@ _SECOND_READ = re.compile(
     r'[^,。?!]{0,16}' + _ASK,
 )
 
+# A board row is the unit of the read. Counts of documents, attempts,
+# elapsed time or distinct transactions cannot be answered by a row count.
+_OTHER_MEASURE = re.compile(
+    r'有效的?(?:采购记录|变更记录|订单|物料主档)|(?:交接单|订单|变更单)(?:里|中|上).{0,12}有效记录|'
+    r'(?:几次|多少次)(?:取数|抓取|抓数据|拉取)|(?:取数|拉取|抓取)成功(?:的|但|却)|'
+    r'(?:缺|缺少|没有)主档.{0,8}(?:几笔|哪些)采购|'
+    r'(?:采购|外购).{0,26}(?:验收|发货|收货|到货日期|交货日期)|'
+    r'\b(?:how many|number of|total) (?:hours?|minutes?|days?|attempts?|inspections?|checks?)\b|'
+    r'(?<!filling )\b(?:in|on|from) (?:our |the )?(?:meeting|handover|inspection|audit) (?:log|record|minutes)\b|'
+    r'\b(?:master (?:records?|entries)|catalog entries) (?:in|at) (?:the |our )?warehouse\b|'
+    r'\b(?:this|last|previous) shift[.? ]*$',
+)
+
+
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    # Selecting a transaction milestone, part, approval or document
+    # property changes the population being counted, even after a comma.
+    r'(?:定金|订金|尾款|首付|付清|已付|预付|付款|发票|二次审批|二次审核|签字页|签章|退回后)|'
+    r'只计(?!算?有效行)|(?:采购员|跟单员|经办人|处理人)(?:为|是|叫)|'
+    r'第[一二三四五六七八九十0-9]+次(?:换版|改版|升版|修订)(?:之|以)?[前后]|'
+    r'\b(?:(?:without|with) (?:any |a )?(?:delays?|signed|signature|attachments?|payment)|'
+    r'(?:first|second|final|additional|another) approval|(?:despite|after) [\w -]{0,18}reminders?|'
+    r'(?:numbers?|codes?|ids?) (?:starting|beginning|ending) (?:in|with)|'
+    r'(?:imported|exported|domestic) (?:materials?|components?|parts?)|'
+    r'(?:drawings?|specifications?|fields?|dimensions?) (?:was |were |is |are )?(?:missing|absent))\b|'
     r'(?:采购|外购).{0,16}(?:按时|如期|准时|付款|支付|开票|都要回复|都要答复|应当回复|最新一批)|'
     r'\b(?:purchases?|purchasing)\b.{0,32}\b(?:on time|payments?|invoices?|(?:the )?(?:new|last|latest) batch)\b|'
     # A person in the reporting frame is allowed. Assignment, authorship
     # and review ownership would require a selector on the rows themselves.
     r'(?:由|交由|分配给|分给|指派给|派给|安排给)(?:我|你|他|她|本人|我们|他们|她们|[\u4e00-\u9fff]{1,4}(?:组|科|部|工|师傅|班长))'
     r'(?:本人|亲自|单独|自己)?(?:的|负责|经手|承办|处理|提交|发起|复核|确认|归档|创建|接收|管)|'
-    r'(?:等|需要|等着|待|请)(?:他|她|本人|[\u4e00-\u9fff]{1,2}(?:工|师傅|经理|组长))(?:亲自|本人|单独)?(?:确认|复核|处理|审批|拍板)|'
+    r'(?:等|需要|等着|待|请)(?!人工(?:复核|确认))(?:他|她|本人|[\u4e00-\u9fff]{1,2}(?:工|师傅|经理|组长))(?:亲自|本人|单独)?(?:确认|复核|处理|审批|拍板)|'
     r'(?<!倒数)第[一二三四五六七八九十0-9]+批(?:的)?(?:物料|零件|料件|备料|采购|外购|任务)|'
     r'(?:有|带|含|包含|没有|不带|不含)(?:了|有)?附件的|'
     r'\b(?:for|of|in|on|from|at) (?:the |this |that )?(?:(?:first|second|third|last|next|drive|power|control|main) )'
@@ -76,6 +100,9 @@ _SUBSET = re.compile(
     r'\b(?:quantity|cost|amount|price|material|drawing|part number|specification|supplier|vendor) (?:column|field)\b|'
     # A state, material family or changed field can restrict a read even
     # without an explicit "only". These arguments have no board equivalent.
+    # Urgency attached to records is a filter. A hurried speaker is not.
+    r'(?:标(?:了|为|记为|成|注为)?|带有?|挂着|设为|属于|列为|只算|只看|筛出)(?:了|为)?[“「]?紧急|'
+    r'紧急[”」]?(?:标志|标记|标签|的|事项|项|采购|任务|备料|物料|条目|记录|待确认)|'
     r'(?:高|低|最高|最低)优先级|加急|紧急件|重点件|标准件|非标件|自制件|通用件|钣金件|'
     r'(?:数量|规格|用量|型号|图号|单价|交期|材质|单位)(?:这)?(?:一?列|字段|项)?'
     r'(?:有过?|发生过?|出现了?)?(?:变化|变动|更改|改动|改了|调整|不同|不一致)(?:过)?的|'
@@ -249,6 +276,7 @@ _UNRESOLVED = re.compile(
 _PART_FAMILY = re.compile(
     r'(?:机加(?:工)?|机械加工|铸造?|锻造?|冲压|钣金|紧固|密封|焊接|注塑|车削|铣削|精密加工)件|'
     r'(?:电气|液压|气动|电子|机械|电器)(?:元件|组件|部件|配件|件)|包装材料|线束采购|'
+    r'(?:轴承|螺栓|阀门|螺母|轴套)(?:还有|有几|有多少|里|的|那几|采购)|'
     r'(?:限|仅列|仅查|只看|只算|只列)(?:于|定)?(?:轴承|螺栓|阀门|螺母|轴套)|'
     r'\b(?:(?:machined|sheet[- ]metal|stamped|moulded|forged|cast|welded) (?:parts?|components?)|'
     r'(?:hydraulic|pneumatic|electrical) (?:fittings?|components?)|'
@@ -279,6 +307,6 @@ def out_of_scope(question: str) -> bool:
     if _PROCUREMENT.search(q) and _PART_FAMILY.search(q):
         return True
     return any(pattern.search(q) for pattern in (
-        _EQUIPMENT, _OTHER_BOARD, _BOARD_PAIR, _NARROW_DIFF, _SECOND_READ,
+        _OTHER_MEASURE, _EQUIPMENT, _OTHER_BOARD, _BOARD_PAIR, _NARROW_DIFF, _SECOND_READ,
         _SUBSET, _TIME_WINDOW, _ELAPSED, _ACTION, _DECISION, _UNRESOLVED,
     ))

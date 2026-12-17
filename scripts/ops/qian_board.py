@@ -321,6 +321,18 @@ def context_clauses(q):
     return q
 
 
+# The board can answer these closed totals with the corresponding
+# exception list. Capture the predicate only after matching every word,
+# so a selector, a second request or a requested field cannot be dropped.
+_PURCHASE_TOTAL = re.compile(
+    r'(?:请|帮我|麻烦)?(?:看一?下|查一?下|告诉我|报一?下)?'
+    r'(?:当前|现在|目前|这单|本单|这个项目)?(?:备料(?:单|表)?(?:里|中|上)?)?'
+    r'(?:采购|外购)(?:这边|那边|项|明细|行)?(?:还|尚)?(?:未|没|没有)'
+    r'(?P<status>回复|回话|答复|回应|反馈|完成|完结|办完|结项|收尾)'
+    r'(?:的)?(?:总数|数量|条数|笔数|项数|行数)(?:查一?下|是多少|有多少|查得到吗|给我看一?下)?[?。 ]*',
+)
+
+
 def read_phrasing(q):
     # Strip only closed, non-filtering lead-ins. In particular, "only"
     # remains a qualifier unless the entire read names one built-in status.
@@ -329,6 +341,10 @@ def read_phrasing(q):
     # A declared activity is context. Imperatives or a second request to
     # contact someone still go through the action checks below.
     q = field_phrasing(context_clauses(q))
+    total = _PURCHASE_TOTAL.fullmatch(q)
+    if total:
+        awaiting_reply = total['status'] in ('回复', '回话', '答复', '回应', '反馈')
+        q = '还有几条采购没回复' if awaiting_reply else '还有几条采购没完成'
     # Colloquial completion predicates must refer to the unqualified
     # purchase list. A material or supplier name makes this rewrite fail.
     if re.search(r'采购|外购|外采', q) and re.search(r'哪些|哪几[件项行条]', q):
@@ -549,7 +565,7 @@ def agreement_read(question, lexicon):
     # A current project reference and standard descriptions of the result
     # are not selectors. Preserve any following names, dates or quantities.
     scope = re.sub(r'整个项目(?=的|里|中|现|有|备料|一共)', '当前项目', q)
-    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有|等着|先后|走到)',
+    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有|等着|先后|走到|留下的|因 ?bom|留有)',
                    '当前项目的', scope)
     scope = re.sub(r'项目(?:例会|周报|日报|概况|简报|复盘)', '汇报', scope)
     scope = re.sub(r'\b(?:my|our|the) project (?=update|report|meeting|review)', '', scope)
@@ -563,9 +579,18 @@ def agreement_read(question, lexicon):
     if re.search(r'\b(?:warehouse|stockroom|storeroom)\b', q):
         scope = re.sub(r'\bhow much of the (?:prep )?work\b', 'how far along', scope)
     scope = re.sub(r'备料范围内|按批(?:次)?计算', '', scope)
+    if BOM.search(q):
+        scope = re.sub(r'项目明细(?=待复核|待复查|要复核|需复核)', '备料明细', scope)
     scope = re.sub(r'\bpart numbers (?=failed to load because their master records)', 'parts ', scope)
     scope = re.sub(r'(?:备料清单|备料单)交给采购了(?=[,。])', '采购手上', scope)
+    # An active-row total already excludes voided rows. Preserve the
+    # full question when deciding which single read it describes.
+    if re.search(r'有效|作废|valid|voided|active', q):
+        scope = re.sub(r'^(?:按最新状态统计|按有效行统计)[, ]|(?:剔掉|剔除|去掉)作废的', '有效', scope)
+        scope = re.sub(r'\bexcluding voided (?:lines|rows)\b', 'active rows', scope)
+    scope = re.sub(r'\btheir (?=(?:part|component) master records?\b)', 'the ', scope)
     if ARCHIVE.search(q) or re.search(r'档案|入档', q):
+        scope = re.sub(r'按批(?:次)?统计', '按批数', scope)
         scope = re.sub(r'前一(?=[张批份次版])', '上一', scope)
         scope = re.sub(r'入档(?=的?(?:批次|记录|快照))', '归档', scope)
         scope = re.sub(r'只要(?=合计数字|合计数|总批数|批次数)', '', scope)
