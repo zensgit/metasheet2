@@ -16,7 +16,7 @@
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="emailResult && !emailResult.memberId" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
     <p v-if="loading" class="loading" role="status">正在读取通讯录…</p>
-    <p v-else-if="readError" role="alert">{{ readError }} <button ref="pageResult" class="secondary" @click="load('page')">重试</button></p>
+    <p v-else-if="readError" role="alert">{{ readError }} <button ref="pageResult" class="secondary" @click="load({ reason: 'page' })">重试</button></p>
     <template v-else>
       <p v-if="!members.length" ref="pageResult" tabindex="-1">没有找到符合条件的成员。</p>
       <template v-else>
@@ -62,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import EmployeePhoneSettings from '../components/directory/EmployeePhoneSettings.vue'
 import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
@@ -103,7 +103,13 @@ const departmentChoice = computed({
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(30)
-const loading = ref(true)
+type DirectoryRead = {
+  reason?: 'refresh' | 'page'
+  result?: EmailResult
+  restore?: EmailEdit
+  focusEmail?: string
+}
+const loading = shallowRef<DirectoryRead | null>({})
 const readError = ref('')
 const canPublish = ref(false)
 const canManagePhone = ref(false)
@@ -114,7 +120,8 @@ const missingReceipt = ref(false)
 const message = ref('')
 type EmailResult = { memberId: string; text: string }
 const emailResult = ref<EmailResult>()
-const saving = ref(false)
+const publishing = ref(false)
+const saving = computed(() => publishing.value || !!loading.value?.result)
 let appliedKeyword = ''
 let generation = 0
 let publication = 0
@@ -149,7 +156,7 @@ function onQuickSearch(event: Event) {
   } else if (editing.value) {
     refreshAfterEdit = true
   } else if (!phoneEdit.value) {
-    void load('refresh')
+    refreshDirectory()
   }
 }
 
@@ -159,26 +166,30 @@ function setEmailButton(id: string, el: unknown) {
   else emailButtons.delete(id)
 }
 
-async function cancelEmail() {
+function cancelEmail() {
   const id = editing.value
   editing.value = ''
-  const refresh = refreshAfterEdit ? load() : null
+  if (refreshAfterEdit) void load({ focusEmail: id })
+  else void focusEmailButton(id, false)
+}
+
+async function focusEmailButton(id: string, afterRefresh: boolean) {
   const { current } = directoryRequest()
-  if (refresh) await refresh
   await nextTick()
   if (!current() || editing.value || quickSearchOpen) return
-  if (refresh && document.activeElement !== document.body) return
+  if (afterRefresh && document.activeElement !== document.body) return
   emailButtons.get(id)?.focus()
 }
 
-async function load(reason?: 'refresh' | 'page', result?: EmailResult, restore?: EmailEdit): Promise<void> {
+async function load(options: DirectoryRead = {}): Promise<void> {
+  const { reason, result, restore, focusEmail } = options
   emailResult.value = undefined
   refreshAfterEdit = false
   generation++
   const { current, assertSession } = directoryRequest()
   // Keep the scroll range while stale contacts are absent from the DOM.
   minHeight.value = reason === 'refresh' && panel.value ? `${panel.value.offsetHeight}px` : ''
-  loading.value = true
+  loading.value = options
   members.value = []
   canPublish.value = canManagePhone.value = false
   phoneEdit.value = null
@@ -198,11 +209,11 @@ async function load(reason?: 'refresh' | 'page', result?: EmailResult, restore?:
     if (department.value && !departments.value.includes(department.value)) {
       department.value = ''
       page.value = 1
-      return load(reason === 'page' ? 'page' : undefined, result, restore)
+      return load({ ...options, reason: reason === 'page' ? 'page' : undefined })
     }
     if (page.value > 1 && !payload.data.items.length) {
       page.value = 1
-      return load(reason === 'page' ? 'page' : undefined, result, restore)
+      return load({ ...options, reason: reason === 'page' ? 'page' : undefined })
     }
     members.value = payload.data.items.map((member: Member) => !quickSearchOpen && validPhone(member.phone) ? member : { ...member, phone: undefined })
     canManagePhone.value = !props.quickSearch && payload.data.canManagePhone === true
@@ -216,13 +227,14 @@ async function load(reason?: 'refresh' | 'page', result?: EmailResult, restore?:
     if (current()) readError.value = '暂时无法读取通讯录。'
   } finally {
     if (current()) {
-      loading.value = false
+      loading.value = null
       if (!quickSearchOpen) minHeight.value = ''
       if (result) {
         const listed = canPublish.value && members.value.some(member => member.id === result.memberId)
         emailResult.value = listed ? result : { memberId: '', text: result.text }
       }
       if (reason === 'page' || result) await focusPageResult(current, !!result)
+      else if (focusEmail) await focusEmailButton(focusEmail, true)
     }
   }
 }
@@ -254,7 +266,7 @@ function phoneSaved() {
 function reloadPreservingEmailEdit() {
   const member = members.value.find(m => m.id === editing.value)
   const restore = member && { id: member.id, workEmail: member.workEmail }
-  void load(undefined, undefined, restore)
+  void load({ restore })
 }
 function search() {
   page.value = 1
@@ -262,7 +274,7 @@ function search() {
   appliedKeyword = keyword.value
   void load()
 }
-function turn(step: number) { page.value += step; void load('page') }
+function turn(step: number) { page.value += step; void load({ reason: 'page' }) }
 async function edit(member: Member, event: Event) {
   const card = (event.currentTarget as HTMLElement).closest('li')
   missingReceipt.value = false
@@ -285,7 +297,7 @@ async function publish(member: Member, event: Event) {
   const submitted = email.value
   const sameDraft = () => current() && editing.value === member.id && panel.value?.contains(editor) && email.value === submitted
   missingReceipt.value = false
-  saving.value = true
+  publishing.value = true
   try {
     const response = await apiFetch('/api/employee-directory/' + encodeURIComponent(member.id) + '/work-email', {
       assertSession, method: 'PUT', body: JSON.stringify({ workEmail: submitted || null, expected: member.workEmail }),
@@ -296,7 +308,7 @@ async function publish(member: Member, event: Event) {
       return
     }
     const text = response.ok ? '工作邮箱已更新。' : response.status === 409 ? '工作邮箱已被修改，请核对最新值。' : '工作邮箱未保存。'
-    await load('refresh', { memberId: member.id, text })
+    void load({ reason: 'refresh', result: { memberId: member.id, text } })
   } catch {
     if (!sameDraft()) return
     missingReceipt.value = true
@@ -306,19 +318,32 @@ async function publish(member: Member, event: Event) {
     warning?.focus({ preventScroll: true })
     if (warning && document.activeElement === warning) editor.scrollIntoView?.({ block: 'center', inline: 'nearest' })
   } finally {
-    if (attempt === publication && owner === session) saving.value = false
+    if (attempt === publication && owner === session) publishing.value = false
   }
 }
+let switchingSession = false
 function syncSession() {
   const next = directorySession()
   if (session === next) return
+  // Storage or location and focus may report the same switch synchronously.
+  switchingSession = true
+  queueMicrotask(() => { switchingSession = false })
   session = next
   departments.value = []
   department.value = keyword.value = email.value = ''
-  saving.value = false
+  publishing.value = false
   search()
 }
-function focused() { syncSession(); if (!quickSearchOpen && !loading.value && !editing.value && !phoneEdit.value) void load('refresh') }
+function focused() {
+  syncSession()
+  if (switchingSession || quickSearchOpen || editing.value || phoneEdit.value) return
+  refreshDirectory()
+}
+
+function refreshDirectory() {
+  // Repeat a pending read with its original paging, feedback and focus targets.
+  void load(loading.value ?? { reason: 'refresh' })
+}
 const unsubscribe = onAuthSessionSwitch(syncSession)
 const stopLocationSync = subscribeToLocationChanges(syncSession)
 onMounted(() => {
