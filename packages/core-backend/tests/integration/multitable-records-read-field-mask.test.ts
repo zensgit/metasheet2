@@ -37,6 +37,17 @@ const FLD_VISIBLE = `fld_mask_visible_${TS}` // never denied — the positive co
 const FLD_SECRET = `fld_mask_secret_${TS}` // denied to USER_ID via field_permissions.visible=false (layer-3 only)
 const FLD_VIEWHIDDEN = `fld_mask_viewhidden_${TS}` // layer-1 only (in view.hidden_field_ids) — value must STAY (display-only)
 const FLD_LINK = `fld_mask_link_${TS}` // link field denied to USER_ID — its summary must be masked too
+const CREATED = `fld_mask_created_${TS}`
+const MODIFIED = `fld_mask_modified_${TS}`
+const CREATOR = `fld_mask_creator_${TS}`
+const EDITOR = `fld_mask_editor_${TS}`
+const AUTHOR_ID = `u_mask_author_${TS}`
+const UNNAMED_ID = `u_mask_unnamed_${TS}`
+const SYSTEM_DATA = {
+  [CREATED]: '2026-01-01T12:00:00.000Z', [MODIFIED]: '2026-01-02T12:00:00.000Z',
+  [CREATOR]: AUTHOR_ID, [EDITOR]: UNNAMED_ID,
+}
+const AUTHOR_SUMMARY = [{ id: AUTHOR_ID, display: 'Sample author' }]
 const REC_ID = `rec_mask_${TS}`
 const VIEW_ID = `view_mask_${TS}` // a view whose hidden_field_ids = [FLD_VIEWHIDDEN] (the layer-1 control)
 const FSHEET_ID = `sheet_mask_foreign_${TS}` // link target sheet
@@ -74,7 +85,33 @@ describeIfDatabase('multitable interactive read-path field mask (#2015, real DB)
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [FLD_SECRET, SHEET_ID, 'Secret', 'number', '{}', 2])
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [FLD_VIEWHIDDEN, SHEET_ID, 'ViewHidden', 'number', '{}', 3])
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [FLD_LINK, SHEET_ID, 'Linked', 'link', JSON.stringify({ foreignSheetId: FSHEET_ID }), 4])
-    await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [REC_ID, SHEET_ID, JSON.stringify({ [FLD_VISIBLE]: VISIBLE_VALUE, [FLD_SECRET]: SECRET_CANARY, [FLD_VIEWHIDDEN]: VIEWHIDDEN_VALUE })])
+    for (const [index, [id, type]] of [
+      [CREATED, 'createdTime'], [MODIFIED, 'modifiedTime'], [CREATOR, 'createdBy'], [EDITOR, 'modifiedBy'],
+    ].entries()) {
+      await q('INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1,$2,$3,$3,$4)', [id, SHEET_ID, type, index + 5])
+    }
+    await q(
+      `INSERT INTO users (id, name, email, password_hash)
+       VALUES ($1, 'Sample author', $2, 'x'), ($3, NULL, $4, 'x')`,
+      [AUTHOR_ID, `${AUTHOR_ID}@example.test`, UNNAMED_ID, `${UNNAMED_ID}@example.test`],
+    )
+    await q(
+      `INSERT INTO meta_records (id, sheet_id, data, version, created_at, updated_at, created_by, modified_by)
+       VALUES ($1,$2,$3::jsonb,1,$4,$5,$6,$7)`,
+      [REC_ID, SHEET_ID, JSON.stringify({ [FLD_VISIBLE]: VISIBLE_VALUE, [FLD_SECRET]: SECRET_CANARY, [FLD_VIEWHIDDEN]: VIEWHIDDEN_VALUE }),
+        SYSTEM_DATA[CREATED], SYSTEM_DATA[MODIFIED], AUTHOR_ID, UNNAMED_ID],
+    )
+    await q(
+      `INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only)
+       VALUES ($1,$2,'user',$4,false,false), ($1,$3,'user',$4,false,false)`,
+      [SHEET_ID, CREATED, CREATOR, USER_ID],
+    )
+    for (const operator of ['isEmpty', 'isNotEmpty']) {
+      await q(
+        `INSERT INTO meta_views (id, sheet_id, name, type, filter_info) VALUES ($1,$2,$3,'grid',$4::jsonb)`,
+        [`${VIEW_ID}_${operator}`, SHEET_ID, operator, JSON.stringify({ conjunction: 'and', conditions: [{ fieldId: CREATOR, operator }] })],
+      )
+    }
     // The real D3c field-read deny gate: subject-scoped, layer-3. USER_ID_2 gets NO row (R5 / R6 control).
     await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)', [SHEET_ID, FLD_SECRET, 'user', USER_ID, false, false])
     await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)', [SHEET_ID, FLD_LINK, 'user', USER_ID, false, false])
@@ -92,12 +129,51 @@ describeIfDatabase('multitable interactive read-path field mask (#2015, real DB)
     await q('DELETE FROM meta_views WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [[SHEET_ID, FSHEET_ID]]).catch(() => {})
+    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[AUTHOR_ID, UNNAMED_ID]])
     await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [[SHEET_ID, FSHEET_ID]]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [[SHEET_ID, FSHEET_ID]]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID]).catch(() => {})
   })
 
   test('sentinel: DATABASE_URL set', () => { expect(process.env.DATABASE_URL).toBeTruthy() })
+
+  test.each([
+    { limit: '', search: '' }, { limit: '1', search: '' },
+    { limit: '', search: String(VISIBLE_VALUE) }, { limit: '1', search: String(VISIBLE_VALUE) },
+  ])('view fills system cells and only names known authors (limit=$limit, search=$search)', async ({ limit, search }) => {
+    testUserId = USER_ID_2
+    const res = await viewReq({ sheetId: SHEET_ID, limit, search }).expect(200)
+    expect(res.body.data.rows).toMatchObject([{ id: REC_ID, data: SYSTEM_DATA }])
+    expect(res.body.data.personSummaries[REC_ID]).toEqual({ [CREATOR]: AUTHOR_SUMMARY })
+  })
+
+  test('record details return the same system values and name-only summaries', async () => {
+    testUserId = USER_ID_2
+    const res = await recordReq(REC_ID, { sheetId: SHEET_ID }).expect(200)
+    expect(res.body.data.record.data).toMatchObject(SYSTEM_DATA)
+    expect(res.body.data.personSummaries).toEqual({ [CREATOR]: AUTHOR_SUMMARY })
+  })
+
+  test('both read paths omit denied system cells and their summaries', async () => {
+    testUserId = USER_ID
+    const view = await viewReq({ sheetId: SHEET_ID }).expect(200)
+    const detail = await recordReq(REC_ID, { sheetId: SHEET_ID }).expect(200)
+    for (const row of [view.body.data.rows[0], detail.body.data.record]) {
+      expect(row.data[MODIFIED]).toBe(SYSTEM_DATA[MODIFIED])
+      expect(row.data).not.toHaveProperty(CREATED)
+      expect(row.data).not.toHaveProperty(CREATOR)
+    }
+    expect(view.body.data.personSummaries?.[REC_ID]?.[CREATOR]).toBeUndefined()
+    expect(detail.body.data.personSummaries?.[CREATOR]).toBeUndefined()
+  })
+
+  test('saved system filters still run on stored data before display values are filled', async () => {
+    testUserId = USER_ID_2
+    const empty = await viewReq({ viewId: `${VIEW_ID}_isEmpty` }).expect(200)
+    const filled = await viewReq({ viewId: `${VIEW_ID}_isNotEmpty` }).expect(200)
+    expect(empty.body.data.rows).toMatchObject([{ id: REC_ID, data: SYSTEM_DATA }])
+    expect(filled.body.data.rows).toEqual([])
+  })
 
   test('R1 (required): GET /view omits a field_permissions-denied value from rows[].data (canary never on the wire)', async () => {
     testUserId = USER_ID; testPerms = ['multitable:read']

@@ -469,7 +469,7 @@
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :group-info="workbench.activeView.value?.groupInfo"
           :view-config="workbench.activeView.value?.config"
-          :link-summaries="grid.linkSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
+          :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :can-create="canCreateRecordByHand" :can-edit="effectiveRowActions.canEdit"
           :can-comment="effectiveRowActions.canComment"
           :comment-presence="commentPresenceState.presenceByRecordId.value"
@@ -482,7 +482,7 @@
           v-else-if="activeViewType === 'gallery'"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
-          :link-summaries="grid.linkSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
+          :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :can-create="canCreateRecordByHand"
           :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :can-comment="effectiveRowActions.canComment"
@@ -497,7 +497,7 @@
           :key="rowsOwnerGeneration"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
-          :link-summaries="grid.linkSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
+          :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :calendar-holidays="calendarHolidays"
           :calendar-holiday-notice="calendarHolidayNotice"
           :can-create="canCreateRecordByHand" :can-edit="effectiveRowActions.canEdit"
@@ -514,7 +514,7 @@
           v-else-if="activeViewType === 'timeline'"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
-          :link-summaries="grid.linkSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
+          :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :can-create="canCreateRecordByHand" :can-edit="effectiveRowActions.canEdit"
           :can-comment="effectiveRowActions.canComment"
           :comment-presence="commentPresenceState.presenceByRecordId.value"
@@ -530,7 +530,7 @@
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
           :group-info="workbench.activeView.value?.groupInfo"
-          :link-summaries="grid.linkSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
+          :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :can-create="canCreateRecordByHand" :can-edit="effectiveRowActions.canEdit"
           @select-record="onSelectRecord" @create-record="onKanbanCreateRecord"
           @patch-dates="onTimelinePatchDates"
@@ -538,6 +538,7 @@
         />
         <MetaHierarchyView
           v-else-if="activeViewType === 'hierarchy'"
+          :person-summaries="grid.personSummaries.value"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
           :can-create="canCreateRecordByHand"
@@ -669,6 +670,7 @@
         :current-user-id="currentUserId"
         :comment-composer-initial-mentions="commentComposerInitialMentions"
         :open-comments="showComments"
+        @comments-visible="onCommentsVisible"
         @close="onCloseDrawer" @delete="onDeleteRecord" @duplicate="onDuplicateRecord(selectedRecordId)" @patch="onDrawerPatch"
         @manual-copy="onManualCopyRecord(selectedRecordId)"
         @bom-relations="onBomRelations"
@@ -1770,6 +1772,16 @@ const formulaSuggestFn = (params: { instruction: string }) =>
   aiShortcut.suggestFormula(workbench.activeSheetId.value, params.instruction)
 
 const showComments = ref(false)
+const commentsVisible = ref(false)
+let pendingCommentRead: { id: string } | { mentions: true } | null = null
+
+function onCommentsVisible(visible: boolean) {
+  commentsVisible.value = visible
+  if (!visible) {
+    showComments.value = false
+    pendingCommentRead = null
+  }
+}
 const selectedCommentFieldId = ref<string | null>(null)
 const selectedReplyCommentId = ref<string | null>(null)
 const selectedEditingCommentId = ref<string | null>(null)
@@ -2958,6 +2970,7 @@ function formatListWithAnd(items: string[]): string {
 }
 
 function resetCommentInteractionState() {
+  pendingCommentRead = null
   selectedCommentFieldId.value = null
   selectedReplyCommentId.value = null
   selectedEditingCommentId.value = null
@@ -3508,7 +3521,7 @@ async function deleteAttachment(attachmentId: string, context?: MetaAttachmentUp
   await reload
 }
 
-async function loadCommentsForRecord(recordId: string, options?: { highlightCommentId?: string | null; markReadCommentId?: string | null }) {
+async function loadCommentsForRecord(recordId: string) {
   if (!workbench.activeSheetId.value) return
   const denial = recordDenials.get(recordId)
   const scope = deepLinkedRecord.value?.id === recordId && deepLinkedRecordCommentsScope.value
@@ -3526,16 +3539,29 @@ async function loadCommentsForRecord(recordId: string, options?: { highlightComm
   // #5795: no mention-roster preload here any more — the composer searches as the user types
   // (searchCommentMentions), so opening a thread issues no term-less candidate request.
   await commentsState.loadComments(scope)
-  if (denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId) return
-  highlightedCommentId.value = options?.highlightCommentId ?? null
-  if (!selectedCommentFieldId.value && options?.highlightCommentId) {
-    const derivedFieldId = resolveCommentThreadFieldId(options.highlightCommentId)
-    if (derivedFieldId) {
-      selectedCommentFieldId.value = derivedFieldId
+  if (denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId
+    || !inspectorOpen.value || scope.containerId !== workbench.activeSheetId.value
+    || commentsState.loading.value || commentsState.error.value) return
+  if (pendingCommentRead && 'mentions' in pendingCommentRead) {
+    const user = currentUserId.value
+    const field = activeCommentFieldId.value
+    if (commentsVisible.value && user && commentsState.comments.value.some(comment =>
+      comment.mentions?.includes(user) && (!field || resolveCommentThreadFieldId(comment.id) === field),
+    )) {
+      pendingCommentRead = null
+      await mentionInboxState.markRead({ spreadsheetId: scope.containerId })
     }
+    return
   }
-  if (options?.markReadCommentId) {
-    await workbench.client.markCommentRead(options.markReadCommentId).catch(() => undefined)
+  const target = highlightedCommentId.value
+  if (!target || !commentsState.comments.value.some(comment => comment.id === target)) return
+  const fieldId = resolveCommentThreadFieldId(target)
+  if (activeCommentFieldId.value && activeCommentFieldId.value !== fieldId) return
+  if (!selectedCommentFieldId.value) selectedCommentFieldId.value = fieldId
+  // The room acknowledgement can supersede the first read. Only consume a visible target once.
+  if (pendingCommentRead?.id === target && commentsVisible.value) {
+    pendingCommentRead = null
+    await workbench.client.markCommentRead(target).catch(() => undefined)
     await commentInboxState.refreshUnreadCount().catch(() => undefined)
   }
 }
@@ -3599,7 +3625,7 @@ async function searchCommentMentions(query: string): Promise<MetaCommentMentionS
 // every one of those callers already threads it through this single function. `select-record` from
 // the grid (plain click/arrow navigation, `openComments` absent) is UNCHANGED — it still only moves
 // the cursor (see `onSelectRecord` below), never this branch.
-async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null; discardConfirmed?: boolean; fromNotification?: boolean }) {
+async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; markMentionsRead?: boolean; targetFieldId?: string | null; discardConfirmed?: boolean; fromNotification?: boolean }) {
   if (recordViewDenied.value) return
   // Every move to another record (the drawer's previous / next, a duplicate, a new record, a deep link, the browser's
   // back / forward) commits the drawer's focused control first, and gives it the focus back after the move, or after
@@ -3639,15 +3665,11 @@ async function selectRecord(recordId: string, opts?: { openComments?: boolean; o
     inspectorOpen.value = true
   }
   commentDraft.value = ''
-  if (!opts?.openComments) {
-    selectedCommentFieldId.value = null
-    selectedReplyCommentId.value = null
-    selectedEditingCommentId.value = null
-  } else {
-    selectedCommentFieldId.value = opts.targetFieldId ?? null
-    selectedReplyCommentId.value = null
-    selectedEditingCommentId.value = null
-  }
+  selectedCommentFieldId.value = opts?.openComments ? opts.targetFieldId ?? null : null
+  selectedReplyCommentId.value = null
+  selectedEditingCommentId.value = null
+  highlightedCommentId.value = opts?.openComments ? opts.highlightCommentId ?? null : null
+  pendingCommentRead = opts?.markReadCommentId ? { id: opts.markReadCommentId } : opts?.markMentionsRead ? { mentions: true } : null
   showComments.value = opts?.openComments === true
   // Comment fetch moved out of the general "cursor moved" path (P12, §1.1/§2 graft table): a
   // closed-panel `select-record` (arrowing/clicking through the grid with the inspector closed)
@@ -3662,10 +3684,7 @@ async function selectRecord(recordId: string, opts?: { openComments?: boolean; o
   // ALREADY-open panel) hits this same branch on every later `select-record`, since `inspectorOpen`
   // stays true until the panel is explicitly closed.
   if (inspectorOpen.value) {
-    await loadCommentsForRecord(recordId, {
-      highlightCommentId: opts?.openComments ? (opts.highlightCommentId ?? null) : null,
-      markReadCommentId: opts?.markReadCommentId ?? null,
-    })
+    await loadCommentsForRecord(recordId)
   }
 }
 
@@ -3689,14 +3708,7 @@ function onMentionChipClick() {
 
 async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string | null; mentionedFieldIds: string[] }) {
   showMentionPopover.value = false
-  await selectRecord(payload.rowId, { openComments: true })
-  if (payload.fieldId) {
-    selectedCommentFieldId.value = payload.fieldId
-    selectedReplyCommentId.value = null
-  }
-  if (workbench.activeSheetId.value) {
-    await mentionInboxState.markRead({ spreadsheetId: workbench.activeSheetId.value })
-  }
+  await selectRecord(payload.rowId, { openComments: true, targetFieldId: payload.fieldId, markMentionsRead: true })
 }
 
 function onToggleSort(fieldId: string) {
@@ -5883,11 +5895,11 @@ function onCloseDrawer() {
 // inspector via its own × already discards a comment draft the same way, `hasRecordScopedDrafts`
 // already includes `hasCommentDraft`, see `confirmDiscardRecordChanges`).
 function onToggleComments() {
-  // #5813 final review: this button is reachable from the Details tab too, and while an edit is open
-  // `showComments` is already true, so the inspector stays on Details — dropping the edited text below
-  // would be invisible there. Ask first (non-empty edit only); on cancel nothing changes at all.
+  // This button also resets an edit from the Details tab. Ask before dropping its draft.
   if (!confirmDiscardCommentEdit()) return
   showComments.value = true
+  highlightedCommentId.value = null
+  pendingCommentRead = null
   selectedCommentFieldId.value = null
   selectedReplyCommentId.value = null
   // #5813 follow-up: ending an active EDIT here must also drop the edited text, as
@@ -5900,30 +5912,22 @@ function onToggleComments() {
 
 function onToggleFieldComments(field: MetaField) {
   if (!selectedRecordId.value) return
+  highlightedCommentId.value = null
+  pendingCommentRead = null
   selectedCommentFieldId.value = field.id
   selectedReplyCommentId.value = null
   selectedEditingCommentId.value = null
   showComments.value = true
   commentDraft.value = ''
-  void loadCommentsForRecord(selectedRecordId.value, {
-    highlightCommentId: highlightedCommentId.value,
-  })
+  void loadCommentsForRecord(selectedRecordId.value)
 }
 
 function onOpenRecordComments(recordId: string) {
-  void selectRecord(recordId, { openComments: true }).then(() => {
-    selectedCommentFieldId.value = null
-    selectedReplyCommentId.value = null
-    selectedEditingCommentId.value = null
-  })
+  void selectRecord(recordId, { openComments: true })
 }
 
 function onOpenGridFieldComments(payload: { recordId: string; fieldId: string }) {
-  void selectRecord(payload.recordId, { openComments: true }).then(() => {
-    selectedCommentFieldId.value = payload.fieldId
-    selectedReplyCommentId.value = null
-    selectedEditingCommentId.value = null
-  })
+  void selectRecord(payload.recordId, { openComments: true, targetFieldId: payload.fieldId })
 }
 
 function onReplyToComment(commentId: string) {
@@ -8023,12 +8027,10 @@ onBeforeUnmount(() => {
 useMultitableCommentRealtime({
   sheetId: computed(() => workbench.activeSheetId.value || undefined),
   selectedRecordId,
-  commentsVisible: showComments,
+  commentsVisible: computed(() => inspectorOpen.value && commentsVisible.value),
   reloadSelectedRecordComments: async () => {
     if (!selectedRecordId.value) return
-    await loadCommentsForRecord(selectedRecordId.value, {
-      highlightCommentId: highlightedCommentId.value,
-    })
+    await loadCommentsForRecord(selectedRecordId.value)
   },
   refreshUnreadCount: async () => {
     await commentInboxState.refreshUnreadCount()

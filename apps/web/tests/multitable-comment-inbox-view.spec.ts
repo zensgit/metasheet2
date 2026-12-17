@@ -158,10 +158,33 @@ describe('MultitableCommentInboxView', () => {
     container = null
   })
 
-  it('renders inbox items, opens multitable, and clears unread state locally', async () => {
+  it('localizes missing inbox authors and keeps supplied names', async () => {
+    const comment = {
+      containerId: 'sheet_ops', targetId: 'rec_1', content: 'Review', createdAt: '2026-04-04T08:00:00.000Z',
+    }
+    const items = [
+      { ...comment, id: 'named', authorId: 'user_named', authorName: 'Reviewer' },
+      { ...comment, id: 'missing', authorId: 'user_missing' },
+    ]
+    apiFetchMock.mockReset()
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { items, total: 2, limit: 50, offset: 0 } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { count: 0 } }))
     app = createApp(MultitableCommentInboxView)
     app.mount(container!)
-    await flushUntil(() => container?.textContent?.includes('Jamie') === true)
+    const authors = () => Array.from(container!.querySelectorAll('.mt-comment-inbox__card-head strong'), el => el.textContent)
+    await flushUntil(() => authors().length === 2)
+    expect(authors()).toEqual(['Reviewer', 'Unknown user'])
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(authors()).toEqual(['Reviewer', '未知用户'])
+    expect(container!.textContent).not.toContain('user_missing')
+  })
+
+  it('opens multitable without marking a comment read before the target has loaded', async () => {
+    app = createApp(MultitableCommentInboxView)
+    app.mount(container!)
+    await flushUntil(() => container?.querySelector('.mt-comment-inbox__stat strong')?.textContent === '1')
+    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('1')
 
     expect(container?.querySelector('h1')?.textContent).toBe('Multitable Comment Inbox')
     expect(container?.textContent).not.toContain('/api/')
@@ -172,9 +195,7 @@ describe('MultitableCommentInboxView', () => {
     // 客户反馈 2026-09-24 #4c follow-up: comment time in the business timezone (Asia/Shanghai default), 24-hour.
     expect(container?.querySelector('.mt-comment-inbox__footer > span')?.textContent?.trim()).toBe('2026-04-04 16:00')
 
-    // G-10 (docket #68): cards render entity display names, name-first (id ?? name fallback pattern
-    // mirrored from the existing authorName ?? authorId). The raw ids are demoted to a `title`
-    // tooltip attribute rather than removed outright.
+    // Entity names appear on the card. Their ids stay available in tooltips.
     expect(container?.textContent).toContain('Base Ops Base')
     expect(container?.textContent).toContain('Sheet Ops Sheet')
     expect(container?.textContent).toContain('View Grid View')
@@ -193,10 +214,7 @@ describe('MultitableCommentInboxView', () => {
 
     const openButton = Array.from(container!.querySelectorAll('button')).find((element) => element.textContent?.includes('Open')) as HTMLButtonElement | undefined
     openButton?.click()
-    await flushUntil(() => (
-      container?.querySelector('.mt-comment-inbox__badge--unread') == null
-      && container?.querySelector('.mt-comment-inbox__stat strong')?.textContent === '0'
-    ))
+    await flushUntil(() => pushSpy.mock.calls.length === 1 && openButton?.textContent?.trim() === 'Open')
 
     expect(pushSpy).toHaveBeenCalledWith({
       name: 'multitable',
@@ -213,8 +231,8 @@ describe('MultitableCommentInboxView', () => {
       },
     })
 
-    expect(container!.querySelector('.mt-comment-inbox__badge--unread')).toBeNull()
-    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('0')
+    expect(container!.querySelector('.mt-comment-inbox__badge--unread')?.textContent).toBe('Unread')
+    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('1')
     expect(apiFetchMock).not.toHaveBeenCalledWith('/api/comments/c1/read', { method: 'POST' })
     expect(ioMock).toHaveBeenCalledTimes(1)
   })

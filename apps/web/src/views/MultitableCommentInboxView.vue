@@ -29,7 +29,7 @@
       <article v-for="item in inbox" :key="item.id" class="mt-comment-inbox__card" :class="{ 'mt-comment-inbox__card--unread': item.unread }">
         <div class="mt-comment-inbox__card-head">
           <div>
-            <strong>{{ item.authorName ?? item.authorId }}</strong>
+            <strong>{{ userNameLabel(item.authorName, item.authorId, isZh) }}</strong>
             <p class="mt-comment-inbox__meta">
               <span v-if="item.baseId" :title="item.baseId">{{ commentLabel('comment.inboxBase', isZh) }} {{ item.baseName ?? item.baseId }}</span>
               <span :title="resolveItemSheetId(item)">{{ commentLabel('comment.inboxSheet', isZh) }} {{ item.sheetName ?? resolveItemSheetId(item) }}</span>
@@ -66,7 +66,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useLocale } from '../composables/useLocale'
-import { commentLabel } from '../shared/comments/utils/meta-comment-labels'
+import { commentLabel, userNameLabel } from '../shared/comments/utils/meta-comment-labels'
 import { useMultitableCommentInbox } from '../multitable/composables/useMultitableCommentInbox'
 import { useMultitableCommentInboxRealtime } from '../multitable/composables/useMultitableCommentInboxRealtime'
 import { multitableClient } from '../multitable/api/client'
@@ -108,15 +108,6 @@ async function onMarkRead(commentId: string) {
   }
 }
 
-function applyLocalReadState(commentId: string) {
-  const wasUnread = inbox.value.find((item) => item.id === commentId)?.unread === true
-  if (!wasUnread) return
-  inbox.value = inbox.value.map((item) => (
-    item.id === commentId ? { ...item, unread: false } : item
-  ))
-  unreadCount.value = inbox.value.filter((item) => item.unread).length
-}
-
 async function onOpen(commentId: string) {
   const item = inbox.value.find((entry) => entry.id === commentId)
   if (!item || openingId.value === commentId) return
@@ -152,9 +143,6 @@ async function onOpen(commentId: string) {
         openComments: 'true',
       },
     })
-    if (item.unread) {
-      applyLocalReadState(item.id)
-    }
   } catch (error: any) {
     const message = error?.message ?? commentLabel('comment.inboxOpenFailed', isZh.value)
     console.warn('[multitable-comment-inbox] open failed', error)

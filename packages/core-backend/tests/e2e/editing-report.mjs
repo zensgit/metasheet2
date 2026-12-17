@@ -10,7 +10,7 @@ const allowedBrowsers = ['chromium', 'firefox', 'webkit']
 const { config, errors, stats, suites } = JSON.parse(readFileSync(join(out, 'results.json'), 'utf8'))
 const expected = {
   'multitable-grid-editing.e2e.spec.ts': 11,
-  'multitable-record-drawer.e2e.spec.ts': 6,
+  'multitable-record-drawer.e2e.spec.ts': 8,
   'multitable-attachments.e2e.spec.ts': 3,
   'multitable-session-switch.e2e.spec.ts': 4,
   'multitable-conflict-recovery.e2e.spec.ts': browser === 'firefox' ? 9 : 7,

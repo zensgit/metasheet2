@@ -349,7 +349,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import type { LinkedRecordSummary, MetaAttachment, MetaCalendarViewConfig, MetaField, MetaRecord, MultitableCommentPresenceSummary } from '../types'
+import type { LinkedRecordSummary, MetaAttachment, MetaCalendarViewConfig, MetaField, MetaRecord, MultitableCommentPresenceSummary, PersonSummary } from '../types'
 import { resolveCalendarViewConfig } from '../utils/view-config'
 import { formatFieldDisplay, viewDateOnlyDayKey, viewDayZone, viewTodayKey } from '../utils/field-display'
 import {
@@ -409,6 +409,7 @@ const props = defineProps<{
   canComment?: boolean
   viewConfig?: Record<string, unknown> | null
   linkSummaries?: Record<string, Record<string, LinkedRecordSummary[]>>
+  personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
   // CalendarEffectiveChip is a widened CalendarHoliday: legacy id/date/name/
   // isWorkingDay still drives the chip text and working/rest class, while
@@ -548,6 +549,9 @@ const eventsByDate = computed(() => {
         field: titleField.value,
         value: row.data[titleField.value.id],
         linkSummaries: props.linkSummaries?.[row.id]?.[titleField.value.id],
+        personSummaries: titleField.value.type === 'createdBy' || titleField.value.type === 'modifiedBy'
+          ? props.personSummaries?.[row.id]?.[titleField.value.id]
+          : undefined,
         attachmentSummaries: props.attachmentSummaries?.[row.id]?.[titleField.value.id],
         isZh: isZh.value,
       })

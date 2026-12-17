@@ -158,6 +158,18 @@ export function commentLabel(key: MetaCommentLabelKey, isZh: boolean): string {
   return isZh ? entry.zh : entry.en
 }
 
+export function userNameLabel(
+  name: string | null | undefined,
+  id: string,
+  isZh: boolean,
+): string {
+  const displayName = name?.trim()
+  if (!displayName || displayName === id || /^\S+@\S+$/.test(displayName)) {
+    return commentLabel('comment.mentionUnknownUser', isZh)
+  }
+  return displayName
+}
+
 export function emptyMessage(
   scopeLabel: string | null | undefined,
   targetFieldId: string | null | undefined,
