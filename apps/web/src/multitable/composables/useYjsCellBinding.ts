@@ -81,6 +81,8 @@ export interface UseYjsCellBindingOptions {
    * MUST continue with REST. `disabled` is emitted once if the flag is off.
    */
   onFallback?: (reason: 'timeout' | 'error' | 'disabled') => void
+  onInvalidChange?: () => void
+  hasInvalidInput?: () => boolean
 }
 
 export interface YjsCellBinding {

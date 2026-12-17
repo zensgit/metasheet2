@@ -155,7 +155,7 @@ function bindingsOf(f: Facts): Record<string, unknown> {
 }
 
 type AuthChecker = (userId: string, recordId: string) => Promise<unknown>
-type FieldWriteChecker = (userId: string, recordId: string, fieldIds: string[]) => Promise<boolean | 'unknown'>
+type FieldWriteChecker = (userId: string, recordId: string, fieldIds: string[], fieldTypes?: Map<string, string>) => Promise<boolean | 'unknown'>
 type WriteInputBuilder = (recordId: string, patch: Record<string, unknown>, actorId: string, all: string[], contributions?: YjsContribution[]) => Promise<Record<string, unknown> | null>
 
 const authCheckerOf = (f: Facts): AuthChecker => compile<AuthChecker>(AUTH_CHECKER_TEXT, bindingsOf(f))
@@ -197,12 +197,19 @@ const MATRIX: Array<[string, Facts, string[], boolean]> = [
 describe('the closures are taken from the start-up code as written', () => {
   it('each closure is found exactly once and has the expected parameters', () => {
     expect(AUTH_CHECKER_TEXT.startsWith('async (userId, recordId) =>')).toBe(true)
-    expect(FIELD_WRITE_CHECKER_TEXT.startsWith('async (userId, recordId, fieldIds) =>')).toBe(true)
+    expect(FIELD_WRITE_CHECKER_TEXT.startsWith('async (userId, recordId, fieldIds, fieldTypes) =>')).toBe(true)
     expect(WRITE_INPUT_BUILDER_TEXT.startsWith('async (recordId, patch, actorId, _allActorIds, contributions) =>')).toBe(true)
   })
 })
 
 describe('fresh field-write check of the start-up code', () => {
+  it('shares the current type of just the fields in this update', async () => {
+    const types = new Map<string, string>()
+    const check = fieldWriteCheckerOf(facts({ fields: [field('f1'), field('day', {}, 'date')] }))
+    expect(await check('u', RECORD, ['day'], types)).toBe(true)
+    expect([...types]).toEqual([['day', 'date']])
+  })
+
   it.each(MATRIX)('%s', async (_label, f, fieldIds, expected) => {
     expect(await fieldWriteCheckerOf(f)('u', RECORD, fieldIds)).toBe(expected)
   })
@@ -348,7 +355,7 @@ describe('the closures of the start-up code behind the real adapter, bridge and 
       adapterOptions: { heldUpdateRetryMs: 20 },
       wiring: {
         authChecker: (userId, recordId) => authCheckerOf(world)(userId, recordId),
-        fieldWriteChecker: (userId, recordId, fieldIds) => fieldWriteCheckerOf(world)(userId, recordId, fieldIds),
+        fieldWriteChecker: fieldWriteCheckerOf(world),
         getWriteInput: (recordId, patch, actorId, all, contributions) => writeInputBuilderOf(world)(recordId, patch, actorId, all, contributions),
       },
     })

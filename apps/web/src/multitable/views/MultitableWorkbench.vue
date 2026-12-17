@@ -1104,6 +1104,7 @@ import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
 import { metaCoreLabel, fieldTypeLabel } from '../utils/meta-core-labels'
 import { onYjsClientOutdated } from '../utils/yjsClientOutdatedNotice'
+import { onYjsInvalidChange } from '../utils/yjsInvalidChangeNotice'
 import { onYjsRecordLocked } from '../utils/yjsRecordLockedNotice'
 import { viewTypeLabel } from '../utils/meta-manager-labels'
 import { useMultitableCapabilities } from '../composables/useMultitableCapabilities'
@@ -6983,6 +6984,7 @@ const workbenchUndo = createWorkbenchUndo({
 })
 let removeWorkbenchUndo: (() => void) | null = null
 let removeYjsClientOutdatedNotice: (() => void) | null = null
+let removeYjsInvalidChangeNotice: (() => void) | null = null
 let removeYjsRecordLockedNotice: (() => void) | null = null
 // The drawer's controls are reused when it shows another record (and the sheet's and view's controls
 // when those change), so a control's history must not outlive what it was typed for: with equal content
@@ -7868,6 +7870,7 @@ onMounted(async () => {
   removeWorkbenchUndo = installWorkbenchUndo(workbenchUndo, { undo: () => grid.undo(), redo: () => grid.redo() })
   // Realtime record editing was refused because this page is older than the server: said once per page load.
   removeYjsClientOutdatedNotice = onYjsClientOutdated(() => showError(metaCoreLabel('yjs.clientOutdated', isZh.value)))
+  removeYjsInvalidChangeNotice = onYjsInvalidChange(() => showError(metaCoreLabel('yjs.invalidChange', isZh.value)))
   removeYjsRecordLockedNotice = onYjsRecordLocked(() => showError(metaCoreLabel('yjs.recordLocked', isZh.value)))
   window.addEventListener('beforeunload', onBeforeUnload)
   syncRailViewportState() // UI-P2-2c: establish narrow/wide state at mount. Runs in onMounted (AFTER the
@@ -7962,6 +7965,8 @@ onBeforeUnmount(() => {
   removeWorkbenchUndo = null
   removeYjsClientOutdatedNotice?.()
   removeYjsClientOutdatedNotice = null
+  removeYjsInvalidChangeNotice?.()
+  removeYjsInvalidChangeNotice = null
   removeYjsRecordLockedNotice?.()
   removeYjsRecordLockedNotice = null
   workbenchAlive = false
