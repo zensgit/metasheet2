@@ -227,7 +227,7 @@ function belongsToDirectorySourcesCatalog(section: number, row: CatalogRow): boo
 // operation only reads directory_integrations, so it never fires the trigger. As with MO-A1a: the addition may be
 // absent (an image that runs before the migration), and when present it must match this digest in full, measured
 // on PostgreSQL 14.
-const ORG_REGISTRY_CATALOG_ADDITIONS = '118f18f72d3781bb294543b0503442b21c471ad1b260f3a3d628b91d1ab5b901'
+const ORG_REGISTRY_CATALOG_ADDITIONS = '7a2ed074c1365f5c6f1ceec09385f76259d59dcfc70e1df889472f12a891f760'
 
 function belongsToOrgRegistryCatalog(section: number, row: CatalogRow): boolean {
   switch (section) {

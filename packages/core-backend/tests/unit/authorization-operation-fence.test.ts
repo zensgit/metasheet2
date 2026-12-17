@@ -410,7 +410,7 @@ describe.each(manifest.snapshots)('MO-A1a directory-sources addition on the meas
 // PostgreSQL 14.24 (see the fixture README). Partitioned apart from MO-A1a: absent is accepted, present must match in
 // full, and each addition is held to its own digest.
 const orgRegistry: { rows: CatalogRow[][] } = JSON.parse(readFileSync(new URL('org-registry-addition.json', fixtureRoot), 'utf8'))
-const ORG_REGISTRY_DIGEST = '118f18f72d3781bb294543b0503442b21c471ad1b260f3a3d628b91d1ab5b901'
+const ORG_REGISTRY_DIGEST = '7a2ed074c1365f5c6f1ceec09385f76259d59dcfc70e1df889472f12a891f760'
 const withOrgRegistry = (rows: CatalogRow[][], addition: CatalogRow[][] = orgRegistry.rows) =>
   rows.map((section, index) => [...section, ...addition[index]])
 const registryRows = () => orgRegistry.rows.flatMap((section, index) => section.map((row, position) => ({ index, position, row })))

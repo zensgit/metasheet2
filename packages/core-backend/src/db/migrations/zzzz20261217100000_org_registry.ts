@@ -162,12 +162,16 @@ END $$`,
   // Both reads take a row lock, so closing an organization or the registry waits for writers that saw it open.
   // The organization row is locked again after registering it: a row another session registered first (ON CONFLICT
   // DO NOTHING) is held the same way, so nothing can close it before this write commits.
+  // Lock order (C.0): switch rows by name, then the organization row. Registering reads `isolation` (through the
+  // latch trigger on orgs) as well as `registry`, so it takes `isolation` first: a switch command that locks every
+  // switch row in name order then never waits on a writer that waits on it.
   `CREATE FUNCTION public.mo_org_autoregister() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE v_status text; v_try int := 0;
 BEGIN
   IF NEW.org_id IS NULL THEN RETURN NEW; END IF;
   SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;
   IF NOT FOUND THEN
+    PERFORM mo.mo_rule_mode('isolation');
     IF mo.mo_rule_mode('registry') = 'closed' THEN
       RAISE EXCEPTION 'organization is not registered'
         USING ERRCODE = '23503', CONSTRAINT = 'org_not_registered';

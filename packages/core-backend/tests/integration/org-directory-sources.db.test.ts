@@ -11,6 +11,9 @@
  *   - named two-session cases: unbind vs manual sync start, two connections of one enterprise starting together,
  *     reclaim vs an insert of the same triple;
  *   - backfill of the seven shapes through the migration's own down/up, and when down is refused.
+ * Later slices share the switch table and hold the sources to the organization registry (MO-A2a): this file asserts
+ * only its own switch row, registers an organization before writing a source row directly, and rolls MO-A2a back
+ * first where it rolls MO-A1a back.
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -19,6 +22,7 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261211120100_org_directory_sources'
+import * as registry from '../../src/db/migrations/zzzz20261217100000_org_registry'
 import { listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
@@ -93,8 +97,8 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
   }, 60_000)
 
   describe('the switch table (B.0)', () => {
-    it('starts with directory_sources in shadow at revision 1 and nothing else', async () => {
-      expect(await q('SELECT rule, mode, revision, changed_by FROM org_isolation_rules ORDER BY rule'))
+    it('starts with directory_sources in shadow at revision 1', async () => {
+      expect(await q(`SELECT rule, mode, revision, changed_by FROM org_isolation_rules WHERE rule = 'directory_sources'`))
         .toEqual([{ rule: 'directory_sources', mode: 'shadow', revision: '1', changed_by: 'migration:mo-a1a' }])
     })
 
@@ -102,7 +106,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       await refused(pool.query(`DELETE FROM org_isolation_rules WHERE rule = 'directory_sources'`), 'org_isolation_rules_no_removal', '23514')
       await refused(pool.query('TRUNCATE org_isolation_rules'), 'org_isolation_rules_no_removal', '23514')
       await refused(pool.query(`UPDATE org_isolation_rules SET rule = 'isolation' WHERE rule = 'directory_sources'`), 'oir_rule_immutable', '23514')
-      await refused(pool.query(`SELECT mo.mo_rule_mode('isolation')`), 'oir_missing', '23514')
+      await refused(pool.query(`SELECT mo.mo_rule_mode('no_such_rule')`), 'oir_missing', '23514')
       await refused(pool.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('directory_sources', 'enforcing', 'x')`), 'org_isolation_rules_pkey', '23505')
       await refused(pool.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('registry', 'shadow', 'x')`), 'oir_rule_mode', '23514')
     })
@@ -128,8 +132,9 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
           await connection(`o-${uid()}`, 'corp-shared', { client }); await connection(`o-${uid()}`, 'corp-shared', { client })
         }, 'enterpriseInSeveralOrganizations'],
         ['oir_sources_empty_key', async client => {
+          const org = await registered(client, `o-${uid()}`)
           await client.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
-            VALUES ($1, 'dingtalk', '  ', 0, 'test', 'test')`, [`o-${uid()}`])
+            VALUES ($1, 'dingtalk', '  ', 0, 'test', 'test')`, [org])
         }, 'emptyEnterpriseKey'],
         ['oir_sources_sync_split', async client => {
           const org = `o-${uid()}`; await connection(org, 'corp-split', { client, sync: true }); await connection(org, 'corp-split', { client, sync: true })
@@ -271,7 +276,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     it('refuses relaxing a rule back to shadow once multi-organization data is latched', async () => {
       await inTransaction(async c => {
         await enforce(c)
-        await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'test')`)
+        await upsertRule(c, 'multi_org_data', 'latched')
         await refused(c.query(`UPDATE org_isolation_rules SET mode = 'shadow' WHERE rule = 'directory_sources'`), 'oir_latched', '23514')
       })
     })
@@ -279,7 +284,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     it('keeps one-way rules one-way (closed, latched, per_org, multi)', async () => {
       for (const [rule, from, to] of [['registry', 'closed', 'open'], ['multi_org_data', 'latched', 'absent'], ['grant_scope', 'per_org', 'global'], ['single_home', 'multi', 'enforcing']]) {
         await inTransaction(async c => {
-          await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ($1, $2, 'test')`, [rule, from])
+          await upsertRule(c, rule, from)
           await refused(c.query(`UPDATE org_isolation_rules SET mode = $2 WHERE rule = $1`, [rule, to]), 'oir_one_way', '23514')
         })
       }
@@ -391,7 +396,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     // Attack round: an empty enterprise key passes in shadow mode and is noted, as enforcing refuses it (ods_empty_key).
     it('notes an empty enterprise key, from a connection and from a direct write', async () => {
       await inTransaction(async c => {
-        const direct = `o-${uid()}`, viaConnection = `o-${uid()}`
+        const direct = await registered(c, `o-${uid()}`), viaConnection = `o-${uid()}`
         const logged = async (org: string) => (await c.query(
           `SELECT rule, tenant_key, detail FROM org_directory_source_shadow_log WHERE org_id = $1 ORDER BY id`, [org])).rows
         await c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
@@ -586,6 +591,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       ]
       for (const [name, setup] of cases) {
         await inTransaction(async c => {
+          await registry.down(kysely(c))
           await c.query(setup)
           await expect(migration.down(kysely(c)), name).rejects.toMatchObject({ code: '55000' })
         })
@@ -600,6 +606,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       ]
       for (const [name, setup] of cases) {
         await inTransaction(async c => {
+          await registry.down(kysely(c))
           await c.query(setup)
           await expect(migration.down(kysely(c)), name).rejects.toMatchObject({ code: '2BP01' })
         })
@@ -609,7 +616,9 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     it('holds connection writes of an older image during the backfill: a connection created meanwhile gets its source', async () => {
       // Start from the schema an older image sees: this slice rolled back (committed).
       const reset = await client()
-      try { await reset.query('BEGIN'); await migration.down(kysely(reset)); await reset.query('COMMIT') } finally { await reset.end() }
+      try {
+        await reset.query('BEGIN'); await registry.down(kysely(reset)); await migration.down(kysely(reset)); await reset.query('COMMIT')
+      } finally { await reset.end() }
       const org = `o-${uid()}`
       const [a, b] = [await client(), await client()]
       try {
@@ -702,6 +711,18 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     return { corp }
   }
 
+  /** MO-A2a holds a source row to the organization registry: register the organization before writing one directly. */
+  async function registered(runner: { query: Pool['query'] }, org: string): Promise<string> {
+    if ((await runner.query(`SELECT to_regclass('public.orgs') IS NOT NULL AS present`)).rows[0].present) {
+      await runner.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test') ON CONFLICT DO NOTHING`, [org])
+    }
+    return org
+  }
+  /** A later slice may already own the rule's row (MO-A2a inserts registry, single_home, isolation, multi_org_data). */
+  function upsertRule(c: Client, rule: string, mode: string) {
+    return c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ($1, $2, 'test')
+      ON CONFLICT (rule) DO UPDATE SET mode = EXCLUDED.mode, changed_by = EXCLUDED.changed_by`, [rule, mode])
+  }
   async function client(): Promise<Client> {
     const c = new Client({ connectionString: url, application_name: 'mo-a1a-race' })
     await c.connect()
