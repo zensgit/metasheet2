@@ -360,14 +360,16 @@ def _fully_recognised(q, vocabulary, lexicon=None):
 # A current-board read has no slots for a team, person, named part or
 # column filter. Check for an unknown noun in an argument position, even
 # if the classifiers and a loose legacy rule all agree on the same label.
-def unknown_argument(question, name, lexicon):
+def unknown_argument(question, name, lexicon, *, context=()):
     if not lexicon or name not in _CONVERSATION:
         return False
     q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
-    vocab = (_FRAME, *_CONVERSATION[name], *_READS[name][1], _DISCOURSE, _EXTRA[name], _SEMANTIC_FRAME, _SPOKEN[name])
+    vocab = (_FRAME, *_CONVERSATION[name], *_READS[name][1], _DISCOURSE, _EXTRA[name], _SEMANTIC_FRAME, _SPOKEN[name], *context)
     for lo, hi in _unrecognised(q, vocab, lexicon):
         gap, left, right = q[lo:hi], q[:lo], q[hi:]
         if re.search(r'[\u4e00-\u9fff]{2,}', gap):
+            if context and re.match(r'(?:件|零件|材料|物料|组件|配件|元件|部件)(?:里|中|有|没|未|还|的|[?,。]|$)', right):
+                return True
             if ((name == 'missing_components' and left.endswith(('哪些', '哪几种', '哪几类'))
                  and re.fullmatch(r'[。?! ]*', right))
                     or (name == 'handoff_status' and re.match(r'这(?:份|张|单|个)', right))
@@ -424,7 +426,7 @@ _CONVERSATION = {
 # particular, "no data" alone does not imply a missing part master.
 _CATALOG = term(
     r'(?:主(?:数据|档案?|记录)|基础档案|零件档案|物料档案|未建档|没建档)',
-    r'(?:part|component|material) master|master records?|catalog entr(?:y|ies)',
+    r'(?:parts?|components?|material) master|master records?|catalog entr(?:y|ies)',
 )
 _PART_ASK = term(
     r'哪些|哪几|哪一?个|列出|列一?下|显示|列表|名单',
@@ -522,3 +524,135 @@ def conversational_read(question: str, lexicon=None, *, extended=False):
         if _fully_recognised(q, vocab, lexicon):
             matches.append(name)
     return matches[0] if len(matches) == 1 else None
+
+
+# In the agreement path the two encoders supply context. The text still
+# has to identify a single supported subject, operation and result shape.
+# A report may contain unrecognised words, but never an unknown argument.
+_READ_SHAPE = term(
+    r'清单|明细|列表|逐条|有哪些|有哪|哪些|哪几|列出|列给|列一?下|挨个|对象|候选|名单|拉一?份|条目|展开|列一遍|这些行|那些行',
+    r'which|list|show|what|where|see|every|items?|entries|lines?|parts?|components?|candidates?|rundown|tasks?',
+)
+_NON_BOARD = term(
+    r'合同|责任人|发我|邮箱|发邮件|催一?下|发给|发到|转给|字段|图号|单价|型号|规格|物料编号|零件编号|'
+    r'原因是什么|为什么|为何|什么原因|什么导致|怎么会|是怎么|哪位|姓名|负责什么|做什么|'
+    r'谁提出|是因为什么|是什么造成|什么关系|是.{0,14}还是|哪条产线|每批|具体内容|'
+    r'档案号|数据字段|缺少资料|今早|昨天|昨晚|上周|这几(?:件|项|笔|个|行)|那几(?:件|项|笔|个|行)|'
+    r'(?:师傅|[\u4e00-\u9fff]工|同事|经理|小组)(?:手里|负责|用的|经手|经办)|'
+    r'(?:拉|取|查|读)不到数据(?:才|导致|所以)|没取到数据(?:才|导致|所以)|'
+    r'只(?:看|算|要(?!合计数字|合计数|总批数|批次数)|查|列|说)|仅(?:看|查|算|限)|筛选|限定|按.{1,6}分组|前几|再(?:刷|拉)一|重新拉|点一?下',
+    r"contracts?|drawings?|fields?|chase|notify|forward|email|send|text me|since (?!the (?:last |latest )?(?:refresh|revision|update)\b)\w+|"
+    r"why|what went wrong|what time|which person|which individual|first batch|last shift|"
+    r"of (?:those|these) (?:lines|items|rows)|when the .{0,22} was|welding line|because loading failed|"
+    r"(?:who|where) (?:in|is) (?:the )?current owner|owner department|responsible for (?:doing|what)|"
+    r"only|except|excluding|yesterday|earlier|specifically|either|assigned|limited|respectively",
+)
+_MORE_THAN_ONE = re.compile(
+    r'也(?:要|说|让|一起|一并|看|列|告诉|报)|两份名单|同时|一并|另外|'
+    r'(?:先|直接)(?:走交接|移交给|放行)|'
+    r'\b(?:both the|and (?:tell|when|whether|count|display|remind|calculate|compare|where|whose)|'
+    r'and the (?:missing|components|parts|items|count|list))\b|'
+    r'顺便|分别|再(?:查|问|说|给|看)|还有(?:多少|哪些).{0,12}(?:又|以及|和)|'
+    r'[?。!] *\S|\. +[a-z]|[;；]|'
+    r'\b(?:also|as well as|along with|and (?:what|how|where|who|which|list|show|give|then))\b',
+)
+_MORE_CLAUSES = re.compile(r'[,。?]|和|还有|以及|\band\b')
+_MASTER_GAP = term(
+    r'缺(?:少|失)?(?:了|的)?(?:零件|物料|部件|子件|件号)?(?:主档|档案|主数据|主记录|记录)|'
+    r'(?:未|没|没有)(?:建立?|建档|录入|登记|建过)|'
+    r'(?:查不到|找不到|没有|没|没找到|查无|不存在|缺失|缺少)(?:对应的?)?(?:零件|部件|物料)?(?:主记录|主档|档案|记录|主数据)|'
+    r'(?:档案|主档|主数据|主记录)(?:里|中)?(?:查不到|缺失|缺了|不存在|没(?:有|这个)|未建)',
+    r"(?:missing|absent|not found|wasn't|weren't|not) (?:from|in) (?:our |the )?"
+    r"(?:(?:parts?|components?|material) )?(?:master|catalog|library)|"
+    r"(?:missing|without|no|lack(?:ing)?) (?:a |the |matching |corresponding )?"
+    r"(?:(?:parts?|components?|material) )?(?:master|catalog)(?: data| records?| entr(?:y|ies))?|"
+    r"(?:master|catalog) (?:records?|entries) (?:are|were) (?:missing|absent)|unregistered|not on file",
+)
+_DIFF_ASK = _either(_DIFF, term(r'比一?下|比一比|差在|差了|差哪|有啥不一样', r'differ(?:s|ed)?|comparison|before and after'))
+_COUNT_ASK = _either(_COUNT, term(r'条目数|几条|多少行|计数|几笔', r'how large|how big'))
+_ASSIGNMENT = term(
+    r'哪个部门|哪一?个组|哪个环节|哪一步|什么部门|当前.{0,8}部门|到哪|谁接|谁负责|交接进度|交接状态|'
+    r'哪边|归谁|哪道|哪一站|谁手里|接手部门|移交进展|(?:现在|目前|现阶段).{0,8}(?:交接|接手|移交)',
+    r"which (?:department|team|step|stage|group)|what (?:department|team|step|stage)|"
+    r"current (?:department|team|step|stage)|department currently|where .{0,30}(?:handoff|hand-off|process)|"
+    r"whose (?:turn|desk)|who (?:is|has) .{0,18}(?:baton|handed|handoff|in charge)",
+)
+
+
+_NARRATIVE = term(
+    r'核对|想看|技术负责人|项目负责人|一眼|产生|积压|当前|投屏|汇报|整理|报错|时候|碰头|会上|成功|'
+    r'相邻|加一起|主数据组|碰个头|部门|近期|反馈|说下|对一?下|进度|资料员',
+    r'briefing|meeting|minutes|standup|stand-up|update|slide|review|retrieval|failures?|traced',
+)
+_RECHECK = term(r'技术复核|重新审核|重新核对', r'revalidation|verification|rechecking')
+
+
+def agreement_candidate(q, lexicon):
+    """Return a candidate only. This function never authorises a read."""
+    if (not lexicon or _NON_BOARD.search(q) or _MORE_THAN_ONE.search(q)
+            or _IMPERATIVE.search(q) or _INVERTED.search(q)):
+        return None
+    def has(pattern):
+        return bool(pattern.search(q))
+
+    archive = has(_ARCHIVE) or has(c.ARCHIVE) or bool(re.search(r'入档|留的档|存的档|档案按批', q))
+    live = has(c.LIVE) or bool(re.search(r'实时|重取|reload.{0,20}floor data', q))
+    count = has(_COUNT_ASK)
+    diff = _DIFF_ASK.search(re.sub(r'\b(?:project|report|weekly|status) update\b', '', q))
+    listing = has(_READ_SHAPE)
+    topics = set()
+    if archive and live:
+        return None
+    if archive:
+        if diff:
+            if re.search(r'几批|多少批|批次?数|批次?总数|总批次?数|'
+                         r'\b(?:how many (?:archive[d]? )?batches|batch count|number of batches)\b', q):
+                return None
+            topics.add('archive_changes')
+        elif count:
+            topics.add('archive_batches')
+    if live and diff:
+        topics.add('live_changes')
+    if (has(_ACTIVE) or re.search(r'现在算在备料|作废的.{0,2}别算', q)) and has(c.ROWS) and count:
+        topics.add('active_rows')
+    if has(_DECISION) and has(_PENDING) and count:
+        topics.add('pending_decisions')
+    if (has(_BOM) and (has(_REVISION) or re.search(r'更了|变动|版本|换了', q))
+            and (has(_REVIEW) or has(_RECHECK)) and (listing or count)):
+        topics.add('bom_review_candidates')
+    if (has(_CATALOG) or has(c.LIBRARY)) and has(_MASTER_GAP) and (listing or has(_PART_ASK)):
+        topics.add('missing_components')
+    if has(_HANDOFF) and has(_ASSIGNMENT):
+        topics.add('handoff_status')
+    if has(c.WAREHOUSE) and has(_STATE_READS['warehouse_status'][1]) and has(_STATUS_ASK):
+        topics.add('warehouse_status')
+    if has(_PURCHASE) and (listing or count):
+        reply = has(_STATE_READS['unanswered_purchases'][1]) or '给信儿' in q
+        remaining = re.search(r'\bpurchasing work left to do\b', q)
+        completion = has(_STATE_READS['unfinished_purchases'][1]) or remaining
+        if reply and completion:
+            return None
+        if reply and has(_STATE_READS['unanswered_purchases'][2]):
+            topics.add('unanswered_purchases')
+        if completion and (remaining or has(_STATE_READS['unfinished_purchases'][2])
+                           or re.search(r'\bopen purchas', q)
+                           or re.search(r'\bstill (?:has|have) to\b', q)):
+            topics.add('unfinished_purchases')
+    if len(topics) != 1:
+        return None
+    name = topics.pop()
+    if len(c.readings(q)) > 1 and _MORE_CLAUSES.search(q):
+        return None
+    context = (_NARRATIVE, _READ_SHAPE)
+    if name == 'missing_components':
+        # The list is of all missing records. An explicit object immediately
+        # after "which" must itself be a generic component or record.
+        if re.search(r'(?:哪些|哪几(?:个|条|项|种|件))(?!(?:零件|物料|料件|子件|组件|部件|主档|个|几|件|料|行|项|条|明细|条目|记录|是|没|查|找|因|缺|[?。 ,]|$))|'
+                     r'\bwhich (?!parts?|items?|components?|entries|records?|lines?|rows?|materials?)', q):
+            return None
+        context += (_LOOKUP_FRAME,)
+    if name == 'bom_review_candidates':
+        context += (_RECHECK,)
+    if unknown_argument(q, name, lexicon, context=context):
+        return None
+    return name

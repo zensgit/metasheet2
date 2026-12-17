@@ -109,3 +109,34 @@ def focus_read(question: str) -> str:
     if '逐行' in frame and not re.search(r'哪(?:几|些)(?:备料)?行', core):
         return question
     return core
+
+
+# Extra frames for classifier agreement only. Each alternative consumes
+# an entire introductory clause. Keep appointments, messages and reports
+# separate from constraints on *which* items a read should return.
+_ROLE = r'(?:项目|技术|设计|生产|工程|采购|仓库|现场|车间|资料)?(?:负责人|组长|主管|经理|同事|班长|师傅|人员|员)'
+_DOCUMENT = r'(?:本周|今天|今日|明天|明日|这次|本次)?(?:项目|备料|现场|工作|生产|交接|交班)?(?:概况|概览|汇报|周报|日报|月报|记录|简报|报告|纪要|报表)'
+_INTRODUCTION = re.compile(
+    r'^(?:(?:昨天|上周|之前|刚才|今天)(?:有人问起|有人问我|没来得及看|开会说过)|'
+    rf'我(?:正|在|正在|要|得)?(?:跟|和|找){_ROLE}(?:对进度|开会|碰个头)|'
+    rf'(?:今天|明天|昨日|上周)?(?:{_DOCUMENT}|开会|汇报)(?:要用|用|时要用)|'
+    rf'我(?:现在|刚|正|得|要|准备|正在|在)?(?:写|填|做|整理|准备|补写|编写|核对)(?:一份|个|这份)?{_DOCUMENT}|'
+    rf'我(?:得|要|准备|正要|去)?(?:回复|答复|汇报给|问问){_ROLE}|'
+    rf'(?:{_ROLE}|仓库|采购|车间|领导)(?:这边|那边)?(?:刚才|刚刚|刚|现在)?(?:想知道|在问|想了解|让我问问|问我|想问下|在核对|等着消息)|'
+    rf'(?:今天|昨天|现在|明天|今日)?(?:{_MEETING}|会议|碰头|开会|会前|开会前|晨会|班会)(?:上|前|时)?'
+    r'(?:我|先|想|要|得|请)?(?:确认下|对一下数字|报个数|提到过|第一项|核对一下|核个数|说一下)|'
+    r"(?:i'm going over (?:yesterday's |the )?(?:meeting |shift )?notes|"
+    r"for (?:our |my |the |today's |tomorrow's |yesterday's )?(?:(?:inventory|design|kickoff|team|project|engineering|weekly|daily|production|shift|status) )?"
+    r'(?:meeting|huddle|stand[ -]?up|briefing|report|review|minutes|update|slides?|notes)|'
+    r"i(?:'m| am) (?:preparing|writing|checking) (?:the |my |our )?(?:handover|report|minutes|briefing)|"
+    r'before we (?:wrap up|start|finish|hand over)))'
+    r'[,.:。] *',
+)
+
+
+def reporting_read(question):
+    """Recognize a read within a report without discarding any free text."""
+    q = _INTRODUCTION.sub('', question, count=1)
+    if not _SUBJECT.search(q):
+        return question
+    return q

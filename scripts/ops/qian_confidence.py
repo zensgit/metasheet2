@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
-from qian_board import state_read
+from qian_board import ReadCandidate, agreement_read, state_read
 from qian_context import focus_read
 from qian_evidence import candidate_allowed, conversational_read, unknown_argument
 from qian_models import model_letters
@@ -25,7 +25,7 @@ class Resolver:
 
     def resolve(self, question, local):
         # Existing scope, mutation, ambiguity and input validation take precedence.
-        if local == 'clarify':
+        if local == 'clarify' or (isinstance(local, ReadCandidate) and not (self.probe and self.lexicon)):
             return Decision('clarify', 'boundary')
         original = question
         question = focus_read(question)
@@ -42,7 +42,15 @@ class Resolver:
                 vote = self.probe.predict(original)
             except (RuntimeError, OSError, ValueError):
                 return Decision('clarify', 'probe_error')
+            if isinstance(local, ReadCandidate):
+                return self._agreement(local.name, match, vote)
             result = self._combine(question, local, match, vote)
+            if (self.lexicon and result.source in ('insufficient', 'argument')
+                    and vote.intent != 'clarify' and local in (None, vote.intent)):
+                candidate = agreement_read(question, self.lexicon)
+                # Never bypass the stronger requirements on a state ballot.
+                if candidate == vote.intent and not state_read(question, self.lexicon):
+                    return self._agreement(candidate, match, vote)
             if result.intent is None:
                 labels, prompt = board_task(original)
                 choices = model_letters(labels, prompt)
@@ -68,6 +76,17 @@ class Resolver:
         candidates = [label for label in CLASSES if candidate_allowed(question, label)]
         if len(candidates) == 1 and match.similarity >= .90 and candidates[0] in (match.intent, match.nearest):
             return Decision(None, 'model')
+        return Decision('clarify', 'insufficient')
+
+    @staticmethod
+    def _agreement(candidate, match, vote):
+        exact = match.intent == candidate and match.similarity >= .86
+        neighbour = (match.intent == 'clarify' and match.nearest == candidate and match.similarity >= .92
+                     and match.support < .55 and match.margin < .20
+                     and vote.support >= .60 and vote.margin >= .30)
+        if (candidate == vote.intent and (exact or neighbour)
+                and vote.support >= .40 and vote.margin >= .12):
+            return Decision(candidate, 'agreement')
         return Decision('clarify', 'insufficient')
 
     def _combine(self, question, local, match, vote):

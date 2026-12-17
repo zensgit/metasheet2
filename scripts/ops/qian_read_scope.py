@@ -6,6 +6,8 @@ import unicodedata
 # An open tab, a previously visited record and the current board are not
 # interchangeable. A modifier may separate "other" from "project".
 _OTHER_BOARD = re.compile(
+    r'(?:所有|全部|每个|多个|不同|其他|其它|别的)(?:在做的|正在做的|在做|进行中的|在手的|已完工的)?项目|'
+    r'\b(?:sister|neighbou?ring|related|parallel) (?:project|job)\b|'
     r'(?:换[到成]?|改问|改查|转到|切到)(?:另|那|下)?一?[个张份台]?(?:单子?|工单|任务单|项目|设备|样机)|'
     r'(?:上一个|之前|前面|先前|刚才?|上次|原来).{0,7}(?:打开|关掉|关闭|点开|离开|切走|看过|查过)的?(?:[这那]一?[张个]?)?(?:项目|单子?|工单)|'
     r'\b(?:other|another|different|previous|next|separate) '
@@ -37,6 +39,13 @@ _SECOND_READ = re.compile(
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    r'(?:我|他|她|我们|他们|本人)(?:负责|经办|处理|管)的(?:部分|范围|那些|那几)|'
+    r'(?:图号|工号|料号|编号|编码|名称)(?:是|为|以).{1,10}(?:开头|结尾|起头|打头)|'
+    r'(?:明早|明天|今晚|下午|后天).{0,10}(?:装配|生产|上线|发货|急用|要用)|'
+    r'\bsince (?:our |the |my )?(?:last |previous )?(?:review|shift|meeting|call|briefing)\b|'
+    r'\b(?:a few|last (?:two|three|four)|first (?:two|three|four)) (?:prep )?(?:rows|lines|items)\b|'
+    r'\b(?:two|three|both|all|several|multiple|these|those) (?:\w+ ){0,2}(?:projects|jobs|work orders)\b|'
+    r'(?:上午|下午|早上|昨天|昨晚|刚才|刚刚)(?:发现|报错|有哪|新增|录入|提交|建档|归档|有几批)|'
     # The handoff records a department, not its individual assignee.
     r'哪一?位(?:同事|员工|负责人|师傅|经办人)|'
     r'(?:我|他|她|本人|同事|师傅|经理|主管)(?:所)?(?:负责|经办|跟进|提交|管)的(?:未决|待|采购|外购|备料|归档|确认)|'
@@ -122,6 +131,10 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:推送给|发提醒|发个提醒|发送提醒|替我补一句|帮我补一句)|'
+    r'\b(?:undo|revert|reverse|roll back|remove) (?:the |all |these |those )?(?:last |latest )?(?:edits?|changes?|update|refresh)|'
+    r'\b(?:and|then|also) (?:confirm|register|update|archive|save|approve|mark) (?:them|it|all|these|those)\b|'
+    r'(?:点一?下|点击|按一?下|帮我|麻烦|替我)(?:现场|实时|现在|数据|给我)?(?:再刷|刷新|重新拉)(?:取|一|[下吧,。!]|$)|'
     r'(?:请|帮我|替我|帮忙|麻烦|给我)(?:现在|再|重新|再重新)(?:取数|拉取|抓取|导入)|'
     r'^(?:(?:can|could|would) you )?(?:please )?(?:register|create|add|import) (?:all |every |the |these |those )|'
     r'(?:把|将|麻烦|帮我|替我|请)[^,。?!]{0,24}快照存(?:入|进)档案|'
@@ -144,6 +157,8 @@ _ACTION = re.compile(
     r'\b(?:move|pass|route|forward|push|hand)\b[^.?!]{0,36}\bto (?:the )?(?:[\w-]+ ){0,3}(?:team|department)\b',
 )
 _DECISION = re.compile(
+    r'(?:有(?:没有)?必要|要不要|该不该|值不值得).{0,10}(?:对比|比较|比一?下|查看|查一?下)|'
+    r'分别(?:在等|等|由|交给|归|属于|是哪)|'
     # Asking for a judgement about doing a review differs from asking
     # which items have already been selected for review.
     r'(?:值不值(?:得)?|有没有必要|有必要|值得|要不要|该不该|是不是应该|是否有必要)'
@@ -168,6 +183,14 @@ _DECISION = re.compile(
 # Handover can be the occasion on which an unspecified issue was discussed.
 # It does not identify that issue, or ask about the handover's current stage.
 _UNRESOLVED = re.compile(
+    # Only current ownership, the latest pair of snapshots and whole-board
+    # queries are available. A reviewer can see candidates, not the reasons.
+    r'(?<!倒数)(?:第[一二三四五六七八九十0-9]+|最初|最早)(?:个|份|次|批|版)(?:归档|快照|存档|档案|相比|比|对比|比较)|'
+    r'(?:归档|快照|存档).{0,24}(?<!倒数)第[一二三四五六七八九十0-9]+(?:份|次|批|版)|'
+    r'(?:上次|之前|上回|原来|当时)(?:的)?(?:交接|移交|接手|经手|接收部门)|'
+    r'\b(?:which (?:person|employee|individual)|for (?:that|this|the specified) (?:part|component|row|item)|'
+    r'(?:first|earliest|original) (?:archived? |saved )?(?:batches|batch|snapshots?|copies|copy)|'
+    r'why .{0,60}(?:review|check|second look|revisit|revalidation))\b|'
     r'分别(?:是|有|多少|给)|是不是(?:还|又)?要(?:再|重新)?(?:接手|交接|移交)|'
     r'^(?:接手|承接|接管)(?:这单|这份备料)的部门[。.]$|'
     r'^(?:采购|外购)这几(?:项|件|行|条)(?:未|没|没有)(?:应答|回复|回音|完成)[。.]$|'
@@ -201,11 +224,28 @@ _UNRESOLVED = re.compile(
 )
 
 
+# A whole-board procurement list cannot be limited to a part family.
+# Keep this independent of where the qualifier appears in the sentence.
+_PART_FAMILY = re.compile(
+    r'(?:机加(?:工)?|机械加工|铸造?|锻造?|冲压|钣金|紧固|密封|焊接|注塑|车削|铣削|精密加工)件|'
+    r'(?:电气|液压|气动|电子|电器)(?:元件|组件|部件|配件)|包装材料|'
+    r'(?:限|仅列|仅查|只看|只算|只列)(?:于|定)?(?:轴承|螺栓|阀门|螺母|轴套)|'
+    r'\b(?:(?:machined|sheet[- ]metal|stamped|moulded|forged|cast|welded) (?:parts?|components?)|'
+    r'(?:hydraulic|pneumatic|electrical) (?:fittings?|components?)|'
+    r'castings?|fasteners?|bearings?|seals?|bolts?|gaskets?)\b',
+)
+_PROCUREMENT = re.compile(
+    r'采购|外购|外采|采买|请购|\b(?:purchas\w*|procurement|buyers?|buying|bought[- ]in)\b',
+)
+
+
 def out_of_scope(question: str) -> bool:
     """Veto unsupported constraints without deciding which read to perform."""
     q = unicodedata.normalize('NFKC', question).casefold().replace('’', "'")
     q = re.sub(r'\s+', ' ', q).strip()
     q = re.sub(r'(?<=[\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])', '', q)
+    if _PROCUREMENT.search(q) and _PART_FAMILY.search(q):
+        return True
     return any(pattern.search(q) for pattern in (
         _OTHER_BOARD, _BOARD_PAIR, _NARROW_DIFF, _SECOND_READ,
         _SUBSET, _TIME_WINDOW, _ELAPSED, _ACTION, _DECISION, _UNRESOLVED,

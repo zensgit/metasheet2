@@ -1,8 +1,9 @@
 """Read-only board suggestions. Match a single subject and predicate before inference."""
 import re
 import unicodedata
+from typing import NamedTuple
 
-from qian_context import focus_read
+from qian_context import focus_read, reporting_read
 from qian_read_scope import out_of_scope
 
 from qian_concepts import (
@@ -525,12 +526,47 @@ def local_board_intent(labels, prompt, *, semantic=False, lexicon=None):
         return intent
     # Only the semantic path can reconsider a syntactically ambiguous
     # read. The original focused text must contain a single complete read.
-    if not _can_reconsider(q):
-        return 'clarify'
     from qian_evidence import conversational_read
-    if conversational_read(q, lexicon) or state_read(q, lexicon):
+    if _can_reconsider(q) and (conversational_read(q, lexicon) or state_read(q, lexicon)):
         return None
-    return 'clarify'
+    proposed = agreement_read(q, lexicon)
+    return ReadCandidate(proposed) if proposed else 'clarify'
+
+
+class ReadCandidate(NamedTuple):
+    """A tentative label cannot be returned as a final local intent."""
+    name: str
+
+
+def agreement_read(question, lexicon):
+    if not lexicon:
+        return None
+    from qian_evidence import agreement_candidate
+    q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
+    if not 0 < len(q) <= 240 or out_of_scope(q):
+        return None
+    q = reporting_read(q)
+    # A current project reference and standard descriptions of the result
+    # are not selectors. Preserve any following names, dates or quantities.
+    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有)',
+                   '当前项目的', q)
+    scope = re.sub(r'项目(?:例会|周报|日报|概况|简报|复盘)', '汇报', scope)
+    scope = re.sub(r'\b(?:my|our|the) project (?=update|report|meeting|review)', '', scope)
+    scope = re.sub(r'\bcan you remind me (?=how many|which|what)', '', scope)
+    scope = re.sub(r'移交给(?=哪个部门|谁|哪一?组)', '移交到', scope)
+    scope = re.sub(r'备料范围内|按批(?:次)?计算', '', scope)
+    scope = re.sub(r'\bpart numbers (?=failed to load because their master records)', 'parts ', scope)
+    scope = re.sub(r'(?:备料清单|备料单)交给采购了(?=[,。])', '采购手上', scope)
+    if ARCHIVE.search(q) or re.search(r'档案|入档', q):
+        scope = re.sub(r'前一(?=[张批份次版])', '上一', scope)
+        scope = re.sub(r'入档(?=的?(?:批次|记录|快照))', '归档', scope)
+        scope = re.sub(r'只要(?=合计数字|合计数|总批数|批次数)', '', scope)
+    if LIVE.search(q) or re.search(r'\blive\b.*\brefresh\b', q):
+        scope = re.sub(r'\b(?:just )?before and (?:just )?after\b', 'comparison', scope)
+        scope = re.sub(r'^i missed the (?=(?:last |latest )?(?:refresh|sync)\b)', '', scope)
+    if not _can_reconsider(scope):
+        return None
+    return agreement_candidate(q, lexicon)
 
 
 def state_read(question, lexicon):
