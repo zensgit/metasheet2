@@ -74,9 +74,10 @@ const CONVERGE: readonly string[] = [
           revision = revision + 1, updated_by = 'migration:case-fold', updated_at = now()
     WHERE provider <> lower(provider) OR tenant_key <> lower(tenant_key)`,
 
-  // 3. Slots of one organization and provider that now collide: renumber them from 0 in their old order.
+  // 3. Slots of one organization and provider that now collide: renumber them from 0 in their old order (equal slots:
+  //    the earlier source first, then the enterprise key — never the random id, so the result does not depend on chance).
   `UPDATE org_directory_sources s SET slot = r.slot, revision = s.revision + 1, updated_by = 'migration:case-fold', updated_at = now()
-     FROM (SELECT id, (row_number() OVER (PARTITION BY org_id, provider ORDER BY slot, created_at, id) - 1)::smallint AS slot
+     FROM (SELECT id, (row_number() OVER (PARTITION BY org_id, provider ORDER BY slot, created_at, tenant_key COLLATE "C", id) - 1)::smallint AS slot
              FROM org_directory_sources
             WHERE state = 'bound' AND (org_id, provider) IN (
                   SELECT org_id, provider FROM org_directory_sources WHERE state = 'bound'
