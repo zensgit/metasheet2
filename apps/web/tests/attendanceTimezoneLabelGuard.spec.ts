@@ -11,6 +11,16 @@ import {
   formatTimezoneOptionLabel,
 } from '../src/views/attendance/attendanceTimezones'
 import { resolveAttendanceWallTime } from '../src/views/attendance/attendanceWallTime'
+import {
+  companyZonePageHint,
+  companyZoneStatusHint,
+  deviceLocalLine,
+  formatAttendanceRowInstant,
+  formatCompanyInstant,
+  formatDeviceInstant,
+  zoneSecondaryLine,
+  zoneSecondaryRangeLine,
+} from '../src/views/attendance/attendanceCompanyZoneDisplay'
 
 const FORBIDDEN = /utc|gmt/i
 
@@ -85,6 +95,28 @@ describe('attendance timezone labels never show the letters UTC or GMT', () => {
       )
       for (const choice of resolveAttendanceWallTime(sample.local, sample.zone).choices) {
         labels.push(choice.offsetLabel)
+      }
+    }
+    // Company-zone display (2026-12-17): every new helper, with each sample as the company zone and
+    // Tokyo / New York / Kathmandu as the other zone, in both locales.
+    for (const sample of cases) {
+      const value = sample.instant.toISOString()
+      for (const other of ['Asia/Tokyo', 'America/New_York', 'Asia/Kathmandu', sample.zone]) {
+        for (const isZh of [true, false]) {
+          const locale = isZh ? 'zh-CN' : 'en-US'
+          labels.push(...[
+            formatCompanyInstant(value, locale, sample.zone),
+            formatDeviceInstant(value, locale, other),
+            zoneSecondaryLine(value, locale, other, sample.zone, isZh, 'request'),
+            zoneSecondaryLine(value, locale, other, sample.zone, isZh, 'destination'),
+            zoneSecondaryRangeLine(value, null, locale, other, sample.zone, isZh),
+            deviceLocalLine(sample.instant, sample.zone, other, isZh),
+            companyZonePageHint(sample.zone, sample.instant, isZh),
+            companyZoneStatusHint(sample.zone, sample.instant, isZh),
+            formatAttendanceRowInstant(value, locale, 'org-a', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
+            formatAttendanceRowInstant(value, locale, 'org-b', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
+          ].filter((label): label is string => typeof label === 'string' && label.length > 0))
+        }
       }
     }
     const fold = resolveAttendanceWallTime('2026-11-01T01:30:00', 'America/New_York')
