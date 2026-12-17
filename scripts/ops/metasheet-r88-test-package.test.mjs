@@ -672,13 +672,14 @@ function yidaFixture(t, appEnvText = 'DATABASE_URL=postgres://file-says@db.inval
   ctx.write(ctx.root, 'docker/app.env', appEnvText)
   // The instance's application environment as PM2 keeps it (pm2_env.env). It differs from app.env on
   // purpose: only the seven keys may ever change, never the running database or other settings.
-  let running = { DATABASE_URL: 'postgres://running@db.invalid/real', PATH: 'C:\\bin', PM2_HOME: 'C:\\pm2', INTEGRATION_YIDA_OWNER_SEND_ENABLED: 'false', OTHER_SWITCH: 'true' }
+  let running = { METASHEET_ONPREM_ENV_FILE: path.join(ctx.root, 'docker/app.env'), DATABASE_URL: 'postgres://running@db.invalid/real', PATH: 'C:\\bin', PM2_HOME: 'C:\\pm2', INTEGRATION_YIDA_OWNER_SEND_ENABLED: 'false', OTHER_SWITCH: 'true' }
   const original = { ...running }
   const restarts = []
   const pm2 = () => JSON.stringify([ctx.instance({ appEnv: running })])
   // PM2 --update-env merges the CLI environment into the instance's; a plain restart keeps it.
   const restart = async ({ env } = {}) => { restarts.push(env ?? null); if (env) running = { ...running, ...env } }
-  const go = (mode, options = {}) => ctx.run(mode, { pm2, restart, yidaPush: true, ...options })
+  const go = (mode, options = {}) => ctx.run(mode, { pm2, restart, yidaPush: true,
+    envFile: mode === 'rollback' || options.yidaPush !== false ? running.METASHEET_ONPREM_ENV_FILE : undefined, ...options })
   const appEnv = () => fs.readFileSync(path.join(ctx.root, 'docker/app.env'), 'utf8')
   const record = backup => JSON.parse(fs.readFileSync(path.join(backup, 'app-env', 'app-env.json'), 'utf8'))
   return { ...ctx, go, appEnv, record, restarts, original, running: () => running, setRunning: value => { running = value } }
@@ -816,7 +817,7 @@ test('if the app.env backup folder cannot be created, nothing on site changes', 
   const ctx = yidaFixture(t)
   const original = ctx.appEnv()
   const plain = await ctx.go('install', { yidaPush: false })
-  await ctx.go('rollback', { yidaPush: false })
+  await ctx.go('rollback', { yidaPush: false, envFile: undefined })
   ctx.restarts.length = 0
   fs.writeFileSync(path.join(plain.backup, 'app-env'), 'not a directory')
   await assert.rejects(ctx.go('install'), /nothing on site was changed/)
@@ -828,7 +829,7 @@ test('if the app.env backup folder cannot be created, nothing on site changes', 
 
 test('the push switches are refused before any write without app.env, a readable PM2 environment or an unchanged backup', async t => {
   const bare = fixture(t)
-  await assert.rejects(bare.run('install', { yidaPush: true }), /Neither app.env nor docker\/app.env exists/)
+  await assert.rejects(bare.run('install', { yidaPush: true }), /absolute --env-file/)
   await assert.rejects(bare.run('rollback', { yidaPush: true }), /applies to check and install only/)
   assert.equal(fs.existsSync(path.join(bare.root, 'output')), false)
 
@@ -1064,6 +1065,7 @@ test('with both app.env files present, the installer writes the root app.env the
   const docker = ctx.appEnv()
   const rootText = '# root\r\nDATABASE_URL=postgres://root-file@db.invalid/m\r\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=false\r\n'
   ctx.write(ctx.root, 'app.env', rootText)
+  ctx.setRunning({ ...ctx.running(), METASHEET_ONPREM_ENV_FILE: path.join(ctx.root, 'app.env') })
   const readRoot = () => fs.readFileSync(path.join(ctx.root, 'app.env'), 'utf8')
   const checked = await ctx.go('check')
   assert.equal(checked.yidaPush.appEnvFile, 'app.env')
@@ -1083,7 +1085,8 @@ test('a backup of one config file is never used for another', async t => {
   const ctx = yidaFixture(t)
   await ctx.go('install')
   const written = ctx.appEnv()
-  // A root app.env appears later: it is now what the start script reads.
+  // The service has since been started against the other file.
+  ctx.setRunning({ ...ctx.running(), METASHEET_ONPREM_ENV_FILE: path.join(ctx.root, 'app.env') })
   ctx.write(ctx.root, 'app.env', 'INTEGRATION_YIDA_OWNER_SEND_ENABLED=false\n')
   await assert.rejects(ctx.go('install'), /effective config file is now app.env but the installer backed up docker\/app.env/)
   await assert.rejects(ctx.go('rollback', { yidaPush: false }), /effective config file is now app.env but the installer backed up docker\/app.env/)
@@ -1148,7 +1151,7 @@ test('on Windows another letter case of a switch in the PM2 record ends with the
   assert.equal(ctx.restarts.length, 2)
   assert.deepEqual(ctx.running(), { ...before, ...allTrue, ...variants })
   // The record's baseline of other keys leaves the casings out (they are switches on Windows).
-  assert.deepEqual(Object.keys(ctx.record(installed.backup).otherKeysBefore), ['DATABASE_URL', 'OTHER_SWITCH', 'PATH', 'PM2_HOME'])
+  assert.deepEqual(Object.keys(ctx.record(installed.backup).otherKeysBefore), ['DATABASE_URL', 'METASHEET_ONPREM_ENV_FILE', 'OTHER_SWITCH', 'PATH', 'PM2_HOME'])
   const rolled = await ctx.go('rollback', { yidaPush: false, caseInsensitive: true })
   assert.equal(rolled.otherSettingsAsBeforeInstall, true)
   const off = Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, ctx.original[key] ?? 'false']))
@@ -1253,4 +1256,55 @@ test('on Linux another letter case is an ordinary other setting and is left exac
   assert.deepEqual(ctx.running(), { ...before, ...allTrue })
   await ctx.go('rollback', { yidaPush: false, caseInsensitive: false })
   assert.equal(ctx.running().integration_yida_owner_send_enabled, 'false')
+})
+
+for (const external of [false, true]) {
+  test('selected ' + (external ? 'external' : 'docker') + ' config survives check, install and rollback with two local files', async t => {
+    const ctx = yidaFixture(t)
+    const original = ctx.appEnv()
+    const other = path.join(ctx.root, 'app.env')
+    const selected = external ? path.join(path.dirname(ctx.root), 'custom file.env') : path.join(ctx.root, 'docker/app.env')
+    fs.writeFileSync(other, original)
+    fs.writeFileSync(selected, original)
+    ctx.setRunning({ ...ctx.running(), METASHEET_ONPREM_ENV_FILE: selected })
+    for (const mode of ['check', 'install']) {
+      for (const envFile of [undefined, other, 'app.env']) await assert.rejects(ctx.go(mode, { envFile }), /--env-file/)
+      const plan = await ctx.go(mode, { dryRun: true })
+      assert.equal(plan.yidaPush.appEnv, selected)
+    }
+    assert.equal(fs.existsSync(path.join(ctx.root, 'output')), false)
+    assert.deepEqual(ctx.restarts, [])
+    const result = await ctx.go('install')
+    assert.equal(result.yidaPush.appEnv, selected)
+    const written = fs.readFileSync(selected, 'utf8')
+    for (const key of YIDA_PUSH_FLAGS) assert.equal(parseEnvText(written)[key], 'true')
+    assert.equal(fs.readFileSync(other, 'utf8'), original)
+    if (external) assert.equal(ctx.appEnv(), original)
+    for (const dryRun of [true, false]) {
+      await assert.rejects(ctx.go('rollback', { yidaPush: false, dryRun, envFile: other }), /--env-file/)
+    }
+    assert.equal(ctx.restarts.length, 1)
+    assert.equal(fs.readFileSync(selected, 'utf8'), written)
+    const preview = await ctx.go('rollback', { yidaPush: false, dryRun: true })
+    assert.equal(preview.appEnv, selected)
+    await ctx.go('rollback', { yidaPush: false })
+    assert.equal(fs.readFileSync(selected, 'utf8'), original)
+    assert.equal(fs.readFileSync(other, 'utf8'), original)
+    assert.equal(ctx.appEnv(), original)
+  })
+}
+
+test('refuse an unbound PM2 service or a changed binding under the lock before writing', async t => {
+  const ctx = yidaFixture(t)
+  const before = ctx.appEnv()
+  const unbound = { ...ctx.running() }
+  delete unbound.METASHEET_ONPREM_ENV_FILE
+  for (const change of [false, true]) {
+    let calls = 0
+    const pm2 = () => JSON.stringify([ctx.instance({ appEnv: change && !calls++ ? ctx.running() : unbound })])
+    await assert.rejects(ctx.go('install', { pm2 }), /Cannot confirm --env-file/)
+    assert.equal(ctx.appEnv(), before)
+    assert.equal(fs.existsSync(path.join(ctx.root, 'output')), false)
+    assert.deepEqual(ctx.restarts, [])
+  }
 })

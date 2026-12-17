@@ -21,11 +21,38 @@ Each package root includes:
 - `DEPLOYMENT.txt` — operator-facing explanation of fresh install vs upgrade.
 - `PACKAGE-METADATA.json` — machine-readable artifact kind and deploy mode.
 
-For upgrades, do not hand-copy selected directories over a running install. Use
-the existing deploy root's apply entrypoint:
+### Windows PowerShell 5.1 (native installation or upgrade)
+
+Use Node.js 20, pnpm 9.15.9, PM2 and an accessible PostgreSQL database. Have the
+locked packages available in the dependency store or via a registry. Use short
+absolute paths. Extract a reference copy in a separate directory for reading.
+**Never extract into RootDir.** For a new site create an empty installation
+directory, create its `docker` folder, and copy only the reference template
+`docker/app.env.multitable-onprem.template` to `docker/app.env`. Finish the
+configuration (section 4). For an upgrade keep the existing backend online
+and use the original configuration. Stop business writes and verify backups.
+
+From the release directory set `$boot` and `$zip` to the matching PS1 sidecar
+and original ZIP, `$root` to the target, `$envFile` to the selected configuration,
+`$port` to its local backend port, and `$plan` to a new file outside the target.
+Use absolute paths. Verify the database fingerprint and all migrations before
+approving the plan. Run the second command only after approval.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $boot -PackageArchive $zip -RootDir $root -EnvFile $envFile -BackendPort $port -PlanMigrations -MigrationPlan $plan
+if ($LASTEXITCODE) { throw 'Planning failed' }
+# After approval, same inputs
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $boot -PackageArchive $zip -RootDir $root -EnvFile $envFile -BackendPort $port -MigrationPlan $plan
+if ($LASTEXITCODE) { throw 'Installation failed' }
+```
+
+Verify both `/health` and `/api/plugins`. The Ubuntu extraction steps below
+apply to Linux/WSL only. For an upgrade with the default configuration, default
+local reverse proxy and a plan-aware installed launcher, the apply step can
+also run from the existing installation directory:
 
 ```bat
-deploy.bat <downloaded-package.zip>
+deploy.bat <downloaded-package.zip> <approved-plan.json>
 ```
 
 On Windows hosts with deep default `%TEMP%` paths, set a short local staging
@@ -36,7 +63,7 @@ short path instead of falling back to the user profile temp directory:
 ```bat
 mkdir C:\ms-tmp 2>NUL
 set "METASHEET_ONPREM_STAGING_ROOT=C:\ms-tmp"
-deploy.bat <downloaded-package.zip>
+deploy.bat <downloaded-package.zip> <approved-plan.json>
 ```
 
 The setting only changes deploy staging/extraction. It does not change the
@@ -87,7 +114,7 @@ sudo apt-get install -y nodejs
 sudo npm install -g pnpm pm2
 ```
 
-## 3) Extract the package
+## 3) Extract the package (Ubuntu only)
 
 ```bash
 sudo mkdir -p /opt/metasheet
@@ -496,9 +523,9 @@ scripts/ops/multitable-onprem-apply-package.sh /opt/releases/metasheet-multitabl
 
 The packaged root now also includes Windows-native wrappers:
 
-- `deploy.bat <package.zip|package.tgz>`: synchronous apply + upgrade
-- `deploy-runXX.bat <package.zip|package.tgz>`: same helper with the packaged run label baked in
-- `deploy-remote.bat <package.zip|package.tgz>`: scheduled-task-friendly remote wrapper that writes `output/logs/deploy-remote.log`; release `584dbc88a` and later run synchronously and propagate `apply exit=N` (older packages used a detached background wrapper)
+- `deploy.bat <package.zip|package.tgz> <approved-plan.json>`: synchronous apply + upgrade
+- `deploy-runXX.bat <package.zip|package.tgz> <approved-plan.json>`: same helper with the packaged run label baked in
+- `deploy-remote.bat <package.zip|package.tgz> <approved-plan.json>`: scheduled-task-friendly remote wrapper that writes `output/logs/deploy-remote.log`; release `584dbc88a` and later run synchronously and propagate `apply exit=N` (older packages used a detached background wrapper)
 - `bootstrap-admin.bat <admin-email> <admin-password> [admin-name]`: create or repair the initial admin user on a pure Windows host
 - `bootstrap-admin-runXX.bat <admin-email> <admin-password> [admin-name]`: same helper with the packaged run label baked in
 
@@ -519,7 +546,7 @@ bootstrap assets instead of the installed launcher:
 powershell -NoProfile -ExecutionPolicy Bypass `
   -File .\metasheet-multitable-onprem-v<version>-<tag>-deploy-bootstrap.ps1 `
   -RootDir C:\path\to\installed\metasheet `
-  -PackageArchive .\metasheet-multitable-onprem-v<version>-<tag>.zip
+  -PackageArchive $zip -EnvFile $envFile -BackendPort $port -MigrationPlan $plan
 ```
 
 The sidecar is generated next to the release `.zip` / `.tgz` files and reuses
@@ -562,7 +589,7 @@ test.
 
 The packaged Windows admin bootstrap helper also avoids `node -e` and writes a short-lived `.cjs` file into the package-local `.tmp/node-bootstrap` directory before invoking Node. This sidesteps the Node v24 + Windows PowerShell type-stripping issue and keeps bundled dependencies such as `bcryptjs` resolvable from the packaged app root.
 
-After `deploy.bat` completes on a fresh Windows-only install, create the first admin with:
+After the approved PowerShell apply completes on a fresh Windows-only install, create the first admin with:
 
 ```bat
 bootstrap-admin.bat admin@your-company.local <StrongPasswordAtLeast12Chars> Administrator
@@ -594,7 +621,7 @@ subsection documents the **scheduled-task** path specifically — the synchronou
    pre-584dbc88a state, the **old** `deploy-remote.bat` is what executes; the
    new wrappers only land as part of that run's copy step. Plan one of:
 
-   - run a single synchronous `deploy.bat <new-package.zip>` from the
+   - run a single synchronous `deploy.bat <new-package.zip> <approved-plan.json>` from the
      installed root first (the new wrappers land, the next scheduled-task
      invocation then uses them), or
    - if that installed first hop is itself too old to stage the new package,

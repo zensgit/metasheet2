@@ -277,7 +277,7 @@ test(`${shellLabel}: upgrade and restart agree on the chosen app.env and all sev
   writeUtf8(selected, toEnv(settings))
   writeUtf8(path.join(fixture.root, 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/root-other' }))
   writeUtf8(path.join(fixture.root, 'docker', 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/docker-other' }))
-  const pm2Env = { ...settings, env: settings, status: 'online' }
+  const pm2Env = { ...settings, env: { ...settings, METASHEET_ONPREM_ENV_FILE: selected }, status: 'online' }
   const running = matchingApp(fixture.root, pm2Env).map((app) => ({ ...app, pid: 1234 }))
   writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(running)) })
 
@@ -482,4 +482,46 @@ test(`${shellLabel}: malformed jlist preserves existing sensitive retirement fal
     /pm2 jlist did not return metasheet-backend; deleting existing pm2 app definition to retire sensitive\/test-only env keys/,
   )
   assert.ok(!run.verbs.includes('restart'))
+})
+
+test('a config-only root plans before PM2 exists, an installed offline backend cannot', t => {
+  const fixture = createFixture(t)
+  const args = ['-VerifyUpgradeConfig']
+  writeUtf8(path.join(fixture.root, 'app.env'), 'DATABASE_URL=synthetic\n')
+  const installed = runStartPm2(fixture, args)
+  assert.notEqual(installed.status, 0)
+  assert.match(installed.output, /PACKAGE_PM2_CONFIG_UNVERIFIED/)
+  const fresh = path.join(fixture.root, 'fresh')
+  writeUtf8(path.join(fresh, 'docker', 'app.env'), 'DATABASE_URL=synthetic\n')
+  const result = runStartPm2({ ...fixture, root: fresh }, args)
+  assert.equal(result.status, 0, result.output)
+  assert.deepEqual(result.verbs, ['jlist'])
+})
+
+test('PM2 rollback accepts only missing YiDa keys reset to literal false, never other drift', { timeout: 120000 }, t => {
+  const fixture = createFixture(t)
+  const selected = path.join(fixture.root, 'docker/app.env')
+  const flags = ['OWNER_SEND', 'MULTI_TARGET', 'SHEET_SOURCE', 'CONNECTION_TEST',
+    'FORM_FIELDS_READ', 'SAVED_CONNECTIONS', 'SETUP_DRAFTS'].map(name => 'INTEGRATION_YIDA_' + name + '_ENABLED')
+  const verify = (file, top, nested = top) => {
+    writeUtf8(selected, Object.entries(file).map(([k, v]) => k + '=' + v).join('\n'))
+    const app = matchingApp(fixture.root, { ...top, status: 'online', env: { ...nested, METASHEET_ONPREM_ENV_FILE: selected } })
+    writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(app)) })
+    return runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig'])
+  }
+  const db = { DATABASE_URL: 'synthetic' }
+  const off = Object.fromEntries(flags.map(key => [key, 'false']))
+  const on = Object.fromEntries(flags.map(key => [key, 'true']))
+  for (const initial of [{}, off, { [flags[1]]: 'false', [flags[2]]: 'true' }]) {
+    for (const [file, live] of [[initial, initial], [on, on], [initial, { ...off, ...initial }]]) {
+      const result = verify({ ...db, ...file }, { ...db, ...live })
+      assert.equal(result.status, 0, result.output)
+    }
+  }
+  for (const drift of [{ [flags[0]]: 'true' }, { [flags[1]]: 'FALSE' }, { [flags[3]]: false },
+    { DATABASE_URL: 'other' }, { PGOPTIONS: 'false' }, { SECRET_PROVIDER: 'false' }]) {
+    const result = verify(db, db, { ...db, ...drift })
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, /PACKAGE_PM2_CONFIG_MISMATCH/)
+  }
 })

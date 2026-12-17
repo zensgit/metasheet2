@@ -14,10 +14,7 @@ $RetiredSensitiveEnvKeys = @(
   'METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED',
   'INTEGRATION_CORE_C6_TEST_FAILURE_INJECTION_JSON'
 )
-$UpgradeConfigKeys = @(
-  'DATABASE_URL',
-  'SECRET_PROVIDER',
-  'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGOPTIONS',
+$YidaSwitchKeys = @(
   'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
   'INTEGRATION_YIDA_MULTI_TARGET_ENABLED',
   'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED',
@@ -26,6 +23,12 @@ $UpgradeConfigKeys = @(
   'INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED',
   'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED'
 )
+
+$UpgradeConfigKeys = @(
+  'DATABASE_URL',
+  'SECRET_PROVIDER',
+  'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGOPTIONS'
+) + $YidaSwitchKeys
 
 function Resolve-RootDirPath {
   param([string]$Candidate)
@@ -403,9 +406,22 @@ function Assert-Pm2UpgradeConfiguration {
     $properties = @($apps[0].pm2_env.PSObject.Properties[$key])
     if ($null -ne $apps[0].pm2_env.env) { $properties += $apps[0].pm2_env.env.PSObject.Properties[$key] }
     $values = @($properties | Where-Object { $null -ne $_ })
+    # PM2 merges --update-env. Rollback can only reset an originally absent switch
+    # to the literal string 'false'. Check BOTH PM2 views, never relax database keys.
+    if ($YidaSwitchKeys -contains $key -and !$envFileKeys.ContainsKey($key) -and $null -eq $fileValue) {
+      if (!@($values | Where-Object { $_.Value -isnot [string] -or $_.Value -cne 'false' }).Count) { continue }
+      throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend"
+    }
     if ((!$values.Count -and $null -ne $fileValue) -or @($values | Where-Object { $_.Value -cne $fileValue }).Count) {
       throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend"
     }
+  }
+  # An older backend may have no binding yet. Every verified new start must publish it.
+  $bound = $apps[0].pm2_env.env.METASHEET_ONPREM_ENV_FILE
+  $top = $apps[0].pm2_env.METASHEET_ONPREM_ENV_FILE
+  if (($RequireOnline -or $null -ne $bound -or $null -ne $top) -and
+      ($bound -ine $envFile -or ($null -ne $top -and $top -ine $envFile))) {
+    throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
   }
   Write-Host '[attendance-onprem-start-pm2] verified database configuration and seven YiDa settings against PM2'
   if ($ReadUpgradeBackendPid) {
@@ -455,6 +471,8 @@ if ($VerifyUpgradeConfig) {
   Assert-Pm2UpgradeConfiguration
   return
 }
+# Override inherited/configured values only after resolving the actual startup file.
+$env:METASHEET_ONPREM_ENV_FILE = (Resolve-Path -LiteralPath $envFile).ProviderPath
 if (-not (Test-Path $ecosystemConfig)) {
   throw "ecosystem.config.cjs not found under $resolvedRoot"
 }

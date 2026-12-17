@@ -63,11 +63,14 @@ asset is still the deployable package. It is not a single binary and it does
 not bundle `node_modules`.
 
 For upgrades, do not hand-copy selected directories over a running install.
-Copy the downloaded archive to the target host and run the apply entrypoint
-from the existing deploy root:
+Use the matching PowerShell sidecar to generate and approve a plan first.
+For a new site follow the Windows quickstart, keeping the reference extraction
+separate from the configuration-only root. For upgrades with the default
+configuration and proxy, a plan-aware installed launcher can apply from the
+existing deploy root:
 
 ```bat
-deploy.bat <downloaded-package.zip>
+deploy.bat <downloaded-package.zip> <approved-plan.json>
 ```
 
 The package root includes `DEPLOYMENT.txt` and `PACKAGE-METADATA.json` so field
@@ -178,9 +181,9 @@ The packaged root now includes a fixed deploy entrypoint for corrective rerolls:
 
 - `bootstrap-admin.bat <admin-email> <admin-password> [admin-name]`
 - `bootstrap-admin-runXX.bat <admin-email> <admin-password> [admin-name]`
-- `deploy.bat <package.zip|package.tgz>`
-- `deploy-runXX.bat <package.zip|package.tgz>`
-- `deploy-remote.bat <package.zip|package.tgz>`
+- `deploy.bat <package.zip|package.tgz> <approved-plan.json>`
+- `deploy-runXX.bat <package.zip|package.tgz> <approved-plan.json>`
+- `deploy-remote.bat <package.zip|package.tgz> <approved-plan.json>`
 
 For Windows Server, these wrappers delegate to `scripts/ops/multitable-onprem-apply-package.ps1`; the `.sh` helper remains available for Linux/WSL flows. The apply helper:
 
@@ -214,4 +217,4 @@ Each child process uses a generated `.cmd` wrapper through `cmd.exe`,
 `.pnpm-store`. The second phase adds `--offline`, so network or registry
 availability cannot change after the live overlay begins.
 
-For a fresh Windows-only install, use `bootstrap-admin.bat` after `deploy.bat` so the customer can create the first admin account without needing bash or WSL.
+For a fresh Windows-only install, use `bootstrap-admin.bat` after the approved PowerShell apply so the customer can create the first admin account without needing bash or WSL.
