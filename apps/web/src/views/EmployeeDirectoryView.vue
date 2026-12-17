@@ -10,7 +10,7 @@
         <option v-for="name in departments" :key="name">{{ name }}</option>
       </select></label>
       <button :disabled="saving">查询</button>
-      <button v-if="canManagePhone" type="button" class="secondary phone-default" :disabled="saving" @click="openPhone()">企业手机号设置</button>
+      <button v-if="canManagePhone" type="button" class="secondary phone-default" :disabled="saving" @click="openPhone($event)">企业手机号设置</button>
     </form>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="emailResult && !emailResult.memberId" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
@@ -44,7 +44,7 @@
             </form>
             <button v-else-if="canPublish" :ref="el => setEmailButton(member.id, el)"
               class="link" :disabled="saving" @click="edit(member, $event)">{{ member.workEmail ? '编辑工作邮箱' : '公布工作邮箱' }}</button>
-            <button v-if="canManagePhone" class="link" :disabled="saving" @click="openPhone(member)">管理手机号</button>
+            <button v-if="canManagePhone" class="link" :disabled="saving" @click="openPhone($event, member)">管理手机号</button>
           </li>
         </ul>
       </template>
@@ -112,7 +112,7 @@ const loading = shallowRef<DirectoryRead | null>({})
 const readError = ref('')
 const canPublish = ref(false)
 const canManagePhone = ref(false)
-const phoneEdit = ref<{ member?: Member; current: () => boolean } | null>(null)
+const phoneEdit = ref<{ opener: HTMLButtonElement; member?: Member; current: () => boolean } | null>(null)
 const editing = ref('')
 const email = ref('')
 const missingReceipt = ref(false)
@@ -247,16 +247,20 @@ async function focusPageResult(current: () => boolean, afterSave = false) {
   el.focus({ preventScroll: true })
   if (document.activeElement === el) el.scrollIntoView?.({ block: afterSave ? 'center' : 'start', inline: 'nearest' })
 }
-function openPhone(member?: Member) {
+function openPhone(event: Event, member?: Member) {
   const { current } = directoryRequest()
   if (!current()) return syncSession()
   message.value = ''
   emailResult.value = undefined
-  phoneEdit.value = { member, current }
+  phoneEdit.value = { opener: event.currentTarget as HTMLButtonElement, member, current }
 }
-function cancelPhoneEdit(stale: boolean) {
+async function cancelPhoneEdit(stale: boolean) {
+  const edit = phoneEdit.value
   phoneEdit.value = null
-  if (stale) reloadPreservingEmailEdit()
+  if (stale) return reloadPreservingEmailEdit()
+  await nextTick()
+  if (!edit?.current() || phoneEdit.value || quickSearchOpen || !edit.opener.isConnected) return
+  if (document.activeElement === document.body) edit.opener.focus()
 }
 function phoneSaved() {
   message.value = '手机号设置已更新。'
