@@ -31,6 +31,10 @@ class CoolingDown(RuntimeError):
     """No upstream request has been made."""
 
 
+class ClassifierUnavailable(RuntimeError):
+    """Local classification failed before a provider vote was allowed."""
+
+
 @lru_cache(maxsize=1)
 def transport_495():
     # Loaded only for 495. Other machines need no Mac keychain.
@@ -214,7 +218,10 @@ class Gateway:
         intent = local_board_intent(labels, prompt, semantic=getattr(self.resolver, 'probe', None) is not None,
                                     lexicon=getattr(self.resolver, 'lexicon', None))
         if self.resolver is not None and (labels is BOARD_LABELS or labels is PURCHASE_LABELS):
-            intent = self.resolver.resolve(board_question(labels, prompt), intent).intent
+            decision = self.resolver.resolve(board_question(labels, prompt), intent)
+            if decision.source in ('index_error', 'probe_error'):
+                raise ClassifierUnavailable()
+            intent = decision.intent
         if intent is not None:
             return self.response(intent, {'prompt_tokens': 0, 'completion_tokens': 0})
 

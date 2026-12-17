@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from qian_confidence import Decision, Resolver
-from qian_models import Gateway
+from qian_models import ClassifierUnavailable, Gateway
 from qian_probe_client import Vote
 from qian_semantics import BOARD_LABELS, board_task
 from qian_vectors import Match
@@ -88,9 +88,10 @@ class Routing(unittest.TestCase):
     def test_unavailable_probe_fails_closed(self):
         self.probe.predict.side_effect = RuntimeError()
         self.assertEqual(self.router.resolve(self.question, self.label), Decision('clarify', 'probe_error'))
-        reply = self.gateway.local_suggestion(*board_task(self.question))
-        self.assertEqual(reply['choices'][0]['message']['content'], 'clarify')
+        with self.assertRaises(ClassifierUnavailable):
+            self.gateway.local_suggestion(*board_task(self.question))
         self.provider.infer.assert_not_called()
+        self.assertEqual(self.gateway.failures, 0)
 
     def test_reference_examples_and_model_files_are_pinned(self):
         script = runpy.run_path(str(Path(__file__).with_name('qian-p51-probe.py')))

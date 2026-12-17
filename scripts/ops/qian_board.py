@@ -528,7 +528,23 @@ def local_board_intent(labels, prompt, *, semantic=False, lexicon=None):
     if not _can_reconsider(q):
         return 'clarify'
     from qian_evidence import conversational_read
-    return None if conversational_read(q, lexicon) else 'clarify'
+    if conversational_read(q, lexicon) or state_read(q, lexicon):
+        return None
+    return 'clarify'
+
+
+def state_read(question, lexicon):
+    """A provider may confirm one complete state query after both local votes."""
+    if not lexicon:
+        return None
+    q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
+    if out_of_scope(q) or not _can_reconsider(q):
+        return None
+    from qian_evidence import conversational_read, unknown_argument
+    label = conversational_read(q, lexicon, extended=True)
+    if label and readings(q) <= {label} and not unknown_argument(q, label, lexicon):
+        return label
+    return None
 
 
 def _can_reconsider(q):
@@ -549,6 +565,10 @@ def _can_reconsider(q):
     unsupported = q
     modifiers = re.sub(r'作废的别算|不算作废的|作废的先?撇开', '有效的', modifiers)
     modifiers = re.sub(r'按(?:当前)?(?:生效|有效)的明细算|按行算(?=[, ])', '按行数', modifiers)
+    # Bind the possessive to the parts themselves. An intervening phrase
+    # could instead name a team, line or project.
+    scope = re.sub(r'\b((?:parts|components) failed (?:to load|the catalog lookup) because )'
+                   r'their (?=(?:master|catalog) (?:records?|entries)\b)', r'\1the ', scope)
     if LIVE.search(q) or ARCHIVE.search(q):
         unsupported = re.sub(r'增减(?:和|或|及)修改(?=[?。 ]|$)', '增减和改动', q)
     if WAREHOUSE.search(q):
@@ -561,7 +581,7 @@ def _can_reconsider(q):
     modifiers = re.sub(r'只要(?=批数|行数|总数)|按(?:现在|当前)?(?:生效|有效)的?行?来?算', '', modifiers)
     if BOM.search(q):
         modifiers = re.sub(r'\bshould (?=go through another (?:review|check))', 'need to ', modifiers)
-        modifiers = re.sub(r'再查(?=一遍)', '复查', modifiers)
+        modifiers = re.sub(r'再查(?=一遍)|(?<=被标出来要)再看', '复查', modifiers)
         modifiers = re.sub(r'(?<!物料)库里(?=根本没登记|没这条记录)', '物料库里', modifiers)
     if LIVE.search(q):
         modifiers = re.sub(r'\bbefore and after\b|\b(?:just )?before (?:the )?(?:live )?refresh\b',
@@ -570,6 +590,8 @@ def _can_reconsider(q):
         modifiers = re.sub(r'^(?:quick check )?before (?:my |the |our |we )?'
                            r'(?:shift ends|call|meeting|review|start the review)[,.] ', '', modifiers)
     if ARCHIVE.search(q):
+        if re.search(r'(?:最新|最近)(?:的)?(?:那|一)?批', q) and DIFF.search(q):
+            unsupported = unsupported.replace('前一批', '上一批')
         modifiers = re.sub(r'归档库里|档案库里', '归档里', modifiers)
         actions = re.sub(r'有(几|多少)批快照存进档案了(?=[?。 ]*$)', r'有\1批快照已存档', actions)
         actions = re.sub(r'\btaken an archive snapshot of\b', 'saved a snapshot of', actions)

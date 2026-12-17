@@ -14,9 +14,11 @@ from time import monotonic
 from qian_semantics import BOARD_LABELS
 
 
-STARTUP_SECONDS = 35.0
+# Cold starts and draining a previous reply have separate, bounded budgets.
+# Neither may extend the deadline of a prediction, including its queue time.
+STARTUP_SECONDS = 50.0
 REQUEST_SECONDS = 2.0
-DRAIN_SECONDS = .75
+DRAIN_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -95,7 +97,8 @@ class ProbeClient:
         self._recovered = threading.Event()
         self._recovered.set()
         self._seq = 0
-        self._closed = False
+        self._closed = threading.Event()
+        self._retiring = None
         self._child = None
         try:
             self._start()
@@ -107,6 +110,9 @@ class ProbeClient:
         atexit.register(self.close)
 
     def _start(self):
+        if self._closed.is_set() or (self._retiring is not None and self._retiring.poll() is None):
+            raise RuntimeError('Probe unavailable')
+        self._retiring = None
         self._startup_deadline = monotonic() + STARTUP_SECONDS
         self._child = subprocess.Popen(
             self._argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -139,7 +145,7 @@ class ProbeClient:
                 except Exception:
                     pass
             self._discard()
-            if not self._closed:
+            if not self._closed.is_set():
                 try:
                     self._start()
                 except Exception:
@@ -174,7 +180,7 @@ class ProbeClient:
         if not self._lock.acquire(timeout=max(0, deadline - monotonic())):
             raise RuntimeError('Probe busy')
         try:
-            if (self._closed or not self._recovered.wait(max(0, deadline - monotonic()))
+            if (not self._recovered.wait(max(0, deadline - monotonic())) or self._closed.is_set()
                     or monotonic() >= deadline):
                 raise RuntimeError('Probe unavailable')
             try:
@@ -202,12 +208,20 @@ class ProbeClient:
             try:
                 child.wait(timeout=.1 if deadline is None else max(0, min(.1, deadline - monotonic())))
             except subprocess.TimeoutExpired:
+                # Never overlap two model processes, even when the OS is slow
+                # to finish a kill. A future request can retry after reaping.
+                self._retiring = child
                 threading.Thread(target=child.wait, daemon=True).start()
 
     def close(self):
+        # A queued prediction may hold the lock waiting for recovery. Signal
+        # shutdown first and wake a blocked pipe reader with EOF. Only the
+        # owning reader or the locked cleanup below may close the descriptors.
+        self._closed.set()
+        child = self._child
+        if child is not None:
+            child.kill()
         with self._lock:
-            if not self._closed:
-                self._closed = True
-                atexit.unregister(self.close)
-                self._recovered.wait()
-                self._discard()
+            atexit.unregister(self.close)
+            self._recovered.wait()
+            self._discard()

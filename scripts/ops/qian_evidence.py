@@ -368,6 +368,11 @@ def unknown_argument(question, name, lexicon):
     for lo, hi in _unrecognised(q, vocab, lexicon):
         gap, left, right = q[lo:hi], q[:lo], q[hi:]
         if re.search(r'[\u4e00-\u9fff]{2,}', gap):
+            if ((name == 'missing_components' and left.endswith(('哪些', '哪几种', '哪几类'))
+                 and re.fullmatch(r'[。?! ]*', right))
+                    or (name == 'handoff_status' and re.match(r'这(?:份|张|单|个)', right))
+                    or re.match(r'(?:材料|料|零件|组件|部件)的(?:有效|在用|备料)', right)):
+                return True
             if name in ('live_changes', 'archive_changes') and re.match(
                     r'(?:件的(?:明细|记录|条目)|[那这](?:一|几)?[行项条]|用的[这那]?部分)', right):
                 return True
@@ -414,7 +419,62 @@ _CONVERSATION = {
 }
 
 
-def conversational_read(question: str, lexicon=None):
+# A compositional read still needs a subject, a predicate and an explicit
+# question. Use these expressions only with the second encoder. In
+# particular, "no data" alone does not imply a missing part master.
+_CATALOG = term(
+    r'(?:主(?:数据|档案?|记录)|基础档案|零件档案|物料档案|未建档|没建档)',
+    r'(?:part|component|material) master|master records?|catalog entr(?:y|ies)',
+)
+_PART_ASK = term(
+    r'哪些|哪几|哪一?个|列出|列一?下|显示|列表|名单',
+    r'which|list|show|identify|what (?:parts?|components?)',
+)
+_RECORD_GAP = term(
+    r'没(?:有)?(?:建|录|登记|创建|维护|找到|匹配|查到)|查无|缺少?|查不到|找不到|未建|未录入|没有(?:主|对应)',
+    r"missing|not (?:on file|found|registered|in)|absent|no (?:matching )?(?:master|record)|without",
+)
+_STATE = {
+    ('missing_components', 0): _CATALOG,
+    ('missing_components', 2): _RECORD_GAP,
+    ('pending_decisions', 2): term(r'(?:确认|未决|待定)(?:的|事项|项)?数|计数', r'how many remain'),
+    ('archive_batches', 0): term(r'(?:进|入)了档|入档|档案(?=里|中|库)', r'archival batches'),
+    ('archive_changes', 0): term(r'(?:存|归|留)的档', r'archival copies'),
+    ('archive_changes', 1): term(r'差在|比一?下', r'comparison|compare'),
+    ('active_rows', 1): term(r'(?:失效|作废)的?行?(?:就|先)?别算', r'(?:excluding|leaving out) voided (?:lines|rows)'),
+    ('active_rows', 2): term(r'计数|总行数', r'line count'),
+    ('unanswered_purchases', 1): term(r'吱声|应答', r'gotten back'),
+    ('unanswered_purchases', 2): term(r'欠着', r'owes? (?:us )?a (?:reply|response)'),
+    ('handoff_status', 1): term(r'(?:承接|接手|接管)(?:这单|这份备料)?的部门', r'which department is the current owner'),
+}
+_STATE_READS = {
+    name: tuple(_either(p, _STATE[name, i]) if (name, i) in _STATE else p
+                for i, p in enumerate(required))
+    for name, required in _CONVERSATION.items()
+}
+_READ_FRAME = term(
+    r'具体|逐条|逐行|逐个|逐项|来一?份|念给我|看一?眼|麻烦|捋一?下|说一?下|看一?下|'
+    r'总共|到底|究竟|拢共|当下|为止|余下|合起来|我想|目前|都有哪些|记着|能看|给我|就好|'
+    r'作出|处在|这边|板上|挂着|挨个|全都|明细表',
+    r"items?|lines?|entries|order|every|current|currently|yet|still|all|whole|entire|tell|us",
+)
+_LOOKUP_FRAME = term(
+    r'(?:取|读|抓|查|拉)(?:数据|数)|拉取|报错|失败|不成功|没取到|取不(?:到|回|了)|取不回来|'
+    r'没取回来|拉不回来|抓不回来|没录上|没建|查无此件|因为|是由|造成|由于|所以|导致|'
+    r'卡在|这步|卡住|提示|档案|主记录|主数据|零件|部件|料件|子件|件',
+    r'master|records?|load(?:ing)?|failed|because|their|catalog|missing|lookup|retriev(?:al|e|ing)',
+)
+
+
+_STATE_CONFLICT = term(
+    r'负责什么|做什么|为什么|什么原因|怎么会|是因为什么|是怎么|什么(?:造成|导致)|'
+    r'是.{0,12}还是|(?:没|未|无法|不)(?:取|拉|读|查)到数据.{0,5}(?:所以|导致|造成)|刚才|刚刚',
+    r'what (?:caused|does)|why|where is|(?:last|first|few|several|two|three) (?:rows|lines)|'
+    r'missing (?:data|fields?|entries|information)|(?:data|fields?|entries) missing',
+)
+
+
+def conversational_read(question: str, lexicon=None, *, extended=False):
     """One typed read, with no unrecognised text or second operation."""
     q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
     if (not 0 < len(q) <= 240 or _IMPERATIVE.search(q) or _INVERTED.search(q)
@@ -434,7 +494,10 @@ def conversational_read(question: str, lexicon=None):
                  r'\b(?:only|except|excluding)\b|\bjust (?!(?:the )?(?:number|valid rows|before|after)\b)', q):
         return None
     matches = []
-    for name, required in _CONVERSATION.items():
+    if extended and (not lexicon or _STATE_CONFLICT.search(q)):
+        return None
+    patterns = _STATE_READS if extended else _CONVERSATION
+    for name, required in patterns.items():
         context = _READS[name][1]
         if not all(p.search(q) for p in required):
             continue
@@ -450,6 +513,12 @@ def conversational_read(question: str, lexicon=None):
         vocab = (_FRAME, *required, *context, _DISCOURSE, _EXTRA[name])
         if lexicon:
             vocab += (_SEMANTIC_FRAME, _SPOKEN[name])
+        if extended:
+            vocab += (_READ_FRAME,)
+            if name == 'missing_components':
+                if not (_CATALOG.search(q) and _RECORD_GAP.search(q) and _PART_ASK.search(q)):
+                    continue
+                vocab += (_LOOKUP_FRAME,)
         if _fully_recognised(q, vocab, lexicon):
             matches.append(name)
     return matches[0] if len(matches) == 1 else None

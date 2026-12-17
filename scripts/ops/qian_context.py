@@ -18,7 +18,9 @@ _ZH_LEAD = re.compile(
     r'项目(?:经理|负责人)在等(?:结果|进度)|项目(?:要|快要|马上)收尾了|'
     r'(?:项目会|碰头会|例会|早会)(?:上)?(?:要|得)(?:说|讲|报)(?:一?下)?(?:变动|进度|备料规模)|'
     r'(?:早班|晚班|夜班|下一班)得接着跟|我(?:刚|开始)?接手跟单了?|'
-    r'我(?:准备|正要|要)(?:挨个|逐个)?催(?:一下)?回复|'
+    r'我(?:去|准备|正要|要)(?:挨个|逐个)?催(?:一下)?(?:回复|回音)|'
+    rf'我(?:给|跟){_SPEAKER}(?:报|说)(?:个|一下)(?:规模|进度)|'
+    r'我(?:好像|可能)?(?:漏记|记错)了?几(?:项|条|件)|'
     rf'我(?:刚|刚刚|才|正|正在|在|要|打算|准备)?(?:做|写|整理|准备)(?:{_REPORT}|{_MEETING})|'
     r'我(?:刚|刚刚|才)?接班了?|我(?:得|要)去交班了?|我(?:来|要)?核?对一?下交接(?:情况|记录)|'
     rf'(?:马上|快|要)?开{_MEETING}了|'
@@ -48,6 +50,8 @@ _EVENT = (
 _EN_LEAD = re.compile(
     rf"^(?:(?:quick check )?before (?:i hand over|(?:the |our ){_EVENT})|"
     r"before i brief (?:the |our )?(?:team|line lead|shift lead)|"
+    rf"i missed (?:the |our )?(?:{_EVENT}|screen share)|"
+    rf"before (?:i|we) (?:give|go over) (?:the |our |my ){_EVENT}|"
     r"i(?:'m| am) (?:sizing the workload|taking over the shift)|"
     rf"(?:quick check )?for (?:my |the |our )?{_EVENT}|"
     rf"(?:i )?need (?:a|one|the) (?:figure|tally|count|number) for (?:my |the |our )?{_EVENT}|"

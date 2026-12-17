@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from qian_board import state_read
 from qian_context import focus_read
 from qian_evidence import candidate_allowed, conversational_read, unknown_argument
 from qian_models import model_letters
@@ -107,6 +108,12 @@ class Resolver:
         if not (exact or nearby):
             return Decision('clarify', 'insufficient')
         candidate, framed = self._candidate(question)
+        if (candidate is None and framed and exact and nearby and self.lexicon
+                and vote.support >= .50 and vote.margin >= .15):
+            # Additional state descriptions need corroboration from the
+            # nearest example and the probe, then a closed provider vote.
+            if state_read(question, self.lexicon) == vote.intent:
+                return Decision(None, 'model')
         if candidate != vote.intent or (framed and not exact):
             return Decision('clarify', 'insufficient')
         # For a framed read, several strong, consistent neighbours can
@@ -131,7 +138,9 @@ class Resolver:
             return 'clarify'
         # Repeat the same deterministic selection after decoding. A model
         # cannot switch to a label from the wider vocabulary.
-        candidate, _ = self._candidate(q)
+        candidate, framed = self._candidate(q)
+        if candidate is None and framed:
+            candidate = state_read(q, self.lexicon)
         return intent if candidate and candidate == intent else 'clarify'
 
 

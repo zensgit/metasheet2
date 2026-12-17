@@ -125,6 +125,26 @@ input()
         self.assertEqual(client.predict('fresh'), probe.Vote('pending_decisions', .8, .6))
         self.spawn.assert_called_once()
 
+    def test_multi_second_stall_expires_the_request_but_keeps_the_warm_process(self):
+        client = self.client(READY + """
+assert json.loads(input()) == [1, 'slow']
+time.sleep(3.4)
+print('[1,"warehouse_status",1,0.5]')
+assert json.loads(input()) == [2, 'fresh']
+print('[2,"pending_decisions",0.8,0.6]')
+input()
+""")
+        self.assertEqual(probe.REQUEST_SECONDS, 2.0)
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, '^Probe unavailable$'):
+            client.predict('slow')
+        self.assertLess(time.monotonic() - started, 2.6)
+        with patch.object(probe, 'REQUEST_SECONDS', .1), self.assertRaises(RuntimeError):
+            client.predict('expired in queue')
+        self.assertTrue(client._recovered.wait(3))
+        self.assertEqual(client.predict('fresh'), probe.Vote('pending_decisions', .8, .6))
+        self.spawn.assert_called_once()
+
     def test_timeout_starts_replacement_without_waiting_for_another_request(self):
         client = self.client(READY + 'input(); time.sleep(5)', ECHO)
         with patch.object(probe, 'REQUEST_SECONDS', .05), patch.object(probe, 'DRAIN_SECONDS', .15):
@@ -183,6 +203,44 @@ input()
         self.assertTrue(client._recovered.is_set())
         self.assertIsNotNone(self.children[0].poll())
         self.spawn.assert_called_once()
+
+    def test_close_interrupts_long_drain_even_with_a_waiting_request(self):
+        client = self.client(READY + 'input(); time.sleep(15)', ECHO)
+        with patch.object(probe, 'REQUEST_SECONDS', .05), self.assertRaises(RuntimeError):
+            client.predict('slow')
+        self.assertFalse(client._recovered.is_set())
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            queued = pool.submit(client.predict, 'queued')
+            limit = time.monotonic() + 1
+            while not client._lock.locked() and time.monotonic() < limit:
+                time.sleep(.005)
+            self.assertTrue(client._lock.locked())
+            started = time.monotonic()
+            client.close()
+            self.assertLess(time.monotonic() - started, 1)
+            with self.assertRaises(RuntimeError):
+                queued.result(timeout=1)
+        self.assertIsNotNone(self.children[0].poll())
+        self.spawn.assert_called_once()
+
+    def test_replacement_waits_until_retiring_process_has_exited(self):
+        client = self.client(READY + 'input(); time.sleep(15)', ECHO)
+        child = self.children[0]
+        # Keep the real child alive until we explicitly release it, emulating
+        # a kill that has not yet taken effect under system pressure.
+        with patch.object(child, 'kill'), patch.object(probe, 'REQUEST_SECONDS', .05), \
+                patch.object(probe, 'DRAIN_SECONDS', .05):
+            with self.assertRaises(RuntimeError):
+                client.predict('slow')
+            self.assertTrue(client._recovered.wait(2))
+            self.assertIsNone(child.poll())
+            with self.assertRaises(RuntimeError):
+                client.predict('not yet')
+            self.spawn.assert_called_once()
+        child.kill()
+        child.wait(timeout=2)
+        self.assertEqual(client.predict('fresh').support, 5)
+        self.assertEqual(self.spawn.call_count, 2)
 
     def test_idle_replacement_keeps_a_timely_greeting_past_the_startup_deadline(self):
         client = self.client(READY + 'input()', 'import time; time.sleep(.2)\n' + ECHO)

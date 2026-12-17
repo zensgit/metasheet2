@@ -23,10 +23,12 @@ def observe(gateway, key, question):
     start = time.monotonic()
     task = board_task(question)
     ready = time.monotonic()
-    reply = gateway.local_suggestion(*task)
-    source = 'local' if reply else 'model'
+    source = 'local'
     try:
-        result = reply or gateway.complete(*task)
+        result = gateway.local_suggestion(*task)
+        if result is None:
+            source = 'model'
+            result = gateway.complete(*task)
         intent = result['choices'][0]['message']['content']
         available = True
     except (RuntimeError, ValueError, OSError, LookupError) as error:

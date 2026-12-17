@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from qian_models import ALIAS, MODEL_FILE, Gateway, adapter
+from qian_models import ALIAS, MODEL_FILE, ClassifierUnavailable, Gateway, adapter
 from qian_semantics import (
     BOARD_LABELS, BOARD_PROMPT, BRIEF_ACTIONS, PURCHASE_LABELS, PURCHASE_PROMPT,
     VIEW_LABELS, checked_intent, inference_prompt, validated_prompt as validate,
@@ -49,7 +49,11 @@ class Handler(BaseHTTPRequestHandler):
             labels, prompt = validated_prompt(json.loads(self.rfile.read(length)))
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return self.respond(400, {'error': 'Unsupported assistant request'})
-        local = gateway.local_suggestion(labels, prompt)
+        try:
+            local = gateway.local_suggestion(labels, prompt)
+        except ClassifierUnavailable:
+            print(time.strftime('%FT%T'), 'board ClassifierUnavailable', flush=True)
+            return self.respond(503, {'error': 'Classifier unavailable'})
         if local is not None:
             print(time.strftime('%FT%T'), 'board local', flush=True)
             return self.respond(200, local)

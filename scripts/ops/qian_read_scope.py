@@ -37,6 +37,11 @@ _SECOND_READ = re.compile(
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    # The handoff records a department, not its individual assignee.
+    r'哪一?位(?:同事|员工|负责人|师傅|经办人)|'
+    r'(?:我|他|她|本人|同事|师傅|经理|主管)(?:所)?(?:负责|经办|跟进|提交|管)的(?:未决|待|采购|外购|备料|归档|确认)|'
+    r'(?:师傅|主管|经理|同事)(?:还|尚)?(?:没|未|待)(?:确认|拍板|决定|答复|完成)的|'
+    r'\bwhich (?:[\w-]+ ){1,3}(?:assemblies|subassemblies|modules) (?:are|have|need)\b|'
     r'(?:小(?!组|队)|老(?!板)|阿)[\u4e00-\u9fff]{1,2}(?:的)?(?:手里|手头|手上|那边|负责|经办|名下|管的)|'
     r'占比|百分比|所占比例|完成率|达成率|\b(?:percentages?|proportion|completion rate)\b|'
     r'(?:等着?|找|让|由|请|归|转给|给)(?:小|老|阿)[\u4e00-\u9fff]{1,2}(?:再|去|来|先|负责)?'
@@ -117,6 +122,8 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:请|帮我|替我|帮忙|麻烦|给我)(?:现在|再|重新|再重新)(?:取数|拉取|抓取|导入)|'
+    r'^(?:(?:can|could|would) you )?(?:please )?(?:register|create|add|import) (?:all |every |the |these |those )|'
     r'(?:把|将|麻烦|帮我|替我|请)[^,。?!]{0,24}快照存(?:入|进)档案|'
     r'(?:把|请|帮忙|帮我|替我|给我|都|全部|直接|批量)[^,。?!]{0,32}'
     r'(?:处理一下|处理掉|处理完|办一下|确认一下|归档一下|存档一下)(?:吧|去|呗|好)?[!。 ]*$|'
@@ -137,6 +144,12 @@ _ACTION = re.compile(
     r'\b(?:move|pass|route|forward|push|hand)\b[^.?!]{0,36}\bto (?:the )?(?:[\w-]+ ){0,3}(?:team|department)\b',
 )
 _DECISION = re.compile(
+    # Asking for a judgement about doing a review differs from asking
+    # which items have already been selected for review.
+    r'(?:值不值(?:得)?|有没有必要|有必要|值得|要不要|该不该|是不是应该|是否有必要)'
+    r'[^,。?!]{0,12}(?:复核|核对|复查|复检|重查|重审|重新检查|再查)(?!的(?:候选|明细|行))|'
+    r'\b(?:worth (?:another |a )?(?:review|recheck|reviewing|rechecking)|'
+    r'^should (?:we|i) (?:really )?(?:review|recheck|double[- ]check))\b|'
     r'(?:帮我|替我|麻烦你?|给我)(?:决定|选择|定一?下|挑选|挑个|安排|确定人选)|'
     r'\b(?:decide|choose|recommend|suggest) (?:who|what|whether|which|how|if|the|a)\b|'
     r'合不合适|(?:最|更|比较|才|适不)合适|更合理|最适合|更适合|妥当|划算|'
@@ -155,6 +168,25 @@ _DECISION = re.compile(
 # Handover can be the occasion on which an unspecified issue was discussed.
 # It does not identify that issue, or ask about the handover's current stage.
 _UNRESOLVED = re.compile(
+    r'分别(?:是|有|多少|给)|是不是(?:还|又)?要(?:再|重新)?(?:接手|交接|移交)|'
+    r'^(?:接手|承接|接管)(?:这单|这份备料)的部门[。.]$|'
+    r'^(?:采购|外购)这几(?:项|件|行|条)(?:未|没|没有)(?:应答|回复|回音|完成)[。.]$|'
+    r'不是(?:已经|刚刚).{0,12}了?吗[,。?]哪还|'
+    r'\b(?:surely no|not missing|not absent|not unanswered|not unfinished)\b|'
+    # The catalog card lists missing records. It cannot diagnose why
+    # a lookup failed or tell which fields are incomplete on a record.
+    r'\bwhy (?:is|are|were|was|does|do|did|would|can|could)\b[^?.!]{0,80}\b(?:master|catalog|records?)\b|'
+    r'(?:取数|拉取|抓取|读取|同步)(?:数据)?(?:报错|失败)(?:是?因为[^,。?!]{0,20}(?:吗|么|[?])|才?没|才?未|卡在)|'
+    r'(?:主档|主记录|主数据)(?:里|中|内)(?:有)?缺(?:少|失)?(?:资料|数据|字段|信息)|'
+    r'(?:主档|主数据|取数|缺档).{0,16}[,。?].{0,6}(?:仓库|交接|接手).{0,12}(?:吗|哪|谁|进度)|'
+    # Missing fields within an existing record and a missing record are
+    # different populations. Never silently invert a negated absence.
+    r'(?:并?不是|并非|并不|不算|不含|除去)(?:那些|这些)?(?:没|未|缺|无)|'
+    r'(?:主档|主记录|主数据)(?:里|中|内|的)(?:还|有)?(?:缺字段|缺数据|字段缺|数据缺)|'
+    r'\b(?:missing|without) (?:data|values?|fields?|information) (?:in|from) '
+    r'(?:(?:the|their) )?(?:master|catalog) (?:records?|entries)\b|'
+    r'\b(?:who|which (?:person|individual)) (?:in|within|from) (?:the |our )?'
+    r'(?:[\w-]+ ){0,3}(?:department|team)\b|'
     # The handoff card can tell the current stage, not reconstruct a log.
     r'(?:交接|移交|流转|经手|转交)[^,。?!]{0,18}(?:从头到尾|历史|全过程|轨迹|路径|明细记录|'
     r'经过|经手过|哪些人|所有人|每一?个?人|每一步|时间线|时间点|何时|几点)|'
