@@ -948,7 +948,7 @@
                 <p class="user-admin__hint">管理员可直接维护姓名和手机号，用于目录推荐绑定与钉钉匹配。</p>
               </div>
             </div>
-            <fieldset class="user-admin__create-grid" aria-label="基础资料" :disabled="userProfileSavePending" :aria-busy="userProfileSavePending">
+            <fieldset class="user-admin__create-grid" aria-label="基础资料" :disabled="userProfileSavePending" :aria-busy="userProfileSavePending" @input="profileFeedback = null">
               <input
                 v-model.trim="profileDraftName"
                 class="user-admin__search"
@@ -992,6 +992,13 @@
               <button class="user-admin__button" type="button" :disabled="busy || userProfileSavePending || !hasProfileDraftChanges" @click="void saveUserProfile()">
                 {{ userProfileSavePending ? '保存中…' : '保存资料' }}
               </button>
+              <span
+                v-if="profileFeedback?.message"
+                data-testid="profile-save-feedback"
+                class="user-admin__row-badge"
+                :class="profileFeedback.saved ? 'user-admin__row-badge--success' : 'user-admin__row-badge--danger'"
+                :role="profileFeedback.saved ? 'status' : 'alert'"
+              >{{ profileFeedback.message }}</span>
             </div>
           </div>
 
@@ -3092,6 +3099,8 @@ const detailReadState = computed(() => detailRead.value && memberTokenCurrent(de
 const profileWrites = useProfileWrites()
 const waitingForProfile = shallowRef<MemberToken | null>(null)
 const waitingForCurrentProfile = computed(() => waitingForProfile.value !== null && memberTokenCurrent(waitingForProfile.value))
+const profileFeedback = shallowRef<{ token: MemberToken; message?: string; saved?: boolean } | null>(null)
+watch([detailOpen, userAccessReadGeneration], () => { profileFeedback.value = null }, { flush: 'sync' })
 const profileSaveToken = shallowRef<MemberToken | null>(null)
 const userProfileSavePending = computed(() => profileSaveToken.value !== null && memberTokenCurrent(profileSaveToken.value))
 
@@ -3324,6 +3333,7 @@ function syncUserNavigationFromLocation(): boolean {
 }
 
 function syncProfileDraftFromAccess(): void {
+  if (profileFeedback.value?.message) profileFeedback.value = null
   detailRead.value = null
   profileDraftName.value = access.value?.user.name || ''
   profileDraftMobile.value = access.value?.user.mobile || ''
@@ -3757,6 +3767,7 @@ function syncInviteSession(): boolean {
   const current = captureInviteSession()
   if (sameInviteSession(inviteSession, current)) return current.headers !== null
   const pending = activeCreate.value
+  profileFeedback.value = null
   inviteSession = current
   templateRevision.value++
   profileOptions.value = { departments: [], positions: [] }
@@ -5827,6 +5838,7 @@ function toggleRoleAssignAdmission(namespace: string, event: Event): void {
 
 async function saveUserProfile(): Promise<void> {
   if (busy.value || userProfileSavePending.value || !access.value || access.value.user.id !== selectedUserId.value) return
+  profileFeedback.value = null
   const input = profileHireDateInput.value
   if (input?.willValidate && !input.validity.valid) {
     input.focus()
@@ -5839,6 +5851,12 @@ async function saveUserProfile(): Promise<void> {
   const current = () => !inviteDisposed && memberTokenCurrent(token) && sameSession()
   const finish = profileWrites.begin(token.userId, sameSession)
   if (!finish) return
+  profileFeedback.value = { token }
+  const showFeedback = (message: string, saved = false) => {
+    if (profileFeedback.value?.token === token && detailOpen.value && current()) {
+      profileFeedback.value = { token, message, saved }
+    }
+  }
   profileSaveToken.value = token
   claimMemberBusy(token)
   // Snapshot the mobile we believed the server held when we rendered the
@@ -5869,9 +5887,11 @@ async function saveUserProfile(): Promise<void> {
           const latestAccess = await fetchUserAccessOrThrow(baselineUserId)
           if (!current()) return
           if (!assignAccessSnapshot(token, latestAccess)) {
+            showFeedback('手机号已变更，请刷新')
             setMemberStatus(token, '用户手机号已被其他操作更新，请刷新后重试', 'error')
             return
           }
+          showFeedback('手机号已变更，请核对')
           const latest = latestAccess.user.mobile ?? null
           const latestLabel = latest === null || latest === '' ? '（空）' : latest
           setMemberStatus(token, `用户手机号已被其他操作更新为 ${latestLabel}，请确认最新值后重新保存`, 'error')
@@ -5880,6 +5900,7 @@ async function saveUserProfile(): Promise<void> {
           // as the "latest" — it would mislead the admin about what the
           // backend currently holds.
           if (!current()) return
+          showFeedback('手机号已变更，请刷新')
           setMemberStatus(token, '用户手机号已被其他操作更新，请刷新后重试', 'error')
         }
         return
@@ -5890,14 +5911,17 @@ async function saveUserProfile(): Promise<void> {
     }
 
     if (!assignAccessSnapshot(token, payload.data as UserAccess)) {
+      showFeedback('请刷新确认保存结果')
       setMemberStatus(token, '更新用户资料失败', 'error')
       return
     }
     await loadUsers(undefined, { ...token, sameSession })
     if (!current()) return
+    showFeedback('资料已保存', true)
     setMemberStatus(token, '用户资料已更新')
   } catch (error) {
     if (!current()) return
+    showFeedback('请刷新确认保存结果')
     setMemberStatus(token, error instanceof Error ? error.message : '更新用户资料失败', 'error')
   } finally {
     finish()

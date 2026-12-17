@@ -1768,6 +1768,7 @@ describe('UserManagementView', () => {
 
   describe('pending member profile saves', () => {
     const job = () => container!.querySelector<HTMLInputElement>('input[placeholder="岗位，可留空"]')!
+    const feedback = () => container!.querySelector('.user-admin__panel--detail-open [data-testid="profile-save-feedback"]')
     const disabledCount = () => job().closest('.user-admin__create-grid')!.querySelectorAll('input:disabled').length
 
     async function edit(name: string, value: string) {
@@ -2037,11 +2038,54 @@ describe('UserManagementView', () => {
       await flushUi(20)
       expect(disabledCount()).toBe(6)
       expect(second.disabled).toBe(true)
+      expect(feedback()).toBeNull()
       expect(job().value).toBe('Second')
       release[1]()
       await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
       expect(disabledCount()).toBe(0)
       expect(job().value).toBe('Second')
+    })
+
+    it('clears the profile receipt on editing or closing the same member', async () => {
+      const save = await edit('Bravo', 'First')
+      save.click()
+      await waitForCondition(() => container!.textContent!.includes('用户资料已更新'))
+      expect(feedback()?.getAttribute('role')).toBe('status')
+      expect(feedback()?.textContent?.trim()).toBe('资料已保存')
+      job().value = 'Second'
+      job().dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(feedback()).toBeNull()
+      save.click()
+      await waitForCondition(() => !!feedback())
+      expect(feedback()?.textContent?.trim()).toBe('资料已保存')
+      container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      await nextTick()
+      await openListedUser(container!, 'Bravo')
+      expect(job().value).toBe('Second')
+      expect(feedback()).toBeNull()
+    })
+
+    it('does not carry a delayed profile receipt into a reopened drawer', async () => {
+      const base = createApiImplementation(callLog)
+      let release!: () => void
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        if (String(input).endsWith('/profile')) await new Promise<void>(resolve => { release = resolve })
+        return base(input, init)
+      })
+      onTestFinished(() => release?.())
+      const save = await edit('Bravo', 'Delayed')
+      save.click()
+      await waitForCondition(() => !!release)
+      container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      await nextTick()
+      await openListedUser(container!, 'Bravo')
+      expect(disabledCount()).toBe(6)
+      release()
+      await waitForCondition(() => disabledCount() === 0)
+      expect(job().value).toBe('Delayed')
+      expect(feedback()).toBeNull()
+      expect(callLog.filter(url => url.endsWith('/profile'))).toHaveLength(1)
     })
 
     it('restores the draft after failure and keeps it locked through the retry readback', async () => {
@@ -2052,6 +2096,8 @@ describe('UserManagementView', () => {
       expect(disabledCount()).toBe(0)
       expect(job().value).toBe('Retry')
       expect(save.disabled).toBe(false)
+      expect(feedback()?.getAttribute('role')).toBe('alert')
+      expect(feedback()?.textContent?.trim()).toBe('请刷新确认保存结果')
 
       const base = createApiImplementation(callLog)
       let release: (() => void) | undefined
@@ -2064,10 +2110,12 @@ describe('UserManagementView', () => {
       save.click()
       await waitForCondition(() => !!release)
       expect(disabledCount()).toBe(6)
+      expect(feedback()).toBeNull()
       release!()
       await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
       expect(disabledCount()).toBe(0)
       expect(job().value).toBe('Retry')
+      expect(feedback()?.textContent?.trim()).toBe('资料已保存')
     })
   })
 
@@ -2401,6 +2449,7 @@ describe('UserManagementView', () => {
 
     expect(container?.textContent).not.toContain('用户资料已更新')
     expect(container?.textContent).toContain('手机号：13999999999')
+    expect(container!.querySelector('[data-testid="profile-save-feedback"]')?.textContent?.trim()).toBe('手机号已变更，请核对')
     const accessCallsAfter = callLog.filter((url) => url === '/api/admin/users/user-2/access').length
     expect(accessCallsAfter).toBeGreaterThan(accessCallsBefore)
   })
@@ -2458,6 +2507,7 @@ describe('UserManagementView', () => {
     await waitForCondition(() => container?.textContent?.includes('用户手机号已被其他操作更新，请刷新后重试') ?? false)
 
     expect(container?.textContent).not.toContain('用户手机号已被其他操作更新为')
+    expect(container!.querySelector('[data-testid="profile-save-feedback"]')?.textContent?.trim()).toBe('手机号已变更，请刷新')
     expect(container?.textContent).not.toContain('用户资料已更新')
   })
 
