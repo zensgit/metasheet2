@@ -65,7 +65,7 @@
     <!-- 230: room for the zone label the shared formatter appends, e.g. "(GMT+8)". -->
     <el-table-column :label="t.colCreatedAt" width="230">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
-        {{ formatDate(row.createdAt) }}
+        {{ formatRowDate(row) }}
       </template>
     </el-table-column>
     <!-- B1-03 (part 2): 已等待 aging — glanceable severity (>3d warn / >7d urgent), pending-tab
@@ -107,6 +107,7 @@ import StatusTag from '../../components/status/StatusTag.vue'
 import BatchPostProgress from './BatchPostProgress.vue'
 import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 import { attendanceTypeTagText, isAttendanceApprovalRow, stepProgressDisplay } from './attendanceRowDisplay'
+import { isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 
 // UF-5 (ui-foundation-design-lock-20260706.md §6): the shared table body behind ApprovalCenterView's
 // four tabs (待我处理/我发起的/抄送我的/已完成), which previously each hand-rolled the same
@@ -157,6 +158,12 @@ const props = withDefaults(
      * caller on narrower widths/mobile) renders no marker class at all — purely additive.
      */
     selectedRowId?: string | null
+    /**
+     * Company-zone display (owner ruling 2026-12-17): the formatter for an ATTENDANCE row's
+     * 发起时间 (company zone, or the labeled device zone; never `GMT`). Every other row, and every
+     * caller that passes none, keeps the shared formatter byte-for-byte.
+     */
+    attendanceInstant?: ((row: UnifiedApprovalDTO, value: string) => string | null) | null
   }>(),
   {
     showSelection: false,
@@ -166,6 +173,7 @@ const props = withDefaults(
     showUnreadDot: false,
     unreadDotFor: undefined,
     selectedRowId: null,
+    attendanceInstant: null,
   },
 )
 
@@ -201,6 +209,13 @@ function formatDate(dateStr: string | null | undefined): string {
   // O-8 / F8-1: same date locale rule as ApprovalDetailView's formatDate; the shared formatter
   // appends the zone the time is shown in (instantDisplay.ts).
   return formatApprovalInstant(dateStr, isZh.value ? 'zh-CN' : 'en-US') ?? dateStr
+}
+
+function formatRowDate(row: UnifiedApprovalDTO): string {
+  if (row.createdAt && props.attendanceInstant && isAttendanceApproval(row)) {
+    return props.attendanceInstant(row, row.createdAt) ?? row.createdAt
+  }
+  return formatDate(row.createdAt)
 }
 
 // B1-03: 已等待 aging severity class — shared by the 已等待 column above.

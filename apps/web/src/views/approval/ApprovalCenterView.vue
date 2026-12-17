@@ -303,6 +303,7 @@
           </el-button>
         </div>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.pendingApprovals"
           :loading="store.loading"
@@ -314,6 +315,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           ref="pendingTableRef"
           :rows="store.pendingApprovals"
@@ -401,6 +403,7 @@
           </span>
         </template>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.myApprovals"
           :loading="store.loading"
@@ -412,6 +415,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.myApprovals"
           :loading="store.loading"
@@ -477,6 +481,7 @@
           </span>
         </template>
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.ccApprovals"
           :loading="store.loading"
@@ -488,6 +493,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.ccApprovals"
           :loading="store.loading"
@@ -510,6 +516,7 @@
 
       <el-tab-pane :label="t.tabCompleted" name="completed">
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.completedApprovals"
           :loading="store.loading"
@@ -521,6 +528,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.completedApprovals"
           :loading="store.loading"
@@ -546,6 +554,7 @@
            actor already acted, there is nothing left to do here). -->
       <el-tab-pane :label="t.tabProcessed" name="processed">
         <ApprovalMobileList
+          :attendance-instant="attendanceRowInstant"
           v-if="isMobileLayout"
           :approvals="store.processedApprovals"
           :loading="store.loading"
@@ -557,6 +566,7 @@
           <el-skeleton :rows="5" animated />
         </div>
         <ApprovalCenterTable
+          :attendance-instant="attendanceRowInstant"
           v-else
           :rows="store.processedApprovals"
           :loading="store.loading"
@@ -762,6 +772,9 @@ import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals
 import { CENTER_EN, CENTER_ZH } from './approvalCenterLabels'
 import { ATTENDANCE_WORKFLOW_KEY } from './attendanceRowDisplay'
 import { useAttendanceFlowsEntry } from './useAttendanceFlowsEntry'
+import { apiFetch } from '../../utils/api'
+import { formatAttendanceRowInstant, readDeviceTimezone } from '../attendance/attendanceCompanyZoneDisplay'
+import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import ApprovalMobileList from './ApprovalMobileList.vue'
 import ApprovalCenterTable from './ApprovalCenterTable.vue'
 import BatchFillLink from './BatchFillLink.vue'
@@ -787,6 +800,27 @@ const allVisibleApprovals = computed<UnifiedApprovalDTO[]>(() => [
   ...store.completedApprovals,
   ...store.processedApprovals,
 ])
+// Company-zone display (owner ruling 2026-12-17; approval center included): attendance rows show
+// their created time in the company zone (the org's default attendance-rule zone). One rules/me
+// read, only for a viewer who may read attendance and only while the page holds an attendance row.
+// Each row's snapshot organization must equal the organization the zone was read for; any other
+// row, or no zone, gets the device zone with the attendance offset label (never `GMT`). Rows of
+// other approval kinds keep the shared formatter.
+const canReadAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value)
+  || !!approvalAccess?.value?.permissions.includes('attendance:read'))
+const hasAttendanceRow = computed(() => allVisibleApprovals.value.some(isAttendanceApproval))
+const attendanceCompanyZone = useAttendanceCompanyTimezone({
+  send: apiFetch,
+  enabled: () => canReadAttendance.value && hasAttendanceRow.value,
+})
+function attendanceRowInstant(row: UnifiedApprovalDTO, value: string): string | null {
+  const orgId = row.formSnapshot?.orgId
+  return formatAttendanceRowInstant(value, isZh.value ? 'zh-CN' : 'en-US', typeof orgId === 'string' ? orgId : null, {
+    zone: attendanceCompanyZone.zone.value,
+    orgId: attendanceCompanyZone.serverOrgId.value,
+    state: attendanceCompanyZone.state.value,
+  }, readDeviceTimezone())
+}
 // `immediate: true` covers the case where a tab's data is already populated at setup time (e.g.
 // a fresh mount whose store was pre-loaded); every subsequent load (tab switch/page/search/filter)
 // re-fires this because `allVisibleApprovals` recomputes to a new array reference.

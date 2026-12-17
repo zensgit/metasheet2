@@ -14,6 +14,7 @@ import {
   type Slot,
 } from 'vue'
 import { NETWORK_UNREACHABLE_COPY } from '../src/utils/networkErrors'
+import { formatApprovalInstant } from '../src/approvals/instantDisplay'
 
 const pushSpy = vi.fn().mockResolvedValue(undefined)
 
@@ -23,6 +24,14 @@ vi.mock('../src/utils/api', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('../src/utils/api')
   return { ...actual, apiFetch: (...args: unknown[]) => apiFetchSpy(...args) }
 })
+
+// Company-zone display (2026-12-17): the viewer's device zone, pinned so the fallback text does not
+// follow the host zone.
+const deviceZone = vi.hoisted(() => ({ value: 'America/New_York' as string | null }))
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => deviceZone.value,
+}))
 
 // The session's platform-admin flag, controllable per test. The entry must NOT follow it.
 const canOpenAttendanceAdmin = ref(true)
@@ -882,6 +891,111 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
       const card = (id: string) => container!.querySelector<HTMLElement>(`[data-testid="approval-mobile-card"][data-approval-id="${id}"]`)!
       expect(card('apv_att').querySelector('[data-testid="approval-attendance-type-tag"]')?.textContent?.trim()).toBe('考勤 · 请假')
       expect(card('apv_native').querySelector('[data-testid="approval-attendance-type-tag"]')).toBeNull()
+    })
+  })
+
+  describe('attendance rows in the company zone (owner ruling 2026-12-17)', () => {
+    const CREATED = '2026-12-05T02:00:00.000Z'
+    const rulesMe = (orgId = 'org-a') => new Response(JSON.stringify({ ok: true, data: { orgId, attendanceTimeContext: {
+      resolvedForInstant: CREATED, effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default', mode: 'default_only',
+      policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-05', nextEffectiveBoundary: null,
+    } } }), { status: 200 })
+    const attendance = (orgId: string | null = 'org-a') => ({
+      id: 'apv_att', requestNo: 'ATT-1', title: '考勤审批 · 请假', status: 'pending', requester: { name: '王五' },
+      createdAt: CREATED, assignments: [], workflowKey: 'attendance.request', subject: { type: 'attendance_request', label: '请假' },
+      formSnapshot: { attendanceRequestId: 'r1', ...(orgId ? { orgId } : {}) }, currentStep: 0, totalSteps: 1,
+    })
+    const native = {
+      id: 'apv_native', requestNo: 'AP-1', title: '采购申请', status: 'pending', requester: { name: '李四' },
+      createdAt: CREATED, assignments: [], workflowKey: 'approval-product-template', currentStep: 1, totalSteps: 1,
+    }
+    const cell = (id: string) => container!.querySelector(`[data-tab-pane="pending"] [data-el-row="${id}"] [data-el-cell="发起时间"]`)?.textContent?.trim()
+    const rulesMeCalls = () => apiFetchSpy.mock.calls.filter(([path]) => String(path).startsWith('/api/attendance/rules/me'))
+    function serve(reply: () => Response | Promise<Response>) {
+      apiFetchSpy.mockImplementation(async (path: string) => String(path).startsWith('/api/attendance/rules/me')
+        ? reply() : { status: 403, ok: false })
+    }
+
+    beforeEach(() => { deviceZone.value = 'America/New_York' })
+
+    it('shows an attendance row of the reader\'s organization in the company zone; other rows keep the shared formatter', async () => {
+      localStorage.setItem('user_permissions', JSON.stringify(['approvals:act', 'attendance:read']))
+      serve(() => rulesMe())
+      mockPendingApprovals.value = [attendance(), native]
+      await mountView()
+      await vi.waitFor(() => expect(cell('apv_att')).toBe('2026/12/5 10:00:00 (+08:00 · 北京)'))
+
+      expect(cell('apv_native')).toBe(formatApprovalInstant(CREATED, 'zh-CN'))
+      expect(cell('apv_native')).toMatch(/\(GMT/)
+      expect(rulesMeCalls()).toHaveLength(1)
+      expect(rulesMeCalls()[0]![1]).toEqual(expect.objectContaining({ omitHeaders: expect.arrayContaining(['x-tenant-id']) }))
+    })
+
+    it('English copy for an attendance row', async () => {
+      useLocale().setLocale('en')
+      localStorage.setItem('user_permissions', JSON.stringify(['approvals:act', 'attendance:read']))
+      serve(() => rulesMe())
+      mockPendingApprovals.value = [attendance()]
+      await mountView()
+      await vi.waitFor(() => expect(container!.querySelector('[data-tab-pane="pending"] [data-el-row="apv_att"] [data-el-cell="Submitted"]')?.textContent?.trim())
+        .toBe('12/5/2026, 10:00:00 AM (+08:00 · Asia/Shanghai)'))
+    })
+
+    it.each([
+      ['another organization', attendance('org-b')],
+      ['a row without an organization', attendance(null)],
+    ])('falls back to the labeled device zone, never GMT, for %s', async (_name, row) => {
+      localStorage.setItem('user_permissions', JSON.stringify(['approvals:act', 'attendance:read']))
+      serve(() => rulesMe())
+      mockPendingApprovals.value = [row]
+      await mountView()
+      await vi.waitFor(() => expect(rulesMeCalls()).toHaveLength(1))
+      await flushUi()
+      expect(cell('apv_att')).toBe('2026/12/4 21:00:00 (-05:00 · 纽约)')
+    })
+
+    it('without attendance read: no company-zone read, and the attendance row uses the labeled device zone', async () => {
+      serve(() => rulesMe())
+      mockPendingApprovals.value = [attendance(), native]
+      await mountView()
+
+      expect(rulesMeCalls()).toHaveLength(0)
+      expect(cell('apv_att')).toBe('2026/12/4 21:00:00 (-05:00 · 纽约)')
+      expect(cell('apv_att')).not.toMatch(/GMT|UTC/)
+    })
+
+    it('a page without attendance rows sends no company-zone read', async () => {
+      localStorage.setItem('user_permissions', JSON.stringify(['approvals:act', 'attendance:read']))
+      serve(() => rulesMe())
+      mockPendingApprovals.value = [native]
+      await mountView()
+
+      expect(rulesMeCalls()).toHaveLength(0)
+      expect(cell('apv_native')).toBe(formatApprovalInstant(CREATED, 'zh-CN'))
+    })
+
+    it('shows a placeholder, never the device zone, while the company zone is loading', async () => {
+      localStorage.setItem('user_permissions', JSON.stringify(['approvals:act', 'attendance:read']))
+      let release!: (value: Response) => void
+      const pending = new Promise<Response>((resolve) => { release = resolve })
+      serve(() => pending)
+      mockPendingApprovals.value = [attendance()]
+      await mountView()
+
+      expect(cell('apv_att')).toBe('…')
+      release(rulesMe())
+      await vi.waitFor(() => expect(cell('apv_att')).toBe('2026/12/5 10:00:00 (+08:00 · 北京)'))
+    })
+
+    it('the mobile card tooltip uses the attendance formatter for attendance rows only', async () => {
+      const { default: ApprovalMobileList } = await import('../src/views/approval/ApprovalMobileList.vue')
+      const attendanceInstant = (_row: unknown, value: string) => `company:${value}`
+      app = createApp({ render: () => h(ApprovalMobileList as any, { approvals: [attendance(), native], attendanceInstant }) })
+      app.mount(container!)
+      await flushUi()
+      const tooltip = (id: string) => container!.querySelector(`[data-testid="approval-mobile-card"][data-approval-id="${id}"] .approval-mobile-list__date`)?.getAttribute('title')
+      expect(tooltip('apv_att')).toBe(`company:${CREATED}`)
+      expect(tooltip('apv_native')).toBe(formatApprovalInstant(CREATED, 'zh-CN'))
     })
   })
 })
