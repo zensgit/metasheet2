@@ -63,6 +63,32 @@ function expectInBand(p: Placement, rowNumber: string, label: string): void {
   expect(p.bottom, `${label}: row bottom above the scrollport bottom / aggregation footer`).toBeLessThanOrEqual(p.bandBottom + 0.5)
 }
 
+for (const manual of ['reader', 'writer']) {
+  test(`manual row filter stays on the left, beside any create action (${manual})`, async ({ page }) => {
+    const errs: string[] = []
+    await open(page, `manual=${manual}&mode=paged&total=300&size=50`, errs)
+    const footer = page.locator('.meta-grid__pagination')
+    const filter = page.getByTestId('grid-manual-row-filter')
+    const add = page.getByTestId('grid-footer-add-manual-row')
+    await expect(add).toHaveCount(manual === 'writer' ? 1 : 0)
+    const first = manual === 'writer' ? add : filter
+    for (const width of [1100, 360]) {
+      await page.setViewportSize({ width, height: 600 })
+      const left = await footer.evaluate(el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft))
+      expect((await first.boundingBox())!.x).toBeCloseTo(left, 0)
+      if (width === 1100 && manual === 'writer') {
+        const a = (await add.boundingBox())!
+        expect((await filter.boundingBox())!.x - (a.x + a.width)).toBeLessThanOrEqual(12)
+      }
+      await filter.click()
+      expect((await first.boundingBox())!.x).toBeCloseTo(left, 0)
+      expect(await footer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await expect(page.getByTestId('grid-row-jump-last')).toBeInViewport()
+    }
+    expect(errs).toEqual([])
+  })
+}
+
 for (const mode of ['all', 'paged']) {
   test(`last-row button reaches the visible end above the sticky footer (${mode})`, async ({ page }) => {
     const errs: string[] = []

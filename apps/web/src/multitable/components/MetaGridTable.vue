@@ -463,31 +463,33 @@
          tied to showPager, which is off on the flat page 1) and a 「+ 新建记录」 that needs no scrolling.
          人工补充行 B3: on a registered project sheet in state `allowed` that place holds 「+ 新增人工补充行」 instead. -->
     <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__pagination">
-      <button
-        v-if="showFooterAdd"
-        type="button"
-        class="meta-grid__page-btn meta-grid__footer-add-btn"
-        data-testid="grid-footer-add-record"
-        @click="emit('create-record')"
-      >
-        <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
-      </button>
-      <button
-        v-if="showManualRowFooterAdd"
-        type="button"
-        class="meta-grid__page-btn meta-grid__footer-add-btn"
-        data-testid="grid-footer-add-manual-row"
-        @click="emit('create-manual-row')"
-      >
-        <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
-      </button>
-      <button
-        v-if="manualRowFilterAvailable"
-        type="button"
-        class="meta-grid__page-btn"
-        data-testid="grid-manual-row-filter"
-        @click="emit('toggle-manual-row-filter')"
-      >{{ manualRowLabel(manualRowsOnly ? 'filter.showAll' : 'filter.onlyManual', isZh) }}</button>
+      <div v-if="showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__footer-actions">
+        <button
+          v-if="showFooterAdd"
+          type="button"
+          class="meta-grid__page-btn meta-grid__footer-add-btn"
+          data-testid="grid-footer-add-record"
+          @click="emit('create-record')"
+        >
+          <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
+        </button>
+        <button
+          v-if="showManualRowFooterAdd"
+          type="button"
+          class="meta-grid__page-btn meta-grid__footer-add-btn"
+          data-testid="grid-footer-add-manual-row"
+          @click="emit('create-manual-row')"
+        >
+          <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
+        </button>
+        <button
+          v-if="manualRowFilterAvailable"
+          type="button"
+          class="meta-grid__page-btn"
+          data-testid="grid-manual-row-filter"
+          @click="emit('toggle-manual-row-filter')"
+        >{{ manualRowLabel(manualRowsOnly ? 'filter.showAll' : 'filter.onlyManual', isZh) }}</button>
+      </div>
       <template v-if="showPager">
         <button class="meta-grid__page-btn" :disabled="currentPage <= 1" @click="emit('go-to-page', currentPage - 1)">&lsaquo; {{ l('grid.prev') }}</button>
         <span class="meta-grid__page-info">{{ currentPage }} / {{ totalPages }}</span>
@@ -2554,7 +2556,8 @@ thead .meta-grid__check-col {
 .meta-grid__row-jump-field { display: inline-flex; align-items: center; gap: 4px; }
 .meta-grid__row-jump-input { width: 72px; padding: 2px 6px; border: 1px solid #ddd; border-radius: 3px; background: #fff; font-size: 12px; }
 .meta-grid__row-jump-hint { color: #999; }
-.meta-grid__footer-add-btn { display: inline-flex; align-items: center; gap: 4px; margin-right: auto; color: #4a5568; }
+.meta-grid__footer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-end: auto; }
+.meta-grid__footer-add-btn { display: inline-flex; align-items: center; gap: 4px; color: #4a5568; }
 .meta-grid__footer-add-btn:hover { color: #2563eb; }
 .meta-grid__loading { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: stretch; background: rgba(255,255,255,.85); z-index: 10; padding-top: 40px; }
 .meta-grid__skeleton { width: 100%; padding: 0 12px; }
