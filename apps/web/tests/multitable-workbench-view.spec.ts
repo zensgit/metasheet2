@@ -3435,6 +3435,31 @@ describe('MultitableWorkbench view wiring', () => {
     expect(showErrorSpy).toHaveBeenCalledTimes(action === 'current' ? 1 : 0)
   })
 
+  it('keeps the notification panel outside the scrollable sheet actions', async () => {
+    signInRecentBases('user-wb-a')
+    workbenchMock.client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    workbenchMock.client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([])
+    mountWorkbench()
+    const actions = container!.querySelector('.mt-workbench__sheet-actions')
+    const last = actions!.querySelector<HTMLButtonElement>('[data-action="open-archive-recovery"]')!
+    last.scrollIntoView = vi.fn()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    last.focus()
+    expect(last.scrollIntoView).not.toHaveBeenCalled()
+    last.blur()
+    Object.defineProperty(actions, 'scrollWidth', { value: 600 })
+    Object.defineProperty(actions, 'clientWidth', { value: 260 })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    last.focus()
+    expect(last.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(last.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+    await nextTick()
+    const panel = container!.querySelector('[data-test="notification-panel"]')
+    expect(panel).toBeTruthy()
+    expect(actions!.contains(panel)).toBe(false)
+  })
+
   it('bell session skips an idle badge read after an account switch', async () => {
     signInRecentBases('user-wb-a')
     const count = vi.fn().mockResolvedValue(2)
@@ -5816,6 +5841,7 @@ describe('MultitableWorkbench view wiring', () => {
     const chip = container!.querySelector('.mt-workbench__mention-chip')
     expect(chip).not.toBeNull()
     expect(chip!.textContent).toContain('Mentions')
+    expect(chip!.closest('.mt-workbench__sheet-actions')).not.toBeNull()
     expect(chip!.textContent).toContain('2')
   })
 
@@ -5832,6 +5858,7 @@ describe('MultitableWorkbench view wiring', () => {
     expect(chip).not.toBeNull()
     expect(chip?.textContent).toContain('2')
     expect(chip?.textContent).toContain('active collaborators')
+    expect(chip!.closest('.mt-workbench__sheet-actions')).not.toBeNull()
     expect(chip?.getAttribute('title')).toBe('Active now: user_a, user_b')
   })
 

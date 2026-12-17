@@ -89,6 +89,28 @@ for (const manual of ['reader', 'writer']) {
   })
 }
 
+for (const width of [480, 568, 769]) {
+  test(`short landscape keeps the last row reachable at ${width}px`, async ({ page }) => {
+    const errs: string[] = []
+    await open(page, 'mode=paged&total=51&size=50', errs)
+    await page.setViewportSize({ width, height: 320 })
+    // Above 768px the sheet sidebar also takes 240px.
+    await page.locator('#app').evaluate((el, w) => {
+      el.style.height = '118px'
+      el.style.width = w > 768 ? '528px' : '100%'
+    }, width)
+    await page.getByTestId('grid-row-jump-last').click()
+    await expect.poll(() => page.evaluate(() => (window as W).__GRID_ROW_JUMP__!.selects.at(-1))).toBe('r50')
+    await expect.poll(async () => {
+      const p = await placement(page)
+      const center = (p.top + p.bottom) / 2
+      return p.rowNumber === '51' && center >= p.bandTop && center < p.bandBottom
+    }).toBe(true)
+    await page.getByText('Item 51', { exact: true }).click({ trial: true })
+    expect(errs).toEqual([])
+  })
+}
+
 for (const mode of ['all', 'paged']) {
   test(`last-row button reaches the visible end above the sticky footer (${mode})`, async ({ page }) => {
     const errs: string[] = []
