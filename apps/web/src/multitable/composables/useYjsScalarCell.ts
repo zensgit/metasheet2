@@ -39,6 +39,7 @@ export interface UseYjsScalarCellOptions {
   recordId: Ref<string | null>
   /** Field being edited. When null, binding is inert. */
   fieldId: Ref<string | null>
+  canConnect?: () => boolean
   /** Connect-timeout override (tests). */
   connectTimeoutMs?: number
   /**
