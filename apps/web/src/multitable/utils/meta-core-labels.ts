@@ -110,6 +110,7 @@ export type MetaCoreLabelKey =
   // --- Realtime record documents ---
   | 'yjs.clientOutdated'
   | 'yjs.recordLocked'
+  | 'yjs.invalidChange'
 
 const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'presence.collaboratingNow': { en: 'Collaborating now', zh: '正在协作' },
@@ -283,6 +284,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // Used by useYjsDocument.ts when the server refuses a subscription as CLIENT_OUTDATED: the page
   // was loaded before the server was updated.
   'yjs.clientOutdated': { en: 'This page is out of date. Refresh it to edit together in real time.', zh: '页面版本已过期，请刷新页面后再使用实时协作编辑。' },
+  'yjs.invalidChange': { en: 'This change was not saved. Reopen the record.', zh: '本次修改未保存，请重新打开记录。' },
   'yjs.recordLocked': { en: 'This record is locked. Only the person who locked it and its creator can edit it.', zh: '该记录已锁定，只有加锁人和创建人可以编辑。' },
 
   // MetaCellEditor (T3A2): shallow chrome inside the grid cell editor.

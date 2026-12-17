@@ -369,6 +369,24 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       expect(editorInput(root)!.value).toBe('synced-value') // switched to the live Y.Text — not stuck on the pre-activation snapshot
     })
 
+    it.each([
+      { mode: 'private', disableCollaboration: true, expectedValue: 'a', expectedCalls: 0 },
+      { mode: 'shared', disableCollaboration: false, expectedValue: 'Row 0', expectedCalls: 1 },
+    ])('flag ON: $mode title cells use the correct seed and editor binding', async ({ disableCollaboration, expectedValue, expectedCalls }) => {
+      vi.stubEnv('VITE_ENABLE_YJS_COLLAB', 'true')
+      const captureRealtimeOwner = vi.fn(() => () => true)
+      const root = mountGrid(makeRows(), vi.fn(), { disableCollaboration, captureRealtimeOwner })
+      await flushUi()
+
+      cellAt(root, 0, 0).click()
+      gridEl(root).dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(editorInput(root)?.value).toBe(expectedValue)
+      expect(captureRealtimeOwner).toHaveBeenCalledTimes(expectedCalls)
+      expect(useYjsCellBindingMock).toHaveBeenCalledTimes(expectedCalls)
+    })
+
     it('grouped-mode regression guard (flag ON): the SAME string column, grouped, still seeds normally — grouped rows never wire recordId, so this stays ineligible even with the flag on', async () => {
       // MetaGridTable's grouped-rows render path passes NO `:record-id` to MetaCellEditor (only the
       // flat/ungrouped path does), so a grouped-mode string cell can never be Yjs-eligible — the D1
