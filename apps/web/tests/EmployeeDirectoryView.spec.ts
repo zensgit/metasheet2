@@ -591,6 +591,15 @@ it('clears a previous save notice before editing another phone rule', async () =
   expect(root.textContent).not.toContain('手机号设置已更新')
 })
 
+it('sizes native phone setting selects explicitly, including nested rule editors', async () => {
+  await previewWithdrawal()
+  expect(root.querySelector('dialog .content select[aria-label="号码操作"]')).toBeTruthy()
+  const source = (await import('../src/components/directory/EmployeePhoneSettings.vue?raw')).default
+  const rule = source.match(/\.content\s+:deep\(select\)\s*\{([^}]*)\}/)?.[1]
+  const declarations = (rule ?? '').split(';').map(value => value.trim())
+  expect(declarations).toContain('height: max(40px, calc(1.5em + 18px))')
+})
+
 it.each(['POST', 'PUT'])('requires a settings reread on an unreadable 409 during %s', async method => {
   request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings))
   if (method === 'PUT') request.mockResolvedValueOnce(reply(impact))
