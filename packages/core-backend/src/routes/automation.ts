@@ -326,13 +326,13 @@ async function safeResolveExecutionNameMaps(
 
 // ── AOI-13: the attendance mirror fence on the runs API ─────────────────────────────────────────────────────────
 //
-// The runs API (list, detail, retry, resume) hands stored executions (trigger event with the record's values,
-// steps, rule snapshot) to platform administrators of any organization. It is keyed by an execution id or a resume
-// token, not by a sheet, so the sheet gates the per-rule routes pass first never run here. Under
-// ATTENDANCE_SESSION_ORG_ENFORCE_V1 an execution whose sheet is an attendance mirror the session's organization may
-// not read is treated exactly like an absent one, for every caller, administrators included: 404 on detail, retry
-// and resume, left out of the list. The organization is the verified claim only. With the switch off the fence
-// issues no statement and these routes behave as before.
+// A stored execution of a rule on an attendance mirror holds the mirror row's values (trigger event, steps, rule
+// snapshot). Under ATTENDANCE_SESSION_ORG_ENFORCE_V1 the runs API (list, detail, retry, resume) treats such an
+// execution exactly like an absent one unless the session's organization may read the mirror, for every caller,
+// administrators included: 404 on detail, retry and resume, left out of the list. These routes are addressed by an
+// execution id or a resume token, so the check reads the sheet stored on the execution or the suspension. The
+// organization is the verified claim only. With the switch off the fence issues no statement and these routes
+// behave as before.
 
 /** The fence's registry read on the main pool. Taken only when the fence asks (never with the switch off). */
 const runsMirrorFenceQuery: AttendanceMirrorQueryFn = (sql, params) => poolManager.get().query(sql, params)
@@ -342,7 +342,7 @@ function runsSessionOrgId(req: Request): string {
   return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
 }
 
-/** May this session read a stored run of this sheet? No sheet, or not a mirror: yes. */
+/** May this session read a stored run of this sheet? No sheet (an older run) or not a mirror: yes. */
 function runsSheetReadCheck(req: Request): AutomationStoredRunSheetCheck {
   const sessionOrgId = runsSessionOrgId(req)
   return async (sheetId) => {

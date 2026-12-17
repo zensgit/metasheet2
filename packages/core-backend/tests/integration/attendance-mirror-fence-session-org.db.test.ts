@@ -39,6 +39,12 @@
  *
  * Gates 3, 4 and 6 have no simple REST surface; they are called as functions, on the real pool, in the
  * server's process.
+ *
+ * THE AUTOMATION RUNS API (D13). A run of a rule on a mirror holds the mirror row's values. The runs API (list,
+ * detail, retry, resume) is addressed by an execution id or a resume token; under enforcement it answers a run on a
+ * mirror the session's organization may not read exactly as an absent one. The runs are real (rules made through
+ * the sheet's automation route, fired by the reminder scan and by a member's edit); the refill case alone writes
+ * its execution rows with SQL.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -1040,20 +1046,20 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
     }, 60_000)
   })
 
-  // D13 — the automation runs API (list, detail, retry, resume) hands stored executions (trigger event with the
-  // row's values, steps, rule snapshot) to platform administrators, keyed by an execution id or a resume token and
-  // behind the administrator role only: no sheet gate runs there. Under enforcement an execution on a mirror the
-  // session's organization may not read is answered exactly as an absent one. The runs are real: rules created by
-  // B's administrator through the sheet's automation route on B's records mirror, fired by the reminder scan and by
-  // B's member's own edit. Only the rows of the refill case (d) are written with SQL, because no route stores an
-  // execution at a chosen time. Every refused request also names B in the tenant and organization headers and in
-  // the query: the verified claim alone decides.
+  // D13 — a stored run of a rule on a mirror holds the row's values (trigger event, steps, rule snapshot). The
+  // automation runs API (list, detail, retry, resume) is addressed by an execution id or a resume token, so the
+  // fence reads the sheet stored on the run. Under enforcement a run on a mirror the session's organization may not
+  // read is answered exactly as an absent one. The runs are real: rules created by B's administrator through the
+  // sheet's automation route on B's records mirror, fired by the reminder scan and by B's member's own edit. Only
+  // the rows of the refill case (d) are written with SQL, because no route stores an execution at a chosen time.
+  // Every refused request also names B in the tenant and organization headers and in the query: the verified claim
+  // alone decides.
   describe('D13 the automation runs API answers the runs of a mirror the session may not read as absent', () => {
     let adminBClaimless: Actor
     const namingB = () => ({ 'X-Tenant-Id': memberB.orgId, 'X-Org-Id': memberB.orgId })
     const searchNamingB = () => `tenantId=${memberB.orgId}&orgId=${memberB.orgId}`
-    /** The runs of (a) and (b) and the value each one holds, read again with the switch off in (e). */
-    const seen: Array<{ executionId: string; value: string }> = []
+    /** The runs of (a) and (b) and the value each one holds, read again with the switch off in (e). Keyed by case. */
+    const seen = new Map<'a' | 'b', { executionId: string; value: string }>()
 
     beforeAll(async () => {
       await activate(true)
@@ -1131,7 +1137,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         )
         expect(pending).toHaveLength(1)
         const resumeToken = String(pending[0].resume_token)
-        seen.push({ executionId, value: name })
+        seen.set('a', { executionId, value: name })
 
         // Control: B's administrator reads the run, values included, and finds it in the list. A suspended run is
         // not retryable, and B's administrator is told so; the refused callers below are told "absent" instead.
@@ -1178,7 +1184,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         expect(runs).toHaveLength(1)
         const executionId = String(runs[0].id)
         expect(runs[0].sheet_id).toBe(mirrorB.records)
-        seen.push({ executionId, value: marker })
+        seen.set('b', { executionId, value: marker })
         // Failed, so that a retry that got through would really run again.
         await query("UPDATE multitable_automation_executions SET status = 'failed' WHERE id = $1", [executionId])
         const reruns = async () =>
@@ -1271,10 +1277,10 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
     }, 60_000)
 
     it('(e) with the switch off the foreign administrator reads the same runs again: what answered "absent" was the fence', async () => {
-      expect(seen).toHaveLength(2)
+      expect([...seen.keys()].sort()).toEqual(['a', 'b'])
       await activate(false)
       const listed = listedRunIds(await runsList(adminA, `sheetId=${mirrorB.records}&limit=200`))
-      for (const { executionId, value } of seen) {
+      for (const { executionId, value } of seen.values()) {
         const detail = await runDetail(adminA, executionId)
         expect(detail.status, JSON.stringify(detail.body)).toBe(200)
         expect(JSON.stringify(detail.body)).toContain(value)
