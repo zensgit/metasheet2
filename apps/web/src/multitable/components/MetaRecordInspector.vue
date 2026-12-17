@@ -132,7 +132,7 @@
            delete) now lives inside the kebab menu below, so this row can never overflow by
            construction (the design's own framing: "Header can no longer overflow"). -->
       <div class="meta-record-drawer__toolbar">
-        <div class="meta-record-drawer__nav" v-if="recordIds.length > 1">
+        <div class="meta-record-drawer__nav" v-if="recordIds.length > 1 && currentRecordIndex >= 0">
           <MtIconButton size="sm" :disabled="currentRecordIndex <= 0" :aria-label="l('record.previous')" :title="l('record.previous')" @click="navigatePrev">&lsaquo;</MtIconButton>
           <span class="meta-record-drawer__nav-pos">{{ recordPositionText }}</span>
           <MtIconButton size="sm" :disabled="currentRecordIndex >= recordIds.length - 1" :aria-label="l('record.next')" :title="l('record.next')" @click="navigateNext">&rsaquo;</MtIconButton>
