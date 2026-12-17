@@ -1088,5 +1088,14 @@ fieldset:disabled select {
     align-items: flex-start;
     flex-direction: column;
   }
+
+  .notification-card .notification-actions {
+    flex-wrap: wrap;
+  }
+
+  .notification-card .notification-actions > button {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
 }
 </style>
