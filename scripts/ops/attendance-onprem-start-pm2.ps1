@@ -287,6 +287,33 @@ function Invoke-Pm2Inspection {
   return [pscustomobject]@{ ExitCode = $exitCode; Output = $output }
 }
 
+function ConvertFrom-Pm2List {
+  param([string]$Json)
+
+  try {
+    $parsed = $Json | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    # PM2 7 puts its own username beside Windows USERNAME. PowerShell 5.1
+    # rejects that object before it can inspect any of the service fields.
+    # Remove only this redundant metadata field, never normalize config keys.
+    $normalize = @'
+const apps = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'))
+for (const app of apps) {
+  const env = app.pm2_env
+  if (env && Object.hasOwn(env, 'USERNAME')) delete env.username
+}
+process.stdout.write(Buffer.from(JSON.stringify(apps)).toString('base64'))
+'@
+    # Keep the jlist (including process settings) off the command line and logs.
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+    $normalized = $encoded | & node -e $normalize 2>$null
+    if ($LASTEXITCODE -ne 0 -or !$normalized) { throw 'Unable to parse PM2 list' }
+    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($normalized))
+    $parsed = $text | ConvertFrom-Json -ErrorAction Stop
+  }
+  return $parsed
+}
+
 function Get-Pm2AppProcess {
   param(
     [string]$Pm2Command,
@@ -304,7 +331,7 @@ function Get-Pm2AppProcess {
   }
 
   try {
-    $apps = $json | ConvertFrom-Json
+    $apps = ConvertFrom-Pm2List -Json $json
     return @($apps) | Where-Object { $_.name -eq $AppName } | Select-Object -First 1
   }
   catch {
@@ -390,7 +417,7 @@ function Assert-Pm2UpgradeConfiguration {
   try {
     $json = ($inspection.Output | Out-String).Trim()
     if ($inspection.ExitCode -ne 0 -or !$json.StartsWith('[')) { throw 'invalid jlist' }
-    $apps = @($json | ConvertFrom-Json | Where-Object { $_.name -ceq $Pm2AppName })
+    $apps = @(ConvertFrom-Pm2List -Json $json | Where-Object { $_.name -ceq $Pm2AppName })
   }
   catch {
     throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: unable to inspect the PM2 app'

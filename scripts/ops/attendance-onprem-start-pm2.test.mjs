@@ -277,7 +277,8 @@ test(`${shellLabel}: upgrade and restart agree on the chosen app.env and all sev
   writeUtf8(selected, toEnv(settings))
   writeUtf8(path.join(fixture.root, 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/root-other' }))
   writeUtf8(path.join(fixture.root, 'docker', 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/docker-other' }))
-  const pm2Env = { ...settings, env: { ...settings, METASHEET_ONPREM_ENV_FILE: selected }, status: 'online' }
+  const pm2Env = { ...settings, username: 'pm2-user', USERNAME: 'windows-user',
+    env: { ...settings, METASHEET_ONPREM_ENV_FILE: selected }, status: 'online' }
   const running = matchingApp(fixture.root, pm2Env).map((app) => ({ ...app, pid: 1234 }))
   writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(running)) })
 

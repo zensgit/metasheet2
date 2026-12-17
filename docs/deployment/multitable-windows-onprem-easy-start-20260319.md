@@ -26,7 +26,8 @@ Each package root includes:
 Use Node.js 20, pnpm 9.15.9, PM2 and an accessible PostgreSQL database. Have the
 locked packages available in the dependency store or via a registry. Use short
 absolute paths. Extract a reference copy in a separate directory for reading.
-**Never extract into RootDir.** For a new site create an empty installation
+**Never extract into RootDir.** Keep RootDir outside any source checkout or
+other installation. For a new site create an empty installation
 directory, create its `docker` folder, and copy only the reference template
 `docker/app.env.multitable-onprem.template` to `docker/app.env`. Finish the
 configuration (section 4). For an upgrade keep the existing backend online
