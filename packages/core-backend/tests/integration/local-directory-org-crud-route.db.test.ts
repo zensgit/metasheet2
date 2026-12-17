@@ -1235,6 +1235,11 @@ describeIfDatabase('default-only local member profile registration (real DB, HTT
       expect(await listLocalProfileDepartments(adminId, localUserId)).toEqual([])
       await agent.post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId }).expect(409)
       expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, false)] })
+      const audit = await query(
+        "SELECT action_details FROM audit_logs WHERE action = 'directory.local_member_profile.create' AND resource_id = $1",
+        [accountId],
+      )
+      expect(audit.rows).toEqual([{ action_details: { adminUserId: adminId } }])
     })
   })
 

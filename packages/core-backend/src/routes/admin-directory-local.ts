@@ -560,6 +560,7 @@ export function adminDirectoryLocalRouter(): Router {
         action: 'directory.local_member_profile.create',
         resourceType: 'directory-account',
         resourceId: profile.accountId,
+        meta: { adminUserId },
       })
       jsonOk(res, profile)
     } catch (error) {
