@@ -16,7 +16,8 @@ import * as gate from '../../src/approvals/approval-cancel-round-central-decisio
  *      statement no caller, role or request field can skip, and the gate's whole body: what it does
  *      before it reads anything, and that nothing else is in it;
  *   3. a census: the registration is called once in production, by the entry port, and the check once,
- *      by the approval service. A second registration anywhere would be a second door.
+ *      by the approval service. A second registration anywhere would be a second door. So would a
+ *      second production caller of the dispatcher that registers, or of the factory that mints the port.
  *
  * The behaviour itself (four doors, both switch states) is in the real-DB suite
  * `tests/integration/attendance-cancel-round-decision-session-org.db.test.ts`.
@@ -26,10 +27,15 @@ const REPO_ROOT = join(__dirname, '../../../..')
 const LEAF_FILE = join('packages', 'core-backend', 'src', 'approvals', 'approval-cancel-round-central-decision-gate.ts')
 const ENTRY_PORT_FILE = join('packages', 'core-backend', 'src', 'approvals', 'approval-cancel-round-entry-port.ts')
 const SERVICE_FILE = join('packages', 'core-backend', 'src', 'services', 'ApprovalProductService.ts')
+const SERVER_ENTRY_FILE = join('packages', 'core-backend', 'src', 'index.ts')
 
 const GRANT = 'grantCancelRoundEntryPortDispatchV1'
 const CHECK = 'isCancelRoundEntryPortDispatchV1'
 const HELPER = 'assertCancelRoundCentralDecisionAllowed'
+/** The entry port's one dispatch path: it builds the request, registers it, and hands it to the service. */
+const DISPATCHER = 'dispatchOnLatestCancelRound'
+/** The factory that mints the entry port the host hands to the attendance plugin. */
+const FACTORY = 'buildApprovalCancelRoundEntryPort'
 
 const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
 
@@ -556,6 +562,21 @@ describe('AOI-12 census: one registration site, one check site', () => {
     expect(censusOf(LEAF_FILE, GRANT)).toEqual({ calls: 0, declarations: 1, references: 1, stringDispatch: false })
     // The port: one import and one call, nothing else (no alias, no re-export, no second call).
     expect(censusOf(ENTRY_PORT_FILE, GRANT)).toEqual({ calls: 1, declarations: 0, references: 2, stringDispatch: false })
+  })
+
+  it('the dispatcher that registers is named in one production file: the entry port, which calls it twice', () => {
+    // The registration sits inside the dispatcher, so a production caller anywhere else would dispatch
+    // with the port's credential without the attendance routes' session-org lookup in front of it.
+    expect(mentioning(DISPATCHER)).toEqual([ENTRY_PORT_FILE])
+    // Declared once and called by the port's decide and withdraw: no alias, no re-export, no third call.
+    expect(censusOf(ENTRY_PORT_FILE, DISPATCHER)).toEqual({ calls: 2, declarations: 1, references: 3, stringDispatch: false })
+  })
+
+  it('the factory that mints the port is named in two production files: the entry port and the server entry, which calls it once', () => {
+    expect(mentioning(FACTORY)).toEqual([ENTRY_PORT_FILE, SERVER_ENTRY_FILE].sort())
+    expect(censusOf(ENTRY_PORT_FILE, FACTORY)).toEqual({ calls: 0, declarations: 1, references: 1, stringDispatch: false })
+    // The server entry: one import and one call, nothing else.
+    expect(censusOf(SERVER_ENTRY_FILE, FACTORY)).toEqual({ calls: 1, declarations: 0, references: 2, stringDispatch: false })
   })
 
   it('no route module, no integration module and no plugin registers a request', () => {

@@ -14,11 +14,14 @@
  * kept here as closed controls, compared across the two switch states.
  * Under enforcement the refusal has no exception: not for a caller holding the admin role (A1b), not
  * for anything a request carries (A2, A3, A13). The door that stays open, G1, finds the request in
- * the caller's session org only (A14).
+ * the caller's session org only (A14). A15 pins a known limit as it stands: on a request whose org is
+ * neither a UUID nor 'default', an approve at the central or the card door sends neither the instance
+ * row lock nor the gate's identification read, is not decided and writes nothing; a reject is refused.
  *
  * Enforcement is flipped the way a deployment flips it: the switch plus a re-activation of the plugin
  * (which reads the switch at activation). The core reads it per dispatch. The few rows that change
- * only the switch text call the service directly and never enter the plugin.
+ * only the switch text call the service directly and never enter the plugin; the one that deletes the
+ * variable (A13) decides on the central route, which is a core route.
  */
 import { createHmac, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -912,6 +915,23 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
           vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
         }
       }
+      // An unset switch is off as well: the variable deleted from the environment (not ''), and a real
+      // round of the kind A1 refuses, rejected on the central route. The core reads the switch per
+      // dispatch, so the reject is decided the way it is with the switch off (B1). The plugin keeps the
+      // state it was activated with, and the literal is put back before anything else runs.
+      const unsetRound = await pendingRound()
+      delete process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1
+      try {
+        expect('ATTENDANCE_SESSION_ORG_ENFORCE_V1' in process.env, 'the switch variable is deleted, not empty').toBe(false)
+        const reply = await central(unsetRound.engineInstanceId, approver.token, { action: 'reject', comment: 'switch unset' })
+        expect(reply.status, `switch unset: ${reply.raw}`).toBe(200)
+        expect(await roundState(unsetRound), 'switch unset: the round is settled').toMatchObject({
+          outcome: 'rejected',
+          request_status: 'approved',
+        })
+      } finally {
+        vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+      }
       expect(await directReject(withRequest), 'the literal is back').toBe(REFUSED)
       for (const id of [withRequest, withoutRequest, notAttendance]) {
         expect(await roundState({ engineInstanceId: id })).toMatchObject({ outcome: 'pending', engine_status: 'pending', records: 0 })
@@ -990,6 +1010,55 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
       const reject = await portDecide(round, approver.token, 'reject', 'not now')
       expect(reject.status, reject.raw).toBe(200)
       expect(await roundState(round)).toMatchObject({ outcome: 'rejected', request_status: 'approved' })
+    }, 120_000)
+
+    it('A15 known limit: on a request whose org is neither a UUID nor default, an approve sends neither the instance row lock nor the gate read, is not decided and writes nothing; a reject is refused', async () => {
+      // Pinned as it stands, at the central door and at the card door: an approve sends neither the
+      // instance row lock nor the gate's identification read for this round (the gate runs under that
+      // row lock), is not decided, and writes nothing. Its status is not pinned, and neither is where it
+      // stops; today that is the rollout lock, which an approve resolves before the row lock and which an
+      // org that is neither a UUID nor 'default' does not name. A reject takes no rollout lock, reaches
+      // the gate, and is refused whatever the org looks like.
+      const legacyOrg = `aoi12-legacy-org-${RUN}`
+      const approveRound = await pendingRound()
+      const rejectRound = await pendingRound()
+      const deliveryId = await sentDelivery(approveRound.engineInstanceId, 'work_notice_action_card')
+      const moved = [approveRound.requestId, rejectRound.requestId]
+      const notDecided = (reply: Reply, door: string) =>
+        expect(reply.status >= 200 && reply.status < 300, `${door} was not decided: ${reply.status} ${reply.raw}`).toBe(false)
+      // This round's instance row lock and the gate's identification read, sent on any connection while
+      // the approve runs. Matched by text and first value, the way dispatchTransaction() matches the row lock.
+      const rowLockOrGateRead = ({ byClient }: { byClient: Recorded[][] }) =>
+        byClient
+          .flat()
+          .filter((statement) => (statement.text === ROW_LOCK || statement.text === IDENTIFICATION) && statement.values[0] === approveRound.engineInstanceId)
+          .map((statement) => (statement.text === ROW_LOCK ? 'ROW_LOCK' : 'IDENTIFICATION'))
+      const renamed = await q('UPDATE attendance_requests SET org_id = $1 WHERE id = ANY($2::uuid[])', [legacyOrg, moved])
+      try {
+        expect(renamed.rowCount).toBe(2)
+        const before = await roundState(approveRound)
+        expect(before).toMatchObject({ outcome: 'pending', engine_status: 'pending', request_status: 'approved', seats: 1 })
+        const centralApprove = await recordStatements(() => central(approveRound.engineInstanceId, approver.token, { action: 'approve' }))
+        notDecided(centralApprove.result, 'the central approve')
+        expect(await roundState(approveRound), 'the central approve wrote nothing').toEqual(before)
+        expect(await cardState(deliveryId)).toBe('sent')
+        const cardApprove = await recordStatements(() => cardDecide(deliveryId, 'approve'))
+        notDecided(cardApprove.result, 'the card approve')
+        expect(await roundState(approveRound), 'the card approve wrote nothing').toEqual(before)
+        expect(await cardState(deliveryId)).toBe('sent')
+        // One expect over both doors, so that a red names every door that sent either statement.
+        expect(
+          { central: rowLockOrGateRead(centralApprove), card: rowLockOrGateRead(cardApprove) },
+          'neither approve took the instance row lock or sent the gate read',
+        ).toEqual({ central: [], card: [] })
+
+        const rejectBefore = await roundState(rejectRound)
+        expect(rejectBefore).toMatchObject({ outcome: 'pending', engine_status: 'pending', request_status: 'approved', seats: 1 })
+        expectRefused(await central(rejectRound.engineInstanceId, approver.token, { action: 'reject', comment: 'central' }))
+        expect(await roundState(rejectRound), 'the refused reject wrote nothing').toEqual(rejectBefore)
+      } finally {
+        await q('UPDATE attendance_requests SET org_id = $1 WHERE id = ANY($2::uuid[])', [orgId, moved])
+      }
     }, 120_000)
   })
 
