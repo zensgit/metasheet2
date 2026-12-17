@@ -128,7 +128,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
-import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaGalleryViewConfig, MetaRecord, MultitableCommentPresenceSummary } from '../types'
+import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaGalleryViewConfig, MetaRecord, MultitableCommentPresenceSummary, PersonSummary } from '../types'
 import { resolveGalleryViewConfig } from '../utils/view-config'
 import { formatFieldDisplay } from '../utils/field-display'
 import { useLocale } from '../../composables/useLocale'
@@ -162,6 +162,7 @@ const props = defineProps<{
   totalPages: number
   viewConfig?: Record<string, unknown> | null
   linkSummaries?: Record<string, Record<string, LinkedRecordSummary[]>>
+  personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
 }>()
@@ -302,6 +303,9 @@ function formatValue(row: MetaRecord, field: MetaField): string {
     field,
     value: row.data[field.id],
     linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
+    personSummaries: field.type === 'createdBy' || field.type === 'modifiedBy'
+      ? props.personSummaries?.[row.id]?.[field.id]
+      : undefined,
     attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
     isZh: isZh.value,
   })
