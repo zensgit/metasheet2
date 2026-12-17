@@ -30600,6 +30600,14 @@ paths:
                               - full
                           published:
                             type: boolean
+                          allViewersUnavailable:
+                            type: boolean
+                            enum:
+                              - true
+                            description: >-
+                              Only present when the saved personal list is
+                              nonempty and none of its viewers are active
+                              members of this organization.
                           rule:
                             description: >-
                               Null uses the group rules, then the organization

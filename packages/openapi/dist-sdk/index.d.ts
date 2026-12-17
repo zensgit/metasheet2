@@ -31938,6 +31938,11 @@ export interface operations {
                             /** @enum {string} */
                             defaultLevel: "hidden" | "masked" | "full";
                             published: boolean;
+                            /**
+                             * @description Only present when the saved personal list is nonempty and none of its viewers are active members of this organization.
+                             * @enum {boolean}
+                             */
+                            allViewersUnavailable?: true;
                             /** @description Null uses the group rules, then the organization default when none apply. An individual rule overrides both. */
                             rule: {
                                 /** @enum {string} */

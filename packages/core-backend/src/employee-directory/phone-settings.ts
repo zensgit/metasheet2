@@ -70,7 +70,13 @@ export async function phoneSettings(
       const unresolved = before ? inheriting.filter(before.unresolved).length : 0
       return { version, groups, ...groupOptions(relations, bindings), unresolved: unresolved || (before && !before.valid ? 1 : 0) }
     }
-    if (!edit) return current
+    if (!edit) {
+      const viewers = current.rule?.viewers ?? []
+      if (viewers.length && viewers.every(viewer => !members.has(viewer.id))) {
+        return { ...current, allViewersUnavailable: true }
+      }
+      return current
+    }
     if (version !== edit.version) throw new PhoneSettingsError(409, 'PHONE_SETTINGS_CHANGED')
     const after = proposed ? prepareGroups(proposed, relations) : before
     if (proposed && !after?.valid) {

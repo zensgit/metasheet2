@@ -33,6 +33,10 @@
           </section>
           <section>
             <h3>可见范围</h3>
+            <p v-if="settings.allViewersUnavailable" class="warning">
+              已保存名单中的同事均不在当前组织或已停用。请复核个人例外。
+              {{ settings.published ? '可以按原规则撤下号码。' : '重新公布前请先更新名单。' }}
+            </p>
             <div class="row">
               <select v-model="scope" aria-label="可见范围">
                 <option value="inherit">沿用分组及企业规则</option>
@@ -123,7 +127,7 @@ const resultText = { hidden: '看不到号码', masked: '只能看到末四位',
 type Level = keyof typeof levels
 type Person = { id: string; name: string | null; department: string | null; position: string | null }
 type Rule = { other: Level; viewers: { id: string; level: Level }[] }
-type Settings = { version: number; published: boolean; defaultLevel: Level; rule: Rule | null }
+type Settings = { version: number; published: boolean; defaultLevel: Level; rule: Rule | null; allViewersUnavailable?: true }
 type Preview = Record<Level, number> & {
   proof: string; expanded: number; reduced: number; viewerLevel?: Level
   conflicts?: number; empty?: number; unresolved?: number; reconfirm?: number
@@ -288,7 +292,12 @@ async function submit(method: 'POST' | 'PUT') {
       error.value = '设置或成员已变化，请重新读取并预览。'
     } else if (!response.ok || !payload.ok) {
       preview.value = undefined
-      error.value = '无法应用设置，请检查成员、权限和号码。'
+      if (response.status === 404 && payload?.error?.code === 'MEMBER_NOT_FOUND' && action.value === 'withdraw' && viewerId.value) {
+        viewerId.value = ''
+        error.value = '成员状态已变化，已清空预览对象。若要撤下号码，请保留原规则并重新预览。'
+      } else {
+        error.value = '无法应用设置，请检查成员、权限和号码。'
+      }
     } else if (method === 'POST') {
       preview.value = payload.data
     } else {
