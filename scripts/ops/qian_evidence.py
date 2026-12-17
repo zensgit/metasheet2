@@ -541,7 +541,7 @@ _NON_BOARD = term(
     r'(?:师傅|[\u4e00-\u9fff]工|同事|经理|小组)(?:手里|负责|用的|经手|经办)|'
     r'(?:拉|取|查|读)不到数据(?:才|导致|所以)|没取到数据(?:才|导致|所以)|'
     r'只(?:看|算|要(?!一?个?(?:合计数字|合计数|总批数|批次数|总数|行数))|查|列|说)|仅(?:看|查|算|限)|筛选|限定|按.{1,6}分组|前几|再(?:刷|拉)一|重新拉|点一?下',
-    r"contracts?|drawings?|fields?|chase|notify|forward|email|send|text me|since (?!the (?:last |latest )?(?:refresh|revision|update)\b)\w+|"
+    r"contracts?|drawings?|fields?|chase|notify|forward|email|send|text me|since (?!the (?:last |latest )?(?:refresh|revision|update)\b|the bom (?:changed|was revised)\b)\w+|"
     r"why|what went wrong|what time|which person|which individual|first batch|last shift|"
     r"of (?:those|these) (?:lines|items|rows)|when the .{0,22} was|welding line|because loading failed|"
     r"(?:who|where) (?:in|is) (?:the )?current owner|owner department|responsible for (?:doing|what)|"
@@ -705,3 +705,92 @@ def agreement_candidate(q, lexicon):
     if unknown_argument(q, name, lexicon, context=context):
         return None
     return name
+
+
+# Separate identification of the requested read from selection of a
+# subset. This second pass accepts only *fully explained* single reads.
+# Neither a close embedding nor a classifier may fill in a missing role.
+_ITEM_ASK = _either(_PART_ASK, _COUNT_ASK, term(
+    r'列一列|列下|报一?下|给一?下|清单|明细|哪几|那些|哪些|名单|看一?看|有没',
+    r'what|any|which|give|show|see|rundown|list|walk me through',
+))
+_LOOKUP = term(
+    r'(?:取|抓|读|拉|获取)(?:不[到出回]|数|数据|清单|不出来)|报错|读出|没读|取成|没拉|拿不到',
+    r'load(?:ing|ed)?|read|retrieval|retrieved|fetch(?:ed)?|failed|rejected|pulled|import',
+)
+_MASTER = _either(_CATALOG, c.LIBRARY, term(
+    r'缺档|没建档|建档|档案|主档', r'master (?:data|entries|entry)|catalog|parts library',
+))
+_GAP = _either(_MASTER_GAP, term(
+    r'查不着|查无|缺档|无主档|没进主档|没建档|没有?零件档案|缺主数据|未建|没有建',
+    r"no master|lack of (?:a )?master|weren't (?:registered )?in|nobody had created|not on file|didn't exist",
+))
+_PART_OBJECT = term(
+    r'零件|部件|物料|料号|子件|组件|哪些件|哪几件|件号',
+    r'components?|parts?|part numbers?|materials?',
+)
+_OPEN_WORK = term(
+    r'(?:没|未|还没|没能)买完|剩下的活|未完项|待完成|没结项|没办结|采购尾项',
+    r'left to (?:complete|finish)|(?:still )?needs? to (?:finish|complete)|yet to be (?:fully )?purchased|'
+    r'short of completion|work left|left to do|in progress|left to finish|outstanding purchases?',
+)
+_REPLY_GAP = _either(_ABSENT, _RESPONSE_DUE, term(
+    r'还差|还欠|欠着', r'still need|owed|awaiting|due|remain outstanding',
+))
+_BUYER = _either(_PURCHASE, term(r'没买完', r'buying (?:side|team)|purchased'))
+_UNDECIDED = _either(_PENDING, term(r'需确认|没拿定主意', r'up in the air|on the list for'))
+_REVISED = _either(_REVISION, _CHANGE_REVIEW, term(r'改完|调整', r'switched|changed|updated'))
+_REVISIT = _either(_REVIEW, _RECHECK, term(
+    r'查验|又得核|再核|重核', r'checking again|another check|reassessment|up for review',
+))
+# The elements of each tuple are mandatory. Do not infer purchase
+# completion from a missing reply, nor a catalog gap from an import error.
+_ROLES = {
+    'unanswered_purchases': (_BUYER, _REPLY, _REPLY_GAP, _ITEM_ASK),
+    'unfinished_purchases': (_BUYER, _either(_OPEN_WORK, _OPEN), _either(_OPEN_WORK, _ABSENT), _ITEM_ASK),
+    'missing_components': (_PART_OBJECT, _MASTER, _GAP, _LOOKUP, _ITEM_ASK),
+    'active_rows': (c.ROWS, _ACTIVE, _COUNT_ASK),
+    'pending_decisions': (_either(_DECISION, _DECISION_QUEUE, term(r'定主意|等着定', r'decisions?')),
+                          _UNDECIDED, _COUNT_ASK),
+    'archive_batches': (_ARCHIVE, _COUNT_ASK),
+    'archive_changes': (_ARCHIVE, _either(_DIFF_ASK, term(r'没对上', r'differ')), _COMPARE),
+    'live_changes': (c.LIVE, _DIFF_ASK, _COMPARE),
+    'bom_review_candidates': (_BOM, _REVISED, _REVISIT, _ITEM_ASK),
+    'handoff_status': (_either(_HANDOFF, term(r'备料流程', r'passed to')),
+                       _either(_ASSIGNMENT, term(r'什么环节|什么阶段|哪个环节', r'what (?:handover|handoff) stage'))),
+    'warehouse_status': (c.WAREHOUSE, _PROGRESS, _STATUS_ASK),
+}
+_REQUEST_WORDS = term(
+    r'这次|咱|需|报|多少|几条|哪|本单|核个数|辛苦|对一?下|请帮忙|明细|列表|看下|列|全部|总计|一共',
+    r"as of now|on this one|in terms of|count|sheet|build|job|order|needs?|issues?|full|fully|things?|"
+    r"the team|side|yet|here|for this|for our|my|our|how|s|work|request|going|provide|summarize|predecessor",
+)
+_LOOKUP_WORDS = term(
+    r'缺|报|异常|没取成|取不到|有几件|拿不到|没读出来|读不出|拉不到|没拉成功|没进|数据',
+    r"fail|reject|having|weren't|wouldn't|couldn't|fetch|fetched|entry|entries|master|retrieval|tried|registered|ids?|exist|didn't",
+)
+
+
+def complete_read(q, lexicon):
+    """Find a unique complete request. The caller checks raw scope first."""
+    if (not lexicon or _NON_BOARD.search(q) or _MORE_THAN_ONE.search(q)
+            or _IMPERATIVE.search(q) or _INVERTED.search(q)):
+        return None
+    names = [n for n, roles in _ROLES.items() if all(p.search(q) for p in roles)]
+    if len(names) != 1:
+        return None
+    name = names[0]
+    if name == 'archive_batches' and _DIFF_ASK.search(q):
+        return None
+    if name in ('unanswered_purchases', 'unfinished_purchases') and _OPEN.search(q) and _REPLY.search(q):
+        return None
+    if name == 'missing_components' and re.search(
+            r'\bwhich (?!parts?|items?|components?|entries|records?|lines?|rows?|materials?)|'
+            r'哪(?:些|几件)(?!(?:零件|物料|料号|部件|组件|子件|件|行|项|是|因|缺|没|[?,。 ]|$))', q):
+        return None
+    vocab = (_FRAME, _READ_FRAME, _READ_SHAPE, _REQUEST_WORDS, _SEMANTIC_FRAME,
+             _DISCOURSE, _NARRATIVE, _EXTRA[name], _SPOKEN[name],
+             *_READS[name][1], *_STATE_READS[name], *_ROLES[name])
+    if name == 'missing_components':
+        vocab += (_LOOKUP_FRAME, _LOOKUP_WORDS)
+    return name if _fully_recognised(q, vocab, lexicon) else None

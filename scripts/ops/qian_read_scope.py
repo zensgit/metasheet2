@@ -1,11 +1,13 @@
 """Extra scope checks on the original board question, before removing reporting context."""
 import re
 import unicodedata
+from typing import Optional
 
 
 # An open tab, a previously visited record and the current board are not
 # interchangeable. A modifier may separate "other" from "project".
 _OTHER_BOARD = re.compile(
+    r'(?:上|下|前)一?[个张份](?:备料单|任务单|工单|单子?|项目)|'
     r'(?:所有|全部|每个|多个|不同|其他|其它|别的)(?:在做的|正在做的|在做|进行中的|在手的|已完工的)?项目|'
     r'\b(?:sister|neighbou?ring|related|parallel) (?:project|job)\b|'
     r'(?:换[到成]?|改问|改查|转到|切到)(?:另|那|下)?一?[个张份台]?(?:单子?|工单|任务单|项目|设备|样机)|'
@@ -41,6 +43,9 @@ _SECOND_READ = re.compile(
 # A board row is the unit of the read. Counts of documents, attempts,
 # elapsed time or distinct transactions cannot be answered by a row count.
 _OTHER_MEASURE = re.compile(
+    r'归档(?:里|中).{0,8}几[条行]明细|'
+    r'\bhow many (?:rows|lines|parts|issues) (?:are )?(?:there )?(?:in|on) (?:the |our )?(?:latest |last )?archive\b|'
+    r'\bhow many issues did (?:purchasing|procurement)\b|'
     r'有效的?(?:采购记录|变更记录|订单|物料主档)|(?:交接单|订单|变更单)(?:里|中|上).{0,12}有效记录|'
     r'(?:几次|多少次)(?:取数|抓取|抓数据|拉取)|(?:取数|拉取|抓取)成功(?:的|但|却)|'
     r'(?:缺|缺少|没有)主档.{0,8}(?:几笔|哪些)采购|'
@@ -174,6 +179,8 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:把|将|替我|帮我|请|给我)[^,。?!]{0,30}(?:全部|都|一并|直接|批量)(?:办结|结项|完结|关闭|做完|确认|提交|处理掉)(?=[,。! ]|$)|'
+    r'\b(?:reply|respond|write) to (?:the |our |my )?(?:team|buyer|manager|supplier|warehouse)\b|'
     r'(?:请|帮我|把|将|麻烦)[^,。?]{0,22}(?:刷新|重拉|拉取|同步)(?:一遍|一趟|一次)(?:吧|呗|一下)?[。! ]*$|'
     r'(?:推送给|发提醒|发个提醒|发送提醒|替我补一句|帮我补一句)|'
     r'\b(?:undo|revert|reverse|roll back|remove) (?:the |all |these |those )?(?:last |latest )?(?:edits?|changes?|update|refresh)|'
@@ -201,6 +208,8 @@ _ACTION = re.compile(
     r'\b(?:move|pass|route|forward|push|hand)\b[^.?!]{0,36}\bto (?:the )?(?:[\w-]+ ){0,3}(?:team|department)\b',
 )
 _DECISION = re.compile(
+    r'拿个?准主意|替我拿主意|能(?:否|不能)?认可|可以认可|是否认可|'
+    r"\b(?:should (?:i|we) (?:accept|trust)|make (?:the |a )?decision for me)\b|"
     r'(?:帮我|替我|并|再|,)(?:判断|决定|分析|评估|解释)(?:一下|下|哪些|每|这|能|可|需|要|各|谁|是否)|'
     r'免审|可以不用管|可以忽略|可以不做|'
     r'\b(?:with|and|including) (?:an? )?(?:estimate|forecast|explanation|prediction|recommendation)\b|'
@@ -282,8 +291,12 @@ _PART_FAMILY = re.compile(
     r'(?:hydraulic|pneumatic|electrical) (?:fittings?|components?)|'
     r'castings?|fasteners?|bearings?|seals?|bolts?|gaskets?)\b',
 )
-_PROCUREMENT = re.compile(
-    r'采购|外购|外采|采买|请购|\b(?:purchas\w*|procurement|buyers?|buying|bought[- ]in)\b',
+# Selection of a family applies to every whole-board read, even when
+# the restriction comes after the question. A purchase query can still
+# use 外购 as its own subject, unlike a filtered BOM review.
+_REVIEW_TOPIC = re.compile(r'bom|改版|换版|复核|复查|重审|\b(?:revision|recheck|revalidate)\w*\b')
+_PURCHASED_SUBSET = re.compile(
+    r'外购件|外采件|外协件|进口件|\b(?:purchased|bought[- ]in|outsourced) (?:parts?|components?|items?)\b',
 )
 
 
@@ -299,14 +312,56 @@ _EQUIPMENT = re.compile(
 )
 
 
-def out_of_scope(question: str) -> bool:
-    """Veto unsupported constraints without deciding which read to perform."""
+# A filter can precede the subject, modify a noun, or appear in a
+# follow-up clause. Check the original text, never just the focused read.
+_IDENTIFIER = re.compile(
+    r'(?<![a-z0-9])[a-z]{1,12}[-_/]\d{1,12}(?![a-z0-9])|'
+    r'(?:单号|项目号|工号|物料号|编号|料号|图号|批号)(?:为|是|等于|包含|以|[:#])?[a-z0-9][a-z0-9-]*|'
+    r'\b(?:job|project|part|order|requisition|notice|batch|drawing) (?:no\.? |number |#)\w+',
+)
+_CONDITION = re.compile(
+    r'(?:我|你|他|她)(?:交接|移交|处理|负责)的[那这]一?部分|'
+    r'\bmy (?:team|active|outstanding|pending|unfinished|unanswered|purchase|purchases|rows|items)\b|'
+    r'\b(?:active (?:rows|lines)|purchases|archive batches).{0,50}\b(?:need|awaiting|up for) review\b|'
+    r'\b(?:active (?:rows|lines)|purchases|decisions)\b.{0,40}\b(?:need an? (?:answer|reply) from|have no substitute)\b|'
+    r'\b(?:missing|without|no) (?:a |the )?master record.{0,20}\bbut (?:were |are )?loaded\b|'
+    r'(?:没有|缺|无)主档.{0,6}(?:却|但|仍然?)(?:能|可|取到|读到)|'
+    r'各有几[项行条笔个]|[?。!] *(?!which ones\?)(?:what|which|how many|who|where|when) .{1,42}[?] *$|'
+    r'(?:要|需|由|等|给|交给|轮到|分给)(?!哪|什么)[^,。?!]{1,6}(?:部门?|组|科|班组|团队)(?:来|亲自|负责)?(?:确认|复核|复查|核实|审批|拍板|处理)|'
+    r'(?:确认|待定|待决|归档|交接|采购|仓库|库房)[^,。?!]{0,15}[,。?](?:再把|再帮|另查|接着查)|'
+    r'(?:待定|待确认|未决|待办).{0,15}[,。?].{0,5}(?:库房|仓库|归档|采购)|'
+    r'\b(?:all|both|several|multiple) (?:of )?(?:our |the |these )?(?:current |active |open )?(?:orders|boards|jobs|projects)\b|'
+    r'(?:不计|不包括|排除|去掉|剔除|撇开|不含)(?!算|入|(?:已)?(?:作废|失效|无效))[^,。?!]{1,16}(?:的|项|件|行|记录|备注|字段)|'
+    r'有替代|带替代|替代料|代用件|有备选|非标(?:量具|工具|物料|零件|材料)|'
+    r'(?:在|截至|到)(?:盘点|签收|验收|开会|交班|交接|装配)(?:开始|结束|完成)(?:时|前|后)|'
+    r'\b(?:leaving out|except for|other than|excluding)(?! (?:voided|invalid|inactive|retired) (?:lines|rows|entries))\b|'
+    r'\b(?:under|using|from) (?:my|your|his|her|our|their) (?:account|login|user|name)\b|'
+    r'\b(?:reopened|resubmitted|reassigned|approved|signed) (?:after|since|before|by)\b|'
+    r'\b(?:earlier|later|higher|lower|greater|less|more) than\b|'
+    r'\b(?:and|but|that|which) (?:also |still )?(?:have|has|lack|lacks|require|requires|need|needs) '
+    r'(?:no |a |an |the )?(?:substitute|alternative|replacement|unit of measure|drawing|attachment|signature|price|approval)\b',
+)
+
+# A reason can be logged without copying any user-supplied identifier.
+_LIMITS = (
+    ('identifier', _IDENTIFIER), ('condition', _CONDITION),
+    ('measure', _OTHER_MEASURE), ('equipment', _EQUIPMENT),
+    ('board', _OTHER_BOARD), ('boards', _BOARD_PAIR), ('difference', _NARROW_DIFF),
+    ('compound', _SECOND_READ), ('subset', _SUBSET), ('window', _TIME_WINDOW),
+    ('elapsed', _ELAPSED), ('action', _ACTION), ('decision', _DECISION),
+    ('reference', _UNRESOLVED),
+)
+
+
+def read_limit(question: str) -> Optional[str]:
+    """Identify the unsupported requirement independently of the read intent."""
     q = unicodedata.normalize('NFKC', question).casefold().replace('’', "'")
     q = re.sub(r'\s+', ' ', q).strip()
     q = re.sub(r'(?<=[\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])', '', q)
-    if _PROCUREMENT.search(q) and _PART_FAMILY.search(q):
-        return True
-    return any(pattern.search(q) for pattern in (
-        _OTHER_MEASURE, _EQUIPMENT, _OTHER_BOARD, _BOARD_PAIR, _NARROW_DIFF, _SECOND_READ,
-        _SUBSET, _TIME_WINDOW, _ELAPSED, _ACTION, _DECISION, _UNRESOLVED,
-    ))
+    if _PART_FAMILY.search(q) or (_REVIEW_TOPIC.search(q) and _PURCHASED_SUBSET.search(q)):
+        return 'family'
+    return next((kind for kind, pattern in _LIMITS if pattern.search(q)), None)
+
+
+def out_of_scope(question: str) -> bool:
+    return read_limit(question) is not None

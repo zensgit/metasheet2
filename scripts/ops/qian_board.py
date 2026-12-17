@@ -557,7 +557,7 @@ class ReadCandidate(NamedTuple):
 def agreement_read(question, lexicon):
     if not lexicon:
         return None
-    from qian_evidence import agreement_candidate
+    from qian_evidence import agreement_candidate, complete_read
     q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
     if not 0 < len(q) <= 240 or out_of_scope(q):
         return None
@@ -565,7 +565,7 @@ def agreement_read(question, lexicon):
     # A current project reference and standard descriptions of the result
     # are not selectors. Preserve any following names, dates or quantities.
     scope = re.sub(r'整个项目(?=的|里|中|现|有|备料|一共)', '当前项目', q)
-    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有|等着|先后|走到|留下的|因 ?bom|留有)',
+    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有|等着|先后|走到|留下的|因 ?bom|留有|需确认|从头|下现有)',
                    '当前项目的', scope)
     scope = re.sub(r'项目(?:例会|周报|日报|概况|简报|复盘)', '汇报', scope)
     scope = re.sub(r'\b(?:my|our|the) project (?=update|report|meeting|review)', '', scope)
@@ -579,6 +579,13 @@ def agreement_read(question, lexicon):
     if re.search(r'\b(?:warehouse|stockroom|storeroom)\b', q):
         scope = re.sub(r'\bhow much of the (?:prep )?work\b', 'how far along', scope)
     scope = re.sub(r'备料范围内|按批(?:次)?计算', '', scope)
+    # Disambiguate references to the comparison operand or unit without
+    # editing the question used for the actual roles and slot coverage.
+    scope = re.sub(r'按行数(?:来)?算(?=是|有|[?。 ,]|$)', '按行数', scope)
+    scope = re.sub(r'\bchange to the bom\b', 'bom revision', scope)
+    scope = re.sub(r'项目(?=留的备料归档|从头到现在|下现有归档)', '本单', scope)
+    scope = re.sub(r'\b(?:the )?one before it\b', 'the prior one', scope)
+    scope = re.sub(r'\bcompared (?:with|to) (?:just )?before it\b', 'comparison', scope)
     if BOM.search(q):
         scope = re.sub(r'项目明细(?=待复核|待复查|要复核|需复核)', '备料明细', scope)
     scope = re.sub(r'\bpart numbers (?=failed to load because their master records)', 'parts ', scope)
@@ -600,7 +607,7 @@ def agreement_read(question, lexicon):
         scope = re.sub(r'^i missed the (?=(?:last |latest )?(?:refresh|sync)\b)', '', scope)
     if not _can_reconsider(scope):
         return None
-    return agreement_candidate(q, lexicon)
+    return agreement_candidate(q, lexicon) or complete_read(q, lexicon)
 
 
 def state_read(question, lexicon):

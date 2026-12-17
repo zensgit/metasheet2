@@ -27,6 +27,10 @@ class Resolver:
         # Existing scope, mutation, ambiguity and input validation take precedence.
         if local == 'clarify' or (isinstance(local, ReadCandidate) and not (self.probe and self.lexicon)):
             return Decision('clarify', 'boundary')
+        if out_of_scope(question):
+            # A caller with no local read has insufficient evidence to
+            # start inference. A supplied read is vetoed at the boundary.
+            return Decision('clarify', 'insufficient' if local is None else 'boundary')
         original = question
         question = focus_read(question)
         try:
@@ -43,14 +47,23 @@ class Resolver:
             except (RuntimeError, OSError, ValueError):
                 return Decision('clarify', 'probe_error')
             if isinstance(local, ReadCandidate):
-                return self._agreement(local.name, match, vote)
-            result = self._combine(question, local, match, vote)
-            if (self.lexicon and result.source in ('insufficient', 'argument')
-                    and vote.intent != 'clarify' and local in (None, vote.intent)):
-                candidate = agreement_read(question, self.lexicon)
-                # Never bypass the stronger requirements on a state ballot.
-                if candidate == vote.intent and not state_read(question, self.lexicon):
-                    return self._agreement(candidate, match, vote)
+                result = self._agreement(local.name, match, vote)
+                candidate = local.name
+            else:
+                result = self._combine(question, local, match, vote)
+                candidate = None
+                if (self.lexicon and result.source in ('insufficient', 'argument')
+                        and vote.intent != 'clarify' and local in (None, vote.intent)):
+                    candidate = agreement_read(question, self.lexicon)
+                    # State reads retain their own, stronger review gate.
+                    if candidate == vote.intent and not state_read(question, self.lexicon):
+                        result = self._agreement(candidate, match, vote)
+                    else:
+                        candidate = None
+            if (result.source == 'insufficient' and candidate == vote.intent
+                    and self._reviewable(match, vote)
+                    and self.reviewed_vote(original, candidate) == candidate):
+                result = Decision(None, 'model')
             if result.intent is None:
                 labels, prompt = board_task(original)
                 choices = model_letters(labels, prompt)
@@ -97,6 +110,18 @@ class Resolver:
         if candidate == vote.intent and (neighbour or exact and (clear_win or backed)):
             return Decision(candidate, 'agreement')
         return Decision('clarify', 'insufficient')
+
+    @staticmethod
+    def _reviewable(match, vote):
+        # Only a weak abstention or an inconclusive strength of agreement
+        # can request a vote. Never resolve two different concrete queries
+        # by asking the provider to choose one.
+        if match.intent == 'clarify':
+            return (match.nearest == vote.intent and match.similarity >= .90
+                    and match.support < .70 and match.margin < .25
+                    and vote.support >= .45 and vote.margin >= .15)
+        return (match.intent == match.nearest == vote.intent and match.similarity >= .90
+                and match.agreement >= 3 and vote.support >= .35 and vote.margin >= .10)
 
     def _combine(self, question, local, match, vote):
         decisive = vote.support >= .50 and vote.margin >= .25
@@ -160,16 +185,22 @@ class Resolver:
 
     def reviewed_vote(self, question, intent):
         q = focus_read(question)
+        if intent == 'clarify' or out_of_scope(question):
+            return 'clarify'
         if self.probe is None:
             return intent if candidate_allowed(q, intent) else 'clarify'
-        if out_of_scope(question) or unknown_argument(q, intent, self.lexicon):
-            return 'clarify'
         # Repeat the same deterministic selection after decoding. A model
         # cannot switch to a label from the wider vocabulary.
         candidate, framed = self._candidate(q)
         if candidate is None and framed:
             candidate = state_read(q, self.lexicon)
-        return intent if candidate and candidate == intent else 'clarify'
+        if candidate:
+            return intent if (candidate == intent and not unknown_argument(q, intent, self.lexicon)) else 'clarify'
+        # Reconstruct the same unique typed candidate from the original
+        # request. This never trusts the provider to establish scope.
+        if self.lexicon and framed and agreement_read(q, self.lexicon) == intent:
+            return intent
+        return 'clarify'
 
 
 def installed(folder):

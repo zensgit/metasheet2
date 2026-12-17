@@ -74,7 +74,7 @@ _SUBJECT = re.compile(
     r'采购|外购|买料|备料|确认|决定|拍板|主意|归档|留档|存档|快照|BOM|物料|零件|'
     r'现场|刷新|实时|部门|仓库|库房|'
     r'\b(?:purchas\w*|procurement|bought-in|prep(?:aration)?|decisions?|confirmation|'
-    r'archiv\w*|snapshots?|parts?|components?|refresh\w*|live|departments?|warehous\w*)\b',
+    r'archiv\w*|snapshots?|parts?|components?|refresh\w*|live|handover|handoff|departments?|warehous\w*)\b',
     re.I,
 )
 _READ_CUE = re.compile(
@@ -117,7 +117,10 @@ def focus_read(question: str) -> str:
 _ROLE = r'(?:项目|技术|设计|生产|工程|采购|仓库|现场|车间|资料)?(?:负责人|组长|主管|经理|同事|班长|师傅|人员|员)'
 _DOCUMENT = r'(?:本周|今天|今日|明天|明日|这次|本次)?(?:项目|备料|现场|工作|生产|交接|交班)?(?:概况|概览|汇报|周报|日报|月报|记录|简报|报告|纪要|报表|进度)'
 _INTRODUCTION = re.compile(
-    r'^(?:(?:我在|我正|正在|我要|我得|我来)(?:对|核对|整理|准备)(?:回执|交接记录|交班本|台账|备料汇报)|'
+    r'^(?:按(?:当前|现在|这次)的?(?:表|看板|备料表)(?:来)?算|'
+    r'我(?:来|做个|做一?下|在做|要做|准备)?交接(?:一?下|工作|记录|取数异常)?|'
+    r"(?:i'm|i am) taking over for the (?:day|afternoon|morning|evening)|"
+    r'(?:我在|我正|正在|我要|我得|我来)(?:对|核对|整理|准备)(?:回执|交接记录|交班本|台账|备料汇报)|'
     r'(?:今天|明天|这次)?(?:交接|交班|早会|汇报|例会)(?:时|上)?(?:要|得)(?:讲|说|带一句|报数|报个数|用)|'
     r'(?:昨天|上周|之前|刚才|今天)(?:有人问起|有人问我|没来得及看|开会说过)|'
     r'我(?:准备|打算|要)(?:去)?催(?:一下)?采购了?|'
@@ -130,11 +133,11 @@ _INTRODUCTION = re.compile(
     rf'(?:今天|昨天|现在|明天|今日)?(?:{_MEETING}|会议|碰头|开会|会前|开会前|晨会|班会)(?:上|前|时)?'
     r'(?:我|先|想|要|得|请)?(?:确认下|对一下数字|报个数|提到过|第一项|核对一下|核个数|说一下)|'
     r"(?:i'm going over (?:yesterday's |the )?(?:meeting |shift )?notes|"
-    r"for (?:our |my |the |today's |tomorrow's |yesterday's )?(?:(?:inventory|design|kickoff|team|project|engineering|weekly|daily|production|shift|status) )?"
-    r'(?:meeting|huddle|stand[ -]?up|briefing|report|review|minutes|update|slides?|notes)|'
-    r"i(?:'m| am) (?:preparing|writing|checking|filling in|updating) (?:the |my |our )?"
+    r"for (?:our |my |the |today's |tomorrow's |yesterday's )?(?:(?:morning|afternoon|inventory|design|kickoff|team|project|engineering|weekly|daily|production|shift|status) )?"
+    r'(?:meeting|huddle|stand[ -]?up|briefing|report|review|minutes|update|slides?|notes|handover log)|'
+    r"i(?:'m| am) (?:preparing|writing|checking|reconciling|filling in|updating) (?:the |my |our )?"
     r"(?:(?:figures|numbers|notes) for )?(?:shift |team )?(?:handover|hand-over|report|minutes|briefing|meeting)"
-    r"(?: log| notes| form| book| report)?|"
+    r"(?: log| notes| form| book| report| sheet)?|"
     r'before we (?:wrap up|start|finish|hand over)))'
     r'[,.:。] *',
 )
@@ -152,6 +155,10 @@ _COMPARISON_LEAD = re.compile(
 def reporting_read(question):
     """Recognize a read within a report without discarding any free text."""
     q = _INTRODUCTION.sub('', question, count=1)
+    # A report heading can be followed directly by a read. Consume
+    # neither an arbitrary person nor a time window from the read.
+    q = re.sub(r'^for (?:the |our |my )?(?:morning |afternoon |shift |team )?'
+               r'(?:meeting|handover|report|briefing) (?=i need (?:a |the )?(?:count|list|total))', '', q)
     q = re.sub(r'^(?:交接|交班|例会|早会)(?:时|上)(?:要|得)(?:讲|说|提|报)(?=最近|最新|这次|这单)', '', q)
     q = _COMPARISON_LEAD.sub(r'\1, ', q)
     # A trailing purpose is removable only after an independent question.
