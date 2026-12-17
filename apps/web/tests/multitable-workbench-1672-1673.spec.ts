@@ -278,7 +278,9 @@ describe('MultitableWorkbench #1672 / #1673', () => {
       gridMock.displayedRecords.value = [{ id: 'rec_1', version: 1 }]
       await mountWorkbench()
       const opener = () => container!.querySelector('[data-testid="sp-target-open"]')
+      const push = () => container!.querySelector('[data-testid="sp-push-open"]')
       expect(opener()).toBeTruthy()
+      expect(push()).toBeTruthy()
       container!.querySelector<HTMLButtonElement>('[data-stub-MetaGridTable]')!.click()
       await flushUi()
       expect(opener()?.textContent).toContain('已选 1 条')
@@ -288,6 +290,7 @@ describe('MultitableWorkbench #1672 / #1673', () => {
       capsMock.canExport.value = false
       await flushUi()
       expect(opener()).toBeNull()
+      expect(push()).toBeNull()
     } finally {
       integrationAdmin = false
       if (previous === null) localStorage.removeItem('auth_token')

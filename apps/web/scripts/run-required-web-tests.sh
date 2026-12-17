@@ -2264,6 +2264,7 @@ exec npx vitest run \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaTargets \
+  StockPreparationYidaPushHistory \
   stockPrepPermissionMatrix \
   tasks-api-m3.spec.ts \
   tasks-api-m4.spec.ts \

@@ -22,9 +22,11 @@ import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } f
 import { createYidaOwnerRuntime, type YidaOwnerRuntimeBinding } from '../../src/integration/yida-owner-runtime'
 import { checkYidaSetting, createYidaTargetSettings } from '../../src/integration/yida-target-settings'
 import type { YidaSheetSourceDependencies } from '../../src/integration/yida-sheet-source'
+import { createYidaSourceBindingReauthorizer, createYidaSourceReauthorizationHostDependencies } from '../../src/integration/yida-source-reauthorization-host'
 import { YIDA_GENERATED_LAYOUT_UP_SQL } from '../../src/db/migrations/zzzz20261108120000_create_integration_yida_generated_layout'
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_TARGET_SETTINGS_UP_SQL } from '../../src/db/migrations/zzzz20261215110000_create_integration_yida_target_settings'
+import { YIDA_MATERIAL_REVIEWS_DOWN_SQL, YIDA_MATERIAL_REVIEWS_UP_SQL } from '../../src/db/migrations/zzzz20261217120000_create_integration_yida_material_reviews'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
@@ -72,11 +74,15 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   }))
   const columns = ['projectNo', 'componentCode', 'componentName', 'specification', 'material']
     .map((source, i) => ({ fieldId: 'source' + i, source }))
-  const fields = [...columns.map(c => ({ id: c.fieldId, type: 'string' })),
-    { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
+  const qty = { fieldId: 'numberField_qty', label: '数量', componentName: 'NumberField', required: true }
+  const fields = [...columns.map(c => ({ id: c.fieldId, type: 'string' })), { id: 'plmQty', type: 'number' },
+    { id: 'memo', type: 'string' }, { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
   const delivered: Row[] = []
   let multi = false, readable = true, sheetLive = true
+  let controls = components, loseReceipt = false, reviewExport = true, ownerSend = true
   let observeSourceLocks: (() => Promise<void>) | undefined
+  let beforeReviewLock: (() => Promise<void>) | undefined
+  let hiddenAtReview: string | undefined
   const sheetId = 'synthetic-sheet'
   const sheet: YidaSheetSourceDependencies = {
     async resolveAccess() { return { userId: principal.actorId, isAdminRole: false, canRead: true, canExport: true, live: sheetLive,
@@ -90,11 +96,36 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     },
     async loadRecords() { throw new Error('MUST_NEVER_EXPAND_SELECTION') },
     async loadRecord(id, recordId) { return (await admin.query('SELECT id,data FROM meta_records WHERE sheet_id=$1 AND id=$2', [id, recordId])).rows },
+    async loadSelectedRecords(id, ids) {
+      // Deliberately not in request order. The projection must match each result by record ID.
+      return (await admin.query('SELECT id,data FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id', [id, ids])).rows
+    },
     async readableRecordIds(_sheet, _user, _role, ids) { return new Set(ids.filter(id => id !== 'blocked')) },
     filter: { parse: value => value, leaves: () => [{ fieldId: 'source0' }], prune: node => node,
       evaluate: (_node, check) => check({ fieldId: 'source0' }), leafMatches: (_type, value) => value === 'project',
       effectiveType: field => field.type },
   }
+  // Re-run the production binding checks against the real registry, view and locked record.
+  // This synthetic schema supplies field/row rights and the authority facts normally returned by D21.
+  const reauthorizeSourceBinding = createYidaSourceBindingReauthorizer({
+    ...createYidaSourceReauthorizationHostDependencies(),
+    async lockAuthority(trx, input) {
+      await beforeReviewLock?.()
+      const result = await trx.query('SELECT data FROM meta_records WHERE sheet_id=$1 AND id=$2 FOR SHARE',
+        [input.sheetId, input.recordId])
+      const row = result.rows[0] as Row | undefined
+      return { permissionCodes: [], isAdmin: false, record: row
+        ? { recordId: input.recordId, sheetId: input.sheetId, data: row.data, deletedAt: null } : null }
+    },
+    async resolveSheetAccess() { return { canRead: true, canExport: reviewExport, live: sheetLive, bounded: false, capabilities: {} } },
+    loadFields: (_trx, id) => sheet.loadFields(id),
+    async readableFieldIds(_trx, ...args) {
+      const allowed = new Set(await sheet.readableFieldIds(...args))
+      if (hiddenAtReview) allowed.delete(hiddenAtReview)
+      return allowed
+    },
+    readableRecordIds: (_trx, ...args) => sheet.readableRecordIds(...args),
+  })
   let savedEnabled = false
   const fieldReads: URL[] = []
   const stops: Array<() => Promise<void>> = [], sql: string[] = [], tokenBodies: Row[] = [], foreignFetch: string[] = []
@@ -112,11 +143,12 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       && init?.method === 'GET' && init.redirect === 'error' && init.body == null
       && new Headers(init.headers).get('x-acs-dingtalk-access-token') === 'synthetic-probe-access-token') {
       fieldReads.push(endpoint)
-      return new Response(JSON.stringify({ success: true, result: (multi ? components : secondFields).map(field => ({ ...field, behavior: 'NORMAL' })) }))
+      return new Response(JSON.stringify({ success: true, result: (multi ? controls : secondFields).map(field => ({ ...field, behavior: 'NORMAL' })) }))
     }
     if (multi && String(url) === 'https://api.dingtalk.com/v1.0/yida/forms/instances' && init?.method === 'POST') {
       const body = JSON.parse(String(init.body))
       delivered.push({ form: body.formUuid, values: JSON.parse(body.formDataJson) })
+      if (loseReceipt) throw new TypeError('synthetic receipt lost')
       return new Response(JSON.stringify({ result: 'synthetic-instance' }), { status: 201 })
     }
     if (String(url) !== DINGTALK_OAUTH_ENDPOINT || init?.method !== 'POST' || init.redirect !== 'error') { foreignFetch.push('unexpected'); throw new Error('SYNTHETIC_UNEXPECTED_FETCH') }
@@ -180,7 +212,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
         transaction: (work: (trx: { query: Query }) => Promise<unknown>) =>
           database.transaction(trx => work({ query: async (text, params) => (await trx.query(text, params)).rows })),
       } })
-      const runtime = createYidaOwnerRuntime({ database, security, fetch: syntheticFetch, readEnablement: multiSwitch,
+      const runtime = createYidaOwnerRuntime({ database, security, fetch: syntheticFetch, readEnablement: () => ownerSend ? multiSwitch() : 'false',
         readMultiTargetEnablement: multiSwitch, checkSetting: checkYidaSetting,
         reauthorizeSourceBinding: async () => {
           await observeSourceLocks?.()
@@ -191,7 +223,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       send = runtime
     }
     app.use(PREFIX, createIntegrationYidaOwnerRouter(send, initRuntime, probeRuntime, sheet, undefined, savedRuntime, undefined,
-      createYidaTargetSettings({ database, enabled: () => multi, resolveSavedConnection: shared.resolveSavedConnection,
+      createYidaTargetSettings({ database, security, reauthorizeSourceBinding, enabled: () => multi, resolveSavedConnection: shared.resolveSavedConnection,
         verifyTargetConnection: (actor, input, options) => initRuntime.verifyTargetConnection(actor, input, options),
         hasVerifiedFormRead: (actor, input) => probeRuntime.hasVerifiedFormRead(actor, input, true) })))
     server = createServer(app)
@@ -289,10 +321,13 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     sql.length = 0; tokenBodies.length = 0; foreignFetch.length = 0; logs.length = 0
     principal = owner; enablement = 'false'; tokenOutcome = 'ok'
+    controls = components; loseReceipt = false; reviewExport = true; ownerSend = true
     savedEnabled = false; fieldReads.length = 0; multi = false; readable = true; sheetLive = true; delivered.length = 0
   }, 30000)
   afterEach(async () => {
     observeSourceLocks = undefined
+    beforeReviewLock = undefined
+    hiddenAtReview = undefined
     for (const stop of stops.splice(0)) await stop()
     if (server) { const owned = server; server = undefined; owned.closeAllConnections(); await new Promise<void>(resolve => owned.close(() => resolve())) }
     expect(foreignFetch).toEqual([])
@@ -369,41 +404,48 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(tokenBodies).toEqual([]); expect(await counts()).toEqual(sealed)
   })
 
-  async function managedTarget() {
+  async function managedTarget(withQuantity = false) {
     multi = true
+    if (withQuantity) controls = [...components, qty]
+    const mappedColumns = withQuantity ? [...columns, { fieldId: 'plmQty', source: 'quantity' }] : columns
     await admin.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
     await admin.query(YIDA_TARGET_SETTINGS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
     await admin.query(YIDA_SEND_RETRY_EVENTS_UP_SQL)
+    await admin.query(YIDA_MATERIAL_REVIEWS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
     await admin.query(YIDA_GENERATED_LAYOUT_UP_SQL)
     await admin.query(YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
     await admin.query(`CREATE TABLE meta_views(id text PRIMARY KEY,sheet_id text,filter_info jsonb);
-      CREATE TABLE meta_records(id text PRIMARY KEY,sheet_id text,data jsonb);
+      CREATE TABLE meta_records(id text PRIMARY KEY,sheet_id text,data jsonb,version integer NOT NULL DEFAULT 1);
       CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now());
       CREATE TABLE sheet_permission_versions(sheet_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now())`)
     await admin.query(`INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id)
       VALUES('reg',$1,'project',$2,'synthetic-object')`, [owner.tenantId, sheetId])
     const viewId = 'synthetic-view'
     await admin.query(`INSERT INTO meta_views VALUES($1,$2,'{"conjunction":"and","conditions":[{"fieldId":"source0","operator":"is","value":"project"}]}')`, [viewId, sheetId])
-    const values = ['project', 'drawing', 'part', 'spec', 'material']
+    const values = ['project', 'drawing', 'part', 'spec', 'material', ...(withQuantity ? [10] : [])]
     for (const id of ['shown', 'second', 'excluded', 'blocked']) {
-      await admin.query('INSERT INTO meta_records VALUES($1,$2,$3::jsonb)', [id, sheetId, JSON.stringify({
-        line: 'private-' + id, ...Object.fromEntries(columns.map((c, i) => [c.fieldId, i === 0 && id === 'excluded' ? 'other' : values[i]])),
+      await admin.query('INSERT INTO meta_records(id,sheet_id,data) VALUES($1,$2,$3::jsonb)', [id, sheetId, JSON.stringify({
+        line: withQuantity && id === 'shown'
+          ? JSON.stringify({ projectNo: 'project', componentSourceId: 'private-part', parentSourceId: null, path: ['private-part'] })
+          : 'private-' + id,
+        ...Object.fromEntries(mappedColumns.map((c, i) => [c.fieldId, i === 0 && id === 'excluded' ? 'other' : values[i]])),
       })])
     }
     const initial = await initializedTarget()
     const old = await sealedTargetSnapshot()
     const { connectionId, appType } = data(await importConnection(initial), 200)
     data(await readSecondForm(initial.commandId, connectionId), 200)
-    const fieldCatalog = components.map(f => ({ id: f.fieldId, control: 'text', required: true }))
-    const fieldMap = columns.map((c, i) => ({ source: c.source, target: fieldCatalog[i].id, type: 'string', required: true }))
+    const fieldCatalog = controls.map(f => ({ id: f.fieldId, control: f.componentName === 'NumberField' ? 'number' : 'text', required: true }))
+    const fieldMap = mappedColumns.map((c, i) => ({ source: c.source, target: fieldCatalog[i].id,
+      type: c.source === 'quantity' ? 'number' : 'string', required: true }))
     const config = { version: 2, kind: 'yida-form-protocol-static', intent: 'create', target: { appType, formUuid: secondForm },
       businessKey: ['idempotencyKey'], emptyKeyFields: [], fieldCatalog, fieldMap }
-    const example = { ...Object.fromEntries(columns.map((c, i) => [c.source, values[i]])), idempotencyKey: 'synthetic-registration' }
+    const example = { ...Object.fromEntries(mappedColumns.map((c, i) => [c.source, values[i]])), idempotencyKey: 'synthetic-registration' }
     const created = data(await http('POST', '/targets', { connectionId, commandId: randomUUID(),
       draft: { config, rowsText: JSON.stringify([example]), allocation: { mode: 'original' } },
       attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review' } }), 201)
     const targetRef = (created.registered as Row).targetRef
-    const settings = { sheetId, targetRef, viewId, config, columns, connectionId, enabled: true, name: '合成 B' }
+    const settings = { sheetId, targetRef, viewId, config, columns: mappedColumns, connectionId, enabled: true, name: '合成 B' }
     const save = { ...settings, expectedVersion: 0, confirmRequired: true }
     const post = (op: string, body: Row) => http('POST', '/target-settings/' + op, body)
     const list = () => post('list', { sheetId })
@@ -513,6 +555,184 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const { planDigest, rowPayloadDigest } = data(await http('POST', '/preview', selection), 200)
     return { selection, command: { ...selection, planDigest, rowPayloadDigest, confirmationId: randomUUID(), acknowledgeOnce: true } }
   }
+
+  async function submittedMaterial(unknownReceipt = false) {
+    const { targetRef, post, save, addTarget } = await managedTarget(true)
+    data(await post('save', save), 200)
+    const scope = { sheetId, targetRef, version: 1 }
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    loseReceipt = unknownReceipt
+    const send = data(await http('POST', '/submissions', { grantId, submissionId: randomUUID() }), 200)
+    expect(send.status).toBe(unknownReceipt ? 'outcome_unknown' : 'acknowledged')
+    expect(delivered).toEqual([{ form: secondForm, values: expect.objectContaining({ [qty.fieldId]: 10 }) }])
+    const history = async (overrides: Row = {}) => {
+      const input = { ...scope, recordIds: ['shown'], ...overrides }
+      const result = data(await post('history', input), 200)
+      expect(result).toMatchObject({ sheetId, targetRef: input.targetRef, version: input.version })
+      return result.items as Row[]
+    }
+    const edit = (value: number) => admin.query(`UPDATE meta_records SET version=version+1,
+      data=data || jsonb_build_object('plmQty',$1::integer) WHERE id='shown'`, [value])
+    const review = (item: Row) => ({ ...scope, recordId: 'shown', ledgerId: item.ledgerId,
+      reviewToken: item.reviewToken, confirmReviewed: true })
+    return { scope, post, save, addTarget, history, edit, review }
+  }
+
+  it('material review: compares delivered quantity per target, records one receipt and never reopens the create fence', async () => {
+    const { scope, post, addTarget, history, edit, review } = await submittedMaterial()
+    const { thirdRef } = await addTarget('FORM-SYNTHETIC-C')
+    const exchanges = tokenBodies.length
+    const before = await counts()
+    ownerSend = false
+    const [sent, other, skipped] = await history({ recordIds: ['shown', 'second', 'excluded'] })
+    expect(sent).toEqual({ recordId: 'shown', sourceKind: 'plm', ledgerId: expect.any(String), status: 'acknowledged',
+      updatedAt: expect.any(String), settingVersion: 1, comparison: 'unchanged', changes: [], reviewToken: null, reviewedAt: null })
+    expect(other).toMatchObject({ recordId: 'second', sourceKind: 'sheet', ledgerId: null, status: 'unsubmitted', comparison: 'none' })
+    expect(skipped).toMatchObject({ recordId: 'excluded', ledgerId: null, status: 'filtered', reviewToken: null })
+    await edit(12)
+    const [change] = await history()
+    expect(change).toEqual({ ...sent, comparison: 'changed', changes: [{ fieldId: 'plmQty', before: 10, after: 12 }],
+      reviewToken: expect.stringMatching(/^[a-f0-9]{64}$/u) })
+    expect(await history({ targetRef: thirdRef })).toEqual([expect.objectContaining({
+      recordId: 'shown', ledgerId: null, status: 'unsubmitted', comparison: 'none', changes: [], reviewToken: null })])
+    expect(await counts()).toEqual(before)
+    const command = review(change)
+    denied(await post('review', { ...command, targetRef: thirdRef }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    const results = await Promise.all([post('review', command), post('review', command)])
+    const receipt = data(results[0], 200)
+    expect(receipt).toEqual({ ...scope, item: { ...change, comparison: 'reviewed', reviewToken: null, reviewedAt: expect.any(String) } })
+    expect(data(results[1], 200)).toEqual(receipt)
+    expect(await history()).toEqual([receipt.item])
+    expect(await counts()).toEqual({ ...before, integration_yida_material_reviews: 1 })
+    expect((await admin.query('SELECT ledger_id,actor_id,setting_version,record_version FROM integration_yida_material_reviews')).rows)
+      .toEqual([{ ledger_id: sent.ledgerId, actor_id: owner.actorId, setting_version: 1, record_version: 2 }])
+    await expect(admin.query('DELETE FROM integration_yida_material_reviews')).rejects.toThrow('YIDA_SEND_APPROVAL_IMMUTABLE')
+    await expect(admin.query(YIDA_MATERIAL_REVIEWS_DOWN_SQL.replaceAll('public.', ident(schema) + '.')))
+      .rejects.toThrow('YIDA_MATERIAL_REVIEWS_PRESENT')
+    ownerSend = true
+    // A fresh draft may be produced, but the original reservation still prohibits creating a duplicate.
+    const draft = data(await post('draft', { ...scope, recordId: 'shown' }), 200).draft as Row
+    denied(await http('POST', '/preview', { operationId: draft.operationId, rowKey: (draft.rows as Row[])[0].rowKey,
+      targetRef: scope.targetRef }), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    await edit(13)
+    const [next] = await history()
+    expect(next).toMatchObject({ comparison: 'changed', changes: [{ fieldId: 'plmQty', before: 10, after: 13 }], reviewedAt: null })
+    denied(await post('review', command), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    // Returning to the previously reviewed value still names a different record revision.
+    await edit(12)
+    const [again] = await history()
+    expect(again.comparison).toBe('changed')
+    expect(again.reviewToken).not.toBe(change.reviewToken)
+    denied(await post('review', command), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    expect(delivered).toHaveLength(1)
+    expect(tokenBodies).toHaveLength(exchanges)
+    const output = inspect(logs, { depth: null, colors: false, getters: false })
+    for (const value of [String(change.reviewToken), 'private-part', 'synthetic-instance']) expect(output.includes(value)).toBe(false)
+  }, 30000)
+
+  it('material review: rejects stale, over-broad and unauthorized requests before recording a review', async () => {
+    const { scope, post, history, edit, review } = await submittedMaterial()
+    await edit(12)
+    const input = { ...scope, recordIds: ['shown'] }
+    const [item] = await history()
+    const command = review(item)
+    const before = await counts()
+    const [unassociated] = data(await http('GET', '/targets'), 200).targets as Row[]
+    expect(unassociated.slot).toBe(1)
+    denied(await post('history', { ...input, targetRef: unassociated.targetRef }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    denied(await post('review', { ...command, targetRef: unassociated.targetRef }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    for (const recordIds of [[], ['shown', 'shown'], Array.from({ length: 21 }, (_, i) => String(i))]) {
+      denied(await post('history', { ...scope, recordIds }), 400, 'YIDA_OWNER_HTTP_INPUT')
+    }
+    for (const id of ['blocked', 'missing']) {
+      denied(await post('history', { ...scope, recordIds: ['shown', id] }), 403, 'YIDA_SHEET_SOURCE_DENIED')
+    }
+    denied(await post('review', { ...command, confirmReviewed: false }), 400, 'YIDA_OWNER_HTTP_INPUT')
+    denied(await post('review', { ...command, changes: [] }), 400, 'YIDA_OWNER_HTTP_INPUT')
+    for (const overrides of [{ reviewToken: 'f'.repeat(64) }, { recordId: 'second' }, { ledgerId: randomUUID() }, { version: 2 }]) {
+      denied(await post('review', { ...command, ...overrides }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    }
+    await admin.query("INSERT INTO user_orgs VALUES($1,'other',true)", [owner.actorId])
+    for (const actor of [secondAdmin, { ...owner, tenantId: 'other' }]) {
+      principal = actor
+      denied(await post('history', input), 403, 'YIDA_INITIALIZATION_DENIED')
+      denied(await post('review', command), 403, 'YIDA_INITIALIZATION_DENIED')
+    }
+    principal = owner
+    sheetLive = false
+    denied(await post('history', input), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await post('review', command), 403, 'YIDA_INITIALIZATION_DENIED')
+    sheetLive = true
+    // The initial read still allows export but the in-transaction authority no longer does.
+    reviewExport = false
+    denied(await post('history', input), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await post('review', command), 403, 'YIDA_INITIALIZATION_DENIED')
+    reviewExport = true
+    hiddenAtReview = 'plmQty'
+    denied(await post('history', input), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await post('review', command), 403, 'YIDA_INITIALIZATION_DENIED')
+    expect(await counts()).toEqual(before)
+    expect(delivered).toHaveLength(1)
+    await admin.query(YIDA_MATERIAL_REVIEWS_DOWN_SQL.replaceAll('public.', ident(schema) + '.'))
+    expect((await counts()).integration_yida_material_reviews).toBeUndefined()
+  }, 30000)
+
+  it('material review: ignores unmapped edits, hides filtered deliveries and keeps distinct source keys separate', async () => {
+    const { scope, history, edit } = await submittedMaterial()
+    const [original] = await history()
+    hiddenAtReview = 'memo'
+    await admin.query(`UPDATE meta_records SET version=version+1,data=data || '{"memo":"unmapped"}' WHERE id='shown'`)
+    expect(await history()).toEqual([original])
+    expect(original).toMatchObject({ comparison: 'unchanged', changes: [], reviewToken: null })
+    await admin.query(`UPDATE meta_records SET version=version+1,data=data || '{"source0":"other"}' WHERE id='shown'`)
+    expect(await history()).toEqual([{ recordId: 'shown', sourceKind: 'sheet', ledgerId: null, status: 'filtered',
+      updatedAt: null, settingVersion: 1, comparison: 'none', changes: [], reviewToken: null, reviewedAt: null }])
+    // Two distinct material identities have occupied the same table record. Only the new one is comparable.
+    await admin.query(`UPDATE meta_records SET version=version+1,
+      data=data || '{"source0":"project","line":"manual:part-two","plmQty":20}' WHERE id='shown'`)
+    const { command } = await reviewedItem(scope.targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    expect(data(await http('POST', '/submissions', { grantId, submissionId: randomUUID() }), 200).status).toBe('acknowledged')
+    await edit(21)
+    const items = await history()
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({ sourceKind: 'sheet', comparison: 'changed', changes: [{ fieldId: 'plmQty', before: 20, after: 21 }] })
+    expect(items[1]).toMatchObject({ ledgerId: original.ledgerId, comparison: 'unavailable', changes: [], reviewToken: null })
+    expect(items[0].ledgerId).not.toBe(items[1].ledgerId)
+    expect(delivered).toHaveLength(2)
+  }, 30000)
+
+  it('material review: rechecks the locked row and never projects old values through a different mapping', async () => {
+    const { scope, post, save, history, edit, review } = await submittedMaterial()
+    await edit(12)
+    const [item] = await history()
+    const command = review(item)
+    // Simulate a second editor committing after the grid read and before in-transaction reauthorization.
+    beforeReviewLock = async () => { await edit(13) }
+    denied(await post('review', command), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    beforeReviewLock = undefined
+    expect(await history()).toMatchObject([{ comparison: 'changed', changes: [{ fieldId: 'plmQty', before: 10, after: 13 }] }])
+    const remapped = save.columns.map(column => ({ ...column,
+      fieldId: column.fieldId === 'source1' ? 'source2' : column.fieldId === 'source2' ? 'source1' : column.fieldId }))
+    data(await post('save', { ...save, expectedVersion: 1, columns: remapped, enabled: false }), 200)
+    denied(await post('history', { ...scope, recordIds: ['shown'] }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    denied(await post('review', command), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    expect(await history({ version: 2 })).toEqual([{ ...item, comparison: 'unavailable', changes: [], reviewToken: null }])
+    denied(await post('review', { ...command, version: 2 }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    expect(await counts()).toMatchObject({ integration_yida_material_reviews: 0, integration_yida_delivery_ledger: 1 })
+    expect(delivered).toHaveLength(1)
+  }, 30000)
+
+  it('material review: an unknown receipt cannot be confirmed as a reviewed change', async () => {
+    const { post, history, edit, review } = await submittedMaterial(true)
+    await edit(12)
+    const [unknown] = await history()
+    expect(unknown).toMatchObject({ status: 'outcome_unknown', reviewToken: null, reviewedAt: null })
+    denied(await post('review', { ...review(unknown), reviewToken: 'f'.repeat(64) }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    expect(await counts()).toMatchObject({ integration_yida_material_reviews: 0, integration_yida_delivery_ledger: 1 })
+    expect(delivered).toHaveLength(1)
+  }, 30000)
 
   it('#7279: two rows and two targets get independent, replay-safe approvals and only send on explicit submission', async () => {
     const { targetRef, post, save, addTarget } = await managedTarget()

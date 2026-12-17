@@ -1,4 +1,6 @@
 import type { Request } from 'express'
+import { lockSubjectAuthorizationVersionForAdmission } from '../multitable/authz-version-protocol'
+import { projectYidaHistory, type HistoryAction, type HistoryDependencies } from './yida-material-history'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor } from './automation-live-authority'
 import {
@@ -8,12 +10,12 @@ import {
 import type { YidaInitializationActor as Actor, YidaInitializationInput, YidaTargetSummary } from './yida-initialization-runtime'
 import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
 import {
-  isKeyColumn, parseYidaSheetSourceInput, readYidaSelectedRow, selectedSourceDigest, YIDA_SHEET_SOURCE_FIELD_TYPES,
+  isKeyColumn, parseYidaSheetSourceInput, readYidaHistoryPage, readYidaSelectedRow, selectedSourceDigest, YIDA_SHEET_SOURCE_FIELD_TYPES,
   type YidaSheetSourceDependencies, type YidaSheetSourceInput,
 } from './yida-sheet-source'
 
 type Row = Record<string, unknown>
-type Dependencies = {
+type Dependencies = HistoryDependencies & {
   database: YidaInitializationDatabase
   enabled(): boolean
   resolveSavedConnection: YidaSavedConnectionResolver
@@ -115,18 +117,22 @@ async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependen
   if (config.viewId && (await sheet.loadView(config.viewId))?.sheetId !== sheetId) fail()
 }
 
-type Action = { kind: 'list'; sheetId: string }
+type Action = HistoryAction | { kind: 'list'; sheetId: string }
   | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean; definition: unknown }
   | { kind: 'state'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean }
   | { kind: 'draft'; sheetId: string; targetRef: string; version: number; recordId: string }
 export function createYidaTargetSettings(deps: Dependencies) {
-  async function transaction<T>(actor: Actor, signal: AbortSignal, work: (trx: Queryable, command: string) => Promise<T>) {
+  async function transaction<T>(actor: Actor, signal: AbortSignal, work: (trx: Queryable, command: string) => Promise<T>,
+    mode?: HistoryAction['kind']) {
     const check = () => {
       if (signal.aborted) fail('CANCELLED')
       if (!deps.enabled()) fail('DISABLED')
     }
     check()
     return deps.database.transaction(async trx => {
+      // As with draft previews, roll back any local permission-version initialization on reads.
+      if (mode === 'history') await trx.query('SAVEPOINT yida_history')
+      if (mode) await lockSubjectAuthorizationVersionForAdmission(trx, actor.actorId)
       await assertAutomationIntegrationActor(trx, actor)
       await lockYidaInitializationSlot(trx)
       const anchor = await trx.query(`SELECT command_id FROM public.integration_yida_initialization_anchor
@@ -135,6 +141,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
       check()
       const result = await work(trx, text(anchor.rows[0].command_id))
       check()
+      if (mode === 'history') await trx.query('ROLLBACK TO SAVEPOINT yida_history')
       return result
     })
   }
@@ -159,6 +166,10 @@ export function createYidaTargetSettings(deps: Dependencies) {
         const settings = prior.rows.map(row => setting(row, sheetId, targets))
         if (action.kind === 'list') return settings
         const existing = settings.find(t => t.targetRef === action.targetRef)
+        if (action.kind === 'history' || action.kind === 'review') {
+          if (!existing || existing.version !== action.version) fail('CONFLICT')
+          return [existing]
+        }
         if (action.kind === 'draft') {
           if (!existing?.enabled || existing.version !== action.version) fail('CONFLICT')
           return [existing]
@@ -186,6 +197,15 @@ export function createYidaTargetSettings(deps: Dependencies) {
         return [setting(written.rows[0], sheetId, targets)]
       })
       if (action.kind === 'list') return { settings: rows }
+      if (action.kind === 'history' || action.kind === 'review') {
+        const current = rows[0]
+        const ids = action.kind === 'history' ? action.recordIds : [action.recordId]
+        // Pool-backed grid reads happen outside the lock transaction. Inside it we recheck
+        // the exact source, mapping, authority and filter before disclosing any delivery.
+        const reads = await readYidaHistoryPage(req, current, sheet, ids, current.version)
+        return transaction(actor, signal, trx =>
+          projectYidaHistory(trx, deps, actor, current, sheet.filter, action, reads), action.kind)
+      }
       if (action.kind !== 'draft') return rows[0]
       const current = rows[0]
       const read = await readYidaSelectedRow(req, current, sheet, action.recordId, action.version)
