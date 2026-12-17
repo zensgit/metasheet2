@@ -63,6 +63,22 @@ function expectInBand(p: Placement, rowNumber: string, label: string): void {
   expect(p.bottom, `${label}: row bottom above the scrollport bottom / aggregation footer`).toBeLessThanOrEqual(p.bandBottom + 0.5)
 }
 
+for (const mode of ['all', 'paged']) {
+  test(`last-row button reaches the visible end above the sticky footer (${mode})`, async ({ page }) => {
+    const errs: string[] = []
+    await open(page, `mode=${mode}&total=1997&size=50&agg=1`, errs)
+    await page.getByTestId('grid-row-jump-last').click()
+    await expect(page.locator(INPUT)).toHaveValue('1997')
+    await expect.poll(() => page.evaluate(() => (window as W).__GRID_ROW_JUMP__!.selects.at(-1))).toBe('r1996')
+    await expect.poll(async () => {
+      const p = await placement(page)
+      return p.rowNumber === '1997' && p.top >= p.bandTop - 0.5 && p.bottom <= p.bandBottom + 0.5
+    }).toBe(true)
+    expect(await page.evaluate(() => (window as W).__GRID_ROW_JUMP__!.goToPage)).toEqual(mode === 'paged' ? [40] : [])
+    expect(errs).toEqual([])
+  })
+}
+
 test('windowed (2000 rows held): jumps down to 4-digit rows and back up land inside the visible band', async ({ page }) => {
   mkdirSync(OUT, { recursive: true })
   const errs: string[] = []

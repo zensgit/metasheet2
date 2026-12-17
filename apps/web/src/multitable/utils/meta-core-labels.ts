@@ -77,6 +77,7 @@ export type MetaCoreLabelKey =
   | 'grid.prev' | 'grid.next' | 'grid.loading'
   | 'grid.pageSize' | 'grid.pageSizeAria'
   | 'grid.jumpToRow' | 'grid.jumpToRowAria' | 'grid.jumpToRowGo'
+  | 'grid.jumpToLastRow' | 'grid.jumpToLastRowTitle' | 'grid.lastPageCollapsed'
   | 'grid.errorLoadViewData'
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
@@ -248,6 +249,9 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.jumpToRow': { en: 'Go to row', zh: '跳转到第' },
   'grid.jumpToRowAria': { en: 'Row number to go to', zh: '要跳转到的行号' },
   'grid.jumpToRowGo': { en: 'Go', zh: '前往' },
+  'grid.jumpToLastRow': { en: 'Last row', zh: '末行' },
+  'grid.jumpToLastRowTitle': { en: 'Go to the last visible row on the final page', zh: '跳转到末页最后一条可见记录' },
+  'grid.lastPageCollapsed': { en: 'Expand a group on the last page to see its rows.', zh: '末页分组已全部折叠，请先展开分组。' },
   'grid.loading': { en: 'Loading data', zh: '正在加载数据' },
   // Frontend-owned composable fallbacks. Backend/user messages still win via `e.message ?? fallback`.
   'grid.errorLoadViewData': { en: 'Failed to load view data', zh: '加载视图数据失败' },
