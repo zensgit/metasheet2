@@ -10,7 +10,9 @@ import { usePinnedServer } from '../utils/pinned-server'
 
 vi.mock('../../src/services/ai-bulk-shared', () => ({ runShortcutCore: vi.fn() }))
 vi.mock('../../src/integration/db/connection-pool', () => ({
-  poolManager: { get: () => ({ getInternalPool: () => null, query: async () => ({ rows: [{ business_assistant_disabled: false }] }) }) },
+  poolManager: { get: () => ({ getInternalPool: () => null, query: async (sql: string) => ({
+    rows: sql.includes('system_configs') ? [] : [{ business_assistant_disabled: false }],
+  }) }) },
 }))
 vi.mock('../../src/multitable/permission-service', () => ({
   resolveSheetReadableCapabilities: async () => ({

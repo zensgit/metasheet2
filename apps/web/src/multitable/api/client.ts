@@ -1,4 +1,5 @@
 import type { AssistantPurchaseFollowUpSource, AssistantTableInput } from './businessAssistantDrafts'
+import { requireModelCenter, type AssistantModelCenter, type AssistantModelSettings, type AssistantModelTest } from './assistantModelCenter'
 import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
@@ -3352,6 +3353,31 @@ export class MultitableApiClient implements CommentsApiClient {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
     })
     return this.parseJson(res)
+  }
+
+  async assistantModelCenter(signal: AbortSignal): Promise<AssistantModelCenter> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center', { signal })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  async saveAssistantModelCenter(revision: string, settings: AssistantModelSettings, signal: AbortSignal): Promise<AssistantModelCenter> {
+    const { defaultModel, quickModel, chatModel, fallbackModel, dailyTokens, weeklyTokens } = settings
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ revision, settings: { defaultModel, quickModel, chatModel, fallbackModel, dailyTokens, weeklyTokens } }),
+    })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  async testAssistantModel(modelId: string, signal: AbortSignal): Promise<AssistantModelTest> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }), signal,
+    })
+    const data = await this.parseJson<AssistantModelTest>(res)
+    if (typeof data?.connected !== 'boolean' || !Number.isFinite(data.durationMs) || data.durationMs < 0) {
+      throw new Error('Invalid model test response')
+    }
+    return data
   }
 
   async chatStockPreparationAssistant(

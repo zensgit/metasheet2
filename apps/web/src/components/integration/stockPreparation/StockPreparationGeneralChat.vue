@@ -1,7 +1,10 @@
 <template>
   <section class="qian-chat" data-testid="qian-chat" :aria-label="t('通用问答', 'General chat')">
     <div class="qian-chat__bar">
-      <strong>DeepSeek · 495</strong>
+      <div>
+        <strong>{{ modelLabel || t('模型信息暂不可用', 'Model details unavailable') }}</strong>
+        <p v-if="fallbackLabel" class="qian-chat__hint">{{ t('可用备用模型', 'Fallback model') }} · {{ fallbackLabel }}</p>
+      </div>
       <button type="button" :disabled="!draft && !turns.length && !pending && !error" @click="clear">
         {{ t('清空对话', 'Clear chat') }}
       </button>
@@ -11,7 +14,7 @@
         'Ask for explanations or drafts. The model cannot see board data or perform actions. Avoid customer data and credentials.') }}
     </p>
     <p class="qian-chat__hint">
-      {{ t('追问会附上最近 3 轮对话。切回看板或关闭面板时清空。', 'Follow-ups include the last 3 exchanges. Switching back or closing clears this chat.') }}
+      {{ t('追问会附上最近 3 轮对话。切换功能或关闭面板时清空。', 'Follow-ups include the last 3 exchanges. Switching modes or closing clears this chat.') }}
     </p>
     <div v-if="turns.length" class="qian-chat__log" role="log" :aria-label="t('本次对话', 'Conversation')">
       <article v-for="(turn, i) in turns" :key="i">
@@ -53,6 +56,8 @@ import { multitableClient } from '../../../multitable/api/client'
 
 const props = defineProps<{
   prefill: string
+  modelLabel?: string
+  fallbackLabel?: string | null
   sheetId: string
   checkAccess: (signal: AbortSignal) => Promise<string | null>
 }>()

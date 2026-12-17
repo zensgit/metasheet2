@@ -3,7 +3,7 @@
     ref="assistantTrigger"
     :label="t(...assistantBrand.launcher)"
     :aria-expanded="open"
-    :disabled="committing"
+    :disabled="committing || modelSaving"
     :aria-controls="panelId"
     data-testid="open-stock-prep-assistant"
     @click="toggle"
@@ -15,22 +15,36 @@
     :scope="`${t('项目', 'Project')} ${projectNo}`"
     :close-label="t('关闭', 'Close')"
     :return-focus="assistantTrigger?.button"
-    :busy="busy || committing"
-    :close-disabled="committing"
+    :busy="busy || committing || modelSaving"
+    :close-disabled="committing || modelSaving"
     data-testid="stock-prep-assistant"
     @close="close"
   >
-    <div v-if="target?.sheetId && target.viewId" class="board-assistant__modes" role="group" :aria-label="t('提问方式', 'Question mode')">
-      <button type="button" :aria-pressed="chatDraft === null" :disabled="busy || creating" @click="chatDraft = null">
+    <div v-if="target?.sheetId && target.viewId" class="board-assistant__modes" role="group" :aria-label="t('小千功能', 'Qian features')">
+      <button type="button" :aria-pressed="!managing && chatDraft === null" :disabled="busy || creating || modelSaving" @click="showBoard">
         {{ t('看板查询', 'Board queries') }}
       </button>
-      <button type="button" :aria-pressed="chatDraft !== null" :disabled="busy || creating" @click="startChat('')">
+      <button type="button" :aria-pressed="chatDraft !== null" :disabled="busy || creating || modelSaving" @click="startChat('')">
         {{ t('通用问答', 'General chat') }}
       </button>
+      <button
+        v-if="modelCenter?.canManage" type="button" :aria-pressed="managing" :disabled="busy || creating || modelSaving"
+        data-testid="qian-open-model-center" @click="openModelCenter"
+      >{{ t('模型配置中心', 'Model settings') }}</button>
     </div>
+    <p v-if="accessChanged" role="alert">{{ t('权限已变更，请重新打开小千。', 'Access changed. Please reopen Qian.') }}</p>
+    <StockPreparationModelCenter
+      v-if="managing && modelCenter?.canManage"
+      :center="modelCenter"
+      @updated="modelCenter = $event"
+      @saving="modelSaving = $event"
+      @denied="dropModelAccess"
+    />
     <StockPreparationGeneralChat
-      v-if="chatDraft !== null && target"
+      v-else-if="chatDraft !== null && target"
       :prefill="chatDraft"
+      :model-label="modelCenter?.chatLabel"
+      :fallback-label="modelCenter?.chatFallbackLabel"
       :sheet-id="target.sheetId"
       :check-access="checkChatAccess"
     />
@@ -365,7 +379,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import AssistantLauncher, { assistantBrand } from '../../AssistantLauncher.vue'
 import AssistantSidePanel from '../../AssistantSidePanel.vue'
-import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
+import { onAuthSessionSwitch, readAuthSessionSignature, readStoredToken } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import {
@@ -388,6 +402,8 @@ import { multitableClient } from '../../../multitable/api/client'
 import { readOperationsAnswer } from '../../../services/integration/stockPreparation/operationsAssistant'
 import StockPreparationPurchaseReport from './StockPreparationPurchaseReport.vue'
 import StockPreparationGeneralChat from './StockPreparationGeneralChat.vue'
+import StockPreparationModelCenter from './StockPreparationModelCenter.vue'
+import type { AssistantModelCenter } from '../../../multitable/api/assistantModelCenter'
 import StockPreparationSharedView from './StockPreparationSharedView.vue'
 import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
 import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
@@ -427,6 +443,11 @@ const open = ref(false)
 const questionForm = ref<HTMLFormElement | null>(null)
 const question = ref('')
 const chatDraft = ref<string | null>(null)
+const modelCenter = shallowRef<AssistantModelCenter | null>(null)
+const managing = ref(false)
+const modelSaving = ref(false)
+const accessChanged = ref(false)
+let modelRead: AbortController | undefined
 const busy = ref(false)
 const evidenceChanged = ref(false)
 const limitMessages = {
@@ -545,7 +566,31 @@ function suggestionKey(tenantId: string, input: string) {
   return JSON.stringify([tenantId, generic ? text.toLowerCase() : text])
 }
 
+async function readModelCenter() {
+  if (!open.value || !props.target?.sheetId || !props.target.viewId || !readStoredToken()) return
+  const session = readAuthSessionSignature()
+  if (session === 'invalid') return
+  const request = new AbortController()
+  modelRead = request
+  try {
+    const data = await multitableClient.assistantModelCenter(request.signal)
+    if (!request.signal.aborted && session === readAuthSessionSignature()) modelCenter.value = data
+  } catch {
+    // Model metadata is optional. Never grant access from local storage or disrupt a board query.
+  }
+}
+
+function dropModelAccess() {
+  modelRead?.abort()
+  modelCenter.value = null
+  managing.value = false
+  modelSaving.value = false
+  accessChanged.value = true
+}
+
 function clearConversation() {
+  dropModelAccess()
+  accessChanged.value = false
   recentSuggestions.clear()
   chatDraft.value = null
   reset()
@@ -555,8 +600,22 @@ const canContinueInChat = computed(() => props.target?.sheetId && props.target.v
   && !busy.value && !creating.value && question.value.trim()
   && (notice.value === 'unsupported' || notice.value === 'purchase-clarify' || notice.value === 'interpretation-unavailable'))
 
+function showBoard() {
+  if (sessionChanged() || modelSaving.value) return
+  managing.value = false
+  chatDraft.value = null
+}
+
+function openModelCenter() {
+  if (sessionChanged() || !modelCenter.value?.canManage || managing.value || busy.value || creating.value) return
+  reset()
+  chatDraft.value = null
+  managing.value = true
+}
+
 function startChat(prefill: string) {
-  if (sessionChanged() || busy.value || creating.value || chatDraft.value !== null) return
+  if (sessionChanged() || busy.value || creating.value || modelSaving.value || chatDraft.value !== null) return
+  managing.value = false
   reset()
   chatDraft.value = prefill
 }
@@ -581,7 +640,10 @@ function reset() {
   question.value = ''
 }
 
-watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], clearConversation, { flush: 'sync' })
+watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], () => {
+  clearConversation()
+  void readModelCenter()
+}, { flush: 'sync' })
 watch(question, () => {
   questionVersion++
   if (procurement.value?.actionPending) {
@@ -605,6 +667,7 @@ if (typeof window !== 'undefined') {
 const stopSessionWatch = onAuthSessionSwitch(clearConversation)
 onBeforeUnmount(() => {
   stopSessionWatch()
+  modelRead?.abort()
   if (typeof window !== 'undefined') {
     window.removeEventListener('storage', onSessionStorage)
     window.removeEventListener('focus', onSessionStorage)
@@ -613,14 +676,15 @@ onBeforeUnmount(() => {
 })
 
 function close() {
-  if (committing.value) return
+  if (committing.value || modelSaving.value) return
   open.value = false
   clearConversation()
 }
 
 function toggle() {
-  if (open.value) close()
-  else open.value = true
+  if (open.value) return close()
+  open.value = true
+  void readModelCenter()
 }
 
 function choose(item: Question) {
@@ -1079,7 +1143,8 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
 <style scoped>
 .board-assistant__modes {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 4px;
   margin-bottom: var(--ms-space-3);
@@ -1087,6 +1152,8 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
   background: var(--ms-bg-page);
 }
 .board-assistant__modes button {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font: inherit;
   font-weight: 600;
   padding: 8px 4px;

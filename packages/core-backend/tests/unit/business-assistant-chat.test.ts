@@ -48,7 +48,9 @@ describe('project board general chat', () => {
     vi.stubGlobal('fetch', transport)
     transport.mockImplementation(async () => reply(answer))
     db.reserve.mockResolvedValue({ reserved: true, reservationId: 'reservation' })
-    db.query.mockResolvedValue({ rows: [{ business_assistant_disabled: false }] })
+    db.query.mockImplementation(async (sql: string) => ({
+      rows: sql.includes('system_configs') ? [] : [{ business_assistant_disabled: false }],
+    }))
     const access = { userId: 'member', permissions: ['multitable:read'], isAdminRole: false }
     db.authority.mockResolvedValue(access)
     db.permission.mockResolvedValue({ access, capabilities: { canRead: true }, sheetLiveness: 'live' })
@@ -94,7 +96,10 @@ describe('project board general chat', () => {
       messages: [{ role: 'user', content: 'Qian general chat v1.\n' + JSON.stringify({ question, history }) }],
     })
     expect(db.permission).toHaveBeenCalledTimes(2)
-    expect(db.query.mock.calls.map(([sql]) => sql)).toEqual(Array(2).fill(expect.stringContaining('business_assistant_disabled')))
+    expect(db.query.mock.calls.map(([sql]) => sql)).toEqual([
+      expect.stringContaining('business_assistant_disabled'), expect.stringContaining('system_configs'),
+      expect.stringContaining('business_assistant_disabled'),
+    ])
     expect(db.reserve.mock.calls[0][1]).toMatchObject({
       userId: 'member', sheetId: 's1', action: 'suggest', recordId: null, staleAfterMs: 300_000,
     })

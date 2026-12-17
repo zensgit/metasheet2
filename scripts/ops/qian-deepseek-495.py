@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from qian_models import ALIAS, MODEL_FILE, ClassifierUnavailable, Gateway, adapter
+from qian_models import ALIAS, LOCAL_ALIAS, MODEL_FILE, ClassifierUnavailable, DeepSeek495, Gateway, adapter
 from qian_semantics import (
     BOARD_LABELS, BOARD_PROMPT, BRIEF_ACTIONS, PURCHASE_LABELS, PURCHASE_PROMPT,
     VIEW_LABELS, GeneralChat, checked_intent, inference_prompt, validated_prompt as validate,
@@ -22,7 +22,14 @@ gateway = Gateway(adapter({'adapter': 'deepseek-495'}))
 
 
 def validated_prompt(body):
-    return validate(body, gateway.provider.model)
+    if body['model'] != LOCAL_ALIAS:
+        return validate(body, gateway.provider.model)
+    if not isinstance(gateway.provider, DeepSeek495) or gateway.resolver is None:
+        raise ValueError()
+    labels, prompt = validate(body, LOCAL_ALIAS)
+    if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
+        raise ValueError()
+    return labels, prompt
 
 
 def complete(labels, prompt):
@@ -57,7 +64,8 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get('Content-Length', '0'))
             if self.path != '/v1/chat/completions' or not 0 < length <= 32768:
                 raise ValueError()
-            labels, prompt = validated_prompt(json.loads(self.rfile.read(length)))
+            body = json.loads(self.rfile.read(length))
+            labels, prompt = validated_prompt(body)
             if length > 16384 and not isinstance(prompt, GeneralChat):
                 raise ValueError()
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
@@ -67,6 +75,12 @@ class Handler(BaseHTTPRequestHandler):
         except ClassifierUnavailable:
             print(time.strftime('%FT%T'), 'board ClassifierUnavailable', flush=True)
             return self.respond(503, {'error': 'Classifier unavailable'})
+        if body['model'] == LOCAL_ALIAS:
+            # An uncertain local vote must never acquire the 495 slot.
+            if local is None:
+                local = gateway.response('clarify', {'prompt_tokens': 0, 'completion_tokens': 0})
+            print(time.strftime('%FT%T'), 'board local-only', flush=True)
+            return self.respond(200, dict(local, model=LOCAL_ALIAS))
         if local is not None:
             print(time.strftime('%FT%T'), 'board local', flush=True)
             return self.respond(200, local)

@@ -18,6 +18,7 @@ from qian_semantics import (
 )
 
 ALIAS = 'deepseek-v4.1-flash-495'
+LOCAL_ALIAS = 'qian-local-v1'
 MODEL_FILE = 'DeepSeek-V4.1-Flash-1017-UD-IQ1_S-00001-of-00005.gguf'
 TFIDF_MODEL = 'qian-tfidf-v1'
 TRAINING_SHA256 = '92831f8cb650caad14a6fac72606f1d125d4dd6d692a3ba558cfa45494e83ba7'
@@ -149,7 +150,7 @@ class LoopbackChat:
 
     def __init__(self, model, port):
         if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}', model)
-                or model in (ALIAS, TFIDF_MODEL) or type(port) is not int or not 1024 <= port <= 65535):
+                or model in (ALIAS, LOCAL_ALIAS, TFIDF_MODEL) or type(port) is not int or not 1024 <= port <= 65535):
             raise ValueError()
         self.model = model
         self.port = port

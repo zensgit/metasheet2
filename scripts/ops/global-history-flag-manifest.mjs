@@ -58,6 +58,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/business-assistant-policy.ts#isBusinessAssistantEnabled',
   },
   {
+    key: 'STOCK_PREP_ASSISTANT_MODELS',
+    type: 'list',
+    activationValue: 'Comma-separated deployment profile ids, empty by default.',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Permit additional private model profiles for board assistant administrators. No external destinations or credentials can be entered in the UI.',
+    source: 'packages/core-backend/src/services/stock-prep-models.ts#qianCatalog',
+  },
+  {
     key: 'STOCK_PREP_BOARD_ASSISTANT_ENABLED',
     type: 'boolean',
     activationValue: 'true',
