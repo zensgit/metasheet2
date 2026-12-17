@@ -230,7 +230,8 @@ function sendDirectoryFailure(res: Response, error: unknown, code: string, fallb
   // details carry ids, counts and constraint names only).
   if (error instanceof DirectorySourceRefusedError) {
     if (error.status === 422) jsonError(res, 422, error.code, error.message, error.details)
-    else if (error.status === 503) jsonError(res, 503, error.code, error.message, error.details)
+    // The one 5xx refusal (the switch row is missing) answers its fixed sentence as a literal.
+    else if (error.status === 503) jsonError(res, 503, 'DIRECTORY_SOURCES_RULE_MISSING', 'The directory source switch is missing from the database; nothing was changed.')
     else jsonError(res, 409, error.code, error.message, error.details)
     return
   }

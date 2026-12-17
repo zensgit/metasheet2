@@ -213,6 +213,8 @@ const grantDbFiles = [
   'tests/integration/user-access-protocol.db.test.ts',
   // MO-A1a directory sources (own scratch database, all migrations).
   'tests/integration/org-directory-sources.db.test.ts',
+  // MO-A1b enforcing mode and source commands (own scratch database, all migrations).
+  'tests/integration/org-directory-sources-enforcing.db.test.ts',
   // MO-S2b reference manifests vs the migrated schema (own scratch database, all migrations).
   'tests/integration/org-reference-manifests.db.test.ts',
 ]
