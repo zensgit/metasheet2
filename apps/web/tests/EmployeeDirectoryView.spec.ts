@@ -364,7 +364,7 @@ it.each(['cancel', 'elsewhere', 'retry', 'reload'])('keeps a lost save receipt w
   }
 })
 
-it.each(['saved', 'conflict', 'denied', 'removed', 'revoked', 'retry', 'moved', 'switch'])(
+it.each(['saved', 'conflict', 'denied', 'removed', 'revoked', 'retry', 'moved', 'switch', 'refocus', 'quick'])(
   'places a confirmed email result only on the refreshed member or its fallback (%s)', async action => {
     const other = { ...member, id: 'other' }
     const conflict = action === 'conflict'
@@ -409,14 +409,28 @@ it.each(['saved', 'conflict', 'denied', 'removed', 'revoked', 'retry', 'moved', 
       expect(root.textContent).not.toContain(latest)
       return
     }
-    finish(action === 'retry' ? new Response(null, { status: 503 }) : action === 'removed' ? card(true, [other]) : refreshed)
+    const returning = action === 'refocus' || action === 'quick'
+    if (returning) {
+      if (action === 'quick') request.mockResolvedValueOnce(card())
+      const quick = action === 'quick' ? openQuickSearch() : null
+      if (quick) await vi.waitFor(() => expect(quick.panel.querySelector('li')).toBeTruthy())
+      request.mockResolvedValueOnce(refreshed)
+      if (quick) quick.close()
+      else window.dispatchEvent(new Event('focus'))
+      await vi.waitFor(() => expect(root.querySelector('.email-result')).toBeTruthy())
+      expect(button('查询').disabled).toBe(false)
+      finish(card())
+      await new Promise(resolve => setTimeout(resolve, 0))
+    } else finish(action === 'retry' ? new Response(null, { status: 503 }) : action === 'removed' ? card(true, [other]) : refreshed)
     await vi.waitFor(() => expect(root.querySelector('.loading')).toBeNull())
     const statuses = root.querySelectorAll('[role="status"]')
     expect(statuses).toHaveLength(1)
     expect(statuses[0].textContent).toBe(text)
     const retry = root.querySelector<HTMLButtonElement>('[role="alert"] button')
     expect(document.activeElement === (action === 'retry' ? retry : action === 'moved' ? outside : statuses[0])).toBe(true)
-    expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET'])
+    expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+      'GET', 'PUT', 'GET', ...(action === 'quick' ? ['GET'] : []), ...(returning ? ['GET'] : []),
+    ])
     if (action === 'retry') {
       expect(statuses[0].closest('li')).toBeNull()
       request.mockResolvedValueOnce(card(true))
@@ -579,6 +593,51 @@ const listed = (level: 'full' | 'masked' | 'hidden', canPublish = false, pages =
   departments: ['装配'], total: pages, pageSize: 1, canPublish,
 })
 
+it.each([false, true])('rechecks an in-flight page on focus before rendering phone numbers (compact=%s)', async compact => {
+  let finish!: (response: Response) => void
+  request.mockResolvedValueOnce(listed('full', false, 2))
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(listed('masked', false, 2))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  mount(compact)
+  await vi.waitFor(() => expect(button('下一页')).toBeTruthy())
+  button('下一页').click()
+  await vi.waitFor(() => expect(root.querySelector('.loading')).toBeTruthy())
+  window.dispatchEvent(new Event('focus'))
+  await vi.waitFor(() => expect(root.textContent).toContain('*** **** 0000'))
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request.mock.calls[2][0]).toBe(request.mock.calls[1][0])
+  expect(document.activeElement === root.querySelector('.count')).toBe(true)
+  finish(listed('full', false, 2))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(root.textContent).toContain('第 2 页')
+  expect(root.textContent).toContain('*** **** 0000')
+  expect(root.innerHTML).not.toContain(fullNumber)
+  expect(root.querySelector('a[href^="tel:"]')).toBeNull()
+})
+
+it('keeps a superseded query off the page if the focus refresh fails', async () => {
+  let finish!: (response: Response) => void
+  let fail!: (response: Response) => void
+  request.mockResolvedValueOnce(listed('full'))
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
+  mount()
+  await vi.waitFor(() => expect(root.innerHTML).toContain(fullNumber))
+  root.querySelector('.filters')!.dispatchEvent(new Event('submit'))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  window.dispatchEvent(new Event('focus'))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+  finish(listed('full'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(root.querySelector('.loading')).toBeTruthy()
+  expect(root.innerHTML).not.toContain(fullNumber)
+  fail(new Response(null, { status: 503 }))
+  await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeTruthy())
+  expect(root.innerHTML).not.toContain(fullNumber)
+})
+
 function openQuickSearch() {
   const panel = document.createElement('div')
   const quick = mountDirectory(panel, true)
@@ -665,13 +724,14 @@ it.each(['open', 'closed'])('ignores an earlier full list arriving with quick se
   expect(request).toHaveBeenCalledTimes(3)
 })
 
-it.each(['cancel', 'save'])('retains the work email draft without showing an old number after quick search (%s)', async action => {
+it.each(['cancel', 'save', 'refocus'])('retains the work email draft without showing an old number after quick search (%s)', async action => {
   const pending = action === 'save'
   let finish!: (response: Response) => void
   request.mockResolvedValueOnce(listed('full', true))
   if (pending) request.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
   request.mockResolvedValueOnce(listed('hidden'))
-    .mockResolvedValueOnce(listed('masked', true))
+  if (action === 'refocus') request.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  request.mockResolvedValueOnce(listed('masked', true))
   document.body.appendChild(root)
   onTestFinished(() => root.remove())
   mount()
@@ -694,10 +754,20 @@ it.each(['cancel', 'save'])('retains the work email draft without showing an old
   expect(root.innerHTML).not.toContain(fullNumber)
   if (pending) finish(reply({ saved: true }))
   else button('取消').click()
+  if (action === 'refocus') {
+    await nextTick()
+    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(root.textContent).toContain('*** **** 0000'))
+    finish(listed('full', true))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(root.innerHTML).not.toContain(fullNumber)
+  }
   await vi.waitFor(() => expect(root.textContent).toContain('*** **** 0000'))
   expect(root.querySelector('.editor')).toBeNull()
   if (!pending) expect(document.activeElement === button('公布工作邮箱')).toBe(true)
-  expect(methods()).toEqual(pending ? ['GET', 'PUT', 'GET', 'GET'] : ['GET', 'GET', 'GET'])
+  expect(methods()).toEqual([
+    'GET', ...(pending ? ['PUT'] : []), 'GET', 'GET', ...(action === 'refocus' ? ['GET'] : []),
+  ])
 })
 
 it('does not refresh a departing directory when the header and page unmount together', async () => {
@@ -1005,7 +1075,7 @@ it.each(['POST', 'PUT'])('requires a settings reread on an unreadable 409 during
 })
 
 it.each([
-  'cancel', 'saved', 'department', 'unpublished', 'changed', 'revoked', 'removed', 'search', 'parsing', 'session',
+  'cancel', 'saved', 'department', 'unpublished', 'changed', 'revoked', 'removed', 'search', 'parsing', 'session', 'refocus',
 ])('only restores the same work email draft after a phone reread: %s', async outcome => {
   const unpublished = outcome === 'unpublished'
   const original = { ...member, workEmail: unpublished ? null : 'old@example.test' }
@@ -1050,6 +1120,11 @@ it.each([
   await vi.waitFor(() => expect(root.querySelector('dialog')).toBeNull())
   expect(root.querySelector('.editor, a[href^="tel:"]')).toBeNull()
   if (parsing) await vi.waitFor(() => expect(response.json).toHaveBeenCalledOnce())
+  if (outcome === 'refocus') {
+    request.mockResolvedValueOnce(list([other, original]))
+    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(root.querySelectorAll('li')).toHaveLength(2))
+  }
   const superseded = parsing || outcome === 'session' || outcome === 'search'
   if (superseded) {
     request.mockResolvedValueOnce(list([original]))
@@ -1065,7 +1140,7 @@ it.each([
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(root.querySelectorAll('li')).toHaveLength(superseded || outcome === 'removed' ? 1 : 2)
   expect(root.querySelector('a[href^="tel:"]')).toBeNull()
-  if (saved || outcome === 'cancel' || fallback || unpublished) {
+  if (saved || outcome === 'cancel' || fallback || unpublished || outcome === 'refocus') {
     expect(root.querySelector<HTMLInputElement>('li:last-child .editor input')?.value).toBe('draft@example.test')
     expect(root.querySelector('li:first-child .editor')).toBeNull()
   } else {
@@ -1079,7 +1154,7 @@ it.each([
     expect(root.querySelector('.editor')).toBeNull()
   }
   expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
-    ...(fallback ? ['GET'] : []), 'GET', 'GET', 'POST', ...(saved ? ['PUT'] : []), 'GET', ...(fallback || superseded || outcome === 'revoked' ? ['GET'] : []),
+    ...(fallback ? ['GET'] : []), 'GET', 'GET', 'POST', ...(saved ? ['PUT'] : []), 'GET', ...(fallback || superseded || outcome === 'revoked' || outcome === 'refocus' ? ['GET'] : []),
   ])
 })
 
