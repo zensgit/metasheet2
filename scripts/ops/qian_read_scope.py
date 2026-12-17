@@ -32,13 +32,26 @@ _NARROW_DIFF = re.compile(
 )
 _ASK = r'(?:哪些|哪几|什么|多少|几[条项个行笔批]|啥|哪儿|哪里|是否|有没有)'
 _SECOND_READ = re.compile(
-    _ASK + r'[^,。?!]{0,18}[,。?;](?:另外|同时|顺便|还有|以及|又|并且|还|再|也|而且)'
+    r'既(?:要|想|看|问)[^。?]{0,40}(?:也|还|又)(?:想|问|看|要)|'
+    r'(?:其它|其他|别的)(?:物料|件|零件|料件|材料|部件|组件|行|项)(?:先|都|暂时)?(?:不要|不看|不用|不算|先别)|'
+    + _ASK + r'[^,。?!]{0,18}[,。?;](?:另外|同时|顺便|还有|以及|又|并且|还|再|也|而且)'
     r'[^,。?!]{0,16}' + _ASK,
 )
 
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    r'(?:采购|外购).{0,16}(?:按时|如期|准时|付款|支付|开票|都要回复|都要答复|应当回复|最新一批)|'
+    r'\b(?:purchases?|purchasing)\b.{0,32}\b(?:on time|payments?|invoices?|(?:the )?(?:new|last|latest) batch)\b|'
+    # A person in the reporting frame is allowed. Assignment, authorship
+    # and review ownership would require a selector on the rows themselves.
+    r'(?:由|交由|分配给|分给|指派给|派给|安排给)(?:我|你|他|她|本人|我们|他们|她们|[\u4e00-\u9fff]{1,4}(?:组|科|部|工|师傅|班长))'
+    r'(?:本人|亲自|单独|自己)?(?:的|负责|经手|承办|处理|提交|发起|复核|确认|归档|创建|接收|管)|'
+    r'(?:等|需要|等着|待|请)(?:他|她|本人|[\u4e00-\u9fff]{1,2}(?:工|师傅|经理|组长))(?:亲自|本人|单独)?(?:确认|复核|处理|审批|拍板)|'
+    r'(?<!倒数)第[一二三四五六七八九十0-9]+批(?:的)?(?:物料|零件|料件|备料|采购|外购|任务)|'
+    r'(?:有|带|含|包含|没有|不带|不含)(?:了|有)?附件的|'
+    r'\b(?:for|of|in|on|from|at) (?:the |this |that )?(?:(?:first|second|third|last|next|drive|power|control|main) )'
+    r'(?:assembl(?:y|ies)|units?|subassembl(?:y|ies)|lines?|modules?)\b|'
     r'(?:我|他|她|我们|他们|本人)(?:负责|经办|处理|管)的(?:部分|范围|那些|那几)|'
     r'(?:图号|工号|料号|编号|编码|名称)(?:是|为|以).{1,10}(?:开头|结尾|起头|打头)|'
     r'(?:明早|明天|今晚|下午|后天).{0,10}(?:装配|生产|上线|发货|急用|要用)|'
@@ -92,6 +105,9 @@ _SUBSET = re.compile(
 )
 # "I need this for handover" is context. "Added since handover" is a filter.
 _TIME_WINDOW = re.compile(
+    r'(?:上|前|这|下)(?:一?个)?班次(?:的|里|留下|经手|负责|开始|结束|新加|产生)|'
+    r'\b(?:in|over|during|since|from) (?:the )?(?:this |last |previous |past )?(?:quarter|month|week|year)\b|'
+    r'\bwhen (?:the |our )?(?:night |day |evening |morning )?shift (?:ended|started|changed)\b|'
     r'(?:前晚|昨晚|昨夜|昨天|昨早|今早|今晨|今上午|今天|当日|当晚)?'
     r'(?:上班|下班|换班|收工)(?:之?[前后]|时)(?:就|还|才|已|能|干|完成|办|有|做|没|仓库|采购)|'
     r'(?:昨晚|昨夜|昨早|今晨|前晚|昨天|上周)[^,。?]{0,15}(?:完|收尾|办结|结束|查到|回复|新增|入档)|'
@@ -101,7 +117,7 @@ _TIME_WINDOW = re.compile(
     r'(?:所|才|期间|里|内|时|负责|经手|完成|提交|新增|加的|填的|存|做|录入|归档|的(?:备料|数据|记录|采购|任务|交接|快照|批次|仓库|外购|待确认|归档))|'
     r'\b(?:by|from|during|on|in|for|since|over) (?:the |our |this |last )?'
     r'(?:day |evening |early |late |second |first |night |morning |previous |current )?shift\b'
-    r'(?! (?:meeting|briefing|report|update|call|change|handover|log\b))|'
+    r'(?! (?:meeting|briefing|report|update|call|change|handover|notes?\b|log\b))|'
     r'(?:接班|交班|换班|到岗|上班|下班|交接班?|接手|盘点)(?:之|以)?[前后][^,。?!]{0,6}'
     r'(?:才|刚|新增|冒出|发生|产生|加进|增加|录入|存进|出现|建的|归档的)|'
     r'\b(?:since|(?:added|raised|opened|created|filed|archived|logged|changed) (?:after|before)) '
@@ -131,6 +147,7 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:请|帮我|把|将|麻烦)[^,。?]{0,22}(?:刷新|重拉|拉取|同步)(?:一遍|一趟|一次)(?:吧|呗|一下)?[。! ]*$|'
     r'(?:推送给|发提醒|发个提醒|发送提醒|替我补一句|帮我补一句)|'
     r'\b(?:undo|revert|reverse|roll back|remove) (?:the |all |these |those )?(?:last |latest )?(?:edits?|changes?|update|refresh)|'
     r'\b(?:and|then|also) (?:confirm|register|update|archive|save|approve|mark) (?:them|it|all|these|those)\b|'
@@ -157,6 +174,9 @@ _ACTION = re.compile(
     r'\b(?:move|pass|route|forward|push|hand)\b[^.?!]{0,36}\bto (?:the )?(?:[\w-]+ ){0,3}(?:team|department)\b',
 )
 _DECISION = re.compile(
+    r'(?:帮我|替我|并|再|,)(?:判断|决定|分析|评估|解释)(?:一下|下|哪些|每|这|能|可|需|要|各|谁|是否)|'
+    r'免审|可以不用管|可以忽略|可以不做|'
+    r'\b(?:with|and|including) (?:an? )?(?:estimate|forecast|explanation|prediction|recommendation)\b|'
     r'(?:有(?:没有)?必要|要不要|该不该|值不值得).{0,10}(?:对比|比较|比一?下|查看|查一?下)|'
     r'分别(?:在等|等|由|交给|归|属于|是哪)|'
     # Asking for a judgement about doing a review differs from asking
@@ -228,7 +248,7 @@ _UNRESOLVED = re.compile(
 # Keep this independent of where the qualifier appears in the sentence.
 _PART_FAMILY = re.compile(
     r'(?:机加(?:工)?|机械加工|铸造?|锻造?|冲压|钣金|紧固|密封|焊接|注塑|车削|铣削|精密加工)件|'
-    r'(?:电气|液压|气动|电子|电器)(?:元件|组件|部件|配件)|包装材料|'
+    r'(?:电气|液压|气动|电子|机械|电器)(?:元件|组件|部件|配件|件)|包装材料|线束采购|'
     r'(?:限|仅列|仅查|只看|只算|只列)(?:于|定)?(?:轴承|螺栓|阀门|螺母|轴套)|'
     r'\b(?:(?:machined|sheet[- ]metal|stamped|moulded|forged|cast|welded) (?:parts?|components?)|'
     r'(?:hydraulic|pneumatic|electrical) (?:fittings?|components?)|'
@@ -236,6 +256,18 @@ _PART_FAMILY = re.compile(
 )
 _PROCUREMENT = re.compile(
     r'采购|外购|外采|采买|请购|\b(?:purchas\w*|procurement|buyers?|buying|bought[- ]in)\b',
+)
+
+
+# Full-board queries cannot select a single workstation or machine.
+_EQUIPMENT = re.compile(
+    r'(?:单看|单查|只查|只看|仅查|仅看)[^,。?!]{0,16}(?:台|机|工位|设备|工站|冲床)|'
+    r'(?:[一二三四五六七八九十0-9]+号?|装配|加工|调试|焊接|检测|组装|包装|测试|上料|下料)(?:工位|工站)|'
+    r'(?:这|那|单|第[一二三四五六七八九十0-9]+)台[^,。?!]{0,12}(?:机|设备|冲床|车床|压床|装置)|'
+    r'(?:机|设备|冲床|车床|工位|工站)(?:[这那]一?部分|这边|那边|用的|所需的)|'
+    r'\b(?:station|workstation|machine|press|workcell) (?:no\.? |number |#)?\d+\b|'
+    r'\b(?:for|at|in|on|from|of) (?:the |this |that )?(?:[\w-]+ ){0,3}'
+    r'(?:workstation|machine|station|press|cutter|lathe|conveyor|workcell)\b',
 )
 
 
@@ -247,6 +279,6 @@ def out_of_scope(question: str) -> bool:
     if _PROCUREMENT.search(q) and _PART_FAMILY.search(q):
         return True
     return any(pattern.search(q) for pattern in (
-        _OTHER_BOARD, _BOARD_PAIR, _NARROW_DIFF, _SECOND_READ,
+        _EQUIPMENT, _OTHER_BOARD, _BOARD_PAIR, _NARROW_DIFF, _SECOND_READ,
         _SUBSET, _TIME_WINDOW, _ELAPSED, _ACTION, _DECISION, _UNRESOLVED,
     ))

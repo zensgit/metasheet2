@@ -534,13 +534,13 @@ _READ_SHAPE = term(
     r'which|list|show|what|where|see|every|items?|entries|lines?|parts?|components?|candidates?|rundown|tasks?',
 )
 _NON_BOARD = term(
-    r'合同|责任人|发我|邮箱|发邮件|催一?下|发给|发到|转给|字段|图号|单价|型号|规格|物料编号|零件编号|'
-    r'原因是什么|为什么|为何|什么原因|什么导致|怎么会|是怎么|哪位|姓名|负责什么|做什么|'
+    r'(?:采购|工艺|检验|测试|质检|预算|销售|设备)(?:报告|清单|计划|标准|图纸)|合同|责任人|发我|邮箱|发邮件|催一?下|发给|发到|转给|字段|图号|单价|型号|规格|物料编号|零件编号|'
+    r'的原因|缺档原因|补录|补建|补齐资料|原因是什么|为什么|为何|什么原因|什么导致|怎么会|是怎么|哪位|姓名|负责什么|做什么|'
     r'谁提出|是因为什么|是什么造成|什么关系|是.{0,14}还是|哪条产线|每批|具体内容|'
     r'档案号|数据字段|缺少资料|今早|昨天|昨晚|上周|这几(?:件|项|笔|个|行)|那几(?:件|项|笔|个|行)|'
     r'(?:师傅|[\u4e00-\u9fff]工|同事|经理|小组)(?:手里|负责|用的|经手|经办)|'
     r'(?:拉|取|查|读)不到数据(?:才|导致|所以)|没取到数据(?:才|导致|所以)|'
-    r'只(?:看|算|要(?!合计数字|合计数|总批数|批次数)|查|列|说)|仅(?:看|查|算|限)|筛选|限定|按.{1,6}分组|前几|再(?:刷|拉)一|重新拉|点一?下',
+    r'只(?:看|算|要(?!一?个?(?:合计数字|合计数|总批数|批次数|总数|行数))|查|列|说)|仅(?:看|查|算|限)|筛选|限定|按.{1,6}分组|前几|再(?:刷|拉)一|重新拉|点一?下',
     r"contracts?|drawings?|fields?|chase|notify|forward|email|send|text me|since (?!the (?:last |latest )?(?:refresh|revision|update)\b)\w+|"
     r"why|what went wrong|what time|which person|which individual|first batch|last shift|"
     r"of (?:those|these) (?:lines|items|rows)|when the .{0,22} was|welding line|because loading failed|"
@@ -561,18 +561,18 @@ _MASTER_GAP = term(
     r'缺(?:少|失)?(?:了|的)?(?:零件|物料|部件|子件|件号)?(?:主档|档案|主数据|主记录|记录)|'
     r'(?:未|没|没有)(?:建立?|建档|录入|登记|建过)|'
     r'(?:查不到|找不到|没有|没|没找到|查无|不存在|缺失|缺少)(?:对应的?)?(?:零件|部件|物料)?(?:主记录|主档|档案|记录|主数据)|'
-    r'(?:档案|主档|主数据|主记录)(?:里|中)?(?:查不到|缺失|缺了|不存在|没(?:有|这个)|未建)',
+    r'缺档|(?:档案|主档|主数据|主记录)(?:里|中)?(?:查不到|找不着|找不到|缺失|缺了|不存在|没(?:有|这个)|未建)',
     r"(?:missing|absent|not found|wasn't|weren't|not) (?:from|in) (?:our |the )?"
     r"(?:(?:parts?|components?|material) )?(?:master|catalog|library)|"
-    r"(?:missing|without|no|lack(?:ing)?) (?:a |the |matching |corresponding )?"
+    r"(?:missing|without|no|lack(?:ing)?(?: of)?) (?:a |the |matching |corresponding )?"
     r"(?:(?:parts?|components?|material) )?(?:master|catalog)(?: data| records?| entr(?:y|ies))?|"
     r"(?:master|catalog) (?:records?|entries) (?:are|were) (?:missing|absent)|unregistered|not on file",
 )
 _DIFF_ASK = _either(_DIFF, term(r'比一?下|比一比|差在|差了|差哪|有啥不一样', r'differ(?:s|ed)?|comparison|before and after'))
-_COUNT_ASK = _either(_COUNT, term(r'条目数|几条|多少行|计数|几笔', r'how large|how big'))
+_COUNT_ASK = _either(_COUNT, term(r'条目数|几条|多少行|计数|几笔|合计数|数出几批', r'how large|how big|size of'))
 _ASSIGNMENT = term(
     r'哪个部门|哪一?个组|哪个环节|哪一步|什么部门|当前.{0,8}部门|到哪|谁接|谁负责|交接进度|交接状态|'
-    r'哪边|归谁|哪道|哪一站|谁手里|接手部门|移交进展|(?:现在|目前|现阶段).{0,8}(?:交接|接手|移交)',
+    r'哪边|归谁|哪道|哪一站|谁手里|接手部门|移交进展|什么(?:交接|移交)?阶段|(?:现在|目前|现阶段).{0,8}(?:交接|接手|移交)',
     r"which (?:department|team|step|stage|group)|what (?:department|team|step|stage)|"
     r"current (?:department|team|step|stage)|department currently|where .{0,30}(?:handoff|hand-off|process)|"
     r"whose (?:turn|desk)|who (?:is|has) .{0,18}(?:baton|handed|handoff|in charge)",
@@ -582,9 +582,38 @@ _ASSIGNMENT = term(
 _NARRATIVE = term(
     r'核对|想看|技术负责人|项目负责人|一眼|产生|积压|当前|投屏|汇报|整理|报错|时候|碰头|会上|成功|'
     r'相邻|加一起|主数据组|碰个头|部门|近期|反馈|说下|对一?下|进度|资料员',
-    r'briefing|meeting|minutes|standup|stand-up|update|slide|review|retrieval|failures?|traced',
+    r'briefing|meeting|minutes|standup|stand-up|update|slide|review|retrieval|failures?|traced|newer|every',
 )
 _RECHECK = term(r'技术复核|重新审核|重新核对', r'revalidation|verification|rechecking')
+
+
+# A universal question such as "has purchasing replied to every item?"
+# is answered by the empty/non-empty exception list. A request to set
+# completion flags or list only *completed* items has the opposite meaning.
+_ALL_PURCHASES = re.compile(
+    r'(?:(?:请问|想知道)?(?:这(?:次|个|张)?(?:项目|单|备料单?)|当前项目|本项目)?的?'
+    r'(?:采购|外购)(?:项|明细|行|任务)?(?:是不是|是否)?(?:每一?[条项行笔])?(?:全?都|全部|全)'
+    r'(?:已(?:经)?)?(?:回复|答复|回应|完成|结束|办完|结项|做完)(?:了|过)?(?:吗|么|没|没有)?|'
+    r'(?:has|have|did) (?:we (?:hear|heard) back from purchasing (?:on|for) every (?:item|line|entry)|'
+    r'purchasing (?:replied|responded) to (?:every (?:item|line)|all (?:items|lines))|'
+    r'all (?:purchases|purchase (?:lines|items|requests)) (?:been )?(?:completed|finished|answered|closed))'
+    r'(?: (?:in|on|for) this (?:project|order|job))?)(?: yet)?[.。? ]*',
+)
+_PURCHASE_UNIT = term(r'未完项|未结项|那部分|的部分|没采购完|缺几条', r'purchase requests?|buying team')
+_RESPONSE_DUE = term(r'还差.{0,5}才?齐|还差.{0,5}就齐|欠着|还缺', r'owes? (?:us )?(?:a )?(?:response|reply|answer)')
+_DECISION_QUEUE = term(r'(?:需要|等着?)(?:有)?人(?:来)?定|待拍板|待决定', r'(?:need|needs) someone to make a call|decision queue')
+_IMPACT = term(
+    r'影响了?|波及|有哪些受影响|相同吗|一样吗|一致吗|对一对|对照|前后.{0,6}一样',
+    r'did anything (?:move|change)|identical|have any differences',
+)
+_CHANGE_REVIEW = term(
+    r'(?:改|换|升|变|修订)(?:了)?版|版本(?:改动|更新|变了)|新版',
+    r'(?:parts?|materials?|assembly) list revision',
+)
+_MATERIAL_LIST = term(
+    r'备料|工程|设计|用料|零件|部件|物料|料件|哪些料|要重新核对的料|(?:改|换|升)了?版(?:以?后|留下的)?(?:有)?(?:哪些|哪几项)?(?:待复核|复核项|复核名单)',
+    r'list|materials?|components?|parts?',
+)
 
 
 def agreement_candidate(q, lexicon):
@@ -595,7 +624,8 @@ def agreement_candidate(q, lexicon):
     def has(pattern):
         return bool(pattern.search(q))
 
-    archive = has(_ARCHIVE) or has(c.ARCHIVE) or bool(re.search(r'入档|留的档|存的档|档案按批', q))
+    archive = has(_ARCHIVE) or has(c.ARCHIVE) or bool(re.search(
+        r'入档|留的档|存的档|档案按批|档案里.{0,12}批|归过几次档', q))
     live = has(c.LIVE) or bool(re.search(r'实时|重取|reload.{0,20}floor data', q))
     count = has(_COUNT_ASK)
     diff = _DIFF_ASK.search(re.sub(r'\b(?:project|report|weekly|status) update\b', '', q))
@@ -604,37 +634,44 @@ def agreement_candidate(q, lexicon):
     if archive and live:
         return None
     if archive:
-        if diff:
+        if diff or has(_IMPACT):
             if re.search(r'几批|多少批|批次?数|批次?总数|总批次?数|'
                          r'\b(?:how many (?:archive[d]? )?batches|batch count|number of batches)\b', q):
                 return None
             topics.add('archive_changes')
         elif count:
             topics.add('archive_batches')
-    if live and diff:
+    if live and (diff or has(_IMPACT)):
         topics.add('live_changes')
     if (has(_ACTIVE) or re.search(r'现在算在备料|作废的.{0,2}别算', q)) and has(c.ROWS) and count:
         topics.add('active_rows')
-    if has(_DECISION) and has(_PENDING) and count:
+    if count and (has(_DECISION_QUEUE) or
+                  has(_DECISION) and (has(_PENDING) or re.search(r"\b(?:haven't|hasn't|yet)\b", q))):
         topics.add('pending_decisions')
-    if (has(_BOM) and (has(_REVISION) or re.search(r'更了|变动|版本|换了', q))
-            and (has(_REVIEW) or has(_RECHECK)) and (listing or count)):
+    revision = (has(_BOM) and (has(_REVISION) or re.search(r'更了|变动|版本|换了', q))
+                or has(_CHANGE_REVIEW) and has(_MATERIAL_LIST))
+    if (revision and (has(_REVIEW) or has(_RECHECK) or re.search(r'再核一遍|重新过目', q))
+            and (listing or count or re.search(r'待复核|复核项|物料给我看|要重新核对的料', q))):
         topics.add('bom_review_candidates')
-    if (has(_CATALOG) or has(c.LIBRARY)) and has(_MASTER_GAP) and (listing or has(_PART_ASK)):
+    if ((has(_CATALOG) or has(c.LIBRARY) or '缺档零件' in q)
+            and has(_MASTER_GAP) and (listing or has(_PART_ASK))):
         topics.add('missing_components')
     if has(_HANDOFF) and has(_ASSIGNMENT):
         topics.add('handoff_status')
-    if has(c.WAREHOUSE) and has(_STATE_READS['warehouse_status'][1]) and has(_STATUS_ASK):
+    if ((has(c.WAREHOUSE) or re.search(r'\bstoreroom\b', q))
+            and (has(_STATE_READS['warehouse_status'][1]) or re.search(r'\b(?:any )?work left\b', q))
+            and (has(_STATUS_ASK) or re.search(r'\bdoes\b', q))):
         topics.add('warehouse_status')
-    if has(_PURCHASE) and (listing or count):
+    universal = _ALL_PURCHASES.fullmatch(q)
+    if (has(_PURCHASE) or 'buying team' in q) and (listing or count or universal or has(_PURCHASE_UNIT)):
         reply = has(_STATE_READS['unanswered_purchases'][1]) or '给信儿' in q
-        remaining = re.search(r'\bpurchasing work left to do\b', q)
+        remaining = re.search(r'\bpurchasing work left to do\b|没采购完|未完项|未结项|没结项', q)
         completion = has(_STATE_READS['unfinished_purchases'][1]) or remaining
         if reply and completion:
             return None
-        if reply and has(_STATE_READS['unanswered_purchases'][2]):
+        if reply and (universal or has(_RESPONSE_DUE) or has(_STATE_READS['unanswered_purchases'][2])):
             topics.add('unanswered_purchases')
-        if completion and (remaining or has(_STATE_READS['unfinished_purchases'][2])
+        if completion and (universal or remaining or has(_STATE_READS['unfinished_purchases'][2])
                            or re.search(r'\bopen purchas', q)
                            or re.search(r'\bstill (?:has|have) to\b', q)):
             topics.add('unfinished_purchases')

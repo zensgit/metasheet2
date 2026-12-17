@@ -115,9 +115,11 @@ def focus_read(question: str) -> str:
 # an entire introductory clause. Keep appointments, messages and reports
 # separate from constraints on *which* items a read should return.
 _ROLE = r'(?:项目|技术|设计|生产|工程|采购|仓库|现场|车间|资料)?(?:负责人|组长|主管|经理|同事|班长|师傅|人员|员)'
-_DOCUMENT = r'(?:本周|今天|今日|明天|明日|这次|本次)?(?:项目|备料|现场|工作|生产|交接|交班)?(?:概况|概览|汇报|周报|日报|月报|记录|简报|报告|纪要|报表)'
+_DOCUMENT = r'(?:本周|今天|今日|明天|明日|这次|本次)?(?:项目|备料|现场|工作|生产|交接|交班)?(?:概况|概览|汇报|周报|日报|月报|记录|简报|报告|纪要|报表|进度)'
 _INTRODUCTION = re.compile(
     r'^(?:(?:昨天|上周|之前|刚才|今天)(?:有人问起|有人问我|没来得及看|开会说过)|'
+    r'我(?:准备|打算|要)(?:去)?催(?:一下)?采购了?|'
+    r'(?:会前|交班时|交班前|交接前)?我(?:这边)?(?:要|得)?(?:写|报|记)(?:一?个|下)数|'
     rf'我(?:正|在|正在|要|得)?(?:跟|和|找){_ROLE}(?:对进度|开会|碰个头)|'
     rf'(?:今天|明天|昨日|上周)?(?:{_DOCUMENT}|开会|汇报)(?:要用|用|时要用)|'
     rf'我(?:现在|刚|正|得|要|准备|正在|在)?(?:写|填|做|整理|准备|补写|编写|核对)(?:一份|个|这份)?{_DOCUMENT}|'
@@ -134,9 +136,25 @@ _INTRODUCTION = re.compile(
 )
 
 
+# A statement of which snapshots are on screen can supply the subject
+# for an immediate comparison. Keep the entire subject for scope checks.
+_COMPARISON_LEAD = re.compile(
+    r"^(i(?:'m| am) (?:checking|looking at|reviewing) the (?:two latest|last two|latest two) "
+    r"(?:archives|archive batches|snapshots)|i (?:just )?refreshed the live (?:sheet|data|board))"
+    r"\. +(?=what(?:'s| is| has)? (?:changed|different)|(?:is|was) (?:anything|there) )",
+)
+
+
 def reporting_read(question):
     """Recognize a read within a report without discarding any free text."""
     q = _INTRODUCTION.sub('', question, count=1)
+    q = _COMPARISON_LEAD.sub(r'\1, ', q)
+    # A trailing purpose is removable only after an independent question.
+    # A time window inside the actual read must remain intact.
+    if _SUBJECT.search(q) and (_READ_CUE.search(q) or re.search(r'\bdifferences? between\b', q)):
+        q = re.sub(r'(?<=[?。])我(?:来|要|好|得|去)?(?:报|记|填|汇报)一?下[。.! ]*$|'
+                   r" for (?:my |our |the |today's |tomorrow's )?(?:shift |team |project )?"
+                   r'(?:hand[- ]?over|notes|meeting|stand[- ]?up|report|briefing)(?: notes| log| book)?(?=[.?! ]*$)', '', q)
     if not _SUBJECT.search(q):
         return question
     return q

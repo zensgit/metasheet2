@@ -548,12 +548,20 @@ def agreement_read(question, lexicon):
     q = reporting_read(q)
     # A current project reference and standard descriptions of the result
     # are not selectors. Preserve any following names, dates or quantities.
-    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有)',
-                   '当前项目的', q)
+    scope = re.sub(r'整个项目(?=的|里|中|现|有|备料|一共)', '当前项目', q)
+    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有|等着|先后|走到)',
+                   '当前项目的', scope)
     scope = re.sub(r'项目(?:例会|周报|日报|概况|简报|复盘)', '汇报', scope)
     scope = re.sub(r'\b(?:my|our|the) project (?=update|report|meeting|review)', '', scope)
     scope = re.sub(r'\bcan you remind me (?=how many|which|what)', '', scope)
-    scope = re.sub(r'移交给(?=哪个部门|谁|哪一?组)', '移交到', scope)
+    scope = re.sub(r'(?:移交给|交接到了?)(?=哪个部门|谁|哪一?个?组|哪一步)', '移交到', scope)
+    scope = re.sub(r'只要(?=一?个?(?:合计|总|行|批)数)|按(?:当前)?有效行(?:统计|计算|算)', '', scope)
+    if re.search(r'标为待(?:复核|复查)的', q) and BOM.search(q):
+        scope = re.sub(r'标为(?=待(?:复核|复查)的)', '列为', scope)
+    if re.search(r'\bstoreroom\b', q):
+        scope = re.sub(r'\bstoreroom\b', 'warehouse', scope)
+    if re.search(r'\b(?:warehouse|stockroom|storeroom)\b', q):
+        scope = re.sub(r'\bhow much of the (?:prep )?work\b', 'how far along', scope)
     scope = re.sub(r'备料范围内|按批(?:次)?计算', '', scope)
     scope = re.sub(r'\bpart numbers (?=failed to load because their master records)', 'parts ', scope)
     scope = re.sub(r'(?:备料清单|备料单)交给采购了(?=[,。])', '采购手上', scope)
@@ -562,7 +570,8 @@ def agreement_read(question, lexicon):
         scope = re.sub(r'入档(?=的?(?:批次|记录|快照))', '归档', scope)
         scope = re.sub(r'只要(?=合计数字|合计数|总批数|批次数)', '', scope)
     if LIVE.search(q) or re.search(r'\blive\b.*\brefresh\b', q):
-        scope = re.sub(r'\b(?:just )?before and (?:just )?after\b', 'comparison', scope)
+        scope = re.sub(r'\b(?:from )?(?:just )?before (?:and|to) (?:just )?after\b', 'comparison', scope)
+        scope = re.sub(r'\bdifferent from what was on it before(?=[.?! ]*$)', 'different', scope)
         scope = re.sub(r'^i missed the (?=(?:last |latest )?(?:refresh|sync)\b)', '', scope)
     if not _can_reconsider(scope):
         return None

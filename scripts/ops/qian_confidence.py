@@ -81,11 +81,15 @@ class Resolver:
     @staticmethod
     def _agreement(candidate, match, vote):
         exact = match.intent == candidate and match.similarity >= .86
-        neighbour = (match.intent == 'clarify' and match.nearest == candidate and match.similarity >= .92
-                     and match.support < .55 and match.margin < .20
-                     and vote.support >= .60 and vote.margin >= .30)
+        # With a typed read, a consistent neighbourhood can corroborate
+        # a close probe vote. Never use a near tie to override abstention.
+        corroborated = (exact and match.nearest == candidate and match.agreement >= 3
+                        and match.similarity >= .90 and match.support >= .55 and match.margin >= .20)
+        neighbour = (match.intent == 'clarify' and match.nearest == candidate and match.similarity >= .90
+                     and match.support < .70 and match.margin < .25
+                     and vote.support >= .60 and vote.margin >= .25)
         if (candidate == vote.intent and (exact or neighbour)
-                and vote.support >= .40 and vote.margin >= .12):
+                and vote.support >= .40 and vote.margin >= (.05 if corroborated else .12)):
             return Decision(candidate, 'agreement')
         return Decision('clarify', 'insufficient')
 
