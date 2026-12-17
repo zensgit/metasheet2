@@ -2365,7 +2365,7 @@ describe('Attendance self-service dashboard', () => {
 
       const row = container!.querySelector('[data-attendance-request-id="request-tokyo"]')
       expect(row?.querySelector('[data-attendance-request-in]')?.textContent?.trim()).toBe('In: 4/15/2026, 9:00:00 AM (+08:00 · Asia/Shanghai)')
-      expect(zoneLine('request-tokyo')).toBe('Attendance timezone: 4/15/2026, 10:00:00 AM – 4/15/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+      expect(zoneLine('request-tokyo')).toBe('Request zone: 4/15/2026, 10:00:00 AM – 4/15/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
       expect(zoneLine('request-taipei')).toBeNull()
       expect(zoneLine('request-plain')).toBeNull()
     })
@@ -2377,8 +2377,34 @@ describe('Attendance self-service dashboard', () => {
       app.mount(container!)
       await flushUi()
 
-      expect(zoneLine('request-tokyo')).toBe('考勤时区 2026/4/15 10:00:00 – 2026/4/15 19:00:00（+09:00 · 东京）')
+      expect(zoneLine('request-tokyo')).toBe('申请时区 2026/4/15 10:00:00 – 2026/4/15 19:00:00（+09:00 · 东京）')
       expect(container!.textContent).toContain('以下时间为公司时区 +08:00 · 北京')
+    })
+
+    it('adds the request-zone line to the compact recent-requests card subtitle', async () => {
+      withRequests([zoned('request-tokyo', 'Asia/Tokyo'), zoned('request-taipei', 'Asia/Taipei')])
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      const card = container!.querySelector('[data-selfservice-card="requests"]')?.textContent ?? ''
+      expect(card).toContain('In: 4/15/2026, 9:00:00 AM (+08:00 · Asia/Shanghai) · Out: 4/15/2026, 6:00:00 PM (+08:00 · Asia/Shanghai) · Request zone: 4/15/2026, 10:00:00 AM – 4/15/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+      expect(card.match(/Request zone:/g)).toHaveLength(1)
+    })
+
+    it('appends a status-banner clause, not the "times below" hint, to anomaly status sentences', async () => {
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+      const pill = container!.querySelector<HTMLElement>('[data-attendance-anomaly-filter-value="owed_punch"]')
+      expect(pill).not.toBeNull()
+      pill!.click()
+      await flushUi()
+
+      const status = Array.from(container!.querySelectorAll('.attendance__status-block'))
+        .map(node => node.textContent ?? '').join(' ')
+      expect(status).toMatch(/Anomalies loaded \([^)]*\)\. · Times in the company timezone: \+08:00 · Asia\/Shanghai/)
+      expect(status).not.toContain('Times below')
     })
 
     it('shows the device-local line under the hero clock only when the device offset differs', async () => {

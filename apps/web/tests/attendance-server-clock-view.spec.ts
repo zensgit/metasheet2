@@ -15,6 +15,13 @@ vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({ getCurrentUserId: async () => 'clock-user', buildAuthHeaders: () => ({}) }),
 }))
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
+// Company-zone display (2026-12-17): the hero device-local line reads the host zone. Pin it to
+// "unknown" so these clock pins do not depend on where the suite runs (a New York host otherwise
+// adds 「Local … (America/New_York)」 next to the zone line).
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => null,
+}))
 
 function response(body: unknown, status = 200): Response {
   return { ok: status === 200, status, json: async () => body } as Response

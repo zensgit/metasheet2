@@ -10955,6 +10955,7 @@ import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './
 import {
   companyZoneFromCurrentContext,
   companyZonePageHint,
+  companyZoneStatusHint,
   deviceLocalLine,
   readDeviceTimezone,
   zoneSecondaryRangeLine,
@@ -13016,6 +13017,14 @@ const summaryTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
 const anomaliesTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
   ?? `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
 )
+// Status banners append a clause (「时间按公司时区 +08:00 · 北京」), never the list hint
+// 「以下时间为公司时区 …」, which reads wrong glued onto a sentence such as 「异常已加载（…）。」.
+const overviewCompanyZoneStatusHint = computed(() => {
+  const zone = overviewCompanyTimezone.value
+  return zone ? companyZoneStatusHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
+})
+const anomaliesStatusContext = computed(() => overviewCompanyZoneStatusHint.value ?? anomaliesTimezoneContextHint.value)
+const calendarStatusContext = computed(() => overviewCompanyZoneStatusHint.value ?? calendarTimezoneContextHint.value)
 function anomalyFilterLabel(filter: AttendanceAnomalyFilter = anomalyFilter.value): string {
   return filter === 'owed_punch'
     ? tr('Owed punch only', '仅欠卡')
@@ -18273,7 +18282,9 @@ function selfServiceRequestSubtitle(item: AttendanceRequest): string {
     item.requested_in_at ? `${tr('In', '入')}: ${formatRequestInstant(item.requested_in_at)}` : '',
     item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
-  if (pieces.length > 0) return pieces.join(' · ')
+  // Owner ruling 2026-12-17: the compact card states a differing request zone, like the full list.
+  const zoneLine = requestZoneSecondaryLine(item)
+  if (pieces.length > 0) return [...pieces, ...(zoneLine ? [zoneLine] : [])].join(' · ')
   return tr('No explicit time range', '没有显式时间段')
 }
 
@@ -19005,12 +19016,12 @@ async function openResultEditModal(item: AttendanceAnomaly): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
     return
   }
   const disabledReason = attendanceResultEditDisabledReason(item)
   if (disabledReason) {
-    setStatus(appendStatusContext(disabledReason, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(disabledReason, anomaliesStatusContext.value), 'error')
     return
   }
   attendanceResultEditModal.open = true
@@ -19098,7 +19109,7 @@ async function submitResultEditModal(): Promise<void> {
     const statusLine = result.id
       ? tr(`Result edit ${result.id}: ${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}.`, `结果更正 ${result.id}：${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}。`)
       : tr(`Result edit applied: ${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}.`, `结果更正已应用：${formatStatus(result.beforeStatus)} → ${formatStatus(result.afterStatus)}。`)
-    setStatus(appendStatusContext(`${statusLine} ${notifyLine}`, anomaliesTimezoneContextHint.value))
+    setStatus(appendStatusContext(`${statusLine} ${notifyLine}`, anomaliesStatusContext.value))
     await Promise.all([loadAnomalies(), loadRecords(), loadSummary()])
     if (showAdmin.value && adminActiveSectionId.value === ATTENDANCE_ADMIN_SECTION_IDS.notificationDeliveries) {
       void loadAttendanceNotificationDeliveries()
@@ -19183,7 +19194,7 @@ async function probeBatchAnomalyCapability(): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
   }
 }
 
@@ -19193,16 +19204,16 @@ async function openBatchAnomalyModal(): Promise<void> {
     const message = attendanceResultEditAdminCapability.value === 'forbidden'
       ? tr('Admin permission required.', '需要管理员权限。')
       : tr('Unable to verify admin permission.', '无法确认管理员权限。')
-    setStatus(appendStatusContext(message, anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(message, anomaliesStatusContext.value), 'error')
     return
   }
   const rows = anomalies.value.filter(item => batchAnomalySelectedRecordIds.has(item.recordId) && isBatchAnomalyRowSelectable(item))
   if (rows.length === 0) {
-    setStatus(appendStatusContext(tr('Select at least one eligible anomaly row.', '请至少选择一行可更正的异常。'), anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(tr('Select at least one eligible anomaly row.', '请至少选择一行可更正的异常。'), anomaliesStatusContext.value), 'error')
     return
   }
   if (!canRunBatchAnomalyResolution(rows.length)) {
-    setStatus(appendStatusContext(tr(`Select at most ${BATCH_ANOMALY_MAX_ROWS} rows.`, `最多选择 ${BATCH_ANOMALY_MAX_ROWS} 行。`), anomaliesTimezoneContextHint.value), 'error')
+    setStatus(appendStatusContext(tr(`Select at most ${BATCH_ANOMALY_MAX_ROWS} rows.`, `最多选择 ${BATCH_ANOMALY_MAX_ROWS} 行。`), anomaliesStatusContext.value), 'error')
     return
   }
   batchAnomalyModal.open = true
@@ -19295,7 +19306,7 @@ async function submitBatchAnomalyModal(): Promise<void> {
     const okCount = values.filter(r => r.state === 'ok').length
     const errCount = values.filter(r => r.state === 'error').length
     const line = tr(`Batch resolve: ${okCount} applied, ${errCount} failed.`, `批量处理：${okCount} 成功，${errCount} 失败。`)
-    setStatus(appendStatusContext(line, anomaliesTimezoneContextHint.value), errCount > 0 ? 'error' : undefined)
+    setStatus(appendStatusContext(line, anomaliesStatusContext.value), errCount > 0 ? 'error' : undefined)
     // loadRecords/loadSummary do NOT clear batch state; the anomaly list refreshes on close.
     await Promise.all([loadRecords(), loadSummary()])
   } finally {
@@ -24190,14 +24201,14 @@ async function setAnomalyFilter(filter: AttendanceAnomalyFilter): Promise<void> 
           `Anomalies loaded (${anomalyFilterLabel(filter)}: ${anomalies.value.length}).`,
           `异常已加载（${anomalyFilterLabel(filter)}：${anomalies.value.length} 条）。`,
         ),
-        anomaliesTimezoneContextHint.value,
+        anomaliesStatusContext.value,
       ),
     )
   } catch (error: any) {
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load anomalies', '加载异常失败'),
-      anomaliesTimezoneContextHint.value,
+      anomaliesStatusContext.value,
       'refresh',
     )
   }
@@ -24419,14 +24430,14 @@ async function reloadAnomaliesWithStatus() {
           `Anomalies loaded (${anomalyFilterLabel()}: ${anomalies.value.length}).`,
           `异常已加载（${anomalyFilterLabel()}：${anomalies.value.length} 条）。`,
         ),
-        anomaliesTimezoneContextHint.value,
+        anomaliesStatusContext.value,
       ),
     )
   } catch (error: any) {
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load anomalies', '加载异常失败'),
-      anomaliesTimezoneContextHint.value,
+      anomaliesStatusContext.value,
       'refresh',
     )
   }
@@ -24491,7 +24502,7 @@ async function shiftMonth(delta: number) {
   setStatus(
     appendStatusContext(
       tr(`Calendar updated: ${calendarLabel.value}.`, `日历已切换：${calendarLabel.value}。`),
-      calendarTimezoneContextHint.value,
+      calendarStatusContext.value,
     ),
   )
 }
