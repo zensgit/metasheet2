@@ -1267,9 +1267,9 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
     props: {
       viewConfig: { type: Object, default: null },
     },
-    emits: ['update-view-config'],
+    emits: ['update-view-config', 'go-to-page'],
     render() {
-      return h(
+      const config = h(
         'button',
         {
           'data-gallery-config': JSON.stringify(this.$props.viewConfig ?? null),
@@ -1285,6 +1285,10 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
         },
         'gallery-config',
       )
+      return h('div', [
+        config,
+        h('button', { 'data-test': 'gallery-page', onClick: () => this.$emit('go-to-page', 2) }, 'gallery-page'),
+      ])
     },
   }),
 }))
@@ -3366,6 +3370,7 @@ describe('MultitableWorkbench view wiring', () => {
     ['local', 'success'], ['remote', 'success'], ['local', 'error'], ['remote', 'error'],
     ['expand', 'success'], ['expand', 'error'], ['reopen', 'success'],
     ['grid page', 'success'], ['grid page', 'error'],
+    ['gallery page', 'success'], ['gallery page', 'error'],
     ['account', 'success'], ['switch back', 'error'], ['switch back', 'success'],
     ['denied then recovered', 'success'], ['denied then recovered', 'error'],
     ['sheet', 'success'], ['view', 'error'], ['base', 'success'],
@@ -3393,7 +3398,8 @@ describe('MultitableWorkbench view wiring', () => {
       })
     }
     if (action === 'denied then recovered') gridMock.loadError = ref(null)
-    mountWorkbench()
+    const viewId = action === 'gallery page' ? 'view_gallery' : 'view_grid'
+    mountWorkbench({ viewId })
     await flushUi()
     async function pick(index: number) {
       container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
@@ -3408,13 +3414,14 @@ describe('MultitableWorkbench view wiring', () => {
     }
     if (action === 'reopen') await expand()
     await pick(0)
-    expect(client.getRecord).toHaveBeenCalledWith('rec_first', { sheetId, viewId: switchSheet ? undefined : 'view_grid' })
+    expect(client.getRecord).toHaveBeenCalledWith('rec_first', { sheetId, viewId: switchSheet ? undefined : viewId })
     const newer = action === 'local' || action === 'remote'
     const storage = () => window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
     if (newer) await pick(1)
     if (manual) await expand()
-    if (action === 'grid page') {
-      container!.querySelector<HTMLButtonElement>('[data-test="grid-page"]')!.click()
+    if (action === 'grid page' || action === 'gallery page') {
+      const pageButton = action === 'grid page' ? 'grid-page' : 'gallery-page'
+      container!.querySelector<HTMLButtonElement>(`[data-test="${pageButton}"]`)!.click()
       await flushUi()
       expect(gridMock.goToPage).toHaveBeenCalledTimes(1)
       expect(gridMock.goToPage).toHaveBeenCalledWith(2)

@@ -3,6 +3,8 @@ import { createApp, defineComponent, h, nextTick, onMounted, type App as VueApp 
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { buildMultitableRoute } from '../src/router/multitableRoute'
 import { AppRouteNames } from '../src/router/types'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { multitableClient } from '../src/multitable/api/client'
 
 const confirmPageLeaveSpy = vi.fn<[], boolean>()
 type EmbedHostState = {
@@ -221,6 +223,93 @@ describe('multitable embed host guards', () => {
     await nextTick()
     return { router, navigated, navigationResults }
   }
+
+  it.each(['storage', 'focus', 'same tab', 'tenant', 'sign out'])(
+    'replaces the notification drawer and row cache only on a new owner (%s)',
+    async (change) => {
+      const token = (userId: string, tenantId: string, version: number) =>
+        `e30.${btoa(JSON.stringify({ userId, tenantId, version }))}.test`
+      const bases = vi.spyOn(multitableClient, 'invalidateBasesCache')
+      const templates = vi.spyOn(multitableClient, 'invalidateTemplatesCache')
+      const previous = localStorage.getItem('auth_token')
+      const originalUrl = window.location.href
+      const anchor = change === 'focus' ? '#other' : change === 'tenant' ? '#other&recordId=expanded' : '#recordId=expanded'
+      const notify = async () => {
+        if (change === 'same tab') notifyAuthPrincipalChange()
+        else if (change === 'focus') window.dispatchEvent(new Event('focus'))
+        else window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        await Promise.resolve()
+        await nextTick()
+      }
+      try {
+        localStorage.setItem('auth_token', token('a', 'one', 1))
+        const { router, navigationResults } = await mountRouteHost()
+        const workbench = () => container!.querySelector('[data-workbench-sheet-id]')
+        const original = workbench()
+        window.history.replaceState(null, '', anchor)
+        expect(original).not.toBeNull()
+        localStorage.setItem('auth_token', token('a', 'one', 2))
+        await notify()
+        expect(workbench() === original).toBe(true)
+        expect(window.location.hash).toBe(anchor)
+        expect(bases).not.toHaveBeenCalled()
+        expect(templates).not.toHaveBeenCalled()
+
+        let finish!: () => void
+        requestExternalContextSyncSpy.mockImplementationOnce(() => new Promise(resolve => {
+          finish = () => resolve({
+            status: 'applied', context: { baseId: 'base_ops', sheetId: 'sheet_old', viewId: 'view_grid' },
+          })
+        }))
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: window.location.origin, data: { type: 'mt:navigate', sheetId: 'sheet_old', requestId: 'old' },
+        }))
+        expect(requestExternalContextSyncSpy).toHaveBeenCalledTimes(1)
+        if (change === 'sign out') localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', change === 'tenant' ? token('a', 'two', 2) : token('b', 'one', 2))
+        await notify()
+        finish()
+        await vi.waitFor(() => expect(navigationResults).toHaveLength(1))
+        expect(workbench() === original).toBe(false)
+        expect(window.location.hash).toBe(anchor.includes('other') ? '#other' : '')
+        expect(workbench()?.getAttribute('data-workbench-sheet-id')).toBe('sheet_orders')
+        expect(navigationResults).toEqual([{ status: 'superseded', requestId: 'old', reason: 'superseded' }])
+        expect(router.currentRoute.value.params.sheetId).toBe('sheet_orders')
+        expect(bases).toHaveBeenCalledTimes(1)
+        expect(templates).toHaveBeenCalledTimes(1)
+      } finally {
+        bases.mockRestore()
+        templates.mockRestore()
+        window.history.replaceState(null, '', originalUrl)
+        if (previous === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', previous)
+      }
+    },
+  )
+
+  it.each(['storage', 'before storage', 'after storage'])('settles a deferred navigation on owner change (%s)', async (trigger) => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      const { router, navigationResults } = await mountRouteHost()
+      const context = { baseId: 'base_ops', sheetId: 'sheet_old', viewId: 'view_grid' }
+      requestExternalContextSyncSpy.mockResolvedValueOnce({ status: 'deferred', context, reason: 'busy' })
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin, data: { type: 'mt:navigate', ...context, requestId: 'held' },
+      }))
+      await vi.waitFor(() => expect(navigationResults[0]?.status).toBe('deferred'))
+      localStorage.setItem('auth_token', 'new-owner')
+      const replay = () => replayExternalContextResult?.({ status: 'applied', context, requestId: 'held' })
+      if (trigger === 'before storage') replay()
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      if (trigger === 'after storage') replay()
+      await nextTick()
+      expect(navigationResults.slice(1)).toEqual([{ status: 'superseded', requestId: 'held', reason: 'superseded' }])
+      expect(router.currentRoute.value.params.sheetId).toBe('sheet_orders')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
 
   it('#5750 keeps ?baseId= in the URL when the applied context carries no base id', async () => {
     const { router } = await mountRouteHost('/multitable/sheet_orders/view_grid?baseId=base_ops&keepme=1')

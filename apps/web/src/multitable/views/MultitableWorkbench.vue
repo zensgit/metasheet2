@@ -487,7 +487,7 @@
           :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :can-comment="effectiveRowActions.canComment"
           :comment-presence="commentPresenceState.presenceByRecordId.value"
-          @select-record="onSelectRecord" @go-to-page="grid.goToPage" @create-record="onKanbanCreateRecord"
+          @select-record="onSelectRecord" @go-to-page="onGridGoToPage" @create-record="onKanbanCreateRecord"
           @open-comments="onOpenRecordComments"
           @open-field-comments="onOpenGridFieldComments"
           @update-view-config="onPersistActiveViewConfig"
@@ -1333,7 +1333,8 @@ const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBas
   bellSessionRevision.value += 1
   bases.value = []
   installingTemplateId.value = null
-  void loadBases({ force: true })
+  // A host owner change remounts us in this flush. Only the surviving instance should reload.
+  void nextTick(() => { if (workbenchAlive) void loadBases({ force: true }) })
 })
 const workbench = useMultitableWorkbench({
   initialBaseId: props.baseId,
