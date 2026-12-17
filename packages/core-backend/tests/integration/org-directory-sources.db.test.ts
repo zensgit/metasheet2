@@ -700,9 +700,13 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
         const xFirst = await syncedConnection(c, x, `Ding-${tag}`)
         await connection(x, `ding-${tag}`, { client: c })
         await c.query(`INSERT INTO directory_sync_runs (integration_id) VALUES ($1)`, [xFirst])
-        // y: two enterprises under two spellings of the provider, both in slot 0 of their spelling.
+        // y: two enterprises under two spellings of the provider, both in slot 0 of their spelling. Created in one
+        // transaction (same created_at), so the enterprise key orders them (CI run 49960562170 met the random-id order).
         await connection(y, `corp-y1-${tag}`, { client: c })
         await connection(y, `corp-y2-${tag}`, { client: c, provider: 'DingTalk' })
+        // Give the later key the lower id, so an order that fell back to the id would put it first.
+        await c.query(`UPDATE org_directory_sources SET id = $2::uuid WHERE org_id = $1 AND tenant_key = $3`, [y, `00000000-0000-4000-8000-0000${tag}`, `corp-y2-${tag}`])
+        await c.query(`UPDATE org_directory_sources SET id = $2::uuid WHERE org_id = $1 AND tenant_key = $3`, [y, `ffffffff-ffff-4fff-bfff-ffff${tag}`, `corp-y1-${tag}`])
         // p claimed first and went away; MO-A1a left q with claim 1 and nobody before it.
         const pConnection = await connection(p, `corp-o-${tag}`, { client: c })
         await connection(qq, `CORP-O-${tag}`, { client: c })
