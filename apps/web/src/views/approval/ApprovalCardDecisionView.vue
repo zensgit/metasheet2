@@ -416,6 +416,8 @@ async function readSummary() {
     if (requestSession !== readAuthSessionSignature() || cardError?.status === 401) handleExpiredSession()
     else if (isMissingDelivery(cardError)) loadErrorKey.value = 'linkExpired'
     else {
+      // An initial refusal belongs to its reader even when no summary was returned.
+      summarySession = requestSession
       canRetrySummaryRead.value = outcomeMayBeUnknown(error, cardError) || cardError?.status === 429
       if (cardError?.message) loadErrorServerMessage.value = cardError.message
       else loadErrorKey.value = 'loadFailed'
@@ -486,7 +488,8 @@ function noteIdleCardSession(): void {
   queueMicrotask(() => {
     if (visit !== cardVisit || summarySession !== rendered || loading.value) return
     if (!summary.value) {
-      if ((loadErrorKey.value === 'sessionChanged' && !auth.getToken())
+      if ((rendered && loadErrorKey.value !== 'linkExpired' && rendered !== readAuthSessionSignature())
+        || (loadErrorKey.value === 'sessionChanged' && !auth.getToken())
         || ((needsLogin.value || launching.value) && loginSession !== readAuthSessionSignature())) {
         handleExpiredSession(false)
       }

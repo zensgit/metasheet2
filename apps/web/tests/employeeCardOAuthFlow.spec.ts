@@ -587,6 +587,36 @@ it('idle card session follows sign-out and sign-in after the first change withou
   expect(requests.map(([method]) => method)).toEqual(['GET', 'GET'])
 })
 
+it.each([403, 503])('replaces an initial card error only when its reader changes (%s)', async status => {
+  let reads = 0
+  const requests = prepareCardSession((method, path) => {
+    if (method !== 'GET' || path !== deliveryApi) return json({}, 503)
+    if (++reads === 1) return json({ error: { code: 'UNAVAILABLE', message: 'Synthetic lookup unavailable' } }, status)
+    return json({ data: summary(false) })
+  })
+  const { page } = await openReceivedCard()
+  const error = () => page.querySelector('[data-testid="card-decision-load-error"]')?.textContent
+  const retry = () => page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-retry"]')
+  await vi.waitFor(() => expect(error()).toBeTruthy())
+  const before = error()
+  window.dispatchEvent(new Event('focus'))
+  await Promise.resolve()
+  await nextTick()
+  expect(error()).toBe(before)
+  expect(Boolean(retry())).toBe(status === 503)
+
+  const next = 'synthetic-replacement-session'
+  replaceStoredSession(next)
+  window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+  await expectChangedSession(page, next)
+  expect(page.textContent).not.toContain(before)
+  const initial = ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + issuedSession]
+  expect(withoutCapabilityRefresh(requests)).toEqual([initial])
+  retry()!.click()
+  await vi.waitFor(() => expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(''))
+  expect(withoutCapabilityRefresh(requests)).toEqual([initial, ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + next]])
+})
+
 it.each([403, 503])('idle card session leaves a new refusal intact on focus (%s)', async status => {
   let reads = 0
   const requests = prepareCardSession((method, path) => {
