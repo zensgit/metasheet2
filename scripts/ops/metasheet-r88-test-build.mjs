@@ -20,6 +20,10 @@ export function buildBundle(staging, out, { frozenCommit = FROZEN_COMMIT } = {})
   fs.mkdirSync(out) // Require a new, empty destination.
   for (const rel of paths) copyNew(path.join(staging, rel), path.join(out, 'payload', rel))
   for (const file of supportFiles) copyNew(path.join(path.dirname(script), file), path.join(out, file))
+  // Operator-only companions. Keep these outside payload/ and never invoke them during install.
+  for (const file of ['r88-elearning-enable.zh-CN.md', 'r88-elearning-readonly.sql', 'r88-elearning-switches.cjs']) {
+    copyNew(path.resolve(path.dirname(script), '../../docs/operations', file), path.join(out, file))
+  }
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ version: 1, frozenCommit, files }, null, 2) + '\n')
   return { files, paths }
 }

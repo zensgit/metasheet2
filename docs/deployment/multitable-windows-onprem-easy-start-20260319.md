@@ -469,6 +469,14 @@ task access, and task access for each person), follow
 the package). Set the switch only after the install or upgrade steps above have finished, then
 restart the backend.
 
+## 9.3) 装后单独打开云课堂（学习中心）
+
+安装器保留原配置。新装默认关闭。**经 Harold 批准且装后验收结束后，现场先与协调者确认重启窗口。**
+按[云课堂现场操作单](../operations/r88-elearning-enable.zh-CN.md)核对插件、迁移、组织和内容开关。
+在同目录使用配套工具将生效文件及当前后端 PM2 的 `ELEARNING_ENABLED=true` 设为一致，并重启该后端。
+与宜搭开关分开执行。组织内启用应用、配置管理员和学员后，分别验收「云课堂管理」及「学习中心」，
+核对 `GET /api/elearning/me/courses` 返回 200。失败时按操作单恢复原状态并复核健康检查。
+
 ## 10) Upgrade later
 
 ```bash

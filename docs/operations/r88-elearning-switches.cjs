@@ -247,22 +247,38 @@ async function run({ mode, value, root, port = 8900, pm2 = runPm2, health = boun
 }
 
 // End of the v15 PM2 engine. Keep file preparation outside the restart logic.
+// The R88 overlay includes the UI and backend but leaves the installed plugin alone.
+// Check the files required by the full package verifier, without loading any plugin code.
+function pluginFilesPresent(root) {
+  const folder = path.join(root, 'plugins', 'plugin-elearning')
+  return ['plugin.json', 'app.manifest.json', 'index.cjs', 'lib/feature-flags.cjs'].every(name => {
+    const stat = fs.statSync(path.join(folder, name), { throwIfNoEntry: false })
+    return stat?.isFile() && stat.size > 0
+  })
+}
+
 function inspectFlags(app, source) {
   const runtime = envOf(app)
-  const lines = source.split(/\r?\n/)
+  const lines = source.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
   function flag(name) {
     const running = Object.keys(runtime).filter(key => key.toUpperCase() === name)
-    const configured = lines.filter(line => {
+    const matching = lines.filter(line => {
       const eq = line.indexOf('=')
       return eq > 0 && line.slice(0, eq).trim().toUpperCase() === name
-    }).map(line => line.slice(line.indexOf('=') + 1).trim().replace(/^(['"])(.*)\1$/, '$2'))
+    })
+    const configured = matching.map(line => line.slice(line.indexOf('=') + 1).trim().replace(/^(['"])(.*)\1$/, '$2'))
     return {
       running: runtime[name] === 'true' && running.every(key => runtime[key] === 'true'),
-      configured: configured.length > 0 && configured.every(value => value === 'true'),
+      configured: matching.length === 1 && matching[0].split('=')[0].trim() === name && configured[0] === 'true',
       anyOn: running.some(key => runtime[key] === 'true') || configured.includes('true'),
     }
   }
-  return { content: flag('ELEARNING_CONTENT_ENABLED'), notifications: flag('ELEARNING_NOTIFICATIONS_ENABLED') }
+  const capabilities = ['ASSIGNMENT', 'ASSESSMENT', 'INCENTIVE', 'ANALYTICS', 'MEDIA', 'WATCH_CHALLENGE', 'ENROLLMENT', 'GRADE_SHARING']
+  return {
+    content: flag('ELEARNING_CONTENT_ENABLED'),
+    notifications: flag('ELEARNING_NOTIFICATIONS_ENABLED'),
+    otherEnabled: capabilities.filter(key => flag('ELEARNING_' + key + '_ENABLED').anyOn),
+  }
 }
 
 function replaceMaster(source, wanted) {
@@ -298,7 +314,8 @@ async function configure(options) {
   if (!Buffer.from(source).equals(bytes) || /\0|\r(?!\n)/.test(source)) throw new Error('expected UTF-8 app.env with LF or CRLF')
   const flags = inspectFlags(app, source)
   if (mode === 'show') {
-    log(JSON.stringify({ ...before, effectiveFile: file, fileSwitches: values, fileCaseConflicts: conflicts, ...flags }, null, 2))
+    log(JSON.stringify({ ...before, effectiveFile: file, fileSwitches: values, fileCaseConflicts: conflicts,
+      pluginFilesPresent: pluginFilesPresent(root), ...flags }, null, 2))
     return
   }
   if (conflicts.length || values.ELEARNING_ENABLED.length > 1) {
@@ -307,7 +324,10 @@ async function configure(options) {
   if (value === 'on') {
     if (before.status !== 'online') throw new Error(NAME + ' is not online; nothing changed')
     if (flags.notifications.anyOn) throw new Error('learning notifications would be enabled; nothing changed')
-    if (!flags.content.running) log('NOTICE: content is not confirmed on. Learner courses require ELEARNING_CONTENT_ENABLED=true.')
+    if (!pluginFilesPresent(root)) throw new Error('missing plugin-elearning files; nothing changed')
+    if (!flags.content.running || !flags.content.configured) {
+      throw new Error('Learner courses require ELEARNING_CONTENT_ENABLED=true in both app.env and PM2; nothing changed')
+    }
   }
 
   const target = Buffer.from(replaceMaster(source, value === 'on' ? 'true' : 'false'))

@@ -21,12 +21,17 @@ function fixture(t, { appRoot = 'A', status = 'online', env = {}, file = 'docker
   }
   const configFile = file === 'root' ? path.join(roots.A, 'app.env') : path.join(roots.A, 'docker', 'app.env')
   fs.mkdirSync(path.dirname(configFile), { recursive: true })
-  const writeConfig = value => fs.writeFileSync(configFile, 'DATABASE_URL=postgres://file@db.invalid/x\r\n' + KEYS.map(key => key + '=' + value).join('\r\n') + '\r\n')
+  const plugin = path.join(roots.A, 'plugins', 'plugin-elearning')
+  fs.mkdirSync(path.join(plugin, 'lib'), { recursive: true })
+  for (const name of ['plugin.json', 'app.manifest.json', 'index.cjs', 'lib/feature-flags.cjs']) {
+    fs.writeFileSync(path.join(plugin, name), '{}')
+  }
+  const writeConfig = value => fs.writeFileSync(configFile, 'DATABASE_URL=postgres://file@db.invalid/x\r\nELEARNING_CONTENT_ENABLED=true\r\n' + KEYS.map(key => key + '=' + value).join('\r\n') + '\r\n')
   const state = {
     pid: status === 'online' ? 100 : 0,
     restarts: 3,
     status,
-    env: { DATABASE_URL: 'postgres://running@db.invalid/real', PATH: 'C:\\bin', OTHER: 'keep', ...env },
+    env: { DATABASE_URL: 'postgres://running@db.invalid/real', PATH: 'C:\\bin', OTHER: 'keep', ELEARNING_CONTENT_ENABLED: 'true', ...env },
     restartCalls: [],
     nextStatus: 'online',
   }
@@ -263,7 +268,7 @@ test('CLI backs up the effective file before restart and preserves every unrelat
     ELEARNING_ANALYTICS_ENABLED: 'false', ELEARNING_MEDIA_ENABLED: 'false', elearning_enabled: 'false',
   }
   const ctx = fixture(t, { file: 'root', env })
-  const old = '\uFEFFELEARNING_ENABLED = "false"\r\n# 保留\r\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=false\r\nOTHER=unchanged'
+  const old = '\uFEFFELEARNING_ENABLED = "false"\r\n# 保留\r\nELEARNING_CONTENT_ENABLED=true\r\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=false\r\nOTHER=unchanged'
   fs.writeFileSync(ctx.configFile, old)
   const secondary = path.join(ctx.roots.A, 'docker', 'app.env')
   fs.mkdirSync(path.dirname(secondary))
@@ -271,7 +276,9 @@ test('CLI backs up the effective file before restart and preserves every unrelat
   await ctx.apply({ mode: 'show' })
   const show = JSON.parse(ctx.logs[0])
   assert.ok(show.content.running)
-  assert.equal(show.content.configured, false)
+  assert.equal(show.content.configured, true)
+  assert.equal(show.pluginFilesPresent, true)
+  assert.deepEqual(show.otherEnabled, [])
   assert.deepEqual(backups(ctx.configFile), [])
   assert.equal(ctx.state.restartCalls.length, 0)
   await ctx.apply({ pm2: (args, cliEnv) => {
@@ -289,18 +296,34 @@ test('CLI backs up the effective file before restart and preserves every unrelat
 
 test('a missing key is appended without touching content, and off works while stopped', async t => {
   const ctx = fixture(t)
-  const source = 'OTHER=value\nELEARNING_CONTENT_ENABLED=false'
+  const source = 'OTHER=value\nELEARNING_CONTENT_ENABLED=true'
   fs.writeFileSync(ctx.configFile, source)
   await ctx.apply()
-  assert.match(ctx.logs[0], /Learner courses require/)
   assert.equal(fs.readFileSync(ctx.configFile, 'utf8'), source + '\nELEARNING_ENABLED=true\n')
-  assert.equal(ctx.state.env.ELEARNING_CONTENT_ENABLED, undefined)
+  assert.equal(ctx.state.env.ELEARNING_CONTENT_ENABLED, 'true')
   ctx.state.status = 'stopped'
   ctx.state.pid = 0
   await ctx.apply({ value: 'off' })
   assert.equal(fs.readFileSync(ctx.configFile, 'utf8'), source + '\nELEARNING_ENABLED=false\n')
   assert.equal(ctx.state.env.ELEARNING_ENABLED, 'false')
   assert.equal(backups(ctx.configFile).length, 2)
+})
+
+test('a partial installation is diagnosed before writing and never blocks rollback', async t => {
+  const ctx = fixture(t, { env: { ELEARNING_MEDIA_ENABLED: 'true' } })
+  ctx.writeConfig('false')
+  fs.writeFileSync(path.join(ctx.roots.A, 'plugins/plugin-elearning/index.cjs'), '')
+  await ctx.apply({ mode: 'show' })
+  const show = JSON.parse(ctx.logs[0])
+  assert.equal(show.pluginFilesPresent, false)
+  assert.deepEqual(show.otherEnabled, ['MEDIA'])
+  await assert.rejects(ctx.apply(), /missing plugin-elearning/)
+  assert.deepEqual(backups(ctx.configFile), [])
+  assert.equal(ctx.state.restartCalls.length, 0)
+  ctx.state.env.ELEARNING_CONTENT_ENABLED = 'false'
+  await ctx.apply({ value: 'off' })
+  assert.equal(ctx.state.env.ELEARNING_ENABLED, 'false')
+  assert.equal(ctx.state.env.ELEARNING_CONTENT_ENABLED, 'false')
 })
 
 test('invalid inputs, ambiguous files, notification side effects and wrong PM2 targets fail before a write', async t => {
@@ -310,6 +333,11 @@ test('invalid inputs, ambiguous files, notification side effects and wrong PM2 t
     [{}, 'OTHER=\0value', {}, /UTF-8/],
     [{}, 'ELEARNING_NOTIFICATIONS_ENABLED="true"', {}, /notifications/],
     [{ env: { elearning_notifications_enabled: 'true' } }, '', {}, /notifications/],
+    [{}, '', {}, /Learner courses require/],
+    [{}, 'elearning_content_enabled=true', {}, /Learner courses require/],
+    [{}, 'ELEARNING_CONTENT_ENABLED=true\nELEARNING_CONTENT_ENABLED=true', {}, /Learner courses require/],
+    [{ env: { ELEARNING_CONTENT_ENABLED: 'false' } }, 'ELEARNING_CONTENT_ENABLED=true', {}, /Learner courses require/],
+    [{ env: { elearning_content_enabled: 'false' } }, 'ELEARNING_CONTENT_ENABLED=true', {}, /Learner courses require/],
     [{ status: 'stopped' }, '', {}, /not online/],
     [{ appRoot: 'B' }, '', {}, /does not run from/],
     [{}, '', { port: 0 }, /invalid health port/],
