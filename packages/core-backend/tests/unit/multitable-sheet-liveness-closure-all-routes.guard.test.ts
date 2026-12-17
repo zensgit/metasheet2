@@ -1150,7 +1150,67 @@ function guardedFollowUp(operation: string) {
   }
 }
 
+// The router delegates to an injected settings port. Pin the production binding and the live-sheet
+// check across that boundary. The HTTP real-DB fixture also denies all four operations on a non-live sheet.
+function guardedYidaSettings(): Exemption {
+  return {
+    reason: 'The shared settings handler checks owner, live sheet, read and export access before the settings transaction.',
+    stillTrue: h => {
+      const module = 'integration/yida-target-settings.ts'
+      const host = functionCode('integration/yida-sheet-source-host.ts', 'resolveAccess')
+      const access = functionCode(module, 'access').replace(/\s+/g, ' ')
+      const execute = functionCode(module, 'execute')
+      const sheet = execute.indexOf('const sheetId = text(action.sheetId)')
+      const check = execute.indexOf('await access(req, actor, sheet, sheetId, next)')
+      const wiring = readSource('index.ts')
+      return h.code.includes('targetSettings.execute(req, owner, sheetSource, targets, input, signal,')
+        && wiring.includes('this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(),')
+        && wiring.includes('this.yidaSetupDraftRuntime, createYidaTargetSettings({')
+        && host.includes('const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, sheetId)')
+        && host.includes("live: sheetLiveness === 'live'")
+        && access.includes('const rights = await sheet.resolveAccess(req, sheetId); '
+          + "if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')")
+        && sheet >= 0 && check > sheet
+        && execute.indexOf('await transaction(') > check
+        && execute.indexOf('await readYidaSelectedRow(') > check
+    },
+  }
+}
+
+const privateGradeRoute: Exemption = {
+  reason: 'The gradebook dispatcher reads req.params.tableId for private grade workspaces only. '
+    + 'Those ids reference elearning_private_grade_tables within the current org, independent of multitable sheets.',
+  stillTrue: h => {
+    const workspace = readSource('services/elearning-grade-workspace.ts')
+    const sharing = readSource('services/elearning-grade-sharing.ts')
+    return h.code.includes('req.params.tableId ?? req.params.courseVersionId')
+      && workspace.includes('FROM elearning_private_grade_tables')
+      && workspace.includes('WHERE org_id = $1 AND owner_id = $2 AND id = $3')
+      && sharing.includes('FROM elearning_private_grade_tables t')
+      && sharing.includes('JOIN elearning_grade_table_members m ON m.org_id=t.org_id AND m.table_id=t.id')
+      && [h.code, workspace, sharing, readSource('services/elearning-gradebook.ts').replace('../multitable/xlsx-service', '')]
+        .every(source => !/\b(?:meta_sheets|meta_records|meta_bases|sheet_id|multitable)\b/.test(source))
+  },
+}
+
 const COVERED: Record<string, CoveredFile> = {
+  'routes/elearning-gradebook.ts': {
+    minHandlers: 11,
+    minInScope: 11,
+    exempt: {
+      'GET /api/elearning/admin/gradebook/courses': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/:courseVersionId': privateGradeRoute,
+      'POST /api/elearning/admin/gradebook/:courseVersionId/export': privateGradeRoute,
+      'POST /api/elearning/admin/gradebook/:courseVersionId/private-table': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/private-tables/:tableId': privateGradeRoute,
+      'PATCH /api/elearning/admin/gradebook/private-tables/:tableId': privateGradeRoute,
+      'GET /api/elearning/admin/gradebook/private-tables/:tableId/members': privateGradeRoute,
+      'PATCH /api/elearning/admin/gradebook/private-tables/:tableId/members': privateGradeRoute,
+      'GET /api/elearning/grade-tables': privateGradeRoute,
+      'GET /api/elearning/grade-tables/:tableId': privateGradeRoute,
+      'PATCH /api/elearning/grade-tables/:tableId': privateGradeRoute,
+    },
+  },
   [BATCH_ROUTES]: {
     minHandlers: 13,
     minInScope: 13,
@@ -1193,6 +1253,18 @@ const COVERED: Record<string, CoveredFile> = {
         'const storedGroup = await resultGroup(query, req.params.instanceId)', 'const group = { ...storedGroup,',
         'await loadBatchSources(query, access, group.sheet_id, group.records.map(row => row.id), false)',
         'await activeResultRound(', 'const preWriteGuard = async', 'await resultAuthority(req, q, group, [row.id])', 'await receipt.insert('),
+    },
+  },
+  'routes/integration-yida-owner.ts': {
+    minHandlers: 29,
+    minInScope: 4,
+    exempt: {
+      'POST /target-settings/list': guardedYidaSettings(),
+      'POST /target-settings/save': guardedYidaSettings(),
+      'POST /target-settings/state': guardedYidaSettings(),
+      'POST /target-settings/draft': guardedYidaSettings(),
+      'POST /target-settings/history': guardedYidaSettings(),
+      'POST /target-settings/review': guardedYidaSettings(),
     },
   },
   'routes/stock-preparation-row-handoffs.ts': {

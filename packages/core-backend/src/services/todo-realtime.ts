@@ -3,15 +3,8 @@
  * ("复用按用户 room,发 todo:counts-updated") and its §3 hard constraint ("只准一份" pending
  * predicate — the center "不得自己拼第二份 pending 谓词").
  *
- * B-1's own fix-round (`impl-gate-B-slice1-round2-20260918.md`'s P1-1 finding) REMOVED an earlier
- * version of this exact broadcast because that version wired `todo:counts-updated` onto
- * `approval-realtime.ts`'s `computeApprovalPendingCounts` — a pre-existing, KNOWN-DIVERGENT second
- * copy of the pending predicate (it hand-copies the three-arm assignee match but OMITS the
- * handler-node exclusion `approval-pending-query.ts` carries; see that module's own docblock for the
- * confirmed divergence). This module does not repeat that mistake: it calls
- * `pendingSourceRegistry.countPendingForUser` — the EXACT SAME registry method `GET /api/todo/count`
- * calls (`routes/todo.ts`) — so the realtime push and the REST endpoint can never read two different
- * queries. Nothing in this file re-derives a WHERE clause, a role set, or a permission set.
+ * This publisher uses the same registry as GET /api/todo/count. The approval publisher
+ * also uses the shared pending predicate, with an additional unread count per source.
  *
  * Known, PRE-EXISTING input gap this module inherits rather than introduces: the trigger call site
  * (`routes/approvals.ts`'s `publishApprovalCountsForUsers`, shared by every approval action handler)

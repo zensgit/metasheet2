@@ -40,6 +40,7 @@ import {
  */
 export const ATTENDANCE_FOCUS_ALLOWED_PATHS: readonly string[] = Object.freeze([
   '/attendance',
+  '/approvals/attendance',
   '/p/plugin-attendance/attendance',
   '/settings',
 ])
@@ -57,6 +58,8 @@ export const ELEARNING_FOCUS_EXACT_PATHS: readonly string[] = Object.freeze([
   '/learn',
   '/admin/elearning',
   '/elearning/grading',
+  '/multitable/my-grades',
+  '/multitable/shared-grades',
 ])
 
 export function isElearningFocusExactPath(path: string): boolean {

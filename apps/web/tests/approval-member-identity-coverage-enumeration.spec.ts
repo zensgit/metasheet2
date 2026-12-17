@@ -452,6 +452,12 @@ function group(disposition: AllowlistEntry['disposition'], reason: string, entri
 }
 
 const ALLOWLIST: AllowlistEntry[] = [
+  ...group('OUT-OF-SCOPE', 'Compare the returned request ID with the selected document before displaying details.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'if (!response.ok || !body.ok || body.data?.request?.id !== id) throw new Error()'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'The authorized attendance inbox identifies the subject employee by the stored user ID when their name is unavailable, as on its cancellation inbox.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'attendanceRequesterLabel(row.userName, row.userId, tr)'],
+  ]),
   ...group('OUT-OF-SCOPE', 'internal recipient identity fingerprint used only to invalidate acknowledgement when names change; never rendered', [
     ['src/multitable/components/MetaBatchConfigProposal.vue', 'const identitySignature = computed(() => resolvedStaticNames.value.map((entry) =>'],
   ]),

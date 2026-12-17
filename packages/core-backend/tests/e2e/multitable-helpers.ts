@@ -279,7 +279,7 @@ export async function pinEditingLocale(page: Page): Promise<void> {
   await page.addInitScript(() => localStorage.setItem('metasheet_locale', 'en'))
 }
 
-export async function seedEditingGrid(page: Page, request: APIRequestContext, browserRole: 'seed' | 'editor' = 'seed') {
+export async function createEditingClient(request: APIRequestContext) {
   for (const base of [FE_BASE_URL, API_BASE_URL]) {
     const url = new URL(base)
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.origin !== base) {
@@ -289,6 +289,11 @@ export async function seedEditingGrid(page: Page, request: APIRequestContext, br
   await ensureServersReachable(request)
   const token = await resolveE2EAuthToken(request)
   const client = makeAuthClient(request, token)
+  return { token, client }
+}
+
+export async function seedEditingGrid(page: Page, request: APIRequestContext, browserRole: 'seed' | 'editor' = 'seed') {
+  const { token, client } = await createEditingClient(request)
   const label = uniqueLabel('editing')
   const base = await createBase(client, label)
   const { id: sheetId } = await createSheet(client, base.id, label)

@@ -66,8 +66,8 @@
  * the hidden-tab skip belongs to the clock, and a background tab still reads at most once per
  * window. Unmount closes an open window, so a window never reads for a badge that is gone.
  */
-import { onMounted, onUnmounted, ref, type Ref } from 'vue'
-import { fetchPendingCount } from './tasksApi'
+import { onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
+import { fetchPendingCount, getTaskSettings, type TaskBadgeScope } from './tasksApi'
 import { onTasksChanged } from './tasksBadgeBus'
 import { useTasksCountsRealtime } from './useTasksCountsRealtime'
 
@@ -82,6 +82,7 @@ export interface TasksBadgeHandle {
   state: Ref<TasksBadgeState>
   count: Ref<number | null>
   scope: Ref<TasksBadgeScope | null>
+  reminderScope: Ref<TaskBadgeScope | null>
 }
 
 const POLL_INTERVAL_MS = 60_000
@@ -91,10 +92,11 @@ function isTabVisible(): boolean {
   return document.visibilityState !== 'hidden'
 }
 
-export function useTasksBadge(): TasksBadgeHandle {
+export function useTasksBadge(showReminder?: () => boolean): TasksBadgeHandle {
   const state = ref<TasksBadgeState>('loading')
   const count = ref<number | null>(null)
   const scope = ref<TasksBadgeScope | null>(null)
+  const reminderScope = ref<TaskBadgeScope | null>(null)
 
   let disposed = false
   let generation = 0
@@ -120,13 +122,25 @@ export function useTasksBadge(): TasksBadgeHandle {
     // rejection is treated exactly like any other non-`ok` result (`unavailable`), not left to
     // become an unhandled rejection that could take the shell down with it.
     let result: Awaited<ReturnType<typeof fetchPendingCount>>
+    let nextScope: TaskBadgeScope | null = null
     try {
-      result = await fetchPendingCount()
+      if (showReminder?.()) {
+        // Publish the reminder label and its number together, including on a poll.
+        const [pending, settings] = await Promise.all([
+          fetchPendingCount(),
+          getTaskSettings({ suppressUnauthorizedRedirect: true }),
+        ])
+        result = pending
+        if (settings.kind === 'ok') nextScope = settings.settings.badgeScope
+      } else {
+        result = await fetchPendingCount()
+      }
     } catch {
       result = { kind: 'error', status: 0 }
     }
     // Superseded by a newer poll, or the badge is gone — this answer describes neither any more.
     if (disposed || mine !== generation) return
+    reminderScope.value = showReminder?.() && result.kind === 'ok' && result.badgeScope !== 'off' ? nextScope : null
 
     if (result.kind === 'ok') {
       state.value = 'ready'
@@ -195,5 +209,11 @@ export function useTasksBadge(): TasksBadgeHandle {
     }
   })
 
-  return { state, count, scope }
+  if (showReminder) {
+    watch(showReminder, (visible) => {
+      reminderScope.value = null
+      if (visible) void refresh()
+    })
+  }
+  return { state, count, scope, reminderScope }
 }

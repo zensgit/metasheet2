@@ -166,7 +166,9 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 // order (confirmed empirically: the local function wins), not a TypeScript-caught error (this file
 // is outside `tsconfig.json`'s `include` — `**/*.test.ts` only — so `tsc --noEmit` never sees it).
 import { pool as approvalServicePgPool } from '../../src/db/pg'
+import { buildApprovalCountsUpdatedPayload } from '../../src/services/approval-realtime'
 import { pendingSourceRegistry, type PendingItem } from '../../src/services/pending-source-registry'
+import { handlerPendingSource } from '../../src/services/handler-pending-source'
 import { approvalPendingSource, APPROVAL_PENDING_SOURCE_NAME } from '../../src/services/approval-pending-source'
 import type { Pool } from 'pg'
 
@@ -356,6 +358,11 @@ async function seedUser(v: ViewerFixture): Promise<void> {
      VALUES ($1, $2, $3, $4, 'x', $5, TRUE, 'activated', TRUE)`,
     [v.id, v.email, v.username, v.name, v.role],
   )
+  // The real token verifier admits a requested organization only for an active membership.
+  await pool().query(
+    'INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)',
+    [v.id, `todo-center-pending-gate-org-${suffix}`],
+  )
 }
 
 // S3 — `user_roles`. `role_id` carries no FK (design-lock §3.0: "⑤ 的 reviewer 可凭空插") so any
@@ -534,7 +541,7 @@ async function seedApprovalRead(userId: string, instanceId: string): Promise<voi
 }
 
 async function devToken(baseUrl: string, userId: string): Promise<string> {
-  const response = await fetch(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(userId)}`)
+  const response = await fetch(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(userId)}&tenantId=todo-center-pending-gate-org-${suffix}`)
   expect(response.status).toBe(200)
   const payload = (await response.json()) as { token: string }
   return payload.token
@@ -1041,6 +1048,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       // `zzzz20260411120000`), but deleted explicitly anyway, consistent with every other table in
       // this cleanup relying on its own `WHERE ... = ANY($1)` rather than cascade alone.
       await p.query('DELETE FROM user_namespace_admissions WHERE user_id = ANY($1::text[])', [seededUserIds])
+      await p.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [seededUserIds])
       await p.query('DELETE FROM users WHERE id = ANY($1::text[])', [seededUserIds])
       // The class ⑥ fixture-owned second `role_permissions` row on the REAL `attendance_approver`
       // role (see `SOURCE_QUEUE_PERMISSION_CODE_CLASS_6` docblock) — scoped precisely to this one
@@ -1058,8 +1066,8 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
   })
 
   // This lane does not switch the task routes on, so the task source must not be registered either.
-  it('with the task routes off, the server registers the approval source only', () => {
-    expect(sourceNamesAfterBoot).toEqual(['approval'])
+  it('with the task routes off, the server registers approvals and process steps', () => {
+    expect(sourceNamesAfterBoot).toEqual(['approval', 'handler'])
   })
 
   // Design-lock §3.0's dev-mock-fallback probe: an UNSEEDED id, run through the real
@@ -1078,6 +1086,54 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
   })
 
   describe('A0 — shared query golden values (?sourceSystem=all, the real badge/center request shape)', () => {
+    it('matches REST on push for direct, queue, handler, double seat and already read assignments', async () => {
+      const cases = [
+        { userId: v1.id, count: 1, unreadCount: 1 },
+        { userId: v6.id, permissions: [SOURCE_QUEUE_PERMISSION_CODE_CLASS_6], count: 1, unreadCount: 1 },
+        { userId: v8.id, count: 0, unreadCount: 0 },
+        { userId: v11.id, roles: [ROLE_NAME_CLASS_11], count: 1, unreadCount: 1 },
+        { userId: v12.id, count: 1, unreadCount: 0 },
+      ]
+      for (const { count, unreadCount, ...viewer } of cases) {
+        const token = await devToken(baseUrl, viewer.userId)
+        const { status, body } = await fetchPendingCount(baseUrl, token, 'all')
+        expect(status).toBe(200)
+        const counts = { count, unreadCount }
+        expect(body).toMatchObject(counts)
+        const payload = await buildApprovalCountsUpdatedPayload({ ...viewer, reason: 'assignment' })
+        expect(payload).toMatchObject(counts)
+        expect(payload?.countsBySourceSystem).toEqual({
+          all: counts, platform: counts, plm: { count: 0, unreadCount: 0 },
+        })
+      }
+    })
+
+    it('separates a read PLM item from an unread platform item for the same viewer', async () => {
+      const id = `todo-center-pending-gate-mixed-${suffix}`
+      const token = await devToken(baseUrl, v1.id)
+      await seedInstance({ ...instance1, id, sourceSystem: 'plm' })
+      try {
+        await seedAssignment({ instanceId: id, assignmentType: 'user', assigneeId: v1.id, nodeKey: SHARED_SEAT_NODE_KEY })
+        await seedApprovalRead(v1.id, id)
+        const expected = {
+          all: { count: 2, unreadCount: 1 },
+          platform: { count: 1, unreadCount: 1 },
+          plm: { count: 1, unreadCount: 0 },
+        }
+        for (const source of ['all', 'platform', 'plm'] as const) {
+          const { status, body } = await fetchPendingCount(baseUrl, token, source)
+          expect(status).toBe(200)
+          expect(body).toMatchObject(expected[source])
+        }
+        const payload = await buildApprovalCountsUpdatedPayload({ userId: v1.id, reason: 'mark-read' })
+        expect(payload?.countsBySourceSystem).toEqual(expected)
+      } finally {
+        await pool().query('DELETE FROM approval_reads WHERE instance_id = $1', [id])
+        await pool().query('DELETE FROM approval_assignments WHERE instance_id = $1', [id])
+        await pool().query('DELETE FROM approval_instances WHERE id = $1', [id])
+      }
+    })
+
     it('class ① — user seat, pending, published, non-handler node ⇒ count 1', async () => {
       const token = await devToken(baseUrl, v1.id)
       const me = await fetchMe(baseUrl, token)
@@ -1235,6 +1291,13 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       expect(body).toHaveProperty('count')
       expect(body.count).toBe(0)
       expect(body.unreadCount).toBe(0)
+      const inbox = await fetchTodoItems(baseUrl, token)
+      expect(inbox.status).toBe(200)
+      expect(inbox.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
+      expect(inbox.body.items.map(item => [item.source, item.id])).toEqual([['handler', instance8.id]])
+      const total = await fetchTodoCount(baseUrl, token)
+      expect(total.status).toBe(200)
+      expect(total.body).toEqual({ count: 1, sources: { approval: 'ok', handler: 'ok' } })
     })
 
     it('class ⑨ — user seat shape identical to ①, but the instance status is \'approved\' not \'pending\' ⇒ count 0', async () => {
@@ -1424,6 +1487,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
     afterEach(() => {
       pendingSourceRegistry.clear()
       pendingSourceRegistry.register(approvalPendingSource)
+      pendingSourceRegistry.register(handlerPendingSource)
     })
 
     it('a second registered source that throws is reported `unavailable`; the real `approval` source stays `ok` and its class-① item/count are unaffected', async () => {
@@ -1497,7 +1561,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       expect(countResult.body.count).toBe(1)
     })
 
-    it("retained viewer-shape probe (design-lock §5 row B's own parenthetical: \"保留探针 viewer 形状要求:class ② 的形状,持恰一个 role 型席位且是其计数的唯一来源;正控:读正常 ⇒ ok + 1\") — the SAME viewer, SAME run: baseline `ok`+1 asserted live first, THEN `approval` alone throws (ONLY source registered) and the response's count drops 1 → 0 flagged `unavailable`, not silently folded in", async () => {
+    it("retained viewer-shape probe (design-lock §5 row B's own parenthetical: \"保留探针 viewer 形状要求:class ② 的形状,持恰一个 role 型席位且是其计数的唯一来源;正控:读正常 ⇒ ok + 1\") — the SAME viewer, SAME run: baseline `ok`+1 asserted live first, THEN `approval` alone throws (only matching source) and the response's count drops 1 → 0 flagged `unavailable`, not silently folded in", async () => {
       const token = await devToken(baseUrl, v2.id)
 
       // Positive control, asserted live (row B's own "正控:读正常 ⇒ ok + 1", not inherited from a
@@ -1510,7 +1574,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       const baselineCount = await fetchTodoCount(baseUrl, token)
       expect(baselineItems.status).toBe(200)
       expect(baselineCount.status).toBe(200)
-      expect(baselineCount.body.sources).toEqual({ approval: 'ok' })
+      expect(baselineCount.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
       expect(baselineCount.body.count).toBe(1)
       expect(baselineItems.body.items.some((item) => item.id === instance2.id)).toBe(true)
 
@@ -1533,8 +1597,8 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       // `approval` is the ONLY registered source in this test (no healthy sibling) — the response
       // carries nothing else to fall back on, the exact shape a real production outage would have
       // (`index.ts` registers exactly one source today).
-      expect(itemsResult.body.sources).toEqual({ approval: 'unavailable' })
-      expect(countResult.body.sources).toEqual({ approval: 'unavailable' })
+      expect(itemsResult.body.sources).toEqual({ approval: 'unavailable', handler: 'ok' })
+      expect(countResult.body.sources).toEqual({ approval: 'unavailable', handler: 'ok' })
       expect(itemsResult.body.items).toHaveLength(0)
       // "不得变成更小的数字": the number DOES drop, 1 → 0 (measured against the baseline fetched
       // moments ago on this SAME viewer/endpoint, not inherited from a different route's golden
@@ -1553,8 +1617,8 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
 
       expect(itemsResult.status).toBe(200)
       expect(countResult.status).toBe(200)
-      expect(itemsResult.body.sources).toEqual({ approval: 'ok' })
-      expect(countResult.body.sources).toEqual({ approval: 'ok' })
+      expect(itemsResult.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
+      expect(countResult.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
       expect(itemsResult.body.items).toHaveLength(0)
       expect(countResult.body.count).toBe(0)
       // The §5 row B discriminability requirement: neither shape contains `unavailable` anywhere,
@@ -1573,7 +1637,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       // below pass vacuously.
       const baselineItems = await fetchTodoItems(baseUrl, token)
       expect(baselineItems.status).toBe(200)
-      expect(baselineItems.body.sources).toEqual({ approval: 'ok' })
+      expect(baselineItems.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
       expect(baselineItems.body.items.some((item) => item.id === instance1.id)).toBe(true)
 
       // Same fault-injection shape as `approval-routing-policy-failclose.api.test.ts`'s
@@ -1599,7 +1663,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       try {
         const itemsResult = await fetchTodoItems(baseUrl, token)
         expect(itemsResult.status).toBe(200)
-        expect(itemsResult.body.sources).toEqual({ approval: 'unavailable' })
+        expect(itemsResult.body.sources).toEqual({ approval: 'unavailable', handler: 'ok' })
         expect(itemsResult.body.items).toHaveLength(0)
 
         // The distinguishing evidence: `/api/todo/count` runs `countApprovalPendingForViewer`'s
@@ -1608,7 +1672,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
         // pool-wide outage (or a fault on the wrong query) would fail this half too.
         const countResult = await fetchTodoCount(baseUrl, token)
         expect(countResult.status).toBe(200)
-        expect(countResult.body.sources).toEqual({ approval: 'ok' })
+        expect(countResult.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
         expect(countResult.body.count).toBe(1)
       } finally {
         querySpy.mockRestore()
@@ -1619,7 +1683,7 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       // was the only thing that changed.
       const recoveredItems = await fetchTodoItems(baseUrl, token)
       expect(recoveredItems.status).toBe(200)
-      expect(recoveredItems.body.sources).toEqual({ approval: 'ok' })
+      expect(recoveredItems.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
       expect(recoveredItems.body.items.some((item) => item.id === instance1.id)).toBe(true)
     })
   })

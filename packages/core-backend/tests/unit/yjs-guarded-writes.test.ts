@@ -117,6 +117,77 @@ describe('staging an update on an isolated copy', () => {
 })
 
 describe('a change is authorized before it reaches the shared document', () => {
+  it.each(['yjs:update', 'sync-step-2', 'sync-update'] as const)('rejects a whole invalid %s packet only for its sender, leaving historical fields alone', async (form) => {
+    const s = current = await stage()
+    s.adapter.setFieldWriteChecker(async (_user, _record, _ids, types) => {
+      types?.set('f1', 'date')
+      return true
+    })
+    // The existing value of f1 is not a date. An unrelated legal edit must still work.
+    const writer = await editor(s, 'writer')
+    const other = await editor(s, 'other')
+    sendUpdate(other, change(other, 'f2', 'valid'))
+    await until(() => shared(s).f2 === 'valid')
+    const before = Y.encodeStateVector(writer.doc)
+    writer.doc.transact(() => {
+      const fields = writer.doc.getMap('fields')
+      fields.set('f1', form === 'sync-update' ? '2024-02-29' : '2023-02-29')
+      fields.set('f2', form === 'sync-update' ? 'bad\u0000text' : 'also refused')
+    })
+    const update = Y.encodeStateAsUpdate(writer.doc, before)
+    if (form === 'yjs:update') sendUpdate(writer, update)
+    else sendAsSyncMessage(writer, update, form === 'sync-step-2' ? 'step2' : 'update')
+    await until(() => writer.errors.length > 0 || shared(s).f1 !== 'one')
+    expect(writer.errors).toEqual([{ recordId: RECORD, code: 'VALIDATION_ERROR', message: 'Invalid change. Reopen the record.' }])
+    expect(writer.invalidated).toEqual([{ recordId: RECORD, reason: 'refused' }])
+    await until(() => s.world.records.get(RECORD)?.f2 === 'valid')
+    expect(shared(s)).toEqual({ f1: 'one', f2: 'valid' })
+    expect(s.world.records.get(RECORD)).toEqual({ f1: 'one', f2: 'valid' })
+    expect(other.received).toEqual([])
+    expect(other.invalidated).toEqual([])
+    expect(s.world.updates.get(RECORD)).toHaveLength(1)
+  })
+
+  it('checks the merged day after another editor changes the year during the field check', async () => {
+    const s = current = await stage()
+    s.world.records.set(RECORD, { f1: '2024-01-29', f2: 'two' })
+    const first = await editor(s, 'first')
+    const second = await editor(s, 'second')
+    let waiting = false
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    s.adapter.setFieldWriteChecker(async (user, _record, _ids, types) => {
+      types?.set('f1', 'date')
+      if (user === 'second') {
+        waiting = true
+        await gate
+      }
+      return true
+    })
+    function replaceDigit(target: typeof first, index: number, digit: string) {
+      const before = Y.encodeStateVector(target.doc)
+      const text = target.doc.getMap('fields').get('f1') as Y.Text
+      target.doc.transact(() => {
+        text.delete(index, 1)
+        text.insert(index, digit)
+      })
+      sendUpdate(target, Y.encodeStateAsUpdate(target.doc, before))
+    }
+    try {
+      replaceDigit(second, 6, '2')
+      await until(() => waiting)
+      replaceDigit(first, 3, '3')
+      await until(() => shared(s).f1 === '2023-01-29')
+    } finally {
+      release()
+    }
+    await until(() => second.errors.length > 0 || shared(s).f1 === '2023-02-29')
+    expect(second.invalidated).toEqual([{ recordId: RECORD, reason: 'refused' }])
+    expect(first.invalidated).toEqual([])
+    expect(shared(s).f1).toBe('2023-01-29')
+    await until(() => s.world.records.get(RECORD)?.f1 === '2023-01-29')
+  })
+
   it('a writer changes a field: applied, persisted, relayed and written to the record (control)', async () => {
     const s = current = await stage()
     const writer = await editor(s, 'writer')

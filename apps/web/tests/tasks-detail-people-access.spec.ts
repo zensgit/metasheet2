@@ -286,7 +286,7 @@ describe('Task member access marks', () => {
     expect(rows('assignee')).toHaveLength(0)
     expect(rows('follower')).toHaveLength(1)
     expect(marks()).toHaveLength(1)
-    expect(mocks.apiFetch).toHaveBeenLastCalledWith('/api/tasks/people?ids=new-follower')
+    expect(mocks.apiFetch).toHaveBeenLastCalledWith('/api/tasks/people?ids=new-follower', { assertSession: expect.any(Function) })
   })
 
   it('resolves more than fifty members in parts without losing follower marks', async () => {

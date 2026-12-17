@@ -172,6 +172,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onScopeDispose, ref, useId, watch } from 'vue'
 import StatusTag from '../../components/status/StatusTag.vue'
+import { attendanceRequesterLabel } from './attendanceRequester'
 import { createAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
 import { onAuthPrincipalChange } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
@@ -289,9 +290,7 @@ async function landOnFocusedRow(): Promise<void> {
 }
 
 function requesterLabel(item: PendingCancelRoundItem): string {
-  if (item.requesterName) return item.requesterName
-  if (item.requesterUserId) return `${tr('User', '用户')} ${item.requesterUserId}`
-  return '--'
+  return attendanceRequesterLabel(item.requesterName, item.requesterUserId, tr)
 }
 
 function requestTypeLabel(item: PendingCancelRoundItem): string {

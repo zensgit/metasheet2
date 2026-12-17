@@ -141,6 +141,19 @@ describe('getTask', () => {
     }
   }
 
+  it('guards both requests for a personal completion and sends the locked precondition', async () => {
+    const assertSession = vi.fn()
+    const pending = { version: 4, completionMode: 'all' } as const
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, fullTaskBody({ version: 4 })))
+      .mockResolvedValueOnce(jsonResponse(409, { error: { code: 'PENDING_CHANGED' } }))
+    await getTask('t1', assertSession)
+    await expect(completeTask('t1', { pending, assertSession })).resolves.toEqual({ kind: 'error', status: 409 })
+    expect(h.apiFetch.mock.calls).toEqual([
+      ['/api/tasks/t1', { assertSession }],
+      ['/api/tasks/t1/complete', { method: 'POST', assertSession, body: JSON.stringify({ pending }) }],
+    ])
+  })
+
   it('requests GET /api/tasks/:id (URI-encoded) and resolves ok with the full camelCase task', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, fullTaskBody({ id: 't 1' })))
     const result = await getTask('t 1')

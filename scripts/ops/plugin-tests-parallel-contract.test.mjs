@@ -134,6 +134,10 @@ const syntheticPreviewRealDbStep = {
     + '  --reporter=verbose\n',
 }
 
+const phase5CacheStep = {
+  name: 'Run Phase 5 cache and required sample contracts',
+  run: 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs scripts/ops/phase5-required-samples-contract.test.mjs\n',
+}
 const directoryClientLintStep = {
   name: 'Run DingTalk directory client lint',
   if: "matrix.node-version == '20.x'",
@@ -178,6 +182,10 @@ const grantDbFiles = [
   'tests/integration/yjs-document-store.db.test.ts',
   'tests/integration/yjs-two-processes.db.test.ts',
   'tests/integration/user-access-protocol.db.test.ts',
+  // MO-A1a directory sources (own scratch database, all migrations).
+  'tests/integration/org-directory-sources.db.test.ts',
+  // MO-S2b reference manifests vs the migrated schema (own scratch database, all migrations).
+  'tests/integration/org-reference-manifests.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
@@ -243,6 +251,10 @@ function assertParallelWorkflow(doc) {
         'Keep the synthetic integration preview real-DB step immediately after the original lane')
     }
     if (suite === 'unit') {
+      const installLogIndex = actual.findIndex(step => step.name === 'Upload install log on failure')
+      assert.ok(installLogIndex >= 0, 'Keep the unit install log step')
+      assert.deepEqual(actual.splice(installLogIndex + 1, 1), [phase5CacheStep],
+        'Run both Phase 5 contracts immediately after the install log step')
       const lintIndex = actual.findIndex(step => step.name === 'Run linting')
       assert.ok(lintIndex >= 0, 'Keep the original lint step')
       assert.deepEqual(actual.splice(lintIndex + 1, 1), [directoryClientLintStep],
@@ -266,6 +278,13 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'unit' && step.name === 'Run elearning V0.1 unit canaries') {
+        const addition = '  tests/unit/elearning-gradebook-routes.test.ts \\\n'
+        const predecessor = '  tests/unit/elearning-manual-grading-migration-contract.test.ts \\\n'
+        assert.equal(step.run.split(addition).length - 1, 1, 'Gradebook routes must run exactly once')
+        assert.ok(step.run.includes(predecessor + addition), 'Keep gradebook routes in the required elearning unit step')
+        step.run = step.run.replace(addition, '')
+      }
       if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
         const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
         const predecessor = '  tests/unit/attendance-live-punch-work-date.test.ts \\\n'
@@ -496,6 +515,15 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(deliveryAddition).length - 1, 1, 'Delivery-result DB suite must run exactly once')
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
+      }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        // Explicit additive suite (attendance approval center access): asserted once at its reviewed position,
+        // then stripped so the frozen original command is still compared byte-for-byte.
+        const accessAddition = '  tests/integration/attendance-approval-center-access.db.test.ts \\\n'
+        const accessPredecessor = '  tests/integration/attendance-live-punch-order.db.test.ts \\\n'
+        assert.equal(step.run.split(accessAddition).length - 1, 1, 'Attendance approval center access DB suite must run exactly once')
+        assert.ok(step.run.includes(accessPredecessor + accessAddition), 'Keep the attendance approval center access suite right after the live punch order suite')
+        step.run = step.run.replace(accessAddition, '')
       }
       if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
         const reviewedPredecessor = '  tests/integration/attendance-online-punch-replay.db.test.ts \\\n'
@@ -884,6 +912,9 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(line) && step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).if = false },
+    doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).run = 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs\n' },
+    doc => { doc.jobs.unit.steps.push(structuredClone(phase5CacheStep)) },
     doc => { const steps = doc.jobs.unit.steps; steps.splice(steps.findIndex(step => step.name === directoryClientLintStep.name), 1) },
     doc => { doc.jobs.unit.steps.find(step => step.name === directoryClientLintStep.name).run += ' || true' },
     doc => { doc.jobs.unit.steps.find(step => step.name === directoryClientLintStep.name).if = false },
@@ -897,6 +928,10 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs.unit.steps.find(s => s.name === directoryClientLintStep.name); assert.ok(step.run.includes(' src/auth/external/wecom-identity-adapter.ts')); step.run = step.run.replace(' src/auth/external/wecom-identity-adapter.ts', '') },
     doc => { doc.jobs.unit.steps.pop() },
     doc => { doc.jobs.unit.steps.find(step => step.name === 'Run core-backend tests').run += ' -t selected' },
+    doc => {
+      const step = doc.jobs.unit.steps.find(step => step.name === 'Run elearning V0.1 unit canaries')
+      step.run = step.run.replace('  tests/unit/elearning-gradebook-routes.test.ts \\\n', '')
+    },
     doc => { doc.jobs['attendance-db'].steps.find(step => step.id === 'attendance-real-db-integration').if = false },
     doc => { doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').run = 'echo skipped' },
     doc => { doc.jobs.contracts.steps.reverse() },

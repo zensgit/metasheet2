@@ -301,6 +301,20 @@ on:
       # Test report 2026-10-08: the approval center's tab read-state badges (抄送我的 unread-CC,
       # 我发起的 new-outcome) behind their default-OFF switches.
       - 'apps/web/tests/approval-center-notify-badges.spec.ts'
+      # P1 (attendance approval entry in the approval center): the entry probe composable, the pure
+      # attendance row display helpers, and the spec covering entry / 考勤 filter / type tag / step display.
+      - 'apps/web/src/views/approval/attendanceRowDisplay.ts'
+      - 'apps/web/src/views/attendance/attendanceRequester.ts'
+      - 'apps/web/src/views/attendance/attendanceOperation.ts'
+      - 'apps/web/src/views/attendance/attendanceSchedulingOperations.ts'
+      - 'apps/web/src/views/approval/attendanceRequestWithdrawal.ts'
+      - 'apps/web/src/views/approval/AttendanceApprovalRequestDetails.vue'
+      - 'apps/web/src/views/approval/AttendanceApprovalWorkspace.vue'
+      - 'apps/web/tests/attendanceApprovalWorkspace.spec.ts'
+      - 'apps/web/src/views/approval/useAttendanceFlowsEntry.ts'
+      - 'apps/web/tests/approval-center-attendance-entry.spec.ts'
+      - 'apps/web/tests/attendanceApprovalRequestDetails.spec.ts'
+      - 'apps/web/tests/attendanceSchedulingOperations.spec.ts'
       # UF-3 — status-color convergence: the shared StatusTag/statusDomains map now renders the
       # approvalInstance status tag (ApprovalCenterView/ApprovalMobileList/ApprovalDetailView
       # header/ApprovalInboxView) and the delegation status tag (MyDelegationView/
@@ -436,15 +450,14 @@ on:
       - 'apps/web/src/approvals/components/ApprovalTodoBadge.vue'
       - 'apps/web/src/approvals/useApprovalCountsRealtime.ts'
       - 'apps/web/tests/approvalNavTodoBadge.spec.ts'
+      - 'apps/web/tests/quickApproval.spec.ts'
       # 待办中心 B-2 (todo-center-design-lock v2.14 §4): the badge above was rewired onto
       # `GET /api/todo/count` and a new todo center page onto `GET /api/todo/items` on this same
       # branch. Two-point gap closed on introduction (unlike categoryCandidateInput/
       # templateDetailI18n below, which were added here retroactively) — without this block, a
       # future edit touching only `apps/web/src/todo/**` (not ApprovalTodoBadge.vue) would not have
       # triggered this lane at all.
-      - 'apps/web/src/todo/api.ts'
-      - 'apps/web/src/todo/useTodoCountsRealtime.ts'
-      - 'apps/web/src/todo/views/TodoCenterView.vue'
+      - 'apps/web/src/todo/**'
       - 'apps/web/tests/todoApi.spec.ts'
       - 'apps/web/tests/todoCountsRealtime.spec.ts'
       - 'apps/web/tests/TodoCenterView.spec.ts'
@@ -802,6 +815,20 @@ on:
       # Test report 2026-10-08: the approval center's tab read-state badges (抄送我的 unread-CC,
       # 我发起的 new-outcome) behind their default-OFF switches.
       - 'apps/web/tests/approval-center-notify-badges.spec.ts'
+      # P1 (attendance approval entry in the approval center): the entry probe composable, the pure
+      # attendance row display helpers, and the spec covering entry / 考勤 filter / type tag / step display.
+      - 'apps/web/src/views/approval/attendanceRowDisplay.ts'
+      - 'apps/web/src/views/attendance/attendanceRequester.ts'
+      - 'apps/web/src/views/attendance/attendanceOperation.ts'
+      - 'apps/web/src/views/attendance/attendanceSchedulingOperations.ts'
+      - 'apps/web/src/views/approval/attendanceRequestWithdrawal.ts'
+      - 'apps/web/src/views/approval/AttendanceApprovalRequestDetails.vue'
+      - 'apps/web/src/views/approval/AttendanceApprovalWorkspace.vue'
+      - 'apps/web/tests/attendanceApprovalWorkspace.spec.ts'
+      - 'apps/web/src/views/approval/useAttendanceFlowsEntry.ts'
+      - 'apps/web/tests/approval-center-attendance-entry.spec.ts'
+      - 'apps/web/tests/attendanceApprovalRequestDetails.spec.ts'
+      - 'apps/web/tests/attendanceSchedulingOperations.spec.ts'
       # UF-3 — status-color convergence: the shared StatusTag/statusDomains map now renders the
       # approvalInstance status tag (ApprovalCenterView/ApprovalMobileList/ApprovalDetailView
       # header/ApprovalInboxView) and the delegation status tag (MyDelegationView/
@@ -930,15 +957,14 @@ on:
       - 'apps/web/src/approvals/components/ApprovalTodoBadge.vue'
       - 'apps/web/src/approvals/useApprovalCountsRealtime.ts'
       - 'apps/web/tests/approvalNavTodoBadge.spec.ts'
+      - 'apps/web/tests/quickApproval.spec.ts'
       # 待办中心 B-2 (todo-center-design-lock v2.14 §4): the badge above was rewired onto
       # `GET /api/todo/count` and a new todo center page onto `GET /api/todo/items` on this same
       # branch. Two-point gap closed on introduction (unlike categoryCandidateInput/
       # templateDetailI18n below, which were added here retroactively) — without this block, a
       # future edit touching only `apps/web/src/todo/**` (not ApprovalTodoBadge.vue) would not have
       # triggered this lane at all.
-      - 'apps/web/src/todo/api.ts'
-      - 'apps/web/src/todo/useTodoCountsRealtime.ts'
-      - 'apps/web/src/todo/views/TodoCenterView.vue'
+      - 'apps/web/src/todo/**'
       - 'apps/web/tests/todoApi.spec.ts'
       - 'apps/web/tests/todoCountsRealtime.spec.ts'
       - 'apps/web/tests/TodoCenterView.spec.ts'
@@ -1279,4 +1305,7 @@ jobs:
         # apps/web/tests/approval-center-remind-notify-summary.spec.ts, paired with the same token on
         # run-required-web-tests.sh's exec line. It matches exactly one spec file; the only token on this
         # line it substring-relates to is the bare `approval-center`, which already collects it.
-        run: pnpm --filter @metasheet/web exec vitest run approval-attachment-download approval-attachment-refs approval-attachment-upload approval-process-attachment-dialog featureFlagsApprovalAttachments approvalNewView approval-date-picker-values searchApprovalDirectoryUsers approval-member-identity-coverage-enumeration approval-member-bar-operation-policy approval-member-action-dialog-grammar approval-common-template-presets approvalTemplateAuthoring approval-detail-field approval-civil-date-tz-probe approval-detail-record-table approval-record-link approval-record-link-picker approval-template-authoring-detail approval-template-authoring-graph-preserve approval-template-authoring-condition-edit approval-template-authoring-parallel-edit approval-template-authoring-cc-edit approval-template-authoring-approval-node-edit approval-template-authoring-canvas-inspector approval-template-authoring-save-minimum approval-template-authoring-complex-node-config-allowlist approval-template-authoring-threshold-timeout-compat approval-node-threshold-timeout-config approval-handler-node-authoring approval-handler-node-config approval-graph-topology-edit approval-graph-layout approval-canvas-viewport approval-version-graph-overlay approval-condition-summary amountAutoSum useAutoSumTotal approval-amount-in-words approval-form-draft serverFormDraft lineDerivation approvalMobileI18n approvalMobileResponsive pageShell statusTag approval-e2e-lifecycle myDelegationView approvalDelegationView approvalDelegationStatus approval-e2e-permissions approvalCenterTable workflowHubView newTodoPill approval-urge-button-state approval-route-preview-controller approval-route-preview-summary approval-form-draft approval-amount-in-words approval-number-field-props approval-condition-summary approval-prefill-from-snapshot approval-upcoming-nodes approval-assignee-source approval-field-visibility templateGalleryFilter approvalTemplateCenterCategory approval-center approval-center-master-detail approval-center-detail-pane-controller approvalCenterRemindBadge approvalCenterUnreadBadge approvalCenterSourceFilter approvalCenterDesktopEmptyTextI18n approval-graph-summary requesterPreviewFields routePreviewErrors approval-template-route-preview-api ui-foundation-style-guard uiFoundationTexture approval-template-authoring-linear-step-spine approvalDetailPolish asyncStateBlock approvalMetricsView approvalMetricsTopnReport approvalTemplateGovernance templateCenterI18n templateArchiveConfirm approvalTemplateVersionHistory approval-template-version-diff approval-template-authoring-policy-carrier useApprovalBatchActions approvalApiErrorSurfacing shared-comments-stub-client multitable-comments-panel approval-comments-client approval-comments-panel approval-detail-instance-consistency approval-detail-can-decide-current-node approval-detail-return-candidates approval-store-detail-generation approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTransferView approvalNavBatchTransferEntry categoryCandidateInput templateDetailI18n todoApi TodoCenterView todoCountsRealtime --reporter=dot SessionOrgSwitcher.spec.ts approvalTemplateGroupsClient ApprovalTemplateGroupsPanel approvalTemplateCenterSections approval-center-notify-badges approval-leave-preset-boundary-note cancelRoundEntryApproverList cancelRoundEntryAttendancePanel cancelRoundEntryCenterRoute cancelRoundEntryContract cancelRoundEntryCore cancelRoundEntryDetailView cancelRoundEntrySurfaces cancelRoundEntryTodoCenter userManagementRoleMembership permissionManagementView roleMembers builtinCatalogPresentation roleManagementSave employeeCardOAuthFlow approval-center-remind-notify-summary
+        run: pnpm --filter @metasheet/web exec vitest run approval-attachment-download approval-attachment-refs approval-attachment-upload approval-process-attachment-dialog featureFlagsApprovalAttachments approvalNewView approval-date-picker-values searchApprovalDirectoryUsers approval-member-identity-coverage-enumeration approval-member-bar-operation-policy approval-member-action-dialog-grammar approval-common-template-presets approvalTemplateAuthoring approval-detail-field approval-civil-date-tz-probe approval-detail-record-table approval-record-link approval-record-link-picker approval-template-authoring-detail approval-template-authoring-graph-preserve approval-template-authoring-condition-edit approval-template-authoring-parallel-edit approval-template-authoring-cc-edit approval-template-authoring-approval-node-edit approval-template-authoring-canvas-inspector approval-template-authoring-save-minimum approval-template-authoring-complex-node-config-allowlist approval-template-authoring-threshold-timeout-compat approval-node-threshold-timeout-config approval-handler-node-authoring approval-handler-node-config approval-graph-topology-edit approval-graph-layout approval-canvas-viewport approval-version-graph-overlay approval-condition-summary amountAutoSum useAutoSumTotal approval-amount-in-words approval-form-draft serverFormDraft lineDerivation approvalMobileI18n approvalMobileResponsive pageShell statusTag approval-e2e-lifecycle myDelegationView approvalDelegationView approvalDelegationStatus approval-e2e-permissions approvalCenterTable workflowHubView newTodoPill approval-urge-button-state approval-route-preview-controller approval-route-preview-summary approval-form-draft approval-amount-in-words approval-number-field-props approval-condition-summary approval-prefill-from-snapshot approval-upcoming-nodes approval-assignee-source approval-field-visibility templateGalleryFilter approvalTemplateCenterCategory approval-center approval-center-master-detail approval-center-detail-pane-controller approvalCenterRemindBadge approvalCenterUnreadBadge approvalCenterSourceFilter approvalCenterDesktopEmptyTextI18n approval-graph-summary requesterPreviewFields routePreviewErrors approval-template-route-preview-api ui-foundation-style-guard uiFoundationTexture approval-template-authoring-linear-step-spine approvalDetailPolish asyncStateBlock approvalMetricsView approvalMetricsTopnReport approvalTemplateGovernance templateCenterI18n templateArchiveConfirm approvalTemplateVersionHistory approval-template-version-diff approval-template-authoring-policy-carrier useApprovalBatchActions approvalApiErrorSurfacing shared-comments-stub-client multitable-comments-panel approval-comments-client approval-comments-panel approval-detail-instance-consistency approval-detail-can-decide-current-node approval-detail-return-candidates approval-store-detail-generation approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTransferView approvalNavBatchTransferEntry categoryCandidateInput templateDetailI18n todoApi TodoCenterView quickApproval todoCountsRealtime --reporter=dot SessionOrgSwitcher.spec.ts approvalTemplateGroupsClient ApprovalTemplateGroupsPanel approvalTemplateCenterSections approval-center-notify-badges approval-center-attendance-entry attendanceApprovalRequestDetails attendanceSchedulingOperations approval-leave-preset-boundary-note cancelRoundEntryApproverList cancelRoundEntryAttendancePanel cancelRoundEntryCenterRoute cancelRoundEntryContract cancelRoundEntryCore cancelRoundEntryDetailView cancelRoundEntrySurfaces cancelRoundEntryTodoCenter userManagementRoleMembership permissionManagementView roleMembers builtinCatalogPresentation roleManagementSave employeeCardOAuthFlow approval-center-remind-notify-summary
+
+      - name: Attendance approval workspace
+        run: pnpm --filter @metasheet/web exec vitest run attendanceApprovalWorkspace

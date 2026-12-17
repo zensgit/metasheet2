@@ -566,7 +566,7 @@ describe('attendance sections on the platform top bar', () => {
     expect(panel.querySelectorAll('a[data-attendance-section]')).toHaveLength(4)
   })
 
-  it('leaves the badge pairs and the other row entries where they were', async () => {
+  it('keeps attendance separate from the platform work center', async () => {
     // (Without attendanceAdmin, so that 更多 holds the app catalog alone.)
     applyFlags({ attendanceAdmin: false, workflow: true })
     shell.state.features.add('tasks')
@@ -579,13 +579,11 @@ describe('attendance sections on the platform top bar', () => {
         ? `menu:${child.getAttribute('data-shell-nav-menu')}`
         : child.tagName === 'A' ? `a:${child.getAttribute('href')}` : `${child.tagName.toLowerCase()}.${child.className}`
     ))
-    expect(row).toEqual(['menu:attendance', 'a:/multitable', 'a:/workflows', 'span.nav-approvals', 'a:/todo', 'span.nav-tasks', 'menu:more'])
-    for (const [selector, stub] of [['.nav-approvals', 'approval-badge'], ['.nav-tasks', 'tasks-badge']] as const) {
-      const pair = root.querySelector(selector) as HTMLElement
-      const badge = pair.querySelector(`[data-stub="${stub}"]`) as HTMLElement
-      expect(badge.parentElement).toBe(pair)
-      expect(pair.querySelector('a')?.contains(badge)).toBe(false)
-    }
+    expect(row).toEqual(['menu:attendance', 'a:/multitable', 'a:/workflows', 'div.work-center-nav', 'menu:more'])
+    const center = root.querySelector('[data-shell-nav-menu="work-center"]')!
+    expect(Array.from(center.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual(['/todo', '/approvals', '/tasks'])
+    expect(center.querySelector('[data-stub="tasks-badge"]')).toBeTruthy()
+    expect(attendanceMenu(root)?.contains(center)).toBe(false)
   })
 })
 
