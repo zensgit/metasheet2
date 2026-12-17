@@ -8061,6 +8061,10 @@ defineExpose({
 /* position:relative establishes the positioning context .mt-workbench__rail--drawer (UI-P2-2c) anchors
    against — inert for every other child, which all stay in normal flow. */
 .mt-workbench__content { display: flex; flex: 1; min-height: 0; position: relative; }
+/* The grid can shrink below the inspector header when tools wrap. Only the open
+   overlay anchors to the full workbench, below the global navigation. */
+.mt-workbench:has(> .mt-workbench__content > .meta-record-drawer--overlay) { position: relative; }
+.mt-workbench:has(> .mt-workbench__content > .meta-record-drawer--overlay) > .mt-workbench__content { position: static; }
 .mt-workbench__main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .mt-workbench__viewer-filter {
   margin: 8px 16px 0;
