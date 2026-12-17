@@ -208,6 +208,10 @@ function createGridMock() {
   }
 }
 
+// Load the full workbench once after mocks are registered. Cold transforms belong to
+// module collection, not the timeout budget of whichever test runs first.
+const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
+
 describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
   let app: VueApp | null = null
   let container: HTMLDivElement | null = null
@@ -240,7 +244,6 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
   })
 
   it('limits YiDa choices to displayed readable rows independently of edit and delete rights', async () => {
-    const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
     capsMock.canEditRecord.value = capsMock.canDeleteRecord.value = false
     workbenchMock.capabilities.value.canEditRecord = workbenchMock.capabilities.value.canDeleteRecord = false
     gridMock.fields.value = [...fields, { id: 'marker', property: { stockPreparation: { key: true } } }]
@@ -291,8 +294,6 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
   })
 
   it('opens Access panel and loads field/view permission entries via client API', async () => {
-    const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
-
     app = createApp(defineComponent({
       setup() { return () => h(MultitableWorkbench as Component) },
     }))

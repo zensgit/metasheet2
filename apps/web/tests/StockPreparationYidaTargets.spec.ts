@@ -161,6 +161,16 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await click('sp-target-preview')
     expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
     expect(q('sp-target-dialog').textContent).toContain('物料乙')
+    // A local grouping change is not proof that access to a denied title has returned.
+    const requests = fetchSpy.mock.calls.length
+    availableRows.value = [visibleRows[0]]
+    await flush()
+    expect(q('sp-source-row-record1').closest('label')?.textContent).not.toContain('物料甲')
+    availableRows.value = visibleRows
+    await flush()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-dialog').textContent).toContain('物料乙')
+    expect(fetchSpy).toHaveBeenCalledTimes(requests)
     fetchSpy.mockResolvedValueOnce(denied())
     await click('sp-target-reload')
     expect(find('sp-source-toggle')).toBeNull()

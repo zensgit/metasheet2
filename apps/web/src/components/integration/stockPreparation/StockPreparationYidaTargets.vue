@@ -134,10 +134,9 @@ function resetSource() {
   delivering.value = false
   manualIds.value = visible.value ? [] : null
 }
-watch(() => props.availableRows, () => {
-  hiddenLabels.value.clear()
-  resetSource()
-})
+// Collapsing a group also changes availableRows. Keep rejected titles hidden for
+// this sheet/view session even when the grid still holds the old display value.
+watch(() => props.availableRows, resetSource)
 const targets = shallowRef<readonly YidaOwnerTarget[]>([]), settings = shallowRef<readonly YidaTargetSetting[]>([])
 const picked = ref<string[]>([]), error = ref(''), notice = ref('')
 const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting } | null>(null)
