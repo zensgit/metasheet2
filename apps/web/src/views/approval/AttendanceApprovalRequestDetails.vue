@@ -68,7 +68,7 @@ function punchInstant(value: unknown, zone: unknown): { value: string, secondary
   const shown = company ? formatCompanyInstant(value, displayLocale.value, company)
     : own ? formatCompanyInstant(value, displayLocale.value, own)
       : formatDeviceInstant(value, displayLocale.value, readDeviceTimezone())
-  return { value: shown ?? missing(), secondary: company ? zoneSecondaryLine(value, displayLocale.value, own, company, isZh.value) ?? '' : '' }
+  return { value: shown ?? missing(), secondary: company ? zoneSecondaryLine(value, displayLocale.value, own, company, isZh.value, 'request') ?? '' : '' }
 }
 function companyTripInstant(value: unknown, destination: unknown, company: string): { value: string, secondary: string } {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return { value: missing(), secondary: '' }

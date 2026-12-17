@@ -288,7 +288,7 @@ describe('company-zone request times (owner ruling 2026-12-17)', () => {
     expect(root.querySelector('article')!.textContent).not.toContain('T01:00:00.000Z')
     expect(text('[data-attendance-request-time-hint]')).toBe('以下时间为公司时区 +08:00 · 北京')
     expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/13 09:00:00 (+08:00 · 北京) – 2026/12/13 18:00:00 (+08:00 · 北京)')
-    expect(text('[data-attendance-request-zone]')).toBe('考勤时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）')
+    expect(text('[data-attendance-request-zone]')).toBe('申请时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）')
     expect(root.querySelector('article')!.textContent).not.toMatch(/utc|gmt/i)
   })
 
@@ -298,7 +298,7 @@ describe('company-zone request times (owner ruling 2026-12-17)', () => {
       () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
     expect(text('[data-attendance-request-time-hint]')).toBe('Times below are in the company timezone: +08:00 · Asia/Shanghai')
     expect(text('[data-attendance-request-time]')).toBe('Requested time · 12/13/2026, 9:00:00 AM (+08:00 · Asia/Shanghai) – 12/13/2026, 6:00:00 PM (+08:00 · Asia/Shanghai)')
-    expect(text('[data-attendance-request-zone]')).toBe('Attendance timezone: 12/13/2026, 10:00:00 AM – 12/13/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+    expect(text('[data-attendance-request-zone]')).toBe('Request zone: 12/13/2026, 10:00:00 AM – 12/13/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
   })
 
   it('hides the secondary line when the request zone has the company offset', async () => {
@@ -318,11 +318,93 @@ describe('company-zone request times (owner ruling 2026-12-17)', () => {
     expect(root.querySelector('[data-attendance-request-zone]')).toBeNull()
   })
 
+  it.each([
+    ['check-in only', { requested_in_at: '2026-12-13T01:00:00.000Z', requested_out_at: undefined },
+      '开始／申请上班时间 · 2026/12/13 09:00:00 (+08:00 · 北京)', '申请时区 2026/12/13 10:00:00（+09:00 · 东京）'],
+    ['check-out only', { requested_in_at: undefined, requested_out_at: '2026-12-13T10:00:00.000Z' },
+      '结束／申请下班时间 · 2026/12/13 18:00:00 (+08:00 · 北京)', '申请时区 2026/12/13 19:00:00（+09:00 · 东京）'],
+  ])('shows only the existing end of a %s request, with its own label', async (_name, ends, primary, zoneLine) => {
+    await open({ ...timed, ...ends, metadata: { timezoneContextV1: { timezone: 'Asia/Tokyo' } } },
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    expect(text('[data-attendance-request-time]')).toBe(primary)
+    expect(text('[data-attendance-request-zone]')).toBe(zoneLine)
+    expect(root.querySelector('article')!.textContent).not.toContain('--')
+  })
+
+  it('labels a single end in English too', async () => {
+    zh.value = false
+    await open({ ...timed, requested_out_at: undefined, metadata: { timezoneContextV1: { timezone: 'Asia/Tokyo' } } },
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    expect(text('[data-attendance-request-time]')).toBe('Start / requested in · 12/13/2026, 9:00:00 AM (+08:00 · Asia/Shanghai)')
+    expect(text('[data-attendance-request-zone]')).toBe('Request zone: 12/13/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)')
+  })
+
   it('falls back to the labeled device zone, never GMT, when neither zone is known', async () => {
     deviceZone = 'Asia/Tokyo'
     await open(timed, () => reply({ code: 'FORBIDDEN' }, 403))
     expect(text('[data-attendance-request-time-hint]')).toBe('公司时区未能读取，以下时间按本机时区显示')
     expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/13 10:00:00 (+09:00 · 东京) – 2026/12/13 19:00:00 (+09:00 · 东京)')
     expect(root.querySelector('article')!.textContent).not.toMatch(/utc|gmt|\.000Z/i)
+  })
+})
+
+describe('cancel-round stamps in the company zone (owner ruling 2026-12-17)', () => {
+  function context(zone: string) {
+    return { resolvedForInstant: '2026-09-29T02:00:00.000Z', effectiveTimezone: zone, timezoneSource: 'system_default',
+      mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-09-29', nextEffectiveBoundary: null }
+  }
+  const pending = { requestId: 'req-1', roundId: 'round-1', engineInstanceId: 'cr_1', requesterUserId: 'emp_1', requesterName: '张三',
+    requestType: 'leave', startAt: '2026-09-30T01:00:00.000Z', endAt: '2026-09-30T09:00:00.000Z', launchedAt: '2026-09-29T02:00:00.000Z' }
+  const round = { roundId: 'round-1', engineInstanceId: 'cr_1', outcome: 'pending', status: 'cancellation_pending_approval',
+    startedAt: '2026-09-29T01:00:00.000Z', endedAt: null, closeReason: null, blockCode: null, closedBySystem: false,
+    canWithdraw: false, withdrawBlockedReason: 'APPROVAL_REVOKE_FORBIDDEN', cancellationOutcome: null,
+    deliveries: [{ channelType: 'dingtalk_todo', status: 'delivered', attempts: 1, createdAt: '2026-09-29T01:00:00.000Z',
+      lastAttemptAt: '2026-09-29T01:00:00.000Z', updatedAt: '2026-09-29T01:00:05.000Z' }] }
+  const leave = { ...first, id: 'b', user_id: 'scheduler', request_type: 'leave', status: 'approved', org_id: 'org-a', work_date: '2026-09-30' }
+  function serve(rulesMe: () => Response) {
+    send.mockImplementation(async path => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/rules/me')) return rulesMe()
+      if (url.startsWith('/api/attendance/cancel-rounds/pending')) return reply({ items: [pending], total: 1 })
+      if (/\/cancel-round$/.test(url)) return reply({ requestId: 'req-1', documentInstanceId: 'apv_1', entryEnabled: false, round })
+      if (url.startsWith('/api/attendance/approval-inbox')) return reply({ items: [], total: 0 })
+      return reply({ request: leave })
+    })
+  }
+  const stamp = (selector: string) => root.querySelector(selector)?.textContent?.trim() ?? null
+
+  it('shows the approver panel stamps in the company zone on the pending list', async () => {
+    deviceZone = 'America/New_York'
+    permissions = ['attendance:approve']
+    serve(() => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(root.querySelector('[data-cancel-round-pending-launched]')).not.toBeNull())
+    await vi.waitFor(() => expect(stamp('[data-cancel-round-pending-launched]')).toContain('(+08:00 · 北京)'))
+    expect(stamp('[data-cancel-round-pending-launched]')).toBe('撤销发起于: 2026/9/29 10:00:00 (+08:00 · 北京)')
+    expect(stamp('[data-cancel-round-pending-period]')).toBe('单据时间: 2026/9/30 09:00:00 (+08:00 · 北京) – 2026/9/30 17:00:00 (+08:00 · 北京)')
+  })
+
+  it('labels the approver panel stamps with the device zone when the company zone cannot be read', async () => {
+    deviceZone = 'America/New_York'
+    permissions = ['attendance:approve']
+    serve(() => reply({ code: 'FORBIDDEN' }, 403))
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(stamp('[data-cancel-round-pending-launched]')).toContain('纽约'))
+    expect(stamp('[data-cancel-round-pending-launched]')).toBe('撤销发起于: 2026/9/28 22:00:00 (-04:00 · 纽约)')
+    expect(root.textContent).not.toMatch(/gmt|utc/i)
+  })
+
+  it('shows the requester panel delivery stamps in the company zone', async () => {
+    deviceZone = 'America/New_York'
+    actor = 'scheduler'
+    route.query = { requestId: 'b' }
+    serve(() => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(root.querySelector('[data-cancel-round-delivery-created]')).not.toBeNull())
+    await vi.waitFor(() => expect(stamp('[data-cancel-round-delivery-created]')).toContain('北京'))
+    expect(stamp('[data-cancel-round-delivery-created]')).toBe('创建于 2026/9/29 09:00:00 (+08:00 · 北京)')
   })
 })

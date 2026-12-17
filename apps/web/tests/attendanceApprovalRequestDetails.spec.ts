@@ -73,7 +73,7 @@ describe('attendance approval business details', () => {
     const [direction, instant, zone] = Array.from(root.querySelectorAll('dd'))
     expect(direction.textContent).toBe('上班卡')
     expect(instant.querySelector('[data-attendance-zone-primary]')?.textContent).toBe('2026/12/8 04:00:00 (+08:00 · 北京)')
-    expect(instant.querySelector('[data-attendance-zone-secondary]')?.textContent).toBe('考勤时区 2026/12/8 05:00:00（+09:00 · 东京）')
+    expect(instant.querySelector('[data-attendance-zone-secondary]')?.textContent).toBe('申请时区 2026/12/8 05:00:00（+09:00 · 东京）')
     expect(zone.textContent).toBe('+09:00 · 东京')
     expect(root.textContent).not.toMatch(/utc|gmt|T20:00/i)
   })
