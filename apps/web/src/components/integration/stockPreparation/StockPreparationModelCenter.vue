@@ -356,7 +356,7 @@ async function run(action: Action, id = '') {
   margin-block: var(--ms-space-2);
 }
 .qian-models label { min-width: 0; }
-.qian-models :is(input, select, button) {
+.qian-models :is(input:where(:not([type=checkbox])), select, button) {
   box-sizing: border-box;
   padding: var(--ms-space-2);
   border: 1px solid var(--ms-border);
@@ -365,7 +365,7 @@ async function run(action: Action, id = '') {
   background: var(--ms-bg-card);
   color: var(--ms-text-1);
 }
-.qian-models :is(input, select) { display: block; width: 100%; margin-block: var(--ms-space-1); }
+.qian-models__grid :is(input, select) { display: block; width: 100%; margin-block: var(--ms-space-1); }
 .qian-models button { cursor: pointer; }
 .qian-models :disabled { opacity: .6; cursor: default; }
 .qian-models :is(input, select, button, summary):focus-visible { outline: 2px solid var(--ms-color-primary); outline-offset: 2px; }

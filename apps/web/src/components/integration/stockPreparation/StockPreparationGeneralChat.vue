@@ -200,8 +200,8 @@ async function send() {
 
 <style scoped>
 .qian-chat { line-height: 1.55; overflow-wrap: anywhere; }
-.qian-chat__consent input { width: auto; flex: 0 0 auto; }
-.qian-chat__consent { display: flex; align-items: baseline; gap: 6px; margin-block: 8px; }
+.qian-chat__consent input[type=checkbox] { width: 16px; height: 16px; flex: 0 0 16px; margin: 2px 0; padding: 0; }
+.qian-chat__consent { display: flex; align-items: flex-start; overflow-wrap: anywhere; gap: 6px; margin-block: 8px; }
 .qian-chat__empty { margin-block: 16px; }
 .qian-chat__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .qian-chat__hint, .qian-chat__form span { color: var(--ms-text-2); font-size: 12px; }

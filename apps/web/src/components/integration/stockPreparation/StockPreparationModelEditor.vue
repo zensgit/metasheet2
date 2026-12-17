@@ -256,7 +256,7 @@ async function submit() {
 .qian-editor h3 { margin: 0; outline: none; font-size: var(--ms-font-size-section-title); }
 .qian-editor fieldset { padding: 0; min-width: 0; margin: var(--ms-space-3) 0; border: 0; }
 .qian-editor legend { padding: 0; margin-bottom: var(--ms-space-1); }
-.qian-editor input, .qian-editor button {
+.qian-editor input:not([type=checkbox]), .qian-editor button {
   color: var(--ms-text-1);
   background: var(--ms-bg-card);
   padding: var(--ms-space-2);
@@ -267,7 +267,15 @@ async function submit() {
 }
 .qian-editor input:not([type=checkbox]) { display: block; width: 100%; margin: var(--ms-space-1) 0 var(--ms-space-2); }
 .qian-editor__checks label, .qian-editor__grants label, .qian-editor__approval { display: flex; align-items: flex-start; gap: var(--ms-space-1); }
-.qian-editor__checks input, .qian-editor__grants input, .qian-editor__approval input { width: auto; flex: 0 0 auto; }
+.qian-editor input[type=checkbox] {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 2px 3px 2px 0;
+  padding: 0;
+  accent-color: var(--ms-color-primary);
+}
+.qian-editor__checks label, .qian-editor__grants label { min-height: 24px; cursor: pointer; }
 .qian-editor__grants { display: grid; margin-block: var(--ms-space-2); gap: var(--ms-space-1); }
 .qian-editor__approval { margin-top: var(--ms-space-2); padding: var(--ms-space-2); background: var(--ms-bg-page); border-radius: var(--ms-radius-sm); overflow-wrap: anywhere; }
 .qian-editor__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--ms-space-2); }
