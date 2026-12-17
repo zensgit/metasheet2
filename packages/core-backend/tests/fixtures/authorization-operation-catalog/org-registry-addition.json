@@ -1,0 +1,50 @@
+{
+ "rows": [
+  [],
+  [],
+  [
+   {
+    "source_schema": "public",
+    "source": "directory_integrations",
+    "conname": "di_org_fk",
+    "contype": "f",
+    "convalidated": true,
+    "condeferrable": false,
+    "condeferred": false,
+    "connoinherit": true,
+    "target_schema": "public",
+    "target": "orgs",
+    "definition": "FOREIGN KEY (org_id) REFERENCES orgs(org_id)"
+   }
+  ],
+  [],
+  [
+   {
+    "relname": "directory_integrations",
+    "tgname": "di_org_register",
+    "tgenabled": "O",
+    "tgtype": 23,
+    "definition": "CREATE TRIGGER di_org_register BEFORE INSERT OR UPDATE OF org_id ON directory_integrations FOR EACH ROW EXECUTE FUNCTION mo_org_autoregister()",
+    "function_schema": "public",
+    "proname": "mo_org_autoregister",
+    "arguments": ""
+   }
+  ],
+  [],
+  [],
+  [
+   {
+    "nspname": "public",
+    "proname": "mo_org_autoregister",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_org_autoregister()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nDECLARE v_status text; v_try int := 0;\nBEGIN\n  IF NEW.org_id IS NULL THEN RETURN NEW; END IF;\n  SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;\n  IF NOT FOUND THEN\n    IF mo.mo_rule_mode('registry') = 'closed' THEN\n      RAISE EXCEPTION 'organization is not registered'\n        USING ERRCODE = '23503', CONSTRAINT = 'org_not_registered';\n    END IF;\n    LOOP\n      v_try := v_try + 1;\n      BEGIN\n        INSERT INTO public.orgs (org_id, origin, ci_rank, created_by)\n        VALUES (NEW.org_id, 'auto',\n                (SELECT COALESCE(MAX(o.ci_rank) + 1, 0) FROM public.orgs o WHERE lower(o.org_id) = lower(NEW.org_id)),\n                'system:auto')\n        ON CONFLICT (org_id) DO NOTHING;\n        EXIT;\n      EXCEPTION WHEN unique_violation THEN\n        -- another spelling of the same id took this case rank concurrently: count again\n        IF v_try >= 5 THEN RAISE; END IF;\n      END;\n    END LOOP;\n    SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;\n  END IF;\n  IF v_status = 'closed' THEN\n    RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';\n  END IF;\n  RETURN NEW;\nEND $function$\n",
+    "owner_trusted": true
+   }
+  ]
+ ]
+}
