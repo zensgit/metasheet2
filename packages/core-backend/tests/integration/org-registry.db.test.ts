@@ -26,7 +26,7 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261217100000_org_registry'
-import { ORGANIZATION_ID_COLUMNS } from '../../src/org/organization-id-columns'
+import { MO_A2A_ORGANIZATION_ID_COLUMNS as ORGANIZATION_ID_COLUMNS } from '../../src/db/migrations/_org-registry-columns'
 import { readOrganizationReadiness, readReadinessSnapshot } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
@@ -403,41 +403,39 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       await inTransaction(async c => {
         const [a, b] = [`e5-a-${uid()}`, `e5-b-${uid()}`]
         await member(c, a); await member(c, b)
-        const table = await scopedTable(c, 'forbidden')
-        await c.query(`INSERT INTO ${table} (id) VALUES ('r1'), ('r2')`)
+        const table = await scopedRealTable(c, 'forbidden')
+        await c.query(`INSERT INTO ${table} (scope_key, generation_token) VALUES ('r1', 't'), ('r2', 't')`)
         await evidence(c, table, 'r1', a, 'creator')
         await evidence(c, table, 'r2', b, 'creator')
-        expect((await c.query(`SELECT mo.mo_backfill_apply($1) AS n`, [table])).rows[0].n).toBe('2')
-        expect((await c.query(`SELECT id, org_id FROM ${table} ORDER BY id`)).rows).toEqual([{ id: 'r1', org_id: a }, { id: 'r2', org_id: b }])
+        expect(await backfill(c)).toBe(2)
+        expect((await c.query(`SELECT scope_key, tenant_id FROM ${table} ORDER BY scope_key`)).rows).toEqual([{ scope_key: 'r1', tenant_id: a }, { scope_key: 'r2', tenant_id: b }])
         // The owner decides r1 belongs to B: the verdict moves, the materialized row does not.
         await evidence(c, table, 'r1', b, 'owner-approved', 'disposition')
-        expect(await blockers(c, table)).toEqual({ unattributed: '0', unresolved: '0', drift: '1' })
+        expect(await blockers(c, table)).toEqual({ checked: true, unattributed: '0', unresolved: '0', drift: '1' })
         await isolationPreconditions(c)
         await c.query('SAVEPOINT s')
         await refused(setRule(c, 'isolation', 'enforcing'), 'oir_isolation_evidence_drift', '23514')
         await c.query('ROLLBACK TO SAVEPOINT s')
         // Re-running the backfill corrects old values, not only empty ones; then the switch goes through.
-        expect((await c.query(`SELECT mo.mo_backfill_apply($1) AS n`, [table])).rows[0].n).toBe('1')
-        expect((await c.query(`SELECT org_id FROM ${table} WHERE id = 'r1'`)).rows[0].org_id).toBe(b)
-        expect(await blockers(c, table)).toEqual({ unattributed: '0', unresolved: '0', drift: '0' })
+        expect(await backfill(c)).toBe(1)
+        expect((await c.query(`SELECT tenant_id FROM ${table} WHERE scope_key = 'r1'`)).rows[0].tenant_id).toBe(b)
+        expect(await blockers(c, table)).toEqual({ checked: true, unattributed: '0', unresolved: '0', drift: '0' })
         await setRule(c, 'isolation', 'enforcing')
-        // Enforced: the backfill no longer moves rows.
-        await refused(c.query(`SELECT mo.mo_backfill_apply($1)`, [table]), 'org_backfill_after_isolation', '23514')
       })
     })
 
     it('E5: unsettled evidence and rows without an organization block the switch per table; deleted rows do not', async () => {
       const cases: Array<[string, string, (c: Client, table: string, a: string, b: string) => Promise<void>]> = [
-        ['forbidden', 'oir_isolation_unattributed', async (c, table) => { await c.query(`INSERT INTO ${table} (id) VALUES ('r1')`) }],
+        ['forbidden', 'oir_isolation_unattributed', async (c, table) => { await c.query(`INSERT INTO ${table} (scope_key, generation_token) VALUES ('r1', 't')`) }],
         ['attributed', 'oir_isolation_unattributed', async (c, table, a) => {
-          await c.query(`INSERT INTO ${table} (id, org_id, org_attribution) VALUES ('r1', $1, 'org'), ('r2', NULL, 'legacy')`, [a])
+          await c.query(`INSERT INTO ${table} (scope_key, generation_token, tenant_id, org_attribution) VALUES ('r1', 't', $1, 'org'), ('r2', 't', NULL, 'legacy')`, [a])
         }],
         ['forbidden', 'oir_isolation_evidence_unresolved', async (c, table, a, b) => {
-          await c.query(`INSERT INTO ${table} (id, org_id) VALUES ('r1', $1)`, [a])
+          await c.query(`INSERT INTO ${table} (scope_key, generation_token, tenant_id) VALUES ('r1', 't', $1)`, [a])
           await evidence(c, table, 'r1', a, 'creator'); await evidence(c, table, 'r1', b, 'owner')
         }],
         ['system_rows', 'oir_isolation_evidence_drift', async (c, table, a, b) => {
-          await c.query(`INSERT INTO ${table} (id, org_id) VALUES ('r1', $1)`, [a])
+          await c.query(`INSERT INTO ${table} (scope_key, generation_token, tenant_id) VALUES ('r1', 't', $1)`, [a])
           await evidence(c, table, 'r1', b, 'creator')
         }],
       ]
@@ -445,7 +443,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         await inTransaction(async c => {
           const [a, b] = [`blk-a-${uid()}`, `blk-b-${uid()}`]
           await member(c, a); await member(c, b)
-          const table = await scopedTable(c, policy)
+          const table = await scopedRealTable(c, policy)
           await setup(c, table, a, b)
           await isolationPreconditions(c)
           await c.query('SAVEPOINT s')
@@ -464,10 +462,20 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       await inTransaction(async c => {
         const a = `sys-${uid()}`
         await member(c, a)
-        const table = await scopedTable(c, 'attributed')
-        await c.query(`INSERT INTO ${table} (id, org_id, org_attribution) VALUES ('r1', NULL, 'system')`)
+        const table = await scopedRealTable(c, 'attributed')
+        await c.query(`INSERT INTO ${table} (scope_key, generation_token, tenant_id, org_attribution) VALUES ('r1', 't', NULL, 'system')`)
         await evidence(c, table, 'r1', a, 'creator')
-        expect(await blockers(c, table)).toEqual({ unattributed: '0', unresolved: '0', drift: '0' })
+        expect(await blockers(c, table)).toEqual({ checked: true, unattributed: '0', unresolved: '0', drift: '0' })
+      })
+    })
+
+    it('refuses the switch over a scoped table its guard does not check (registered outside the tables it reads)', async () => {
+      await inTransaction(async c => {
+        const table = await scopedTable(c, 'forbidden', { register: true })
+        expect(await blockers(c, table)).toEqual({ checked: false, unattributed: null, unresolved: null, drift: null })
+        expect((await readOrganizationReadiness(runnerOf(c)))!.isolation.blockers.uncheckedTables).toBe(1)
+        await isolationPreconditions(c)
+        await refused(setRule(c, 'isolation', 'enforcing'), 'oir_isolation_table_unchecked', '23514')
       })
     })
   })
@@ -519,7 +527,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         expect((await readOrganizationReadiness(runnerOf(c)))!.registry.onlyInBusinessTables).toBe(report.registry.onlyInBusinessTables - 1)
         expect(JSON.stringify(report)).not.toContain(id)
         expect(report.isolation).toEqual({ mode: 'shadow', multiOrgData: 'absent', scopedTables: 0,
-          blockers: { unattributedRows: 0, unresolvedEvidenceRows: 0, evidenceDriftRows: 0 } })
+          blockers: { uncheckedTables: 0, unattributedRows: 0, unresolvedEvidenceRows: 0, evidenceDriftRows: 0 } })
       })
     })
 
@@ -750,13 +758,33 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
   })
 
   // ---- helpers bound to the scratch database ----
-  /** A throwaway organization-scoped table in the current transaction, registered in org_scoped_tables. */
-  async function scopedTable(c: Client, policy: string, options: { fill?: string[]; immutable?: boolean; open?: boolean } = {}): Promise<string> {
+  /**
+   * A real table among those the switch guard reads (the stock-preparation write lock: a nullable tenant_id, a text
+   * key), emptied and registered in this transaction; an attributed one gains the org_attribution column here.
+   */
+  async function scopedRealTable(c: Client, policy: string): Promise<string> {
+    const table = 'integration_stock_prep_project_write_lock'
+    expect(ORGANIZATION_ID_COLUMNS).toContain(`${table}.tenant_id`)
+    await c.query(`DELETE FROM ${table}`)
+    if (policy === 'attributed') {
+      await c.query(`ALTER TABLE ${table} ADD COLUMN org_attribution text NOT NULL DEFAULT 'legacy' CHECK (org_attribution IN ('org', 'system', 'legacy'))`)
+    }
+    await c.query(`INSERT INTO org_scoped_tables (table_name, anchor_column, null_policy, key_column) VALUES ($1, 'tenant_id', $2, 'scope_key')`, [table, policy])
+    return table
+  }
+  /** The E5 backfill as a slice writes it: settled verdicts applied wherever the row differs, not only where empty. */
+  async function backfill(c: Client): Promise<number> {
+    return (await c.query(`UPDATE integration_stock_prep_project_write_lock r SET tenant_id = v.org_id FROM org_backfill_verdict v
+      WHERE v.table_name = 'integration_stock_prep_project_write_lock' AND v.row_id = r.scope_key::text AND v.verdict = 'assigned'
+        AND r.tenant_id IS DISTINCT FROM v.org_id`)).rowCount ?? 0
+  }
+  /** A throwaway table with an org_id column for the shared trigger functions; registered only when asked. */
+  async function scopedTable(c: Client, policy: string, options: { fill?: string[]; immutable?: boolean; open?: boolean; register?: boolean } = {}): Promise<string> {
     const table = `mo_a2a_t_${uid().replace(/-/g, '')}`
     const attribution = policy === 'attributed'
       ? `, org_attribution text NOT NULL DEFAULT 'legacy' CHECK (org_attribution IN ('org', 'system', 'legacy'))` : ''
     await c.query(`CREATE TABLE ${table} (id text PRIMARY KEY, org_id text REFERENCES orgs (org_id)${attribution})`)
-    await c.query(`INSERT INTO org_scoped_tables VALUES ($1, 'org_id', $2)`, [table, policy])
+    if (options.register) await c.query(`INSERT INTO org_scoped_tables VALUES ($1, 'org_id', $2)`, [table, policy])
     if (options.fill) {
       const args = options.fill.map(arg => `'${arg}'`).join(', ')
       await c.query(`CREATE TRIGGER ${table}_org_fill BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION mo.mo_org_fill(${args})`)
@@ -770,7 +798,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       [table, row, o, source, level])
   }
   async function blockers(c: Client, table: string): Promise<Row> {
-    return (await c.query(`SELECT unattributed::text, unresolved::text, drift::text FROM mo.mo_scoped_table_blockers() WHERE table_name = $1`, [table])).rows[0]
+    return (await c.query(`SELECT checked, unattributed::text, unresolved::text, drift::text FROM mo.mo_scoped_table_blockers() WHERE table_name = $1`, [table])).rows[0]
   }
   async function rules(runner: Runner): Promise<Record<string, string>> {
     return Object.fromEntries((await runner.query('SELECT rule, mode FROM org_isolation_rules')).rows.map(r => [String(r.rule), String(r.mode)]))

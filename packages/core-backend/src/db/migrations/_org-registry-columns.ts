@@ -1,13 +1,14 @@
 /**
- * Every organization-id column of the MO-S2b reference manifest (`target: "organization"` in
- * tests/org-isolation/manifests/reference-columns.ts), as `table.column`.
+ * MO-A2a: the organization-id columns of the MO-S2b reference manifest (`target: "organization"` in
+ * tests/org-isolation/manifests/reference-columns.ts) as they stood when this slice landed, `table.column`.
  *
- * The registry backfill of MO-A2a (ADR v5 B.1) reads every one of them that exists, so an organization id that
- * appears only in a business table is registered too. The manifest lives with the tests and is not shipped; this
- * copy is, and tests/unit/org-registry-columns.guard.test.ts keeps it equal to the manifest (closed world: a new
- * organization column in the manifest must be added here, and nothing else may be).
+ * The registry backfill of zzzz20261217100000_org_registry reads every one of them that exists (ADR v5 B.1: an id that
+ * only a business table carries is registered too), and the isolation switch guard reads scoped tables among these
+ * tables only. Frozen with the migration: a column the manifest gains later belongs to a table a later migration
+ * creates or alters, which the backfill could not have read; tests/unit/org-registry-columns.guard.test.ts holds
+ * both directions. Not a migration (the provider skips files starting with an underscore).
  */
-export const ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
+export const MO_A2A_ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
   'admin_grant_target_ceremony_challenges.org_id', 'admin_login_grant_command_receipts.org_id',
   'approval_attachments.org_id', 'approval_instances.org_id', 'approval_metrics.sla_calendar_org_id',
   'approval_metrics.tenant_id', 'approval_template_group_backfill_batch_groups.org_id',
@@ -97,3 +98,7 @@ export const ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
   'user_notification_endpoints.org_id', 'user_notification_preferences.org_id', 'user_orgs.org_id',
   'workflow_hub_team_views.tenant_id',
 ])
+
+/** The tables of those columns, each once, sorted. */
+export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
+  [...new Set(MO_A2A_ORGANIZATION_ID_COLUMNS.map(column => column.split('.')[0]))].sort())
