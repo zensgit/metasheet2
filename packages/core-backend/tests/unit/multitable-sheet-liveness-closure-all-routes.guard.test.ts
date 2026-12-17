@@ -1263,6 +1263,8 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /target-settings/save': guardedYidaSettings(),
       'POST /target-settings/state': guardedYidaSettings(),
       'POST /target-settings/draft': guardedYidaSettings(),
+      'POST /target-settings/history': guardedYidaSettings(),
+      'POST /target-settings/review': guardedYidaSettings(),
     },
   },
   'routes/stock-preparation-row-handoffs.ts': {

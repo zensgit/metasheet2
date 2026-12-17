@@ -342,6 +342,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "integration_yida_send_admissions": {"class":"O-parent","owner":"MO-H10","parent":"grant_id -> integration_yida_send_approvals","note":"child row via grant_id -> integration_yida_send_approvals"},
   "integration_yida_send_approval_audit": {"class":"O-parent","owner":"MO-H10","parent":"grant_id -> integration_yida_send_approvals","note":"child row via grant_id -> integration_yida_send_approvals"},
   "integration_yida_send_approvals": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
+  "integration_yida_material_reviews": {"class":"O-parent","owner":"MO-H10","parent":"ledger_id -> integration_yida_delivery_ledger","note":"Immutable material review for one owner-scoped delivery."},
   "integration_yida_send_retry_events": {"class":"O-parent","owner":"MO-H10","parent":"admission_id -> integration_yida_send_admissions","note":"Append-only retry history of a single send admission."},
   "integration_yida_send_revocations": {"class":"O-parent","owner":"MO-H10","parent":"grant_id -> integration_yida_send_approvals","note":"child row via grant_id -> integration_yida_send_approvals"},
   "integration_yida_setting_operations": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Source record and draft binding keyed to the same tenant as its target settings."},
