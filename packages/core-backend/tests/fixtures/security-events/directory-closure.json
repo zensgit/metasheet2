@@ -6177,7 +6177,7 @@
       "symbol": "attendanceRosterRouter",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "99ae8e972ab1990894810301289e352e29ba963aec2b12c846ad2a0429617a2b",
+      "sha256": "1c124e823131da48c1db49548c189b79328565fb0ea4a05594e5392c654458e4",
       "coverage": "pending_other_source"
     },
     {
