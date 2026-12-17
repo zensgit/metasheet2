@@ -54,7 +54,7 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
     if (/AS only_business/.test(sql)) {
       return { rows: [{ malformed: '1', case_conflicts: '2', total: '5', backfill: '3', auto: '2', api: '0', active: '5', suspended: '0', closed: '0', only_business: '1' }] }
     }
-    if (/mo\.mo_scoped_table_blockers\(\)/.test(sql)) return { rows: [{ scoped: '0', unattributed: '0', unresolved: '0', drift: '0' }] }
+    if (/mo\.mo_scoped_table_blockers\(\)/.test(sql)) return { rows: [{ scoped: '1', unchecked: '1', unattributed: '0', unresolved: '0', drift: '0' }] }
     if (/AS tenant_conflict/.test(sql)) return { rows: [{ tenant_conflict: '1', empty_key: '0', sync_split: '2', owner_split: '0' }] }
     if (/AS several_enterprises/.test(sql)) {
       return { rows: [{ several_enterprises: '1', unfinished_transfers: '0', never_synced: '4', total: '6', bound: '5', unbound: '1' }] }
@@ -127,8 +127,8 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
       onlyInBusinessTables: 1, enablingIsolationLatches: true,
     })
     expect(data.isolation).toEqual({
-      mode: 'shadow', multiOrgData: 'absent', scopedTables: 0,
-      blockers: { unattributedRows: 0, unresolvedEvidenceRows: 0, evidenceDriftRows: 0 },
+      mode: 'shadow', multiOrgData: 'absent', scopedTables: 1,
+      blockers: { uncheckedTables: 1, unattributedRows: 0, unresolvedEvidenceRows: 0, evidenceDriftRows: 0 },
     })
     expect(JSON.stringify(res.body)).not.toMatch(/admin:someone|changedBy|changedAt|2026-12-11/)
   })

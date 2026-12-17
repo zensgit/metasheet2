@@ -497,6 +497,11 @@ describeIfDatabase.sequential('D21 authorization version protocol (real PostgreS
 
     it('K-02 two RAW writers (no explicit bump) that touch the same two subjects in opposite order deadlock each other: exactly one side gets 40P01 — the price of skipping the canonical bump; the protocol-following form serializes (multitable-recovery-authority-stability-realdb)', async () => {
       const [orgA, orgB] = [`${P}_k2_org_a`, `${P}_k2_org_b`]
+      // MO-A2a: a membership registers an unknown organization, and two first registrations of one id serialize on
+      // the new orgs row. Register both organizations up front, so the race below is the subject-row cycle alone.
+      if ((await q(`SELECT to_regclass('public.orgs') IS NOT NULL AS present`)).rows[0]?.present) {
+        await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test'), ($2, 'backfill', 'test') ON CONFLICT DO NOTHING`, [orgA, orgB])
+      }
       await holder.query('BEGIN')
       await writer.query('BEGIN')
       for (const client of [holder, writer]) await client.query("SET LOCAL deadlock_timeout = '200ms'")
