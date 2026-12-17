@@ -531,7 +531,7 @@ def local_board_intent(labels, prompt, *, semantic=False, lexicon=None):
     if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
         return None
     raw = board_question(labels, prompt)
-    q = unicodedata.normalize('NFKC', raw).strip().casefold().replace('’', "'")
+    q = normalise_read(raw)
     if not q or len(q) > 240 or re.search(r'[\x00-\x1f\u200b-\u200f]', q):
         return 'clarify'
     if out_of_scope(q):
@@ -554,11 +554,15 @@ class ReadCandidate(NamedTuple):
     name: str
 
 
+def normalise_read(question):
+    return unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
+
+
 def agreement_read(question, lexicon):
     if not lexicon:
         return None
     from qian_evidence import agreement_candidate, complete_read
-    q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
+    q = normalise_read(question)
     if not 0 < len(q) <= 240 or out_of_scope(q):
         return None
     q = reporting_read(q)
@@ -605,6 +609,10 @@ def agreement_read(question, lexicon):
         scope = re.sub(r'\b(?:from )?(?:just )?before (?:and|to) (?:just )?after\b', 'comparison', scope)
         scope = re.sub(r'\bdifferent from what was on it before(?=[.?! ]*$)', 'different', scope)
         scope = re.sub(r'^i missed the (?=(?:last |latest )?(?:refresh|sync)\b)', '', scope)
+    # Treat a negated registration as a state only in a lookup failure.
+    # The original request still has to supply all of the read's roles.
+    if re.search(r'取数|取到数|读取失败|拉取失败|取不到', q):
+        scope = re.sub(r'(?<=没有)建档|(?<=尚未)建档', '主档', scope)
     if not _can_reconsider(scope):
         return None
     return agreement_candidate(q, lexicon) or complete_read(q, lexicon)
@@ -614,7 +622,7 @@ def state_read(question, lexicon):
     """A provider may confirm one complete state query after both local votes."""
     if not lexicon:
         return None
-    q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
+    q = normalise_read(question)
     if out_of_scope(q) or not _can_reconsider(q):
         return None
     from qian_evidence import conversational_read, unknown_argument
@@ -644,7 +652,8 @@ def _can_reconsider(q):
     modifiers = re.sub(r'按(?:当前)?(?:生效|有效)的明细算|按行算(?=[, ])', '按行数', modifiers)
     # Bind the possessive to the parts themselves. An intervening phrase
     # could instead name a team, line or project.
-    scope = re.sub(r'\b((?:parts|components) failed (?:to load|the catalog lookup) because )'
+    scope = re.sub(r"\b((?:parts|components) (?:(?:that |which )?failed (?:to load|the catalog lookup)|"
+                   r"we (?:couldn't|could not) (?:pull|retrieve|fetch) data for) because )"
                    r'their (?=(?:master|catalog) (?:records?|entries)\b)', r'\1the ', scope)
     if LIVE.search(q) or ARCHIVE.search(q):
         unsupported = re.sub(r'增减(?:和|或|及)修改(?=[?。 ]|$)', '增减和改动', q)

@@ -34,6 +34,7 @@ _NARROW_DIFF = re.compile(
 )
 _ASK = r'(?:哪些|哪几|什么|多少|几[条项个行笔批]|啥|哪儿|哪里|是否|有没有)'
 _SECOND_READ = re.compile(
+    r'(?:买完|采买|采购|外购|主档|缺档)[^。?]{0,30}[。?] *(?:那|还有|另外)?(?:仓库|库房|交接|归档|现场|库管)|'
     r'既(?:要|想|看|问)[^。?]{0,40}(?:也|还|又)(?:想|问|看|要)|'
     r'(?:其它|其他|别的)(?:物料|件|零件|料件|材料|部件|组件|行|项)(?:先|都|暂时)?(?:不要|不看|不用|不算|先别)|'
     + _ASK + r'[^,。?!]{0,18}[,。?;](?:另外|同时|顺便|还有|以及|又|并且|还|再|也|而且)'
@@ -179,6 +180,7 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:的|它们|这些|那批)(?:全部|全都|一并|都|帮我|先)(?:办结|完结|结掉|关单|办完|勾上)(?:了|吧|再|掉|[?,。!]|$)|'
     r'(?:把|将|替我|帮我|请|给我)[^,。?!]{0,30}(?:全部|都|一并|直接|批量)(?:办结|结项|完结|关闭|做完|确认|提交|处理掉)(?=[,。! ]|$)|'
     r'\b(?:reply|respond|write) to (?:the |our |my )?(?:team|buyer|manager|supplier|warehouse)\b|'
     r'(?:请|帮我|把|将|麻烦)[^,。?]{0,22}(?:刷新|重拉|拉取|同步)(?:一遍|一趟|一次)(?:吧|呗|一下)?[。! ]*$|'
@@ -280,9 +282,11 @@ _UNRESOLVED = re.compile(
 )
 
 
-# A whole-board procurement list cannot be limited to a part family.
+# A whole-board read cannot be limited to a part family.
 # Keep this independent of where the qualifier appears in the sentence.
 _PART_FAMILY = re.compile(
+    r'(?:塑料|塑胶|胶木|尼龙|橡胶|不锈钢|铝合金|陶瓷|金属)(?:零件|部件|配件|件|元件)|'
+    r'\b(?:plastic|rubber|nylon|steel|aluminium|aluminum|ceramic) (?:parts?|components?)\b|'
     r'(?:机加(?:工)?|机械加工|铸造?|锻造?|冲压|钣金|紧固|密封|焊接|注塑|车削|铣削|精密加工)件|'
     r'(?:电气|液压|气动|电子|机械|电器)(?:元件|组件|部件|配件|件)|包装材料|线束采购|'
     r'(?:轴承|螺栓|阀门|螺母|轴套)(?:还有|有几|有多少|里|的|那几|采购)|'
@@ -320,6 +324,16 @@ _IDENTIFIER = re.compile(
     r'\b(?:job|project|part|order|requisition|notice|batch|drawing) (?:no\.? |number |#)\w+',
 )
 _CONDITION = re.compile(
+    r'\b(?:imported|domestic|urgent|expedited) (?:purchase |procurement )?(?:items?|lines?|parts?|components?|orders?)\b|'
+    r'(?:进口|国产|加急|紧急)(?:的)?(?:采购|外购|零件|部件|件|料件|物料)|'
+    r'(?:供应商|厂家|供方)(?:给|向|对)?采购(?:部|员|组)?(?:的)?(?:回复|回信|回话|答复|反馈)|'
+    r'\b(?:reply|response|answer) from (?:the |our )?(?:supplier|vendor) to (?:the )?(?:buyers?|purchasing|procurement)\b|'
+    r'(?:传动|驱动|动力|控制|供料|冷却|制动|夹持|液压|气动)(?:的)?(?:部分|单元|模块|机构|总成|系统)(?:的|里|中|备料|采购|有效|有几)|'
+    r'\b(?:for|of|in|on) (?:the |this )?(?:drive|transmission|control|brake|hydraulic|feeding|power) '
+    r'(?:module|assembly|section|unit|system)\b|'
+    r'(?:只|仅)(?:调出|找出|列出|返回|取出|显示|展示|保留|给出)(?!总数|合计|数字|数量)|'
+    r'(?:状态|备注|价格|规格|尺寸|颜色|交期)(?:有|发生了?)?(?:变化|改变|变动|改动)的(?:那些)?(?:行|项|物料|明细|记录)|'
+    r'\b(?:rows?|lines?|items?) (?:whose|with (?:a )?changed|where(?: the)?) (?:status|price|notes?|quantity)\b|'
     r'(?:我|你|他|她)(?:交接|移交|处理|负责)的[那这]一?部分|'
     r'\bmy (?:team|active|outstanding|pending|unfinished|unanswered|purchase|purchases|rows|items)\b|'
     r'\b(?:active (?:rows|lines)|purchases|archive batches).{0,50}\b(?:need|awaiting|up for) review\b|'

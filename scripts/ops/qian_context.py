@@ -117,7 +117,9 @@ def focus_read(question: str) -> str:
 _ROLE = r'(?:项目|技术|设计|生产|工程|采购|仓库|现场|车间|资料)?(?:负责人|组长|主管|经理|同事|班长|师傅|人员|员)'
 _DOCUMENT = r'(?:本周|今天|今日|明天|明日|这次|本次)?(?:项目|备料|现场|工作|生产|交接|交班)?(?:概况|概览|汇报|周报|日报|月报|记录|简报|报告|纪要|报表|进度)'
 _INTRODUCTION = re.compile(
-    r'^(?:按(?:当前|现在|这次)的?(?:表|看板|备料表)(?:来)?算|'
+    r'^(?:我(?:来|在|准备)(?:补|核对|整理)(?:零件|物料)(?:资料|档案)|'
+    r"(?:i'm|i am) (?:following up|checking) with the (?:records|data|engineering) team|"
+    r'按(?:当前|现在|这次)的?(?:表|看板|备料表)(?:来)?算|'
     r'我(?:来|做个|做一?下|在做|要做|准备)?交接(?:一?下|工作|记录|取数异常)?|'
     r"(?:i'm|i am) taking over for the (?:day|afternoon|morning|evening)|"
     r'(?:我在|我正|正在|我要|我得|我来)(?:对|核对|整理|准备)(?:回执|交接记录|交班本|台账|备料汇报)|'
@@ -133,7 +135,7 @@ _INTRODUCTION = re.compile(
     rf'(?:今天|昨天|现在|明天|今日)?(?:{_MEETING}|会议|碰头|开会|会前|开会前|晨会|班会)(?:上|前|时)?'
     r'(?:我|先|想|要|得|请)?(?:确认下|对一下数字|报个数|提到过|第一项|核对一下|核个数|说一下)|'
     r"(?:i'm going over (?:yesterday's |the )?(?:meeting |shift )?notes|"
-    r"for (?:our |my |the |today's |tomorrow's |yesterday's )?(?:(?:morning|afternoon|inventory|design|kickoff|team|project|engineering|weekly|daily|production|shift|status) )?"
+    r"for (?:our |my |the |today's |tomorrow's |yesterday's )?(?:(?:morning|afternoon|inventory|design|kickoff|team|project|engineering|weekly|daily|production|shift|status|progress) )?"
     r'(?:meeting|huddle|stand[ -]?up|briefing|report|review|minutes|update|slides?|notes|handover log)|'
     r"i(?:'m| am) (?:preparing|writing|checking|reconciling|filling in|updating) (?:the |my |our )?"
     r"(?:(?:figures|numbers|notes) for )?(?:shift |team )?(?:handover|hand-over|report|minutes|briefing|meeting)"
@@ -154,10 +156,17 @@ _COMPARISON_LEAD = re.compile(
 
 def reporting_read(question):
     """Recognize a read within a report without discarding any free text."""
-    q = _INTRODUCTION.sub('', question, count=1)
+    # Only a named buying team can supply the antecedent of a reply.
+    # Keep the subject when dropping the meeting context.
+    q = re.sub(r'^我(?:要|准备|打算)?(?:跟|和)(采购|外购)(?:部|组)?(?:碰个头|开会|对进度)[,。] *'
+               r'((?:现在|目前)?(?:还在|还|仍在)?等着?)他们(?=的?(?:答复|回复|反馈|回信))', r'\2\1', question)
+    q = re.sub(r"^(?:i'm|i am) (?:about to meet|meeting) with (purchasing|procurement)[.,] +"
+               r"((?:how many|which) (?:replies|responses|answers) are we (?:still )?waiting for from )them(?=[?.! ]*$)",
+               r'\2\1', q)
+    q = _INTRODUCTION.sub('', q, count=1)
     # A report heading can be followed directly by a read. Consume
     # neither an arbitrary person nor a time window from the read.
-    q = re.sub(r'^for (?:the |our |my )?(?:morning |afternoon |shift |team )?'
+    q = re.sub(r'^for (?:the |our |my )?(?:morning |afternoon |shift |team |progress )?'
                r'(?:meeting|handover|report|briefing) (?=i need (?:a |the )?(?:count|list|total))', '', q)
     q = re.sub(r'^(?:交接|交班|例会|早会)(?:时|上)(?:要|得)(?:讲|说|提|报)(?=最近|最新|这次|这单)', '', q)
     q = _COMPARISON_LEAD.sub(r'\1, ', q)

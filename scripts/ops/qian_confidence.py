@@ -2,9 +2,9 @@
 from dataclasses import dataclass
 from typing import Optional
 
-from qian_board import ReadCandidate, agreement_read, state_read
-from qian_context import focus_read
-from qian_evidence import candidate_allowed, conversational_read, unknown_argument
+from qian_board import ReadCandidate, agreement_read, normalise_read, state_read
+from qian_context import focus_read, reporting_read
+from qian_evidence import candidate_allowed, complete_read, conversational_read, unknown_argument
 from qian_models import model_letters
 from qian_read_scope import out_of_scope
 from qian_semantics import board_task, decode
@@ -55,8 +55,16 @@ class Resolver:
                 if (self.lexicon and result.source in ('insufficient', 'argument')
                         and vote.intent != 'clarify' and local in (None, vote.intent)):
                     candidate = agreement_read(question, self.lexicon)
-                    # State reads retain their own, stronger review gate.
-                    if candidate == vote.intent and not state_read(question, self.lexicon):
+                    # A purchase status can specify a complete exception list.
+                    # To reconsider it, require all words to be accounted for
+                    # and both a buyer and a negative predicate of one kind.
+                    purchase = (candidate == vote.intent
+                                and candidate in ('unanswered_purchases', 'unfinished_purchases')
+                                and result.source == 'insufficient'
+                                and match.intent == candidate and match.similarity >= .90
+                                and vote.support >= .50 and vote.margin >= .20
+                                and complete_read(reporting_read(normalise_read(question)), self.lexicon) == candidate)
+                    if candidate == vote.intent and (purchase or not state_read(question, self.lexicon)):
                         result = self._agreement(candidate, match, vote)
                     else:
                         candidate = None
