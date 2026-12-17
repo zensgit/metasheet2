@@ -87,7 +87,7 @@
                   type="button"
                   :data-testid="`notification-revoke-${index}`"
                   :disabled="pendingWrite || loading"
-                  @click="openRevoke(endpoint)"
+                  @click="openRevoke(endpoint, $event)"
                 >
                   {{ t.revoke }}
                 </button>
@@ -96,7 +96,7 @@
                   :data-testid="`notification-test-${index}`"
                   :disabled="pendingWrite || loading || !canTestEndpoint(endpoint)"
                   :aria-describedby="testSendDescribedBy(endpoint, index)"
-                  @click="openTest(endpoint)"
+                  @click="openTest(endpoint, $event)"
                 >
                   {{ t.testSend }}
                 </button>
@@ -731,8 +731,8 @@ function effectiveText(topic: NotificationTopic): string {
   return `${t.value.effectiveNotNow}${t.value.effectiveReasonSeparator}${notificationReason(topic.applies.reason, t.value)}`
 }
 
-function rememberFocus(): void {
-  focusBeforeDialog = document.activeElement instanceof HTMLElement ? document.activeElement : null
+function rememberFocus(event: MouseEvent): void {
+  focusBeforeDialog = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null
 }
 
 function restoreFocus(): void {
@@ -741,16 +741,16 @@ function restoreFocus(): void {
   if (target?.isConnected) target.focus()
 }
 
-function openRevoke(endpoint: NotificationEndpoint): void {
+function openRevoke(endpoint: NotificationEndpoint, event: MouseEvent): void {
   if (pendingWrite.value || !syncSession()) return
-  rememberFocus()
+  rememberFocus(event)
   dialog.value = { kind: 'revoke', endpoint }
   void nextTick(() => dialogElement.value?.querySelector<HTMLButtonElement>('[data-testid="notification-dialog-cancel"]')?.focus())
 }
 
-function openTest(endpoint: NotificationEndpoint): void {
+function openTest(endpoint: NotificationEndpoint, event: MouseEvent): void {
   if (pendingWrite.value || !syncSession() || !canTestEndpoint(endpoint)) return
-  rememberFocus()
+  rememberFocus(event)
   dialog.value = { kind: 'test', endpoint }
   void nextTick(() => dialogElement.value?.querySelector<HTMLButtonElement>('[data-testid="notification-dialog-cancel"]')?.focus())
 }
@@ -956,6 +956,11 @@ defineExpose({ loadState, loading, endpoints, topics, drafts, pendingWrite, acti
 
 .notification-card__title {
   flex-wrap: wrap;
+}
+
+.notification-card__title strong,
+.notification-dialog p {
+  overflow-wrap: anywhere;
 }
 
 .notification-card__title strong {

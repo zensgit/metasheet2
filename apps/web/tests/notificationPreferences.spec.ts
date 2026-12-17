@@ -1316,6 +1316,33 @@ describe('notification state, errors, and accessibility', () => {
     expect(result.scrollIntoView).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['revoke', 'cancel'],
+    ['revoke', 'Escape'],
+    ['test', 'cancel'],
+    ['test', 'Escape'],
+  ])('returns focus to the %s trigger after %s when a tap did not focus it', async (action, dismissal) => {
+    if (action === 'test') {
+      h_.endpointsReply.mockReturnValue(response(200, endpointsListing({ delivery: { enabled: true, testSendAvailable: true, reason: null } })))
+    }
+    const el = await mountView()
+    const trigger = must(el, `notification-${action}-0`)
+    must(el, 'notification-refresh').focus()
+    trigger.click()
+    await flush()
+    const cancel = must(el, 'notification-dialog-cancel')
+    expect(document.activeElement).toBe(cancel)
+    if (dismissal === 'Escape') {
+      cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    } else {
+      cancel.click()
+    }
+    await flush()
+    expect(shown(el, `notification-${action}-dialog`)).toBeNull()
+    expect(writeCalls()).toHaveLength(0)
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it.each(['test', 'revoke'] as const)('moves focus to the persistent result after confirming %s', async (action) => {
     const reply = deferred<Response>()
     if (action === 'test') {
