@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 // Application sources and the exact migration delta from the published R88 v15 package.
-export const FROZEN_COMMIT = 'c83eaee65cc51f7dc252f3f9f8f6dbd6579a3bf1'
+export const FROZEN_COMMIT = '24295c9a0e2873dfe37945b833eeda8ac1c1b050'
 export const V15_COMMIT = 'b4e7855108d9dbdb431c9992d7c4c944d2da9d92'
 export const V15_ZIP_SHA256 = '3dbff22c21c50cdb8f11d6489b895f42a7db77f01d0d465ab87ad93e1c955b40'
 export const MIGRATIONS_NOT_RUN = Object.freeze([
@@ -30,6 +30,21 @@ export const MIGRATIONS_NOT_RUN = Object.freeze([
   'zzzz20261215154000_create_elearning_private_grade_tables',
   'zzzz20261216150000_create_elearning_grade_table_members',
 ])
+
+// Keep the build and the installed 4c check aligned with the published batch release.
+export function checkBatchAuthorization(marker, contains) {
+  const batchWeb = [
+    'sp-batch-review', 'sp-batch-final', 'sp-batch-confirm', 'sp-batch-send-list', 'sp-target-send-approved',
+  ].every(marker)
+  const batchBackend = [
+    ['routes/integration-yida-owner.js', "Object.hasOwn(input, 'rowPayloadDigest')"],
+    ['integration/yida-send-approval-service.js', 'assertPreviewAvailable'],
+    ['integration/yida-send-approval-service.js', 'row_payload_digest'],
+    ['integration/yida-send-approval-service.js', 'business_key_digest'],
+    ['integration/yida-target-settings.js', 'requireManaged'],
+  ].every(([file, key]) => contains('packages/core-backend/dist/src/' + file, key))
+  return { batchWeb, batchBackend }
+}
 
 // The previous files are authenticated independently of the new manifest. In
 // particular, an interrupted install or a later hotfix must not become a backup.

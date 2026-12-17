@@ -181,8 +181,14 @@ async function run() {
   const src = 'packages/core-backend/dist/src/'
   verdict('4a', marker('sp-yida-reuse-save') && contains(src + 'routes/integration-yida-owner.js', '/connections/from-initialized'),
     '#7260 旧连接复用界面和后端入口')
+  failedStep = '4b'
   verdict('4b', marker('sp-target-send-approved') && contains(src + 'integration/yida-target-settings.js', 'createYidaTargetSettings'),
     '#7261 目标设置和发送已授权项入口')
+  failedStep = '4c'
+  const { checkBatchAuthorization } = await import('./r88-yida-upgrade-contract.mjs')
+  const { batchWeb, batchBackend } = checkBatchAuthorization(marker, contains)
+  checks.batchAuthorization = { batchWeb, batchBackend }
+  verdict('4c', batchWeb && batchBackend, '#7282 批量核对、确认授权、独立发送及后端逐项校验入口')
 }
 
 try {
