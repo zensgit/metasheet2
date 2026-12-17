@@ -8,7 +8,6 @@ import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnection
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
-import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../integration/yida-owner-http-observation'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
 import {
   parseYidaSheetSourceInput, readYidaSheetSourceRows, yidaSheetSourceErrorCode, type YidaSheetSourceBinding,
@@ -131,7 +130,7 @@ function record(value: unknown, keys: readonly string[], optional: readonly stri
 }
 function literalId(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail()
+    || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail()
   return value
 }
 // Pasted credential text (appKey/appSecret/systemToken/userId). The connection test exchanges it and L4
@@ -425,7 +424,7 @@ function formReadView(value: unknown, includeRejection: boolean) {
     if (Object.hasOwn(field, 'required') && field.required !== true) fail()
     if (typeof field.fieldId !== 'string' || !YIDA_FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !YIDA_COMPONENT.test(field.componentName)
-      || typeof field.label !== 'string' || field.label.length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(field.label)
+      || typeof field.label !== 'string' || field.label.length > 256 || /\p{Cc}/u.test(field.label)
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !YIDA_FIELD_ID.test(field.parentId)))) fail()
     seen.add(field.fieldId)
     return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId,
@@ -696,10 +695,14 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   }))
   router.post('/approvals', route(201, async (req, owner) => {
     const multi = multiTargetEnabled()
-    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'], multi ? ['ttlMs', 'targetRef'] : ['ttlMs'])
+    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
+      multi ? ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'] : ['ttlMs'])
     if (input.acknowledgeOnce !== true) fail()
+    const reviewed = Object.hasOwn(input, 'planDigest') || Object.hasOwn(input, 'rowPayloadDigest')
+    if (reviewed && !Object.hasOwn(input, 'targetRef')) fail()
     const result = await port.approve(owner, { operationId: id(input.operationId), rowKey: id(input.rowKey),
       confirmationId: id(input.confirmationId), ...(Object.hasOwn(input, 'ttlMs') ? { ttlMs: integer(input.ttlMs, 1, 900000) } : {}),
+      ...(reviewed ? { planDigest: digest(input.planDigest), rowPayloadDigest: digest(input.rowPayloadDigest) } : {}),
       ...(Object.hasOwn(input, 'targetRef') ? { targetRef: id(input.targetRef) } : {}) })
     return dto(() => metadata(result, true))
   }))

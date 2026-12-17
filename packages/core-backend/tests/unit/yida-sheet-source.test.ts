@@ -229,6 +229,15 @@ describe('YiDa sheet/view source (Y2)', () => {
       async loadRecords() { throw new Error('unexpected full scan') },
     }, 'rec_1', 1)
   }
+  it('a missing or unreadable selected row gets one denial, distinct from a readable filtered row', async () => {
+    const input = source({ columns: columns.filter(c => c.fieldId !== 'fld_line') })
+    for (const records of [[], [record('rec_1', 'SYN-L1', 6)]]) {
+      const { dependencies } = registered({ readableRecords: [] })
+      expect(await code(readYidaSelectedRow(req, input, { ...dependencies, async loadRecord() { return records } }, 'rec_1', 1)))
+        .toBe('YIDA_SHEET_SOURCE_DENIED')
+    }
+    expect(await selected({ conditions: [{ ...visible, value: 'closed' }] })).toBeNull()
+  })
   it('managed views reject dropped conditions, incompatible operators and unreadable filter-only columns', async () => {
     for (const filter of [{}, { conditions: [] }, viewFilter, { conditions: [viewFilter, { fieldId: 'fld_qty', operator: 'between', value: [5, 7] }] }]) {
       const result = await selected(filter)

@@ -102,8 +102,27 @@ if ! ready "$FE_BASE_URL"; then
   (
     cd apps/web
     export VITE_API_URL="$API_BASE_URL"
-    exec node node_modules/vite/bin/vite.js --host "$(node -p 'new URL(process.env.FE_BASE_URL).hostname.replace(/[\[\]]/g,"")')" \
-      --port "${FE_BASE_URL##*:}" --strictPort
+    if [[ "$browser" != chromium ]]; then
+      exec node node_modules/vite/bin/vite.js --host "$(node -p 'new URL(process.env.FE_BASE_URL).hostname.replace(/[\[\]]/g,"")')" \
+        --port "${FE_BASE_URL##*:}" --strictPort
+    fi
+    # Chromium can reload on reconnect during offline tests. Vite 5 keeps its
+    # development socket open even with HMR disabled.
+    exec node --input-type=module <<'JS'
+import { createServer } from 'vite'
+
+const url = new URL(process.env.FE_BASE_URL)
+const server = await createServer({
+  server: {
+    host: url.hostname.replace(/[\[\]]/g, ''),
+    port: Number(url.port),
+    strictPort: true,
+    hmr: false,
+    ws: false,
+  },
+})
+await server.listen()
+JS
   ) > "$out/web.log" 2>&1 &
   web_pid=$!
   wait_for "$FE_BASE_URL" "$web_pid" Web

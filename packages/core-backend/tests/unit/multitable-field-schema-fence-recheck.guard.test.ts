@@ -43,7 +43,7 @@
  */
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   checkHelperBeforeFirstWrite,
@@ -55,6 +55,9 @@ import {
   type CensusSource,
   type FenceHolder,
 } from '../utils/fence-holder-census'
+
+// Let Vitest process pending result messages between synchronous full-tree scans.
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)))
 
 const SRC = join(__dirname, '..', '..', 'src')
 

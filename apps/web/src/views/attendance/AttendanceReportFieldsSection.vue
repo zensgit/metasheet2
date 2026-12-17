@@ -1252,6 +1252,7 @@ import { computed, ref, watch } from 'vue'
 import { apiFetch as sendApiFetch } from '../../utils/api'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
 import { readErrorMessage } from '../../utils/error'
+import { attendanceTimezoneErrorMessage } from './attendanceTimezoneError'
 
 type TranslateFn = (en: string, zh: string) => string
 type ReportFieldStatusFilter = 'all' | 'configured' | 'formula' | 'formula_error' | 'disabled' | 'hidden'
@@ -1552,15 +1553,24 @@ async function applyCleaningProposal(): Promise<void> {
     })
     const payload = await response.json()
     if (cleaningReview.value !== review) return
-    if (!response.ok || payload?.ok !== true) throw new Error('CLEANING_APPLY_FAILED')
+    if (!response.ok || payload?.ok !== true) {
+      const failure = new Error('CLEANING_APPLY_FAILED') as Error & { code?: string }
+      const serverCode = payload?.error?.code
+      if (typeof serverCode === 'string' && serverCode.trim()) failure.code = serverCode
+      throw failure
+    }
     if (payload.data?.cleaningState === 'consumed') {
       cleaningRows.value = cleaningRows.value.filter(item => item.id !== row.id)
       cleaningMessage.value = tr('Attendance updated; proposal consumed.', '考勤已更新，建议已处理。')
     } else if (payload.data?.cleaningState === 'applied_pending_cleanup') {
       cleaningMessage.value = tr('Attendance updated; proposal cleanup pending. Reload and retry as the original reviewer.', '考勤已更新，建议清理待重试。请由原审阅人重载后重试。')
     } else throw new Error('CLEANING_OUTCOME_UNKNOWN')
-  } catch {
-    if (sessionGuard.isCurrent() && cleaningReview.value === review) cleaningMessage.value = tr('Correction not confirmed. Reload to check permissions, source changes or a pending cleanup before retrying.', '未确认更正结果。请重载检查权限、数据变化或待清理状态后再重试。')
+  } catch (error) {
+    if (sessionGuard.isCurrent() && cleaningReview.value === review) {
+      const code = (error as { code?: unknown } | null)?.code
+      cleaningMessage.value = attendanceTimezoneErrorMessage(code, tr)
+        ?? tr('Correction not confirmed. Reload to check permissions, source changes or a pending cleanup before retrying.', '未确认更正结果。请重载检查权限、数据变化或待清理状态后再重试。')
+    }
   } finally {
     if (sessionGuard.isCurrent()) cleaningSelected.value = null
     cleaningBusy.value = false
