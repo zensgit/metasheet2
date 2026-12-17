@@ -212,7 +212,7 @@ export type YidaTargetSettings = ReturnType<typeof createYidaTargetSettings>
 // draft must not attach a newer configuration to an older operation. Generic draft calls cannot
 // bypass an existing managed sheet/target pair by omitting the operation association.
 export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: string, operationId: string,
-  binding?: { sheetId: string; recordId: string } | null): Promise<boolean> {
+  binding?: { sheetId: string; recordId: string } | null, requireManaged = false, beforeRecord?: () => Promise<void>): Promise<boolean> {
   const scope = [actor.tenantId, actor.actorId, targetRef]
   const result = await trx.query(`SELECT o.sheet_id,o.record_id,o.source_digest,o.version,s.enabled,
       s.version AS current_version,s.definition->>'viewId' AS view_id
@@ -221,6 +221,7 @@ export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: 
     WHERE o.tenant_id=$1 AND o.owner_id=$2 AND o.target_ref=$3 AND o.operation_id=$4 FOR SHARE OF s,o`,
   [...scope, operationId])
   if (!result.rows.length) {
+    if (requireManaged) return false
     if (!binding) return true
     const managed = await trx.query(`SELECT 1 FROM public.integration_yida_target_settings
       WHERE tenant_id=$1 AND owner_id=$2 AND target_ref=$3 AND sheet_id=$4 FOR SHARE`, [...scope, binding.sheetId])
@@ -229,9 +230,6 @@ export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: 
   const row = result.rows[0]
   if (result.rows.length !== 1 || row.enabled !== true || row.version !== row.current_version || binding === null
     || (binding && (row.sheet_id !== binding.sheetId || row.record_id !== binding.recordId))) return false
-  const values = await trx.query('SELECT data FROM public.meta_records WHERE sheet_id=$1 AND id=$2 FOR SHARE',
-    [row.sheet_id, row.record_id])
-  if (values.rows.length !== 1) return false
   let filter: unknown = null
   if (row.view_id !== null) {
     const view = await trx.query('SELECT filter_info FROM public.meta_views WHERE sheet_id=$1 AND id=$2 FOR SHARE',
@@ -241,5 +239,10 @@ export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: 
     // and malformed stored values must never be normalized into a broader filter here.
     filter = view.rows[0].filter_info ?? {}
   }
-  return row.source_digest === selectedSourceDigest(values.rows[0].data, filter)
+  // Approval paths take the D21 sheet-version and record locks here, after the
+  // filter has been locked. Draft association still validates its own snapshot.
+  await beforeRecord?.()
+  const values = await trx.query('SELECT data FROM public.meta_records WHERE sheet_id=$1 AND id=$2 FOR SHARE',
+    [row.sheet_id, row.record_id])
+  return values.rows.length === 1 && row.source_digest === selectedSourceDigest(values.rows[0].data, filter)
 }

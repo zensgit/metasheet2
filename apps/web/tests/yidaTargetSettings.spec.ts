@@ -52,6 +52,15 @@ describe('#7251 owner settings client', () => {
     client = createYidaOwnerClient()
   })
   afterEach(() => { client.dispose(); vi.unstubAllGlobals() })
+  it('requires both preview digests and an explicit target when binding approvals', () => {
+    const command = { operationId: id(21), rowKey: id(31), confirmationId: id(67), acknowledgeOnce: true }
+    const planDigest = 'a'.repeat(64), rowPayloadDigest = 'b'.repeat(64), targetRef = id(1)
+    for (const partial of [{ planDigest }, { targetRef, planDigest }, { targetRef, rowPayloadDigest },
+      { planDigest, rowPayloadDigest }, { targetRef, planDigest, rowPayloadDigest: 'bad' }]) {
+      expect(() => client.approve({ ...command, ...partial } as never)).toThrow('YIDA_OWNER_INPUT_INVALID')
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
   it('registers a new slot once using only the saved connection and a synthetic draft', async () => {
     const commandId = id(72)
     fetchSpy.mockResolvedValueOnce(ok(list([1, 2], { commandId, slot: 2, targetRef: id(2), draft: draft(2) }), 201))

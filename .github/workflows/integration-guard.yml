@@ -245,6 +245,7 @@ on:
     branches: [main]
     paths:
       - 'apps/web/scripts/run-required-web-tests.tokens'
+      - 'apps/web/src/composables/useYidaTargetDelivery.ts'
       - 'apps/web/src/services/integration/yidaInitialization.ts'
       - 'apps/web/src/services/integration/yidaMappingCheck.ts'
       - 'apps/web/src/services/integration/yidaOwner.ts'

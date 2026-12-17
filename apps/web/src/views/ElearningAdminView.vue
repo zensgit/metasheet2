@@ -30,6 +30,8 @@
       @change="changeSessionOrg"
     />
 
+    <ElearningGradebookSection v-if="gradebookEnabled && !sessionOrgStale" />
+
     <!-- F11: the legacy video-course form only renders once the capabilities response says
          this deployment has video (MEDIA); a no-video deployment gets a notice instead. -->
     <p
@@ -283,7 +285,7 @@
 
     <ElearningCreditAdminSection v-if="incentiveEnabled" />
 
-    <ElearningAnalyticsAdminSection v-if="analyticsEnabled" />
+    <ElearningAnalyticsAdminSection v-if="analyticsEnabled && !sessionOrgStale" />
 
     <ElearningAnalyticsPeriodSection v-if="analyticsEnabled" />
 
@@ -324,6 +326,8 @@ import {
   type ElearningQuestionType,
 } from '../services/elearning'
 import ElearningAssessmentAdminSection from './ElearningAssessmentAdminSection.vue'
+import ElearningGradebookSection from './ElearningGradebookSection.vue'
+import { isElearningAssessmentAdminReady } from '../services/elearningAssessmentAdmin'
 import ElearningAnalyticsAdminSection from './ElearningAnalyticsAdminSection.vue'
 import ElearningAnalyticsPeriodSection from './ElearningAnalyticsPeriodSection.vue'
 import ElearningContentAdminSection from './ElearningContentAdminSection.vue'
@@ -397,6 +401,7 @@ const ready = ref(false)
 const incentiveEnabled = ref(false)
 const analyticsEnabled = ref(false)
 const contentEnabled = ref(false)
+const gradebookEnabled = ref(false)
 const assignmentEnabled = ref(false)
 const practiceEnabled = ref(false)
 // F11: null until GET /api/elearning/capabilities answers (and again after it fails), then the
@@ -593,6 +598,7 @@ async function ensureV01Ready(): Promise<void> {
   const capabilities = await getElearningCapabilities(draftSession.fetch)
   if (!draftSession.isCurrent()) return
   contentEnabled.value = isElearningContentReady(capabilities)
+  gradebookEnabled.value = isElearningAssessmentAdminReady(capabilities)
   assignmentEnabled.value = capabilities.enabled === true
     && capabilities.capabilities.assignment === true
   incentiveEnabled.value = capabilities.enabled === true

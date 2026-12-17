@@ -10102,6 +10102,226 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ElearningExamReviewQuestion'
+    ElearningGradebookCourses:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [courseVersionId, title, version, attemptCount, privateTableId]
+            properties:
+              courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+              title: { type: string }
+              version: { type: integer, minimum: 1 }
+              attemptCount: { type: integer, minimum: 1 }
+              privateTableId:
+                type: string
+                format: uuid
+                nullable: true
+                description: The authenticated actor's private table for this version, or null.
+        revocable:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [courseVersionId, title, version, privateTableId]
+            properties:
+              courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+              title: { type: string }
+              version: { type: integer, minimum: 1 }
+              privateTableId: { $ref: '#/components/schemas/ElearningUuid' }
+    ElearningGradebookResult:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          $ref: '#/components/schemas/ElearningGradebookItems'
+    ElearningPrivateGradebookReference:
+      type: object
+      additionalProperties: false
+      required: [tableId]
+      properties:
+        tableId: { $ref: '#/components/schemas/ElearningUuid' }
+    ElearningGradebookItems:
+      type: array
+      maxItems: 5000
+      items:
+        type: object
+        additionalProperties: false
+        description: |
+          A submitted attempt. While awaiting manual grading, manualScore,
+          earnedScore, paperMaxScore and passed are null. After grading,
+          earnedScore is the sum of autoScore and manualScore.
+        required: [learnerName, examTitle, attemptNo, submittedAt, autoScore, manualScore, earnedScore, paperMaxScore, status, passed]
+        properties: &elearningGradebookRowFields
+          learnerName: { type: string }
+          examTitle: { type: string }
+          attemptNo: { type: integer, minimum: 1 }
+          submittedAt: { type: string, format: date-time }
+          autoScore: { type: number, minimum: 0 }
+          manualScore: { type: number, minimum: 0, nullable: true }
+          earnedScore: { type: number, minimum: 0, nullable: true }
+          paperMaxScore: { type: number, minimum: 0, nullable: true }
+          status: { type: string, enum: [graded, awaiting_manual] }
+          passed: { type: boolean, nullable: true }
+    ElearningPrivateGradebookCell:
+      description: A text or numeric value, or null for a blank cell.
+      oneOf:
+        - { type: string, maxLength: 500, nullable: true }
+        - { type: number }
+    ElearningPrivateGradebookColumn:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [id, name, type]
+          properties:
+            id: { $ref: '#/components/schemas/ElearningUuid' }
+            name: &gradeColumnName { type: string, minLength: 1, maxLength: 40 }
+            type: &gradeDataType { type: string, enum: [text, number] }
+        - type: object
+          additionalProperties: false
+          required: [id, name, type, expression]
+          properties:
+            id: { $ref: '#/components/schemas/ElearningUuid' }
+            name: *gradeColumnName
+            type: &gradeFormulaType { type: string, enum: [formula] }
+            expression: &gradeFormulaExpression { type: string, minLength: 1, maxLength: 300 }
+    ElearningPrivateGradebookResult:
+      type: object
+      additionalProperties: false
+      required: [courseVersionId, revision, columns, items]
+      properties:
+        courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+        revision: { type: integer, minimum: 0 }
+        columns:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/ElearningPrivateGradebookColumn' }
+        items:
+          type: array
+          maxItems: 5000
+          items:
+            type: object
+            additionalProperties: false
+            required: [learnerName, examTitle, attemptNo, submittedAt, autoScore, manualScore, earnedScore, paperMaxScore, status, passed, attemptId, cells]
+            properties:
+              <<: *elearningGradebookRowFields
+              attemptId: { $ref: '#/components/schemas/ElearningUuid' }
+              cells:
+                type: object
+                maxProperties: 20
+                additionalProperties: { $ref: '#/components/schemas/ElearningPrivateGradebookCell' }
+    ElearningPrivateGradebookChange:
+      description: |
+        Use the revision returned by the last read or edit. Column names must be
+        unique after trimming and case folding. Reserved names, braces and control
+        characters are invalid. Formulas allow arithmetic (+, -, *, /) and parentheses.
+        Reference at least one numeric field in braces. Valid fields are earnedScore,
+        paperMaxScore, autoScore, manualScore, attemptNo and number column UUIDs from
+        this table. Missing operands and division by zero produce an empty result.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [revision, op, name, type]
+          properties:
+            revision: &gradeRevision { type: integer, minimum: 0, maximum: 2147483646 }
+            op: { type: string, enum: [addColumn] }
+            name: *gradeColumnName
+            type: *gradeDataType
+        - type: object
+          additionalProperties: false
+          required: [revision, op, name, type, expression]
+          properties:
+            revision: *gradeRevision
+            op: { type: string, enum: [addColumn] }
+            name: *gradeColumnName
+            type: *gradeFormulaType
+            expression: *gradeFormulaExpression
+        - &gradeCellChange
+          type: object
+          additionalProperties: false
+          required: [revision, op, attemptId, columnId, value]
+          properties:
+            revision: *gradeRevision
+            op: { type: string, enum: [setCell] }
+            attemptId: { $ref: '#/components/schemas/ElearningUuid' }
+            columnId: { $ref: '#/components/schemas/ElearningUuid' }
+            value:
+              oneOf:
+                - { type: string, maxLength: 500, nullable: true, pattern: '^[^\x00]*$' }
+                - { type: number, minimum: -9007199254740991, maximum: 9007199254740991 }
+        - type: object
+          additionalProperties: false
+          required: [revision, op, columnId]
+          properties:
+            revision: *gradeRevision
+            op: { type: string, enum: [removeColumn] }
+            columnId: { $ref: '#/components/schemas/ElearningUuid' }
+    ElearningGradeTableMemberChange:
+      type: object
+      additionalProperties: false
+      required: [revision, userId, role]
+      properties:
+        revision: *gradeRevision
+        userId: &gradeMemberId { type: string, minLength: 1, maxLength: 256 }
+        role: { type: string, enum: [viewer, editor, revoke] }
+    ElearningGradeTableMembers:
+      type: object
+      additionalProperties: false
+      required: [revision, members]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        members:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [userId, name, role]
+            properties:
+              userId: *gradeMemberId
+              name: { type: string, minLength: 1 }
+              department: { type: string, minLength: 1 }
+              role: &gradeMemberRole { type: string, enum: [viewer, editor] }
+    ElearningSharedGradeTables:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [tableId, courseVersionId, title, version, ownerName, role]
+            properties:
+              tableId: { $ref: '#/components/schemas/ElearningUuid' }
+              courseVersionId: { $ref: '#/components/schemas/ElearningUuid' }
+              title: { type: string, minLength: 1 }
+              version: { type: integer, minimum: 1 }
+              ownerName: { type: string, minLength: 1 }
+              role: *gradeMemberRole
+    ElearningSharedGradeTable:
+      type: object
+      additionalProperties: false
+      required: [role, table]
+      properties:
+        role: *gradeMemberRole
+        table: { $ref: '#/components/schemas/ElearningPrivateGradebookResult' }
+    ElearningSharedGradeCellChange: *gradeCellChange
+    ElearningDailyProjectionResult:
+      type: object
+      additionalProperties: false
+      required: [outcome, baseId, sheetId, suppressed]
+      properties:
+        outcome: { type: string, enum: [projected, noop] }
+        baseId: { type: string, pattern: '^base_el_stats_[a-f0-9]{32}$' }
+        sheetId: { type: string, pattern: '^sht_el_stats_[a-f0-9]{32}$' }
+        suppressed: { type: boolean }
     ElearningAnalyticsExportCreateRequest:
       type: object
       additionalProperties: false

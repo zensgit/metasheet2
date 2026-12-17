@@ -82,7 +82,8 @@ vi.mock('../src/multitable/components/MetaBusinessAssistantFollowUp.vue', () => 
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
   default: defineComponent({
     emits: ['selection-change'],
-    setup(_, { emit }) {
+    setup(_, { emit, expose }) {
+      expose({ displayedRecords: gridMock.displayedRecords })
       return () => h('button', {
         'data-stub-MetaGridTable': 'true',
         onClick: () => emit('selection-change', ['rec_1']),
@@ -163,6 +164,7 @@ function createWorkbenchMock() {
 function createGridMock() {
   return {
     fields: ref(fields), rows: ref([]), loading: ref(false),
+    displayedRecords: ref([]), rowsMatchQuery: ref(true),
     currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }),
     visibleFields: ref(fields), sortRules: ref([]), filterRules: ref([]),
@@ -272,13 +274,17 @@ describe('MultitableWorkbench #1672 / #1673', () => {
     try {
       workbenchMock.capabilities.value.stockPreparationRowHandoffs = true
       workbenchMock.client.listStockPrepHandoffs = vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: [] })
-      gridMock.rows.value = [{ id: 'rec_1', data: { fld_1: 'Material' } }]
+      gridMock.rows.value = [{ id: 'rec_1', version: 1, data: { fld_1: 'Material' } }]
+      gridMock.displayedRecords.value = [{ id: 'rec_1', version: 1 }]
       await mountWorkbench()
       const opener = () => container!.querySelector('[data-testid="sp-target-open"]')
       expect(opener()).toBeTruthy()
       container!.querySelector<HTMLButtonElement>('[data-stub-MetaGridTable]')!.click()
       await flushUi()
       expect(opener()?.textContent).toContain('已选 1 条')
+      gridMock.rowsMatchQuery.value = false
+      await flushUi()
+      expect(opener()?.textContent).not.toContain('已选')
       capsMock.canExport.value = false
       await flushUi()
       expect(opener()).toBeNull()

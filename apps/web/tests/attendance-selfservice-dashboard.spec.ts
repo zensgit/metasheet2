@@ -18,6 +18,28 @@ import { useLocale } from '../src/composables/useLocale'
 import { apiFetch } from '../src/utils/api'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from '../src/views/attendance/rulesMeContract'
 import { resolveMakeupPunchRequestStatusCopy } from '../src/views/attendance/makeupPunchRequestStatus'
+import { attendanceTimezoneErrorMessage } from '../src/views/attendance/attendanceTimezoneError'
+
+function missingDefaultRuleCopy(locale: string): string {
+  const copy = attendanceTimezoneErrorMessage(
+    'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+    (en, zh) => (locale === 'zh-CN' ? zh : en),
+  )
+  if (!copy) throw new Error('expected fixed copy for ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+  return copy
+}
+
+function expectMissingDefaultRuleBanner(root: HTMLElement, locale: string): void {
+  const copy = missingDefaultRuleCopy(locale)
+  const banner = root.querySelector<HTMLElement>('.attendance__status-block')
+  expect(banner, 'expected status banner').toBeTruthy()
+  expect(banner!.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+  expect(banner!.textContent).toContain('ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+  expect(banner!.textContent).toContain(locale === 'zh-CN' ? '代码:' : 'Code:')
+  expect(banner!.querySelector('button')).toBeNull()
+  expect(banner!.textContent).not.toContain('PRIVATE_SENTINEL')
+  expect(root.textContent).not.toContain('PRIVATE_SENTINEL')
+}
 
 const authMockState = vi.hoisted(() => ({
   currentUserId: 'swap-user-a',
@@ -1557,6 +1579,102 @@ describe('Attendance self-service dashboard', () => {
     expect(bodies).toHaveLength(1)
   })
 
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy on leave submit (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (String(input) === '/api/attendance/requests' && init?.method === 'POST') {
+          return jsonResponse(422, {
+            ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+          })
+        }
+        return baseMock(input, init)
+      })
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+      await flushUi()
+      const card = container!.querySelector<HTMLElement>('[data-attendance-leave-request-card]')!
+      setFormValue(card, '[data-leave-card-type]', 'leave-annual')
+      setFormValue(card, '[data-leave-card-start]', '2026-04-15T09:00')
+      setFormValue(card, '[data-leave-card-end]', '2026-04-15T11:00')
+      await flushUi()
+      const submit = card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!
+      expect(submit.disabled).toBe(false)
+      submit.click()
+      await flushUi()
+      expectMissingDefaultRuleBanner(container!, locale)
+      expect(container!.querySelector('.attendance__status-block')?.textContent).not.toContain(
+        locale === 'zh-CN' ? '重试提交申请' : 'Retry submit request',
+      )
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
+  // Helper codes with no classifyStatusError branch of their own. Excluded:
+  // ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED (the narrow banner) and
+  // ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT (its own branch).
+  // ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT has its own branch and is not a helper code.
+  it.each([
+    ['en', 'ATTENDANCE_TIMEZONE_DEFAULT_MISSING'],
+    ['en', 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_MIGRATION_REQUIRED'],
+    ['en', 'ATTENDANCE_TIMEZONE_DEFAULT_RECOVERY_SOURCE_AMBIGUOUS'],
+    ['en', 'ATTENDANCE_TIMEZONE_REPAIR_POSTURE_UNSUPPORTED'],
+    ['en', 'ATTENDANCE_TIMEZONE_INVALID_ZONE'],
+    ['en', 'ATTENDANCE_TIMEZONE_MULTIPLE_DEFAULTS'],
+    ['en', 'ATTENDANCE_TIMEZONE_INVALID_REVISION'],
+    ['en', 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_DEFAULT_MISSING'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_MIGRATION_REQUIRED'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_DEFAULT_RECOVERY_SOURCE_AMBIGUOUS'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_REPAIR_POSTURE_UNSUPPORTED'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_INVALID_ZONE'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_MULTIPLE_DEFAULTS'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_INVALID_REVISION'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED'],
+  ] as const)('keeps the leave-submit retry outside the narrow banner (%s, %s)', async (locale, code) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const copy = attendanceTimezoneErrorMessage(code, (en, zh) => (locale === 'zh-CN' ? zh : en))
+      if (!copy) throw new Error(`expected fixed copy for ${code}`)
+      const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (String(input) === '/api/attendance/requests' && init?.method === 'POST') {
+          return jsonResponse(422, { ok: false, error: { code, message: code } })
+        }
+        return baseMock(input, init)
+      })
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+      await flushUi()
+      const card = container!.querySelector<HTMLElement>('[data-attendance-leave-request-card]')!
+      setFormValue(card, '[data-leave-card-type]', 'leave-annual')
+      setFormValue(card, '[data-leave-card-start]', '2026-04-15T09:00')
+      setFormValue(card, '[data-leave-card-end]', '2026-04-15T11:00')
+      await flushUi()
+      const submit = card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!
+      expect(submit.disabled).toBe(false)
+      submit.click()
+      await flushUi()
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block')
+      expect(banner, 'expected status banner').toBeTruthy()
+      expect(banner!.textContent).not.toContain(copy)
+      expect(banner!.querySelector('button')?.textContent?.trim()).toBe(
+        locale === 'zh-CN' ? '重试提交申请' : 'Retry submit request',
+      )
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
   it('leave tile opens the dedicated leave card below 常用 and leaves the shared disclosure closed', async () => {
     app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
@@ -2482,6 +2600,76 @@ describe('Attendance self-service dashboard', () => {
     ])
   })
 
+  // The unidentified approve is refused with W4C0_OPERATION_ID_REQUIRED. The missing-default
+  // 422 is the identified command that follows, once the detail cursor is on the body.
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy when final approve fails while the approval center is off (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    try {
+      useLocale().setLocale(locale)
+      const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/api/attendance/requests?')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: {
+              items: [{
+                id: 'request-foreign-pending',
+                work_date: '2026-04-15',
+                request_type: 'leave',
+                requested_in_at: '2026-04-15T09:00:00+08:00',
+                requested_out_at: '2026-04-15T18:00:00+08:00',
+                reason: 'Foreign owner pending request',
+                status: 'pending',
+                user_id: 'other-admin-x',
+                metadata: {},
+              }],
+            },
+          })
+        }
+        if (url.includes('/api/attendance/requests/request-foreign-pending?')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: {
+              request: { id: 'request-foreign-pending', user_id: 'other-admin-x', status: 'pending' },
+              approvalCursor: { version: 2, node: 'attendance_request_step_0' },
+            },
+          })
+        }
+        if (url.includes('/api/attendance/requests/request-foreign-pending/approve')) {
+          return jsonResponse(422, {
+            ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+          })
+        }
+        return baseImpl(input, init)
+      })
+      negotiatedWrites('/api/attendance/requests/request-foreign-pending/approve', vi.mocked(apiFetch).getMockImplementation()!)
+
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-foreign-pending"]')
+      expect(row).toBeTruthy()
+      const approveLabel = locale === 'zh-CN' ? '批准' : 'Approve'
+      const approveButton = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
+        .find(candidate => candidate.textContent?.trim() === approveLabel)
+      expect(approveButton).toBeTruthy()
+      approveButton!.click()
+      await flushUi(12)
+      // A single flushUi(12) returns with the status block still unmounted. Four more
+      // cycles paint the live banner (measured: 0 blocks after 12, copy present after 16).
+      await flushUi(4)
+      expectMissingDefaultRuleBanner(container!, locale)
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block')
+      expect(banner, 'expected status banner').toBeTruthy()
+      expect(banner!.textContent).not.toContain(locale === 'zh-CN' ? '重载申请' : 'Reload requests')
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
   it('opens a focused approval request in the workbench while the approval center is off and exposes review actions', async () => {
     app = createApp(AttendanceView, {
       mode: 'overview',
@@ -3133,6 +3321,39 @@ describe('Attendance self-service dashboard', () => {
     expect(pageText).toContain('Code: PUNCH_TOO_SOON')
     expect(pageText).toContain('Minimum punch interval is enforced by policy. Retry after the interval.')
     expect(pageText).toContain('Retry refresh')
+  })
+
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy on punch (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/punch')) {
+          expect((init as RequestInit | undefined)?.method).toBe('POST')
+          return jsonResponse(422, {
+            ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+          })
+        }
+        if (!defaultImpl) return jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
+        return defaultImpl(input, init)
+      })
+
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      findButton(container!, locale === 'zh-CN' ? '下班打卡' : 'Check Out').click()
+      await flushUi(4)
+      expectMissingDefaultRuleBanner(container!, locale)
+      expect(container!.querySelector('.attendance__status-block')?.textContent).not.toContain(
+        locale === 'zh-CN' ? '重试刷新' : 'Retry refresh',
+      )
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
   })
 
   // PR2 review fix (Codex Blocking #1): the personal calendar must read a

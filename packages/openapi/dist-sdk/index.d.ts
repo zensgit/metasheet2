@@ -11769,6 +11769,235 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/elearning/admin/gradebook/courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List course versions with visible submitted attempts
+         * @description Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+         *     Counts only submitted attempts in the actor's current organization and management scope.
+         *     When sharing is enabled, revocable lists only this owner's tables with existing
+         *     grants and no visible submissions. These entries permit revocation only.
+         */
+        get: operations["listElearningGradebookCourses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read submitted scores for one course version
+         * @description Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+         *     Uses the current organization and management scope. More than 5000 matching attempts
+         *     returns 413 `too_many_rows` without a partial result.
+         */
+        get: operations["getElearningGradebook"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}/private-table": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or reopen the actor's private gradebook table
+         * @description Requires the assessment gates, `elearning:admin`, active membership and current
+         *     management scope. Repeating this request for the same organization, actor and course
+         *     version returns the same table identifier. The table stores its definition and
+         *     teacher-entered content. Scores come from the current source records.
+         *     There is no public sharing link or entry in the general multitable catalog.
+         */
+        post: operations["createElearningPrivateGradebookTable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/private-tables/{tableId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read current scores in the owner's private table
+         * @description Rechecks the assessment gates, `elearning:admin`, active membership, ownership and
+         *     management scope on each read. An unknown table or a table belonging to another
+         *     actor or organization returns 404, including for other administrators. Results
+         *     reflect the latest scores and are limited to 5000 attempts.
+         */
+        get: operations["getElearningPrivateGradebookTable"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit one private gradebook column or cell
+         * @description Requires the same capabilities, membership, ownership and scope as a read.
+         *     Source grades and formula results are read-only. Only text and number columns
+         *     accept cell edits for a currently visible attempt. Use null to clear a value.
+         *     Invalid requests return 400 invalid_input. A stale revision returns 409
+         *     revision_conflict. Invalid columns, duplicate names, invalid formulas, removing
+         *     a referenced column or exceeding 20 columns return 422 invalid_column.
+         */
+        patch: operations["patchElearningPrivateGradebookTable"];
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/private-tables/{tableId}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List collaborators on a teacher-owned grade table
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only the owner with `elearning:admin` in the current organization may inspect
+         *     grants. The revision is shared with edits to the same table.
+         *     Members may include a department attributable to this organization.
+         *     With no visible submissions the owner can still list and revoke grants.
+         */
+        get: operations["listElearningGradeTableMembers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Grant, change or revoke one grade table membership
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only the owner with `elearning:admin` may manage access. Grant viewer or editor
+         *     to an active member of the same organization. Use revoke to remove access.
+         *     Access covers the current and future visible submissions for this version.
+         *     Stale revisions return 409 and invalid recipients return 422.
+         */
+        patch: operations["changeElearningGradeTableMember"];
+        trace?: never;
+    };
+    "/api/elearning/grade-tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List grade tables shared with the current member
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only includes invitations for the authenticated member in the current organization.
+         *     The owner must retain access to the grades.
+         */
+        get: operations["listElearningSharedGradeTables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/grade-tables/{tableId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a grade table as an invited member
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     The authenticated member must hold a viewer or editor grant for this table.
+         *     Results follow the owner's authorized scope and include newly submitted attempts.
+         *     More than 5000 visible attempts returns 413 without a partial result.
+         */
+        get: operations["getElearningSharedGradeTable"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit one custom cell as an invited editor
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Editors may set or clear an existing text or number cell on a visible attempt.
+         *     Viewers cannot edit. Grades, formula results, column definitions and memberships
+         *     remain read-only for invitees. A stale table revision returns 409.
+         */
+        patch: operations["patchElearningSharedGradeCell"];
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download an audited gradebook workbook
+         * @description Rechecks the assessment gates, `elearning:admin`, active membership and management scope.
+         *     The workbook contains up to 5000 submitted attempts and omits answers and grading comments.
+         *     Larger exports return 413 `too_many_rows`. The service retains no workbook.
+         */
+        post: operations["exportElearningGradebook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/analytics/departments/{departmentId}/daily/{statsDate}/multitable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Synchronize a department daily aggregate to the managed multitable
+         * @description Requires enabled analytics and a global administrator with active membership in the
+         *     current organization. Reuses the existing daily projection and small-group suppression.
+         *     An unchanged daily aggregate is idempotent. No individual scores are projected.
+         */
+        post: operations["projectElearningDepartmentDailyStats"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/elearning/admin/analytics/export-availability": {
         parameters: {
             query?: never;
@@ -27274,6 +27503,165 @@ export interface components {
             passed: boolean;
             questions: components["schemas"]["ElearningExamReviewQuestion"][];
         };
+        ElearningGradebookCourses: {
+            items: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                attemptCount: number;
+                /**
+                 * Format: uuid
+                 * @description The authenticated actor's private table for this version, or null.
+                 */
+                privateTableId: string | null;
+            }[];
+            revocable?: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                privateTableId: components["schemas"]["ElearningUuid"];
+            }[];
+        };
+        ElearningGradebookResult: {
+            items: components["schemas"]["ElearningGradebookItems"];
+        };
+        ElearningPrivateGradebookReference: {
+            tableId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningGradebookItems: {
+            learnerName: string;
+            examTitle: string;
+            attemptNo: number;
+            /** Format: date-time */
+            submittedAt: string;
+            autoScore: number;
+            manualScore: number | null;
+            earnedScore: number | null;
+            paperMaxScore: number | null;
+            /** @enum {string} */
+            status: "graded" | "awaiting_manual";
+            passed: boolean | null;
+        }[];
+        /** @description A text or numeric value, or null for a blank cell. */
+        ElearningPrivateGradebookCell: (string | null) | number;
+        ElearningPrivateGradebookColumn: {
+            id: components["schemas"]["ElearningUuid"];
+            name: string;
+            /** @enum {string} */
+            type: "text" | "number";
+        } | {
+            id: components["schemas"]["ElearningUuid"];
+            name: string;
+            /** @enum {string} */
+            type: "formula";
+            expression: string;
+        };
+        ElearningPrivateGradebookResult: {
+            courseVersionId: components["schemas"]["ElearningUuid"];
+            revision: number;
+            columns: components["schemas"]["ElearningPrivateGradebookColumn"][];
+            items: {
+                learnerName: string;
+                examTitle: string;
+                attemptNo: number;
+                /** Format: date-time */
+                submittedAt: string;
+                autoScore: number;
+                manualScore: number | null;
+                earnedScore: number | null;
+                paperMaxScore: number | null;
+                /** @enum {string} */
+                status: "graded" | "awaiting_manual";
+                passed: boolean | null;
+                attemptId: components["schemas"]["ElearningUuid"];
+                cells: {
+                    [key: string]: components["schemas"]["ElearningPrivateGradebookCell"];
+                };
+            }[];
+        };
+        /**
+         * @description Use the revision returned by the last read or edit. Column names must be
+         *     unique after trimming and case folding. Reserved names, braces and control
+         *     characters are invalid. Formulas allow arithmetic (+, -, *, /) and parentheses.
+         *     Reference at least one numeric field in braces. Valid fields are earnedScore,
+         *     paperMaxScore, autoScore, manualScore, attemptNo and number column UUIDs from
+         *     this table. Missing operands and division by zero produce an empty result.
+         */
+        ElearningPrivateGradebookChange: {
+            revision: number;
+            /** @enum {string} */
+            op: "addColumn";
+            name: string;
+            /** @enum {string} */
+            type: "text" | "number";
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "addColumn";
+            name: string;
+            /** @enum {string} */
+            type: "formula";
+            expression: string;
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "setCell";
+            attemptId: components["schemas"]["ElearningUuid"];
+            columnId: components["schemas"]["ElearningUuid"];
+            value: (string | null) | number;
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "removeColumn";
+            columnId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningGradeTableMemberChange: {
+            revision: number;
+            userId: string;
+            /** @enum {string} */
+            role: "viewer" | "editor" | "revoke";
+        };
+        ElearningGradeTableMembers: {
+            revision: number;
+            members: {
+                userId: string;
+                name: string;
+                department?: string;
+                /** @enum {string} */
+                role: "viewer" | "editor";
+            }[];
+        };
+        ElearningSharedGradeTables: {
+            items: {
+                tableId: components["schemas"]["ElearningUuid"];
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                ownerName: string;
+                /** @enum {string} */
+                role: "viewer" | "editor";
+            }[];
+        };
+        ElearningSharedGradeTable: {
+            /** @enum {string} */
+            role: "viewer" | "editor";
+            table: components["schemas"]["ElearningPrivateGradebookResult"];
+        };
+        ElearningSharedGradeCellChange: {
+            revision: number;
+            /** @enum {string} */
+            op: "setCell";
+            attemptId: components["schemas"]["ElearningUuid"];
+            columnId: components["schemas"]["ElearningUuid"];
+            value: (string | null) | number;
+        };
+        ElearningDailyProjectionResult: {
+            /** @enum {string} */
+            outcome: "projected" | "noop";
+            baseId: string;
+            sheetId: string;
+            suppressed: boolean;
+        };
         ElearningAnalyticsExportCreateRequest: {
             requestId: components["schemas"]["ElearningUuid"];
             departmentId: components["schemas"]["ElearningUuid"];
@@ -32059,6 +32447,358 @@ export interface operations {
             /** @description internal_error */
             500: components["responses"]["ElearningError"];
             /** @description unavailable */
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningGradebookCourses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Course versions and scoped attempt counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradebookCourses"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningGradebook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One row per visible attempt, newest submission first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    createElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newly created or existing private table reference. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookReference"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current revision, private column definitions and visible attempts with cells keyed by column UUID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    patchElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningPrivateGradebookChange"];
+            };
+        };
+        responses: {
+            /** @description Updated private table with its new revision and recalculated cells. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            422: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningGradeTableMembers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current grants without email addresses or grade data. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradeTableMembers"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    changeElearningGradeTableMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningGradeTableMemberChange"];
+            };
+        };
+        responses: {
+            /** @description Membership list and table revision after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradeTableMembers"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            422: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningSharedGradeTables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accessible table references and granted roles without learner data. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTables"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningSharedGradeTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Granted role, table revision and visible rows. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTable"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    patchElearningSharedGradeCell: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningSharedGradeCellChange"];
+            };
+        };
+        responses: {
+            /** @description Current editor role and updated table with recalculated results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTable"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    exportElearningGradebook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description XLSX attachment for the selected course version. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    projectElearningDepartmentDailyStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                departmentId: components["schemas"]["ElearningUuid"];
+                statsDate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningEmptyObject"];
+            };
+        };
+        responses: {
+            /** @description Projection status and destination identifiers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningDailyProjectionResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
         };
     };

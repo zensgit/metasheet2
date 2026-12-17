@@ -21,6 +21,7 @@ on:
     paths:
       - 'apps/web/src/services/elearning.ts'
       - 'apps/web/src/services/elearningAnalytics.ts'
+      - 'apps/web/src/services/elearningGradebook.ts'
       - 'apps/web/src/services/elearningContent.ts'
       - 'apps/web/src/services/elearningCredit.ts'
       - 'apps/web/src/services/elearningCertificate.ts'
@@ -29,6 +30,14 @@ on:
       - 'apps/web/src/services/elearningPortal.ts'
       - 'apps/web/src/services/elearningPractice.ts'
       - 'apps/web/src/views/ElearningAdminView.vue'
+      - 'apps/web/src/views/ElearningGradebookSection.vue'
+      - 'apps/web/src/views/ElearningPrivateGradeTable.vue'
+      - 'apps/web/src/views/ElearningGradeColumns.vue'
+      - 'apps/web/src/views/ElearningGradeMembers.vue'
+      - 'apps/web/src/views/ElearningSharedGradeTable.vue'
+      - 'apps/web/src/views/MultitableHomeView.vue'
+      - 'apps/web/src/multitable/components/MetaGridTable.vue'
+      - 'apps/web/src/multitable/utils/yjs-text-eligibility.ts'
       - 'apps/web/src/views/ElearningAnalyticsAdminSection.vue'
       - 'apps/web/src/views/ElearningAnalyticsPeriodSection.vue'
       - 'apps/web/src/views/ElearningContentAdminSection.vue'
@@ -60,6 +69,8 @@ on:
       - 'apps/web/src/views/ElearningAppInstallationSection.vue'
       - 'apps/web/src/views/MyAppsLandingView.vue'
       - 'apps/web/src/views/PlatformAppShellView.vue'
+      - 'apps/web/tests/elearning-gradebook.spec.ts'
+      - 'apps/web/tests/elearning-shared-grade-table.spec.ts'
       - 'apps/web/tests/elearning-analytics-admin.spec.ts'
       - 'apps/web/tests/elearning-analytics-client.spec.ts'
       - 'apps/web/tests/elearning-analytics-period.spec.ts'
@@ -136,6 +147,8 @@ jobs:
             tests/elearning-client.spec.ts \
             tests/elearning-app-client.spec.ts \
             tests/elearning-app-installation-section.spec.ts \
+            tests/elearning-gradebook.spec.ts \
+            tests/elearning-shared-grade-table.spec.ts \
             tests/elearning-analytics-admin.spec.ts \
             tests/elearning-analytics-client.spec.ts \
             tests/elearning-analytics-period.spec.ts \

@@ -125,6 +125,7 @@ const FLAG_EXAM_ON = {
   ELEARNING_CONTENT_ENABLED: 'true',
   ELEARNING_ASSIGNMENT_ENABLED: 'true',
   ELEARNING_ASSESSMENT_ENABLED: 'true',
+  ELEARNING_GRADE_SHARING_ENABLED: 'true',
   ELEARNING_MEDIA_ENABLED: 'true',
   [ELEARNING_MEDIA_PLAYBACK_SECRET_ENV]:
     process.env[ELEARNING_MEDIA_PLAYBACK_SECRET_ENV] || 'elearning-playback-signing-secret-min-32b!',
@@ -1048,6 +1049,57 @@ describe('elearning V0.1 auth/tenant/RBAC gate (real DB, dedicated process)', ()
     expect(res.body).toEqual({ error: 'ORG_CONTEXT_REQUIRED' })
     expect(await scopeRevisionCount()).toBe(before)
     valuesFree(res.body)
+  })
+
+  it('requires a live invitation even for a teacher and reserves member management for teachers', async () => {
+    const id = randomUUID()
+    const shared = '/api/elearning/grade-tables'
+    const members = '/api/elearning/admin/gradebook/private-tables/' + id + '/members'
+    const api = request(pinned.url())
+    for (const userId of [readerId, adminId]) {
+      const token = signToken({
+        userId, email: `${userId}@el-auth-gate.test`, role: 'user', tenantId: ORG_A,
+      })
+      const auth = { Authorization: `Bearer ${token}` }
+      await api.get(shared).set(auth).expect('Cache-Control', 'private, no-store').expect(200, { items: [] })
+      await api.get(shared + '/' + id).set(auth).expect(404, { error: 'not_found' })
+      await api.patch(shared + '/' + id).set(auth)
+        .send({ revision: 0, op: 'setCell', attemptId: randomUUID(), columnId: randomUUID(), value: 'note' })
+        .expect(404, { error: 'not_found' })
+      const status = userId === adminId ? 404 : 403
+      const error = userId === adminId ? 'not_found' : 'Insufficient permissions'
+      await api.get(members).set(auth).expect(status, { error })
+      await api.patch(members).set(auth).send({ revision: 0, userId: writerId, role: 'viewer' }).expect(status, { error })
+    }
+  })
+
+  it('only the DB-authorized administrator can open the gradebook or request a workbook', async () => {
+    const path = '/api/elearning/admin/gradebook'
+    for (const userId of [readerId, writerId, adminId]) {
+      const token = signToken({
+        userId, email: `${userId}@el-auth-gate.test`, role: 'user', tenantId: ORG_A,
+      })
+      const api = request(pinned.url())
+      const listing = await api.get(path + '/courses').set('Authorization', `Bearer ${token}`)
+      const exported = await api.post(path + '/' + randomUUID() + '/export').set('Authorization', `Bearer ${token}`)
+      const personal = await api.get(path + '/private-tables/' + randomUUID()).set('Authorization', `Bearer ${token}`)
+      const save = await api.post(path + '/' + randomUUID() + '/private-table').set('Authorization', `Bearer ${token}`)
+      const edit = await api.patch(path + '/private-tables/' + randomUUID()).set('Authorization', `Bearer ${token}`)
+        .send({ revision: 0, op: 'addColumn', type: 'text', name: 'Notes' })
+      expect(edit.status).toBe(userId === adminId ? 404 : 403)
+      expect(personal.status).toBe(userId === adminId ? 404 : 403)
+      expect(save.status).toBe(userId === adminId ? 404 : 403)
+      if (userId === adminId) {
+        expect(listing.status).toBe(200)
+        expect(listing.body).toEqual({ items: [] })
+        expect(exported.status).toBe(404)
+        expect(exported.body).toEqual({ error: 'not_found' })
+      } else {
+        expect(listing.status).toBe(403)
+        expect(exported.status).toBe(403)
+        expect(exported.body).toEqual({ error: 'Insufficient permissions' })
+      }
+    }
   })
 
   // F13 assignee picker: GET /api/elearning/admin/assignees through the production runtime's

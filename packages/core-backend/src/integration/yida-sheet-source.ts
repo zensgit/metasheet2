@@ -93,9 +93,13 @@ export function isKeyColumn(field: YidaSheetSourceField): boolean {
   return Boolean(marker) && typeof marker === 'object' && !Array.isArray(marker) && (marker as Record<string, unknown>).key === true
 }
 
+function hasAsciiControl(value: string): boolean {
+  return Array.from(value).some(char => char < ' ' || char === '\u007f')
+}
+
 function literal(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
+    || hasAsciiControl(value)) fail('INPUT')
   return value
 }
 /** Closed, values-free capture of the request's `source` object (route body). */
@@ -253,6 +257,9 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
     if (records.length > YIDA_SHEET_SOURCE_LIMITS.maxScan) fail('LIMIT')
     const allowed = await dependencies.readableRecordIds(input.sheetId, access.userId, access.isAdminRole,
       records.map(record => record.id), access.capabilities)
+    // Only a readable, existing row can be reported as filtered. Missing and inaccessible
+    // rows get the same refusal so a selected id cannot reveal whether a record exists.
+    if (selected && (!allowed.has(selected.recordId) || !records.some(row => row.id === selected.recordId))) fail('DENIED')
     const rows: Record<string, string | number | boolean>[] = []
     let sourceDigest: string | undefined
     for (const record of records) {
@@ -272,7 +279,7 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
         // The key cell is the server-read idempotency key: a non-empty, trimmed, control-free string.
         const keyValue = Object.hasOwn(data, keyFieldId) ? data[keyFieldId] : undefined
         if (typeof keyValue !== 'string' || !keyValue || keyValue.length > MAX_KEY_VALUE_LENGTH
-          || keyValue.trim() !== keyValue || /[\u0000-\u001f\u007f]/u.test(keyValue)) fail('INPUT')
+          || keyValue.trim() !== keyValue || hasAsciiControl(keyValue)) fail('INPUT')
         boundRecords.push({ recordId: literal(record.id), keyValue, projectNo: registered.projectNo })
       }
       if (selected) sourceDigest = selectedSourceDigest(data, filterInfo)
@@ -387,7 +394,7 @@ function refuse(code: YidaSourceReauthorizationCode): YidaSourceReauthorizationV
 class ReauthorizationInput extends Error {}
 function opaque(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) throw new ReauthorizationInput()
+    || hasAsciiControl(value)) throw new ReauthorizationInput()
   return value
 }
 function plainRecord(value: unknown, keys: readonly string[]): Record<string, unknown> {
