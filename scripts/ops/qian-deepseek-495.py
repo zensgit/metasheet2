@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from qian_models import ALIAS, MODEL_FILE, ClassifierUnavailable, Gateway, adapter
 from qian_semantics import (
     BOARD_LABELS, BOARD_PROMPT, BRIEF_ACTIONS, PURCHASE_LABELS, PURCHASE_PROMPT,
-    VIEW_LABELS, checked_intent, inference_prompt, validated_prompt as validate,
+    VIEW_LABELS, GeneralChat, checked_intent, inference_prompt, validated_prompt as validate,
 )
 
 SLOT = threading.Lock()
@@ -27,6 +27,17 @@ def validated_prompt(body):
 
 def complete(labels, prompt):
     return gateway.complete(labels, prompt)
+
+
+def keep_chat_alive(stream, finished):
+    # The staging TCP forwarder closes an idle socket after 65 seconds.
+    # Interim HTTP responses carry no data and preserve the final status.
+    while not finished.wait(25):
+        try:
+            stream.write(b'HTTP/1.1 102 Processing\r\n\r\n')
+            stream.flush()
+        except OSError:
+            return
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -44,9 +55,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            if self.path != '/v1/chat/completions' or not 0 < length <= 16384:
+            if self.path != '/v1/chat/completions' or not 0 < length <= 32768:
                 raise ValueError()
             labels, prompt = validated_prompt(json.loads(self.rfile.read(length)))
+            if length > 16384 and not isinstance(prompt, GeneralChat):
+                raise ValueError()
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return self.respond(400, {'error': 'Unsupported assistant request'})
         try:
@@ -61,8 +74,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(503, {'error': 'Busy'})
         started = time.monotonic()
         kind = 'brief' if isinstance(labels, list) else 'view' if labels is VIEW_LABELS else 'board'
+        if isinstance(prompt, GeneralChat):
+            kind = 'chat'
         try:
-            result = complete(labels, prompt)
+            if kind == 'chat':
+                finished = threading.Event()
+                ping = threading.Thread(target=keep_chat_alive, args=(self.wfile, finished), daemon=True)
+                ping.start()
+                try:
+                    result = complete(labels, prompt)
+                finally:
+                    finished.set()
+                    ping.join()
+            else:
+                result = complete(labels, prompt)
             print(time.strftime('%FT%T'), kind, result['usage'], round(time.monotonic()-started, 2), flush=True)
             self.respond(200, result)
         except Exception as error:

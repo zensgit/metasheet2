@@ -20,7 +20,21 @@
     data-testid="stock-prep-assistant"
     @close="close"
   >
-    <div class="board-assistant">
+    <div v-if="target?.sheetId && target.viewId" class="board-assistant__modes" role="group" :aria-label="t('提问方式', 'Question mode')">
+      <button type="button" :aria-pressed="chatDraft === null" :disabled="busy || creating" @click="chatDraft = null">
+        {{ t('看板查询', 'Board queries') }}
+      </button>
+      <button type="button" :aria-pressed="chatDraft !== null" :disabled="busy || creating" @click="startChat('')">
+        {{ t('通用问答', 'General chat') }}
+      </button>
+    </div>
+    <StockPreparationGeneralChat
+      v-if="chatDraft !== null && target"
+      :prefill="chatDraft"
+      :sheet-id="target.sheetId"
+      :check-access="checkChatAccess"
+    />
+    <div v-else class="board-assistant">
       <form ref="questionForm" class="board-assistant__form" @submit.prevent="submit">
         <label>
           {{ t('当前项目的问题', 'Question about this project') }}
@@ -314,6 +328,12 @@ v-for="option in procurement.data.options" :key="option" type="button"
             {{ t('读取于', 'Read at') }} {{ result.readAt.toLocaleTimeString(locale) }}</small>
         </template>
       </div>
+      <button
+        v-if="canContinueInChat"
+        class="board-assistant__continue"
+        type="button"
+        @click="startChat(question)"
+      >{{ t('用通用问答继续', 'Continue in general chat') }}</button>
       <h3>{{ t('常用问题', 'Common questions') }}</h3>
       <details class="board-assistant__help">
         <summary>{{ t('如何按供应商和回复日期查询？', 'How do I filter by supplier and reply date?') }}</summary>
@@ -367,6 +387,7 @@ import { readBomReviewCandidates, type BomReview } from '../../../services/integ
 import { multitableClient } from '../../../multitable/api/client'
 import { readOperationsAnswer } from '../../../services/integration/stockPreparation/operationsAssistant'
 import StockPreparationPurchaseReport from './StockPreparationPurchaseReport.vue'
+import StockPreparationGeneralChat from './StockPreparationGeneralChat.vue'
 import StockPreparationSharedView from './StockPreparationSharedView.vue'
 import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
 import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
@@ -405,6 +426,7 @@ const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null
 const open = ref(false)
 const questionForm = ref<HTMLFormElement | null>(null)
 const question = ref('')
+const chatDraft = ref<string | null>(null)
 const busy = ref(false)
 const evidenceChanged = ref(false)
 const limitMessages = {
@@ -525,7 +547,18 @@ function suggestionKey(tenantId: string, input: string) {
 
 function clearConversation() {
   recentSuggestions.clear()
+  chatDraft.value = null
   reset()
+}
+
+const canContinueInChat = computed(() => props.target?.sheetId && props.target.viewId
+  && !busy.value && !creating.value && question.value.trim()
+  && (notice.value === 'unsupported' || notice.value === 'purchase-clarify' || notice.value === 'interpretation-unavailable'))
+
+function startChat(prefill: string) {
+  if (sessionChanged() || busy.value || creating.value || chatDraft.value !== null) return
+  reset()
+  chatDraft.value = prefill
 }
 
 function reset() {
@@ -776,6 +809,21 @@ function restorePurchase() {
 
 function matchesInterpretationTarget(board: StockPreparationProjectBoard, target: StockPreparationFillTarget) {
   return board.pullTargetReady === true && board.fillTarget?.sheetId === target.sheetId && board.fillTarget?.viewId === target.viewId
+}
+
+async function checkChatAccess(signal: AbortSignal): Promise<string | null> {
+  if (sessionChanged() || chatDraft.value === null) return null
+  const current = generation
+  const target = props.target
+  const board = await readStockPreparationProjectBoard(
+    { ...props.scope, projectNo: props.projectNo }, { cache: 'no-store', signal },
+  )
+  if (signal.aborted || current !== generation || sessionChanged() || chatDraft.value === null
+    || !target?.sheetId || !target.viewId || board?.assistantEnabled !== true
+    || board.projectNo !== props.projectNo || !board.tenantId
+    || (props.scope.tenantId && props.scope.tenantId !== board.tenantId)
+    || !matchesInterpretationTarget(board, target)) return null
+  return board.tenantId
 }
 
 async function interpretQuestion(submitted: string) {
@@ -1029,6 +1077,32 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
 </script>
 
 <style scoped>
+.board-assistant__modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: var(--ms-space-3);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-page);
+}
+.board-assistant__modes button {
+  font: inherit;
+  font-weight: 600;
+  padding: 8px 4px;
+  cursor: pointer;
+  color: var(--ms-text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--ms-radius-sm);
+}
+.board-assistant__modes button[aria-pressed=true] {
+  color: var(--ms-color-primary);
+  background: var(--ms-bg-card);
+  border-color: var(--ms-border-light);
+}
+.board-assistant__modes button:disabled { cursor: default; opacity: .6; }
+.board-assistant__continue { margin-top: var(--ms-space-2); }
 .board-assistant__exceptions { margin: 8px 0; padding: 10px 12px; border-left: 3px solid #487da0; background: rgba(77, 133, 165, 0.08); }
 .board-assistant__exceptions p { margin: 4px 0 0; }
 .board-assistant__suppliers { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }

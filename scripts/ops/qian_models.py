@@ -14,7 +14,7 @@ from qian_board import local_board_intent
 from qian_concepts import ballot_domain
 from qian_semantics import (
     BOARD_LABELS, PURCHASE_LABELS, PURCHASE_PROMPT,
-    board_question, choices_for, decode, inference_prompt,
+    GeneralChat, board_question, chat_text, choices_for, decode, inference_prompt,
 )
 
 ALIAS = 'deepseek-v4.1-flash-495'
@@ -88,11 +88,18 @@ def compact_495_prompt(labels, prompt):
     return content
 
 
+CHAT_SYSTEM = (
+    '你是小千，按用户语言简短回答，最多80字。可解释、起草。无看板或实时数据、无工具，'
+    '不得编造事实或声称已操作。查项目实际数据请切回看板查询。'
+)
+
+
 class DeepSeek495:
     model = ALIAS
     evidence_alias = ALIAS
 
-    def infer(self, labels, prompt):
+    @staticmethod
+    def _ready():
         request = transport_495()
         model = request('/props')['model_alias']
         if PureWindowsPath(model).name != MODEL_FILE:
@@ -102,6 +109,29 @@ class DeepSeek495:
             raise RuntimeError()
         if slots[0]['is_processing']:
             raise UnsupportedTask('Slot busy')
+        return request, model
+
+    def chat(self, task):
+        request, model = self._ready()
+        messages = [{'role': 'system', 'content': CHAT_SYSTEM}]
+        for question, answer in task.history:
+            messages.extend([{'role': 'user', 'content': question}, {'role': 'assistant', 'content': answer}])
+        messages.append({'role': 'user', 'content': task.question})
+        chat = dict(messages=messages, chat_template_kwargs={'enable_thinking': False})
+        rendered = request('/apply-template', chat)['prompt']
+        tokens = request('/tokenize', {'content': rendered, 'add_special': False, 'parse_special': True})['tokens']
+        if len(tokens) + task.limit > 8192:
+            raise UnsupportedTask()
+        reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0, stream=False,
+                        cache_prompt=True, max_tokens=task.limit), timeout=228)
+        answer, usage = completion(reply, model)
+        choice = reply['choices'][0]
+        if choice['finish_reason'] != 'stop' or choice['message'].get('tool_calls'):
+            raise UnsupportedTask()
+        return chat_text(answer, 1200), usage
+
+    def infer(self, labels, prompt):
+        request, model = self._ready()
         chat = {'messages': [{'role': 'user', 'content': compact_495_prompt(labels, prompt)}],
                 'chat_template_kwargs': {'enable_thinking': False}}
         rendered = request('/apply-template', chat)['prompt']
@@ -213,6 +243,8 @@ class Gateway:
         self.retry_after = 0
 
     def local_suggestion(self, labels, prompt):
+        if isinstance(prompt, GeneralChat):
+            return None
         # No provider call, reservation of the inference slot or change to the
         # circuit. The backend still authenticates, rate limits and audits.
         intent = local_board_intent(labels, prompt, semantic=getattr(self.resolver, 'probe', None) is not None,
@@ -226,6 +258,12 @@ class Gateway:
             return self.response(intent, {'prompt_tokens': 0, 'completion_tokens': 0})
 
     def complete(self, labels, prompt):
+        if isinstance(prompt, GeneralChat):
+            # No classification, business dispatch or fallback provider. Chat
+            # failures must not open the circuit for short P6.1 votes.
+            if labels is not None or not isinstance(self.provider, DeepSeek495):
+                raise UnsupportedTask()
+            return self.response(*self.provider.chat(prompt))
         if self.clock() < self.retry_after:
             raise CoolingDown()
         try:
