@@ -4,6 +4,7 @@ import { SchedulerServiceImpl } from '../services/SchedulerService'
 import { DirectorySyncFrozenByTransferError, DirectorySyncInProgressError, reclaimStaleDirectorySyncRuns, syncDirectoryIntegration } from './directory-sync'
 import { deliverDirectoryInactiveLinkedAlert } from './directory-sync-alert-delivery'
 import { resolveDirectoryScheduleTimezone } from './directory-sync-timezone'
+import { DirectorySourceRefusedError } from './org-directory-sources'
 
 type DirectoryScheduleRow = {
   id: string
@@ -93,6 +94,13 @@ async function runScheduledSync(integrationId: string, integrationName: string):
     // cleared), exactly like the lease skip above.
     if (error instanceof DirectorySyncFrozenByTransferError) {
       logger.info(`Skipped scheduled directory sync for ${integrationId}: ${error.message}`)
+      return
+    }
+    // MO-A1b: the database refused to start the run under the source rules (an unbound source, or another
+    // connection of the enterprise owns its accounts). A standing state an administrator resolves, not a failure of
+    // this tick: skip with the stable code, never the driver text.
+    if (error instanceof DirectorySourceRefusedError) {
+      logger.warn(`Skipped scheduled directory sync for ${integrationId}: ${error.code}`)
       return
     }
     throw error

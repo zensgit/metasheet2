@@ -1,4 +1,5 @@
 import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
+import { directorySourceRefusalOf, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
@@ -2698,8 +2699,10 @@ export async function createDirectoryIntegration(
         insert,
       )
       : insert({ query }).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))
-  ).catch((error: unknown) => {
-    throw uniqueViolationAsConflict(error)
+  ).catch(async (error: unknown) => {
+    // MO-A1b: a directory-source rule of the database refused the row (by constraint name, read again).
+    throw (await resolveDirectorySourceRefusal(error, { orgId: DEFAULT_ORG_ID, provider: DEFAULT_PROVIDER, tenantKey: normalized.corpId }))
+      ?? uniqueViolationAsConflict(error)
   })
 
   const integration = summarizeIntegration(outcome.result.rows[0] as unknown as DirectoryIntegrationRow)
@@ -3161,7 +3164,9 @@ export async function updateDirectoryIntegration(
     if (error instanceof PullSourceGateRowMovedError) {
       throw new DirectoryConflictError('Directory configuration changed; reload before saving')
     }
-    throw uniqueViolationAsConflict(error)
+    // MO-A1b: a directory-source rule of the database refused the save (an unbound source, a second sync
+    // connection), by constraint name.
+    throw directorySourceRefusalOf(error) ?? uniqueViolationAsConflict(error)
   })
 
   const row = outcome.result.rows[0] as unknown as DirectoryIntegrationRow | undefined
@@ -4120,6 +4125,10 @@ async function claimDirectorySyncRun(
       [integrationId, triggeredBy, triggerSource, requestedRunId ?? null],
     )
   } catch (error) {
+    // MO-A1b: the run row is refused by a directory-source rule (B.2: the source is unbound, or another connection
+    // of the enterprise owns its accounts or is syncing). Not a lease conflict, although one of them is a 23505.
+    const sourceRefusal = directorySourceRefusalOf(error)
+    if (sourceRefusal) throw sourceRefusal
     if (isUniqueViolation(error)) {
       if (requestedRunId) {
         const replay = await query<{ id: string }>(
