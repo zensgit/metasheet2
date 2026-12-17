@@ -43,6 +43,7 @@ vi.mock('../../src/directory/directory-sync', async (importOriginal) => ({
 }))
 
 import { DirectorySyncFrozenByTransferError, DirectorySyncInProgressError } from '../../src/directory/directory-sync'
+import { directorySourceRefusalOf } from '../../src/directory/org-directory-sources'
 import {
   refreshDirectoryIntegrationSchedule,
   resetDirectorySyncSchedulerForTests,
@@ -225,6 +226,21 @@ describe('directory-sync-scheduler', () => {
     // the frozen-skip branch in runScheduledSync turns this leg into a rejection.
     directoryMocks.syncDirectoryIntegration.mockRejectedValueOnce(new DirectorySyncFrozenByTransferError('transfer-held'))
     await expect(scheduleHandler()).resolves.toBeUndefined()
+    expect(alertDeliveryMocks.deliverDirectoryInactiveLinkedAlert).not.toHaveBeenCalled()
+
+    // MO-A1b: the database refused to start the run under the source rules (the source is unbound, or another
+    // connection of the enterprise owns its accounts). A standing state an administrator resolves: a quiet skip that
+    // names the stable code, never the driver text. Removing the branch turns these legs into rejections.
+    const warn = vi.spyOn(Logger.prototype, 'warn')
+    for (const [code, constraint, expected] of [['23503', 'dsr_source_live_fk', 'DIRECTORY_SOURCE_UNBOUND'], ['23505', 'ods_one_sync_connection', 'DIRECTORY_SYNC_CONNECTION_TAKEN']] as const) {
+      const refusal = directorySourceRefusalOf(Object.assign(new Error('driver text MARKER_x7q'), { code, constraint }))
+      expect(refusal?.code).toBe(expected)
+      directoryMocks.syncDirectoryIntegration.mockRejectedValueOnce(refusal)
+      await expect(scheduleHandler()).resolves.toBeUndefined()
+      expect(String(warn.mock.calls.at(-1)?.[0])).toContain(expected)
+    }
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('MARKER_x7q')
+    warn.mockRestore()
     expect(alertDeliveryMocks.deliverDirectoryInactiveLinkedAlert).not.toHaveBeenCalled()
 
     directoryMocks.syncDirectoryIntegration.mockRejectedValueOnce(new Error('DingTalk 500'))
