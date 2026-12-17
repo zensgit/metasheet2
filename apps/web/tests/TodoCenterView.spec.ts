@@ -43,13 +43,31 @@ vi.mock('../src/todo/api', async (importOriginal) => {
 const quick = vi.hoisted(() => ({
   canWrite: false, get: vi.fn(), post: vi.fn(), viewer: vi.fn(), notify: vi.fn(),
 }))
+// Company-zone display (2026-12-17): attendance todo items. `attendanceRead` gates the company-zone
+// read; the device zone is pinned so the fallback text does not follow the host zone.
+const zoneMocks = vi.hoisted(() => ({
+  attendanceRead: true,
+  deviceZone: 'America/New_York' as string | null,
+  listApprovals: vi.fn(),
+}))
+vi.mock('../src/approvals/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/approvals/api')>(),
+  listApprovals: (...args: unknown[]) => zoneMocks.listApprovals(...args),
+}))
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => zoneMocks.deviceZone,
+}))
 vi.mock('../src/tasks/tasksApi', async importOriginal => ({
   ...await importOriginal<typeof import('../src/tasks/tasksApi')>(),
   getTask: quick.get, completeTask: quick.post,
 }))
 vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: quick.notify }))
 vi.mock('../src/composables/useAuth', () => ({
-  useAuth: () => ({ hasPermission: (code: string) => code !== 'tasks:write' || quick.canWrite, getCurrentUserId: quick.viewer }),
+  useAuth: () => ({
+    hasPermission: (code: string) => code === 'attendance:read' ? zoneMocks.attendanceRead : (code !== 'tasks:write' || quick.canWrite),
+    getCurrentUserId: quick.viewer,
+  }),
 }))
 vi.mock('../src/stores/featureFlags', () => ({
   useFeatureFlags: () => ({ hasFeature: () => true, isAttendanceFocused: () => false, isPlmWorkbenchFocused: () => false }),
@@ -93,6 +111,9 @@ describe('todo center view', () => {
   beforeEach(() => {
     mocks.isZh = true
     quick.canWrite = false
+    zoneMocks.attendanceRead = true
+    zoneMocks.deviceZone = 'America/New_York'
+    zoneMocks.listApprovals.mockReset().mockResolvedValue({ data: [], total: 0 })
     getTodoItemsSpy.mockReset()
     getTaskPageSpy.mockReset()
     getTodoItemsSpy.mockResolvedValue({ items: [], sources: {} })
@@ -2071,6 +2092,72 @@ describe('todo center view', () => {
       expect(quick.post).not.toHaveBeenCalled()
       expect(button(root)).toBeNull()
       expect(notice(root)).toBeNull()
+    })
+  })
+
+  describe('attendance items in the company zone (owner ruling 2026-12-17)', () => {
+    const UPDATED = '2026-12-05T02:00:00.000Z'
+    const attendanceItem = (id: string) => ({ source: 'approval', id, title: '考勤审批 · 请假', href: '/approval/attendance?requestId=r1',
+      updatedAt: UPDATED, actionable: true, workflowKey: 'attendance.request' })
+    const nativeItem = { source: 'approval', id: 'apv_native', title: '采购申请', href: '/approvals/apv_native', updatedAt: UPDATED,
+      actionable: true, workflowKey: 'approval-product-template' }
+    // The company-zone read goes through the real apiFetch; only the network is replaced.
+    let fetchSpy: ReturnType<typeof vi.spyOn> | null = null
+    afterEach(() => { fetchSpy?.mockRestore(); fetchSpy = null })
+    const rulesMeCalls = () => (fetchSpy?.mock.calls ?? []).filter(([input]) => String(input).includes('/api/attendance/rules/me'))
+    function serveZone(orgs: Record<string, string>) {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => String(input).includes('/api/attendance/rules/me')
+        ? new Response(JSON.stringify({ ok: true, data: { orgId: 'org-a', attendanceTimeContext: {
+          resolvedForInstant: UPDATED, effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default', mode: 'default_only',
+          policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-05', nextEffectiveBoundary: null,
+        } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        : new Response('{}', { status: 404 }))
+      zoneMocks.listApprovals.mockResolvedValue({
+        data: Object.entries(orgs).map(([id, orgId]) => ({ id, workflowKey: 'attendance.request', formSnapshot: { orgId } })),
+        total: Object.keys(orgs).length,
+      })
+    }
+    const updated = (root: HTMLElement, href: string) => Array.from(root.querySelectorAll('[data-testid="todo-center-item"]'))
+      .find(el => el.getAttribute('data-router-link-to') === href)
+      ?.querySelector('[data-testid="todo-center-item-updated-at"]')?.textContent?.trim()
+
+    it('shows an attendance item of the reader\'s organization in the company zone; other items unchanged', async () => {
+      serveZone({ apv_att: 'org-a' })
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att'), nativeItem], sources: { approval: 'ok' } })
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/5 10:00:00 (+08:00 · 北京)'))
+
+      expect(updated(root, '/approvals/apv_native')).toBe(`更新于 ${new Date(UPDATED).toLocaleString('zh-CN')}`)
+      expect(zoneMocks.listApprovals).toHaveBeenCalledWith(expect.objectContaining({ tab: 'pending', workflowKey: 'attendance.request' }))
+      expect(rulesMeCalls()).toHaveLength(1)
+    })
+
+    it('labels the device zone for an attendance item of another organization or one the list does not return', async () => {
+      serveZone({ apv_att: 'org-b' })
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } })
+      const root = await mountView()
+      await vi.waitFor(() => expect(zoneMocks.listApprovals).toHaveBeenCalled())
+      await flushUi()
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/4 21:00:00 (-05:00 · 纽约)')
+    })
+
+    it('without attendance read: no reads, and the attendance item uses the labeled device zone', async () => {
+      zoneMocks.attendanceRead = false
+      serveZone({ apv_att: 'org-a' })
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } })
+      const root = await mountView()
+
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/4 21:00:00 (-05:00 · 纽约)')
+      expect(rulesMeCalls()).toHaveLength(0)
+      expect(zoneMocks.listApprovals).not.toHaveBeenCalled()
+    })
+
+    it('a page without attendance items sends no company-zone read', async () => {
+      serveZone({})
+      getTodoItemsSpy.mockResolvedValue({ items: [nativeItem], sources: { approval: 'ok' } })
+      await mountView()
+      expect(rulesMeCalls()).toHaveLength(0)
+      expect(zoneMocks.listApprovals).not.toHaveBeenCalled()
     })
   })
 })

@@ -184,7 +184,7 @@
                 <!-- Show the supplied update time and optional due information. All-day tasks
                      use their stored date so the viewer's time zone cannot shift the day. -->
                 <span class="todo-center__item-meta" data-testid="todo-center-item-meta">
-                  <span data-testid="todo-center-item-updated-at">{{ updatedAtLabel(item.updatedAt) }}</span>
+                  <span data-testid="todo-center-item-updated-at">{{ updatedAtLabel(item.updatedAt, item) }}</span>
                   <span v-if="hasDueLabel(item)" data-testid="todo-center-item-due-at">{{ dueAtLabel(item) }}</span>
                 </span>
               </span>
@@ -317,6 +317,11 @@ import { useAuth } from '../../composables/useAuth'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { canDispatchTasks } from '../../tasks/tasksAccess'
 import { useQuickTask } from '../useQuickTask'
+import { apiFetch } from '../../utils/api'
+import { listApprovals } from '../../approvals/api'
+import { ATTENDANCE_WORKFLOW_KEY } from '../../views/approval/attendanceRowDisplay'
+import { formatAttendanceRowInstant, readDeviceTimezone } from '../../views/attendance/attendanceCompanyZoneDisplay'
+import { useAttendanceCompanyTimezone } from '../../views/attendance/useAttendanceCompanyTimezone'
 
 interface RenderableItem extends PendingItem {
   normalizedTitle: string
@@ -372,8 +377,9 @@ function formatItemTimestamp(value: string, locale: string): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString(locale)
 }
 
-function updatedAtLabel(value: string): string {
-  const stamp = formatItemTimestamp(value, isZh.value ? 'zh-CN' : 'en-US')
+function updatedAtLabel(value: string, item?: PendingItem): string {
+  const stamp = (item && isAttendanceTodoItem(item) ? attendanceItemTimestamp(value, item) : null)
+    ?? formatItemTimestamp(value, isZh.value ? 'zh-CN' : 'en-US')
   if (stamp === '') return ''
   return isZh.value ? `更新于 ${stamp}` : `Updated ${stamp}`
 }
@@ -410,6 +416,7 @@ function hasSession(): boolean {
 
 const { isZh } = useLocale()
 const auth = useAuth()
+
 const features = useFeatureFlags()
 const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(refresh)
 let listSession = readAuthSessionSignature()
@@ -466,6 +473,62 @@ const dueDateBlocked = computed(() => due.value === 'date' && !selectedDay.value
 
 function dueAllows(item: PendingItem): boolean {
   return due.value === 'all' || matchesTodoDue(item, due.value, now.value, selectedDay.value)
+}
+
+// Company-zone display (owner ruling 2026-12-17): an attendance approval's 更新于 is shown in the
+// company zone (the org's default attendance-rule zone). The todo item carries no organization, so
+// the page reads the viewer's pending attendance approvals once (`formSnapshot.orgId` per instance)
+// and the company zone once (rules/me), only for a viewer who may read attendance and only while
+// the page holds an attendance item. An item whose organization matches the zone's gets the company
+// zone; any other gets the device zone with the attendance offset label. Other items are unchanged.
+function isAttendanceTodoItem(item: PendingItem): boolean {
+  return item.source === 'approval' && item.workflowKey === ATTENDANCE_WORKFLOW_KEY
+}
+const attendanceTodoIds = computed(() => groups.value
+  .flatMap(group => group.status === 'ok' ? group.items : [])
+  .filter(isAttendanceTodoItem)
+  .map(item => item.id))
+const attendanceTodoEnabled = computed(() => auth.hasPermission('attendance:read') && attendanceTodoIds.value.length > 0)
+const attendanceCompany = useAttendanceCompanyTimezone({ send: apiFetch, enabled: () => attendanceTodoEnabled.value })
+const attendanceTodoOrgs = ref(new Map<string, string>())
+const attendanceTodoOrgsLoading = ref(false)
+let attendanceTodoOrgsGeneration = 0
+watch(() => attendanceTodoEnabled.value ? attendanceTodoIds.value.filter(id => !attendanceTodoOrgs.value.has(id)).join(',') : null, async (missing) => {
+  const seq = ++attendanceTodoOrgsGeneration
+  if (missing === null) {
+    attendanceTodoOrgs.value = new Map()
+    attendanceTodoOrgsLoading.value = false
+    return
+  }
+  if (!missing) {
+    attendanceTodoOrgsLoading.value = false
+    return
+  }
+  attendanceTodoOrgsLoading.value = true
+  try {
+    const result = await listApprovals({ tab: 'pending', workflowKey: ATTENDANCE_WORKFLOW_KEY, page: 1, pageSize: 100 })
+    if (seq !== attendanceTodoOrgsGeneration) return
+    const next = new Map(attendanceTodoOrgs.value)
+    for (const row of result.data) {
+      const orgId = row.formSnapshot?.orgId
+      if (typeof orgId === 'string' && orgId.trim()) next.set(row.id, orgId.trim())
+    }
+    // Ids the list does not return stay unmatched (device zone), and are not asked for again.
+    for (const id of missing.split(',')) if (!next.has(id)) next.set(id, '')
+    attendanceTodoOrgs.value = next
+  } catch {
+    // No organization known: those items keep the labeled device zone.
+  } finally {
+    if (seq === attendanceTodoOrgsGeneration) attendanceTodoOrgsLoading.value = false
+  }
+}, { immediate: true })
+function attendanceItemTimestamp(value: string, item: PendingItem): string | null {
+  const company = attendanceCompany
+  return formatAttendanceRowInstant(value, isZh.value ? 'zh-CN' : 'en-US', attendanceTodoOrgs.value.get(item.id) || null, {
+    zone: company.zone.value,
+    orgId: company.serverOrgId.value,
+    state: attendanceTodoOrgsLoading.value ? 'loading' : company.state.value,
+  }, readDeviceTimezone())
 }
 
 function sourceLabel(source: string): string {
