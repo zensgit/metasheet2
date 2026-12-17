@@ -186,6 +186,9 @@
               <span class="approval-detail__label">{{ field.label }}</span>
               <span>{{ field.value }}</span>
             </div>
+            <!-- Company-zone display (owner ruling 2026-12-17): a request saved in another zone states
+                 that zone under the requested times, never silently. -->
+            <p v-if="attendanceRequestZoneLine" class="approval-detail__zone-hint" data-attendance-request-zone>{{ attendanceRequestZoneLine }}</p>
             <!-- B3-07 §8 (#4195): attachments frozen into the snapshot as an ordered id array,
                  resolved BY THE FROZEN ID through the shared pure resolver (desktop/mobile parity).
                  A ref whose row is gone/soft-deleted renders as a tombstone — never a silent swap to
@@ -576,6 +579,7 @@
             :key="(route.params.id as string)"
             :instance-id="(route.params.id as string)"
             :current-user-id="currentUserId"
+            :timestamp-formatter="isAttendanceSourcedApproval ? formatDate : null"
           />
         </div>
       </div>
@@ -1285,8 +1289,8 @@ import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals
 import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { apiFetch } from '../../utils/api'
 import {
-  attendanceSnapshotInstantLabels, companyZoneDegradedHint, companyZoneDisplayLocale, companyZonePageHint,
-  formatCompanyInstant, formatDeviceInstant, readDeviceTimezone,
+  attendanceSnapshotInstantLabels, COMPANY_ZONE_LOADING_PLACEHOLDER, companyZoneDegradedHint, companyZoneDisplayLocale, companyZonePageHint,
+  formatCompanyInstant, formatDeviceInstant, readDeviceTimezone, zoneSecondaryRangeLine,
 } from '../attendance/attendanceCompanyZoneDisplay'
 import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import { buildUpcomingNodes, type UpcomingApprovalNode } from '../../approvals/upcomingNodes'
@@ -1879,10 +1883,58 @@ const attendanceZoneHint = computed(() => {
 })
 function formatAttendanceSourcedInstant(value: unknown): string | null {
   if (typeof value !== 'string') return null
+  // While the company zone is still being read, show a placeholder rather than flashing the device
+  // zone. `idle` (no attendance read) is the labeled device-zone path, not a wait.
+  if (attendanceCompanyZoneState.value === 'loading') return COMPANY_ZONE_LOADING_PLACEHOLDER
   const locale = companyZoneDisplayLocale(isZh.value)
   const zone = attendanceCompanyZone.value
   return zone ? formatCompanyInstant(value, locale, zone) : formatDeviceInstant(value, locale, readDeviceTimezone())
 }
+// The request's own zone is not in the approval snapshot. With the company zone read, read the
+// attendance request (`GET /api/attendance/requests/:id`, attendance read + request access) and
+// show its zone when its offset differs. Accepted only for the snapshot's organization; a 403, a
+// throw, a malformed body or another organization shows no line. A late answer for a previous
+// instance (in-place route change) is dropped.
+const attendanceRequestZone = ref<string | null>(null)
+let attendanceRequestZoneGeneration = 0
+watch(
+  () => {
+    const current = approval.value
+    if (!current || !isAttendanceSourcedApproval.value || !canOpenAttendance.value) return null
+    if (attendanceCompanyZoneState.value !== 'ready' || !attendanceCompanyZone.value) return null
+    const requestId = attendanceRequestIdOf(current)
+    const orgId = attendanceSnapshotOrgId.value
+    return requestId && orgId ? JSON.stringify([requestId, orgId]) : null
+  },
+  async (key) => {
+    const seq = ++attendanceRequestZoneGeneration
+    attendanceRequestZone.value = null
+    if (!key) return
+    const [requestId, orgId] = JSON.parse(key) as [string, string]
+    try {
+      const response = await apiFetch(`/api/attendance/requests/${encodeURIComponent(requestId)}`)
+      const body = await response.json().catch(() => null) as { ok?: unknown, data?: { request?: Record<string, unknown> } } | null
+      if (seq !== attendanceRequestZoneGeneration || !response.ok || body?.ok !== true) return
+      const request = body.data?.request
+      if (!request || request.org_id !== orgId) return
+      const metadata = request.metadata && typeof request.metadata === 'object' ? request.metadata as Record<string, unknown> : null
+      const context = metadata?.timezoneContextV1 && typeof metadata.timezoneContextV1 === 'object'
+        ? metadata.timezoneContextV1 as Record<string, unknown> : null
+      attendanceRequestZone.value = typeof context?.timezone === 'string' ? context.timezone : null
+    } catch {
+      if (seq === attendanceRequestZoneGeneration) attendanceRequestZone.value = null
+    }
+  },
+  { immediate: true },
+)
+const attendanceRequestZoneLine = computed(() => {
+  const snapshot = approval.value?.formSnapshot
+  if (!isAttendanceSourcedApproval.value || !snapshot || !attendanceRequestZone.value) return null
+  const inAt = typeof snapshot.requestedInAt === 'string' ? snapshot.requestedInAt : null
+  const outAt = typeof snapshot.requestedOutAt === 'string' ? snapshot.requestedOutAt : null
+  return zoneSecondaryRangeLine(inAt, outAt, companyZoneDisplayLocale(isZh.value), attendanceRequestZone.value,
+    attendanceCompanyZone.value, isZh.value)
+})
 const isHandlerNode = computed(() => approval.value?.currentNodeType === 'handler')
 const canHandle = computed(() => isHandlerNode.value && !isBatchPostStep(approval.value) && !isAttendanceSourcedApproval.value && !isCancelRound.value
   && canAct.value && approval.value?.canDecideCurrentNode === true && approval.value.status === 'pending'
