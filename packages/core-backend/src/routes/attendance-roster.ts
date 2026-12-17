@@ -88,7 +88,10 @@ export function attendanceRosterRouter() {
       if (status === 409) return jsonError(res, 409, 'DEPARTMENT_CHANGED')
       if (status === 404) return jsonError(res, 404, 'MEMBER_NOT_FOUND')
       if (status === 403) return jsonError(res, 403, 'FORBIDDEN')
-      await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'attendance-roster-department', resourceId: target })
+      await auditLog({
+        actorId: actor, actorType: 'user', action: 'update', resourceType: 'attendance-roster-department',
+        resourceId: target, meta: { adminUserId: actor, orgId: org },
+      })
       return jsonOk(res, { saved: true })
     } catch (err) {
       if (isUserAccessBusyError(err)) return jsonError(res, USER_ACCESS_BUSY_HTTP_STATUS, USER_ACCESS_BUSY_HTTP_CODE)
