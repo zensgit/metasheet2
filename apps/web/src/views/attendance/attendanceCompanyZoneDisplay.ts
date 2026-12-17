@@ -23,9 +23,20 @@ import { parseAttendanceCurrentTimeContext } from './attendanceCurrentTimeContex
 import { normalizeAttendanceTimeZone, formatAttendanceClockTime, formatAttendanceDateKey } from './attendanceDateTimePresentation'
 import { classifyAttendanceDefaultRule, isAttendanceDefaultRulePlaceholderTimezone } from './attendanceDefaultRuleSource'
 import { formatAttendanceDecisionInstant } from './attendanceRequestDecisionTime'
-import { attendanceZonePlaceName, formatAttendanceOffsetMinutes, formatTimezoneOptionLabel } from './attendanceTimezones'
+import { timezoneCityLabel } from '../../utils/timezoneCityLabels'
+import {
+  attendanceZoneDisplayId, attendanceZoneHasNoPlace, attendanceZonePlaceName, formatAttendanceOffsetMinutes, formatTimezoneOptionLabel,
+} from './attendanceTimezones'
 
-export type AttendanceSecondaryZoneKind = 'attendance' | 'destination'
+/**
+ * `request`: the zone a request was saved in (`申请时区` / `Request zone`). It is never called
+ * `考勤时区`, which the hero clock uses for the company zone itself. `attendance`: a record's own
+ * attendance zone. `destination`: a business-trip destination.
+ */
+export type AttendanceSecondaryZoneKind = 'attendance' | 'destination' | 'request'
+
+/** Shown in place of an attendance time while the company zone is still being read. */
+export const COMPANY_ZONE_LOADING_PLACEHOLDER = '…'
 
 function parseInstant(value: string | Date | null | undefined): Date | null {
   if (!value) return null
@@ -124,13 +135,17 @@ export function zoneSecondaryLine(
   if (kind === 'destination') {
     return isZh ? `目的地时间 ${text}（${label}）` : `Destination time: ${text} (${label})`
   }
+  if (kind === 'request') {
+    return isZh ? `申请时区 ${text}（${label}）` : `Request zone: ${text} (${label})`
+  }
   return isZh ? `考勤时区 ${text}（${label}）` : `Attendance timezone: ${text} (${label})`
 }
 
 /**
- * The secondary line for a requested from–to pair: `考勤时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）`.
- * Shown when the own zone's offset differs from the company offset at either end. When the two
- * ends sit on different offsets (a DST change in between) each end carries its own label.
+ * The request-zone line for a requested from–to pair: `申请时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）`.
+ * Shown when the request zone's offset differs from the company offset at either end. When the two
+ * ends sit on different offsets (a DST change in between) each end carries its own label. A
+ * single-ended request (check-in or check-out only) shows just the end it has, never `– --`.
  */
 export function zoneSecondaryRangeLine(
   inValue: string | null | undefined,
@@ -141,16 +156,17 @@ export function zoneSecondaryRangeLine(
   isZh: boolean,
 ): string | null {
   const own = normalizeAttendanceTimeZone(ownZone)
-  const ends = [parseInstant(inValue), parseInstant(outValue)]
-  if (!own || !ends.some(end => end && offsetsDiffer(own, companyZone, end))) return null
-  const texts = ends.map(end => end ? end.toLocaleString(locale, { timeZone: own }) : '--')
-  const labels = ends.map(end => end ? formatTimezoneOptionLabel(own, end, labelLocale(isZh)) : '')
-  const present = labels.filter(Boolean)
+  const ends = [parseInstant(inValue), parseInstant(outValue)].filter((end): end is Date => end !== null)
+  if (!own || !ends.some(end => offsetsDiffer(own, companyZone, end))) return null
+  const texts = ends.map(end => end.toLocaleString(locale, { timeZone: own }))
+  const labels = ends.map(end => formatTimezoneOptionLabel(own, end, labelLocale(isZh)))
   const wrap = (label: string) => isZh ? `（${label}）` : ` (${label})`
-  const body = present.length === 2 && present[0] !== present[1]
-    ? `${texts[0]}${wrap(labels[0])} – ${texts[1]}${wrap(labels[1])}`
-    : `${texts[0]} – ${texts[1]}${wrap(present[0])}`
-  return isZh ? `考勤时区 ${body}` : `Attendance timezone: ${body}`
+  const body = ends.length === 1
+    ? `${texts[0]}${wrap(labels[0])}`
+    : labels[0] !== labels[1]
+      ? `${texts[0]}${wrap(labels[0])} – ${texts[1]}${wrap(labels[1])}`
+      : `${texts[0]} – ${texts[1]}${wrap(labels[0])}`
+  return isZh ? `申请时区 ${body}` : `Request zone: ${body}`
 }
 
 /**
@@ -174,7 +190,11 @@ export function deviceLocalLine(
   const deviceDate = formatAttendanceDateKey(now, device)
   const companyDate = formatAttendanceDateKey(now, company)
   const time = deviceDate && companyDate && deviceDate !== companyDate ? `${deviceDate.slice(5)} ${clock}` : clock
-  const place = attendanceZonePlaceName(device, isZh)
+  // zh names the city only when the dictionary has one; otherwise (and for a zone without a place)
+  // the offset. A raw id such as `Asia/Kathmandu` is never shown in zh.
+  const place = (isZh
+    ? (attendanceZoneHasNoPlace(device) ? '' : timezoneCityLabel(attendanceZoneDisplayId(device)))
+    : attendanceZonePlaceName(device, false))
     || formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(device, now))
   return isZh ? `当地 ${time}（${place}）` : `Local ${time} (${place})`
 }
@@ -192,6 +212,17 @@ export function companyZonePageHint(zone: string | null | undefined, at: Date, i
   }
   const label = formatTimezoneOptionLabel(normalized, Number.isFinite(at.getTime()) ? at : new Date(), labelLocale(isZh))
   return isZh ? `以下时间为公司时区 ${label}` : `Times below are in the company timezone: ${label}`
+}
+
+/**
+ * The status-banner variant of the page hint, appended to a sentence such as 「异常已加载（…）。」:
+ * `时间按公司时区 +08:00 · 北京`. Null without a company zone, so callers keep their own context.
+ */
+export function companyZoneStatusHint(zone: string | null | undefined, at: Date, isZh: boolean): string | null {
+  const normalized = normalizeAttendanceTimeZone(zone)
+  if (!normalized) return null
+  const label = formatTimezoneOptionLabel(normalized, Number.isFinite(at.getTime()) ? at : new Date(), labelLocale(isZh))
+  return isZh ? `时间按公司时区 ${label}` : `Times in the company timezone: ${label}`
 }
 
 /** The display locale the company-zone texts are formatted in. */
@@ -220,4 +251,33 @@ export function companyZoneDegradedHint(isZh: boolean): string {
 export function formatDeviceInstant(value: string | null | undefined, locale: string, deviceZone: string | null | undefined): string | null {
   if (!value || !parseInstant(value)) return null
   return formatAttendanceDecisionInstant(value, locale, normalizeAttendanceTimeZone(deviceZone) ?? undefined)
+}
+
+export interface AttendanceCompanyZoneSnapshot {
+  zone: string | null
+  /** The organization the server resolved the company zone for (rules/me `orgId`). */
+  orgId: string | null
+  state: 'idle' | 'loading' | 'ready' | 'unavailable'
+}
+
+/**
+ * An attendance row's instant in a list that mixes approval kinds (the approval center, its mobile
+ * list): the company zone when the row belongs to the organization the zone was read for, a
+ * placeholder while that read is still running, and otherwise this device's zone with the
+ * attendance offset label (never `GMT`). Null for an empty or unparsable value.
+ */
+export function formatAttendanceRowInstant(
+  value: string | null | undefined,
+  locale: string,
+  rowOrgId: string | null | undefined,
+  company: AttendanceCompanyZoneSnapshot,
+  deviceZone: string | null | undefined,
+): string | null {
+  if (!value || !parseInstant(value)) return null
+  if (company.state === 'loading') return COMPANY_ZONE_LOADING_PLACEHOLDER
+  const row = typeof rowOrgId === 'string' ? rowOrgId.trim() : ''
+  if (company.state === 'ready' && company.zone && company.orgId && row && row === company.orgId) {
+    return formatCompanyInstant(value, locale, company.zone)
+  }
+  return formatDeviceInstant(value, locale, deviceZone)
 }

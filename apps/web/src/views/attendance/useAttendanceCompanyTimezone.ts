@@ -15,7 +15,8 @@ type CompanyZoneFetch = (path: string, options?: ApiFetchOptions) => Promise<Res
  * 1. `GET /api/attendance/rules/me` (self subject, so the override headers are omitted). A
  *    `system_default` source is the company zone; with the switch OFF that is every viewer.
  *    When `expectedOrgId` is given, the server-resolved `orgId` must equal it (the record's or
- *    request's organization); a mismatch is unavailable.
+ *    request's organization); a mismatch, or a null/empty expected organization, is unavailable.
+ *    An `expectedOrgId` that returns `undefined` means "no record bound yet": no check.
  * 2. Only when the source is something else (switch ON): `GET /api/attendance/rules/default`,
  *    accepted only as this organization's own saved rule with a real zone.
  * 3. Anything else (401/403/404/422, a throw, an org mismatch, a borrowed or built-in rule) is
@@ -47,7 +48,7 @@ export function useAttendanceCompanyTimezone(input: {
       state.value = 'idle'
       return
     }
-    const expected = input.expectedOrgId ? (input.expectedOrgId() ?? null) : undefined
+    const expected = input.expectedOrgId ? input.expectedOrgId() : undefined
     state.value = 'loading'
     try {
       const me = await readJson('/api/attendance/rules/me', { omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS })

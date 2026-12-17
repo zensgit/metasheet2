@@ -72,6 +72,15 @@ describe('useAttendanceCompanyTimezone', () => {
     expect(result.state.value).toBe('unavailable')
   })
 
+  it('skips the organization check when the expected organization is undefined (no record bound yet)', async () => {
+    const send = vi.fn(async () => ok({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    const result = use(send, { expectedOrgId: () => undefined })
+    await settle()
+    expect(result.zone.value).toBe('Asia/Shanghai')
+    expect(result.serverOrgId.value).toBe('org-a')
+    expect(result.state.value).toBe('ready')
+  })
+
   it('in ON mode accepts only this organization\'s own saved default rule', async () => {
     const send = vi.fn(async (path: string) => path === '/api/attendance/rules/me'
       ? ok({ orgId: 'org-a', attendanceTimeContext: context('Asia/Tokyo', 'trip', 'multi_timezone') })

@@ -7,7 +7,9 @@ import {
   companyZoneFromDefaultRule,
   companyZoneFromRulesMe,
   companyZonePageHint,
+  companyZoneStatusHint,
   deviceLocalLine,
+  formatAttendanceRowInstant,
   formatCompanyInstant,
   formatDeviceInstant,
   offsetsDiffer,
@@ -101,15 +103,32 @@ describe('company instants and secondary lines', () => {
     expect(zoneSecondaryLine(value, 'zh-CN', 'UTC', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 01:00:00（+00:00）')
   })
 
-  it('joins a requested pair into one line, labeling each end only across an offset change', () => {
+  it('joins a requested pair into one request-zone line, labeling each end only across an offset change', () => {
     const out = '2026-12-13T10:00:00.000Z'
-    expect(zoneSecondaryRangeLine(value, out, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）')
-    expect(zoneSecondaryRangeLine(value, out, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false)).toBe('Attendance timezone: 12/13/2026, 10:00:00 AM – 12/13/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
-    expect(zoneSecondaryRangeLine(value, null, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('考勤时区 2026/12/13 10:00:00 – --（+09:00 · 东京）')
+    expect(zoneSecondaryRangeLine(value, out, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('申请时区 2026/12/13 10:00:00 – 2026/12/13 19:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryRangeLine(value, out, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false)).toBe('Request zone: 12/13/2026, 10:00:00 AM – 12/13/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
     expect(zoneSecondaryRangeLine(value, out, 'zh-CN', 'Asia/Taipei', 'Asia/Shanghai', true)).toBeNull()
     expect(zoneSecondaryRangeLine(value, out, 'zh-CN', 'Asia/Tokyo', null, true)).toBeNull()
     expect(zoneSecondaryRangeLine('2026-03-07T12:00:00.000Z', '2026-03-09T12:00:00.000Z', 'zh-CN', 'America/New_York', 'Asia/Shanghai', true))
-      .toBe('考勤时区 2026/3/7 07:00:00（-05:00 · 纽约） – 2026/3/9 08:00:00（-04:00 · 纽约）')
+      .toBe('申请时区 2026/3/7 07:00:00（-05:00 · 纽约） – 2026/3/9 08:00:00（-04:00 · 纽约）')
+  })
+
+  it('shows only the end that exists for a single-ended request, never a dangling range', () => {
+    const out = '2026-12-13T10:00:00.000Z'
+    expect(zoneSecondaryRangeLine(value, null, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('申请时区 2026/12/13 10:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryRangeLine(null, out, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('申请时区 2026/12/13 19:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryRangeLine('', out, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false)).toBe('Request zone: 12/13/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+    expect(zoneSecondaryRangeLine(null, null, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).toBeNull()
+    for (const text of [zoneSecondaryRangeLine(value, null, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true), zoneSecondaryRangeLine(null, out, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)]) {
+      expect(text).not.toContain('--')
+      expect(text).not.toContain('–')
+    }
+  })
+
+  it('labels a request\'s own zone 申请时区 / Request zone, never the hero\'s 考勤时区', () => {
+    expect(zoneSecondaryLine(value, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true, 'request')).toBe('申请时区 2026/12/13 10:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryLine(value, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false, 'request')).toBe('Request zone: 12/13/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)')
+    expect(zoneSecondaryRangeLine(value, null, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true)).not.toContain('考勤时区')
   })
 
   it('shows a crossed date in the own zone', () => {
@@ -127,6 +146,12 @@ describe('device-local line', () => {
     expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Shanghai', true)).toBeNull()
     expect(deviceLocalLine(now, null, 'Asia/Tokyo', true)).toBeNull()
     expect(deviceLocalLine(now, 'Asia/Shanghai', null, true)).toBeNull()
+  })
+
+  it('shows the offset in zh when the city dictionary has no name for the device zone', () => {
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Kathmandu', true)).toBe('当地 05:50（+05:45）')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Katmandu', true)).toBe('当地 05:50（+05:45）')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Kathmandu', false)).toBe('Local 05:50 (Asia/Kathmandu)')
   })
 
   it('shows only the offset for a device zone without a place', () => {
@@ -160,6 +185,36 @@ describe('page hints', () => {
     expect(companyZoneDegradedHint(true)).toBe('公司时区未能读取，以下时间按本机时区显示')
     expect(companyZoneDegradedHint(false)).toBe("The company timezone could not be read. Times below use this device's timezone.")
   })
+
+  it('has a status-banner variant that reads as a clause, not as "times below"', () => {
+    expect(companyZoneStatusHint('Asia/Shanghai', at, true)).toBe('时间按公司时区 +08:00 · 北京')
+    expect(companyZoneStatusHint('Asia/Shanghai', at, false)).toBe('Times in the company timezone: +08:00 · Asia/Shanghai')
+    expect(companyZoneStatusHint('UTC', at, true)).toBe('时间按公司时区 +00:00')
+    expect(companyZoneStatusHint(null, at, true)).toBeNull()
+  })
+})
+
+describe('attendance rows in mixed approval lists', () => {
+  const value = '2026-12-13T01:00:00.000Z'
+  const ready = { zone: 'Asia/Shanghai', orgId: 'org-a', state: 'ready' as const }
+  it('shows a row of the reader\'s organization in the company zone', () => {
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', ready, 'America/New_York')).toBe('2026/12/13 09:00:00 (+08:00 · 北京)')
+  })
+
+  it('falls back to the labeled device zone for another organization, a missing org or no company zone', () => {
+    const device = '2026/12/12 20:00:00 (-05:00 · 纽约)'
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-b', ready, 'America/New_York')).toBe(device)
+    expect(formatAttendanceRowInstant(value, 'zh-CN', null, ready, 'America/New_York')).toBe(device)
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: 'org-a', state: 'unavailable' }, 'America/New_York')).toBe(device)
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: null, state: 'idle' }, 'America/New_York')).toBe(device)
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: null, state: 'idle' }, 'UTC')).toBe('2026/12/13 01:00:00 (+00:00)')
+  })
+
+  it('shows a placeholder while the company zone is still loading, never the device zone', () => {
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: null, state: 'loading' }, 'America/New_York')).toBe('…')
+    expect(formatAttendanceRowInstant('', 'zh-CN', 'org-a', ready, 'America/New_York')).toBeNull()
+    expect(formatAttendanceRowInstant('not-a-date', 'zh-CN', 'org-a', ready, 'America/New_York')).toBeNull()
+  })
 })
 
 describe('approval snapshot labels', () => {
@@ -172,7 +227,7 @@ describe('approval snapshot labels', () => {
 })
 
 describe('no UTC or GMT letters', () => {
-  const zones = ['UTC', 'Etc/UTC', 'GMT', 'Etc/GMT-9', 'Asia/Shanghai', 'Asia/Tokyo', 'America/New_York']
+  const zones = ['UTC', 'Etc/UTC', 'GMT', 'Etc/GMT-9', 'Asia/Shanghai', 'Asia/Tokyo', 'America/New_York', 'Asia/Kathmandu']
   const instants = ['2026-03-08T07:30:00.000Z', '2026-12-13T01:00:00.000Z']
   it('keeps every output free of the letters, in zh and en, as company and device zone', () => {
     const outputs: string[] = []
@@ -186,7 +241,13 @@ describe('no UTC or GMT letters', () => {
               formatDeviceInstant(value, locale, device) ?? '',
               zoneSecondaryLine(value, locale, device, company, isZh) ?? '',
               zoneSecondaryLine(value, locale, device, company, isZh, 'destination') ?? '',
+              zoneSecondaryLine(value, locale, device, company, isZh, 'request') ?? '',
               zoneSecondaryRangeLine(value, instants[0], locale, device, company, isZh) ?? '',
+              zoneSecondaryRangeLine(value, null, locale, device, company, isZh) ?? '',
+              zoneSecondaryRangeLine(null, value, locale, device, company, isZh) ?? '',
+              companyZoneStatusHint(company, new Date(value), isZh) ?? '',
+              formatAttendanceRowInstant(value, locale, 'org-a', { zone: company, orgId: 'org-a', state: 'ready' }, device) ?? '',
+              formatAttendanceRowInstant(value, locale, 'org-b', { zone: company, orgId: 'org-a', state: 'ready' }, device) ?? '',
               deviceLocalLine(new Date(value), company, device, isZh) ?? '',
               companyZonePageHint(company, new Date(value), isZh),
             )
