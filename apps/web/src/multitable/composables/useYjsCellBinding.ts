@@ -72,6 +72,7 @@ export interface UseYjsCellBindingOptions {
   recordId: Ref<string | null>
   /** Field being edited. When null, binding is inert. */
   fieldId: Ref<string | null>
+  canConnect?: () => boolean
   /** Connect-timeout override (tests). */
   connectTimeoutMs?: number
   /**
@@ -237,7 +238,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
         import('./useYjsTextField'),
       ])
       if (released) return
-      yjs = useYjsDocument(liveRecordId, { registerUnmount: false })
+      yjs = useYjsDocument(liveRecordId, { ...options, registerUnmount: false })
       useYjsTextFieldRuntime = useYjsTextField
 
       // Presence → per-field collaborators. `getFieldCollaborators` already

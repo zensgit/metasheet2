@@ -39,6 +39,7 @@ export interface UseYjsScalarCellOptions {
   recordId: Ref<string | null>
   /** Field being edited. When null, binding is inert. */
   fieldId: Ref<string | null>
+  canConnect?: () => boolean
   /** Connect-timeout override (tests). */
   connectTimeoutMs?: number
   /**
@@ -163,7 +164,7 @@ export function useYjsScalarCell<T = unknown>(options: UseYjsScalarCellOptions):
     try {
       const { useYjsDocument } = await import('./useYjsDocument')
       if (released) return
-      yjs = useYjsDocument(liveRecordId, { registerUnmount: false })
+      yjs = useYjsDocument(liveRecordId, { ...options, registerUnmount: false })
 
       stopErrorWatch = watch(() => yjs!.error.value, (err) => { if (err) fallback('error') })
       stopSyncedWatch = watch(() => yjs!.synced.value, () => refresh())

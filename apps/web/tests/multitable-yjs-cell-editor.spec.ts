@@ -175,6 +175,39 @@ describe('MetaCellEditor Yjs binding eligibility', () => {
   // Negative control for the test above: the SAME Tab-from-button path when
   // the binding never activates must NOT emit yjs-commit — proves the emit
   // above is conditioned on `yjsActive`, not unconditional.
+  it('does not subscribe when opening a text cell owned by another organization', async () => {
+    const onCancel = vi.fn()
+    await mountEditor({ captureRealtimeOwner: () => () => false, onCancel })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(useYjsCellBindingMock).not.toHaveBeenCalled()
+  })
+
+  it('stops an open text editor before writing under a changed owner', async () => {
+    let current = true
+    const onCancel = vi.fn()
+    const onUpdate = vi.fn()
+    const onConfirm = vi.fn()
+    const root = await mountEditor({
+      captureRealtimeOwner: () => () => current,
+      onCancel, onConfirm, 'onUpdate:modelValue': onUpdate,
+    })
+    const binding = useYjsCellBindingMock.mock.results[0]!.value
+    binding.active.value = true
+    const input = root.querySelector('input')!
+    input.value = 'valid'
+    input.dispatchEvent(new Event('input'))
+    current = false
+    input.value = 'rejected'
+    input.dispatchEvent(new Event('input'))
+    current = true
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(binding.setText.mock.calls).toEqual([['valid']])
+    expect(onUpdate.mock.calls).toEqual([['valid']])
+  })
+
   it('P3-2 negative control: Tab FROM the AI-run button does not emit yjs-commit when the binding is inactive', async () => {
     const onYjsCommit = vi.fn()
     const onTabCommit = vi.fn()

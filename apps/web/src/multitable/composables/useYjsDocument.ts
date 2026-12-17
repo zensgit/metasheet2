@@ -78,6 +78,8 @@ function sendSyncStep1(doc: Y.Doc, socket: Socket, recordId: string): void {
  * nearest common anchor.
  */
 export interface UseYjsDocumentOptions {
+  /** A grid editor stays bound to the row owner through lazy loading and retries. */
+  canConnect?: () => boolean
   /**
    * Register Vue's onUnmounted cleanup automatically. Dynamic/lazy callers
    * may instantiate this composable after setup(), where onUnmounted is not
@@ -208,7 +210,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     }
     reopenTimer = setTimeout(() => {
       reopenTimer = null
-      if (currentRecordId !== rid || socket !== refused) return
+      if (currentRecordId !== rid || socket !== refused || !mayConnect()) return
       refused.connect()
     }, reopenBackoff.next())
   }
@@ -235,6 +237,14 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     await open(rid)
   }
 
+  function mayConnect(): boolean {
+    if (options.canConnect?.() === false) {
+      disconnect()
+      return false
+    }
+    return true
+  }
+
   async function open(rid: string) {
     teardown()
     // Bump generation AFTER teardown() so any await in a prior
@@ -246,6 +256,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     error.value = null
 
     // Pass JWT token for server-side verification — not raw userId
+    if (!mayConnect()) return
     const token = auth.getToken()
     if (!token) {
       error.value = metaCoreLabel('auth.notAuthenticated', isZh.value)
@@ -255,7 +266,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     // Stale-guard: if disconnect() or another connect() ran during the
     // getCurrentUserId() await, do NOT proceed to open a socket. The
     // newer call is already in charge of wiring up the next doc.
-    if (myGen !== connectGen) return
+    if (myGen !== connectGen || !mayConnect()) return
     currentUserId.value = resolvedUserId
 
     const yDoc = new Y.Doc()
@@ -283,6 +294,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     })
 
     socket.on('connect', () => {
+      if (socket !== opened || !mayConnect()) return
       connected.value = true
       opened.emit('yjs:subscribe', { recordId: rid, protocol: YJS_PROTOCOL_VERSION, generation })
     })
