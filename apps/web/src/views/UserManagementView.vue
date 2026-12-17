@@ -3462,14 +3462,26 @@ watch([inviteOpen, inviteTab], ([open, tab]) => {
   if (singleInviteEmailStatusOwned && statusScope.value === 'invite' && (!open || tab !== 'single')) setStatus('')
 }, { flush: 'sync' })
 
-function openInvite(mode: 'create' | 'invite'): void {
+function clearOnboardingReceipt(): void {
   if (statusScope.value === 'invite') setStatus('')
-  onboardingMode.value = mode
-  if (!createForm.value.hireDateEdited) createForm.value.hireDate = defaultHireDate()
-  inviteTab.value = 'single'
   createdOnboarding.value = null
   createdTemporaryPassword.value = createdInviteMessage.value = ''
   createdAttendanceOnboardingTarget.value = null
+}
+
+// A completed invitation keeps its copyable note until dismissal or the next recipient.
+watch([inviteOpen, () => createForm.value.name, () => createForm.value.email], ([open, name, email]) => {
+  if (onboardingMode.value !== 'invite' || !createdAttendanceOnboardingTarget.value) return
+  if (open && !name && !email) return
+  inviteNote.value = ''
+  if (open) clearOnboardingReceipt()
+}, { flush: 'sync' })
+
+function openInvite(mode: 'create' | 'invite'): void {
+  clearOnboardingReceipt()
+  onboardingMode.value = mode
+  if (!createForm.value.hireDateEdited) createForm.value.hireDate = defaultHireDate()
+  inviteTab.value = 'single'
   void loadProfileOptions(inviteSession)
   void loadAttendanceOnboardingOptions(inviteSession)
   inviteOpen.value = true
@@ -4173,6 +4185,8 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
     ? { userId, generation: userAccessReadGeneration.value }
     : null
   const ownedSerial = ++inviteReadSerial
+  const session = inviteSession
+  const current = () => session === inviteSession && ownedSerial === inviteReadSerial && inviteReadbackCurrent(creation)
   loadingInvites.value = true
   const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token))
   try {
@@ -4180,7 +4194,7 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
     if (userId) params.set('userId', userId)
     const response = await fetchMemberRead(`/api/admin/invites?${params.toString()}`, creation)
     const payload = await readJson(response)
-    if (!inviteReadbackCurrent(creation)) return
+    if (!current()) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '加载邀请记录失败'))
     }
@@ -4206,7 +4220,7 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
         }))
       : []
   } catch (error) {
-    if (!inviteReadbackCurrent(creation)) return
+    if (!current() || (!creation && inviteOpen.value)) return
     if (token && !memberTokenCurrent(token)) return
     const message = error instanceof Error ? error.message : '加载邀请记录失败'
     if (token) setMemberStatus(token, message, 'error')
@@ -5249,6 +5263,7 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
     createdOnboarding.value = ((payload.data as Record<string, unknown>).onboarding as OnboardingPacket | undefined) || null
     createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
     createdAttendanceOnboardingTarget.value = buildAttendanceOnboardingTarget(access.value.user)
+    if (draft.createPayload?.onboardingMode === 'create') inviteNote.value = ''
     createdAttendanceResult.value = '账号已创建，考勤开通结果待核对。'
     createForm.value = emptyCreateForm()
     createAdmissionNamespaces.value = []
@@ -5286,23 +5301,26 @@ async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
 }
 
 async function resendInvite(record: InviteLedgerRecord): Promise<void> {
+  const session = inviteSession
   managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/resend`, {
       method: 'POST',
     })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '重发邀请失败'))
     }
 
-    const data = payload.data as Record<string, unknown>
-    createdOnboarding.value = (data.onboarding as OnboardingPacket | undefined) || null
-    createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
+    if (!inviteOpen.value) {
+      const data = payload.data as Record<string, unknown>
+      createdOnboarding.value = (data.onboarding as OnboardingPacket | undefined) || null
+    }
     await loadInviteRecords(selectedUserId.value || undefined)
-    setStatus(`邀请已重发：${record.email}`)
+    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(`邀请已重发：${record.email}`)
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '重发邀请失败', 'error')
+    if (inviteStillCurrent(session) && !inviteOpen.value) setStatus(error instanceof Error ? error.message : '重发邀请失败', 'error')
   } finally {
     managementBusy.value = false
   }

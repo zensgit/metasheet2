@@ -8865,7 +8865,7 @@ describe('UserManagementView authorization handlers', () => {
     return { copy, finish }
   }
 
-  async function createInvitationReceipt(acceptInviteUrl: string) {
+  async function createInvitationReceipt(acceptInviteUrl: string, inviteMessage = 'Synthetic notice') {
     install()
     const base = apiFetchMock.getMockImplementation()!
     apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
@@ -8873,7 +8873,7 @@ describe('UserManagementView authorization handlers', () => {
       if (String(input) !== '/api/admin/users' || init?.method !== 'POST') return response
       const { data } = await response.json()
       return createJsonResponse({ ok: true, data: {
-        ...data, onboarding: { inviteMessage: 'Synthetic notice', acceptInviteUrl },
+        ...data, onboarding: { inviteMessage, acceptInviteUrl },
       } })
     })
     const { copy, finish } = pendingCopy()
@@ -8891,6 +8891,136 @@ describe('UserManagementView authorization handlers', () => {
     await confirmAdminAuthorization(root)
     return { root, panel, copy, finish }
   }
+
+  it.each(['reopen', 'next email', 'next name', 'empty notice'])('keeps a copied note with its own invitation on %s', async next => {
+    const { root, panel, copy, finish } = await createInvitationReceipt('https://example.test/welcome', next === 'empty notice' ? '' : 'Synthetic notice')
+    await waitForCondition(() => panel.textContent?.includes('邀请已生成') === true)
+    const note = () => panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!
+    note().value = '第一位的附言'
+    note().dispatchEvent(new Event('input'))
+    if (next !== 'empty notice') {
+      findButtonByText(panel, '复制邀请文案').click()
+      expect(copy.mock.calls).toEqual([['Synthetic notice\n\n第一位的附言']])
+      finish(true)
+    }
+    await flushUi()
+    expect(note().value).toBe('第一位的附言')
+
+    if (next === 'reopen' || next === 'empty notice') {
+      findButtonByText(panel, '取消').click()
+      await flushUi()
+      findButtonByText(root, '邀请用户').click()
+    } else {
+      const input = panel.querySelector<HTMLInputElement>(next === 'next email' ? 'input[type="email"]' : 'input[placeholder="请输入姓名"]')!
+      input.value = next === 'next email' ? 'next@example.test' : '下一位'
+      input.dispatchEvent(new Event('input'))
+    }
+    await flushUi()
+    expect(note().value).toBe('')
+    expect(panel.textContent).not.toContain('复制邀请文案')
+    expect(postCalls()).toHaveLength(1)
+  })
+
+  it('keeps the unfinished invitation note with its draft when reopening', async () => {
+    install()
+    const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    const note = () => panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!
+    note().value = '尚未提交'
+    note().dispatchEvent(new Event('input'))
+    findButtonByText(panel, '取消').click()
+    await flushUi()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    expect(note().value).toBe('尚未提交')
+    expect(postCalls()).toHaveLength(0)
+  })
+
+  it('clears the invitation note when creation consumes the shared draft', async () => {
+    install()
+    const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    const fill = (selector: string, value: string) => {
+      const input = panel.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+    }
+    fill('input[placeholder="请输入姓名"]', '示例')
+    fill('input[type="email"]', 'sample@example.test')
+    fill('textarea[aria-label="邀请附言（可选）"]', '已完成的草稿')
+    findButtonByText(panel, '取消').click()
+    await flushUi()
+    findButtonByText(root, '创建用户').click()
+    await flushUi()
+    findButtonByText(panel, '确认创建').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => panel.textContent?.includes('用户已创建') === true)
+    findButtonByText(panel, '取消').click()
+    await flushUi()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!.value).toBe('')
+    expect(postCalls()).toHaveLength(1)
+  })
+
+  it.each(['normal', 'pending send', 'pending list'])('isolates a resent invitation from a new form (%s)', async phase => {
+    install()
+    const base = apiFetchMock.getMockImplementation()!
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const record = { id: 'prior', email: 'first@example.test', status: 'pending', inviteToken: 'sample' }
+    let sent = 0
+    let reads = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const path = String(input).split('?')[0]
+      if (path === '/api/admin/invites') {
+        reads++
+        if (sent && phase === 'pending list') {
+          await pending
+          return createJsonResponse({ ok: false, error: { message: '先前列表刷新失败' } }, 503)
+        }
+        return createJsonResponse({ ok: true, data: { items: [record] } })
+      }
+      if (path !== '/api/admin/invites/prior/resend') return base(input, init)
+      sent++
+      if (phase === 'pending send') await pending
+      return createJsonResponse({ ok: true, data: { onboarding: {
+        inviteMessage: 'Prior recipient', acceptInviteUrl: 'https://example.test/welcome',
+      } } })
+    })
+    const root = await mount()
+    root.querySelector<HTMLButtonElement>('[data-testid="pending-invites-tab"]')!.click()
+    await flushUi()
+    const initial = reads
+    findButtonByText(root, '重发邀请').click()
+    await flushUi()
+    expect(sent).toBe(1)
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    if (phase !== 'normal') {
+      findButtonByText(root, '邀请用户').click()
+      await flushUi()
+      const note = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!
+      note.value = '下一位的附言'
+      note.dispatchEvent(new Event('input'))
+    }
+    if (phase === 'pending list') expect(reads).toBeGreaterThan(initial)
+    finish()
+    await waitForCondition(() => reads > initial)
+    await flushUi()
+    if (phase !== 'normal') {
+      expect(panel.textContent).not.toContain('Prior recipient')
+      expect(panel.textContent).not.toContain('邀请已重发')
+      expect(panel.textContent).not.toContain('先前列表刷新失败')
+      expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!.value).toBe('下一位的附言')
+    } else {
+      expect(root.textContent).toContain('邀请已重发')
+      expect(root.querySelector('.user-admin__invite-list a')?.getAttribute('href')).toBe('https://example.test/welcome?token=sample')
+    }
+  })
 
   it.each([true, false])('keeps the missing invitation link warning after copying sign-in instructions (%s)', async copied => {
     const { panel, copy, finish } = await createInvitationReceipt('')
