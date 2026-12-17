@@ -542,6 +542,10 @@ function runsApp(withOrg: boolean) {
 async function observeRoute(routeCase: (typeof ROUTE_CASES)[number]): Promise<RouteObservation> {
   listRows = routeCase.list ?? []
   pinned.setApp(runsApp(routeCase.withOrg))
+  // The list body carries the instance business timezone (an env read); blank → the built-in default, whatever
+  // the runner sets, so the capture does not depend on the machine it runs on.
+  const priorZone = process.env.MULTITABLE_BUSINESS_TIMEZONE
+  process.env.MULTITABLE_BUSINESS_TIMEZONE = ''
   routeState.statements = []
   try {
     const path = '/api/multitable' + routeCase.path
@@ -556,6 +560,8 @@ async function observeRoute(routeCase: (typeof ROUTE_CASES)[number]): Promise<Ro
     }) as RouteObservation
   } finally {
     routeState.statements = []
+    if (priorZone === undefined) delete process.env.MULTITABLE_BUSINESS_TIMEZONE
+    else process.env.MULTITABLE_BUSINESS_TIMEZONE = priorZone
   }
 }
 

@@ -3,14 +3,49 @@
  * Surfaces the A1 execution snapshot through the C1 WorkflowJob vocabulary at the
  * READ boundary (toWorkflowJobView / toRunView); no storage change.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import express from 'express'
 import request from 'supertest'
 import { createAutomationRoutes } from '../../src/routes/automation'
 import { normalizeWorkflowJob } from '../../src/multitable/workflow-job-contract'
 import { requireAdminRole } from '../../src/guards/audit-integration'
 import { resolveExecutionNameMaps } from '../../src/multitable/automation-execution-names'
+import {
+  ATTENDANCE_MIRROR_PROJECT_SUFFIX,
+  ATTENDANCE_MIRROR_REGISTRY_SQL,
+  deriveAttendanceMirrorSheetId,
+} from '../../src/multitable/attendance-mirror-access'
 import { usePinnedServer } from '../utils/pinned-server'
+
+// AOI-13 — the runs API's mirror fence reads the plugin registry on the main pool, only with the attendance
+// session-organization switch exactly on. The enforcement cases at the end answer that read here; every other case
+// runs with the switch off and never reaches the pool.
+const fenceState = vi.hoisted(() => ({ registryRows: [] as Array<Record<string, string>>, registryReads: [] as unknown[][] }))
+vi.mock('../../src/integration/db/connection-pool', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/integration/db/connection-pool')>()
+  const realPool = actual.poolManager.get()
+  const query = async (sql: string, params: unknown[] = []) => {
+    if (sql !== ATTENDANCE_MIRROR_REGISTRY_SQL) throw new Error(`unexpected pool statement: ${sql}`)
+    fenceState.registryReads.push(params)
+    const asked = new Set(params[0] as string[])
+    const rows = fenceState.registryRows.filter((row) => asked.has(row.sheet_id))
+    return { rows, rowCount: rows.length }
+  }
+  const pool = new Proxy(realPool, {
+    get(target, property) {
+      if (property === 'query') return query
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  return { ...actual, poolManager: new Proxy(actual.poolManager, {
+    get(target, property) {
+      if (property === 'get') return () => pool
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  }) }
+})
 
 // In prod the runs routes are gated by requireAdminRole() (platform-admin only).
 // Pass it through so the handler logic is testable — and separately assert the guard
@@ -412,7 +447,8 @@ describe('A5 runs API — POST /automation-executions/:id/retry', () => {
       .post('/api/multitable/automation-executions/axe_1/retry')
       .send({ confirmSideEffects: true })
       .expect(200)
-    expect(svc.retryExecution).toHaveBeenCalledWith('axe_1', 'admin1') // admin id from req.user → provenance
+    // admin id from req.user → provenance; the third argument is the AOI-13 mirror read check (cases at the end)
+    expect(svc.retryExecution).toHaveBeenCalledWith('axe_1', 'admin1', expect.any(Function))
     // response is built from the re-fetched persisted (redacted) row, not the raw execution
     expect(svc.logs.getById).toHaveBeenCalledWith('axe_new')
     expect(res.body.id).toBe('axe_new')
@@ -512,5 +548,176 @@ describe('A6-2 — POST /automation/resume (admin-gated)', () => {
       .send({ resumeToken: 'tok', confirmSideEffects: true }).expect(200)
     expect(res.body.statusLegacy).toBe('success')
     expect(res.body.initiatedBy).toBe('admin1')
+  })
+})
+
+// AOI-13 — with ATTENDANCE_SESSION_ORG_ENFORCE_V1 exactly on, a stored run whose sheet is an attendance mirror the
+// session organization (the verified claim, nothing else) may not read is treated like an absent one, for an
+// administrator too, and the refusal comes before any job read, name lookup or view. The real-database cases (the
+// trigger paths, retry and resume side effects) live in attendance-mirror-fence-session-org.db.test.ts.
+describe('AOI-13 — the attendance mirror fence on the runs API (switch on)', () => {
+  const OWNER = 'org_aoi13_owner'
+  const FOREIGN = 'org_aoi13_foreign'
+  const PROJECT = OWNER + ATTENDANCE_MIRROR_PROJECT_SUFFIX
+  const OBJECT = 'attendance_report_records'
+  const MIRROR = deriveAttendanceMirrorSheetId(PROJECT, OBJECT)
+  const VALUE = 'MIRROR-ROW-VALUE'
+  const mirrorRun = (id: string) => ({ ...sampleExec, id, ruleId: 'rule-m', sheetId: MIRROR, triggerEvent: { recordId: 'rec-m', data: { fld_name: VALUE } } })
+  const plainRun = (id: string) => ({ ...sampleExec, id, ruleId: 'rule-1', sheetId: 'sheet-a' })
+  const nullSheetRun = (id: string) => ({ ...sampleExec, id, ruleId: 'rule-0', sheetId: undefined })
+
+  beforeEach(() => {
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+    fenceState.registryRows = [{ sheet_id: MIRROR, project_id: PROJECT, object_id: OBJECT }]
+    fenceState.registryReads = []
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  /** An administrator session; `claim` is the verified organization (absent: a claimless token). */
+  function appFor(service: unknown, claim: string | undefined) {
+    const app = express()
+    app.use(express.json())
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    app.use((req: any, _res, next) => {
+      req.user = { id: 'admin1', role: 'admin', roles: ['admin'] }
+      if (claim !== undefined) req.authenticatedTenantId = claim
+      next()
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    app.use('/api/multitable', createAutomationRoutes(service as any))
+    return app
+  }
+  const NAMING_THE_OWNER = { 'x-tenant-id': OWNER, 'x-org-id': OWNER }
+  const OWNER_QUERY = `orgId=${OWNER}&tenantId=${OWNER}`
+
+  it('detail: another organization gets the absent body, before any job read; the claim alone decides', async () => {
+    const absent = makeMockService({ getById: vi.fn().mockResolvedValue(undefined) })
+    pinned.setApp(appFor(absent, FOREIGN))
+    const absentRes = await request(pinned.url()).get('/api/multitable/automation-executions/axe_none').expect(404)
+
+    for (const claim of [FOREIGN, undefined, '', OWNER.toUpperCase(), ` ${OWNER}x`]) {
+      const svc = makeMockService({ getById: vi.fn().mockResolvedValue(mirrorRun('axe_m1')) })
+      pinned.setApp(appFor(svc, claim))
+      const res = await request(pinned.url())
+        .get(`/api/multitable/automation-executions/axe_m1?${OWNER_QUERY}`)
+        .set(NAMING_THE_OWNER)
+      expect(res.status, String(claim)).toBe(404)
+      expect(res.text, String(claim)).toBe(absentRes.text)
+      expect(res.text).not.toContain(VALUE)
+      expect(svc.jobs.listByExecution, String(claim)).not.toHaveBeenCalled()
+    }
+    expect(fenceState.registryReads.length).toBeGreaterThan(0)
+    for (const params of fenceState.registryReads) expect(params).toEqual([[MIRROR], 'plugin-attendance'])
+  })
+
+  it('detail: the owning organization still reads the run, trigger event included', async () => {
+    const svc = makeMockService({ getById: vi.fn().mockResolvedValue(mirrorRun('axe_m1')) })
+    pinned.setApp(appFor(svc, OWNER))
+    const res = await request(pinned.url()).get('/api/multitable/automation-executions/axe_m1').expect(200)
+    expect(res.text).toContain(VALUE)
+    expect(svc.jobs.listByExecution).toHaveBeenCalledWith('axe_m1')
+  })
+
+  it('list: refused runs leave before the name lookup; runs without a sheet and of other sheets stay', async () => {
+    const rows = [mirrorRun('axe_m1'), plainRun('axe_p1'), nullSheetRun('axe_n1')]
+    const svc = makeMockService({ listExecutions: vi.fn().mockResolvedValue(rows) })
+    pinned.setApp(appFor(svc, FOREIGN))
+    const res = await request(pinned.url())
+      .get(`/api/multitable/automation-executions?${OWNER_QUERY}`)
+      .set(NAMING_THE_OWNER)
+      .expect(200)
+    expect(res.body.executions.map((run: { id: string }) => run.id)).toEqual(['axe_p1', 'axe_n1'])
+    expect(res.text).not.toContain(MIRROR)
+    expect(resolveExecutionNameMaps).toHaveBeenCalledTimes(1)
+    const [, ruleIds, sheetIds] = vi.mocked(resolveExecutionNameMaps).mock.calls[0]
+    expect(ruleIds).toEqual(['rule-1', 'rule-0'])
+    expect(sheetIds).toEqual(['sheet-a', undefined])
+    // Not a full page (3 < 50): no second read.
+    expect(svc.logs.listExecutions).toHaveBeenCalledTimes(1)
+
+    const owner = makeMockService({ listExecutions: vi.fn().mockResolvedValue(rows) })
+    pinned.setApp(appFor(owner, OWNER))
+    const ownerRes = await request(pinned.url()).get('/api/multitable/automation-executions').expect(200)
+    expect(ownerRes.body.executions.map((run: { id: string }) => run.id)).toEqual(['axe_m1', 'axe_p1', 'axe_n1'])
+  })
+
+  it('list: a full page that held refused runs is read again without their sheets, so it refills', async () => {
+    const listExecutions = vi.fn()
+      .mockResolvedValueOnce([mirrorRun('axe_m2'), mirrorRun('axe_m1')])
+      .mockResolvedValueOnce([nullSheetRun('axe_n1'), plainRun('axe_p1')])
+    const svc = makeMockService({ listExecutions })
+    pinned.setApp(appFor(svc, FOREIGN))
+    const res = await request(pinned.url()).get('/api/multitable/automation-executions?limit=2&status=success').expect(200)
+    expect(res.body.executions.map((run: { id: string }) => run.id)).toEqual(['axe_n1', 'axe_p1'])
+    expect(listExecutions).toHaveBeenCalledTimes(2)
+    expect(listExecutions.mock.calls[0]).toEqual([{ sheetId: undefined, ruleId: undefined, status: 'success', limit: 2 }])
+    expect(listExecutions.mock.calls[1]).toEqual([{ sheetId: undefined, ruleId: undefined, status: 'success', limit: 2, excludeSheetIds: [MIRROR] }])
+    // One registry read: the second batch holds no derived-shape sheet id.
+    expect(fenceState.registryReads).toEqual([[[MIRROR], 'plugin-attendance']])
+  })
+
+  it('list: the refill stops after its last round and the page is filtered as read (may be short)', async () => {
+    // Every read brings a new refused mirror (a different organization each time), so the rounds run out.
+    const orgs = Array.from({ length: 12 }, (_, index) => `org_aoi13_r${index}`)
+    fenceState.registryRows = orgs.map((org) => ({
+      sheet_id: deriveAttendanceMirrorSheetId(org + ATTENDANCE_MIRROR_PROJECT_SUFFIX, OBJECT),
+      project_id: org + ATTENDANCE_MIRROR_PROJECT_SUFFIX,
+      object_id: OBJECT,
+    }))
+    let call = 0
+    const listExecutions = vi.fn(async () => {
+      const sheetId = fenceState.registryRows[call].sheet_id
+      call += 1
+      return [{ ...sampleExec, id: `axe_r${call}`, sheetId }, plainRun(`axe_p${call}`)]
+    })
+    const svc = makeMockService({ listExecutions })
+    pinned.setApp(appFor(svc, FOREIGN))
+    const res = await request(pinned.url()).get('/api/multitable/automation-executions?limit=2').expect(200)
+    // 1 read + 8 re-reads; the last read's readable row is the page.
+    expect(listExecutions).toHaveBeenCalledTimes(9)
+    expect(res.body.executions.map((run: { id: string }) => run.id)).toEqual(['axe_p9'])
+  })
+
+  it('retry and resume: the route hands the service a read check bound to the claim, not to a header or the query', async () => {
+    for (const [claim, expected] of [[FOREIGN, false], [undefined, false], [OWNER, true]] as const) {
+      const svc = makeMockService({}, {
+        retryExecution: vi.fn().mockResolvedValue({ status: 404, code: 'NOT_FOUND', message: 'Execution axe_m1 not found' }),
+        resumeExecution: vi.fn().mockResolvedValue({ status: 404, code: 'NOT_FOUND', message: 'Unknown resume token' }),
+      })
+      pinned.setApp(appFor(svc, claim))
+      await request(pinned.url()).post(`/api/multitable/automation-executions/axe_m1/retry?${OWNER_QUERY}`)
+        .set(NAMING_THE_OWNER).send({ confirmSideEffects: true, orgId: OWNER, tenantId: OWNER }).expect(404)
+      await request(pinned.url()).post(`/api/multitable/automation/resume?${OWNER_QUERY}`)
+        .set(NAMING_THE_OWNER).send({ resumeToken: 'tok', confirmSideEffects: true, orgId: OWNER, tenantId: OWNER }).expect(404)
+      const retryCheck = svc.retryExecution.mock.calls[0][2] as (sheetId: unknown) => Promise<boolean>
+      const resumeCheck = (svc.resumeExecution as ReturnType<typeof vi.fn>).mock.calls[0][2] as (sheetId: unknown) => Promise<boolean>
+      for (const check of [retryCheck, resumeCheck]) {
+        expect(await check(MIRROR), String(claim)).toBe(expected)
+        expect(await check('sheet-a'), String(claim)).toBe(true)
+        expect(await check(null), String(claim)).toBe(true)
+        expect(await check(undefined), String(claim)).toBe(true)
+      }
+    }
+  })
+
+  it('a broken registry row refuses everyone, the owning organization included', async () => {
+    fenceState.registryRows = [{ sheet_id: MIRROR, project_id: PROJECT, object_id: 'attendance_not_an_object' }]
+    const svc = makeMockService({ getById: vi.fn().mockResolvedValue(mirrorRun('axe_m1')) })
+    pinned.setApp(appFor(svc, OWNER))
+    await request(pinned.url()).get('/api/multitable/automation-executions/axe_m1').expect(404)
+    expect(svc.jobs.listByExecution).not.toHaveBeenCalled()
+  })
+
+  it('a failed registry read is a 500 with no run in it (never an open answer)', async () => {
+    fenceState.registryRows = null as unknown as Array<Record<string, string>>
+    const svc = makeMockService({ getById: vi.fn().mockResolvedValue(mirrorRun('axe_m1')), listExecutions: vi.fn().mockResolvedValue([mirrorRun('axe_m1')]) })
+    pinned.setApp(appFor(svc, OWNER))
+    const detail = await request(pinned.url()).get('/api/multitable/automation-executions/axe_m1').expect(500)
+    const list = await request(pinned.url()).get('/api/multitable/automation-executions').expect(500)
+    for (const res of [detail, list]) expect(res.text).not.toContain(VALUE)
+    expect(svc.jobs.listByExecution).not.toHaveBeenCalled()
+    expect(resolveExecutionNameMaps).not.toHaveBeenCalled()
   })
 })

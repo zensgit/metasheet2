@@ -44,6 +44,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ResolvedRequestAccess } from '../../src/multitable/access'
+import { getAutomationServiceInstance } from '../../src/multitable/automation-service'
 import { resolveReadableSheetIds } from '../../src/multitable/permission-service'
 import { getObjectFieldId, getObjectSheetId } from '../../src/multitable/provisioning'
 import { resolveSheetCapabilitiesForUser } from '../../src/multitable/sheet-capabilities'
@@ -438,6 +439,45 @@ function expectNoAuthority(resolved: Awaited<ReturnType<typeof withoutSession>>,
 
 const adminAccessOf = (actor: Actor): ResolvedRequestAccess =>
   ({ userId: actor.userId, permissions: [], isAdminRole: true, authenticatedTenantId: actor.orgId })
+
+/** Rows of `sql` once there is at least one (the automation log is written after the run returns). */
+async function waitForRows(sql: string, params: unknown[], timeoutMs = 15_000): Promise<Array<Record<string, unknown>>> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const result = await query(sql, params)
+    if (result.rows.length > 0 || Date.now() > deadline) return result.rows as Array<Record<string, unknown>>
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+}
+
+/** A rule on B's records mirror, created by B's administrator through the sheet's automation route. */
+async function automationOnMirrorB(body: Record<string, unknown>): Promise<string> {
+  const reply = await http(`/api/multitable/sheets/${mirrorB.records}/automations`, adminB.token, { method: 'POST', body })
+  expect(reply.status, JSON.stringify(reply.body?.error)).toBe(200)
+  return String(reply.body.data.rule.id)
+}
+
+async function disableRules(ruleIds: string[]) {
+  if (ruleIds.length > 0) await query('UPDATE automation_rules SET enabled = false WHERE id = ANY($1::text[])', [ruleIds])
+}
+
+/** The runs API, as a caller sees it: list, detail, retry and resume. */
+const runsList = (actor: Actor, search: string, headers?: Record<string, string>) =>
+  http(`/api/multitable/automation-executions?${search}`, actor.token, { headers })
+const runDetail = (actor: Actor, executionId: string, search = '', headers?: Record<string, string>) =>
+  http(`/api/multitable/automation-executions/${executionId}${search ? `?${search}` : ''}`, actor.token, { headers })
+const runRetry = (actor: Actor, executionId: string, search = '', headers?: Record<string, string>) =>
+  http(`/api/multitable/automation-executions/${executionId}/retry${search ? `?${search}` : ''}`, actor.token, {
+    method: 'POST', body: { confirmSideEffects: true }, headers,
+  })
+const runResume = (actor: Actor, resumeToken: string, search = '', headers?: Record<string, string>) =>
+  http(`/api/multitable/automation/resume${search ? `?${search}` : ''}`, actor.token, {
+    method: 'POST', body: { resumeToken, confirmSideEffects: true }, headers,
+  })
+const listedRunIds = (reply: Reply): string[] => {
+  expect(reply.status, JSON.stringify(reply.body)).toBe(200)
+  return (reply.body.executions as Array<{ id: string }>).map((run) => run.id)
+}
 
 async function inboxOf(token: string) {
   const inbox = await http('/api/comments/inbox?limit=50', token)
@@ -996,6 +1036,249 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           expect(single.status, label + ' /records/:id').toBe(200)
           expect(single.body.data.record.id, label + ' /records/:id').toBe(mirrorB.rowId)
         }
+      }
+    }, 60_000)
+  })
+
+  // D13 — the automation runs API (list, detail, retry, resume) hands stored executions (trigger event with the
+  // row's values, steps, rule snapshot) to platform administrators, keyed by an execution id or a resume token and
+  // behind the administrator role only: no sheet gate runs there. Under enforcement an execution on a mirror the
+  // session's organization may not read is answered exactly as an absent one. The runs are real: rules created by
+  // B's administrator through the sheet's automation route on B's records mirror, fired by the reminder scan and by
+  // B's member's own edit. Only the rows of the refill case (d) are written with SQL, because no route stores an
+  // execution at a chosen time. Every refused request also names B in the tenant and organization headers and in
+  // the query: the verified claim alone decides.
+  describe('D13 the automation runs API answers the runs of a mirror the session may not read as absent', () => {
+    let adminBClaimless: Actor
+    const namingB = () => ({ 'X-Tenant-Id': memberB.orgId, 'X-Org-Id': memberB.orgId })
+    const searchNamingB = () => `tenantId=${memberB.orgId}&orgId=${memberB.orgId}`
+    /** The runs of (a) and (b) and the value each one holds, read again with the switch off in (e). */
+    const seen: Array<{ executionId: string; value: string }> = []
+
+    beforeAll(async () => {
+      await activate(true)
+      adminBClaimless = { ...adminB, token: await mint(adminB.userId, null, 'admin') }
+    }, 60_000)
+
+    /**
+     * Each caller gets, for this run, the reply it gets for an execution id (and a resume token) that does not exist,
+     * on detail, retry and resume; the run is in none of its lists; and no reply holds one of `values` or the mirror.
+     */
+    async function expectRunAbsent(executionId: string, resumeToken: string | null, callers: Actor[], values: string[], label: string) {
+      const absentId = 'axe_aoi13_absent_' + randomBytes(6).toString('hex')
+      const absentToken = 'aoi13-absent-' + randomBytes(12).toString('hex')
+      for (const caller of callers) {
+        const who = `${label} ${caller.userId}`
+        const replies: Reply[] = []
+        const absentDetail = await runDetail(caller, absentId)
+        expect(absentDetail.status, who + ' absent detail').toBe(404)
+        const detail = await runDetail(caller, executionId, searchNamingB(), namingB())
+        expect({ status: detail.status, body: detail.body }, who + ' detail').toEqual({ status: 404, body: absentDetail.body })
+        const absentRetry = await runRetry(caller, absentId)
+        expect(absentRetry.status, who + ' absent retry').toBe(404)
+        const retry = await runRetry(caller, executionId, searchNamingB(), namingB())
+        const absentRetryBody = JSON.parse(JSON.stringify(absentRetry.body).split(absentId).join(executionId))
+        expect({ status: retry.status, body: retry.body }, who + ' retry').toEqual({ status: 404, body: absentRetryBody })
+        replies.push(detail, retry)
+        if (resumeToken !== null) {
+          const absentResume = await runResume(caller, absentToken)
+          expect(absentResume.status, who + ' absent resume').toBe(404)
+          const resume = await runResume(caller, resumeToken, searchNamingB(), namingB())
+          expect({ status: resume.status, body: resume.body }, who + ' resume').toEqual({ status: 404, body: absentResume.body })
+          replies.push(resume)
+        }
+        const ofTheMirror = await runsList(caller, `sheetId=${mirrorB.records}&limit=200&${searchNamingB()}`, namingB())
+        expect(listedRunIds(ofTheMirror), who + ' list of the mirror').toEqual([])
+        const all = await runsList(caller, `limit=200&${searchNamingB()}`, namingB())
+        expect(listedRunIds(all), who + ' list').not.toContain(executionId)
+        replies.push(ofTheMirror, all)
+        for (const reply of replies) {
+          const text = JSON.stringify(reply.body)
+          for (const value of values) expect(text.includes(value), who + ' reply holds a value of the run').toBe(false)
+          expect(text.includes(mirrorB.records), who + ' reply names the mirror').toBe(false)
+        }
+      }
+    }
+
+    it('(a) a date-reminder run: absent for the foreign administrator and for B\'s administrator without the claim; B\'s administrator reads and resumes it', async () => {
+      const service = getAutomationServiceInstance()
+      expect(service).not.toBeNull()
+      const employeeName = recordField(memberB.orgId, 'employee_name')
+      const row = await query('SELECT data FROM meta_records WHERE id = $1', [mirrorB.rowId])
+      const data = (typeof row.rows[0].data === 'string' ? JSON.parse(row.rows[0].data) : row.rows[0].data) as Record<string, unknown>
+      const name = String(data[employeeName] ?? '')
+      expect(name.length, 'the mirror row names its employee').toBeGreaterThan(2)
+      const ruleId = await automationOnMirrorB({
+        name: 'aoi13 runs api date reminder',
+        triggerType: 'schedule.date_field',
+        triggerConfig: { dateFieldId: recordField(memberB.orgId, 'work_date'), offsetDays: 1, direction: 'after', timeOfDay: '00:00' },
+        actions: [{ type: 'wait_for_callback', config: {} }],
+        executionMode: 'workflow_job_v1',
+      })
+      try {
+        // Time passing, emulated as the date-reminder tests do: the rule's start moves back ten days.
+        const past = new Date(Date.now() - 10 * 86_400_000).toISOString()
+        await query(`UPDATE automation_rules SET created_at = $1::timestamptz,
+            trigger_config = jsonb_set(trigger_config, '{effectiveAt}', to_jsonb($1::text)) WHERE id = $2`, [past, ruleId])
+        await service!.runDateReminderScanNow(ruleId)
+        const runs = await waitForRows('SELECT id, sheet_id, trigger_event FROM multitable_automation_executions WHERE rule_id = $1', [ruleId])
+        expect(runs).toHaveLength(1)
+        const executionId = String(runs[0].id)
+        expect(runs[0].sheet_id).toBe(mirrorB.records)
+        expect(JSON.stringify(runs[0].trigger_event), 'the stored trigger event holds the row').toContain(name)
+        const pending = await waitForRows(
+          "SELECT resume_token FROM multitable_automation_suspensions WHERE execution_id = $1 AND status = 'pending'", [executionId],
+        )
+        expect(pending).toHaveLength(1)
+        const resumeToken = String(pending[0].resume_token)
+        seen.push({ executionId, value: name })
+
+        // Control: B's administrator reads the run, values included, and finds it in the list. A suspended run is
+        // not retryable, and B's administrator is told so; the refused callers below are told "absent" instead.
+        const own = await runDetail(adminB, executionId)
+        expect(own.status, JSON.stringify(own.body)).toBe(200)
+        expect(JSON.stringify(own.body)).toContain(name)
+        expect(listedRunIds(await runsList(adminB, `sheetId=${mirrorB.records}&limit=200`))).toContain(executionId)
+        const ownRetry = await runRetry(adminB, executionId)
+        expect({ status: ownRetry.status, code: ownRetry.body?.error?.code }).toEqual({ status: 409, code: 'NOT_RETRYABLE' })
+
+        await expectRunAbsent(executionId, resumeToken, [adminA, adminBClaimless], [name], '(a)')
+        const state = await query('SELECT status FROM multitable_automation_suspensions WHERE resume_token = $1', [resumeToken])
+        expect(state.rows[0].status, 'the refused resumes claimed nothing').toBe('pending')
+
+        // B's administrator resumes it. Afterwards the refused callers still get "absent", not "already resumed".
+        const resumed = await runResume(adminB, resumeToken)
+        expect(resumed.status, JSON.stringify(resumed.body)).toBe(200)
+        const again = await runResume(adminB, resumeToken)
+        expect({ status: again.status, code: again.body?.error?.code }).toEqual({ status: 409, code: 'ALREADY_RESUMED' })
+        await expectRunAbsent(executionId, resumeToken, [adminA], [name], '(a) after the resume')
+      } finally {
+        await disableRules([ruleId])
+      }
+    }, 180_000)
+
+    it('(b) a record-updated run fired by B\'s member: the foreign administrator can neither read nor re-run it; B\'s administrator re-runs it', async () => {
+      const marker = 'aoi13-runs-' + randomBytes(6).toString('hex')
+      const ruleId = await automationOnMirrorB({
+        name: 'aoi13 runs api record updated',
+        triggerType: 'record.updated',
+        triggerConfig: {},
+        actionType: 'lock_record',
+        actionConfig: { locked: false },
+      })
+      try {
+        const edit = await http(`/api/multitable/records/${mirrorB.rowId}`, memberB.token, {
+          method: 'PATCH', body: { sheetId: mirrorB.records, data: { [recordField(memberB.orgId, 'cleaning_reason')]: marker } },
+        })
+        expect(edit.status, JSON.stringify(edit.body)).toBe(200)
+        const runs = await waitForRows(
+          `SELECT id, sheet_id FROM multitable_automation_executions
+            WHERE rule_id = $1 AND trigger_event::text LIKE $2 ORDER BY created_at LIMIT 1`, [ruleId, `%${marker}%`],
+        )
+        expect(runs).toHaveLength(1)
+        const executionId = String(runs[0].id)
+        expect(runs[0].sheet_id).toBe(mirrorB.records)
+        seen.push({ executionId, value: marker })
+        // Failed, so that a retry that got through would really run again.
+        await query("UPDATE multitable_automation_executions SET status = 'failed' WHERE id = $1", [executionId])
+        const reruns = async () =>
+          (await query('SELECT id FROM multitable_automation_executions WHERE rerun_of_execution_id = $1', [executionId])).rows
+
+        await expectRunAbsent(executionId, null, [adminA, adminBClaimless], [marker], '(b)')
+        expect(await reruns(), 'the refused retries ran nothing').toEqual([])
+
+        // Control: B's administrator reads it and re-runs it.
+        const own = await runDetail(adminB, executionId)
+        expect(own.status, JSON.stringify(own.body)).toBe(200)
+        expect(JSON.stringify(own.body)).toContain(marker)
+        const retried = await runRetry(adminB, executionId)
+        expect(retried.status, JSON.stringify(retried.body)).toBe(200)
+        expect(retried.body.rerunOfExecutionId).toBe(executionId)
+        expect(await reruns()).toHaveLength(1)
+      } finally {
+        await disableRules([ruleId])
+      }
+    }, 120_000)
+
+    it('(c) a run stored while the switch was off: the foreign administrator reads it then, and gets the absent answer once it is on', async () => {
+      const marker = 'aoi13-off-' + randomBytes(6).toString('hex')
+      let ruleId = ''
+      let executionId = ''
+      await activate(false)
+      try {
+        ruleId = await automationOnMirrorB({
+          name: 'aoi13 runs api stored before the switch',
+          triggerType: 'record.updated',
+          triggerConfig: {},
+          actionType: 'lock_record',
+          actionConfig: { locked: false },
+        })
+        const edit = await http(`/api/multitable/records/${mirrorB.rowId}`, memberB.token, {
+          method: 'PATCH', body: { sheetId: mirrorB.records, data: { [recordField(memberB.orgId, 'cleaning_reason')]: marker } },
+        })
+        expect(edit.status, JSON.stringify(edit.body)).toBe(200)
+        const runs = await waitForRows(
+          `SELECT id FROM multitable_automation_executions
+            WHERE rule_id = $1 AND trigger_event::text LIKE $2 ORDER BY created_at LIMIT 1`, [ruleId, `%${marker}%`],
+        )
+        expect(runs).toHaveLength(1)
+        executionId = String(runs[0].id)
+        await disableRules([ruleId])
+        // Switch off: the foreign administrator reads it as before.
+        const before = await runDetail(adminA, executionId)
+        expect(before.status, JSON.stringify(before.body)).toBe(200)
+        expect(JSON.stringify(before.body)).toContain(marker)
+        expect(listedRunIds(await runsList(adminA, `sheetId=${mirrorB.records}&limit=200`))).toContain(executionId)
+      } finally {
+        await activate(true)
+        await disableRules(ruleId ? [ruleId] : [])
+      }
+      await expectRunAbsent(executionId, null, [adminA], [marker], '(c)')
+      const own = await runDetail(adminB, executionId)
+      expect(own.status, JSON.stringify(own.body)).toBe(200)
+      expect(JSON.stringify(own.body)).toContain(marker)
+    }, 120_000)
+
+    it('(d) the foreign administrator\'s page refills past the refused runs; runs without a sheet stay in it', async () => {
+      const tag = randomBytes(6).toString('hex')
+      const ruleId = 'atr_aoi13_fill_' + tag
+      const at = (seconds: number) => new Date(Date.now() + 86_400_000 + seconds * 1000).toISOString()
+      // Newest first: two runs of B's records mirror, then a run without a sheet, then a run of an ordinary sheet.
+      const seeded: Array<[string, string | null, number]> = [
+        [`axe_aoi13_fill_m1_${tag}`, mirrorB.records, 4],
+        [`axe_aoi13_fill_m2_${tag}`, mirrorB.records, 3],
+        [`axe_aoi13_fill_n1_${tag}`, null, 2],
+        [`axe_aoi13_fill_p1_${tag}`, PLAIN, 1],
+      ]
+      for (const [id, sheetId, seconds] of seeded) {
+        await query(`INSERT INTO multitable_automation_executions
+          (id, rule_id, triggered_by, triggered_at, status, steps, sheet_id, trigger_event, created_at)
+          VALUES ($1, $2, 'event', $3::timestamptz, 'success', '[]'::jsonb, $4, '{}'::jsonb, $3::timestamptz)`,
+        [id, ruleId, at(seconds), sheetId])
+      }
+      const [m1, m2, n1, p1] = seeded.map(([id]) => id)
+      try {
+        for (const caller of [adminA, adminBClaimless]) {
+          const page = await runsList(caller, `ruleId=${ruleId}&limit=2&${searchNamingB()}`, namingB())
+          expect(listedRunIds(page), caller.userId).toEqual([n1, p1])
+        }
+        expect(listedRunIds(await runsList(adminA, `ruleId=${ruleId}&limit=200`))).toEqual([n1, p1])
+        expect(listedRunIds(await runsList(adminB, `ruleId=${ruleId}&limit=2`))).toEqual([m1, m2])
+        expect(listedRunIds(await runsList(adminB, `ruleId=${ruleId}&limit=200`))).toEqual([m1, m2, n1, p1])
+      } finally {
+        await query('DELETE FROM multitable_automation_executions WHERE rule_id = $1', [ruleId])
+      }
+    }, 60_000)
+
+    it('(e) with the switch off the foreign administrator reads the same runs again: what answered "absent" was the fence', async () => {
+      expect(seen).toHaveLength(2)
+      await activate(false)
+      const listed = listedRunIds(await runsList(adminA, `sheetId=${mirrorB.records}&limit=200`))
+      for (const { executionId, value } of seen) {
+        const detail = await runDetail(adminA, executionId)
+        expect(detail.status, JSON.stringify(detail.body)).toBe(200)
+        expect(JSON.stringify(detail.body)).toContain(value)
+        expect(listed).toContain(executionId)
       }
     }, 60_000)
   })

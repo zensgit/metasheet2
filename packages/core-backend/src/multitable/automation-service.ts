@@ -1600,6 +1600,14 @@ function isRetryableStoredTriggerEvent(value: unknown): value is Record<string, 
     && Object.keys(value as Record<string, unknown>).length > 0
 }
 
+/**
+ * AOI-13 — a read check the caller supplies for the sheet of a stored execution (retry) or of a suspension
+ * (resume). It runs right after the load, before any other check: when it refuses, the call answers exactly as for
+ * an absent execution or an unknown token, so neither the answer nor a side effect tells the two apart. The runs
+ * API passes the attendance mirror fence (routes/automation.ts).
+ */
+export type AutomationStoredRunSheetCheck = (sheetId: string | null | undefined) => Promise<boolean>
+
 let sharedAutomationService: AutomationService | null = null
 
 export function setAutomationServiceInstance(service: AutomationService | null): void {
@@ -4633,9 +4641,10 @@ export class AutomationService {
   async retryExecution(
     executionId: string,
     initiatedBy: string,
+    canReadSheet?: AutomationStoredRunSheetCheck,
   ): Promise<{ execution: AutomationExecution } | { status: number; code: string; message: string }> {
     const original = await this.logService.getById(executionId)
-    if (!original) {
+    if (!original || (canReadSheet && !(await canReadSheet(original.sheetId)))) {
       return { status: 404, code: 'NOT_FOUND', message: `Execution ${executionId} not found` }
     }
     if (original.status !== 'failed' && original.status !== 'skipped') {
@@ -4817,9 +4826,10 @@ export class AutomationService {
   async resumeExecution(
     resumeToken: string,
     initiatedBy: string,
+    canReadSheet?: AutomationStoredRunSheetCheck,
   ): Promise<{ execution: AutomationExecution } | { status: number; code: string; message: string }> {
     const suspension = await this.suspensionService.findByToken(resumeToken)
-    if (!suspension) {
+    if (!suspension || (canReadSheet && !(await canReadSheet(suspension.sheetId)))) {
       return { status: 404, code: 'NOT_FOUND', message: 'Unknown resume token' }
     }
     if (suspension.status !== 'pending') {
