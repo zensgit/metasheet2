@@ -290,16 +290,10 @@ function verify_deployable_artifact_contract() {
   search_fixed_string 'deployable on-prem application package' "$deployment_txt" || die "DEPLOYMENT.txt must say the archive is deployable"
   search_fixed_string 'source-only archive' "$deployment_txt" || die "DEPLOYMENT.txt must explain that the workspace layout is not source-only"
   search_fixed_string 'not direct-replace-safe' "$deployment_txt" || die "DEPLOYMENT.txt must warn against direct replacement of a running install"
-  search_fixed_string 'deploy.bat <downloaded-package.zip> <approved-plan.json>' "$deployment_txt" || die "DEPLOYMENT.txt must show the Windows upgrade entrypoint"
+  search_fixed_string 'deploy.bat <downloaded-package.zip>' "$deployment_txt" || die "DEPLOYMENT.txt must show the Windows upgrade entrypoint"
   search_fixed_string 'METASHEET_ONPREM_STAGING_ROOT' "$deployment_txt" || die "DEPLOYMENT.txt must document the short Windows staging root override"
   search_fixed_string 'node_modules are intentionally not bundled' "$deployment_txt" || die "DEPLOYMENT.txt must document node_modules policy"
 
-  for guide in "$deployment_txt" "$install_txt"; do
-    search_fixed_string 'Never extract into RootDir' "$guide" || die "Missing Windows fresh-install separation in $guide"
-    if search_fixed_string '${PACKAGE_NAME}' "$guide"; then die "Unexpanded package name in $guide"; fi
-    if grep -E 'deploy(-[^ ]+)?[.]bat <[^>]+>$' "$guide"; then die "Missing approved plan in $guide"; fi
-  done
-  search_fixed_string '-PlanMigrations -MigrationPlan' "$install_txt" || die "Missing migration planning step"
   search_fixed_string 'DEPLOYMENT.txt' "$install_txt" || die "INSTALL.txt must point operators at DEPLOYMENT.txt"
   search_fixed_string 'deployable-onprem-app-package' "$install_txt" || die "INSTALL.txt must identify the artifact type"
   search_fixed_string 'not a source-only archive' "$install_txt" || die "INSTALL.txt must distinguish deployable package from source-only archive"
@@ -312,7 +306,7 @@ function verify_deployable_artifact_contract() {
   search_fixed_string '"pnpmVersion": "9.15.9"' "$metadata_json" || die "PACKAGE-METADATA.json must pin pnpm 9.15.9"
   search_fixed_string '"dependencyPreflight": "staging-full-install-before-live-overlay"' "$metadata_json" || die "PACKAGE-METADATA.json must document staging dependency preflight"
   search_fixed_string '"dependencyFailureRollback": true' "$metadata_json" || die "PACKAGE-METADATA.json must document dependency failure rollback"
-  search_fixed_string '"windowsEntryPoint": "deploy.bat <package.zip|package.tgz> <approved-plan.json>"' "$metadata_json" || die "PACKAGE-METADATA.json must document the Windows entrypoint"
+  search_fixed_string '"windowsEntryPoint": "deploy.bat <package.zip|package.tgz>"' "$metadata_json" || die "PACKAGE-METADATA.json must document the Windows entrypoint"
   search_fixed_string '"windowsFirstHopBootstrap": "release sidecar:' "$metadata_json" || die "PACKAGE-METADATA.json must document the first-hop bootstrap release sidecar"
   search_fixed_string '"windowsFirstHopBootstrapWrapper": "release sidecar:' "$metadata_json" || die "PACKAGE-METADATA.json must document the first-hop bootstrap wrapper release sidecar"
   search_fixed_string '"windowsStagingRootEnv": "METASHEET_ONPREM_STAGING_ROOT"' "$metadata_json" || die "PACKAGE-METADATA.json must document the Windows staging root environment override"

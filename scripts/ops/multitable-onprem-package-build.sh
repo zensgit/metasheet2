@@ -487,7 +487,10 @@ EOF
   "pnpmVersion": "${PACKAGE_PNPM_VERSION}",
   "dependencyPreflight": "staging-full-install-before-live-overlay",
   "dependencyFailureRollback": true,
-  "windowsEntryPoint": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsEntryPoint": "deploy.bat <package.zip|package.tgz>",
+  "windowsApplyCommand": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsMigrationPlanRequired": true,
+  "windowsFreshInstall": "bootstrap with a configuration-only target; extract reference files separately",
   "windowsFirstHopBootstrap": "release sidecar: ${PACKAGE_NAME}-deploy-bootstrap.ps1",
   "windowsFirstHopBootstrapWrapper": "release sidecar: ${PACKAGE_NAME}-deploy-bootstrap.bat",
   "windowsStagingRootEnv": "METASHEET_ONPREM_STAGING_ROOT",
@@ -797,6 +800,22 @@ Windows staging root:
     deploy.bat <downloaded-package.zip> <approved-plan.json>
 EOF
 
+# Check the rendered instructions, including Bash heredoc expansion of the sidecar name.
+for guide in "${PACKAGE_ROOT}/DEPLOYMENT.txt" "${PACKAGE_ROOT}/INSTALL.txt" \
+  "${PACKAGE_ROOT}/docs/deployment/multitable-windows-onprem-easy-start-20260319.md" \
+  "${PACKAGE_ROOT}/docs/deployment/multitable-onprem-package-layout-20260319.md"; do
+  [[ -s "$guide" ]] || die "Missing Windows guide: $guide"
+  if grep -Fq '${PACKAGE_NAME}' "$guide"; then die "Unexpanded name in $guide"; fi
+  if grep -E 'deploy(-[^ ]+)?[.]bat <[^>]+>' "$guide" | grep -Fv '<approved-plan.json>'; then
+    die "Missing approved plan in $guide"
+  fi
+done
+for guide in "${PACKAGE_ROOT}/DEPLOYMENT.txt" "${PACKAGE_ROOT}/INSTALL.txt"; do
+  grep -Fq 'Never extract into RootDir' "$guide" || die "Missing Windows fresh-install separation in $guide"
+done
+grep -Fq -- '-PlanMigrations -MigrationPlan' "${PACKAGE_ROOT}/INSTALL.txt" || die "Missing Windows plan command"
+grep -Fq -- "${PACKAGE_NAME}-deploy-bootstrap.ps1" "${PACKAGE_ROOT}/INSTALL.txt" || die "Missing Windows sidecar"
+
 run rm -f "$ARCHIVE_TGZ_TMP_PATH" "$ARCHIVE_ZIP_TMP_PATH" "$ARCHIVE_TGZ_SHA_TMP_PATH" "$ARCHIVE_ZIP_SHA_TMP_PATH" "$BOOTSTRAP_PS1_TMP_PATH" "$BOOTSTRAP_BAT_TMP_PATH" "$BOOTSTRAP_PS1_SHA_TMP_PATH" "$BOOTSTRAP_BAT_SHA_TMP_PATH" "$METADATA_JSON_TMP_PATH"
 write_windows_first_hop_bootstrap_assets
 find "$PACKAGE_ROOT" \( -name '._*' -o -name '__MACOSX' \) -prune -exec rm -rf {} +
@@ -838,7 +857,10 @@ cat > "${METADATA_JSON_TMP_PATH}" <<EOF
   "pnpmVersion": "${PACKAGE_PNPM_VERSION}",
   "dependencyPreflight": "staging-full-install-before-live-overlay",
   "dependencyFailureRollback": true,
-  "windowsEntryPoint": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsEntryPoint": "deploy.bat <package.zip|package.tgz>",
+  "windowsApplyCommand": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsMigrationPlanRequired": true,
+  "windowsFreshInstall": "bootstrap with a configuration-only target; extract reference files separately",
   "windowsFirstHopBootstrap": "$(basename "$BOOTSTRAP_PS1_PATH")",
   "windowsFirstHopBootstrapWrapper": "$(basename "$BOOTSTRAP_BAT_PATH")",
   "windowsStagingRootEnv": "METASHEET_ONPREM_STAGING_ROOT",
