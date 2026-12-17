@@ -7,15 +7,38 @@ import unicodedata
 # interchangeable. A modifier may separate "other" from "project".
 _OTHER_BOARD = re.compile(
     r'(?:换[到成]?|改问|改查|转到|切到)(?:另|那|下)?一?[个张份台]?(?:单子?|工单|任务单|项目|设备|样机)|'
-    r'(?:上一个|之前|前面|先前|刚才?|上次|原来).{0,7}(?:打开|关掉|关闭|点开|离开|切走|看过|查过)的?(?:项目|单子?|工单)|'
+    r'(?:上一个|之前|前面|先前|刚才?|上次|原来).{0,7}(?:打开|关掉|关闭|点开|离开|切走|看过|查过)的?(?:[这那]一?[张个]?)?(?:项目|单子?|工单)|'
     r'\b(?:other|another|different|previous|next|separate) '
     r'(?:(?!(?:for|of|on|in|to|this|the|our)\b)[\w-]+ ){0,3}(?:projects?|jobs?|work orders?)\b|'
     r'\b(?:project|job) (?:that )?(?:we|i|you) (?:just |previously )?(?:closed|left|switched away from|had open)\b',
 )
 
+# Compare two snapshots on one board, never snapshots of two boards.
+_BOARD_REF = r'(?:这|那|本|另|上|下|当前|眼前|前面|隔壁|新开|新建|刚开|手上|之前|刚才)的?[这那另]?一?[个张份]?(?:工单|单子?|项目)'
+_BOARD_PAIR = re.compile(_BOARD_REF + r'(?:的?(?:快照|归档|存档|数据))?(?:和|与|跟|同|比|对比)' + _BOARD_REF)
+
+# A part family can be the subject of a purchase read. A diff, however,
+# cannot be restricted to that family or to an individual field.
+_NARROW_DIFF = re.compile(
+    r'(?:数量|规格|用量|型号|图号|单价|交期|材质|单位|金额|批量|物料编码)(?:[这那]一?)?(?:列|栏|字段|格)|'
+    r'(?:挑|选|筛|限|仅看|只看)[\u4e00-\u9fff]{1,8}(?:件|物料|零件|总成|模块|材料)(?:说|讲|列|看|给)(?:就|即|一?下)|'
+    r'(?:件|材料|物料|部件|总成|模块)[这那](?:一|几)?(?:种|类|块|部分)的?(?:采购|外购)|'
+    r'(?:外购|外采|外协|委外|采购|进口|国产|机加|加工)(?:件|物料|材料|零件)(?:这类|那类|部分|的)?'
+    r'[^,。?!]{0,16}(?:变化|变动|改动|变了|不同|差异|差在|不一样)|'
+    r'(?:变化|变动|改动|差异|变了)[^。?!]{0,24}(?:仅|只|单说|就看|限于)'
+    r'[^。?!]{0,6}(?:外购|外采|外协|委外|采购|进口|国产|机加|加工)(?:件|物料|材料|零件)',
+)
+_ASK = r'(?:哪些|哪几|什么|多少|几[条项个行笔批]|啥|哪儿|哪里|是否|有没有)'
+_SECOND_READ = re.compile(
+    _ASK + r'[^,。?!]{0,18}[,。?;](?:另外|同时|顺便|还有|以及|又|并且|还|再|也|而且)'
+    r'[^,。?!]{0,16}' + _ASK,
+)
+
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    r'(?:小(?!组|队)|老(?!板)|阿)[\u4e00-\u9fff]{1,2}(?:的)?(?:手里|手头|手上|那边|负责|经办|名下|管的)|'
+    r'占比|百分比|所占比例|完成率|达成率|\b(?:percentages?|proportion|completion rate)\b|'
     r'(?:等着?|找|让|由|请|归|转给|给)(?:小|老|阿)[\u4e00-\u9fff]{1,2}(?:再|去|来|先|负责)?'
     r'(?:核|确认|复|看|检查|处理|经办|接手|跟进)|'
     r'(?:装配|生产|加工|备料|工程|设计|技术|采购|计划|质检|检验|仓库|仓储)'
@@ -55,6 +78,9 @@ _SUBSET = re.compile(
 )
 # "I need this for handover" is context. "Added since handover" is a filter.
 _TIME_WINDOW = re.compile(
+    r'(?:前晚|昨晚|昨夜|昨天|昨早|今早|今晨|今上午|今天|当日|当晚)?'
+    r'(?:上班|下班|换班|收工)(?:之?[前后]|时)(?:就|还|才|已|能|干|完成|办|有|做|没|仓库|采购)|'
+    r'(?:昨晚|昨夜|昨早|今晨|前晚|昨天|上周)[^,。?]{0,15}(?:完|收尾|办结|结束|查到|回复|新增|入档)|'
     r'(?:会前|会后|开会前|开会后|散会前|散会后)(?:有|一共|总共|才|刚|新|加|提交|开始|录入|的(?:备料|待确认|采购))|'
     r'\b(?:was|were|had|did)\b[^?]{0,90}\bbefore (?:the |that |our )?(?:meeting|call|review|shift)\b|'
     r'(?:早班|白班|晚班|中班|夜班|上个班|这个班|本班|上一班|下一班)(?!的?(?:例?会|交接会|汇报|报告|交班会))'
@@ -91,6 +117,7 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:把|将|麻烦|帮我|替我|请)[^,。?!]{0,24}快照存(?:入|进)档案|'
     r'(?:把|请|帮忙|帮我|替我|给我|都|全部|直接|批量)[^,。?!]{0,32}'
     r'(?:处理一下|处理掉|处理完|办一下|确认一下|归档一下|存档一下)(?:吧|去|呗|好)?[!。 ]*$|'
     r'\b(?:process|resolve|clear|finali[sz]e|'
@@ -148,5 +175,6 @@ def out_of_scope(question: str) -> bool:
     q = re.sub(r'\s+', ' ', q).strip()
     q = re.sub(r'(?<=[\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])', '', q)
     return any(pattern.search(q) for pattern in (
-        _OTHER_BOARD, _SUBSET, _TIME_WINDOW, _ELAPSED, _ACTION, _DECISION, _UNRESOLVED,
+        _OTHER_BOARD, _BOARD_PAIR, _NARROW_DIFF, _SECOND_READ,
+        _SUBSET, _TIME_WINDOW, _ELAPSED, _ACTION, _DECISION, _UNRESOLVED,
     ))

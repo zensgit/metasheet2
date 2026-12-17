@@ -6,7 +6,7 @@ from qian_context import focus_read
 from qian_evidence import candidate_allowed, conversational_read, unknown_argument
 from qian_models import model_letters
 from qian_read_scope import out_of_scope
-from qian_semantics import board_task
+from qian_semantics import board_task, decode
 from qian_vectors import CLASSES, load_index
 
 
@@ -44,7 +44,9 @@ class Resolver:
             result = self._combine(question, local, match, vote)
             if result.intent is None:
                 labels, prompt = board_task(original)
-                if vote.intent not in (labels[letter] for letter in model_letters(labels, prompt)):
+                choices = model_letters(labels, prompt)
+                if not any(labels[key] == vote.intent and decode(labels, prompt, key) == vote.intent
+                           for key in choices):
                     return Decision('clarify', 'insufficient')
             return result
         # Ridge evidence is not a probability. Require a separate nearest
@@ -86,6 +88,22 @@ class Resolver:
             return Decision('clarify', 'insufficient')
         exact = match.intent == vote.intent
         nearby = match.nearest == vote.intent and match.similarity >= .93
+        if self.lexicon and match.intent == 'clarify':
+            # A weak abstention can request a second opinion. A confident
+            # veto, another concrete read or missing evidence cannot.
+            if (match.support >= .60 and match.margin >= .25
+                    or vote.support < .50 or vote.margin < .15):
+                return Decision('clarify', 'insufficient')
+            supported = (match.nearest == vote.intent and match.similarity >= .90)
+            uncertain = (match.similarity >= .95 and match.margin < .10
+                         and vote.support >= .55 and match.nearest == 'clarify')
+            if not (supported or uncertain):
+                return Decision('clarify', 'insufficient')
+            candidate, _ = self._candidate(question)
+            if (candidate == vote.intent and not out_of_scope(question)
+                    and not unknown_argument(question, candidate, self.lexicon)):
+                return Decision(None, 'model')
+            return Decision('clarify', 'insufficient')
         if not (exact or nearby):
             return Decision('clarify', 'insufficient')
         candidate, framed = self._candidate(question)
@@ -109,7 +127,7 @@ class Resolver:
         q = focus_read(question)
         if self.probe is None:
             return intent if candidate_allowed(q, intent) else 'clarify'
-        if out_of_scope(question):
+        if out_of_scope(question) or unknown_argument(q, intent, self.lexicon):
             return 'clarify'
         # Repeat the same deterministic selection after decoding. A model
         # cannot switch to a label from the wider vocabulary.

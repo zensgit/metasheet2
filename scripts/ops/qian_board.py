@@ -544,10 +544,21 @@ def _can_reconsider(q):
     # Check all vetoes. Disambiguate only bounded phrases whose meaning
     # is established by the adjacent words. No general exception for
     # "before", archive/confirm verbs, or text following the first read.
-    modifiers = re.sub(r'作废的别算|不算作废的', '有效的', modifiers)
-    modifiers = re.sub(r'只要(?=批数|行数|总数)|按(?:现在|当前)?(?:生效|有效)的?行?来?算', '', modifiers)
+    modifiers = re.sub(r'目前(?=一共)', '现在', modifiers)
+    actions = re.sub(r'移交到(?=哪(?:里|儿|个|一步)|什么程度)', '移交进度到', q)
+    unsupported = q
+    modifiers = re.sub(r'作废的别算|不算作废的|作废的先?撇开', '有效的', modifiers)
+    modifiers = re.sub(r'按(?:当前)?(?:生效|有效)的明细算|按行算(?=[, ])', '按行数', modifiers)
+    if LIVE.search(q) or ARCHIVE.search(q):
+        unsupported = re.sub(r'增减(?:和|或|及)修改(?=[?。 ]|$)', '增减和改动', q)
+    if WAREHOUSE.search(q):
+        scope = re.sub(r'\btheir (?=end of the work\b)', 'its ', scope)
     if PURCHASE_TOPIC.search(q):
+        scope = re.sub(r'(?<=收到)他们的(?=回复|答复|反馈)', '', scope)
+        modifiers = re.sub(r'\b(?:waiting for|left for) (?:procurement|purchasing) to close out\b',
+                           'unfinished purchases', modifiers)
         modifiers = re.sub(r'\bfirst (?=reply\b)', '', modifiers)
+    modifiers = re.sub(r'只要(?=批数|行数|总数)|按(?:现在|当前)?(?:生效|有效)的?行?来?算', '', modifiers)
     if BOM.search(q):
         modifiers = re.sub(r'\bshould (?=go through another (?:review|check))', 'need to ', modifiers)
         modifiers = re.sub(r'再查(?=一遍)', '复查', modifiers)
@@ -559,13 +570,17 @@ def _can_reconsider(q):
         modifiers = re.sub(r'^(?:quick check )?before (?:my |the |our |we )?'
                            r'(?:shift ends|call|meeting|review|start the review)[,.] ', '', modifiers)
     if ARCHIVE.search(q):
+        modifiers = re.sub(r'归档库里|档案库里', '归档里', modifiers)
+        actions = re.sub(r'有(几|多少)批快照存进档案了(?=[?。 ]*$)', r'有\1批快照已存档', actions)
+        actions = re.sub(r'\btaken an archive snapshot of\b', 'saved a snapshot of', actions)
+        scope = re.sub(r'^从项目开始算起(?=[, ])', '从开始算起', scope)
         modifiers = re.sub(r'(?<=多少批次)批量|(?<=几次)批量', '', modifiers)
         modifiers = re.sub(r'\bacross the (?:two (?:newest|latest|most recent)|(?:last|latest) two) '
-                           r'(?:batches|snapshots|saves)\b',
+                           r'(?:batches|snapshots|saves|archived copies)\b',
                            'between snapshots', modifiers)
-    return not (ACTION.search(q) or scoped_vote('read', q) == 'clarify' or named_project(scope)
+    return not (ACTION.search(actions) or scoped_vote('read', q) == 'clarify' or named_project(scope)
                 or restricted_review(q) or QUALIFIER.search(modifiers) or OUT_OF_SCOPE.search(modifiers)
-                or UNSUPPORTED.search(q))
+                or UNSUPPORTED.search(unsupported))
 
 
 def _read_intent(q, semantic):

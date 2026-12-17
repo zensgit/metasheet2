@@ -306,6 +306,27 @@ _SEMANTIC_FRAME = term(
 )
 
 
+# These fragments are meaningful only within the named read. In particular
+# a missing catalog entry and a missing reply have different objects.
+_SPOKEN = {
+    'active_rows': term(r'手头|数下来|撇开|按行算|生效的明细|还剩',
+                        r'actively tracking|live|carrying|in play|material list|leaving|out'),
+    'pending_decisions': term(r'待定|拿个?主意|件事|交班本|要填', r'sitting at|queue for|stage|owe'),
+    'unanswered_purchases': term(r'指给|找采购|对一?下|报给|没回过|到现在|没给|连|收到他们的|过话',
+                                 r'never|first time|requests?|called|got back to'),
+    'unfinished_purchases': term(r'采完|画上|画了|画勾|手头|跟进度|这一步|办完',
+                                 r'orders?|close out|walk me through'),
+    'archive_batches': term(r'从项目开始|算起|存进档案|归档库里|按批统计', r'times|taken'),
+    'archive_changes': term(r'翻下|增减(?:和|或|及)修改', r'archived copies'),
+    'live_changes': term(r'载入|增减(?:和|或|及)修改', r'upstream|pulled|fresh|reloading|or|missed|source'),
+    'bom_review_candidates': term(r'出新版|版本变了|列为|对象|校对|被标|之前不一样', r'revised list'),
+    'missing_components': term(r'搜不着|带出|有号|却没|零件主表|系统里|缺档|主档为空',
+                               r"incoming|don't have|during|parts list"),
+    'handoff_status': term(r'这条线|程度|转交|接着办|接手部门', r'passing|desk|along|sit'),
+    'warehouse_status': term(r'结了|办结|这头|这一环', r'portion|crew|order|end of the work'),
+}
+
+
 # An expression can end inside a longer phrase, e.g. 还有效 ("still
 # valid") begins with 还有 ("there are"). Allow overlapping spans, never
 # a gap that could contain an unknown qualifier.
@@ -343,11 +364,18 @@ def unknown_argument(question, name, lexicon):
     if not lexicon or name not in _CONVERSATION:
         return False
     q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
-    vocab = (_FRAME, *_CONVERSATION[name], *_READS[name][1], _DISCOURSE, _EXTRA[name], _SEMANTIC_FRAME)
+    vocab = (_FRAME, *_CONVERSATION[name], *_READS[name][1], _DISCOURSE, _EXTRA[name], _SEMANTIC_FRAME, _SPOKEN[name])
     for lo, hi in _unrecognised(q, vocab, lexicon):
         gap, left, right = q[lo:hi], q[:lo], q[hi:]
         if re.search(r'[\u4e00-\u9fff]{2,}', gap):
-            if (re.match(r'(?:的|行|明细|料件|都|有几|有多少|负责|经办|确认|复核|采购|外购|没回)', right)
+            if name in ('live_changes', 'archive_changes') and re.match(
+                    r'(?:件的(?:明细|记录|条目)|[那这](?:一|几)?[行项条]|用的[这那]?部分)', right):
+                return True
+            if (name in ('unfinished_purchases', 'unanswered_purchases')
+                    and left.endswith(('的', ',')) and re.match(r'还?有(?:哪些|哪几|多少)', right)):
+                return True
+            if (re.match(r'[那这](?:一|几|些)?[项条件笔行批]的?(?:采购|外购)', right)
+                    or re.match(r'(?:的|行|明细|料件|都|有几|有多少|负责|经办|确认|复核|采购|外购|没回)', right)
                     or re.search(r'(?:负责|让|由|限定|等着|属于|仅|只查|有效的|里面的|名为|编号)$', left)):
                 return True
         if re.search('[a-z]{2,}', gap) and re.search(
@@ -359,23 +387,24 @@ def unknown_argument(question, name, lexicon):
 # A subject alone is insufficient. Different readings require different
 # predicates, even where several of them share the same framing vocabulary.
 _ALTERNATIVES = {
-    ('handoff_status', 0): term(r'阶段', r'group|department[- ]wise'),
-    ('handoff_status', 1): term(r'当前的?接收部门|现任部门', r'current department|which group|holding the work'),
+    ('handoff_status', 0): term(r'阶段|转交', r'group|department[- ]wise|passing (?:this |the )?(?:prep )?work'),
+    ('handoff_status', 1): term(r'当前的?接收部门|现任部门|什么程度|得怎么样', r'current department|which group|holding the work'),
     ('warehouse_status', 0): term(r'库房', r'stores'),
-    ('warehouse_status', 1): term(r'这关过了|收尾|走完|办利索|过完', r'finished|wrapped up|wrap up|sign off'),
+    ('warehouse_status', 1): term(r'这关过了|收尾|走完|办利索|过完|结了|办结', r'finish|finished|wrapped up|wrap up|sign off'),
     ('unanswered_purchases', 1): term(r'应声|回过话|回消息', r'acknowledg(?:e)?ment'),
-    ('unanswered_purchases', 2): term(r'无回音', r'silent'),
+    ('unanswered_purchases', 2): term(r'无回音', r'silent|never'),
     ('archive_changes', 0): term(r'入档', r'frozen cop(?:y|ies)'),
-    ('active_rows', 1): term(r'生效的?', r'in[- ]use|still live'),
+    ('active_rows', 1): term(r'生效的?|作废的先?撇开', r'in[- ]use|still live|actively tracking|in play|live prep'),
     ('missing_components', 0): term(r'现场|拉取|取数|零件档案', r'catalog|master data|material master'),
-    ('pending_decisions', 0): term(r'决定', r'yes or no|confirmation queue'),
+    ('pending_decisions', 0): term(r'决定|待定|拿个?主意', r'yes or no|confirmation queue'),
     ('pending_decisions', 2): term(r'多少项', r'size of'),
-    ('unfinished_purchases', 1): term(r'未结|没结|未完', r'open|outstanding|made it through'),
-    ('unfinished_purchases', 2): term(r'不是已完成|未结', r'open|outstanding'),
-    ('missing_components', 2): term(r'少了|没录过|没登记|没这条记录|查无|没取到|没查到|没对应', r'lack of|gaps?|failed the catalog lookup'),
-    ('pending_decisions', 1): term(r'没定', r'still (?:got|have) to|confirmation queue'),
-    ('bom_review_candidates', 1): term(r'换了版本|换掉了|改物料清单|换了个版|变版', r'reissued'),
+    ('unfinished_purchases', 1): term(r'未结|没结|未完|采完', r'close out|open|outstanding|made it through'),
+    ('unfinished_purchases', 2): term(r'不是已完成|未结', r'left for|open|outstanding'),
+    ('missing_components', 2): term(r'少了|没录过|没登记|没这条记录|查无|没取到|没查到|没对应|没带出|搜不着|还是空的|没这条', r"don't have|lack of|gaps?|failed the catalog lookup"),
+    ('pending_decisions', 1): term(r'没定', r'queue for|sitting at|still (?:got|have) to|confirmation queue'),
+    ('bom_review_candidates', 1): term(r'版本变了|版本改了|换了版本|换掉了|改物料清单|换了个版|变版', r'reissued'),
     ('bom_review_candidates', 2): term(r'再查|核实|重新过目|重新看|再过一遍眼', r'verification|check again|checking against'),
+    ('live_changes', 0): term(r'现场载入', r'pulled fresh data|reloading the (?:current )?source'),
     ('live_changes', 1): term(r'变了啥', r'before and after'),
 }
 _CONVERSATION = {
@@ -414,13 +443,13 @@ def conversational_read(question: str, lexicon=None):
         if name == 'bom_review_candidates' and not _REVIEW_ASK.search(q):
             continue
         if name in ('unanswered_purchases', 'unfinished_purchases'):
-            if not (_LIST.search(q) or _COUNT.search(q) or re.search(r'明细|清单|名单|\b(?:items?|what (?:materials?|parts?|orders?)|can i see)\b', q)):
+            if not (_LIST.search(q) or _COUNT.search(q) or re.search(r'明细|清单|名单|\b(?:items?|what (?:materials?|parts?|orders?)|can i see|walk me through)\b', q)):
                 continue
             if _OPEN.search(q) and _REPLY.search(q):
                 continue
         vocab = (_FRAME, *required, *context, _DISCOURSE, _EXTRA[name])
         if lexicon:
-            vocab += (_SEMANTIC_FRAME,)
+            vocab += (_SEMANTIC_FRAME, _SPOKEN[name])
         if _fully_recognised(q, vocab, lexicon):
             matches.append(name)
     return matches[0] if len(matches) == 1 else None

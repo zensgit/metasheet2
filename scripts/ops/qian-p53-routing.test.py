@@ -120,6 +120,27 @@ class Recognition(unittest.TestCase):
                 self.assertEqual(self.answer(question), 'clarify')
         self.index.lookup.assert_not_called()
 
+    def test_two_boards_partial_diffs_and_follow_up_reads(self):
+        for question in (
+            '现场这次拉取，交期那一栏改了什么？',
+            '现场刷新后外协件的明细有哪些改动？',
+            '比较这张工单和刚刚关闭的那张工单的归档差别。',
+            '刷新后和之前比，挑注塑件讲就好。',
+            '那张工单和手上这张工单的快照有什么差异？',
+            '归档快照相比之前变了啥，另外待确认有多少行？',
+        ):
+            with self.subTest(question=question):
+                self.assertEqual(self.answer(question), 'clarify')
+        self.index.lookup.assert_not_called()
+        self.agree('unfinished_purchases')
+        self.assertEqual(self.answer('齿轮那几项采购哪些还没完事？'), 'clarify')
+        self.assertEqual(self.answer('采购没办完的垫片还有哪些？'), 'clarify')
+        self.assertEqual(self.answer('这单采购哪些还没完事？'), 'unfinished_purchases')
+        self.agree('live_changes')
+        self.assertEqual(self.answer('现场刷新后，明细有什么变化？'), 'live_changes')
+        self.agree('archive_changes')
+        self.assertEqual(self.answer('这单最新两批归档有什么差异？'), 'archive_changes')
+
     def test_context_never_substitutes_for_an_independent_vote(self):
         for question, label in (
             ('Which components failed the catalog lookup during the data pull?', 'missing_components'),

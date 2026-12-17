@@ -12,6 +12,13 @@ _REPORT = r'(?:项目)?(?:汇报|简报|日报|周报|月报|报告)|(?:交接�
 _SPEAKER = r'(?:主管|经理|师傅|班长|项目负责人|接班的同事|会上)'
 _ZH_LEAD = re.compile(
     r'^(?:'
+    rf'(?:{_MEETING}|交接班?|开会)(?:前|时|上)?'
+    r'(?:我|帮我|有人)?(?:要|得|想|先)?(?:捋捋|捋一?下|理一?下|过一?下|问|讲|问一?下|确认一句|核个数)|'
+    r'碰个头|我(?:先)?对一?下单子|咱们?交接一?下|咱们?过一?下异常|'
+    r'项目(?:经理|负责人)在等(?:结果|进度)|项目(?:要|快要|马上)收尾了|'
+    r'(?:项目会|碰头会|例会|早会)(?:上)?(?:要|得)(?:说|讲|报)(?:一?下)?(?:变动|进度|备料规模)|'
+    r'(?:早班|晚班|夜班|下一班)得接着跟|我(?:刚|开始)?接手跟单了?|'
+    r'我(?:准备|正要|要)(?:挨个|逐个)?催(?:一下)?回复|'
     rf'我(?:刚|刚刚|才|正|正在|在|要|打算|准备)?(?:做|写|整理|准备)(?:{_REPORT}|{_MEETING})|'
     r'我(?:刚|刚刚|才)?接班了?|我(?:得|要)去交班了?|我(?:来|要)?核?对一?下交接(?:情况|记录)|'
     rf'(?:马上|快|要)?开{_MEETING}了|'
@@ -36,10 +43,13 @@ _ZH_TAIL = re.compile(r'[，,] *(?:交班|汇报|例会)(?:用|要说|要用)[�
 
 _EVENT = (
     r'(?:(?:shift|team|handover|handoff|status|project|daily|weekly|morning) )?'
-    r'(?:meeting|briefing|report|notes|log|call|update)'
+    r'(?:meeting|briefing|report|notes|log|call|update|huddle|stand-up)'
 )
 _EN_LEAD = re.compile(
-    rf"^(?:(?:quick check )?for (?:my |the |our )?{_EVENT}|"
+    rf"^(?:(?:quick check )?before (?:i hand over|(?:the |our ){_EVENT})|"
+    r"before i brief (?:the |our )?(?:team|line lead|shift lead)|"
+    r"i(?:'m| am) (?:sizing the workload|taking over the shift)|"
+    rf"(?:quick check )?for (?:my |the |our )?{_EVENT}|"
     rf"(?:i )?need (?:a|one|the) (?:figure|tally|count|number) for (?:my |the |our )?{_EVENT}|"
     r"i(?: am|['’]m) briefing the team|as i hand over this project)[,:.] +",
     re.I,
@@ -64,7 +74,7 @@ _SUBJECT = re.compile(
     re.I,
 )
 _READ_CUE = re.compile(
-    r'多少|几|哪|什么|啥|谁|是否|了吗|了没|总数|行数|批数|条数|差异|差别|变化|变动|列一?下|列出|'
+    r'多少|几|哪|什么|啥|谁|是否|了吗|了没|了吧|列给|总数|行数|批数|条数|差异|差别|变化|变动|列一?下|列出|'
     r"\b(?:what|which|where|who|how many|how much|is|are|has|have|show|list|compare|count)\b",
     re.I,
 )
