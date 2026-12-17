@@ -5,6 +5,7 @@ import { computed, createApp, defineComponent, h, nextTick, reactive, ref, type 
 // P3-2 (2026-09-05): pure-function coverage for the mentionDisplayFieldId unification lives here,
 // beside the WB `mentionDisplayFieldId` computed it replaces — see that describe block below.
 import { resolveMentionDisplayField, resolvePrimaryField } from '../src/multitable/utils/recordDisplay'
+import { businessTodayKey } from '../src/multitable/utils/business-timezone'
 import { recordLabel } from '../src/multitable/utils/meta-record-labels'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
@@ -1265,7 +1266,6 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
     },
   }),
 }))
-vi.mock('../src/multitable/components/MetaCalendarView.vue', () => ({ default: stubComponent('MetaCalendarView') }))
 vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({
   default: defineComponent({
     name: 'MetaTimelineView',
@@ -2279,6 +2279,50 @@ describe('MultitableWorkbench view wiring', () => {
     reply.resolve(null)
     await flushUi()
     expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['account', { ...WRITE_IDENTITY, principal: 'account-b' }],
+    ['organization', { ...WRITE_IDENTITY, tenant: 'org-b' }],
+  ] as const)('discards a calendar drag after an %s switch, then accepts a fresh drag', async (_, nextOwner) => {
+    const month = businessTodayKey().slice(0, 7)
+    workbenchMock.views.value.push({
+      id: 'view_calendar', sheetId: 'sheet_orders', name: 'Calendar', type: 'calendar',
+      config: { dateFieldId: 'fld_start', titleFieldId: 'fld_title' },
+    })
+    gridMock.fields.value.push({ id: 'fld_start', name: 'Start', type: 'date' })
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_start: month + '-10' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_calendar' })
+    await flushUi()
+
+    const start = () => {
+      const event = container!.querySelector('.meta-calendar__event')
+      expect(event?.getAttribute('draggable')).toBe('true')
+      event!.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    }
+    const drop = () => {
+      const cells = container!.querySelectorAll('.meta-calendar__cell:not(.meta-calendar__cell--outside)')
+      const target = Array.from(cells).find(cell => cell.querySelector('.meta-calendar__day-num')?.textContent?.trim() === '20')
+      target!.dispatchEvent(new Event('drop', { bubbles: true }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_start', month + '-20', 7, { writeIdentity: nextOwner })
   })
 
   it('surfaces create-record validation failures from required-field sheets', async () => {

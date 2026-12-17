@@ -487,6 +487,7 @@
         />
         <MetaCalendarView
           v-else-if="activeViewType === 'calendar'"
+          :key="rowsOwnerGeneration"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
           :link-summaries="grid.linkSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
