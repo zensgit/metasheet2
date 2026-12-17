@@ -72,6 +72,7 @@ vi.mock('../src/multitable/composables/useMultitableCommentRealtime', () => ({ u
 vi.mock('../src/multitable/composables/useMultitableSheetRealtime', () => ({ useMultitableSheetRealtime: vi.fn() }))
 vi.mock('../src/multitable/import/bulk-import', () => ({ bulkImportRecords: vi.fn() }))
 
+vi.mock('../src/multitable/components/MetaNotificationBell.vue', () => ({ default: capturingStub('MetaNotificationBell') }))
 vi.mock('../src/multitable/components/MetaToolbar.vue', () => ({ default: capturingStub('MetaToolbar') }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: capturingStub('MetaGridTable') }))
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: capturingStub('MetaRecordInspector') }))
@@ -395,6 +396,51 @@ describe('MP-W2 the drawer\'s 「修改父组件」', () => {
     expect(gridMock.loadViewData).toHaveBeenCalled()
     expect(showSuccessSpy.mock.calls[0]?.[0]).toBe('已修改父组件')
     expect(document.body.querySelector('[data-testid="manual-parent-dialog"]')).toBeNull()
+  })
+
+  it.each([true, false])('uses the parent refresh only if the view has stayed readable (denied=%s)', async (denied) => {
+    gridMock.loadError = ref(null)
+    await mountParent()
+    const row = { ...PARENT_ROWS()[0], id: 'off-page-manual' }
+    const saved = { ...row, version: 4, data: { ...row.data, [PARENT.code]: null, [PARENT.name]: null } }
+    const latest = { ...row, version: 5, data: { ...row.data, [PARENT.code]: 'SYN-P2' } }
+    let finish!: (value: { record: typeof saved }) => void
+    workbenchMock.client.getRecord
+      .mockResolvedValueOnce({ record: row, rowActions: MANUAL_ACTIONS })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ record: latest, rowActions: MANUAL_ACTIONS })
+    const navigate = captured.MetaNotificationBell!.onNavigate as (target: { sheetId: string; recordId: string }) => Promise<void>
+    const target = { sheetId: 'sheet_wb', recordId: row.id }
+    await navigate(target)
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toEqual(row)
+    ;(captured.MetaRecordInspector!.onEditManualParent as () => void)()
+    await flushUi()
+    const modal = document.body.querySelector('[data-testid="manual-parent-dialog"]')!
+    const remove = modal.querySelector<HTMLInputElement>('[data-manual-parent-mode="remove"]')!
+    remove.checked = true; remove.dispatchEvent(new Event('change'))
+    await flushUi()
+    modal.querySelector<HTMLButtonElement>('[data-action="manual-parent-dialog-submit"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledWith(row.id, {
+      sheetId: target.sheetId, expectedVersion: 3, data: { [PARENT.code]: null, [PARENT.name]: null },
+    })
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+    if (denied) {
+      gridMock.loadError.value = { kind: 'denied' }
+      gridMock.rows.value = []
+      await flushUi()
+      expect(captured.MetaRecordInspector!.visible).toBe(false)
+      gridMock.loadError.value = null
+      gridMock.rows.value = PARENT_ROWS()
+      await flushUi()
+      await navigate(target)
+      await flushUi()
+      expect(captured.MetaRecordInspector!.record).toEqual(latest)
+    }
+    finish({ record: saved })
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toEqual(denied ? latest : saved)
   })
 
   it('keeps the dialog open with the server\'s message as is when the save is refused', async () => {

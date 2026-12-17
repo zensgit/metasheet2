@@ -13,7 +13,9 @@
         <h2 id="directory-dialog-title">{{ isZh ? '内部通讯录' : 'Employee directory' }}</h2>
         <button type="button" @click="dialog?.close()">{{ isZh ? '关闭' : 'Close' }}</button>
       </header>
-      <EmployeeDirectoryView v-if="opened" quick-search />
+      <div v-if="opened" class="results">
+        <EmployeeDirectoryView quick-search />
+      </div>
     </dialog>
   </Teleport>
 </template>
@@ -27,9 +29,12 @@ const label = computed(() => props.isZh ? '通讯录' : 'Directory')
 const dialog = ref<HTMLDialogElement | null>(null)
 const opened = ref(false)
 
-async function openDialog() {
+async function openDialog(event: Event) {
+  const invoker = event.currentTarget
   opened.value = true
   await nextTick()
+  // WebKit leaves a pointer- or touch-clicked button unfocused, so focus the invoker immediately before showModal.
+  if (invoker instanceof HTMLElement && invoker.isConnected) invoker.focus()
   dialog.value?.showModal()
 }
 </script>
@@ -38,8 +43,11 @@ async function openDialog() {
 .trigger, header button { font: inherit; color: inherit; cursor: pointer; background: transparent; border: 0; border-radius: 6px; padding: 8px; }
 .trigger { display: inline-grid; place-items: center; min-width: 40px; min-height: 40px; }
 .trigger:hover, header button:hover { background: rgb(128 128 128 / 14%); }
-dialog { box-sizing: border-box; width: min(48rem, calc(100% - 2rem)); max-height: 80dvh; margin: auto; padding: 20px; border: 1px solid #bdc9d6; border-radius: 12px; color: #223047; }
+dialog { box-sizing: border-box; width: 100%; max-width: min(48rem, calc(100% - 24px)); max-height: 80dvh; margin: auto; padding: 12px clamp(12px, 4vw, 20px) 16px; border: 1px solid #bdc9d6; border-radius: 12px; color: #223047; }
+dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog::backdrop { background: rgb(20 33 51 / 38%); }
-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-h2 { margin: 0; font-size: 1.25rem; }
+header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #d9e1eb; }
+header button { flex: none; min-width: 44px; min-height: 44px; color: #2455a4; }
+h2 { min-width: 0; margin: 0; font-size: 1.125rem; line-height: 1.25; overflow-wrap: anywhere; }
+.results { min-height: 0; overflow: auto; overscroll-behavior: contain; margin: 8px -4px -4px; padding: 4px; scroll-padding-block: 4px; }
 </style>

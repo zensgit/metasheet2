@@ -103,8 +103,11 @@ export function employeeDirectoryRouter() {
       if (!outcome.manager) return jsonError(res, 403, 'FORBIDDEN')
       if (!outcome.present) return jsonError(res, 404, 'MEMBER_NOT_FOUND')
       if (!outcome.saved) return jsonError(res, 409, 'WORK_EMAIL_CHANGED')
-      await auditLog({ actorId: String(req.user!.id), actorType: 'user', action: 'update', resourceType: 'directory-work-email',
-        resourceId: req.params.id, meta: { published: body.workEmail !== null } })
+      const adminUserId = String(req.user!.id)
+      await auditLog({
+        actorId: adminUserId, actorType: 'user', action: 'update', resourceType: 'directory-work-email',
+        resourceId: req.params.id, meta: { adminUserId, orgId: req.authenticatedTenantId, published: body.workEmail !== null },
+      })
       return jsonOk(res, { saved: true })
     } catch {
       return jsonError(res, 503, 'DIRECTORY_UNAVAILABLE')

@@ -115,6 +115,12 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+const sourcesMocks = vi.hoisted(() => ({
+  listDirectorySourcesSnapshot: vi.fn(),
+  readDirectorySourcesReadinessSnapshot: vi.fn(),
+}))
+vi.mock('../../src/org/readiness', () => sourcesMocks)
+
 const ownerReviewMocks = vi.hoisted(() => ({
   listDirectoryAccountOwnerConflicts: vi.fn(),
   retainDirectoryAccountOwner: vi.fn(),
@@ -310,6 +316,18 @@ const CATCH_SITES: Site[] = [
     calls: [{ method: 'get', path: '/integrations' }],
     fail: rejectWith(syncMocks.listDirectoryIntegrations),
     outcome: helper('DIRECTORY_LIST_FAILED', 'Failed to load directory integrations'),
+  },
+  {
+    owner: 'GET /sources',
+    calls: [{ method: 'get', path: '/sources' }],
+    fail: rejectWith(sourcesMocks.listDirectorySourcesSnapshot),
+    outcome: helper('DIRECTORY_SOURCES_FAILED', 'Failed to load directory sources'),
+  },
+  {
+    owner: 'GET /sources/readiness',
+    calls: [{ method: 'get', path: '/sources/readiness' }],
+    fail: rejectWith(sourcesMocks.readDirectorySourcesReadinessSnapshot),
+    outcome: helper('DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness'),
   },
   {
     owner: 'POST /integrations',
@@ -809,7 +827,7 @@ describe('routes/admin-directory.ts — every catch clause is enumerated (#6163 
     expect(clauses.filter((c) => !c.binding).map((c) => c.owner)).toEqual(BARE_CATCH_SITES.map((s) => s.owner))
     // The plain-text count, so a clause the AST walk could misread still has to be listed.
     expect(ROUTE_SOURCE.split('catch (').length - 1).toBe(CATCH_SITES.length)
-    expect(CATCH_SITES.length).toBe(45)
+    expect(CATCH_SITES.length).toBe(47)
   })
 
   it('every sendDirectoryFailure call in the route is a helper site of the table, with its code and literal fallback', () => {
