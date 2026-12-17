@@ -280,7 +280,7 @@ async function submit(method: 'POST' | 'PUT') {
       ...options, method, body: JSON.stringify({ ...draft.value, proof: preview.value?.proof }),
     })
     if (response.status === 409) cardStale = true
-    const payload = await response.json()
+    const payload = response.status === 409 ? null : await response.json()
     if (!current()) return
     if (response.status === 409) {
       settings.value = preview.value = undefined
@@ -348,6 +348,7 @@ fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
 section { padding-top: 16px; }
 section + section { border-top: 1px solid #e4ebf3; margin-top: 16px; }
 input, select, button { box-sizing: border-box; border: 1px solid #c9d4e2; background: white; color: inherit; border-radius: 8px; font: inherit; min-height: 40px; padding: 8px 10px; min-width: 0; }
+.content :deep(select) { height: max(40px, calc(1.5em + 18px)); }
 button { cursor: pointer; flex-shrink: 0; color: #205298; }
 button:hover:enabled { background: #f0f6ff; }
 button:disabled { opacity: .55; cursor: default; }
