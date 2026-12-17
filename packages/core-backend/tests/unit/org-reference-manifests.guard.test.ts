@@ -16,12 +16,14 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import { describe, expect, it } from 'vitest'
-import { checkPayloadWriters, payloadTypeDigest, payloadWriterDigest } from '../org-isolation/payload-digest'
-import { OWNERSHIP_RESOLVERS, ownershipBasis } from '../org-isolation/ownership'
+import { checkPayloadWriters, createPayloadProgram, payloadTypeDigest, payloadWriterDigest, type PayloadBinding } from '../org-isolation/payload-digest'
+import { unboundJsonWriterSites } from '../org-isolation/json-writer-sites'
+import { OWNERSHIP_RESOLVERS, ownershipBasis, parentChain } from '../org-isolation/ownership'
 import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { RETIRED_TABLES } from '../org-isolation/manifests/retired-tables'
+import { UNBOUND_JSON_WRITERS } from '../org-isolation/manifests/unbound-json-writers'
 import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
 
 const backend = path.resolve(__dirname, '../..')
@@ -35,6 +37,14 @@ const RULES = new Set(['P', 'X', 'org-column', 'none', 'AOI'])
 const OWNER = /^(MO-[A-Z][0-9]*[a-z]?|AOI|none|existing)$/
 const undecided = (rows: Record<string, { seed?: true; owner: string }>, decided: (row: never) => boolean) =>
   Object.entries(rows).filter(([, row]) => row.seed || row.owner === 'TBD' || !decided(row as never)).map(([key]) => key)
+
+const bindingsOf = (rows: Readonly<Record<string, { writer?: PayloadBinding | PayloadBinding[] }>>) =>
+  Object.values(rows).flatMap(row => row.writer ? ([] as PayloadBinding[]).concat(row.writer) : [])
+const programOf = (root: string, rows: Readonly<Record<string, { writer?: PayloadBinding | PayloadBinding[] }>>) =>
+  createPayloadProgram(root, bindingsOf(rows).map(b => b.file), true)
+// One program over the whole backend for the E11 cases on the repository (its closures are cached on it).
+let shared: ReturnType<typeof createPayloadProgram> | undefined
+const repoProgram = () => (shared ??= programOf(repo, PERSISTED_REFERENCES))
 
 describe('MO-S2b reference manifests (static)', () => {
   it('has no undecided row in any of the three manifests', () => {
@@ -110,8 +120,8 @@ describe('MO-S2b reference manifests (static)', () => {
   })
 
   it('E11: every json row that names its writer still matches the pinned payload declaration', () => {
-    expect(checkPayloadWriters(repo, PERSISTED_REFERENCES)).toEqual([])
-  })
+    expect(checkPayloadWriters(repo, PERSISTED_REFERENCES, repoProgram())).toEqual([])
+  }, 300_000)
 
   it('E11 acceptance: adding a reference field to a registered payload type turns the check red', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-'))
@@ -197,6 +207,8 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     for (const file of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(backend, file), path.join(be, file))
     fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'))
     fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'))
+    // The approval snapshot rows also bind the after-sales plugin's payload builder (attack round 4).
+    fs.cpSync(path.join(repo, 'plugins/plugin-after-sales/lib'), path.join(scratch, 'plugins/plugin-after-sales/lib'), { recursive: true })
     return scratch
   }
   function patch(root: string, file: string, from: string, to: string): void {
@@ -249,6 +261,47 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(unbound).toEqual([])
   })
 
+  // Attack round 4 (2026-12-16): two real SQL writers sat outside their rows' bindings (the after-sales approval bridge's
+  // INSERT into approval_instances, RecordWriteService.patchRecords' UPDATE of meta_records.data), so a reference field
+  // added there left this guard green. Every write of a bound json column is now found (json-writer-sites.ts); the ones
+  // outside their row's closure are exactly the known backlog, which can only shrink.
+
+  it('E11 closed world: every SQL or Kysely write of a bound json column is inside its writer closure, or in the known backlog', () => {
+    const found = unboundJsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram())
+    const known = [...UNBOUND_JSON_WRITERS]
+    expect({ new: found.filter(site => !known.includes(site)), gone: known.filter(site => !found.includes(site)) }).toEqual({ new: [], gone: [] })
+    expect(known).toEqual([...known].sort())
+  }, 300_000)
+
+  it('E11 closed world: the rows of attack round 4 have every writer bound (approval snapshots completely, meta_records.data its record write services)', () => {
+    const closed = ['approval_instances.policy_snapshot', 'approval_instances.metadata']
+    expect(UNBOUND_JSON_WRITERS.filter(site => closed.includes(site.split(' | ')[0]))).toEqual([])
+    const records = UNBOUND_JSON_WRITERS.filter(site => site.startsWith('meta_records.data | '))
+    for (const service of ['RecordService.createRecord', 'RecordService.patchRecord', 'RecordService.restoreRecord', 'RecordWriteService.patchRecords']) {
+      expect(records.some(site => site.endsWith(` | ${service}`)), service).toBe(false)
+    }
+  })
+
+  it('E11 closed world: a new SQL writer of a bound column outside its binding is reported, and binding it clears it (negative case)', () => {
+    const scratch = scratchBackend()
+    try {
+      const probe = 'packages/core-backend/src/services/e11-probe-writer.ts'
+      fs.writeFileSync(path.join(scratch, probe), [
+        'export async function probeWriter(query: (sql: string, params: unknown[]) => Promise<unknown>): Promise<void> {',
+        "  await query('UPDATE approval_instances SET policy_snapshot = $2::jsonb WHERE id = $1', ['apv', JSON.stringify({ reviewerUserId: 'u' })])",
+        '}',
+        '',
+      ].join('\n'))
+      const key = 'approval_instances.policy_snapshot'
+      const rows = { [key]: PERSISTED_REFERENCES[key] }
+      // One program over the whole scratch backend (the probe included) serves both checks.
+      const program = programOf(scratch, rows)
+      expect(unboundJsonWriterSites(scratch, rows, program)).toEqual([`${key} | ${probe} | probeWriter`])
+      const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), { kind: 'function' as const, file: probe, symbol: 'probeWriter' }] } }
+      expect(unboundJsonWriterSites(scratch, bound, program)).toEqual([])
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
+
   it('gives every reference row a scan item and case, or a reason it needs none (review round 1)', () => {
     const problems: string[] = []
     const scans = new Set<string>()
@@ -299,5 +352,39 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     for (const malformed of [message + '&extra=1', message.replace('sheet%201', '%E0%A4%A'), message.replace('sheet%201', '..')]) {
       expect(ownershipBasis(table, { ...base, message: malformed })).toMatchObject({ kind: 'variant', id: null })
     }
+  })
+
+  // Attack round 4: a composite parent key threw (no parent chain), and an integer key (node-postgres returns int2/int4 as
+  // numbers) was silently "no parent". The id is the parent's identifying value as text; null only when the row has none.
+  it('resolves a composite parent key and an integer parent key, and refuses a value or a column that cannot name a row', () => {
+    const verification = { connection_id: 'conn-1', provider: 'dingtalk' }
+    expect(ownershipBasis('notification_connection_verifications', verification))
+      .toEqual({ table: 'notification_connection_verifications', kind: 'parent', target: 'directory_integrations', id: 'conn-1' })
+    // Every column of a composite key must be there: the foreign key is not checked when one of them is null.
+    expect(ownershipBasis('notification_connection_verifications', { ...verification, provider: null }).id).toBeNull()
+    expect(ownershipBasis('integration_yida_approved_target_audit', { slot: 1 }))
+      .toEqual({ table: 'integration_yida_approved_target_audit', kind: 'parent', target: 'integration_yida_approved_target', id: '1' })
+    expect(ownershipBasis('integration_yida_approved_target_audit', { slot: 0 }).id).toBe('0')
+    expect(ownershipBasis('integration_yida_approved_target_audit', { slot: BigInt(7) }).id).toBe('7')
+    expect(ownershipBasis('integration_yida_approved_target_audit', { slot: null }).id).toBeNull()
+    expect(() => ownershipBasis('integration_yida_approved_target_audit', { slot: 1.5 })).toThrow(/cannot name a row/)
+    expect(() => ownershipBasis('integration_yida_approved_target_audit', { slot: { id: 1 } })).toThrow(/cannot name a row/)
+    expect(() => ownershipBasis('integration_yida_approved_target_audit', {})).toThrow(/has no column slot/)
+  })
+
+  it('parses every parent chain; a composite one is a registered foreign key to its target, identifying column first', () => {
+    const problems: string[] = []
+    for (const [table, row] of Object.entries(TABLE_CLASSES)) {
+      if (row.class !== 'O-parent' || row.seed) continue
+      const chain = parentChain(table)
+      if (!chain) { problems.push(`${table}: ${row.parent} is not a chain`); continue }
+      const first = REFERENCE_COLUMNS[`${table}.${chain.columns[0]}`]
+      if (!first) { problems.push(`${table}.${chain.columns[0]}: no reference-column row`); continue }
+      if (chain.columns.length > 1) {
+        const fk = (first.fks ?? []).find(entry => entry.includes(`: (${chain.columns.join(',')}) -> ${chain.target}(`))
+        if (!fk) problems.push(`${table}: (${chain.columns.join(',')}) is no registered foreign key to ${chain.target}`)
+      }
+    }
+    expect(problems).toEqual([])
   })
 })

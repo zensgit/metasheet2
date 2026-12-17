@@ -11,6 +11,8 @@
  *   - named two-session cases: unbind vs manual sync start, two connections of one enterprise starting together,
  *     reclaim vs an insert of the same triple;
  *   - backfill of the seven shapes through the migration's own down/up, and when down is refused.
+ * Case-fold repair (zzzz20261217100000, attack round 4): one source per organization and case-folded enterprise, every
+ * same-enterprise check case-folded, the claim handed over when its holder goes, and what MO-A1a left converged.
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -19,6 +21,7 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261211120100_org_directory_sources'
+import * as caseFold from '../../src/db/migrations/zzzz20261217100000_org_directory_sources_case_fold'
 import { listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
@@ -151,12 +154,15 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       }
     })
 
-    // Attack round: a synced connection whose enterprise key or provider changes only in case. Its earlier spelling has
-    // history and stays; the new spelling is a row of its own and takes the next claim number (claim numbers stay unique
-    // per case-folded enterprise). No other organization holds the enterprise, so nothing may block the switch.
+    // Attack rounds 3 and 4: a synced connection whose enterprise key or provider changes only in case stays on its one
+    // source (claim 0, history kept). No other organization holds the enterprise, so nothing may block the switch.
     it('a case-only rewrite of a synced connection is not another organization: ready, and the switch goes through', async () => {
       await inTransaction(async c => {
-        await rewriteSyncedInCase(c)
+        const { orgs } = await rewriteSyncedInCase(c)
+        for (const org of orgs) {
+          expect((await c.query(`SELECT tenant_claim, first_synced_at IS NOT NULL AS synced FROM org_directory_sources WHERE org_id = $1`, [org])).rows)
+            .toEqual([{ tenant_claim: 0, synced: true }])
+        }
         const report = await readDirectorySourcesReadinessSnapshotOn(c)
         expect(report.blockers.enterpriseInSeveralOrganizations).toBe(0)
         expect(report.organizationsWithSeveralEnterprises).toBe(0)
@@ -204,17 +210,43 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       })
     })
 
-    it('refuses a second spelling of an enterprise the organization holds: key (second live source), provider (claim index)', async () => {
+    // Case-fold repair: a second spelling is the enterprise the organization holds, not a second source. Enforcing mode
+    // treats it like a second connection of the same spelling: admitted under the same source, but only one of them may
+    // sync or own the accounts.
+    it('admits a second spelling of an enterprise the organization holds under the same source, and refuses it a second sync', async () => {
       const org = `o-${uid()}`, corp = `Ding${uid()}`
+      for (const second of [{ corp: corp.toLowerCase() }, { corp, provider: 'DingTalk' }]) {
+        await inTransaction(async c => {
+          await enforce(c)
+          await connection(org, corp, { client: c, sync: true })
+          await connection(org, second.corp, { client: c, provider: second.provider })
+          expect((await c.query(`SELECT provider, tenant_key, slot, tenant_claim FROM org_directory_sources WHERE org_id = $1`, [org])).rows)
+            .toEqual([{ provider: 'dingtalk', tenant_key: corp.toLowerCase(), slot: 0, tenant_claim: 0 }])
+          await refused(connection(org, second.corp, { client: c, provider: second.provider, sync: true }), 'di_one_sync_connection', '23505')
+        })
+      }
+    })
+
+    it('refuses claiming a run while a connection spelling the enterprise differently owns its accounts', async () => {
       await inTransaction(async c => {
         await enforce(c)
-        await connection(org, corp, { client: c })
-        await refused(connection(org, corp.toLowerCase(), { client: c }), 'ods_one_live_source', '23505')
+        const org = `o-${uid()}`, corp = `Ding${uid()}`
+        const owner = await connection(org, corp, { client: c })
+        await c.query(`INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name)
+          VALUES ($1, 'dingtalk', $2, $3, $3, 'synthetic')`, [owner, corp, `u-${uid()}`])
+        const other = await connection(org, corp.toLowerCase(), { client: c, provider: 'DingTalk' })
+        await refused(c.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [other]), 'ods_one_sync_connection', '23505')
       })
+    })
+
+    it('lets a connection change the case of its enterprise in enforcing mode (same source), and still refuses a real rewrite', async () => {
       await inTransaction(async c => {
         await enforce(c)
-        await connection(org, corp, { client: c })
-        await refused(connection(org, corp, { client: c, provider: 'DingTalk' }), 'ods_tenant_claim', '23505')
+        const org = `o-${uid()}`, corp = `Ding${uid()}`
+        const id = await connection(org, corp, { client: c })
+        await c.query(`UPDATE directory_integrations SET corp_id = $2, provider = 'DingTalk' WHERE id = $1`, [id, corp.toLowerCase()])
+        expect((await c.query(`SELECT count(*)::int AS n FROM org_directory_sources WHERE org_id = $1`, [org])).rows[0].n).toBe(1)
+        await refused(c.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [id, `${corp}-other`]), 'di_triple_immutable', '23514')
       })
     })
 
@@ -321,6 +353,68 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     })
   })
 
+  // Case-fold repair (attack round 4, red 4): a claim number only says who came first. When the holder's unsynced source
+  // goes with its last connection, the earliest remaining claimer holds the enterprise; nothing is left with a claim above
+  // 0 and nobody before it, which enforcing mode could never bind again.
+  describe('the claim follows its holder (case-fold repair)', () => {
+    const enforce = (c: Client) => c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'`)
+    const claims = async (c: { query: Pool['query'] }, corp: string) => (await c.query(
+      `SELECT org_id, tenant_claim FROM org_directory_sources WHERE tenant_key = $1 ORDER BY tenant_claim`, [corp])).rows
+
+    it('hands claim 0 to the next claimer when the holder\'s unsynced source is reclaimed; once nobody else holds it, the switch goes through and the survivor can unbind and bind again', async () => {
+      await inTransaction(async c => {
+        const [a, b, d] = [`oa-${uid()}`, `ob-${uid()}`, `oc-${uid()}`], corp = `corp-${uid()}`
+        const first = await connection(a, corp, { client: c })
+        const second = await connection(b, corp.toUpperCase(), { client: c })
+        const third = await connection(d, corp, { client: c })
+        expect(await claims(c, corp)).toEqual([{ org_id: a, tenant_claim: 0 }, { org_id: b, tenant_claim: 1 }, { org_id: d, tenant_claim: 2 }])
+        await c.query('DELETE FROM directory_integrations WHERE id = $1', [first])
+        expect(await claims(c, corp)).toEqual([{ org_id: b, tenant_claim: 0 }, { org_id: d, tenant_claim: 2 }])
+        expect((await c.query(`SELECT updated_by FROM org_directory_sources WHERE org_id = $1`, [b])).rows).toEqual([{ updated_by: 'system:claim-handover' }])
+        expect((await readDirectorySourcesReadinessSnapshotOn(c)).blockers.enterpriseInSeveralOrganizations).toBe(1)
+        await c.query('DELETE FROM directory_integrations WHERE id = $1', [third])
+        expect(await claims(c, corp)).toEqual([{ org_id: b, tenant_claim: 0 }])
+        expect((await readDirectorySourcesReadinessSnapshotOn(c)).ready).toBe(true)
+        await enforce(c)
+        await c.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [second])
+        await c.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [b])
+        await c.query(`UPDATE org_directory_sources SET state = 'bound', slot = 0 WHERE org_id = $1`, [b])
+        expect((await sourcesOn(c, b)).map(s => [s.state, s.slot, s.tenant_claim])).toEqual([['bound', 0, 0]])
+      })
+    })
+
+    it('refuses the switch on any claim but 0, also one whose holder is gone', async () => {
+      await inTransaction(async c => {
+        await c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, tenant_claim, created_by, updated_by)
+          VALUES ($1, 'dingtalk', $2, 0, 2, 'test', 'test')`, [`o-${uid()}`, `corp-${uid()}`])
+        const report = await readDirectorySourcesReadinessSnapshotOn(c)
+        expect([report.ready, report.blockers.enterpriseInSeveralOrganizations]).toEqual([false, 1])
+        await refused(enforce(c), 'oir_sources_tenant_conflict', '23514')
+      })
+    })
+
+    it('two sessions reclaiming the holder and the next claimer at once leave the third claimer holding claim 0, in either order', async () => {
+      for (const order of ['holder-first', 'next-first'] as const) {
+        const corp = `corp-race-claim-${uid()}`
+        const [a, b, d] = [`oa-${uid()}`, `ob-${uid()}`, `oc-${uid()}`]
+        const holder = await connection(a, corp), next = await connection(b, corp)
+        await connection(d, corp)
+        const [s1, s2] = [await client(), await client()]
+        try {
+          await s1.query('BEGIN'); await s2.query('BEGIN')
+          const [firstSession, firstId, secondSession, secondId] = order === 'holder-first' ? [s1, holder, s2, next] : [s2, next, s1, holder]
+          await firstSession.query('DELETE FROM directory_integrations WHERE id = $1', [firstId])
+          const second = secondSession.query('DELETE FROM directory_integrations WHERE id = $1', [secondId]).then(() => null, (e: PgError) => e)
+          await expectWaiting(secondSession)
+          await firstSession.query('COMMIT')
+          expect(await second, order).toBeNull()
+          await secondSession.query('COMMIT')
+        } finally { await s1.end(); await s2.end() }
+        expect(await claims(pool, corp), order).toEqual([{ org_id: d, tenant_claim: 0 }])
+      }
+    })
+  })
+
   describe('shadow group: today\'s legal writes pass (p1 T1-T13 on real tables)', () => {
     it('T1: a new connection gets a bound source in slot 0 with claim 0, and no shadow note', async () => {
       const org = `o-${uid()}`
@@ -341,7 +435,10 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       await connection(a, corp); await connection(b, corp); await connection(c, corp.toLowerCase())
       expect((await sources(b))[0]).toMatchObject({ slot: 0, tenant_claim: 1 })
       expect((await sources(c))[0]).toMatchObject({ slot: 0, tenant_claim: 2 })
-      expect(await notes(b)).toEqual([{ rule: 'ods_tenant_one_org', tenant_key: corp, detail: 'claim 1' }])
+      expect(await notes(b)).toEqual([{ rule: 'ods_tenant_one_org', tenant_key: corp.toLowerCase(), detail: 'claim 1' }])
+      // Sources and notes are stored folded; the connections keep their own spelling.
+      expect((await sources(b))[0]).toMatchObject({ tenant_key: corp.toLowerCase() })
+      expect((await q(`SELECT corp_id FROM directory_integrations WHERE org_id = $1`, [b]))[0].corp_id).toBe(corp)
     })
 
     it('T7: rewriting the triple in place follows the repair: new source, unsynced old one reclaimed, noted', async () => {
@@ -360,32 +457,50 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       expect(await notes(org)).toEqual([])
     })
 
-    // Attack round: what a case-only rewrite of a synced connection leaves behind. Enforcing refuses the rewrite itself
-    // (di_triple_immutable), so shadow mode notes it once; the earlier spelling is no other organization and no other source.
-    it('T7c: a case-only rewrite of a synced enterprise key is noted once, as a rewrite, not as another organization', async () => {
-      const org = `o-${uid()}`, corp = `Ding${uid()}`
-      const id = await syncedConnection(pool, org, corp)
-      await pool.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [id, corp.toLowerCase()])
-      expect((await sources(org)).map(s => [s.tenant_key, s.slot, s.tenant_claim, s.synced]))
-        .toEqual([[corp, 0, 0, true], [corp.toLowerCase(), 1, 1, false]])
-      expect(await notes(org)).toEqual([{ rule: 'di_triple_immutable', tenant_key: corp.toLowerCase(), detail: 'rewritten in place' }])
+    // Attack rounds 3 and 4: a case-only rewrite of a synced connection stays on its source — one row, claim 0, the
+    // history kept, nothing reclaimed and nothing noted (enforcing mode does not refuse it either).
+    it('T7c: a case-only rewrite of a synced enterprise key stays on its one source, and nothing is noted', async () => {
+      await inTransaction(async c => {
+        const org = `o-${uid()}`, corp = `Ding${uid()}`
+        const id = await syncedConnection(c, org, corp)
+        await c.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [id, corp.toLowerCase()])
+        expect((await sourcesOn(c, org)).map(s => [s.provider, s.tenant_key, s.slot, s.tenant_claim, s.synced]))
+          .toEqual([['dingtalk', corp.toLowerCase(), 0, 0, true]])
+        expect(await notesOn(c, org)).toEqual([])
+      })
     })
 
-    it('T7d: a case-only rewrite of a synced provider is noted once, as a rewrite, not as another organization', async () => {
-      const org = `o-${uid()}`, corp = `corp-${uid()}`
-      const id = await syncedConnection(pool, org, corp)
-      await pool.query(`UPDATE directory_integrations SET provider = 'DingTalk' WHERE id = $1`, [id])
-      const rows = (await sources(org)).map(s => [s.provider, s.slot, s.tenant_claim, s.synced]).sort((x, y) => (String(x[0]) < String(y[0]) ? -1 : 1))
-      expect(rows).toEqual([['DingTalk', 0, 1, false], ['dingtalk', 0, 0, true]])
-      expect(await notes(org)).toEqual([{ rule: 'di_triple_immutable', tenant_key: corp, detail: 'rewritten in place' }])
+    it('T7d: a case-only rewrite of a synced provider stays on its one source, and nothing is noted', async () => {
+      await inTransaction(async c => {
+        const org = `o-${uid()}`, corp = `corp-${uid()}`
+        const id = await syncedConnection(c, org, corp)
+        await c.query(`UPDATE directory_integrations SET provider = 'DingTalk' WHERE id = $1`, [id])
+        expect((await sourcesOn(c, org)).map(s => [s.provider, s.tenant_key, s.slot, s.tenant_claim, s.synced]))
+          .toEqual([['dingtalk', corp, 0, 0, true]])
+        expect(await notesOn(c, org)).toEqual([])
+      })
     })
 
-    it('T5b: a new connection spelling an enterprise its organization holds is noted as enforcing refuses it, never as another organization', async () => {
-      const keyOrg = `o-${uid()}`, providerOrg = `o-${uid()}`, corp = `Ding${uid()}`, other = `Ding${uid()}`
-      await connection(keyOrg, corp); await connection(keyOrg, corp.toLowerCase())
-      expect(await notes(keyOrg)).toEqual([{ rule: 'ods_one_live_source', tenant_key: corp.toLowerCase(), detail: 'slot 1' }])
-      await connection(providerOrg, other); await connection(providerOrg, other, { provider: 'DingTalk' })
-      expect(await notes(providerOrg)).toEqual([{ rule: 'ods_tenant_claim', tenant_key: other, detail: 'claim 1, same organization' }])
+    it('T5b: a new connection spelling an enterprise its organization holds hangs on the same source: no row, no note', async () => {
+      await inTransaction(async c => {
+        const keyOrg = `o-${uid()}`, providerOrg = `o-${uid()}`, corp = `Ding${uid()}`, other = `Ding${uid()}`
+        await connection(keyOrg, corp, { client: c }); await connection(keyOrg, corp.toLowerCase(), { client: c })
+        await connection(providerOrg, other, { client: c }); await connection(providerOrg, other, { client: c, provider: 'DingTalk' })
+        for (const [org, key] of [[keyOrg, corp], [providerOrg, other]]) {
+          expect((await sourcesOn(c, org)).map(s => [s.provider, s.tenant_key, s.slot, s.tenant_claim])).toEqual([['dingtalk', key.toLowerCase(), 0, 0]])
+          expect(await notesOn(c, org)).toEqual([])
+        }
+      })
+    })
+
+    it('stores a source written directly folded, whatever the writer hands it', async () => {
+      await inTransaction(async c => {
+        const org = `o-${uid()}`
+        await c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
+          VALUES ($1, 'DingTalk', 'Corp-Direct', 0, 'test', 'test')`, [org])
+        expect((await sourcesOn(c, org)).map(s => [s.provider, s.tenant_key])).toEqual([['dingtalk', 'corp-direct']])
+        await refused(c.query(`UPDATE org_directory_sources SET tenant_key = 'CORP-DIRECT' WHERE org_id = $1`, [org]), 'ods_triple_immutable', '23514')
+      })
     })
 
     // Attack round: an empty enterprise key passes in shadow mode and is noted, as enforcing refuses it (ods_empty_key).
@@ -567,6 +682,68 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     })
   })
 
+  // Case-fold repair (zzzz20261217100000): what MO-A1a left behind in a live database converges on up, and down goes back
+  // to MO-A1a's exact keys only while every connection spells its enterprise in lower case.
+  describe('converging what MO-A1a left (case-fold repair)', () => {
+    it('merges the spellings of one organization (earliest history, claim 0), renumbers collided slots and orphaned claims, and folds run pins', async () => {
+      await inTransaction(async c => {
+        await downCaseFold(c)
+        const x = `ox-${uid()}`, y = `oy-${uid()}`, p = `op-${uid()}`, qq = `oq-${uid()}`, tag = uid()
+        // x: a synced connection and a second spelling of its enterprise; a run of the first spelling is running.
+        const xFirst = await syncedConnection(c, x, `Ding-${tag}`)
+        await connection(x, `ding-${tag}`, { client: c })
+        await c.query(`INSERT INTO directory_sync_runs (integration_id) VALUES ($1)`, [xFirst])
+        // y: two enterprises under two spellings of the provider, both in slot 0 of their spelling.
+        await connection(y, `corp-y1-${tag}`, { client: c })
+        await connection(y, `corp-y2-${tag}`, { client: c, provider: 'DingTalk' })
+        // p claimed first and went away; MO-A1a left q with claim 1 and nobody before it.
+        const pConnection = await connection(p, `corp-o-${tag}`, { client: c })
+        await connection(qq, `CORP-O-${tag}`, { client: c })
+        await c.query('DELETE FROM directory_integrations WHERE id = $1', [pConnection])
+        const before = async (org: string) => (await c.query(
+          `SELECT provider, tenant_key, slot, tenant_claim FROM org_directory_sources WHERE org_id = $1 ORDER BY provider, tenant_key`, [org])).rows
+        expect((await before(x)).map(r => [r.tenant_key, r.slot, r.tenant_claim])).toEqual([[`Ding-${tag}`, 0, 0], [`ding-${tag}`, 1, 1]])
+        expect((await before(y)).map(r => [r.provider, r.slot])).toEqual([['DingTalk', 0], ['dingtalk', 0]])
+        expect((await before(qq)).map(r => r.tenant_claim)).toEqual([1])
+
+        await caseFold.up(kysely(c))
+
+        expect((await sourcesOn(c, x)).map(s => [s.provider, s.tenant_key, s.state, s.slot, s.tenant_claim, s.synced]))
+          .toEqual([['dingtalk', `ding-${tag}`, 'bound', 0, 0, true]])
+        expect((await c.query(`SELECT updated_by FROM org_directory_sources WHERE org_id = $1`, [x])).rows).toEqual([{ updated_by: 'migration:case-fold' }])
+        expect((await c.query(`SELECT DISTINCT source_provider, source_tenant_key, source_run_live FROM directory_sync_runs WHERE integration_id = $1 ORDER BY source_run_live`, [xFirst])).rows)
+          .toEqual([{ source_provider: 'dingtalk', source_tenant_key: `ding-${tag}`, source_run_live: true }, { source_provider: 'dingtalk', source_tenant_key: `ding-${tag}`, source_run_live: null }])
+        expect((await sourcesOn(c, y)).map(s => [s.provider, s.tenant_key, s.slot])).toEqual([['dingtalk', `corp-y1-${tag}`, 0], ['dingtalk', `corp-y2-${tag}`, 1]])
+        expect((await sourcesOn(c, qq)).map(s => [s.tenant_key, s.tenant_claim])).toEqual([[`corp-o-${tag}`, 0]])
+        // The connections keep their own spelling and hang on the folded key.
+        expect((await c.query(`SELECT corp_id, source_provider, source_tenant_key FROM directory_integrations WHERE org_id = $1 ORDER BY corp_id`, [x])).rows)
+          .toEqual([{ corp_id: `Ding-${tag}`, source_provider: 'dingtalk', source_tenant_key: `ding-${tag}` }, { corp_id: `ding-${tag}`, source_provider: 'dingtalk', source_tenant_key: `ding-${tag}` }])
+        // The second spelling is now a second connection of one enterprise: what enforcing would refuse is still counted.
+        const report = await readDirectorySourcesReadinessSnapshotOn(c)
+        expect(report.organizationsWithSeveralEnterprises).toBeGreaterThanOrEqual(1)
+      })
+    })
+
+    it('keeps the new rows folded: the folded-key check and the connection keys on the generated columns', async () => {
+      const constraints = await q(`SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conname IN ('ods_key_folded', 'di_source_fk', 'di_source_live_fk', 'dsr_source_live_fk') ORDER BY conname`)
+      expect(constraints.map(r => [r.conname, r.def])).toEqual([
+        ['di_source_fk', 'FOREIGN KEY (org_id, source_provider, source_tenant_key) REFERENCES org_directory_sources(org_id, provider, tenant_key)'],
+        ['di_source_live_fk', 'FOREIGN KEY (org_id, source_provider, source_tenant_key, source_live) REFERENCES org_directory_sources(org_id, provider, tenant_key, accepts_live)'],
+        ['dsr_source_live_fk', 'FOREIGN KEY (source_org_id, source_provider, source_tenant_key, source_run_live) REFERENCES org_directory_sources(org_id, provider, tenant_key, accepts_live)'],
+        ['ods_key_folded', 'CHECK (((provider = lower(provider)) AND (tenant_key = lower(tenant_key))))'],
+      ])
+      expect(Number((await q(`SELECT count(*) FROM org_directory_sources WHERE provider <> lower(provider) OR tenant_key <> lower(tenant_key)`))[0].count)).toBe(0)
+    })
+
+    it('refuses its down while a connection spells its enterprise in other than lower case', async () => {
+      await inTransaction(async c => {
+        await connection(`o-${uid()}`, `Ding${uid()}`, { client: c })
+        await expect(caseFold.down(kysely(c))).rejects.toMatchObject({ code: '55000' })
+      })
+    })
+  })
+
   describe('backfill through the migration (seven shapes) and when down is refused', () => {
     it('lists sources and reports with the real queries', async () => {
       const listed = await listDirectorySourcesSnapshot(handler => withClient(handler))
@@ -600,6 +777,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       ]
       for (const [name, setup] of cases) {
         await inTransaction(async c => {
+          await downCaseFold(c)
           await c.query(setup)
           await expect(migration.down(kysely(c)), name).rejects.toMatchObject({ code: '2BP01' })
         })
@@ -609,7 +787,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     it('holds connection writes of an older image during the backfill: a connection created meanwhile gets its source', async () => {
       // Start from the schema an older image sees: this slice rolled back (committed).
       const reset = await client()
-      try { await reset.query('BEGIN'); await migration.down(kysely(reset)); await reset.query('COMMIT') } finally { await reset.end() }
+      try { await reset.query('BEGIN'); await downCaseFold(reset); await migration.down(kysely(reset)); await reset.query('COMMIT') } finally { await reset.end() }
       const org = `o-${uid()}`
       const [a, b] = [await client(), await client()]
       try {
@@ -623,6 +801,8 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
           .then(() => null, (e: PgError) => e)
         await expectWaiting(b)
         for (const statement of steps.slice(backfill + 1)) await a.query(statement)
+        // The repair runs after MO-A1a in the same release.
+        await caseFold.up(kysely(a))
         await a.query('COMMIT')
         expect(await created).toBeNull()
       } finally {
@@ -634,6 +814,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
 
     it('re-derives the sources of the seven shapes on up, never aborting', async () => {
       await inTransaction(async client => {
+        await downCaseFold(client)
         await migration.down(kysely(client))
         expect((await client.query(`SELECT to_regclass('public.org_directory_sources') AS t, to_regnamespace('mo') AS s`)).rows[0]).toEqual({ t: null, s: null })
         await client.query('DELETE FROM directory_integrations')
@@ -659,6 +840,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
         await client.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running')`, [evidence])
 
         await migration.up(kysely(client))
+        await caseFold.up(kysely(client))
 
         const rows = (await client.query(`SELECT org_id, provider, tenant_key, state, slot, tenant_claim, first_synced_at, created_by
           FROM org_directory_sources ORDER BY org_id, slot`)).rows
@@ -666,7 +848,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
         expect(rows.every(r => r.state === 'bound' && r.created_by === 'migration:backfill')).toBe(true)
         expect(pick('single')).toEqual([['corp-1', 0, 0]])
         expect(pick('multi')).toEqual([['corp-2a', 0, 0], ['corp-2b', 1, 0]])
-        expect([...pick('first'), ...pick('second')]).toEqual([['corp-3', 0, 0], ['CORP-3', 0, 1]])
+        expect([...pick('first'), ...pick('second')]).toEqual([['corp-3', 0, 0], ['corp-3', 0, 1]])
         expect(pick('empty')).toEqual([['', 0, 0]])
         expect(rows.filter(r => r.org_id === 'anchor').map(r => r.provider)).toEqual(['local'])
         expect(pick('transfer')).toEqual([['corp-6a', 0, 0], ['corp-6b', 1, 0]])
@@ -693,13 +875,25 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
   }
 
   /** One organization rewrites a synced connection's enterprise key in case, another its provider. */
-  async function rewriteSyncedInCase(c: Client): Promise<{ corp: string }> {
-    const corp = `Ding${uid()}`
-    const keyRewrite = await syncedConnection(c, `o-${uid()}`, corp)
+  async function rewriteSyncedInCase(c: Client): Promise<{ corp: string; orgs: string[] }> {
+    const corp = `Ding${uid()}`, keyOrg = `o-${uid()}`, providerOrg = `o-${uid()}`
+    const keyRewrite = await syncedConnection(c, keyOrg, corp)
     await c.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [keyRewrite, corp.toLowerCase()])
-    const providerRewrite = await syncedConnection(c, `o-${uid()}`, `corp-${uid()}`)
+    const providerRewrite = await syncedConnection(c, providerOrg, `corp-${uid()}`)
     await c.query(`UPDATE directory_integrations SET provider = 'DingTalk' WHERE id = $1`, [providerRewrite])
-    return { corp }
+    return { corp, orgs: [keyOrg, providerOrg] }
+  }
+
+  const sourcesOn = async (c: Client, org: string): Promise<Row[]> => (await c.query(
+    `SELECT provider, tenant_key, state, slot, tenant_claim, first_synced_at IS NOT NULL AS synced
+       FROM org_directory_sources WHERE org_id = $1 ORDER BY provider, slot NULLS LAST, tenant_key`, [org])).rows
+  const notesOn = async (c: Client, org: string): Promise<Row[]> => (await c.query(
+    `SELECT rule, tenant_key, detail FROM org_directory_source_shadow_log WHERE org_id = $1 ORDER BY id`, [org])).rows
+
+  /** Roll the repair back on this connection (its down refuses a mixed-case connection, so those go first). */
+  async function downCaseFold(c: Client): Promise<void> {
+    await c.query(`DELETE FROM directory_integrations WHERE provider <> lower(provider) OR corp_id <> lower(corp_id)`)
+    await caseFold.down(kysely(c))
   }
 
   async function client(): Promise<Client> {
