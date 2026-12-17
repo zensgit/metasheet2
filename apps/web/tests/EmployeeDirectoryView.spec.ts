@@ -971,6 +971,53 @@ it('invalidates a preview on edit and refuses to retry a conflicting version', a
   expect(JSON.parse(String(request.mock.calls[4][1]?.body))).toEqual({ version: 3, defaultLevel: 'masked', proof: impact.proof })
 })
 
+it.each([
+  [true, true], [true, false], [false, false],
+])('guides review of unavailable viewers (confirmed=%s, published=%s)', async (confirmed, published) => {
+  const rule = { other: 'hidden', viewers: [{ id: 'off-page', level: 'full' }] }
+  request.mockResolvedValueOnce(phoneList())
+    .mockResolvedValueOnce(reply({ ...settings, published, rule, ...(confirmed ? { allViewersUnavailable: true } : {}) }))
+  manage()
+  await vi.waitFor(() => expect(button('管理手机号')).toBeTruthy())
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  const text = root.querySelector('dialog')?.textContent
+  expect(text?.includes('请复核个人例外')).toBe(confirmed)
+  expect(text?.includes('按原规则撤下号码')).toBe(confirmed && published)
+  expect(text?.includes('重新公布前请')).toBe(confirmed && !published)
+  expect(root.querySelector('.entry')?.textContent).toContain('off-page')
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  ['withdraw', 404, 'MEMBER_NOT_FOUND', true],
+  ['withdraw', 404, 'OTHER', false],
+  ['withdraw', 403, 'FORBIDDEN', false],
+  ['keep', 404, 'MEMBER_NOT_FOUND', false],
+] as const)('handles %s with a selected preview viewer and %s %s', async (action, status, code, clear) => {
+  const rule = { other: 'hidden', viewers: [{ id: 'viewer', level: 'full' }] }
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({ ...settings, published: true, rule }))
+    .mockResolvedValueOnce(Response.json({ ok: false, error: { code } }, { status }))
+  manage()
+  await vi.waitFor(() => expect(button('管理手机号')).toBeTruthy())
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  await select('号码操作', action)
+  await select('预览对象', 'viewer')
+  button('预览影响').click()
+  await vi.waitFor(() => expect(root.querySelector('dialog [role=alert]')).toBeTruthy())
+  expect(root.querySelector<HTMLSelectElement>('select[aria-label="预览对象"]')?.value).toBe(clear ? '' : 'viewer')
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(button('确认保存')).toBeUndefined()
+  if (!clear) return
+  expect(root.querySelector('dialog [role=alert]')?.textContent).toContain('已清空预览对象')
+  request.mockResolvedValueOnce(reply({ ...impact, expanded: 0, full: 0, hidden: 2 }))
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+  expect(request.mock.calls[3][1]?.method).toBe('POST')
+  expect(JSON.parse(String(request.mock.calls[3][1]?.body))).toEqual({ version: 3, memberId: member.id, rule, phone: null })
+})
+
 async function previewWithdrawal() {
   request.mockResolvedValueOnce(reply({
     items: [{ ...member, phone: { level: 'full', value: '+10000000000' } }],

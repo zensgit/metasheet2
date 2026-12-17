@@ -54,7 +54,13 @@ export async function phoneSettings(
     }
     if (state.rows[0].incomplete || !validRule(rule)) throw new PhoneSettingsError(503, 'PHONE_SETTINGS_UNAVAILABLE')
     const current: Settings = { version, defaultLevel, published, rule }
-    if (!edit) return current
+    if (!edit) {
+      const viewers = current.rule?.viewers ?? []
+      if (viewers.length && viewers.every(viewer => !members.has(viewer.id))) {
+        return { ...current, allViewersUnavailable: true }
+      }
+      return current
+    }
     if (version !== edit.version) throw new PhoneSettingsError(409, 'PHONE_SETTINGS_CHANGED')
     const impact = previewImpact(current, edit, audience, inheriting)
     const secret = resolveRuntimeJwtSecret(secretManager.get('JWT_SECRET', { required: false }))

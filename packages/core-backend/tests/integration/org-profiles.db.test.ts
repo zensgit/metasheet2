@@ -464,6 +464,24 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
       await call('get', path + '?memberId=' + ADMIN, admin).expect(503)
     })
 
+    it('reports only nonempty personal lists with no active viewers, preserving the saved rule', async () => {
+      const { version } = await settings()
+      const empty = { other: 'hidden', viewers: [] }
+      await save({ version, memberId: ADMIN, phone, rule: empty })
+      const current = { version: version + 1, published: true, defaultLevel: 'hidden', rule: empty }
+      expect(await settings(ADMIN)).toEqual(current)
+      const rule = { other: 'hidden', viewers: [MEMBER, ACCOUNT].map(id => ({ id, level: 'full' })) }
+      await save({ version: version + 1, memberId: ADMIN, rule })
+      const expected = { ...current, version: version + 2, rule }
+      await setMembership(MEMBER, org, false)
+      expect(await settings(ADMIN)).toEqual(expected)
+      await setMembership(ACCOUNT, org, false)
+      expect(await settings(ADMIN)).toEqual({ ...expected, allViewersUnavailable: true })
+      expect((await read(admin)).items).toEqual([card])
+      await setMembership(ACCOUNT, org, true)
+      expect(await settings(ADMIN)).toEqual(expected)
+    })
+
     it('can withdraw a number after an allowed viewer has left without discarding the personal exception', async () => {
       const { version } = await settings()
       const rule = { other: 'masked', viewers: [{ id: MEMBER, level: 'full' }] }

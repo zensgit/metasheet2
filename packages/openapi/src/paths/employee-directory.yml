@@ -113,6 +113,10 @@ paths:
                       version: &version { type: integer, minimum: 0 }
                       defaultLevel: &level { type: string, enum: [hidden, masked, full] }
                       published: { type: boolean }
+                      allViewersUnavailable:
+                        type: boolean
+                        enum: [true]
+                        description: Only present when the saved personal list is nonempty and none of its viewers are active members of this organization.
                       rule: &rule
                         description: Null inherits the organization default. An individual rule overrides that default for all viewers.
                         type: object
