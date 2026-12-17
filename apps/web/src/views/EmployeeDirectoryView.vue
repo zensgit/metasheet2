@@ -4,20 +4,24 @@
     <h1 v-if="!quickSearch">内部通讯录</h1>
     <form class="filters" @submit.prevent="search">
       <label>查找同事<input :autofocus="quickSearch" v-model.trim="keyword" :disabled="saving" type="search" maxlength="100" placeholder="输入姓名、部门或岗位"></label>
-      <label>部门<select aria-label="部门" v-model="department" :disabled="saving" @change="search">
+      <label>部门<select aria-label="部门" v-model="departmentChoice" :disabled="saving" @change="search">
         <option value="">全部部门</option>
+        <option v-if="departmentChoice === null" :value="null" disabled>已按部门筛选</option>
         <option v-for="name in departments" :key="name">{{ name }}</option>
       </select></label>
       <button :disabled="saving">查询</button>
       <button v-if="canManagePhone" type="button" class="secondary phone-default" :disabled="saving" @click="openPhone()">企业手机号设置</button>
     </form>
     <p v-if="message" role="status">{{ message }}</p>
+    <p v-if="emailResult && !emailResult.memberId" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
     <p v-if="loading" class="loading" role="status">正在读取通讯录…</p>
-    <p v-else-if="readError" role="alert">{{ readError }} <button class="secondary" @click="load()">重试</button></p>
+    <p v-else-if="readError" role="alert">{{ readError }} <button ref="pageResult" class="secondary" @click="load('page')">重试</button></p>
     <template v-else>
-      <p v-if="!members.length">没有找到符合条件的成员。</p>
+      <p v-if="!members.length" ref="pageResult" tabindex="-1">没有找到符合条件的成员。</p>
       <template v-else>
-        <p class="count">共 {{ total }} 位成员</p>
+        <p ref="pageResult" class="count" tabindex="-1">
+          <span v-if="total > pageSize">第 {{ page }} 页 · </span>共 {{ total }} 位成员
+        </p>
         <ul class="members">
           <li v-for="member in members" :key="member.id">
             <h2>{{ member.name || '未填写姓名' }}</h2>
@@ -31,8 +35,10 @@
               <a v-if="member.phone.level === 'full'" :href="'tel:' + member.phone.value">{{ member.phone.value }}</a>
               <span v-else>{{ member.phone.value }}</span>
             </div>
-            <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member)">
+            <p v-if="emailResult?.memberId === member.id" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
+            <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member, $event)">
               <label>本组织可见的工作邮箱<input v-model.trim="email" :disabled="saving" type="email" maxlength="254" placeholder="留空以撤下邮箱"></label>
+              <p v-if="missingReceipt" role="alert" tabindex="-1">未取得保存回执，请刷新后核对。</p>
               <button :disabled="saving">保存</button>
               <button class="secondary" type="button" :disabled="saving" @click="cancelEmail">取消</button>
             </form>
@@ -55,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import EmployeePhoneSettings from '../components/directory/EmployeePhoneSettings.vue'
 import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
@@ -82,11 +88,17 @@ function validPhone(phone: Member['phone']) {
 }
 
 const panel = ref<HTMLElement>()
+const pageResult = ref<HTMLElement | null>(null)
 const minHeight = ref('')
 const members = ref<Member[]>([])
 const departments = ref<string[]>([])
 const keyword = ref('')
 const department = ref('')
+// Keep the retry filter out of the DOM when the department list is unavailable.
+const departmentChoice = computed({
+  get: () => department.value && !departments.value.length ? null : department.value,
+  set: (value: string | null) => { department.value = value ?? '' },
+})
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(30)
@@ -97,7 +109,10 @@ const canManagePhone = ref(false)
 const phoneEdit = ref<{ member?: Member; current: () => boolean } | null>(null)
 const editing = ref('')
 const email = ref('')
+const missingReceipt = ref(false)
 const message = ref('')
+type EmailResult = { memberId: string; text: string }
+const emailResult = ref<EmailResult>()
 const saving = ref(false)
 let appliedKeyword = ''
 let generation = 0
@@ -133,7 +148,7 @@ function onQuickSearch(event: Event) {
   } else if (editing.value) {
     refreshAfterEdit = true
   } else if (!phoneEdit.value) {
-    void load(true)
+    void load('refresh')
   }
 }
 
@@ -155,12 +170,13 @@ async function cancelEmail() {
   emailButtons.get(id)?.focus()
 }
 
-async function load(keepPosition = false, restore?: EmailEdit) {
+async function load(reason?: 'refresh' | 'page', result?: EmailResult, restore?: EmailEdit): Promise<void> {
+  emailResult.value = undefined
   refreshAfterEdit = false
   generation++
   const { current, assertSession } = directoryRequest()
   // Keep the scroll range while stale contacts are absent from the DOM.
-  minHeight.value = keepPosition && panel.value ? `${panel.value.offsetHeight}px` : ''
+  minHeight.value = reason === 'refresh' && panel.value ? `${panel.value.offsetHeight}px` : ''
   loading.value = true
   members.value = []
   canPublish.value = canManagePhone.value = false
@@ -170,22 +186,22 @@ async function load(keepPosition = false, restore?: EmailEdit) {
   try {
     const params = new URLSearchParams({ q: appliedKeyword, department: department.value, page: String(page.value) })
     const response = await apiFetch('/api/employee-directory?' + params, { cache: 'no-store', assertSession })
-    const payload = await response.json()
+    const payload = response.ok ? await response.json() : null
     if (!current()) return
     if (!response.ok || !payload.ok) {
       readError.value = response.status === 409 ? '请先选择当前组织。' : response.status === 403 ? '当前账号不属于此组织或已停用。' : '暂时无法读取通讯录。'
-      departments.value = []
+      if (response.status !== 503) departments.value = []
       return
     }
     departments.value = payload.data.departments
     if (department.value && !departments.value.includes(department.value)) {
       department.value = ''
       page.value = 1
-      return void load(false, restore)
+      return load(reason === 'page' ? 'page' : undefined, result, restore)
     }
     if (page.value > 1 && !payload.data.items.length) {
       page.value = 1
-      return void load(false, restore)
+      return load(reason === 'page' ? 'page' : undefined, result, restore)
     }
     members.value = payload.data.items.map((member: Member) => !quickSearchOpen && validPhone(member.phone) ? member : { ...member, phone: undefined })
     canManagePhone.value = !props.quickSearch && payload.data.canManagePhone === true
@@ -201,13 +217,29 @@ async function load(keepPosition = false, restore?: EmailEdit) {
     if (current()) {
       loading.value = false
       if (!quickSearchOpen) minHeight.value = ''
+      if (result) {
+        const listed = canPublish.value && members.value.some(member => member.id === result.memberId)
+        emailResult.value = listed ? result : { memberId: '', text: result.text }
+      }
+      if (reason === 'page' || result) await focusPageResult(current, !!result)
     }
   }
+}
+
+async function focusPageResult(current: () => boolean, afterSave = false) {
+  await nextTick()
+  const el = afterSave && !readError.value ? panel.value?.querySelector<HTMLElement>('.email-result') : pageResult.value
+  if (!current() || !el || (afterSave && quickSearchOpen)) return
+  // The initiating control unmounts while loading. Respect any focus the user moved in the meantime.
+  if (document.activeElement !== document.body && document.activeElement !== panel.value?.closest('dialog')) return
+  el.focus({ preventScroll: true })
+  if (document.activeElement === el) el.scrollIntoView?.({ block: afterSave ? 'center' : 'start', inline: 'nearest' })
 }
 function openPhone(member?: Member) {
   const { current } = directoryRequest()
   if (!current()) return syncSession()
   message.value = ''
+  emailResult.value = undefined
   phoneEdit.value = { member, current }
 }
 function cancelPhoneEdit(stale: boolean) {
@@ -221,7 +253,7 @@ function phoneSaved() {
 function reloadPreservingEmailEdit() {
   const member = members.value.find(m => m.id === editing.value)
   const restore = member && { id: member.id, workEmail: member.workEmail }
-  void load(false, restore)
+  void load(undefined, undefined, restore)
 }
 function search() {
   page.value = 1
@@ -229,11 +261,13 @@ function search() {
   appliedKeyword = keyword.value
   void load()
 }
-function turn(step: number) { page.value += step; void load() }
+function turn(step: number) { page.value += step; void load('page') }
 async function edit(member: Member, event: Event) {
   const card = (event.currentTarget as HTMLElement).closest('li')
+  missingReceipt.value = false
   editing.value = member.id
   email.value = member.workEmail ?? ''
+  emailResult.value = undefined
   message.value = ''
   await nextTick()
   if (editing.value !== member.id) return
@@ -241,21 +275,35 @@ async function edit(member: Member, event: Event) {
   input?.focus({ preventScroll: true })
   input?.form?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
 }
-async function publish(member: Member) {
+async function publish(member: Member, event: Event) {
   const owner = session
   const { current, assertSession } = directoryRequest()
   if (saving.value || !current()) return
   const attempt = ++publication
+  const editor = event.currentTarget as HTMLFormElement
+  const submitted = email.value
+  const sameDraft = () => current() && editing.value === member.id && panel.value?.contains(editor) && email.value === submitted
+  missingReceipt.value = false
   saving.value = true
   try {
     const response = await apiFetch('/api/employee-directory/' + encodeURIComponent(member.id) + '/work-email', {
-      assertSession, method: 'PUT', body: JSON.stringify({ workEmail: email.value || null, expected: member.workEmail }),
+      assertSession, method: 'PUT', body: JSON.stringify({ workEmail: submitted || null, expected: member.workEmail }),
     })
-    if (!current()) return
-    message.value = response.ok ? '工作邮箱已更新。' : response.status === 409 ? '工作邮箱已被修改，请核对最新值。' : '工作邮箱未保存。'
-    await load()
+    if (!sameDraft()) {
+      // Keep the next save based on the confirmed value without replacing a newer draft.
+      if (current() && response.ok) member.workEmail = submitted || null
+      return
+    }
+    const text = response.ok ? '工作邮箱已更新。' : response.status === 409 ? '工作邮箱已被修改，请核对最新值。' : '工作邮箱未保存。'
+    await load('refresh', { memberId: member.id, text })
   } catch {
-    if (current()) message.value = '未取得保存回执，请刷新后核对。'
+    if (!sameDraft()) return
+    missingReceipt.value = true
+    await nextTick()
+    if (!current() || document.activeElement !== document.body) return
+    const warning = editor.querySelector<HTMLElement>('[role="alert"]')
+    warning?.focus({ preventScroll: true })
+    if (warning && document.activeElement === warning) editor.scrollIntoView?.({ block: 'center', inline: 'nearest' })
   } finally {
     if (attempt === publication && owner === session) saving.value = false
   }
@@ -269,7 +317,7 @@ function syncSession() {
   saving.value = false
   search()
 }
-function focused() { syncSession(); if (!quickSearchOpen && !loading.value && !editing.value && !phoneEdit.value) void load(true) }
+function focused() { syncSession(); if (!quickSearchOpen && !loading.value && !editing.value && !phoneEdit.value) void load('refresh') }
 const unsubscribe = onAuthSessionSwitch(syncSession)
 const stopLocationSync = subscribeToLocationChanges(syncSession)
 onMounted(() => {
@@ -327,6 +375,8 @@ h2 { font-size: 1.15rem; margin: 0 0 4px; }
 .editor { margin-top: 12px; gap: 8px; }
 .editor label { flex-basis: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .editor input { min-width: 0; }
+.editor [role="alert"] { flex-basis: 100%; margin: 0; padding: 8px 10px; color: #854306; background: #fff5dc; border-radius: 6px; }
+.email-result { margin: 10px 0 0; padding: 8px 10px; color: #194887; background: #edf5ff; border-radius: 6px; }
 .count { margin: 16px 0 10px; color: #516278; }
 nav { align-items: center; margin-top: 16px; }
 </style>

@@ -303,6 +303,14 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
       expect((await write(admin, address, null)).status).toBe(404)
       await raw.query("UPDATE users SET role='user' WHERE id=$1", [id])
       expect((await write(admin, address, null)).status).toBe(200)
+      const audit = await raw.query(
+        "SELECT action_details FROM audit_logs WHERE resource_type='directory-work-email' AND resource_id=$1 ORDER BY id",
+        [id],
+      )
+      expect(audit.rows).toEqual([
+        { action_details: { adminUserId: ADMIN, orgId: ORG_A, published: true } },
+        { action_details: { adminUserId: ADMIN, orgId: ORG_A, published: false } },
+      ])
       expect((await read(member)).body.data.items).toEqual([card])
       await raw.query('UPDATE users SET is_active=false WHERE id=$1', [id])
       expect((await read(member)).body.data.items).toEqual([])
