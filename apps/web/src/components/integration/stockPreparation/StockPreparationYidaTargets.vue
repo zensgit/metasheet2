@@ -11,7 +11,7 @@
         >
           <header class="sp-yida-targets__header">
             <h3>宜搭推送与配置</h3>
-            <button type="button" :disabled="busy" data-testid="sp-target-close" @click="close">关闭</button>
+            <button type="button" :disabled="blocked" data-testid="sp-target-close" @click="close">关闭</button>
           </header>
           <div class="sp-yida-targets__body">
             <StockPreparationYidaTargetEditor
@@ -22,9 +22,9 @@
             <div v-show="!editing" class="sp-yida-targets__content">
               <div class="sp-yida-targets__tools">
                 <strong>本表已配置 {{ settings.length }} 个目标</strong>
-                <button type="button" data-testid="sp-target-reload" :disabled="busy" @click="load">刷新列表</button>
+                <button type="button" data-testid="sp-target-reload" :disabled="blocked" @click="load">刷新列表</button>
                 <button
-                  v-if="canEdit" type="button" data-testid="sp-target-add" :disabled="busy || !loaded || targets.length >= 16"
+                  v-if="canEdit" type="button" data-testid="sp-target-add" :disabled="blocked || !loaded || targets.length >= 16"
                   @click="edit()"
                 >添加目标</button>
               </div>
@@ -33,12 +33,16 @@
               <p v-if="notice" role="status">{{ notice }}</p>
               <p v-if="busy && !loaded" role="status">正在读取当前表配置…</p>
               <template v-if="loaded">
+                <StockPreparationYidaSourceRows
+                  v-if="state.sendEnabled && availableRows" :key="sourceVersion" :rows="sourceRows"
+                  :selected-ids="sourceIds" :disabled="blocked" @select="manualIds = $event"
+                />
                 <article v-for="{ target, setting } in entries" :key="target.targetRef" class="sp-yida-targets__entry">
                   <div class="sp-yida-targets__tools">
                     <label v-if="setting">
                       <input
                         v-model="picked" :data-testid="'sp-target-pick-' + target.slot" type="checkbox" :value="target.targetRef"
-                        :disabled="busy || !state.sendEnabled || !setting.enabled"
+                        :disabled="blocked || !state.sendEnabled || !setting.enabled"
                       >
                       <strong>{{ setting.name }}</strong>
                     </label>
@@ -47,11 +51,11 @@
                       {{ !setting ? '已登记，未关联本表' : setting.enabled ? '已启用' : '已停用' }}
                     </span>
                     <button
-                      v-if="canEdit" type="button" :disabled="busy" :data-testid="'sp-target-edit-' + target.slot"
+                      v-if="canEdit" type="button" :disabled="blocked" :data-testid="'sp-target-edit-' + target.slot"
                       @click="edit(target, setting)"
                     >{{ setting ? '编辑' : '关联本表' }}</button>
                     <button
-                      v-if="setting" type="button" :data-testid="'sp-target-toggle-' + target.slot" :disabled="busy"
+                      v-if="setting" type="button" :data-testid="'sp-target-toggle-' + target.slot" :disabled="blocked"
                       @click="toggle(setting)"
                     >{{ setting.enabled ? '停用' : '启用' }}</button>
                   </div>
@@ -69,11 +73,11 @@
                   </details>
                 </article>
                 <p v-if="!state.sendEnabled">发送开关未开启，当前仅可管理配置。</p>
-                <p v-else-if="!selectedIds.length">请关闭窗口，在当前多维表勾选要推送的记录后再打开。</p>
+                <p v-else-if="!availableRows && !selectedIds.length">请关闭窗口，在当前多维表勾选要推送的记录后再打开。</p>
               </template>
               <StockPreparationYidaTargetDelivery
-                v-if="state.sendEnabled" :client="client" :settings="selectedSettings" :fields="fields"
-                :selected-ids="selectedIds" :labels="labels" @busy="busy = $event"
+                v-if="state.sendEnabled" :key="sourceVersion" :client="client" :settings="selectedSettings" :fields="fields"
+                :selected-ids="sourceIds" :labels="sourceLabels" @busy="delivering = $event" @hide-label="hiddenLabels.add($event)"
               />
             </div>
           </div>
@@ -84,11 +88,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { createYidaInitializationClient, type YidaInitializationState } from '../../../services/integration/yidaInitialization'
 import { createYidaOwnerClient, YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
+import StockPreparationYidaSourceRows from './StockPreparationYidaSourceRows.vue'
 import StockPreparationYidaTargetEditor from './StockPreparationYidaTargetEditor.vue'
 import StockPreparationYidaTargetDelivery from './StockPreparationYidaTargetDelivery.vue'
 
@@ -96,11 +101,42 @@ const props = defineProps<{
   sheetId: string
   fields: readonly MetaField[]
   views: readonly MetaView[]
+  availableRows?: readonly { id: string; label: string }[]
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
 }>()
 const opener = ref<HTMLButtonElement>(), dialog = ref<HTMLElement>()
 const visible = ref(false), opened = ref(false), busy = ref(false), loaded = ref(false)
+const delivering = ref(false)
+const blocked = computed(() => busy.value || delivering.value)
+const sourceVersion = ref(0)
+const manualIds = ref<string[] | null>(null)
+const hiddenLabels = ref(new Set<string>())
+const sourceRows = computed(() => {
+  const rows = new Map<string, { id: string; label: string }>()
+  for (const { id, label } of props.availableRows ?? []) {
+    if (id) rows.set(id, { id, label: hiddenLabels.value.has(id) ? id : label || id })
+  }
+  return [...rows.values()]
+})
+const sourceLabels = computed(() => props.availableRows
+  ? Object.fromEntries(sourceRows.value.map(row => [row.id, row.label])) : props.labels)
+const sourceIds = computed(() => {
+  if (!props.availableRows) return props.selectedIds
+  const ids = new Set(manualIds.value ?? props.selectedIds)
+  return sourceRows.value.filter(row => ids.has(row.id)).map(row => row.id)
+})
+// A new page or access scope invalidates even a matching record id. Dispose the previous
+// delivery (including historical field values) and abort any remaining requests.
+function resetSource() {
+  if (delivering.value) notice.value = '来源记录已变化，本次清单已清除。已发出的请求可能仍在处理，请先核对结果。'
+  sourceVersion.value++
+  delivering.value = false
+  manualIds.value = visible.value ? [] : null
+}
+// Collapsing a group also changes availableRows. Keep rejected titles hidden for
+// this sheet/view session even when the grid still holds the old display value.
+watch(() => props.availableRows, resetSource)
 const targets = shallowRef<readonly YidaOwnerTarget[]>([]), settings = shallowRef<readonly YidaTargetSetting[]>([])
 const picked = ref<string[]>([]), error = ref(''), notice = ref('')
 const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting } | null>(null)
@@ -139,8 +175,9 @@ async function open() {
   await load()
 }
 function close() {
-  if (busy.value) return
-  editing.value = null; visible.value = false; opener.value?.focus()
+  if (blocked.value) return
+  editing.value = null; visible.value = false; loaded.value = false
+  manualIds.value = null; opener.value?.focus()
 }
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape') { event.stopPropagation(); close(); return }
@@ -157,7 +194,7 @@ function columnName(setting: YidaTargetSetting, source: string) {
   return props.fields.find(f => f.id === column?.fieldId)?.name ?? '列不可用'
 }
 async function load() {
-  if (!client.value || signal.aborted || busy.value) return
+  if (!client.value || signal.aborted || blocked.value) return
   busy.value = true; loaded.value = false; error.value = ''; notice.value = ''
   try {
     const list = await client.value.targets(signal)
@@ -169,11 +206,12 @@ async function load() {
     picked.value = picked.value.filter(key => configured.some(setting => setting.targetRef === key && setting.enabled))
     loaded.value = true
   } catch {
+    resetSource()
     error.value = '无法读取本表的宜搭目标，请检查备料表的读取与导出权限、目标登记和多目标开关。'
   } finally { busy.value = false }
 }
 function edit(target?: YidaOwnerTarget, setting?: YidaTargetSetting) {
-  if (busy.value || !loaded.value || !canEdit.value) return
+  if (blocked.value || !loaded.value || !canEdit.value) return
   editing.value = { target, setting }; notice.value = ''; error.value = ''
 }
 function saved(setting: YidaTargetSetting) {
@@ -182,7 +220,7 @@ function saved(setting: YidaTargetSetting) {
   editing.value = null; notice.value = `已保存「${setting.name}」的配置，未发送数据。`
 }
 async function toggle(setting: YidaTargetSetting) {
-  if (!client.value || busy.value || signal.aborted) return
+  if (!client.value || blocked.value || signal.aborted) return
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const next = await client.value.setSettingState({ sheetId: props.sheetId, targetRef: setting.targetRef,
