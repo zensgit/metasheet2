@@ -1344,6 +1344,44 @@ it('refreshes after a conflict at preview without attempting to save', async () 
   expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'GET', 'POST', 'GET'])
 })
 
+it.each(['member', 'company', 'moved', 'session'])('restores the phone settings opener only when appropriate (%s)', async mode => {
+  const items = [member, { ...member, id: 'second' }]
+  request.mockResolvedValueOnce(reply({ items, total: 2, pageSize: 30, departments: [], canManagePhone: true }))
+    .mockResolvedValueOnce(reply(settings))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  manage()
+  await vi.waitFor(() => expect(root.querySelectorAll('.members li')).toHaveLength(2))
+  const opener = mode === 'company' ? button('企业手机号设置')
+    : root.querySelectorAll<HTMLButtonElement>('.members button.link')[1]
+  opener.click()
+  await vi.waitFor(() => expect(root.querySelector('dialog fieldset')).toBeTruthy())
+  const cancel = button('取消')
+  cancel.focus()
+  if (mode === 'session') localStorage.setItem('auth_token', 'second')
+  if (mode === 'company') root.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }))
+  else cancel.click()
+  const search = root.querySelector<HTMLInputElement>('input[type=search]')!
+  if (mode === 'moved') search.focus()
+  await nextTick()
+  expect(root.querySelector('dialog')).toBeNull()
+  expect(document.activeElement === (mode === 'moved' ? search : mode === 'session' ? document.body : opener)).toBe(true)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('returns from department and role settings to the same control', async () => {
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(groupSettings))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  await openGroups()
+  const opener = button('部门与角色规则')
+  button('取消').focus()
+  button('取消').click()
+  await nextTick()
+  expect(document.activeElement === opener).toBe(true)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
 it('keeps the current results when cancelling a preview without saving', async () => {
   await previewWithdrawal()
   button('取消').click()
