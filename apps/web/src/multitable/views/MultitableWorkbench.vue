@@ -3539,7 +3539,7 @@ async function loadCommentsForRecord(recordId: string) {
   // #5795: no mention-roster preload here any more — the composer searches as the user types
   // (searchCommentMentions), so opening a thread issues no term-less candidate request.
   await commentsState.loadComments(scope)
-  if (denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId
+  if (!workbenchAlive || denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId
     || !inspectorOpen.value || scope.containerId !== workbench.activeSheetId.value
     || commentsState.loading.value || commentsState.error.value) return
   if (pendingCommentRead && 'mentions' in pendingCommentRead) {

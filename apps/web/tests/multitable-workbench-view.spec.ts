@@ -5357,7 +5357,7 @@ describe('MultitableWorkbench view wiring', () => {
           expect(workbenchMock.client.markCommentRead).not.toHaveBeenCalled()
         })
 
-        it.each(['joined', 'details', 'absent'])('marks a mention only when its visible read completes (%s)', async (mode) => {
+        it.each(['joined', 'details', 'absent', 'unmount'])('marks a mention only when its visible read completes (%s)', async (mode) => {
           let releaseFirst!: () => void
           let releaseJoined!: () => void
           const item = { ...target, targetFieldId: 'fld_title', fieldId: 'fld_title', mentions: ['user_1'] }
@@ -5383,6 +5383,9 @@ describe('MultitableWorkbench view wiring', () => {
           if (mode === 'joined') {
             await acknowledgeJoin()
             expect(list).toHaveBeenCalledTimes(2)
+          } else if (mode === 'unmount') {
+            app!.unmount()
+            app = null
           } else if (mode === 'details') {
             await switchToTab('Details')
             expect(inspectorTab('Details').getAttribute('aria-selected')).toBe('true')
@@ -5396,6 +5399,21 @@ describe('MultitableWorkbench view wiring', () => {
             expect(container!.querySelector('.meta-comments-drawer__content')?.textContent).toBe(item.content)
             expect(mentionInboxSummaryMock.markRead.mock.calls).toEqual([[{ spreadsheetId: room.spreadsheetId }]])
           }
+        })
+
+        it('leaves a comment unread if the workbench unmounts before the inbox jump finishes', async () => {
+          let release!: () => void
+          const list = vi.spyOn(api, 'listComments')
+            .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ comments: [target] }) }))
+          mountWorkbench({ recordId: room.rowId, commentId: target.id, openComments: true })
+          await flushUi(10)
+          expect(list).toHaveBeenCalledTimes(1)
+          expect(inspectorTab('Comments').getAttribute('aria-selected')).toBe('true')
+          app!.unmount()
+          app = null
+          release()
+          await flushUi(12)
+          expect(workbenchMock.client.markCommentRead).not.toHaveBeenCalled()
         })
 
         it('does not mark an absent inbox target read', async () => {
