@@ -213,6 +213,9 @@ REQUIRED_PATHS=(
   "docs/deployment/multitable-onprem-package-layout-20260319.md"
   "docs/deployment/multitable-platform-rc-notes-20260404.md"
   "docs/deployment/tasks-enablement.md"
+  "docs/operations/r88-elearning-enable.zh-CN.md"
+  "docs/operations/r88-elearning-readonly.sql"
+  "docs/operations/r88-elearning-switches.cjs"
 )
 
 function info() {
@@ -689,6 +692,9 @@ Important:
 
 Install quickstart:
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md
+
+Learning Center (optional, after acceptance and approval, Windows PM2):
+  docs/operations/r88-elearning-enable.zh-CN.md
 
 Package layout guide:
   docs/deployment/multitable-onprem-package-layout-20260319.md

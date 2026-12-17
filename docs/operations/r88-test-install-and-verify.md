@@ -254,6 +254,15 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
    - 跨批次沿用（#7165）：只在合成/测试项目上验，先拉子组件、填材料类型等人工字段并保存，再改拉上级组件，已填值应仍在填写视图里。**不要在正式项目上重拉验证。**
 6. 回读 `output\r88-test-backup\<摘要>\backup.json` 确认备份存在，别删。
 
+### 6.1 装后单独打开云课堂（学习中心，须 Harold 批准）
+
+新装默认关闭，升级保留原配置。安装器不会运行云课堂开关工具。先完成本次安装、迁移及装后验收，等 T-112 回执结束，执行前与协调者再确认重启窗口。与第九节宜搭操作分开执行，互不授权。
+
+1. 按同目录的[云课堂现场操作单](./r88-elearning-enable.zh-CN.md)核对 `plugin-elearning`、迁移、有效组织和授权名单。配套文件为 `r88-elearning-readonly.sql` 和 `r88-elearning-switches.cjs`。已发出的 v15 用单独附件，其增量载荷不补装云课堂插件。
+2. 确认 `ELEARNING_CONTENT_ENABLED=true` 在文件和 PM2 都已生效、通知关闭。按操作单先 `show` 再 `apply on`，设置 `ELEARNING_ENABLED=true` 并重启该后端。核对 Windows PM2 各种大小写拼写、其他配置不变和新进程健康检查 200。
+3. 平台管理员为目标组织安装并启用学习中心，按名单配置管理员 `elearning:admin`、学员 `elearning:read` 和插件使用。重新登录后分别验「云课堂管理」和「学习中心」，学员 `GET /api/elearning/me/courses` 须返回 200 和课程数组。
+4. 原来关闭且本次变更失败时，按操作单恢复本次新增授权与组织应用状态，用 `apply off` 写回 `false` 并重启复验。保留数据和备份。
+
 ## 七、回退
 
 ```powershell

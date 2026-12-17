@@ -62,6 +62,27 @@ function fixture(t) {
   return { root, bundle, run, read, write, instance }
 }
 
+test('Windows bundles ship separate, manual-only learning center instructions and tools', t => {
+  const { bundle } = fixture(t)
+  const ops = new URL('../../docs/operations/', import.meta.url)
+  const fullBuild = fs.readFileSync(new URL('./multitable-onprem-package-build.sh', import.meta.url), 'utf8')
+  const required = fullBuild.match(/^REQUIRED_PATHS=\(([\s\S]+?)^\)/m)?.[1] ?? ''
+  const guide = fs.readFileSync(new URL('r88-elearning-enable.zh-CN.md', ops), 'utf8')
+  for (const file of ['r88-elearning-enable.zh-CN.md', 'r88-elearning-readonly.sql', 'r88-elearning-switches.cjs']) {
+    assert.deepEqual(fs.readFileSync(path.join(bundle, file)), fs.readFileSync(new URL(file, ops)))
+    assert.ok(required.includes('"docs/operations/' + file + '"'), file)
+    assert.ok(!fs.existsSync(path.join(bundle, 'payload', file)))
+    if (!file.endsWith('.md')) assert.ok(guide.includes(file))
+  }
+  for (const doc of ['r88-test-install-and-verify.md', '../deployment/multitable-windows-onprem-easy-start-20260319.md']) {
+    assert.match(fs.readFileSync(new URL(doc, ops), 'utf8'), /## .+云课堂[\s\S]*?Harold[\s\S]*?r88-elearning-enable\.zh-CN\.md/)
+  }
+  for (const step of ['T-112', '协调者', 'ELEARNING_CONTENT_ENABLED=true', 'ELEARNING_ENABLED=true',
+    'elearning:admin', '/api/elearning/me/courses', 'apply off', 'ELEARNING_ENABLED=false']) {
+    assert.ok(guide.includes(step), step)
+  }
+})
+
 test('check reports the install without writing, and install moves the web entry only after a healthy restart', async t => {
   const { root, read, run } = fixture(t)
   const checked = await run('check')
