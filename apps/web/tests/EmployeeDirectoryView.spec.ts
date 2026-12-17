@@ -591,6 +591,40 @@ it('clears a previous save notice before editing another phone rule', async () =
   expect(root.textContent).not.toContain('手机号设置已更新')
 })
 
+it.each(['POST', 'PUT'])('requires a settings reread on an unreadable 409 during %s', async method => {
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings))
+  if (method === 'PUT') request.mockResolvedValueOnce(reply(impact))
+  request.mockResolvedValueOnce(new Response(method === 'POST' ? null : '{', { status: 409 }))
+    .mockResolvedValueOnce(reply({ ...settings, version: 4 })).mockResolvedValueOnce(card())
+  manage()
+  await vi.waitFor(() => expect(button('管理手机号')).toBeTruthy())
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  await select('号码操作', 'publish')
+  const phone = root.querySelector<HTMLInputElement>('input[type=tel]')!
+  phone.value = '+10000000000'
+  phone.dispatchEvent(new Event('input'))
+  button('预览影响').click()
+  if (method === 'PUT') {
+    await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+    button('确认保存').click()
+  }
+  await vi.waitFor(() => expect(root.querySelector('dialog [role=alert]')).toBeTruthy())
+  expect(root.querySelector('dialog [role=alert]')?.textContent).toBe('设置或成员已变化，请重新读取并预览。')
+  expect(root.querySelector('input[type=tel]')).toBeNull()
+  expect(button('预览影响')).toBeUndefined()
+  expect(button('确认保存')).toBeUndefined()
+  button('重新读取').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  expect(root.querySelector('input[type=tel]')).toBeNull()
+  expect(button('确认保存')).toBeUndefined()
+  button('取消').click()
+  await vi.waitFor(() => expect(root.querySelectorAll('li')).toHaveLength(1))
+  expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+    'GET', 'GET', 'POST', ...(method === 'PUT' ? ['PUT'] : []), 'GET', 'GET',
+  ])
+})
+
 it('refreshes after a conflict at preview without attempting to save', async () => {
   request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings))
     .mockResolvedValueOnce(Response.json({ ok: false }, { status: 409 })).mockResolvedValueOnce(card())

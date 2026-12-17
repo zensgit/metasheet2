@@ -212,7 +212,7 @@ async function submit(method: 'POST' | 'PUT') {
       ...options, method, body: JSON.stringify({ ...draft.value, proof: preview.value?.proof }),
     })
     if (response.status === 409) cardStale = true
-    const payload = await response.json()
+    const payload = response.status === 409 ? null : await response.json()
     if (!current()) return
     if (response.status === 409) {
       settings.value = preview.value = undefined
