@@ -16,6 +16,14 @@
  *   - an administrator of A and an administrator of B: the `admin` role and NO multitable code, so everything
  *     they may do in the grid comes from the role.
  *   - a token WITHOUT the tenant claim, minted for B's own member.
+ *   - a reader: a user of organization A who holds NO multitable code, on a token with A's claim and on a token
+ *     without a claim. Whatever it reads in the grid, it reads through a sheet grant.
+ *   - sheet read grants (D11, and again in D9): made by B's administrator through the sheet's own access route,
+ *     so the rows are the ones the permission model writes, and taken back the same way. An ordinary sheet
+ *     (SHARED) receives the same grants as their control.
+ *   - two API tokens (D12, and again in D9): created by B's own member through the token route, one
+ *     creator-wide and one whose sheet whitelist names B's records mirror. Every request made with them passes
+ *     the real token middleware.
  *   - sheets that are not mirrors (a client-id sheet, a derived-shape sheet without a registry row, a
  *     derived-shape sheet registered by another plugin) and two malformed plugin rows (a row whose project and
  *     object derive another sheet id, a row with an object the plugin does not have). Those five are written
@@ -26,6 +34,8 @@
  * refusal below is therefore never "this caller cannot read the grid at all", and three controls say so in the
  * suite itself: each actor reads its own mirror or an ordinary sheet in the same run (D1, D3, D4, D8), the
  * same actors read the same sheets once enforcement is off (D9), and the refusal body is the sheet gate's own.
+ * The reader of D11 is the one caller without a code, on purpose: its control is the ordinary sheet it is refused
+ * before the grant and reads once the grant exists, and the mirror it reads through that grant in D9.
  *
  * Gates 3, 4 and 6 have no simple REST surface; they are called as functions, on the real pool, in the
  * server's process.
@@ -80,6 +90,9 @@ const MEMBER_CODES = ['attendance:admin', 'multitable:read', 'multitable:write',
 const MEMBER_TOKEN_PERMS = 'attendance:admin,multitable:read,multitable:write'
 /** An administrator token names no multitable code either. */
 const ADMIN_TOKEN_PERMS = 'attendance:admin'
+/** What the reader holds, in the token and as stored rows: no multitable code at all. */
+const READER_CODES = ['attendance:read']
+const READER_TOKEN_PERMS = 'attendance:read'
 const SHEET_REFUSAL = { ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } }
 const COMMENT_REFUSAL = { ok: false, error: { code: 'FORBIDDEN', message: 'Not permitted to access comments on this sheet' } }
 
@@ -96,6 +109,11 @@ let adminA: Actor
 let adminB: Actor
 /** B's own member, on a token that carries no tenant claim. */
 let claimless: Actor
+/** A's user without any multitable code, on a token with A's claim and on a token without a claim. */
+let reader: Actor
+let readerClaimless: Actor
+/** The API tokens of B's own member, created on first use (D12) and read again in D9. */
+let apiTokens: { wide: string; scoped: string } | undefined
 let mirrorA: Mirror
 let mirrorB: Mirror
 let baseId = ''
@@ -108,6 +126,8 @@ const PLAIN = 'sht_aoi13_' + randomBytes(6).toString('hex')
 const UNREGISTERED = derivedShapeId()
 const OTHER_PLUGIN = derivedShapeId()
 const NOT_MIRRORS = [PLAIN, UNREGISTERED, OTHER_PLUGIN]
+/** An ordinary sheet, like PLAIN, that the grant cases share for reading (D11, D9). */
+const SHARED = 'sht_aoi13_' + randomBytes(6).toString('hex')
 /**
  * Malformed rows of the mirror plugin, both under organization C's project. Each one fails exactly ONE check of
  * the classification, so each check is decided on its own:
@@ -138,9 +158,13 @@ async function http(
   return { status: response.status, body: raw.length > 0 ? JSON.parse(raw) : null }
 }
 
-async function mint(userId: string, orgId: string | null, role: 'viewer' | 'admin'): Promise<string> {
+async function mint(
+  userId: string,
+  orgId: string | null,
+  role: 'viewer' | 'admin',
+  perms: string = role === 'admin' ? ADMIN_TOKEN_PERMS : MEMBER_TOKEN_PERMS,
+): Promise<string> {
   const tenant = orgId === null ? '' : `&tenantId=${orgId}`
-  const perms = role === 'admin' ? ADMIN_TOKEN_PERMS : MEMBER_TOKEN_PERMS
   const minted = await fixture.request(
     `/api/auth/dev-token?userId=${userId}${tenant}&roles=${role}&perms=${perms}`, undefined, undefined, 'GET',
   )
@@ -248,6 +272,11 @@ const recordsOf = (sheetId: string, token: string, headers?: Record<string, stri
   http(`/api/multitable/records?sheetId=${sheetId}&limit=50`, token, { headers })
 const viewOf = (sheetId: string, token: string) => http(`/api/multitable/view?sheetId=${sheetId}`, token)
 const contextOf = (sheetId: string, token: string) => http(`/api/multitable/context?sheetId=${sheetId}`, token)
+/** The single record, addressed by its id alone or with its sheet id. */
+const recordOf = (rowId: string, token: string, sheetId?: string) =>
+  http(`/api/multitable/records/${rowId}${sheetId ? `?sheetId=${sheetId}` : ''}`, token)
+const firstRowIdOf = async (sheetId: string) =>
+  String((await query('SELECT id FROM meta_records WHERE sheet_id = $1 ORDER BY id LIMIT 1', [sheetId])).rows[0].id)
 
 async function listedSheetIds(token: string): Promise<string[]> {
   const reply = await http('/api/multitable/sheets', token)
@@ -284,6 +313,105 @@ async function expectFenced(sheetId: string, token: string, label: string) {
   const context = await contextOf(sheetId, token)
   expect({ status: context.status, body: context.body }, label + ' /context').toEqual({ status: absent.status, body: absent.body })
   expect(await listedSheetIds(token), label + ' /sheets').not.toContain(sheetId)
+}
+
+/**
+ * Every sheet-addressed read of `sheetId` and of its row `rowId`, refused by the sheet gate: 403 FORBIDDEN on
+ * the cursor list, on the grid read and on the single record (addressed by its id alone and with the sheet
+ * id); on /context the answer this very caller gets for a sheet id that does not exist; never listed.
+ * `absentStatus` is the status of that answer: 404 for a caller who holds a global read code, 403 for one who
+ * reads through sheet grants only (no grant can name an absent sheet).
+ */
+async function expectEveryReadRefused(sheetId: string, rowId: string, token: string, absentStatus: 403 | 404, label: string) {
+  const replies: Array<[string, Reply]> = [
+    ['/records', await recordsOf(sheetId, token)],
+    ['/view', await viewOf(sheetId, token)],
+    ['/records/:id', await recordOf(rowId, token)],
+    ['/records/:id with the sheet id', await recordOf(rowId, token, sheetId)],
+  ]
+  for (const [surface, reply] of replies) {
+    expect({ status: reply.status, body: reply.body }, `${label} ${surface}`).toEqual({ status: 403, body: SHEET_REFUSAL })
+  }
+  const absent = await contextOf(derivedShapeId(), token)
+  expect(absent.status, label + ' /context of an absent sheet').toBe(absentStatus)
+  const context = await contextOf(sheetId, token)
+  expect({ status: context.status, body: context.body }, label + ' /context').toEqual({ status: absent.status, body: absent.body })
+  expect(await listedSheetIds(token), label + ' /sheets').not.toContain(sheetId)
+}
+
+/** The capability block /context reports to this caller for `sheetId`. */
+async function capabilitiesOf(sheetId: string, token: string): Promise<Capabilities> {
+  const context = await contextOf(sheetId, token)
+  expect(context.status, JSON.stringify(context.body?.error)).toBe(200)
+  return context.body.data.capabilities as Capabilities
+}
+
+/**
+ * B's administrator sets the sheet-level access of each user on `sheetId` through the sheet's own access route:
+ * 'read' writes the grant row the permission model reads, 'none' takes it back.
+ */
+async function setSheetAccess(sheetId: string, userIds: string[], accessLevel: 'read' | 'none') {
+  for (const userId of userIds) {
+    const reply = await http(`/api/multitable/sheets/${sheetId}/permissions/user/${userId}`, adminB.token, {
+      method: 'PUT', body: { accessLevel },
+    })
+    expect(reply.status, JSON.stringify(reply.body?.error)).toBe(200)
+    expect(reply.body.data).toMatchObject({ subjectType: 'user', subjectId: userId, accessLevel })
+  }
+}
+
+/** The user grant rows on the given sheets, one `sheet user code` line each. */
+async function userGrantsOn(sheetIds: string[]): Promise<string[]> {
+  const grants = await query(
+    "SELECT sheet_id, subject_id, perm_code FROM spreadsheet_permissions WHERE sheet_id = ANY($1::text[]) AND subject_type = 'user'",
+    [sheetIds],
+  )
+  return (grants.rows as Array<{ sheet_id: string; subject_id: string; perm_code: string }>)
+    .map((grant) => `${grant.sheet_id} ${grant.subject_id} ${grant.perm_code}`)
+    .sort()
+}
+
+/**
+ * Takes the grants back after a case, whatever the case did: through the access route first, then the rows
+ * themselves, so that a failing case cannot leave a grant behind for the cases after it. It asserts nothing.
+ */
+async function revokeSheetAccess(sheetIds: string[], userIds: string[]) {
+  for (const sheetId of sheetIds) {
+    for (const userId of userIds) {
+      await http(`/api/multitable/sheets/${sheetId}/permissions/user/${userId}`, adminB.token, {
+        method: 'PUT', body: { accessLevel: 'none' },
+      }).catch(() => undefined)
+    }
+  }
+  await query(
+    "DELETE FROM spreadsheet_permissions WHERE sheet_id = ANY($1::text[]) AND subject_type = 'user' AND subject_id = ANY($2::text[])",
+    [sheetIds, userIds],
+  )
+}
+
+/**
+ * Two API tokens created by B's own member through the token route, with its claim-bearing session: one
+ * creator-wide, one whose sheet whitelist names B's records mirror and an ordinary sheet. Created once.
+ */
+async function apiTokensOfMemberB(): Promise<{ wide: string; scoped: string }> {
+  if (apiTokens) return apiTokens
+  const create = async (name: string, sheetIds?: string[]): Promise<string> => {
+    const created = await http('/api/multitable/api-tokens', memberB.token, {
+      method: 'POST', body: { name, scopes: ['records:read'], ...(sheetIds ? { sheetIds } : {}) },
+    })
+    expect(created.status, JSON.stringify(created.body?.error)).toBe(201)
+    expect(created.body.data.token.createdBy).toBe(memberB.userId)
+    expect(created.body.data.token.scopes).toEqual(['records:read'])
+    expect(created.body.data.token.sheetIds).toEqual(sheetIds)
+    const plaintext = String(created.body.data.plaintext)
+    expect(/^mst_[0-9a-f]{32}$/.test(plaintext)).toBe(true)
+    return plaintext
+  }
+  apiTokens = {
+    wide: await create('aoi13 synthetic reader'),
+    scoped: await create('aoi13 synthetic scoped reader', [mirrorB.records, PLAIN]),
+  }
+  return apiTokens
 }
 
 function expectNoCapability(capabilities: Capabilities, label: string) {
@@ -363,6 +491,12 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
     MALFORMED = [BROKEN, UNKNOWN_OBJECT]
     await seedSheet(UNKNOWN_OBJECT, 'registry row with an unknown object')
     await register(UNKNOWN_OBJECT, projectOf(memberC.orgId), UNKNOWN_OBJECT_ID, MIRROR_PLUGIN)
+
+    // Last, so that everything above is provisioned exactly as it was: the reader (a user of A with no
+    // multitable code, in the token or as a stored row) and the ordinary sheet the grant cases share.
+    reader = { ...await fixture.user(false), orgId: memberA.orgId }
+    readerClaimless = { ...reader, token: await mint(reader.userId, null, 'viewer', READER_TOKEN_PERMS) }
+    await seedSheet(SHARED, 'ordinary sheet, shared by grant')
   }, 420_000)
 
   afterAll(async () => {
@@ -622,6 +756,131 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
       const catalog = await fixture.request('/api/attendance/report-fields/sync', memberB.token, { orgId: memberB.orgId })
       expect(catalog.status, catalog.body.error?.code).toBe(200)
     }, 60_000)
+
+    it('D11 an explicit sheet read grant does not open a mirror: holders in another organization or without the claim are refused', async () => {
+      // The holders: A's member, B's own member (the user id behind the claimless token) and the reader.
+      const holders = [memberA.userId, claimless.userId, reader.userId]
+      const granted = [SHARED, mirrorB.records]
+      const before = await userGrantsOn(granted)
+
+      // Control, before any grant. The reader holds no multitable code: an ordinary sheet refuses it on either
+      // token and is not listed for it. The two members read AND edit that sheet through their global codes.
+      for (const session of [reader, readerClaimless]) {
+        const refused = await recordsOf(SHARED, session.token)
+        expect({ status: refused.status, body: refused.body }).toEqual({ status: 403, body: SHEET_REFUSAL })
+        expect(await listedSheetIds(session.token)).not.toContain(SHARED)
+      }
+      for (const session of [memberA, claimless]) {
+        expect(await capabilitiesOf(SHARED, session.token)).toMatchObject({ canRead: true, canEditRecord: true })
+      }
+
+      try {
+        // B's administrator shares both sheets for reading, under enforcement, through the access route.
+        for (const sheetId of granted) await setSheetAccess(sheetId, holders, 'read')
+        expect((await userGrantsOn(granted)).filter((grant) => !before.includes(grant))).toEqual(
+          granted.flatMap((sheetId) => holders.map((userId) => `${sheetId} ${userId} spreadsheet:read`)).sort(),
+        )
+
+        // The grant is live for every holder: each of them reads the ordinary sheet it names. For the reader it
+        // is the only way in, on either token, and it names that one sheet only. A member it narrows to reading,
+        // because a user who holds an assignment on a sheet gets what the assignment grants there.
+        for (const [label, session] of [['reader', reader], ['claimless reader', readerClaimless]] as const) {
+          await expectReadable(SHARED, session.token, `${label}, ordinary sheet shared with it`)
+          const unshared = await recordsOf(PLAIN, session.token)
+          expect({ status: unshared.status, body: unshared.body }, label).toEqual({ status: 403, body: SHEET_REFUSAL })
+        }
+        for (const [label, session] of [['member A', memberA], ['claimless member B', claimless]] as const) {
+          await expectReadable(SHARED, session.token, `${label}, ordinary sheet shared with it`)
+          expect(await capabilitiesOf(SHARED, session.token), label).toMatchObject({ canRead: true, canEditRecord: false })
+        }
+
+        // The very same grant on B's records mirror opens nothing: every sheet-addressed read is refused, for
+        // the member of another organization, for the session without the claim, and for the reader either way.
+        await expectEveryReadRefused(mirrorB.records, mirrorB.rowId, memberA.token, 404, 'member A with the grant')
+        await expectEveryReadRefused(mirrorB.records, mirrorB.rowId, claimless.token, 404, 'claimless member B with the grant')
+        await expectEveryReadRefused(mirrorB.records, mirrorB.rowId, reader.token, 403, 'reader with the grant')
+        await expectEveryReadRefused(mirrorB.records, mirrorB.rowId, readerClaimless.token, 403, 'claimless reader with the grant')
+
+        // With the grant in place the fence is still an organization test: the user id behind the claimless
+        // token, on the token that carries B's claim, reads the mirror.
+        const own = await recordsOf(mirrorB.records, memberB.token)
+        expect(own.status).toBe(200)
+        expect(own.body.data.records.map((record: { id: string }) => record.id)).toContain(mirrorB.rowId)
+
+        // Gate 3, the id-set resolver: with the access each session resolves to, and with no global code at
+        // all, where a sheet grant is the only thing that can answer. The shared sheet comes back, the mirror
+        // never does.
+        const asked = [mirrorB.records, SHARED, PLAIN]
+        const accesses: Array<[string, ResolvedRequestAccess, string[]]> = [
+          ['member A', { userId: memberA.userId, permissions: MEMBER_CODES, isAdminRole: false, authenticatedTenantId: memberA.orgId }, [SHARED, PLAIN]],
+          ['member A, no global code', { userId: memberA.userId, permissions: [], isAdminRole: false, authenticatedTenantId: memberA.orgId }, [SHARED]],
+          ['claimless member B', { userId: claimless.userId, permissions: MEMBER_CODES, isAdminRole: false }, [SHARED, PLAIN]],
+          ['claimless member B, no global code', { userId: claimless.userId, permissions: [], isAdminRole: false }, [SHARED]],
+          ['reader', { userId: reader.userId, permissions: READER_CODES, isAdminRole: false, authenticatedTenantId: reader.orgId }, [SHARED]],
+          ['claimless reader', { userId: reader.userId, permissions: READER_CODES, isAdminRole: false }, [SHARED]],
+          // Control: B's member with B's claim keeps the mirror in the set, the grant in place.
+          ['member B with the claim', { userId: memberB.userId, permissions: MEMBER_CODES, isAdminRole: false, authenticatedTenantId: memberB.orgId }, asked],
+        ]
+        for (const [label, access, expected] of accesses) {
+          const readable = await resolveReadableSheetIds(undefined, query, asked, access)
+          expect([...readable].sort(), label).toEqual([...expected].sort())
+        }
+      } finally {
+        await revokeSheetAccess(granted, holders)
+      }
+      // Taken back: the cases after this one meet the grant rows they would have met without it.
+      expect(await userGrantsOn(granted)).toEqual(before)
+    }, 120_000)
+
+    it('D12 an API token created by the owning organization\'s own member carries no session organization and is refused on the mirror', async () => {
+      const tokens = await apiTokensOfMemberB()
+      const plainRowId = await firstRowIdOf(PLAIN)
+
+      // Control: each token is live and reads as its creator. An ordinary sheet answers on the record routes a
+      // token may read: the cursor list, the grid read and the single record.
+      for (const [label, token] of [['creator-wide token', tokens.wide], ['sheet-scoped token', tokens.scoped]] as const) {
+        const list = await recordsOf(PLAIN, token)
+        expect(list.status, label + ' /records').toBe(200)
+        expect(list.body.data.records.map((record: { id: string }) => record.id), label + ' /records').toEqual([plainRowId])
+        const grid = await viewOf(PLAIN, token)
+        expect(grid.status, label + ' /view').toBe(200)
+        expect(grid.body.data.rows.length, label + ' /view rows').toBeGreaterThan(0)
+        const single = await recordOf(plainRowId, token)
+        expect(single.status, label + ' /records/:id').toBe(200)
+        expect(single.body.data.record.id, label + ' /records/:id').toBe(plainRowId)
+      }
+      // Control: the whitelist of the scoped token is enforced. A sheet it does not name is refused by the scope
+      // guard, with the guard's own code, so reaching the sheet gate below means the whitelist let the mirror in.
+      const outside = await recordsOf(UNREGISTERED, tokens.scoped)
+      expect({ status: outside.status, code: outside.body.error.code }).toEqual({ status: 403, code: 'OUT_OF_SCOPE' })
+
+      // The mirror of the creator's own organization: the token names a user and no organization, so the sheet
+      // gate refuses it as it refuses a session without the claim, on every record route a token may read.
+      for (const [label, token] of [['creator-wide token', tokens.wide], ['sheet-scoped token', tokens.scoped]] as const) {
+        const replies: Array<[string, Reply]> = [
+          ['/records', await recordsOf(mirrorB.records, token)],
+          ['/view', await viewOf(mirrorB.records, token)],
+          ['/records/:id', await recordOf(mirrorB.rowId, token)],
+          ['/records/:id with the sheet id', await recordOf(mirrorB.rowId, token, mirrorB.records)],
+        ]
+        for (const [surface, reply] of replies) {
+          expect({ status: reply.status, body: reply.body }, `${label} ${surface}`).toEqual({ status: 403, body: SHEET_REFUSAL })
+        }
+      }
+      // The other two mirrors of that organization as well.
+      for (const sheetId of [mirrorB.catalog, mirrorB.summaries]) {
+        const list = await recordsOf(sheetId, tokens.wide)
+        expect({ status: list.status, body: list.body }, sheetId).toEqual({ status: 403, body: SHEET_REFUSAL })
+      }
+      // Naming the organization in request headers does not stand in for the claim on the token path either.
+      const named = await recordsOf(mirrorB.records, tokens.wide, { 'x-tenant-id': memberB.orgId, 'x-org-id': memberB.orgId })
+      expect({ status: named.status, body: named.body }).toEqual({ status: 403, body: SHEET_REFUSAL })
+
+      // The creator itself, on its session with B's claim, reads the same mirror in the same run.
+      const own = await recordsOf(mirrorB.records, memberB.token)
+      expect(own.status).toBe(200)
+      expect(own.body.data.records.map((record: { id: string }) => record.id)).toContain(mirrorB.rowId)
+    }, 60_000)
   })
 
   describe('D9 enforcement off: every refusal above was the fence', () => {
@@ -678,6 +937,65 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         const resolved = await withoutSession(sheetId, memberC.userId)
         expect(resolved.user.capabilities.canRead, sheetId).toBe(true)
         expect(resolved.onQuery.capabilities.canRead, sheetId).toBe(true)
+      }
+    }, 60_000)
+
+    it('the holders of a sheet read grant read the mirror: the grant was live, the fence was what refused them', async () => {
+      const holders = [memberA.userId, claimless.userId, reader.userId]
+      const granted = [mirrorB.records]
+      const before = await userGrantsOn(granted)
+      // Before the grant: the reader, who holds no multitable code, is refused the mirror as it is any sheet,
+      // and A's member reads and edits it through its global codes.
+      for (const session of [reader, readerClaimless]) {
+        const refused = await recordsOf(mirrorB.records, session.token)
+        expect({ status: refused.status, body: refused.body }).toEqual({ status: 403, body: SHEET_REFUSAL })
+      }
+      expect(await capabilitiesOf(mirrorB.records, memberA.token)).toMatchObject({ canRead: true, canEditRecord: true })
+
+      try {
+        // The grants of D11, made the same way.
+        await setSheetAccess(mirrorB.records, holders, 'read')
+        const sessions = [['member A', memberA], ['claimless member B', claimless], ['reader', reader], ['claimless reader', readerClaimless]] as const
+        for (const [label, session] of sessions) {
+          await expectReadable(mirrorB.records, session.token, `${label} with the grant`)
+          for (const single of [await recordOf(mirrorB.rowId, session.token), await recordOf(mirrorB.rowId, session.token, mirrorB.records)]) {
+            expect(single.status, label).toBe(200)
+            expect(single.body.data.record.id, label).toBe(mirrorB.rowId)
+          }
+        }
+        // The grant is what the resolver applies: it narrows A's member to reading, and it alone lets the reader
+        // in — B's catalog mirror, which no grant names, still refuses the reader.
+        expect(await capabilitiesOf(mirrorB.records, memberA.token)).toMatchObject({ canRead: true, canEditRecord: false })
+        const ungranted = await recordsOf(mirrorB.catalog, reader.token)
+        expect({ status: ungranted.status, body: ungranted.body }).toEqual({ status: 403, body: SHEET_REFUSAL })
+
+        // Gate 3: the reader's id set now holds the mirror the grant names, and nothing else.
+        for (const tenant of [reader.orgId, undefined]) {
+          const access: ResolvedRequestAccess = {
+            userId: reader.userId, permissions: READER_CODES, isAdminRole: false, ...(tenant ? { authenticatedTenantId: tenant } : {}),
+          }
+          const readable = await resolveReadableSheetIds(undefined, query, [mirrorB.records, mirrorB.catalog, PLAIN], access)
+          expect([...readable]).toEqual([mirrorB.records])
+        }
+      } finally {
+        await revokeSheetAccess(granted, holders)
+      }
+      expect(await userGrantsOn(granted)).toEqual(before)
+    }, 120_000)
+
+    it('the API tokens read the mirror: what refused them was the fence', async () => {
+      const tokens = await apiTokensOfMemberB()
+      for (const [label, token] of [['creator-wide token', tokens.wide], ['sheet-scoped token', tokens.scoped]] as const) {
+        const list = await recordsOf(mirrorB.records, token)
+        expect(list.status, label + ' /records').toBe(200)
+        expect(list.body.data.records.map((record: { id: string }) => record.id), label + ' /records').toContain(mirrorB.rowId)
+        const grid = await viewOf(mirrorB.records, token)
+        expect(grid.status, label + ' /view').toBe(200)
+        expect(grid.body.data.rows.length, label + ' /view rows').toBeGreaterThan(0)
+        for (const single of [await recordOf(mirrorB.rowId, token), await recordOf(mirrorB.rowId, token, mirrorB.records)]) {
+          expect(single.status, label + ' /records/:id').toBe(200)
+          expect(single.body.data.record.id, label + ' /records/:id').toBe(mirrorB.rowId)
+        }
       }
     }, 60_000)
   })

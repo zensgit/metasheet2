@@ -14,6 +14,8 @@
  *   A10 the restriction clears every `can*` key and keeps the rest.
  *   A11 the local id derivation equals the host's `getObjectSheetId`.
  *   A12 census against the attendance plugin source text: object ids, project suffix, provisioning call sites.
+ *   A13 the suffix is matched exactly as stored: a project id that ends in another case of it is unreadable, for
+ *       the organization named before it too.
  *
  * Mock query, no database.
  */
@@ -202,6 +204,34 @@ describe('AOI-13 mirror identification — classification', () => {
       await expect(isAttendanceMirrorFencedWithoutSession(query, sheetId)).rejects.toBe(failure)
       expect(query).toHaveBeenCalledTimes(2)
     }
+  })
+
+  it('A13 the suffix is matched exactly as stored: a project id that ends in another case of it is unreadable', async () => {
+    setSwitch('true')
+    for (const suffix of [':ATTENDANCE', ':Attendance', ':attendancE']) {
+      const projectId = `${ORG_A}${suffix}`
+      // Well formed in every OTHER respect: a known object, at the very id this project id and this object derive.
+      // So the suffix check alone decides; a check that folded the case first would call the row a mirror of A.
+      const row = { sheet_id: deriveAttendanceMirrorSheetId(projectId, RECORDS), project_id: projectId, object_id: RECORDS }
+      expect(projectId.toLowerCase(), suffix).toBe(project(ORG_A))
+      expect(projectId, suffix).not.toBe(project(ORG_A))
+      expect(row.sheet_id, suffix).not.toBe(mirrorRow(ORG_A, RECORDS).sheet_id)
+      expect(classifyAttendanceMirrorRegistryRow(row), suffix).toEqual({ kind: 'unreadable' })
+
+      const { query, calls } = recordingQuery([row])
+      const verdict = (await loadAttendanceMirrorVerdicts(query, [row.sheet_id])).get(row.sheet_id)
+      expect(calls, suffix).toHaveLength(1)
+      expect(verdict, suffix).toEqual({ kind: 'unreadable' })
+      // Unreadable for everyone, the organization named before the suffix included, and fenced without a session.
+      for (const sessionOrgId of [ORG_A, ORG_A.toUpperCase(), ORG_B, undefined]) {
+        expect(isAttendanceMirrorReadable(verdict, sessionOrgId), `${suffix} ${sessionOrgId}`).toBe(false)
+      }
+      expect(await isAttendanceMirrorFencedWithoutSession(query, row.sheet_id), suffix).toBe(true)
+    }
+    // Control: the same organization and object under the suffix as the plugin writes it.
+    const exact = classifyAttendanceMirrorRegistryRow(mirrorRow(ORG_A, RECORDS))
+    expect(exact).toEqual({ kind: 'mirror', orgId: ORG_A })
+    expect(isAttendanceMirrorReadable(exact, ORG_A)).toBe(true)
   })
 })
 

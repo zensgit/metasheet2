@@ -7,13 +7,17 @@
  *
  *   B1  gate 1, the listing filter (`filterReadableSheetRowsForAccess`): the fence runs before the admin return.
  *   B2  gate 2, the request-keyed resolver (`resolveSheetCapabilitiesForAccess`): every capability is cleared.
+ *       The session organization it compares is the verified claim on the request and nothing else a request
+ *       carries: the access snapshot (`resolveRequestAccess`) takes no organization from a header, the query, the
+ *       body or the user object.
  *   B3  gate 3, the readable-id resolver (`resolveReadableSheetIds`): the fence runs before the admin return and the
  *       e-learning loop cannot add a fenced id back.
  *   B4  gate 4, the user-keyed resolver (`resolveSheetCapabilitiesForUser`): it has no session, so a mirror answers
  *       "no authority" for everyone, the tenant argument is ignored, and the answer carries no admin flag.
  *   B6  gate 6, the transaction-bound resolver (`resolveSheetCapabilitiesForUserOnQuery`): the same answer as gate
  *       4, with the stage transcript unchanged; the dual target gate and the record-link read probe behind it
- *       refuse an administrator without an edit of their own.
+ *       refuse an administrator without an edit of their own. The fence is keyed on the trimmed sheet id, the id
+ *       every earlier stage of that resolver uses, so a padded id is the same mirror.
  *
  * (Gate 5, the comment inbox scope, is covered in comment-inbox-sheet-scope.test.ts.)
  *
@@ -24,6 +28,7 @@
  * Recording mock query that answers the registry statement the way the database would (the plugin name filters
  * only when the statement binds it); `rbac/service` is mocked. No database.
  */
+import type { Request } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const rbacState = vi.hoisted(() => ({ admin: {} as Record<string, boolean>, perms: {} as Record<string, string[]> }))
@@ -52,11 +57,12 @@ vi.mock('../../src/multitable/elearning-projection-access', async (importOrigina
   }
 })
 
-import type { ResolvedRequestAccess } from '../../src/multitable/access'
+import { resolveRequestAccess, type ResolvedRequestAccess } from '../../src/multitable/access'
 import { deriveAttendanceMirrorSheetId } from '../../src/multitable/attendance-mirror-access'
 import {
   filterReadableSheetRowsForAccess,
   resolveReadableSheetIds,
+  resolveSheetCapabilities,
   resolveSheetCapabilitiesForAccess,
 } from '../../src/multitable/permission-service'
 import { resolveSheetCapabilitiesForUser } from '../../src/multitable/sheet-capabilities'
@@ -296,6 +302,71 @@ describe('B2 gate 2 — the request-keyed resolver clears every capability on a 
   })
 })
 
+describe('B2 gate 2 — the session organization is the verified claim, never something the request merely carries', () => {
+  /** Everything a client can write on a request, all of it naming the owning organization. */
+  const NAMING = {
+    headers: { 'x-tenant-id': ORG_B, 'x-org-id': ORG_B },
+    query: { tenantId: ORG_B, orgId: ORG_B },
+    body: { tenantId: ORG_B, orgId: ORG_B },
+  }
+  // The session middleware copies a header tenant onto the user object, so the name is there as well. The
+  // verified claim is the one request property the client cannot write.
+  const request = (user: Record<string, unknown> | undefined, claim?: unknown): Request => ({
+    ...NAMING,
+    ...(user ? { user: { ...user, tenantId: ORG_B, orgId: ORG_B } } : {}),
+    ...(claim === undefined ? {} : { authenticatedTenantId: claim }),
+  }) as unknown as Request
+
+  type Snapshot = Pick<ResolvedRequestAccess, 'userId' | 'permissions' | 'isAdminRole'>
+  /** One session per return path of the access snapshot. */
+  const SESSIONS: Array<[string, Record<string, unknown> | undefined, Snapshot]> = [
+    ['no user', undefined, { userId: '', permissions: [], isAdminRole: false }],
+    ['member, codes on the session', { id: MEMBER_B, perms: [...MEMBER_PERMS] }, { userId: MEMBER_B, permissions: MEMBER_PERMS, isAdminRole: false }],
+    ['member, codes from the store', { id: MEMBER_B }, { userId: MEMBER_B, permissions: MEMBER_PERMS, isAdminRole: false }],
+    ['administrator by session role', { id: ADMIN, role: 'admin' }, { userId: ADMIN, permissions: [], isAdminRole: true }],
+    ['administrator from the store', { id: ADMIN }, { userId: ADMIN, permissions: [], isAdminRole: true }],
+  ]
+
+  it('the access snapshot takes no organization from a header, the query, the body or the user object', async () => {
+    for (const [label, user, expected] of SESSIONS) {
+      const unclaimed = await resolveRequestAccess(request(user))
+      expect(unclaimed, label).toEqual(expected)
+      expect(Object.keys(unclaimed), label).not.toContain('authenticatedTenantId')
+      // A claim that is blank or not a string is no claim, and what the request names still does not stand in.
+      for (const claim of ['', '   ', 42, null, [ORG_B]]) {
+        const access = await resolveRequestAccess(request(user, claim))
+        expect(Object.keys(access), `${label} ${JSON.stringify(claim)}`).not.toContain('authenticatedTenantId')
+      }
+      // Control: the claim, and only the claim, is the session organization — here another organization than
+      // the one the request names — and it is taken trimmed.
+      expect(await resolveRequestAccess(request(user, ORG_A)), label).toEqual({ ...expected, authenticatedTenantId: ORG_A })
+      expect((await resolveRequestAccess(request(user, ` ${ORG_A} `))).authenticatedTenantId, label).toBe(ORG_A)
+    }
+  })
+
+  it('behind the request entry, a request that only names the owning organization is refused the mirror', async () => {
+    for (const [label, user] of SESSIONS) {
+      if (!user) continue
+      setSwitch(undefined)
+      const unfenced = await resolveSheetCapabilities(request(user), query, MIRROR_B)
+      expect(unfenced.capabilities.canRead, label).toBe(true)
+      setSwitch('true')
+      statements = []
+
+      const named = await resolveSheetCapabilities(request(user), query, MIRROR_B)
+      expectNoCapability(named.capabilities as unknown as Record<string, unknown>, label)
+      expect(named.access, label).not.toHaveProperty('authenticatedTenantId')
+      expect(mirrorReads(), label).toHaveLength(1)
+      // Control: the same request with the verified claim of the owning organization resolves as it does
+      // without the fence; with the claim of another organization it is refused, whatever it names.
+      const claimed = await resolveSheetCapabilities(request(user, ORG_B), query, MIRROR_B)
+      expect(claimed.capabilities, label).toEqual(unfenced.capabilities)
+      const foreign = await resolveSheetCapabilities(request(user, ORG_A), query, MIRROR_B)
+      expectNoCapability(foreign.capabilities as unknown as Record<string, unknown>, `${label}, claim of another organization`)
+    }
+  })
+})
+
 describe('B3 gate 3 — the readable-id resolver fences mirrors before its admin return', () => {
   const readable = async (access: ResolvedRequestAccess, ids: string[] = ALL) =>
     [...(await resolveReadableSheetIds(undefined, query, ids, access))]
@@ -446,6 +517,36 @@ describe('B6 gate 6 — the transaction-bound resolver has no session either: a 
       expect(mirrorReads(), userId).toHaveLength(1)
       expect(mirrorReads()[0].params[0], userId).toEqual([MIRROR_B])
     }
+  })
+
+  it('keys the fence on the trimmed sheet id, as every earlier stage of the resolver does: a padded id is the same mirror', async () => {
+    for (const padded of [` ${MIRROR_B}`, `${MIRROR_B} `, `\t${MIRROR_B}\n`]) {
+      for (const userId of [MEMBER_B, ADMIN]) {
+        const label = `${JSON.stringify(padded)} ${userId}`
+        // Control: without the fence the resolver answers for the padded id exactly as for the sheet itself, so
+        // a fence that looked up the id as given would leave this spelling of the mirror open.
+        setSwitch(undefined)
+        const unfenced = await onQuery(padded, userId)
+        expect(unfenced.resolved, label).toEqual((await onQuery(MIRROR_B, userId)).resolved)
+        expect(unfenced.resolved.capabilities.canRead, label).toBe(true)
+        expect(unfenced.resolved.capabilities.canEditRecord, label).toBe(true)
+        setSwitch('true')
+        statements = []
+
+        const fenced = await onQuery(padded, userId)
+        expectNoCapability(fenced.resolved.capabilities as unknown as Record<string, unknown>, label)
+        expect(fenced.resolved.isAdminRole, label).toBe(false)
+        expect(fenced.resolved.permissions, label).toEqual([])
+        expect(Object.keys(fenced.resolved).sort(), label).toEqual(NO_AUTHORITY_KEYS)
+        expect(fenced.transcript, label).toEqual(SHEET_STAGES)
+        // The registry is asked once, about the trimmed id.
+        expect(mirrorReads(), label).toHaveLength(1)
+        expect(mirrorReads()[0].params[0], label).toEqual([MIRROR_B])
+      }
+    }
+    // The dual target gate trims the id before it calls the resolver; the padded id is refused there as well.
+    const target = await resolveRecordLinkTargetAuthOnQuery(query, { userId: ADMIN, baseId: BASE, sheetId: ` ${MIRROR_B} ` })
+    expect(target).toMatchObject({ ok: false, membershipOk: true, baseReadable: true, sheetReadable: false, isAdminRole: false })
   })
 
   it('facts handed in by the dual gate do not open a mirror, and a malformed plugin row is fenced as well', async () => {
