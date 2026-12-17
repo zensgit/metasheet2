@@ -33,6 +33,9 @@ function fixture(base) {
   }
   const previous = path.join(bundle, 'v15-manifest.json')
   fs.copyFileSync(path.join(v15, 'manifest.json'), previous)
+  const changed = path.join(base, 'changed-template.mjs')
+  write(changed, fs.readFileSync(path.join(bundle, script), 'utf8') + '\n')
+  assert.throws(() => renderInstaller(changed, hashFile(path.join(bundle, 'manifest.json'))), /Unexpected installer template/)
   // Only the synthetic fixture uses its own baseline. The full-package run
   // below loads the production files directly, with no substitutions.
   const contract = 'r88-yida-upgrade-contract.mjs'
@@ -79,7 +82,17 @@ test('upgrade a v15 copy, fail safely, preserve settings and roll back to the or
   await run('install', { dryRun: true })
   assert.ok(!fs.existsSync(path.join(root, 'output')))
   write(path.join(root, entry), 'other release')
-  await assert.rejects(run('install'), /Unrecognized/)
+  await assert.rejects(run('install', { pm2: () => assert.fail('expected rejection before PM2 lookup') }), /Unrecognized/)
+  assert.ok(!fs.existsSync(path.join(root, 'output')))
+  fs.copyFileSync(path.join(v15, 'payload', entry), path.join(root, entry))
+  // Simulate a change during the second PM2 lookup, after the install lock was acquired.
+  let lookups = 0
+  await assert.rejects(run('install', { pm2: op => {
+    if (++lookups === 2) write(path.join(root, entry), 'changed under lock')
+    return pm2(op)
+  } }), /Unrecognized/)
+  assert.equal(lookups, 2)
+  assert.equal(restarts, 0)
   assert.ok(!fs.existsSync(path.join(root, 'output')))
   fs.copyFileSync(path.join(v15, 'payload', entry), path.join(root, entry))
   await assert.rejects(run('install', { prepareRestart: () => async () => {

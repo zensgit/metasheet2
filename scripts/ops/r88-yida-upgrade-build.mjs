@@ -74,7 +74,7 @@ function addRuntime(stage) {
 // Keep the v15 tool and installer source intact. Only adapt the pinned template,
 // including both the initial check and the second check under the install lock.
 export function renderInstaller(template, manifestHash) {
-  if (hashFile(template) !== '90302ca8aabc030d63908bec37504d08dd2c2983a43f8a97e0c2305480466663') {
+  if (hashFile(template) !== 'a9fa2f2843b2851ce10a200482194317cd7da78e68bee68aea07b36460ec73cd') {
     throw new Error('Unexpected installer template')
   }
   const source = read(template)
@@ -88,6 +88,9 @@ export function renderInstaller(template, manifestHash) {
     '  baseline(mode)',
     '',
   ].join('\n')
+  // Both applyPackage and migrations prepare a restart. Only patch the install lock.
+  const lockCheck = "    if (mode === 'install' && !locked.online) throw new Error(offline)"
+  if (source.split(lockCheck).length !== 2) throw new Error('Unexpected installer lock check')
   return (source.slice(0, source.indexOf('// App content')) + profile + source.slice(source.indexOf('export const webDist')))
     .replace('  const manifest = JSON.parse', "  expectedHash(path.join(bundle, 'manifest.json'), '" + manifestHash + "')\n  const manifest = JSON.parse")
     .replace('function readBackup(backup)', 'function readBackup(backup, allowed)')
@@ -96,10 +99,10 @@ export function renderInstaller(template, manifestHash) {
       '    if (hash === null) continue',
     ].join('\n'))
     .replace('  function guard(rollback)', policy + '  function guard(rollback)')
-    .replace('    const restart = prepareRestart(root, port)', [
+    .replace(lockCheck, [
+      lockCheck,
       '    const state = baseline(mode)',
       "    if (mode === 'install' && state.installed) return { mode, backup, alreadyInstalled: true, migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN }",
-      '    const restart = prepareRestart(root, port)',
     ].join('\n'))
     .replace('      const snapshot = guard(true)', "      baseline('rollback')\n      const snapshot = guard(true)")
 }
