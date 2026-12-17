@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 const handlingMode = vi.hoisted(() => ({ enabled: false }))
+// Company-zone display (2026-12-17): pin the device zone so the hero local-time line does not
+// depend on the host zone; a test that needs a traveller's device sets it.
+const deviceZone = vi.hoisted(() => ({ value: 'Asia/Shanghai' as string | null }))
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => deviceZone.value,
+}))
 vi.mock('../src/stores/featureFlags', async importOriginal => {
   const original = await importOriginal<typeof import('../src/stores/featureFlags')>()
   return { ...original, useFeatureFlags: () => {
@@ -845,6 +852,7 @@ describe('Attendance self-service dashboard', () => {
 
   beforeEach(() => {
     handlingMode.enabled = false
+    deviceZone.value = 'Asia/Shanghai'
     vi.clearAllMocks()
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-04-15T08:00:00Z'))
@@ -920,8 +928,9 @@ describe('Attendance self-service dashboard', () => {
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Shanghai Store A')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Morning rotation')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('09:00-18:00 · +08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Summary timezone context: +08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Calendar timezone context: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Times below are in the company timezone: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).not.toContain('Summary timezone context')
+    expect(container?.textContent).not.toContain('Calendar timezone context')
     expect(container?.textContent).toContain('Request timezone context: +08:00 · Asia/Shanghai')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Mon, Tue, Wed, Thu, Fri')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Late 5m / Early 5m')
@@ -2330,6 +2339,69 @@ describe('Attendance self-service dashboard', () => {
     ])
     const requestsCard = container!.querySelector('[data-selfservice-card="requests"]')?.textContent ?? ''
     expect(requestsCard).toMatch(/In: 4\/10\/2026, 6:30:00 PM \(\+08:00 · Asia\/Shanghai\) · Out: 4\/10\/2026, 9:30:00 PM \(\+08:00 · Asia\/Shanghai\)/)
+  })
+
+  describe('company-zone display (owner ruling 2026-12-17)', () => {
+    function withRequests(items: Record<string, unknown>[]) {
+      const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/api/attendance/requests?')) return jsonResponse(200, { ok: true, data: { items } })
+        return baseImpl(input, init)
+      })
+    }
+    const zoned = (id: string, timezone: string | null) => ({
+      id, work_date: '2026-04-15', request_type: 'leave', status: 'pending',
+      requested_in_at: '2026-04-15T09:00:00+08:00', requested_out_at: '2026-04-15T18:00:00+08:00',
+      metadata: timezone ? { minutes: 480, timezoneContextV1: { timezone } } : { minutes: 480 },
+    })
+    const zoneLine = (id: string) => container!.querySelector(`[data-attendance-request-id="${id}"] [data-attendance-request-zone]`)?.textContent?.trim() ?? null
+
+    it('labels a request saved in another zone, in English, and hides the line for a same-offset zone', async () => {
+      withRequests([zoned('request-tokyo', 'Asia/Tokyo'), zoned('request-taipei', 'Asia/Taipei'), zoned('request-plain', null)])
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      const row = container!.querySelector('[data-attendance-request-id="request-tokyo"]')
+      expect(row?.querySelector('[data-attendance-request-in]')?.textContent?.trim()).toBe('In: 4/15/2026, 9:00:00 AM (+08:00 · Asia/Shanghai)')
+      expect(zoneLine('request-tokyo')).toBe('Attendance timezone: 4/15/2026, 10:00:00 AM – 4/15/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+      expect(zoneLine('request-taipei')).toBeNull()
+      expect(zoneLine('request-plain')).toBeNull()
+    })
+
+    it('labels a request saved in another zone in Chinese', async () => {
+      useLocale().setLocale('zh-CN')
+      withRequests([zoned('request-tokyo', 'Asia/Tokyo')])
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      expect(zoneLine('request-tokyo')).toBe('考勤时区 2026/4/15 10:00:00 – 2026/4/15 19:00:00（+09:00 · 东京）')
+      expect(container!.textContent).toContain('以下时间为公司时区 +08:00 · 北京')
+    })
+
+    it('shows the device-local line under the hero clock only when the device offset differs', async () => {
+      deviceZone.value = 'Asia/Tokyo'
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      const local = container!.querySelector('[data-attendance-hero-local-time]')?.textContent?.trim() ?? ''
+      expect(local).toMatch(/^Local \d{2}:\d{2} \(Asia\/Tokyo\)$/)
+      expect(container!.querySelector('[data-attendance-hero-timezone]')?.textContent).toContain('+08:00 · Asia/Shanghai')
+      expect(container!.querySelector('[data-testid="attendance-hero-punch"]')?.textContent ?? '').not.toMatch(/UTC|GMT/)
+    })
+
+    it('hides the device-local line when the device is on the company offset', async () => {
+      deviceZone.value = 'Asia/Taipei'
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      expect(container!.querySelector('[data-testid="attendance-hero-time"]')?.textContent).toMatch(/^\d{2}:\d{2}:\d{2}$/)
+      expect(container!.querySelector('[data-attendance-hero-local-time]')).toBeNull()
+    })
   })
 
   it('hides approval actions from employee self-service request cards', async () => {

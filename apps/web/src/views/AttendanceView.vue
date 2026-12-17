@@ -191,6 +191,7 @@
         :hero-clock-time="heroClockTime"
         :hero-clock-date="heroClockDate"
         :hero-clock-timezone="heroClockTimezone"
+        :hero-local-time="heroLocalTime"
         :punching="punching"
         :refreshing-after-punch="refreshingAfterPunch"
         :hero-timeline="heroTodayTimeline"
@@ -929,6 +930,7 @@
                   <span data-attendance-request-in>{{ tr('In', '入') }}: {{ formatRequestInstant(item.requested_in_at) }}</span>
                   <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
                 </div>
+                <div v-if="requestZoneSecondaryLine(item)" class="attendance__request-meta" data-attendance-request-zone>{{ requestZoneSecondaryLine(item) }}</div>
                 <div
                   v-if="attendanceRequestDecisionTimes(item).length"
                   class="attendance__request-meta"
@@ -10951,6 +10953,13 @@ import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReport
 import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
 import {
+  companyZoneFromCurrentContext,
+  companyZonePageHint,
+  deviceLocalLine,
+  readDeviceTimezone,
+  zoneSecondaryRangeLine,
+} from './attendance/attendanceCompanyZoneDisplay'
+import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
   formatAttendanceEndpointZoneLabel,
@@ -12991,8 +13000,8 @@ const overviewTimezoneLabel = computed(() => {
 const overviewRefreshTimezoneContextHint = computed(() =>
   `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const calendarTimezoneContextHint = computed(() =>
-  `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
+const calendarTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
+  ?? `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const requestTimezoneFieldLabel = computed(() => {
   const target = requestTimezone.target.value
@@ -13001,11 +13010,11 @@ const requestTimezoneFieldLabel = computed(() => {
 const requestTimezoneContextHint = computed(() =>
   `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezoneFieldLabel.value || tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
-const summaryTimezoneContextHint = computed(() =>
-  `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
+const summaryTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
+  ?? `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const anomaliesTimezoneContextHint = computed(() =>
-  `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
+const anomaliesTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
+  ?? `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 function anomalyFilterLabel(filter: AttendanceAnomalyFilter = anomalyFilter.value): string {
   return filter === 'owed_punch'
@@ -18303,11 +18312,24 @@ function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
 // differ only by the offset. Same zone choice as formatDateTime: the attendance zone on the
 // overview/report surfaces, else the browser zone; no attendance zone there means no time, as
 // formatDateTime does.
+// Owner ruling 2026-12-17: on the overview the company zone (the org's default-rule zone) comes
+// first, so an old request is never re-rendered in a zone the employee later moved to.
 function formatRequestInstant(value: string | null | undefined): string {
   if (!value) return '--'
   if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
-  const zone = resolvedAttendanceTimezone.value
+  const zone = overviewCompanyTimezone.value ?? resolvedAttendanceTimezone.value
   return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
+}
+
+// A request saved in another attendance zone (`metadata.timezoneContextV1.timezone`) states it on a
+// labeled secondary line; hidden when that zone has the company offset at the requested times.
+function requestZoneSecondaryLine(item: AttendanceRequest): string | null {
+  const company = overviewCompanyTimezone.value
+  const context = item.metadata?.timezoneContextV1
+  const zone = context && typeof context === 'object' && !Array.isArray(context)
+    ? (context as Record<string, unknown>).timezone : null
+  if (!company || typeof zone !== 'string') return null
+  return zoneSecondaryRangeLine(item.requested_in_at, item.requested_out_at, locale.value, zone, company, isZh.value)
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {
@@ -26841,6 +26863,20 @@ const annualBalanceSubjectLabel = computed(() => formatAnnualBalanceSubject(
 
 const selfRulesSnapshot = ref<AttendanceSelfRulesData | null>(null)
 const currentTimeContext = computed(() => parseAttendanceCurrentTimeContext(selfRulesSnapshot.value?.attendanceTimeContext))
+// Company-zone display (owner ruling 2026-12-17): on the overview the company zone is the viewer's
+// rules/me zone when its source is `system_default` (always, while the multi-timezone switch is
+// OFF). Any other source keeps today's attendance-zone behaviour; no extra request is sent. It also
+// follows the attendance zone's own gating (hidden tab, stale session, expired context): when that
+// zone is unavailable, so is the company zone.
+const overviewCompanyTimezone = computed(() => showOverview.value && resolvedAttendanceTimezone.value
+  ? companyZoneFromCurrentContext(currentTimeContext.value) : null)
+const overviewCompanyZoneHint = computed(() => {
+  const zone = overviewCompanyTimezone.value
+  return zone ? companyZonePageHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
+})
+// The viewer's device time as a secondary line under the hero clock, only when its offset differs.
+const heroLocalTime = computed(() =>
+  deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value) ?? '')
 const lastAlignedRuleZone = ref<string | null>(null)
 let selfRulesRoundVersion = 0
 const selfRulesData = computed(() => {
