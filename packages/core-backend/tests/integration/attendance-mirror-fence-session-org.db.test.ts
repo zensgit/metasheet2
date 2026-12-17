@@ -21,9 +21,9 @@
  *   - sheet read grants (D11, and again in D9): made by B's administrator through the sheet's own access route,
  *     so the rows are the ones the permission model writes, and taken back the same way. An ordinary sheet
  *     (SHARED) receives the same grants as their control.
- *   - two API tokens (D12, and again in D9): created by B's own member through the token route, one
- *     creator-wide and one whose sheet whitelist names B's records mirror. Every request made with them passes
- *     the real token middleware.
+ *   - two API tokens (D12 and D12b, and again in D9): created by B's own member through the token route with the
+ *     `records:read` and `fields:read` scopes, one creator-wide and one whose sheet whitelist names B's records
+ *     mirror. Every request made with them passes the real token middleware.
  *   - sheets that are not mirrors (a client-id sheet, a derived-shape sheet without a registry row, a
  *     derived-shape sheet registered by another plugin) and two malformed plugin rows (a row whose project and
  *     object derive another sheet id, a row with an object the plugin does not have). Those five are written
@@ -284,6 +284,11 @@ const recordOf = (rowId: string, token: string, sheetId?: string) =>
   http(`/api/multitable/records/${rowId}${sheetId ? `?sheetId=${sheetId}` : ''}`, token)
 const firstRowIdOf = async (sheetId: string) =>
   String((await query('SELECT id FROM meta_records WHERE sheet_id = $1 ORDER BY id LIMIT 1', [sheetId])).rows[0].id)
+/** Three more sheet-addressed reads a token may make: the record summaries, the view aggregate (no view: the
+ *  whole sheet) and the field list. Each takes the sheet id and nothing else. */
+const recordsSummaryOf = (sheetId: string, token: string) => http(`/api/multitable/records-summary?sheetId=${sheetId}`, token)
+const viewAggregateOf = (sheetId: string, token: string) => http(`/api/multitable/sheets/${sheetId}/view-aggregate`, token)
+const fieldsOf = (sheetId: string, token: string) => http(`/api/multitable/fields?sheetId=${sheetId}`, token)
 
 async function listedSheetIds(token: string): Promise<string[]> {
   const reply = await http('/api/multitable/sheets', token)
@@ -398,17 +403,19 @@ async function revokeSheetAccess(sheetIds: string[], userIds: string[]) {
 
 /**
  * Two API tokens created by B's own member through the token route, with its claim-bearing session: one
- * creator-wide, one whose sheet whitelist names B's records mirror and an ordinary sheet. Created once.
+ * creator-wide, one whose sheet whitelist names B's records mirror and an ordinary sheet. Both hold the
+ * `records:read` and `fields:read` scopes, so the field list (D12b) reaches the sheet gate instead of stopping at the
+ * scope check. Created once.
  */
 async function apiTokensOfMemberB(): Promise<{ wide: string; scoped: string }> {
   if (apiTokens) return apiTokens
   const create = async (name: string, sheetIds?: string[]): Promise<string> => {
     const created = await http('/api/multitable/api-tokens', memberB.token, {
-      method: 'POST', body: { name, scopes: ['records:read'], ...(sheetIds ? { sheetIds } : {}) },
+      method: 'POST', body: { name, scopes: ['records:read', 'fields:read'], ...(sheetIds ? { sheetIds } : {}) },
     })
     expect(created.status, JSON.stringify(created.body?.error)).toBe(201)
     expect(created.body.data.token.createdBy).toBe(memberB.userId)
-    expect(created.body.data.token.scopes).toEqual(['records:read'])
+    expect(created.body.data.token.scopes).toEqual(['records:read', 'fields:read'])
     expect(created.body.data.token.sheetIds).toEqual(sheetIds)
     const plaintext = String(created.body.data.plaintext)
     expect(/^mst_[0-9a-f]{32}$/.test(plaintext)).toBe(true)
@@ -871,6 +878,16 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           const readable = await resolveReadableSheetIds(undefined, query, asked, access)
           expect([...readable].sort(), label).toEqual([...expected].sort())
         }
+
+        // Gates 4 and 6, the two resolvers without a session, with the grant in place. Control: both see the grant,
+        // because on the ordinary sheet it is the reader's only way in. On the mirror no holder gets any authority.
+        const sharedByGrant = await withoutSession(SHARED, reader.userId)
+        expect(sharedByGrant.user.capabilities.canRead, 'reader, gate 4, ordinary sheet shared with it').toBe(true)
+        expect(sharedByGrant.onQuery.capabilities.canRead, 'reader, gate 6, ordinary sheet shared with it').toBe(true)
+        const holderNames = ['member A', 'member B (the user behind the claimless token)', 'reader']
+        for (const [index, userId] of holders.entries()) {
+          expectNoAuthority(await withoutSession(mirrorB.records, userId), `${holderNames[index]} with the grant`)
+        }
       } finally {
         await revokeSheetAccess(granted, holders)
       }
@@ -882,8 +899,8 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
       const tokens = await apiTokensOfMemberB()
       const plainRowId = await firstRowIdOf(PLAIN)
 
-      // Control: each token is live and reads as its creator. An ordinary sheet answers on the record routes a
-      // token may read: the cursor list, the grid read and the single record.
+      // Control: each token is live and reads as its creator. An ordinary sheet answers on the three routes this case
+      // probes: the cursor list, the grid read and the single record.
       for (const [label, token] of [['creator-wide token', tokens.wide], ['sheet-scoped token', tokens.scoped]] as const) {
         const list = await recordsOf(PLAIN, token)
         expect(list.status, label + ' /records').toBe(200)
@@ -901,7 +918,9 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
       expect({ status: outside.status, code: outside.body.error.code }).toEqual({ status: 403, code: 'OUT_OF_SCOPE' })
 
       // The mirror of the creator's own organization: the token names a user and no organization, so the sheet
-      // gate refuses it as it refuses a session without the claim, on every record route a token may read.
+      // gate refuses it as it refuses a session without the claim, on each route this case probes: GET /records,
+      // GET /view and GET /records/:recordId (by the record id alone and with the sheet id). D12b probes
+      // GET /records-summary, GET /sheets/:sheetId/view-aggregate and GET /fields; no token is sent to a comment route.
       for (const [label, token] of [['creator-wide token', tokens.wide], ['sheet-scoped token', tokens.scoped]] as const) {
         const replies: Array<[string, Reply]> = [
           ['/records', await recordsOf(mirrorB.records, token)],
@@ -926,6 +945,38 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
       const own = await recordsOf(mirrorB.records, memberB.token)
       expect(own.status).toBe(200)
       expect(own.body.data.records.map((record: { id: string }) => record.id)).toContain(mirrorB.rowId)
+    }, 60_000)
+
+    it('D12b the same API tokens are refused on the mirror at the record summaries, the view aggregate and the field list', async () => {
+      const tokens = await apiTokensOfMemberB()
+      const plainRowId = await firstRowIdOf(PLAIN)
+      const sessions = [['creator-wide token', tokens.wide], ['sheet-scoped token', tokens.scoped]] as const
+
+      // Control: under enforcement, in this run, each token reads an ordinary sheet on the three routes.
+      for (const [label, token] of sessions) {
+        const summary = await recordsSummaryOf(PLAIN, token)
+        expect(summary.status, label + ' /records-summary').toBe(200)
+        expect(summary.body.data.records.map((record: { id: string }) => record.id), label + ' /records-summary').toContain(plainRowId)
+        const aggregate = await viewAggregateOf(PLAIN, token)
+        expect(aggregate.status, label + ' /sheets/:sheetId/view-aggregate').toBe(200)
+        expect(aggregate.body.data.total, label + ' /sheets/:sheetId/view-aggregate total').toBeGreaterThan(0)
+        const fields = await fieldsOf(PLAIN, token)
+        expect(fields.status, label + ' /fields').toBe(200)
+        expect(fields.body.data.fields.length, label + ' /fields').toBeGreaterThan(0)
+      }
+
+      // B's records mirror on the same three routes, for both tokens: the sheet gate's own refusal, body included, so a
+      // scope refusal cannot pass for it. One comparison over all six legs, so a failure names every leg that answered.
+      const replies: Array<[string, Reply]> = []
+      for (const [label, token] of sessions) {
+        replies.push(
+          [`${label} /records-summary`, await recordsSummaryOf(mirrorB.records, token)],
+          [`${label} /sheets/:sheetId/view-aggregate`, await viewAggregateOf(mirrorB.records, token)],
+          [`${label} /fields`, await fieldsOf(mirrorB.records, token)],
+        )
+      }
+      expect(Object.fromEntries(replies.map(([leg, reply]) => [leg, { status: reply.status, body: reply.body }])))
+        .toEqual(Object.fromEntries(replies.map(([leg]) => [leg, { status: 403, body: SHEET_REFUSAL }])))
     }, 60_000)
   })
 
@@ -1042,6 +1093,22 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
           expect(single.status, label + ' /records/:id').toBe(200)
           expect(single.body.data.record.id, label + ' /records/:id').toBe(mirrorB.rowId)
         }
+      }
+    }, 60_000)
+
+    it('the API tokens read the mirror at the record summaries, the view aggregate and the field list: what refused them in D12b was the fence', async () => {
+      const tokens = await apiTokensOfMemberB()
+      for (const [label, token] of [['creator-wide token', tokens.wide], ['sheet-scoped token', tokens.scoped]] as const) {
+        const summary = await recordsSummaryOf(mirrorB.records, token)
+        expect(summary.status, label + ' /records-summary').toBe(200)
+        expect(summary.body.data.records.map((record: { id: string }) => record.id), label + ' /records-summary').toContain(mirrorB.rowId)
+        const aggregate = await viewAggregateOf(mirrorB.records, token)
+        expect(aggregate.status, label + ' /sheets/:sheetId/view-aggregate').toBe(200)
+        expect(aggregate.body.data.total, label + ' /sheets/:sheetId/view-aggregate total').toBeGreaterThan(0)
+        const fields = await fieldsOf(mirrorB.records, token)
+        expect(fields.status, label + ' /fields').toBe(200)
+        expect(fields.body.data.fields.map((field: { id: string }) => field.id), label + ' /fields')
+          .toContain(recordField(memberB.orgId, 'cleaning_requested'))
       }
     }, 60_000)
   })

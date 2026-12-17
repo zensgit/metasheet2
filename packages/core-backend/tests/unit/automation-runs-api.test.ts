@@ -3,6 +3,8 @@
  * Surfaces the A1 execution snapshot through the C1 WorkflowJob vocabulary at the
  * READ boundary (toWorkflowJobView / toRunView); no storage change.
  */
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import express from 'express'
 import request from 'supertest'
@@ -710,6 +712,34 @@ describe('AOI-13 — the attendance mirror fence on the runs API (switch on)', (
     expect(svc.jobs.listByExecution).not.toHaveBeenCalled()
   })
 
+  it('list: a broken registry row drops the run for everyone, the owning organization included', async () => {
+    // The row of the detail case above: the attendance plugin's, at the mirror's id, with an object the plugin does
+    // not have. Its verdict is "unreadable", which no session organization reads.
+    fenceState.registryRows = [{ sheet_id: MIRROR, project_id: PROJECT, object_id: 'attendance_not_an_object' }]
+    const rows = [mirrorRun('axe_m1'), plainRun('axe_p1'), nullSheetRun('axe_n1')]
+    for (const claim of [OWNER, FOREIGN, undefined]) {
+      vi.mocked(resolveExecutionNameMaps).mockClear()
+      const svc = makeMockService({ listExecutions: vi.fn().mockResolvedValue(rows) })
+      pinned.setApp(appFor(svc, claim))
+      const res = await request(pinned.url()).get('/api/multitable/automation-executions').expect(200)
+      expect(res.body.executions.map((run: { id: string }) => run.id), String(claim)).toEqual(['axe_p1', 'axe_n1'])
+      expect(res.text, String(claim)).not.toContain(MIRROR)
+      expect(res.text, String(claim)).not.toContain(VALUE)
+      // Dropped before the name lookup: the mirror run's rule is not looked up.
+      const [, ruleIds] = vi.mocked(resolveExecutionNameMaps).mock.calls[0]
+      expect(ruleIds, String(claim)).toEqual(['rule-1', 'rule-0'])
+    }
+    expect(fenceState.registryReads.length).toBeGreaterThan(0)
+    for (const params of fenceState.registryReads) expect(params).toEqual([[MIRROR], 'plugin-attendance'])
+
+    // Control: the same runs, with the well-formed row of the same mirror, are the owning organization's to read.
+    fenceState.registryRows = [{ sheet_id: MIRROR, project_id: PROJECT, object_id: OBJECT }]
+    const owner = makeMockService({ listExecutions: vi.fn().mockResolvedValue(rows) })
+    pinned.setApp(appFor(owner, OWNER))
+    const ownerRes = await request(pinned.url()).get('/api/multitable/automation-executions').expect(200)
+    expect(ownerRes.body.executions.map((run: { id: string }) => run.id)).toEqual(['axe_m1', 'axe_p1', 'axe_n1'])
+  })
+
   it('a failed registry read is a 500 with no run in it (never an open answer)', async () => {
     fenceState.registryRows = null as unknown as Array<Record<string, string>>
     const svc = makeMockService({ getById: vi.fn().mockResolvedValue(mirrorRun('axe_m1')), listExecutions: vi.fn().mockResolvedValue([mirrorRun('axe_m1')]) })
@@ -719,5 +749,126 @@ describe('AOI-13 — the attendance mirror fence on the runs API (switch on)', (
     for (const res of [detail, list]) expect(res.text).not.toContain(VALUE)
     expect(svc.jobs.listByExecution).not.toHaveBeenCalled()
     expect(resolveExecutionNameMaps).not.toHaveBeenCalled()
+  })
+})
+
+// AOI-13 — retry and resume read the mirror check from their THIRD argument, and the service treats an absent check as
+// "no check" (the parameter is optional). So the fence holds only while every production call passes it. This census
+// reads the source files under src (fs and a recursive walk, no shell) and pins the complete list of the places that
+// name the two methods: the two definitions in the service and the two calls in the runs routes, each passing the
+// route's read check as its third argument. A new call in a file the walk reads, an alias of either method, or a route
+// call without the check changes the list. What it cannot see is listed at COMMENT_LINE below.
+describe('AOI-13 — census of the production calls of AutomationService.retryExecution and resumeExecution', () => {
+  const SRC_ROOT = join(__dirname, '..', '..', 'src')
+  /**
+   * A call, matched on the raw text: a member access (`.`, which `?.` ends with), optional whitespace, either name,
+   * optional whitespace, an optional `?.` and the opening parenthesis.
+   */
+  const CALL = /\.\s*(retryExecution|resumeExecution)\s*(?:\?\.\s*)?\(/g
+  /** Any mention of either name. Each one outside a comment line must be a call above or a definition below. */
+  const MENTION = /\b(retryExecution|resumeExecution)\b/g
+  /** A method definition: the line starts with `async` and the name. */
+  const DEFINITION = /^\s*async\s+(retryExecution|resumeExecution)\s*\(/
+  /**
+   * Comments are recognized by LINE, never by span. A comment line starts with `//`, or starts with `/*` or `*` and
+   * holds nothing but blanks after the close of a block comment on it; its mentions are not counted. Every other line
+   * counts in full, comment text included, so such a misread adds an entry and fails the census. Still unseen: a call
+   * on a continuation line that starts with `*` (read as a comment line), a method name computed at run time, and a
+   * file with an extension the walk does not read (it reads .ts, .tsx, .js, .cjs, .mjs and .vue).
+   */
+  const COMMENT_LINE = /^\s*\/\/|^(?!.*\*\/\s*\S)\s*(?:\/\*|\*)/
+
+  function sourceFiles(dir: string, found: string[] = []): string[] {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') sourceFiles(path, found)
+      } else if (/\.(?:[cm]?[jt]s|tsx|vue)$/.test(entry.name)) {
+        found.push(path)
+      }
+    }
+    return found
+  }
+
+  /**
+   * The top-level arguments of the call whose `(` is at `open`: brackets are balanced and string and template
+   * literals are skipped, so a call inside an argument is one argument. A trailing comma adds no argument, so an
+   * empty third argument counts as missing.
+   */
+  function callArguments(text: string, open: number): string[] {
+    const parts: string[] = []
+    let depth = 0
+    let start = open + 1
+    for (let index = open; index < text.length; index += 1) {
+      const char = text[index]
+      if (char === '"' || char === '\'' || char === '`') {
+        for (index += 1; index < text.length && text[index] !== char; index += 1) {
+          if (text[index] === '\\') index += 1
+        }
+      } else if (char === '(' || char === '[' || char === '{') {
+        depth += 1
+      } else if (char === ')' || char === ']' || char === '}') {
+        depth -= 1
+        if (depth === 0) {
+          parts.push(text.slice(start, index).trim())
+          if (parts[parts.length - 1] === '') parts.pop()
+          return parts
+        }
+      } else if (char === ',' && depth === 1) {
+        parts.push(text.slice(start, index).trim())
+        start = index + 1
+      }
+    }
+    throw new Error(`unbalanced call at offset ${open}`)
+  }
+
+  const lineStarts = (text: string): number[] => [0, ...[...text.matchAll(/\n/g)].map((match) => (match.index ?? 0) + 1)]
+  const lineAt = (starts: number[], offset: number): number => {
+    let line = 0
+    while (line + 1 < starts.length && starts[line + 1] <= offset) line += 1
+    return line
+  }
+
+  function census(): { files: string[]; sites: string[] } {
+    const files = sourceFiles(SRC_ROOT).map((file) => relative(SRC_ROOT, file).split(sep).join('/')).sort()
+    const sites: string[] = []
+    for (const file of files) {
+      const text = readFileSync(join(SRC_ROOT, file), 'utf8')
+      if (!text.includes('retryExecution') && !text.includes('resumeExecution')) continue
+      const starts = lineStarts(text)
+      const lines = text.split('\n')
+      const isCode = (offset: number) => !COMMENT_LINE.test(lines[lineAt(starts, offset)])
+      const inCalls = new Set<number>()
+      for (const match of text.matchAll(CALL)) {
+        const at = match.index ?? 0
+        if (!isCode(at)) continue
+        const name = match[1]
+        inCalls.add(at + match[0].indexOf(name))
+        const args = callArguments(text, at + match[0].length - 1)
+        sites.push(`${file} call ${name} args=${args.length} third=${args[2] ?? ''}`)
+      }
+      for (const match of text.matchAll(MENTION)) {
+        const at = match.index ?? 0
+        if (!isCode(at) || inCalls.has(at)) continue
+        const line = lines[lineAt(starts, at)]
+        sites.push(DEFINITION.test(line) ? `${file} definition ${match[1]}` : `${file} other ${match[1]}: ${line.trim()}`)
+      }
+    }
+    return { files, sites: sites.sort() }
+  }
+
+  it('the walk reads the whole source tree, the two files that hold the methods and the calls included', () => {
+    const { files } = census()
+    expect(files.length).toBeGreaterThan(1000)
+    expect(files).toEqual(expect.arrayContaining(['multitable/automation-service.ts', 'routes/automation.ts']))
+  })
+
+  it('the only calls are the two route calls, each passing the route\'s mirror read check as its third argument', () => {
+    expect(census().sites).toEqual([
+      'multitable/automation-service.ts definition resumeExecution',
+      'multitable/automation-service.ts definition retryExecution',
+      'routes/automation.ts call resumeExecution args=3 third=runsSheetReadCheck(req)',
+      'routes/automation.ts call retryExecution args=3 third=runsSheetReadCheck(req)',
+    ])
   })
 })
