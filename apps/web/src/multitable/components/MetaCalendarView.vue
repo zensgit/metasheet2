@@ -352,7 +352,13 @@ import { ref, computed, watch } from 'vue'
 import type { LinkedRecordSummary, MetaAttachment, MetaCalendarViewConfig, MetaField, MetaRecord, MultitableCommentPresenceSummary } from '../types'
 import { resolveCalendarViewConfig } from '../utils/view-config'
 import { formatFieldDisplay, viewDateOnlyDayKey, viewDayZone, viewTodayKey } from '../utils/field-display'
-import { dateTimeValueDayKey } from '../utils/business-timezone'
+import {
+  dateTimeValueDayKey,
+  dateTimeValueToUtcMs,
+  resolveDateTimeTimezone,
+  wallClockInZone,
+  wallClockToUtcMs,
+} from '../utils/business-timezone'
 import {
   buildCalendarDay,
   buildCalendarDays,
@@ -758,7 +764,10 @@ function emitConfigUpdate(next: Partial<Required<MetaCalendarViewConfig>>) {
   })
   dateFieldId.value = normalized.dateFieldId
   viewMode.value = normalized.defaultView
-  pendingConfigKey.value = JSON.stringify(normalized)
+  // The parent resolves an omitted end field on save. Keep an explicit reset in the picker.
+  pendingConfigKey.value = JSON.stringify(normalized.dateFieldId
+    ? normalizeCalendarConfig(resolveCalendarViewConfig(props.fields, normalized))
+    : normalized)
   emit('update-view-config', {
     config: normalized,
   })
@@ -869,7 +878,27 @@ function onCellDrop(targetDate: string) {
     resetDrag()
     return
   }
-  emit('patch-cell', dragRecordId, dateField.value.id, targetDate, dragVersion)
+
+  const field = dateField.value
+  let value = targetDate
+
+  if (field.type === 'dateTime') {
+    const sourceRow = props.rows.find((row) => row.id === dragRecordId)
+    const zone = resolveDateTimeTimezone(field.property)
+    const sourceMs = dateTimeValueToUtcMs(sourceRow?.data[field.id], zone)
+
+    if (sourceMs === null) {
+      resetDrag()
+      return
+    }
+
+    const sourceClock = wallClockInZone(sourceMs, zone)
+    const [year, month, day] = targetDate.split('-').map(Number)
+    const targetMs = wallClockToUtcMs({ ...sourceClock, year, month, day }, zone)
+    value = new Date(targetMs + new Date(sourceMs).getUTCMilliseconds()).toISOString()
+  }
+
+  emit('patch-cell', dragRecordId, field.id, value, dragVersion)
   resetDrag()
 }
 

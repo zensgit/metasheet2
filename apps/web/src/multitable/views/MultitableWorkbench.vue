@@ -487,6 +487,7 @@
         />
         <MetaCalendarView
           v-else-if="activeViewType === 'calendar'"
+          :key="rowsOwnerGeneration"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
           :link-summaries="grid.linkSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
@@ -2524,8 +2525,8 @@ const capabilityOriginNotice = computed(() => {
   if (origin.source === 'sheet-grant') {
     return {
       source: origin.source,
-      title: 'Shared sheet access',
-      message: 'This sheet is available through a direct sheet share, not just your workspace role.',
+      title: wb('access.sharedTitle', isZh.value),
+      message: wb('access.sharedMessage', isZh.value),
     }
   }
 
