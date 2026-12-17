@@ -72,6 +72,8 @@ type Member = {
   phone?: { level: 'full' | 'masked'; value: string }
 }
 
+type EmailEdit = Pick<Member, 'id' | 'workEmail'>
+
 function validPhone(phone: Member['phone']) {
   return typeof phone?.value === 'string' && (
     (phone.level === 'full' && /^\+?[0-9]{7,15}$/.test(phone.value))
@@ -153,7 +155,7 @@ async function cancelEmail() {
   emailButtons.get(id)?.focus()
 }
 
-async function load(keepPosition = false) {
+async function load(keepPosition = false, restore?: EmailEdit) {
   refreshAfterEdit = false
   generation++
   const { current, assertSession } = directoryRequest()
@@ -179,17 +181,20 @@ async function load(keepPosition = false) {
     if (department.value && !departments.value.includes(department.value)) {
       department.value = ''
       page.value = 1
-      return void load()
+      return void load(false, restore)
     }
     if (page.value > 1 && !payload.data.items.length) {
       page.value = 1
-      return void load()
+      return void load(false, restore)
     }
     members.value = payload.data.items.map((member: Member) => !quickSearchOpen && validPhone(member.phone) ? member : { ...member, phone: undefined })
     canManagePhone.value = !props.quickSearch && payload.data.canManagePhone === true
     total.value = payload.data.total
     pageSize.value = payload.data.pageSize
     canPublish.value = !props.quickSearch && payload.data.canPublish === true
+    if (restore && canPublish.value && members.value.some(m => m.id === restore.id && m.workEmail === restore.workEmail)) {
+      editing.value = restore.id
+    }
   } catch {
     if (current()) readError.value = '暂时无法读取通讯录。'
   } finally {
@@ -207,11 +212,16 @@ function openPhone(member?: Member) {
 }
 function cancelPhoneEdit(stale: boolean) {
   phoneEdit.value = null
-  if (stale) void load()
+  if (stale) reloadPreservingEmailEdit()
 }
 function phoneSaved() {
   message.value = '手机号设置已更新。'
-  void load()
+  reloadPreservingEmailEdit()
+}
+function reloadPreservingEmailEdit() {
+  const member = members.value.find(m => m.id === editing.value)
+  const restore = member && { id: member.id, workEmail: member.workEmail }
+  void load(false, restore)
 }
 function search() {
   page.value = 1

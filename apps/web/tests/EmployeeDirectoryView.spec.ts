@@ -634,6 +634,85 @@ it.each(['POST', 'PUT'])('requires a settings reread on an unreadable 409 during
   ])
 })
 
+it.each([
+  'cancel', 'saved', 'department', 'unpublished', 'changed', 'revoked', 'removed', 'search', 'parsing', 'session',
+])('only restores the same work email draft after a phone reread: %s', async outcome => {
+  const unpublished = outcome === 'unpublished'
+  const original = { ...member, workEmail: unpublished ? null : 'old@example.test' }
+  const label = unpublished ? '公布工作邮箱' : '编辑工作邮箱'
+  const other = { ...original, id: 'other' }
+  const fallback = outcome === 'department'
+  const list = (items: object[], canPublish = true, departments: string[] = []) => reply({
+    items, total: items.length, pageSize: 30, departments, canPublish, canManagePhone: true,
+  })
+  const saved = outcome === 'saved'
+  let finish!: (r: Response) => void
+  const reread = new Promise<Response>(resolve => { finish = resolve })
+  if (fallback) request.mockResolvedValueOnce(list([other], true, ['装配']))
+  request.mockResolvedValueOnce(list([{ ...original, phone: { level: 'full', value: '+10000000000' } }, other], true, ['装配']))
+    .mockResolvedValueOnce(reply(settings))
+    .mockResolvedValueOnce(saved ? reply(impact) : new Response(null, { status: 409 }))
+  if (saved) request.mockResolvedValueOnce(reply({ saved: true, version: 4 }))
+  const parsing = outcome === 'parsing'
+  const response = reply({})
+  if (parsing) {
+    vi.spyOn(response, 'json').mockImplementation(async () => (await reread).json())
+    request.mockResolvedValueOnce(response)
+  } else request.mockReturnValueOnce(reread)
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  manage()
+  await vi.waitFor(() => expect(button(label)).toBeTruthy())
+  if (fallback) {
+    await select('部门', '装配')
+    await vi.waitFor(() => expect(root.querySelector('a[href^="tel:"]')).toBeTruthy())
+  }
+  button(label).click()
+  await nextTick()
+  const input = root.querySelector<HTMLInputElement>('.editor input')!
+  input.value = 'draft@example.test'
+  input.dispatchEvent(new Event('input'))
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button(saved ? '确认保存' : '重新读取')).toBeTruthy())
+  root.querySelector<HTMLButtonElement>(saved ? 'dialog footer button' : 'dialog header button')!.click()
+  await vi.waitFor(() => expect(root.querySelector('dialog')).toBeNull())
+  expect(root.querySelector('.editor, a[href^="tel:"]')).toBeNull()
+  if (parsing) await vi.waitFor(() => expect(response.json).toHaveBeenCalledOnce())
+  const superseded = parsing || outcome === 'session' || outcome === 'search'
+  if (superseded) {
+    request.mockResolvedValueOnce(list([original]))
+    if (outcome === 'session') {
+      localStorage.setItem('auth_token', 'second')
+      window.dispatchEvent(new Event('storage'))
+    } else button('查询').click()
+    await vi.waitFor(() => expect(root.querySelectorAll('li')).toHaveLength(1))
+  }
+  const refreshed = outcome === 'changed' ? { ...original, workEmail: 'new@example.test' } : original
+  if (fallback) request.mockResolvedValueOnce(list([other, original]))
+  finish(list(outcome === 'removed' ? [other] : [other, refreshed], outcome !== 'revoked'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(root.querySelectorAll('li')).toHaveLength(superseded || outcome === 'removed' ? 1 : 2)
+  expect(root.querySelector('a[href^="tel:"]')).toBeNull()
+  if (saved || outcome === 'cancel' || fallback || unpublished) {
+    expect(root.querySelector<HTMLInputElement>('li:last-child .editor input')?.value).toBe('draft@example.test')
+    expect(root.querySelector('li:first-child .editor')).toBeNull()
+  } else {
+    expect(root.querySelector('.editor')).toBeNull()
+    if (outcome === 'changed') expect(root.textContent).toContain('new@example.test')
+  }
+  if (outcome === 'revoked') {
+    request.mockResolvedValueOnce(list([original]))
+    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(root.querySelectorAll('li')).toHaveLength(1))
+    expect(root.querySelector('.editor')).toBeNull()
+  }
+  expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+    ...(fallback ? ['GET'] : []), 'GET', 'GET', 'POST', ...(saved ? ['PUT'] : []), 'GET', ...(fallback || superseded || outcome === 'revoked' ? ['GET'] : []),
+  ])
+})
+
 it('refreshes after a conflict at preview without attempting to save', async () => {
   request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings))
     .mockResolvedValueOnce(Response.json({ ok: false }, { status: 409 })).mockResolvedValueOnce(card())
