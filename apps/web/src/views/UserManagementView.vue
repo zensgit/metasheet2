@@ -12,8 +12,8 @@
         <router-link class="user-admin__link" data-testid="permission-source-link" :to="permissionSourceLocation">权限来源与例外</router-link>
         <router-link class="user-admin__link" to="/admin/directory">目录同步</router-link>
         <router-link class="user-admin__link" to="/admin/audit">管理审计</router-link>
-        <button class="user-admin__button" type="button" data-testid="open-create-user" :disabled="creating" @click="openInvite('create')">创建用户</button>
-        <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="open-invite-user" :disabled="creating" @click="openInvite('invite')">
+        <button class="user-admin__button" type="button" data-testid="open-create-user" :disabled="creating" @click="openInvite('create', $event)">创建用户</button>
+        <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="open-invite-user" :disabled="creating" @click="openInvite('invite', $event)">
           邀请用户
         </button>
       </div>
@@ -218,12 +218,12 @@
       :aria-label="onboardingTitle"
       :aria-hidden="inviteOpen ? 'false' : 'true'"
     >
-      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭窗口" :disabled="creating" @click="closeInvite()" />
-      <section class="user-admin__panel user-admin__panel--create">
+      <button class="user-admin__modal-backdrop" tabindex="-1" type="button" aria-label="关闭窗口" :disabled="creating" @click="closeInvite()" />
+      <section ref="onboardingPanel" class="user-admin__panel user-admin__panel--create">
         <header class="onboarding-header">
           <span class="onboarding-icon" aria-hidden="true"><Message v-if="onboardingMode === 'invite'" /><UserIcon v-else /></span>
           <div>
-            <h2>{{ onboardingTitle }}</h2>
+            <h2 ref="onboardingHeading" tabindex="-1">{{ onboardingTitle }}</h2>
             <p v-if="creating" role="status">正在处理，请等待开户回执。</p>
             <p v-else-if="inviteTab === 'single'">{{ onboardingMode === 'invite' ? '填写姓名和邮箱后生成邀请链接，可在待处理邀请中重发或撤销。' : '姓名必填，邮箱、手机号和登录名至少填写一项。' }}</p>
           </div>
@@ -304,6 +304,7 @@
                         class="user-admin__select"
                         :disabled="attendanceOrgOptionsLoading"
                         aria-label="所属组织（可选）"
+                        ref="inviteOrg"
                         data-create-user-org-select
                       >
                         <option value="">不指定组织（不写入组织归属）</option>
@@ -320,7 +321,7 @@
                       class="onboarding-clear"
                       type="button"
                       data-create-user-org-clear
-                      @click="createForm.attendanceOrgId = ''"
+                      @click="clearInviteOrg"
                     >
                       清除组织
                     </button>
@@ -508,7 +509,7 @@
             上传文件
             <input type="file" accept=".csv,.xlsx,text/csv" data-testid="batch-import-file" :disabled="creating" @change="void onImportFile($event)" />
           </label>
-          <button class="user-admin__button" type="button" :disabled="bulkBusy || importPreview.every((row) => !row.ok)" @click="void submitImport()">确认导入</button>
+          <button class="user-admin__button" type="button" :disabled="bulkBusy || importPreview.every((row) => !row.ok)" ref="importSubmit" @click="void submitImport()">确认导入</button>
         </div>
         <p v-if="importPreview.length" class="user-admin__hint">可导入 {{ importPreview.filter((row) => row.ok).length }} 行，有问题 {{ importPreview.filter((row) => !row.ok).length }} 行。</p>
         <div v-if="importPreview.length" class="user-admin__table">
@@ -534,11 +535,11 @@
           <option v-for="role in roleCatalog" :key="role.id" :value="role.id">{{ role.name }} ({{ role.id }})</option>
         </select>
         <div class="user-admin__role-actions">
-          <button class="user-admin__button" type="button" :disabled="bulkBusy || pastedEmailList.length === 0" @click="void submitPastedEmails()">邀请这些邮箱</button>
+          <button class="user-admin__button" type="button" :disabled="bulkBusy || pastedEmailList.length === 0" ref="pasteSubmit" @click="void submitPastedEmails()">邀请这些邮箱</button>
         </div>
         <p v-if="pastedEmailList.length" class="user-admin__hint">将邀请 {{ pastedEmailList.length }} 个邮箱。</p>
       </div>
-      <div v-if="batchCreatePreview" v-show="inviteTab === batchCreatePreview.source" class="user-admin__confirm" role="dialog" aria-label="确认批量创建" data-testid="batch-create-preview">
+      <div v-if="batchCreatePreview" ref="batchPreviewPanel" v-show="inviteTab === batchCreatePreview.source" class="user-admin__confirm" role="dialog" aria-label="确认批量创建" data-testid="batch-create-preview">
         <strong>确认创建这些账号</strong>
         <p class="user-admin__hint" data-testid="batch-create-effects">不写入直接权限。直接权限：无。插件使用默认都不开通。</p>
         <p v-if="batchCreateHoldsPlatformAdmin" class="user-admin__hint" data-testid="batch-create-platform-admin">
@@ -557,7 +558,7 @@
       </section>
     </div>
 
-    <div v-show="surface === 'members'">
+    <div v-show="surface === 'members'" :inert="inviteOpen || undefined">
     <div class="user-admin__layout">
       <aside class="user-admin__panel">
         <div class="user-admin__toolbar">
@@ -913,7 +914,7 @@
         aria-label="关闭用户详情"
         @click="closeUserDetail()"
       />
-      <section class="user-admin__panel user-admin__panel--detail" :class="{ 'user-admin__panel--detail-open': detailOpen }">
+      <section ref="memberPanel" class="user-admin__panel user-admin__panel--detail" :class="{ 'user-admin__panel--detail-open': detailOpen }">
         <template v-if="access">
           <div class="user-admin__detail-head">
             <div>
@@ -1551,6 +1552,7 @@ import { importOnboardingRows } from './importOnboardingRows'
 import { Close, Lock, Message, OfficeBuilding, Postcard, User as UserIcon } from '@element-plus/icons-vue'
 import UserOnboardingTemplates from './UserOnboardingTemplates.vue'
 import { readOnboardingSettings, type OnboardingSettings } from './userOnboardingSettings'
+import { useOnboardingFocus } from './useOnboardingFocus'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
 import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
@@ -3454,6 +3456,12 @@ async function loadProfileOptions(session: InviteSession): Promise<boolean> {
 
 const shiftStartRevision = ref(0)
 const onboardingScroll = ref<HTMLElement | null>(null)
+const inviteOrg = ref<HTMLSelectElement | null>(null)
+const importSubmit = ref<HTMLButtonElement | null>(null)
+const pasteSubmit = ref<HTMLButtonElement | null>(null)
+const batchPreviewPanel = ref<HTMLElement | null>(null)
+const { onboardingPanel, onboardingHeading, memberPanel, rememberOpener, moveOnboardingFocus } =
+  useOnboardingFocus(inviteOpen, creating, () => !!authorizationDraft.value, detailOpen, selectedUserId)
 watch([inviteOpen, createdOnboarding, createdTemporaryPassword], () => {
   if (inviteOpen.value && onboardingScroll.value) onboardingScroll.value.scrollTop = 0
 }, { flush: 'post' })
@@ -3461,6 +3469,13 @@ watch([inviteOpen, createdOnboarding, createdTemporaryPassword], () => {
 watch([inviteOpen, inviteTab], ([open, tab]) => {
   if (singleInviteEmailStatusOwned && statusScope.value === 'invite' && (!open || tab !== 'single')) setStatus('')
 }, { flush: 'sync' })
+
+function clearInviteOrg(): void {
+  createForm.value.attendanceOrgId = ''
+  const org = inviteOrg.value
+  if (org && !org.disabled) org.focus()
+  else onboardingHeading.value?.focus()
+}
 
 function clearOnboardingReceipt(): void {
   if (statusScope.value === 'invite') setStatus('')
@@ -3477,7 +3492,7 @@ watch([inviteOpen, () => createForm.value.name, () => createForm.value.email], (
   if (open) clearOnboardingReceipt()
 }, { flush: 'sync' })
 
-function openInvite(mode: 'create' | 'invite'): void {
+function openInvite(mode: 'create' | 'invite', event: MouseEvent): void {
   clearOnboardingReceipt()
   onboardingMode.value = mode
   if (!createForm.value.hireDateEdited) createForm.value.hireDate = defaultHireDate()
@@ -3485,6 +3500,8 @@ function openInvite(mode: 'create' | 'invite'): void {
   void loadProfileOptions(inviteSession)
   void loadAttendanceOnboardingOptions(inviteSession)
   inviteOpen.value = true
+  const session = inviteSession
+  rememberOpener(event, () => inviteStillCurrent(session))
   surface.value = 'members'
   dismissReimportOutcome()
 }
@@ -3496,6 +3513,7 @@ function showBatchImportTab(): void {
 
 function closeInvite(): void {
   if (creating.value) return
+  batchCreatePreview.value = null
   inviteOpen.value = false
 }
 
@@ -6386,7 +6404,9 @@ function openBatchCreatePreview(source: 'import' | 'paste'): void {
 }
 
 function cancelBatchCreatePreview(): void {
+  const submit = batchCreatePreview.value?.source === 'paste' ? pasteSubmit : importSubmit
   batchCreatePreview.value = null
+  submit.value?.focus()
 }
 
 function submitImport(): void {
@@ -6891,9 +6911,17 @@ watch(
 )
 
 function onUserAdminKeydown(event: KeyboardEvent): void {
+  if (authorizationDraft.value || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  if (inviteOpen.value && event.key === 'Tab') {
+    moveOnboardingFocus(event)
+    return
+  }
   if (event.key !== 'Escape') return
-  if (authorizationDraft.value) return
   if (inviteOpen.value) {
+    if (batchCreatePreview.value?.source === inviteTab.value && event.target instanceof Node && batchPreviewPanel.value?.contains(event.target)) {
+      cancelBatchCreatePreview()
+      return
+    }
     closeInvite()
     return
   }

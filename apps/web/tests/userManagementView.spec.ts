@@ -3065,8 +3065,10 @@ describe('UserManagementView', () => {
       await setSelectValue(orgSelect(), 'org-beta')
       const clear = container!.querySelector<HTMLButtonElement>('[data-create-user-org-clear]')
       expect(clear?.textContent?.trim()).toBe('清除组织')
+      clear!.focus()
       clear!.click()
       await flushUi(2)
+      expect(document.activeElement).toBe(orgSelect())
       expect(orgSelect().value).toBe('')
       expect(container!.querySelector('[data-create-user-org-clear]')).toBeNull()
 
@@ -3435,6 +3437,187 @@ describe('UserManagementView', () => {
         expect(creates()).toHaveLength(0)
       })
 
+      it.each([
+        ['[data-testid="open-create-user"]', 'escape'],
+        ['[data-testid="open-invite-user"]', 'click'],
+      ] as const)('restores focus to %s after %s', async (open, release) => {
+        mountCatalogues()
+        await flushUi(20)
+        const opener = field<HTMLButtonElement>(open)
+        opener.click()
+        await flushUi(20)
+        expect(document.activeElement).toBe(field<HTMLHeadingElement>('.onboarding-header h2'))
+        name().focus()
+        if (release === 'escape') {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        } else {
+          field<HTMLButtonElement>('.onboarding-close').click()
+        }
+        await flushUi(20)
+        expect(document.activeElement).toBe(opener)
+        expect(creates()).toEqual([])
+      })
+
+      it.each(['redirect', 'reopen', 'org'])('drops a stale opener restore on %s', async (kind) => {
+        mountCatalogues()
+        await flushUi(20)
+        const opener = field<HTMLButtonElement>('[data-testid="open-create-user"]')
+        const other = field<HTMLButtonElement>('[data-testid="open-invite-user"]')
+        opener.click()
+        await flushUi()
+        name().focus()
+        field<HTMLButtonElement>('.onboarding-close').click()
+        if (kind === 'redirect') {
+          other.focus()
+        } else if (kind === 'reopen') {
+          other.click()
+        } else {
+          publishOrg('beta')
+        }
+        await flushUi(20)
+        expect(document.activeElement).not.toBe(opener)
+        if (kind === 'redirect') {
+          expect(document.activeElement).toBe(other)
+        } else if (kind === 'reopen') {
+          expect(document.activeElement).toBe(field<HTMLHeadingElement>('.onboarding-header h2'))
+        }
+      })
+
+      it('leaves composing keys and child events alone before returning from the backdrop', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const trigger = field<HTMLButtonElement>('[data-testid="open-invite-user"]')
+        trigger.click()
+        await flushUi()
+        name().focus()
+        const composing = new KeyboardEvent('keydown', {
+          key: 'Tab', keyCode: 9, isComposing: true, bubbles: true, cancelable: true,
+        })
+        expect(name().dispatchEvent(composing)).toBe(true)
+        expect(document.activeElement).toBe(name())
+        for (const init of [{ isComposing: true }, { keyCode: 229 }, { cancelable: true }]) {
+          const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, ...init })
+          if (event.cancelable) event.preventDefault()
+          name().dispatchEvent(event)
+          await flushUi()
+          expect(document.activeElement).toBe(name())
+          expect(field('.user-admin__modal').getAttribute('aria-hidden')).toBe('false')
+        }
+        const backdrop = field<HTMLButtonElement>('.user-admin__modal-backdrop')
+        backdrop.focus()
+        backdrop.click()
+        await flushUi()
+        expect(document.activeElement).toBe(trigger)
+        expect(creates()).toEqual([])
+      })
+
+      it('focuses the heading when clearing an organization while choices reload', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        field<HTMLButtonElement>('[data-testid="open-create-user"]').click()
+        await flushUi()
+        await setSelectValue(orgSelect(), 'alpha')
+        const previous = apiFetchMock.getMockImplementation()!
+        let release!: () => void
+        const loading = new Promise<void>(resolve => { release = resolve })
+        apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if (url === '/api/auth/session-orgs') await loading
+          return previous(url, init)
+        })
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi()
+        expect(orgSelect().disabled).toBe(true)
+        const clear = field<HTMLButtonElement>('[data-create-user-org-clear]')
+        clear.focus()
+        clear.click()
+        await flushUi()
+        release()
+        await flushUi(20)
+        expect(document.activeElement).toBe(field<HTMLHeadingElement>('.onboarding-header h2'))
+        expect(orgSelect().disabled).toBe(false)
+        expect(orgSelect().value).toBe('')
+        expect(creates()).toEqual([])
+      })
+
+      it.each(['click', 'escape', 'hidden', 'outside'])('leaves the paste preview without submitting on %s', async (how) => {
+        mountCatalogues()
+        await flushUi(20)
+        field<HTMLButtonElement>('[data-testid="open-invite-user"]').click()
+        await flushUi()
+        field<HTMLButtonElement>('[data-testid="paste-emails-tab"]').click()
+        await flushUi()
+        const input = field<HTMLTextAreaElement>('[data-testid="paste-emails-panel"] textarea')
+        input.value = 'preview@example.invalid'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+        const submit = field<HTMLButtonElement>('[data-testid="paste-emails-panel"] button')
+        submit.click()
+        await flushUi()
+        const cancel = field<HTMLButtonElement>('[data-testid="batch-create-cancel"]')
+        cancel.focus()
+        const escape = (el: HTMLElement) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        if (how === 'hidden') {
+          findButtonByText(container!, '单个邀请').click()
+          await flushUi()
+        }
+        if (how === 'click') cancel.click()
+        else escape(how === 'outside' ? input : cancel)
+        await flushUi()
+        const exited = how === 'hidden' || how === 'outside'
+        expect(field('.user-admin__modal').getAttribute('aria-hidden')).toBe(String(exited))
+        expect(container!.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+        if (!exited) expect(document.activeElement).toBe(submit)
+        expect(input.value).toBe('preview@example.invalid')
+        expect(creates()).toEqual([])
+      })
+
+      it('includes both disclosure controls when tabbing through the onboarding panel', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        field<HTMLButtonElement>('[data-testid="open-invite-user"]').click()
+        await flushUi()
+        const template = field<HTMLElement>('.onboarding-layout .templates > summary')
+        const advanced = field<HTMLElement>('.onboarding-layout .user-admin__advanced > summary')
+        // jsdom has no layout. Only these controls are visible in this walk.
+        for (const control of [template, name(), advanced]) {
+          Object.defineProperty(control, 'getClientRects', { value: () => [control.getBoundingClientRect()] })
+        }
+        const tab = (shiftKey: boolean) => name().dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Tab', shiftKey, bubbles: true, cancelable: true,
+        }))
+        name().focus()
+        expect(tab(true)).toBe(false)
+        expect(document.activeElement).toBe(template)
+        name().focus()
+        expect(tab(false)).toBe(false)
+        expect(document.activeElement).toBe(advanced)
+        expect(creates()).toEqual([])
+      })
+
+      it('keeps the receipt ahead of member details and restores the create button after both close', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const opener = field<HTMLButtonElement>('[data-testid="open-create-user"]')
+        opener.click()
+        await flushUi()
+        const panel = field<HTMLElement>('.user-admin__panel--create')
+        await fillRequiredAndSubmit()
+        await flushUi(30)
+        const detail = field<HTMLElement>('.user-admin__panel--detail-open')
+        expect(creates()).toHaveLength(1)
+        expect(detail.closest('[inert]')).not.toBeNull()
+        expect(panel.contains(document.activeElement)).toBe(true)
+        field<HTMLButtonElement>('.onboarding-close').click()
+        await flushUi()
+        expect(detail.closest('[inert]')).toBeNull()
+        expect(detail.contains(document.activeElement)).toBe(true)
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await flushUi()
+        expect(document.activeElement).toBe(opener)
+        expect(creates()).toHaveLength(1)
+      })
+
       it.each(['create', 'import'])('keeps the original %s panel open until the delayed receipt arrives', async mode => {
         mountCatalogues()
         await flushUi(20)
@@ -3457,6 +3640,7 @@ describe('UserManagementView', () => {
         try {
           expect(creates()).toHaveLength(1)
           if (mode === 'create') {
+            expect(modal.contains(document.activeElement)).toBe(true)
             expect(name().closest('[inert]')).toBe(field('.onboarding-layout'))
             expect(field<HTMLInputElement>('.onboarding-footer input').disabled).toBe(true)
           }
