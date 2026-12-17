@@ -192,10 +192,19 @@ function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
 // org_directory_sources, seven triggers, and the seven public trigger functions they call. Everything else the
 // slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these
 // tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
-// runs before the migration), and when present it must match this digest in full, measured on PostgreSQL 14.
-const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07'
+// runs before the migration), and when present it must match one of these digests in full, measured on PostgreSQL 14:
+// - MO-A1a as merged;
+// - after its case-fold repair (zzzz20261217100000_org_directory_sources_case_fold): two more generated columns on
+//   directory_integrations (`source_provider`, `source_tenant_key`, the folded key the connection hangs under), the two
+//   connection foreign keys moved onto them, and new bodies for public.mo_di_triple_change / public.mo_dsr_pin_source.
+//   Both shapes are accepted, so an image of either side runs against a database on either side of the repair.
+const DIRECTORY_SOURCES_CATALOG_ADDITIONS = new Set([
+  '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07',
+  '848a1f016c2d3146ea6ce3c0e7aa03ca61eca54807c8753f29b169fd947e9f6a',
+])
 const DIRECTORY_SOURCES_COLUMNS = new Set([
   'directory_integrations.source_live',
+  'directory_integrations.source_provider', 'directory_integrations.source_tenant_key',
   'directory_sync_runs.source_org_id', 'directory_sync_runs.source_provider',
   'directory_sync_runs.source_tenant_key', 'directory_sync_runs.source_run_live',
 ])
@@ -296,7 +305,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (directorySources.some(section => section.length > 0)
-    && schemaDigest(directorySources) !== DIRECTORY_SOURCES_CATALOG_ADDITIONS) return undefined
+    && !DIRECTORY_SOURCES_CATALOG_ADDITIONS.has(schemaDigest(directorySources))) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }
