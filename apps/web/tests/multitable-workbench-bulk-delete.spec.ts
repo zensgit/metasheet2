@@ -204,6 +204,18 @@ describe('MultitableWorkbench bulk-delete: report actual per-record results, not
     return onBulkDelete
   }
 
+  it('ignores a stale row response from a partial bulk delete after the owner changes', async () => {
+    gridMock.deleteRecord = vi.fn(async (rid: string) => rid === 'r1')
+    const onBulkDelete = await mountAndGetBulkDelete()
+    const pending = onBulkDelete(['r1', 'r2'])
+    expect(gridMock.deleteRecord).toHaveBeenCalledTimes(2)
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    await pending
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(gridMock.reloadCurrentPage).not.toHaveBeenCalled()
+  })
+
   it('all records fail: no green toast, a red toast, and the grid reloads to reconcile', async () => {
     gridMock.deleteRecord = vi.fn().mockResolvedValue(false)
     gridMock.error.value = 'Record is locked'

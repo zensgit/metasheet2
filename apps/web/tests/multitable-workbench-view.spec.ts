@@ -714,7 +714,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       openComments: { type: Boolean, default: false },
     },
     emits: [
-      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'patch', 'open-link-picker', 'open-person-picker',
+      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'duplicate', 'patch', 'open-link-picker', 'open-person-picker',
       'comment-submit', 'comment-reply', 'comment-cancel-reply', 'update:comment-draft',
       'comment-edit', 'comment-cancel-edit',
       // Record inspector v3 (2026-09-05, PR-B1 §1.3 "Copy link"): the real inspector's copy-link icon
@@ -863,6 +863,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
           h('div', { 'data-stub-editable': 'true', contenteditable: 'true', tabindex: 0 }, 'two words'),
           h('div', { role: 'tabpanel', tabindex: 0, 'data-stub-tabpanel': 'true' }),
         ]),
+        h('button', { 'data-duplicate-record': 'true', onClick: () => this.$emit('duplicate') }),
         h(
           'button',
           {
@@ -1667,6 +1668,7 @@ function createGridMock() {
     bulkPatch: vi.fn(),
     patchBulkChanges: vi.fn(),
     createRecord: vi.fn(),
+    duplicateRecord: vi.fn(),
     deleteRecord: vi.fn(),
     mergeRemoteRecord: vi.fn().mockReturnValue(true),
     applyRemoteRecordPatch: vi.fn().mockReturnValue(true),
@@ -2246,6 +2248,32 @@ describe('MultitableWorkbench view wiring', () => {
     expect(banner?.getAttribute('data-capability-origin-source')).toBe('sheet-scope')
     expect(banner?.textContent).toContain('Restricted sheet access')
     expect(banner?.textContent).toContain('record creation, editing, deletion, field changes, and sheet access changes are limited on this sheet')
+  })
+
+  it.each(['createRecord', 'duplicateRecord'] as const)('ignores a stale row response from %s when another owner has an error', async (action) => {
+    const reply = createDeferred<string | null>()
+    gridMock[action].mockReturnValueOnce(reply.promise)
+    mountWorkbench()
+    await flushUi()
+    if (action === 'duplicateRecord') {
+      container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
+      await flushUi()
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+      try {
+        container!.querySelector<HTMLButtonElement>('[data-duplicate-record="true"]')!.click()
+      } finally {
+        confirm.mockRestore()
+      }
+    } else {
+      container!.querySelector<HTMLButtonElement>('[data-add-record="true"]')!.click()
+    }
+    expect(gridMock[action]).toHaveBeenCalledOnce()
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.error.value = 'New owner error'
+    reply.resolve(null)
+    await flushUi()
+    expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
   it('surfaces create-record validation failures from required-field sheets', async () => {
@@ -3030,6 +3058,51 @@ describe('MultitableWorkbench view wiring', () => {
         recordId: undefined,
       },
     })
+  })
+
+  it('ignores a stale row response from a forced form without a view id', async () => {
+    workbenchMock.views.value = []
+    const reply = createDeferred<{ updated: unknown[] }>()
+    workbenchMock.client.patchRecords.mockReturnValueOnce(reply.promise)
+    mountWorkbench({ viewId: '', mode: 'form', recordId: 'rec_1' })
+    await flushUi(8)
+    container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledOnce()
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.loadViewData.mockClear()
+    reply.resolve({ updated: [] })
+    await flushUi()
+    expect(gridMock.loadViewData).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['accepted', 'rejected'] as const)('ignores a stale row response after the owner changes during a form save (%s)', async (outcome) => {
+    workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+    workbenchMock.activeViewId.value = 'view_form'
+    const reply = createDeferred<{ mode: string; record: { id: string; version: number; data: object } }>()
+    workbenchMock.client.submitForm.mockReturnValueOnce(reply.promise)
+    const host = mountWorkbench({ viewId: 'view_form' })
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.submitForm).toHaveBeenCalledOnce()
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    await flushUi()
+    expect(host.workbenchRef.getEmbedHostState().busy).toBe(false)
+    container!.querySelector<HTMLButtonElement>('[data-form-dirty="true"]')!.click()
+    gridMock.loadViewData.mockClear()
+    if (outcome === 'accepted') reply.resolve({ mode: 'create', record: { id: 'old', version: 1, data: {} } })
+    else reply.reject(new Error('Old form failure'))
+    await flushUi()
+    expect(formStubSeen.record).toBeNull()
+    expect(host.workbenchRef.getEmbedHostState().blockingReason).toBe('unsaved-drafts')
+    expect(gridMock.loadViewData).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
   })
 
   it('replays the latest busy external context after form submit settles', async () => {
@@ -6580,6 +6653,38 @@ describe('MultitableWorkbench view wiring', () => {
   // `true` from before the delete, and that same plain select-record WOULD reopen it (`visible =
   // true && !!rec_2` = true) — a real explicit-open-discipline violation.
   describe('force-close watcher resets inspectorOpen when selectedRecordId is cleared out-of-band (§1.1, P3-5)', () => {
+    it('ignores a stale row response from a delete while the new owner is drafting a comment', async () => {
+      const reply = createDeferred<boolean>()
+      gridMock.deleteRecord.mockReturnValueOnce(reply.promise)
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
+      await flushUi()
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+
+      gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+      gridOptions.onRowsOwnerChanged()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-open-comments="rec_2"]')!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      reply.resolve(true)
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        container!.querySelector<HTMLButtonElement>('[data-select-record="rec_1"]')!.click()
+        expect(confirm).toHaveBeenCalledWith('Discard unsaved record changes?')
+      } finally {
+        confirm.mockRestore()
+      }
+    })
+
     it('deleting the open record closes the panel, and a later plain select-record on another row does NOT reopen it', async () => {
       gridMock.deleteRecord.mockResolvedValueOnce(true)
       mountWorkbench()

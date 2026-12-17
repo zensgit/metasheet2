@@ -1611,7 +1611,8 @@ export function useMultitableGrid(opts: {
   // Returns the NEW record id on success (客户反馈 2026-10-27: the workbench opens it, so a person does not have to
   // scroll to the bottom to find the empty row), or null with `error` set. Callers that ignore it are unchanged.
   async function createRecord(data?: Record<string, unknown>): Promise<string | null> {
-    const checkSession = captureWriteGuard()
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
     const context = resolveCreateRecordContext({
       sheetId: opts.sheetId.value,
@@ -1630,9 +1631,12 @@ export function useMultitableGrid(opts: {
         viewId: context.viewId,
         data,
       })
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       await loadViewData(page.value.offset)
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       return record?.id ?? null
     } catch (e: any) {
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       error.value = e.message ?? fallback('grid.errorCreateRecord')
       return null
     }
@@ -1643,7 +1647,8 @@ export function useMultitableGrid(opts: {
   // Returns the NEW record id on success (so the caller can open/select the clone), or null on failure with
   // `error` set; mirrors the create/delete catch shape.
   async function duplicateRecord(recordId: string): Promise<string | null> {
-    const checkSession = captureWriteGuard()
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
     const context = resolveCreateRecordContext({
       sheetId: opts.sheetId.value,
@@ -1655,16 +1660,20 @@ export function useMultitableGrid(opts: {
         sheetId: context.sheetId,
         viewId: context.viewId,
       })
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       await loadViewData(page.value.offset)
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       return record?.id ?? null
     } catch (e: any) {
+      if (!isWriteIdentityCurrent(writeIdentity)) return null
       error.value = e.message ?? fallback('grid.errorDuplicateRecord')
       return null
     }
   }
 
   async function deleteRecord(recordId: string): Promise<boolean> {
-    const checkSession = captureWriteGuard()
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     error.value = null
     const deleteActions = resolveRowActions(recordId)
     if (deleteActions?.canDelete === false) return rejectRowDelete(deleteActions.deleteBlockedReason)
@@ -1672,9 +1681,11 @@ export function useMultitableGrid(opts: {
       const row = rows.value.find((r) => r.id === recordId)
       checkSession()
       await client.deleteRecord(recordId, row?.version)
+      if (!isWriteIdentityCurrent(writeIdentity)) return false
       await loadViewData(page.value.offset)
-      return true
+      return isWriteIdentityCurrent(writeIdentity)
     } catch (e: any) {
+      if (!isWriteIdentityCurrent(writeIdentity)) return false
       error.value = e.message ?? fallback('grid.errorDeleteRecord')
       return false
     }
