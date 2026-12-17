@@ -1,5 +1,4 @@
 import { sql, type Kysely } from 'kysely'
-import { MO_A1A_UP_STATEMENTS } from './zzzz20261211120100_org_directory_sources'
 
 /**
  * MO-A1a repair (attack round 4, 2026-12-16): one directory source per organization and case-folded enterprise.
@@ -349,16 +348,186 @@ BEGIN
   END IF;
 END $$`
 
-const REPLACED = ['mo.mo_ods_note', 'mo.mo_ods_insert_guard', 'mo.mo_di_source_ensure', 'mo.mo_di_source_reclaim',
-  'mo.mo_di_sync_owner', 'mo.mo_oir_sources_guard', 'public.mo_di_triple_change', 'public.mo_dsr_pin_source'] as const
-
-/** MO-A1a's own text of a function this migration replaces, as CREATE OR REPLACE (down restores it byte for byte). */
-function a1aFunction(name: string): string {
-  const prefix = `CREATE FUNCTION ${name}(`
-  const statement = MO_A1A_UP_STATEMENTS.find(s => s.startsWith(prefix))
-  if (!statement) throw new Error(`MO-A1a has no function ${name}`)
-  return `CREATE OR REPLACE FUNCTION ${statement.slice('CREATE FUNCTION '.length)}`
-}
+// MO-A1a's own text of the eight functions `up` replaces, as CREATE OR REPLACE: `down` restores them byte for byte (the
+// fence then sees the merged shape again). Written out, not derived, so the migration judges can read every body;
+// tests/unit/org-directory-sources-case-fold.test.ts holds them equal to MO_A1A_UP_STATEMENTS.
+export const MO_A1A_RESTORED_FUNCTIONS: readonly string[] = [
+  `CREATE OR REPLACE FUNCTION mo.mo_ods_note(p_rule text, p_org text, p_provider text, p_tenant text, p_integration uuid, p_detail text)
+RETURNS void LANGUAGE sql AS $$
+  INSERT INTO public.org_directory_source_shadow_log (rule, org_id, provider, tenant_key, integration_id, detail)
+  VALUES (p_rule, p_org, p_provider, p_tenant, p_integration, p_detail) $$`,
+  `CREATE OR REPLACE FUNCTION mo.mo_ods_insert_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF btrim(NEW.tenant_key) = '' THEN
+    IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
+      RAISE EXCEPTION 'a directory source needs an enterprise key'
+        USING ERRCODE = '23514', CONSTRAINT = 'ods_empty_key';
+    END IF;
+    PERFORM mo.mo_ods_note('ods_empty_key', NEW.org_id, NEW.provider, NEW.tenant_key, NULL, 'empty enterprise key');
+  END IF;
+  IF NEW.state = 'bound' THEN
+    PERFORM mo.mo_ods_admit(NEW.id, NEW.org_id, NEW.provider, NEW.slot, NEW.tenant_claim);
+  ELSIF NEW.tenant_claim <> 0 AND mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
+    RAISE EXCEPTION 'enterprise is already bound to an organization'
+      USING ERRCODE = '23505', CONSTRAINT = 'ods_tenant_one_org';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE OR REPLACE FUNCTION mo.mo_di_source_ensure(p_org text, p_provider text, p_tenant text, p_integration uuid, p_rewrite boolean DEFAULT false)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE v_slot smallint; v_claim smallint; v_try int := 0; v_elsewhere boolean;
+BEGIN
+  -- A locking read, not EXISTS: a concurrent reclaim of this very triple is waited for, and once it commits the
+  -- row is gone and a new one is created here, so the caller's foreign key never meets a row deleted under it
+  -- (named two-session case "reclaim vs insert of the same triple").
+  PERFORM 1 FROM public.org_directory_sources
+    WHERE org_id = p_org AND provider = p_provider AND tenant_key = p_tenant FOR KEY SHARE;
+  IF FOUND THEN
+    RETURN;
+  END IF;
+  IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
+    INSERT INTO public.org_directory_sources (org_id, provider, tenant_key, state, slot, tenant_claim, created_by, updated_by)
+    VALUES (p_org, p_provider, p_tenant, 'bound', 0, 0, 'system:auto', 'system:auto')
+    ON CONFLICT ON CONSTRAINT ods_triple DO NOTHING;
+    RETURN;
+  END IF;
+  LOOP
+    v_try := v_try + 1;
+    SELECT COALESCE(MAX(slot) + 1, 0) INTO v_slot FROM public.org_directory_sources
+     WHERE org_id = p_org AND provider = p_provider;
+    SELECT COALESCE(MAX(tenant_claim) + 1, 0) INTO v_claim FROM public.org_directory_sources
+     WHERE lower(provider) = lower(p_provider) AND lower(tenant_key) = lower(p_tenant);
+    BEGIN
+      INSERT INTO public.org_directory_sources (org_id, provider, tenant_key, state, slot, tenant_claim, created_by, updated_by)
+      VALUES (p_org, p_provider, p_tenant, 'bound', v_slot, v_claim, 'system:auto', 'system:auto');
+      EXIT;
+    EXCEPTION WHEN unique_violation THEN
+      IF EXISTS (SELECT 1 FROM public.org_directory_sources
+                  WHERE org_id = p_org AND provider = p_provider AND tenant_key = p_tenant) THEN
+        RETURN;
+      END IF;
+      IF v_try >= 5 THEN RAISE; END IF;
+    END;
+  END LOOP;
+  v_elsewhere := v_claim > 0 AND EXISTS (SELECT 1 FROM public.org_directory_sources
+     WHERE lower(provider) = lower(p_provider) AND lower(tenant_key) = lower(p_tenant)
+       AND org_id <> p_org AND tenant_claim < v_claim);
+  IF v_slot > 0 AND (NOT p_rewrite OR EXISTS (SELECT 1 FROM public.org_directory_sources
+       WHERE org_id = p_org AND provider = p_provider AND slot IS NOT NULL AND lower(tenant_key) <> lower(p_tenant))) THEN
+    PERFORM mo.mo_ods_note('ods_one_live_source', p_org, p_provider, p_tenant, p_integration, 'slot ' || v_slot);
+  END IF;
+  IF v_elsewhere THEN
+    PERFORM mo.mo_ods_note('ods_tenant_one_org', p_org, p_provider, p_tenant, p_integration, 'claim ' || v_claim);
+  ELSIF v_claim > 0 AND v_slot = 0 AND NOT p_rewrite THEN
+    PERFORM mo.mo_ods_note('ods_tenant_claim', p_org, p_provider, p_tenant, p_integration, 'claim ' || v_claim || ', same organization');
+  END IF;
+END $$`,
+  `CREATE OR REPLACE FUNCTION mo.mo_di_source_reclaim(p_org text, p_provider text, p_tenant text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM public.org_directory_sources s
+   WHERE s.org_id = p_org AND s.provider = p_provider AND s.tenant_key = p_tenant
+     AND s.state = 'bound' AND s.first_synced_at IS NULL AND s.provider <> 'local'
+     AND NOT EXISTS (SELECT 1 FROM public.directory_integrations i
+                      WHERE i.org_id = p_org AND i.provider = p_provider AND i.corp_id = p_tenant)
+     AND NOT EXISTS (SELECT 1 FROM public.directory_sync_runs r
+                      WHERE r.source_org_id = p_org AND r.source_provider = p_provider
+                        AND r.source_tenant_key = p_tenant AND r.source_run_live);
+EXCEPTION WHEN foreign_key_violation THEN
+  -- A connection of the same triple committed while this delete waited on its lock: the source is in use again
+  -- and stays. Reclaiming is housekeeping; it never fails the delete that triggered it.
+  NULL;
+END $$`,
+  `CREATE OR REPLACE FUNCTION mo.mo_di_sync_owner(p_id uuid, p_org text, p_provider text, p_tenant text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE public.org_directory_sources SET claim_seq = claim_seq + 1
+   WHERE org_id = p_org AND provider = p_provider AND tenant_key = p_tenant;
+  IF EXISTS (SELECT 1 FROM public.directory_integrations j
+              WHERE j.org_id = p_org AND j.provider = p_provider AND j.corp_id = p_tenant AND j.id <> p_id
+                AND (j.sync_enabled OR EXISTS (SELECT 1 FROM public.directory_accounts a WHERE a.integration_id = j.id))) THEN
+    IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
+      RAISE EXCEPTION 'another connection of this enterprise already syncs or owns its accounts'
+        USING ERRCODE = '23505', CONSTRAINT = 'di_one_sync_connection';
+    END IF;
+    PERFORM mo.mo_ods_note('di_one_sync_connection', p_org, p_provider, p_tenant, p_id, 'sync enabled');
+  END IF;
+END $$`,
+  `CREATE OR REPLACE FUNCTION mo.mo_oir_sources_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT (OLD.mode = 'shadow' AND NEW.mode = 'enforcing') THEN RETURN NEW; END IF;
+  IF EXISTS (SELECT 1 FROM public.org_directory_sources s
+              WHERE EXISTS (SELECT 1 FROM public.org_directory_sources o
+                             WHERE lower(o.provider) = lower(s.provider) AND lower(o.tenant_key) = lower(s.tenant_key)
+                               AND o.org_id <> s.org_id AND o.tenant_claim < s.tenant_claim)) THEN
+    RAISE EXCEPTION 'an enterprise is bound in more than one organization'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_sources_tenant_conflict';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.org_directory_sources WHERE btrim(tenant_key) = '') THEN
+    RAISE EXCEPTION 'a directory source has an empty enterprise key'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_sources_empty_key';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.directory_integrations WHERE sync_enabled
+              GROUP BY org_id, provider, corp_id HAVING count(*) > 1) THEN
+    RAISE EXCEPTION 'an enterprise has more than one sync-enabled connection'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_sources_sync_split';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.directory_integrations j
+              WHERE EXISTS (SELECT 1 FROM public.directory_accounts a WHERE a.integration_id = j.id)
+                AND EXISTS (SELECT 1 FROM public.directory_integrations k
+                             WHERE k.org_id = j.org_id AND k.provider = j.provider AND k.corp_id = j.corp_id
+                               AND k.id <> j.id
+                               AND (k.sync_enabled
+                                    OR EXISTS (SELECT 1 FROM public.directory_accounts b WHERE b.integration_id = k.id)))) THEN
+    RAISE EXCEPTION 'the accounts of an enterprise are not all owned by its one sync connection'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_sources_owner_split';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE OR REPLACE FUNCTION public.mo_di_triple_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.org_id IS NOT DISTINCT FROM OLD.org_id AND NEW.provider IS NOT DISTINCT FROM OLD.provider
+     AND NEW.corp_id IS NOT DISTINCT FROM OLD.corp_id THEN
+    RETURN NULL;
+  END IF;
+  IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
+    RAISE EXCEPTION 'directory integration source triple is immutable'
+      USING ERRCODE = '23514', CONSTRAINT = 'di_triple_immutable';
+  END IF;
+  -- Reclaim the old triple first, so a repaired connection takes the slot it frees instead of the next one.
+  PERFORM mo.mo_di_source_reclaim(OLD.org_id, OLD.provider, OLD.corp_id);
+  PERFORM mo.mo_di_source_ensure(NEW.org_id, NEW.provider, NEW.corp_id, NEW.id, true);
+  PERFORM mo.mo_ods_note('di_triple_immutable', NEW.org_id, NEW.provider, NEW.corp_id, NEW.id, 'rewritten in place');
+  IF NEW.sync_enabled THEN
+    PERFORM mo.mo_di_sync_owner(NEW.id, NEW.org_id, NEW.provider, NEW.corp_id);
+  END IF;
+  RETURN NULL;
+END $$`,
+  `CREATE OR REPLACE FUNCTION public.mo_dsr_pin_source() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v record;
+BEGIN
+  SELECT i.org_id, i.provider, i.corp_id INTO v
+    FROM public.directory_integrations i WHERE i.id = NEW.integration_id FOR SHARE;
+  IF NOT FOUND THEN RETURN NEW; END IF;
+  NEW.source_org_id := v.org_id;
+  NEW.source_provider := v.provider;
+  NEW.source_tenant_key := v.corp_id;
+  IF NEW.status IS DISTINCT FROM 'running' THEN RETURN NEW; END IF;
+  UPDATE public.org_directory_sources SET claim_seq = claim_seq + 1
+   WHERE org_id = v.org_id AND provider = v.provider AND tenant_key = v.corp_id;
+  IF EXISTS (SELECT 1 FROM public.directory_integrations j
+              WHERE j.org_id = v.org_id AND j.provider = v.provider AND j.corp_id = v.corp_id
+                AND j.id <> NEW.integration_id
+                AND (EXISTS (SELECT 1 FROM public.directory_accounts a WHERE a.integration_id = j.id)
+                     OR EXISTS (SELECT 1 FROM public.directory_sync_runs r
+                                 WHERE r.integration_id = j.id AND r.status = 'running'))) THEN
+    IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
+      RAISE EXCEPTION 'another connection of this enterprise owns its accounts or is syncing'
+        USING ERRCODE = '23505', CONSTRAINT = 'ods_one_sync_connection';
+    END IF;
+    PERFORM mo.mo_ods_note('ods_one_sync_connection', v.org_id, v.provider, v.corp_id, NEW.integration_id, 'run claimed');
+  END IF;
+  RETURN NEW;
+END $$`,
+]
 
 const DOWN: readonly string[] = [
   FOLD_LOCK,
@@ -373,7 +542,7 @@ const DOWN: readonly string[] = [
       REFERENCES org_directory_sources (org_id, provider, tenant_key) ON UPDATE NO ACTION ON DELETE NO ACTION,
     ADD CONSTRAINT di_source_live_fk FOREIGN KEY (org_id, provider, corp_id, source_live)
       REFERENCES org_directory_sources (org_id, provider, tenant_key, accepts_live) ON UPDATE NO ACTION ON DELETE NO ACTION`,
-  ...REPLACED.map(a1aFunction),
+  ...MO_A1A_RESTORED_FUNCTIONS,
 ]
 
 /** The `up` statements in order (tests replay them). */
