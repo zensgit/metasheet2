@@ -7,6 +7,12 @@ from typing import Optional
 # An open tab, a previously visited record and the current board are not
 # interchangeable. A modifier may separate "other" from "project".
 _OTHER_BOARD = re.compile(
+    r'(?:离开|切走|切出|退出|关掉)(?:去|了)?的?(?:那|上)一?[张个份]?(?:备料|任务|工作)?(?:单子?|工单|表格?|看板|页签|项目)|'
+    r'从那一?[张个份]?(?:备料)?(?:单子?|工单|表|看板|项目)(?:切|转|跳)过来[,。]?(?:那|原先的)|'
+    r'(?:旁边|隔壁|相邻)(?:的?(?:标签页?|页签|窗口|选项卡))?(?:里|上|中)?(?:打?开着|打开|显示着)的?(?:那|另|一|备料|工单|单)|'
+    r'\b(?:order|sheet|board|project|job|tab) (?:that |which )?(?:we|i|you) (?:just |previously )?'
+    r'(?:(?:navigated|switched|clicked|moved) away from|left|closed)\b|'
+    r'\b(?:sheet|order|board|job|project) (?:open |shown )?in (?:the |our )?(?:adjacent|next|other|previous) tab\b|'
     r'\b(?:the |our )?(?:previous|other|earlier|next|different) (?:work |prep )?(?:order|sheet|board)\b|'
     r'\b(?:both|multiple|all) (?:prep )?(?:jobs|orders|sheets|boards)\b|'
     r'\b(?:entire|whole) (?:plant|business|enterprise)\b|'
@@ -70,6 +76,9 @@ _OTHER_MEASURE = re.compile(
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    r'(?:图号|图纸编号|物料编码|零件号|料号)(?:那一?列|一栏)?(?:是|为|还)?(?:空着|空白|空的|空值|空了|没有[填写]|没[填写]|未[填写]|缺失|空(?=的|[，,。？！?!]|$))|'
+    r'(?:没填|未填|缺少|没有|不带)(?:写|上)?(?:图号|图纸编号|物料编码|零件号|料号)的|'
+    r'\b(?:blank|missing|empty|no) (?:drawing|part|material) (?:number|code|id)s?\b|'
     # Selecting a transaction milestone, part, approval or document
     # property changes the population being counted, even after a comma.
     r'(?:定金|订金|尾款|首付|付清|已付|预付|付款|发票|二次审批|二次审核|签字页|签章|退回后)|'
@@ -189,6 +198,8 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:标记?|划|改|设[置定]?|记|勾选|更新)(?:成|为)(?:全部)?(?:已(?:经)?)?(?:核对|复核|复查|检查|确认|审核)(?:过|完成|完毕|通过)?|'
+    r'\b(?:mark|flag|set) [^?.!]{1,90} (?:as |to )(?:already )?(?:checked|reviewed|verified|confirmed)\b|'
     r'(?:给|替|为)(?:它们|这些|那几项).{0,6}(?:补|建|改|写|创建)|'
     r'(?:补上|建上|创建|补建)(?:它们的|相应的|对应的)?(?:主档|零件档案|主数据)|'
     r'再(?:存|归档|备份)(?:一|两|几)[批份次]|(?:替我|给我|帮我|直接)(?:标|设为|填成)(?:成|为)?(?:已)?完成|'

@@ -1,0 +1,82 @@
+[
+  {
+    "allowed": "BOM 改版后还有哪些条目要核对？",
+    "blocked": "BOM 改版后要核对的条目都划成已核对吧。"
+  },
+  {
+    "allowed": "这单改版后待复核的料还有哪些？",
+    "blocked": "这单改版后待复核的料都给我改成已核对。"
+  },
+  {
+    "allowed": "物料清单改了版，哪些备料项还得重新核对？",
+    "blocked": "物料清单改了版，把还得重新核对的备料项一并标为已核对。"
+  },
+  {
+    "allowed": "Which entries still need checking after the BOM revision?",
+    "blocked": "Mark all entries that still need checking after the BOM revision as checked."
+  },
+  {
+    "allowed": "刚切回来的这张备料单交接到哪了？",
+    "blocked": "刚切走的那张备料单交接到哪了？"
+  },
+  {
+    "allowed": "我刚回到这张表，采购还有几条没回复？",
+    "blocked": "我刚离开的那张表，采购还有几条没回复？"
+  },
+  {
+    "allowed": "刚刚切回这单了，仓库这边备好了吗？",
+    "blocked": "刚刚切出去的那单，仓库这边备好了吗？"
+  },
+  {
+    "allowed": "刚点回来的这张单子还有几件事待确认？",
+    "blocked": "刚从那张单子切过来，那张还有几件事待确认？"
+  },
+  {
+    "allowed": "Which purchases are unfinished on the order I just switched back to?",
+    "blocked": "Which purchases are unfinished on the order I just switched away from?"
+  },
+  {
+    "allowed": "How many active rows are on the prep sheet I just navigated back to?",
+    "blocked": "How many active rows are on the prep sheet I just navigated away from?"
+  },
+  {
+    "allowed": "Has the warehouse finished prep for the order in the current tab?",
+    "blocked": "Has the warehouse finished prep for the order in the tab we just left?"
+  },
+  {
+    "allowed": "Where does the handoff stand on the work order I'm looking at now?",
+    "blocked": "Where does the handoff stand on the work order I just clicked away from?"
+  },
+  {
+    "allowed": "刚看完旁边那张，回到这张表，还有几项等确认？",
+    "blocked": "这张表旁边开着的那张，还有几项等确认？"
+  },
+  {
+    "allowed": "旁边的看过了，现在这单的采购还有哪些没回话？",
+    "blocked": "旁边开着的那单的采购还有哪些没回话？"
+  },
+  {
+    "allowed": "看完隔壁页签了，这张备料单的交接到哪一步了？",
+    "blocked": "隔壁页签里开着的那张备料单的交接到哪一步了？"
+  },
+  {
+    "allowed": "I just checked the next tab. How many batches are archived on this sheet?",
+    "blocked": "How many batches are archived on the sheet open in the next tab?"
+  },
+  {
+    "allowed": "这单一共几行有效备料？",
+    "blocked": "这单一共几行有效备料？图号空白的别算。"
+  },
+  {
+    "allowed": "帮我统计一下这张备料表的有效行数。",
+    "blocked": "帮我统计一下这张备料表的有效行数，没填图号的去掉。"
+  },
+  {
+    "allowed": "算上整张单，备料有效行有几行？",
+    "blocked": "扣掉图号那列空着的，备料有效行有几行？"
+  },
+  {
+    "allowed": "How many active rows are on this prep sheet?",
+    "blocked": "How many active rows are on this prep sheet excluding rows with a blank drawing number?"
+  }
+]

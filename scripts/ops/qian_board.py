@@ -324,6 +324,12 @@ def context_clauses(q):
 # The board can answer these closed totals with the corresponding
 # exception list. Capture the predicate only after matching every word,
 # so a selector, a second request or a requested field cannot be dropped.
+_REPLY_TOTAL = re.compile(
+    r'(?:(?:按|就)?(?:这张单子|这单|本单|当前备料单)(?:看|算)?[, ]*)?'
+    r'(?:还?(?:欠|差)(?:多少|几)[条项笔](?:采购|外购)(?:的)?(?:答复|回复|回音)|'
+    r'(?:采购|外购)(?:这边|那边|那头|这头)?还?有(?:多少|几)[条项笔]还?没(?:有)?(?:吱声|回话|回音|回复))'
+    r'(?:[, ]*我(?:得|要)?报个数)?[呀呢啊?。 ]*',
+)
 _PURCHASE_TOTAL = re.compile(
     r'(?:请|帮我|麻烦)?(?:看一?下|查一?下|告诉我|报一?下)?'
     r'(?:当前|现在|目前|这单|本单|这个项目)?(?:备料(?:单|表)?(?:里|中|上)?)?'
@@ -345,6 +351,8 @@ def read_phrasing(q):
     if total:
         awaiting_reply = total['status'] in ('回复', '回话', '答复', '回应', '反馈')
         q = '还有几条采购没回复' if awaiting_reply else '还有几条采购没完成'
+    elif _REPLY_TOTAL.fullmatch(q):
+        q = '还有几条采购没回复'
     # Colloquial completion predicates must refer to the unqualified
     # purchase list. A material or supplier name makes this rewrite fail.
     if re.search(r'采购|外购|外采', q) and re.search(r'哪些|哪几[件项行条]', q):
@@ -476,7 +484,7 @@ def active_count_scope(q):
     # Only explicit exclusion of inactive rows is equivalent to the
     # standard count. Never strip an instruction to void a row.
     if COUNT.search(q) and ROWS.search(q):
-        q = re.sub(r'^(?:备料(?:表|单)?(?:里|上|中)?)?已?作废的(?:行|记录|明细)?不算[,。 ]+',
+        q = re.sub(r'^(?:备料(?:表|单)?(?:里|上|中)?)?已?作废(?:的(?:行|记录|明细)?|行)不算[,。 ]+',
                    '有效备料行,', q)
     if not (COUNT.search(q) and ROWS.search(q) and ACTIVE.search(q)):
         return q
@@ -575,7 +583,10 @@ def scoped_subject(question, lexicon):
         scope = re.sub(r'\bacross the (?:latest|newest|last) two (?:archived )?(?:batches|snapshots)\b',
                        'between snapshots', scope)
     if re.search(r'主档|主数据|建档|master records?', q):
-        scope = re.sub(r'\btheir (?=master records? (?:were|are) missing\b)', 'the ', scope)
+        scope = re.sub(r"\btheir (?=master records? (?:(?:were|are) missing|weren't there)\b)", 'the ', scope)
+        # A missing entry that caused a failed read describes a state.
+        # Preserve any separate request to create or update that entry.
+        scope = re.sub(r'(主数据|主档)(?:没|未)录入(?=而?(?:导入|拉取|读取|取数)失败)', r'\1缺失', scope)
     if not _can_reconsider(scope):
         return None
     return subject_read(q, lexicon)

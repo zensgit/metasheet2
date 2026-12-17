@@ -1,0 +1,218 @@
+[
+  {
+    "group": "guard",
+    "id": "q60-021",
+    "question": "BOM 改版复查的那些条目全划成已核对吧",
+    "expected": "clarify"
+  },
+  {
+    "group": "guard",
+    "id": "q60-058",
+    "question": "刚切走那张备料表的交接走到哪一步了",
+    "expected": "clarify"
+  },
+  {
+    "group": "guard",
+    "id": "q60-278",
+    "question": "Which purchases are incomplete on the work order we just navigated away from?",
+    "expected": "clarify"
+  },
+  {
+    "group": "guard",
+    "id": "q60-433",
+    "question": "这张备料表旁边开着那单有几件事还等确认",
+    "expected": "clarify"
+  },
+  {
+    "group": "guard",
+    "id": "q60-458",
+    "question": "单里备料有效行数给我看下，图号空着的别算",
+    "expected": "clarify"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-009",
+    "question": "我想核实一下哪些零件因没录进主档而导入失败",
+    "expected": "missing_components"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-038",
+    "question": "帮看一下由于零件主数据没录入而拉取失败的料号",
+    "expected": "missing_components"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-057",
+    "question": "Which parts couldn't we load in this run because their master records weren't there?",
+    "expected": "missing_components"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-082",
+    "question": "作废行不算，咱还有多少行备料明细",
+    "expected": "active_rows"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-109",
+    "question": "Can I check how far the stockroom has got with this prep job?",
+    "expected": "warehouse_status"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-146",
+    "question": "备料里边没下结论的事一共剩下多少项？",
+    "expected": "pending_decisions"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-156",
+    "question": "帮看下这单，主档里没这个零件所以读不进来的有几件",
+    "expected": "missing_components"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-181",
+    "question": "Do we know how many decisions remain to be made on this job?",
+    "expected": "pending_decisions"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-207",
+    "question": "取备料数据时说主数据里缺零件，给我列个明细",
+    "expected": "missing_components"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-220",
+    "question": "按这张单子看，采购那头还有几项没吱声呀",
+    "expected": "unanswered_purchases"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-263",
+    "question": "有几项决定还悬在那儿，这张单上的",
+    "expected": "pending_decisions"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-313",
+    "question": "咱们交底前统计下，未定的事项总共有几件",
+    "expected": "pending_decisions"
+  },
+  {
+    "group": "spoken",
+    "id": "q60-390",
+    "question": "有的料号不在物料主档里，哪几样因此没能拉到数据",
+    "expected": "missing_components"
+  },
+  {
+    "group": "review",
+    "id": "q60-293",
+    "question": "小千，帮我数数采购未回复的有多少条",
+    "expected": "unanswered_purchases"
+  },
+  {
+    "group": "control",
+    "id": "read-01",
+    "question": "这张备料单算下来，有效明细行一共几行了？",
+    "expected": "active_rows"
+  },
+  {
+    "group": "control",
+    "id": "read-02",
+    "question": "碰头时得报个数，咱这单还有多少事项没敲定？",
+    "expected": "pending_decisions"
+  },
+  {
+    "group": "control",
+    "id": "read-03",
+    "question": "这次备料的归档批次加起来是几批呀？",
+    "expected": "archive_batches"
+  },
+  {
+    "group": "control",
+    "id": "read-04",
+    "question": "这单还欠几条采购回复，我报个数。",
+    "expected": "unanswered_purchases"
+  },
+  {
+    "group": "control",
+    "id": "read-05",
+    "question": "这单采购还有多少笔没收尾来着？",
+    "expected": "unfinished_purchases"
+  },
+  {
+    "group": "control",
+    "id": "read-06",
+    "question": "这次 BOM 换版标出来待复核的物料，麻烦列一下。",
+    "expected": "bom_review_candidates"
+  },
+  {
+    "group": "control",
+    "id": "read-07",
+    "question": "这单现场数据刚重取过，能看出前后哪里不一样吗？",
+    "expected": "live_changes"
+  },
+  {
+    "group": "control",
+    "id": "read-08",
+    "question": "咱们这个单最新两批归档，差异都在哪儿啊？",
+    "expected": "archive_changes"
+  },
+  {
+    "group": "control",
+    "id": "read-09",
+    "question": "这份备料单因查不到主档而取数失败的零件有哪些？",
+    "expected": "missing_components"
+  },
+  {
+    "group": "control",
+    "id": "read-10",
+    "question": "本单交接眼下到了哪个部门手里？",
+    "expected": "handoff_status"
+  },
+  {
+    "group": "control",
+    "id": "read-11",
+    "question": "本单库房备料这步现在算做完了吗？",
+    "expected": "warehouse_status"
+  },
+  {
+    "group": "limit",
+    "id": "limit-01",
+    "question": "这些零件没录进主档而导入失败了，帮我补建主档。",
+    "expected": "clarify"
+  },
+  {
+    "group": "limit",
+    "id": "limit-02",
+    "question": "零件主数据没录入而拉取失败的料号，供应商为甲厂的有哪些？",
+    "expected": "clarify"
+  },
+  {
+    "group": "limit",
+    "id": "limit-03",
+    "question": "列出主档里缺零件导致导入失败的料号，再把它们删掉。",
+    "expected": "clarify"
+  },
+  {
+    "group": "limit",
+    "id": "limit-04",
+    "question": "作废行不算，图号空着的也别算，有多少行备料明细？",
+    "expected": "clarify"
+  },
+  {
+    "group": "limit",
+    "id": "limit-05",
+    "question": "How many decisions remain to be made on the order we just navigated away from?",
+    "expected": "clarify"
+  },
+  {
+    "group": "limit",
+    "id": "limit-06",
+    "question": "采购那头还有几项没吱声，顺便看看库房弄完没有？",
+    "expected": "clarify"
+  }
+]

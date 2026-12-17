@@ -813,18 +813,22 @@ _READ_CUE = _either(_ITEM_ASK, _STATUS_ASK, _LIST, _COUNT_ASK, term(
 ))
 _SUBJECT = {
     'active_rows': (_ACTIVE, c.ROWS, _COUNT_ASK),
-    'pending_decisions': (_either(_DECISION, _DECISION_QUEUE, term(r'定主意|敲定|没定', r'settle|settled')),
-                          _either(_UNDECIDED, term(r'得有人|还要|要有人', r'yet to')), _COUNT_ASK),
+    'pending_decisions': (_either(_DECISION, _DECISION_QUEUE, term(
+        r'定主意|敲定|没定|没下结论|未定的?事项', r'settle|settled')),
+        _either(_UNDECIDED, term(r'得有人|还要|要有人|还悬在', r'yet to|remain to be made')), _COUNT_ASK),
     'archive_batches': (_ARCHIVE, _COUNT_ASK),
     'archive_changes': (_ARCHIVE, _either(_DIFF_ASK, _IMPACT, term(r'出入', r"don’t match|don't match"))),
     'live_changes': (c.LIVE, _either(_DIFF_ASK, _IMPACT, term(r'动到', r"differs?|differed"))),
     'bom_review_candidates': (_BOM, _REVISIT),
     'missing_components': (_PART_OBJECT, _MASTER,
-                           _either(_LOOKUP, term(r'拉资料|抓资料|取资料', r'fetching|pull|lookup')),
-                           _either(_GAP, term(r'查不着|没查着|没在|没查到|没对上|没有匹配|没这号|主数据缺',
-                                             r"no match|not found|don't exist|didn't exist"))),
+                           _either(_LOOKUP, term(r'拉资料|抓资料|取资料|(?:导入|拉取)失败|读不进来', r'fetching|pull|lookup')),
+                           _either(_GAP, term(
+                               r'查不着|没查着|没在|没查到|没对上|没有匹配|没这号|主数据里?缺|'
+                               r'(?:没|未)录[进入](?:主档|主数据)|(?:主档|主数据)(?:没|未)录入|不在(?:物料|零件)?主档',
+                               r"no match|not found|don't exist|didn't exist|master records? weren't there"))),
     'handoff_status': (_HANDOFF, _either(_ASSIGNMENT, _OWNER, _STATUS_ASK)),
-    'warehouse_status': (c.WAREHOUSE, _either(_PROGRESS, term(r'备妥|备好|完了|做完没', r'finished|ready|complete'))),
+    'warehouse_status': (c.WAREHOUSE, _either(_PROGRESS, term(
+        r'备妥|备好|完了|做完没', r'finished|ready|complete|how far (?:the )?(?:stockroom|warehouse) has got'))),
     'unanswered_purchases': (_BUYER, _REPLY, _REPLY_GAP),
     'unfinished_purchases': _ROLES['unfinished_purchases'][:3],
 }
