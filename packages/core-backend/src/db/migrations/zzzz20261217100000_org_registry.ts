@@ -1,0 +1,509 @@
+import { sql, type Kysely } from 'kysely'
+import { ORGANIZATION_ID_COLUMNS } from '../../org/organization-id-columns'
+
+/**
+ * MO-A2a (ADR v5 B.1, without the home organization of MO-A3a; appendix X.8 E5): the organization registry, the
+ * organization column pattern, the evidence ledger, the isolation switch guard and the latch — all in shadow mode.
+ *
+ * - Switch rows `registry = open`, `single_home = shadow`, `isolation = shadow`, `multi_org_data = absent`.
+ * - `orgs`, backfilled from every organization-id column of the reference manifest (MO-S2b) that exists: an id that
+ *   only a business table carries is registered too. Ids are measured, never refused: a malformed id or two ids that
+ *   differ only by letter case are registered and counted, and they block closing the registry instead.
+ * - Memberships (`user_orgs`) and connections (`directory_integrations`) register an unknown organization as `auto`
+ *   while the registry is open and refuse it once it is closed; rows for a closed organization are refused. Foreign
+ *   keys from both tables and from `org_directory_sources` to `orgs`.
+ * - `org_scoped_tables`, `mo_org_fill`, `mo_org_immutable` and `mo_org_open` are the shared pieces later slices attach
+ *   to their tables; the evidence ledger and its verdict view; the isolation switch guard (registry closed, the two
+ *   rules it stands on enforcing, every scoped table clean, every verdict settled and materialized — E5) and the latch.
+ *
+ * Today's legal writes are unchanged: nothing is refused except rows written for a closed organization, and no
+ * organization can be closed yet (MO-A2b).
+ *
+ * Placement (B.0, authorization operation fence): `mo_org_autoregister` is attached to the fenced
+ * `directory_integrations`, so it lives in `public` and, with `di_org_register` and `di_org_fk`, is this slice's fence
+ * addition (src/admin/authorization-operation-fence.ts). Every other new function lives in schema `mo` and is called
+ * schema-qualified. Errors carry fixed SQLSTATEs and constraint names; services map the `constraint` field only.
+ */
+
+const RULES = ['registry', 'single_home', 'isolation', 'multi_org_data'] as const
+
+function organizationColumnsArray(): string {
+  for (const column of ORGANIZATION_ID_COLUMNS) {
+    if (!/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(column)) throw new Error(`MO-A2a: unexpected organization column ${column}`)
+  }
+  return `ARRAY[${ORGANIZATION_ID_COLUMNS.map(column => `'${column}'`).join(', ')}]::text[]`
+}
+
+const UP: readonly string[] = [
+  `INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES
+    ('registry', 'open', 'migration:mo-a2a'), ('single_home', 'shadow', 'migration:mo-a2a'),
+    ('isolation', 'shadow', 'migration:mo-a2a'), ('multi_org_data', 'absent', 'migration:mo-a2a')`,
+
+  // ---- the registry -------------------------------------------------------------------------------------------
+  `CREATE TABLE orgs (
+    org_id      text PRIMARY KEY,
+    origin      text NOT NULL,
+    status      text NOT NULL DEFAULT 'active',
+    ci_rank     smallint NOT NULL DEFAULT 0,
+    shape_ok    boolean GENERATED ALWAYS AS
+                (org_id = btrim(org_id) AND org_id <> '' AND char_length(org_id) <= 512) STORED,
+    created_by  text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    closed_at   timestamptz,
+    CONSTRAINT orgs_origin_chk CHECK (origin IN ('backfill', 'auto', 'api')),
+    CONSTRAINT orgs_status_chk CHECK (status IN ('active', 'suspended', 'closed')),
+    CONSTRAINT orgs_closed_shape CHECK ((status = 'closed') = (closed_at IS NOT NULL)),
+    CONSTRAINT orgs_default_open CHECK (org_id <> 'default' OR status = 'active'),
+    CONSTRAINT orgs_ci_rank_chk CHECK (ci_rank >= 0),
+    -- ids created through the API are held to the strict shape; ids that already exist are only measured
+    CONSTRAINT orgs_api_shape CHECK (origin <> 'api'
+      OR (org_id ~ '^[!-~]+$' AND char_length(org_id) <= 64 AND ci_rank = 0))
+  )`,
+  `CREATE UNIQUE INDEX orgs_id_ci ON orgs (lower(org_id), ci_rank)`,
+
+  // A new organization is born only under enforced isolation (see the latch below), and starts active.
+  `CREATE FUNCTION mo.mo_orgs_insert_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.status <> 'active' THEN
+    RAISE EXCEPTION 'an organization starts active' USING ERRCODE = '23514', CONSTRAINT = 'orgs_insert_active';
+  END IF;
+  IF NEW.origin = 'api' AND mo.mo_rule_mode('isolation') <> 'enforcing' THEN
+    RAISE EXCEPTION 'an organization can be created only while isolation is enforced'
+      USING ERRCODE = '23514', CONSTRAINT = 'orgs_api_needs_isolation';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER orgs_insert_guard BEFORE INSERT ON orgs FOR EACH ROW EXECUTE FUNCTION mo.mo_orgs_insert_guard()`,
+
+  `CREATE FUNCTION mo.mo_orgs_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.origin IS DISTINCT FROM OLD.origin THEN
+    RAISE EXCEPTION 'org id and origin are immutable'
+      USING ERRCODE = '23514', CONSTRAINT = 'orgs_identity_immutable';
+  END IF;
+  IF OLD.status = 'closed' AND NEW.status <> 'closed' THEN
+    RAISE EXCEPTION 'a closed org cannot be reopened'
+      USING ERRCODE = '23514', CONSTRAINT = 'orgs_closed_final';
+  END IF;
+  IF NEW.ci_rank IS DISTINCT FROM OLD.ci_rank AND NEW.ci_rank <> 0 THEN
+    RAISE EXCEPTION 'a case rank can only be normalised to zero'
+      USING ERRCODE = '23514', CONSTRAINT = 'orgs_ci_rank_fixed';
+  END IF;
+  -- closing: the directory must be detached first, so that no sync keeps writing members of a closed organization
+  IF NEW.status = 'closed' AND OLD.status <> 'closed' AND EXISTS (
+       SELECT 1 FROM public.org_directory_sources s
+        WHERE s.org_id = OLD.org_id AND s.accepts_live AND s.provider <> 'local') THEN
+    RAISE EXCEPTION 'the organization still has a bound directory source'
+      USING ERRCODE = '23514', CONSTRAINT = 'orgs_close_sources_bound';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER orgs_guard BEFORE UPDATE ON orgs FOR EACH ROW EXECUTE FUNCTION mo.mo_orgs_guard()`,
+
+  // A stray id may be removed while isolation is still in shadow and nothing references it; never afterwards,
+  // and never a closed one (delete-and-insert would reopen it).
+  `CREATE FUNCTION mo.mo_orgs_no_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.org_id = 'default' OR OLD.status <> 'active' OR mo.mo_rule_mode('isolation') = 'enforcing' THEN
+    RAISE EXCEPTION 'an organization cannot be deleted'
+      USING ERRCODE = '23514', CONSTRAINT = 'orgs_no_delete';
+  END IF;
+  RETURN OLD;
+END $$`,
+  `CREATE TRIGGER orgs_no_delete BEFORE DELETE ON orgs FOR EACH ROW EXECUTE FUNCTION mo.mo_orgs_no_delete()`,
+  `CREATE TRIGGER orgs_no_truncate BEFORE TRUNCATE ON orgs FOR EACH STATEMENT EXECUTE FUNCTION mo.mo_refuse_row_removal()`,
+
+  // The latch: set the first time isolation is enforced while the registry holds more than one organization,
+  // whatever their origin or status. From then on no rule returns to shadow (mo_oir_guard, MO-A1a) and no
+  // organization row can be removed.
+  `CREATE FUNCTION mo.mo_latch_if_multi_org() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT count(*) FROM (SELECT 1 FROM public.orgs LIMIT 2) x) >= 2 THEN
+    UPDATE public.org_isolation_rules SET mode = 'latched', changed_by = 'system:latch'
+     WHERE rule = 'multi_org_data' AND mode = 'absent';
+  END IF;
+END $$`,
+  `CREATE FUNCTION mo.mo_orgs_latch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF mo.mo_rule_mode('isolation') = 'enforcing' THEN PERFORM mo.mo_latch_if_multi_org(); END IF;
+  RETURN NULL;
+END $$`,
+  `CREATE TRIGGER orgs_latch AFTER INSERT ON orgs FOR EACH ROW EXECUTE FUNCTION mo.mo_orgs_latch()`,
+
+  // ---- backfill: every organization-id column named in the reference manifest -----------------------------------
+  // Hold the writers that can bring an organization id of their own still until the foreign keys below exist: a
+  // membership or connection an older image writes meanwhile waits, then meets the registration triggers.
+  `LOCK TABLE user_orgs, directory_integrations, org_directory_sources IN SHARE ROW EXCLUSIVE MODE`,
+  `INSERT INTO orgs (org_id, origin, created_by) VALUES ('default', 'backfill', 'migration:backfill')`,
+  // Columns the manifest names but this database does not have (a plugin's table that was never created, a table a
+  // later migration adds) are skipped. Ids that differ only by letter case are numbered in "C" order, 'default' first.
+  `DO $$
+DECLARE v_union text;
+BEGIN
+  SELECT string_agg(format('SELECT %I::text AS org_id FROM public.%I', a.attname, c.relname), ' UNION ' ORDER BY m.name)
+    INTO v_union
+    FROM unnest(${organizationColumnsArray()}) AS m(name)
+    JOIN pg_catalog.pg_class c ON c.relname = split_part(m.name, '.', 1) AND c.relkind IN ('r', 'p')
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+    JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = split_part(m.name, '.', 2)
+                                  AND a.attnum > 0 AND NOT a.attisdropped;
+  IF v_union IS NULL THEN RETURN; END IF;
+  EXECUTE format($q$INSERT INTO public.orgs (org_id, origin, ci_rank, created_by)
+    SELECT x.org_id, 'backfill',
+           (row_number() OVER (PARTITION BY lower(x.org_id) ORDER BY x.org_id COLLATE "C")
+            - CASE WHEN lower(x.org_id) = 'default' THEN 0 ELSE 1 END)::smallint,
+           'migration:backfill'
+      FROM (%s) x
+     WHERE x.org_id IS NOT NULL AND x.org_id <> 'default'$q$, v_union);
+END $$`,
+
+  // ---- registration on the two tables an older writer reaches with an organization id of its own ---------------
+  // Known and closed: refused. Unknown: registered as 'auto' while the registry is open, refused once it is closed.
+  // Both reads take a row lock, so closing an organization or the registry waits for writers that saw it open.
+  // The organization row is locked again after registering it: a row another session registered first (ON CONFLICT
+  // DO NOTHING) is held the same way, so nothing can close it before this write commits.
+  `CREATE FUNCTION public.mo_org_autoregister() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_status text; v_try int := 0;
+BEGIN
+  IF NEW.org_id IS NULL THEN RETURN NEW; END IF;
+  SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;
+  IF NOT FOUND THEN
+    IF mo.mo_rule_mode('registry') = 'closed' THEN
+      RAISE EXCEPTION 'organization is not registered'
+        USING ERRCODE = '23503', CONSTRAINT = 'org_not_registered';
+    END IF;
+    LOOP
+      v_try := v_try + 1;
+      BEGIN
+        INSERT INTO public.orgs (org_id, origin, ci_rank, created_by)
+        VALUES (NEW.org_id, 'auto',
+                (SELECT COALESCE(MAX(o.ci_rank) + 1, 0) FROM public.orgs o WHERE lower(o.org_id) = lower(NEW.org_id)),
+                'system:auto')
+        ON CONFLICT (org_id) DO NOTHING;
+        EXIT;
+      EXCEPTION WHEN unique_violation THEN
+        -- another spelling of the same id took this case rank concurrently: count again
+        IF v_try >= 5 THEN RAISE; END IF;
+      END;
+    END LOOP;
+    SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;
+  END IF;
+  IF v_status = 'closed' THEN
+    RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER uo_10_org_register BEFORE INSERT OR UPDATE OF org_id ON user_orgs
+    FOR EACH ROW EXECUTE FUNCTION public.mo_org_autoregister()`,
+  `ALTER TABLE user_orgs ADD CONSTRAINT user_orgs_org_fk FOREIGN KEY (org_id) REFERENCES orgs (org_id)`,
+  `CREATE TRIGGER di_org_register BEFORE INSERT OR UPDATE OF org_id ON directory_integrations
+    FOR EACH ROW EXECUTE FUNCTION public.mo_org_autoregister()`,
+  `ALTER TABLE directory_integrations ADD CONSTRAINT di_org_fk FOREIGN KEY (org_id) REFERENCES orgs (org_id)`,
+  `ALTER TABLE org_directory_sources ADD CONSTRAINT ods_org_fk FOREIGN KEY (org_id) REFERENCES orgs (org_id)`,
+
+  // Root rows of business data (a base, for one) are not created for a closed organization either. The foreign key
+  // already says the organization exists; this adds the status, read under the same row lock. Attached by the
+  // slices that give a root table its organization column (B.3 shape 1).
+  `CREATE FUNCTION mo.mo_org_open() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_status text;
+BEGIN
+  IF NEW.org_id IS NULL THEN RETURN NEW; END IF;
+  SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;
+  IF v_status = 'closed' THEN
+    RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';
+  END IF;
+  RETURN NEW;
+END $$`,
+
+  // Closing the registry is an owner step (E.2); ids that are malformed or differ only by letter case block it.
+  `CREATE FUNCTION mo.mo_oir_registry_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT (OLD.mode = 'open' AND NEW.mode = 'closed') THEN RETURN NEW; END IF;
+  IF EXISTS (SELECT 1 FROM public.orgs WHERE NOT shape_ok) THEN
+    RAISE EXCEPTION 'an organization id is empty, untrimmed or longer than 512 characters'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_registry_malformed';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.orgs WHERE ci_rank > 0) THEN
+    RAISE EXCEPTION 'two organization ids differ only by letter case'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_registry_case_conflict';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER oir_registry_guard BEFORE UPDATE ON org_isolation_rules
+    FOR EACH ROW WHEN (OLD.rule = 'registry') EXECUTE FUNCTION mo.mo_oir_registry_guard()`,
+
+  // ---- organization column pattern ----------------------------------------------------------------------------
+  // Every table whose rows belong to an organization is listed here with the column that carries the ownership
+  // (its own org_id, or the parent key it inherits through) and what an empty value means: forbidden; allowed only
+  // with a stated attribution (org / system / legacy, where legacy blocks the switch); or a class of system rows.
+  // `key_column` (E5) names the row key the evidence ledger's row_id refers to. The isolation switch reads this list.
+  `CREATE TABLE org_scoped_tables (
+    table_name     text PRIMARY KEY,
+    anchor_column  text NOT NULL,
+    null_policy    text NOT NULL,
+    key_column     text NOT NULL DEFAULT 'id',
+    CONSTRAINT ost_policy_chk CHECK (null_policy IN ('forbidden', 'attributed', 'system_rows'))
+  )`,
+  // A row names a table and columns that exist, so a misspelt registration fails in its own migration and not in the
+  // owner's switch step.
+  `CREATE FUNCTION mo.mo_ost_shape() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_table oid;
+BEGIN
+  SELECT c.oid INTO v_table FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relname = NEW.table_name AND c.relkind IN ('r', 'p');
+  IF v_table IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = v_table AND a.attname = NEW.anchor_column
+                     AND a.attnum > 0 AND NOT a.attisdropped)
+     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = v_table AND a.attname = NEW.key_column
+                     AND a.attnum > 0 AND NOT a.attisdropped)
+     OR (NEW.null_policy = 'attributed'
+         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = v_table AND a.attname = 'org_attribution'
+                          AND a.attnum > 0 AND NOT a.attisdropped)) THEN
+    RAISE EXCEPTION 'organization-scoped table % is not shaped as registered', NEW.table_name
+      USING ERRCODE = '23514', CONSTRAINT = 'ost_shape';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER ost_shape BEFORE INSERT OR UPDATE ON org_scoped_tables FOR EACH ROW EXECUTE FUNCTION mo.mo_ost_shape()`,
+
+  // A writer that sends no organization. While 'default' is the only organization the row is its row, as today.
+  // With several organizations: in shadow the row keeps today's value (the old column default, where the table had
+  // one) or stays empty and is counted; once isolation is enforced the write is refused, unless the table has a
+  // class of system rows. Arguments: null policy, old column default (optional).
+  `CREATE FUNCTION mo.mo_org_fill() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.org_id IS NOT NULL THEN RETURN NEW; END IF;
+  IF (SELECT count(*) FROM (SELECT 1 FROM public.orgs LIMIT 2) x) = 1 THEN
+    NEW.org_id := 'default';
+    RETURN NEW;
+  END IF;
+  IF mo.mo_rule_mode('isolation') = 'enforcing' THEN
+    IF TG_ARGV[0] = 'system_rows' THEN RETURN NEW; END IF;
+    RAISE EXCEPTION 'org_id is required on %', TG_TABLE_NAME
+      USING ERRCODE = '23502', CONSTRAINT = 'org_id_required';
+  END IF;
+  IF TG_NARGS > 1 THEN NEW.org_id := TG_ARGV[1]; END IF;
+  RETURN NEW;
+END $$`,
+  // The owner of a row is frozen from the moment isolation is enforced; before that a disposition may still set it.
+  `CREATE FUNCTION mo.mo_org_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id AND mo.mo_rule_mode('isolation') = 'enforcing' THEN
+    RAISE EXCEPTION 'org_id of % is immutable', TG_TABLE_NAME
+      USING ERRCODE = '23514', CONSTRAINT = 'org_id_immutable';
+  END IF;
+  RETURN NEW;
+END $$`,
+
+  // Evidence for the ownership of existing rows. A backfill writes what it finds here and applies only verdicts
+  // that are unambiguous; an owner-approved disposition is one more row and wins over the rest.
+  `CREATE TABLE org_backfill_evidence (
+    table_name  text NOT NULL,
+    row_id      text NOT NULL,
+    org_id      text NOT NULL REFERENCES orgs (org_id),
+    source      text NOT NULL,
+    level       text NOT NULL DEFAULT 'direct',
+    noted_by    text NOT NULL,
+    noted_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (table_name, row_id, source, org_id),
+    CONSTRAINT obe_level_chk CHECK (level IN ('direct', 'child', 'disposition'))
+  )`,
+  `CREATE VIEW org_backfill_verdict AS
+SELECT table_name, row_id,
+       CASE WHEN count(DISTINCT org_id) FILTER (WHERE level = 'disposition') = 1
+              THEN 'assigned'
+            WHEN count(DISTINCT org_id) FILTER (WHERE level = 'disposition') > 1
+              OR count(DISTINCT org_id) FILTER (WHERE level = 'direct') > 1
+              THEN 'conflict'
+            WHEN count(DISTINCT org_id) FILTER (WHERE level = 'direct') = 0
+              THEN CASE WHEN count(DISTINCT org_id) FILTER (WHERE level = 'child') > 1 THEN 'mixed' ELSE 'unassignable' END
+            WHEN count(DISTINCT org_id) > 1
+              THEN 'mixed'
+            ELSE 'assigned' END AS verdict,
+       CASE WHEN count(DISTINCT org_id) FILTER (WHERE level = 'disposition') = 1
+              THEN min(org_id) FILTER (WHERE level = 'disposition')
+            WHEN count(DISTINCT org_id) FILTER (WHERE level = 'disposition') = 0
+             AND count(DISTINCT org_id) FILTER (WHERE level = 'direct') = 1
+             AND count(DISTINCT org_id) = 1
+              THEN min(org_id) FILTER (WHERE level = 'direct') END AS org_id
+  FROM org_backfill_evidence
+ GROUP BY table_name, row_id`,
+
+  // E5: per scoped table, what blocks the isolation switch — rows without an organization (null policy), rows whose
+  // evidence is not settled (conflict, mixed, unassignable), and rows whose materialized organization differs from
+  // the latest verdict. Only rows that still exist count. Rows of an attributed table that a slice declared as
+  // another class (system rows) are not compared with a verdict; legacy rows are already counted as unattributed.
+  // One function for the switch guard and the readiness report, so a report with zero blockers is one the guard
+  // lets through. No locks: it also runs inside the report's read-only snapshot.
+  `CREATE FUNCTION mo.mo_scoped_table_blockers()
+RETURNS TABLE (table_name text, unattributed bigint, unresolved bigint, drift bigint)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE t record;
+BEGIN
+  FOR t IN SELECT s.table_name, s.anchor_column, s.key_column, s.null_policy
+             FROM public.org_scoped_tables s ORDER BY s.table_name LOOP
+    table_name := t.table_name;
+    IF t.null_policy = 'forbidden' THEN
+      EXECUTE format('SELECT count(*) FROM public.%I WHERE %I IS NULL', t.table_name, t.anchor_column) INTO unattributed;
+    ELSIF t.null_policy = 'attributed' THEN
+      EXECUTE format('SELECT count(*) FROM public.%I WHERE org_attribution = %L', t.table_name, 'legacy') INTO unattributed;
+    ELSE
+      unattributed := 0;
+    END IF;
+    EXECUTE format(
+      'SELECT count(*) FILTER (WHERE v.verdict <> %L),
+              count(*) FILTER (WHERE v.verdict = %L AND r.%I IS DISTINCT FROM v.org_id)
+         FROM public.org_backfill_verdict v JOIN public.%I r ON r.%I::text = v.row_id
+        WHERE v.table_name = %L%s',
+      'assigned', 'assigned', t.anchor_column, t.table_name, t.key_column, t.table_name,
+      CASE WHEN t.null_policy = 'attributed' THEN format(' AND r.org_attribution IN (%L, %L)', 'org', 'legacy') ELSE '' END)
+      INTO unresolved, drift;
+    RETURN NEXT;
+  END LOOP;
+END $$`,
+
+  // E5: the backfill is re-runnable and not only for empty rows. Applies every settled verdict of one scoped table
+  // whose organization differs from the row's (an attributed row becomes 'org'), in shadow only: once isolation is
+  // enforced the owner of a row is frozen. Returns how many rows changed.
+  `CREATE FUNCTION mo.mo_backfill_apply(p_table text) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE t record; v_changed bigint;
+BEGIN
+  SELECT s.table_name, s.anchor_column, s.key_column, s.null_policy INTO t
+    FROM public.org_scoped_tables s WHERE s.table_name = p_table;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'table % is not organization-scoped', p_table USING ERRCODE = '23514', CONSTRAINT = 'ost_missing';
+  END IF;
+  IF mo.mo_rule_mode('isolation') = 'enforcing' THEN
+    RAISE EXCEPTION 'the organization of rows is frozen once isolation is enforced'
+      USING ERRCODE = '23514', CONSTRAINT = 'org_backfill_after_isolation';
+  END IF;
+  IF t.null_policy = 'attributed' THEN
+    EXECUTE format(
+      'UPDATE public.%I r SET %I = v.org_id, org_attribution = %L FROM public.org_backfill_verdict v
+        WHERE v.table_name = %L AND v.row_id = r.%I::text AND v.verdict = %L
+          AND r.org_attribution IN (%L, %L) AND (r.%I IS DISTINCT FROM v.org_id OR r.org_attribution <> %L)',
+      t.table_name, t.anchor_column, 'org', t.table_name, t.key_column, 'assigned', 'org', 'legacy', t.anchor_column, 'org');
+  ELSE
+    EXECUTE format(
+      'UPDATE public.%I r SET %I = v.org_id FROM public.org_backfill_verdict v
+        WHERE v.table_name = %L AND v.row_id = r.%I::text AND v.verdict = %L AND r.%I IS DISTINCT FROM v.org_id',
+      t.table_name, t.anchor_column, t.table_name, t.key_column, 'assigned', t.anchor_column);
+  END IF;
+  GET DIAGNOSTICS v_changed = ROW_COUNT;
+  RETURN v_changed;
+END $$`,
+
+  // ---- isolation: shadow -> enforcing, and the one-way latch -----------------------------------------------------
+  `CREATE FUNCTION mo.mo_oir_isolation_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE b record;
+BEGIN
+  IF NOT (OLD.mode = 'shadow' AND NEW.mode = 'enforcing') THEN RETURN NEW; END IF;
+  IF mo.mo_rule_mode('registry') <> 'closed' THEN
+    RAISE EXCEPTION 'the organization registry is still open'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_registry_open';
+  END IF;
+  IF mo.mo_rule_mode('single_home') = 'shadow' OR mo.mo_rule_mode('directory_sources') = 'shadow' THEN
+    RAISE EXCEPTION 'home organization and directory source rules must be enforcing first'
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_rules_shadow';
+  END IF;
+  FOR b IN SELECT * FROM mo.mo_scoped_table_blockers() LOOP
+    IF b.unattributed > 0 THEN
+      RAISE EXCEPTION 'table % still has rows without an organization', b.table_name
+        USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_unattributed';
+    END IF;
+    IF b.unresolved > 0 THEN
+      RAISE EXCEPTION 'table % has rows whose ownership evidence is not settled', b.table_name
+        USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_evidence_unresolved';
+    END IF;
+    IF b.drift > 0 THEN
+      RAISE EXCEPTION 'table % has rows whose organization differs from the latest verdict', b.table_name
+        USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_evidence_drift';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER oir_isolation_00_guard BEFORE UPDATE ON org_isolation_rules
+    FOR EACH ROW WHEN (OLD.rule = 'isolation') EXECUTE FUNCTION mo.mo_oir_isolation_guard()`,
+
+  // While isolation is enforced the rules it stands on cannot be relaxed.
+  `CREATE FUNCTION mo.mo_oir_isolation_depends() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.mode = 'shadow' AND OLD.mode <> 'shadow' AND mo.mo_rule_mode('isolation') = 'enforcing' THEN
+    RAISE EXCEPTION 'isolation depends on rule %', OLD.rule
+      USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_depends';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER oir_isolation_depends BEFORE UPDATE ON org_isolation_rules
+    FOR EACH ROW WHEN (OLD.rule IN ('single_home', 'directory_sources')) EXECUTE FUNCTION mo.mo_oir_isolation_depends()`,
+
+  `CREATE FUNCTION mo.mo_oir_isolation_latch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM mo.mo_latch_if_multi_org();
+  RETURN NULL;
+END $$`,
+  `CREATE TRIGGER oir_isolation_latch AFTER UPDATE ON org_isolation_rules
+    FOR EACH ROW WHEN (OLD.rule = 'isolation' AND OLD.mode = 'shadow' AND NEW.mode = 'enforcing')
+    EXECUTE FUNCTION mo.mo_oir_isolation_latch()`,
+]
+
+// `down` only while nothing has moved (B.0 rule 2): every switch at its initial value, no latch, no later slice's
+// switch row, scoped table or evidence. The registry is re-derived by the backfill on the next `up`.
+const DOWN_ALLOWED = `DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM org_isolation_rules WHERE rule = 'multi_org_data' AND mode <> 'absent') THEN
+    RAISE EXCEPTION 'MO-A2a down refused: multi-organization data is latched' USING ERRCODE = '55000';
+  END IF;
+  IF EXISTS (SELECT 1 FROM org_isolation_rules
+              WHERE (rule = 'registry' AND mode <> 'open')
+                 OR (rule IN ('single_home', 'isolation', 'directory_sources') AND mode <> 'shadow')) THEN
+    RAISE EXCEPTION 'MO-A2a down refused: a switch has left its initial mode' USING ERRCODE = '55000';
+  END IF;
+  IF EXISTS (SELECT 1 FROM org_isolation_rules
+              WHERE rule NOT IN ('directory_sources', 'registry', 'single_home', 'isolation', 'multi_org_data')) THEN
+    RAISE EXCEPTION 'MO-A2a down refused: a later slice still owns isolation rules' USING ERRCODE = '55000';
+  END IF;
+  IF EXISTS (SELECT 1 FROM org_scoped_tables) OR EXISTS (SELECT 1 FROM org_backfill_evidence) THEN
+    RAISE EXCEPTION 'MO-A2a down refused: a later slice still registers scoped tables or evidence' USING ERRCODE = '55000';
+  END IF;
+END $$`
+
+const DOWN: readonly string[] = [
+  `DROP TRIGGER oir_isolation_latch ON org_isolation_rules`,
+  `DROP TRIGGER oir_isolation_depends ON org_isolation_rules`,
+  `DROP TRIGGER oir_isolation_00_guard ON org_isolation_rules`,
+  `DROP TRIGGER oir_registry_guard ON org_isolation_rules`,
+  `DROP VIEW org_backfill_verdict`,
+  `DROP TABLE org_backfill_evidence`,
+  `DROP TABLE org_scoped_tables`,
+  `ALTER TABLE org_directory_sources DROP CONSTRAINT ods_org_fk`,
+  `ALTER TABLE directory_integrations DROP CONSTRAINT di_org_fk`,
+  `DROP TRIGGER di_org_register ON directory_integrations`,
+  `ALTER TABLE user_orgs DROP CONSTRAINT user_orgs_org_fk`,
+  `DROP TRIGGER uo_10_org_register ON user_orgs`,
+  `DROP FUNCTION public.mo_org_autoregister()`,
+  // The registry refuses row removal by trigger; the table itself goes with this slice (no CASCADE: a later
+  // slice's foreign key to it makes the rollback fail instead of being dropped with it).
+  `DROP TABLE orgs`,
+  // The switch rows of this slice; the table refuses row removal by trigger, so the guard is lifted for this
+  // statement only, inside the migration's transaction.
+  `ALTER TABLE org_isolation_rules DISABLE TRIGGER oir_no_delete`,
+  `DELETE FROM org_isolation_rules WHERE rule IN (${RULES.map(rule => `'${rule}'`).join(', ')})`,
+  `ALTER TABLE org_isolation_rules ENABLE TRIGGER oir_no_delete`,
+  `DROP FUNCTION mo.mo_oir_isolation_latch(), mo.mo_oir_isolation_depends(), mo.mo_oir_isolation_guard(),
+    mo.mo_backfill_apply(text), mo.mo_scoped_table_blockers(), mo.mo_org_immutable(), mo.mo_org_fill(),
+    mo.mo_ost_shape(), mo.mo_oir_registry_guard(), mo.mo_org_open(), mo.mo_orgs_latch(), mo.mo_latch_if_multi_org(),
+    mo.mo_orgs_no_delete(), mo.mo_orgs_guard(), mo.mo_orgs_insert_guard()`,
+]
+
+/** The `up` statements in order; tests run them one by one to interleave a second session at a chosen point. */
+export const MO_A2A_UP_STATEMENTS: readonly string[] = UP
+
+export async function up(db: Kysely<unknown>): Promise<void> {
+  for (const statement of UP) await sql.raw(statement).execute(db)
+}
+
+export async function down(db: Kysely<unknown>): Promise<void> {
+  await sql.raw(DOWN_ALLOWED).execute(db)
+  for (const statement of DOWN) await sql.raw(statement).execute(db)
+}
