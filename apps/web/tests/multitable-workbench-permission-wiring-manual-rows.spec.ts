@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
+import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
 import { manualRowLabel } from '../src/multitable/utils/manual-row-labels'
 import type { GridDemandDates } from '../src/multitable/composables/useStockPrepDemandDates'
 import type { ManualCellWrite } from '../src/multitable/composables/useMultitableGrid'
@@ -108,6 +110,7 @@ vi.mock('../src/multitable/components/MetaConfigHistoryModal.vue', () => ({ defa
 vi.mock('../src/multitable/components/RestorePreviewDialog.vue', () => ({ default: stubComponent('RestorePreviewDialog') }))
 vi.mock('../src/multitable/components/RestoreBatchDialog.vue', () => ({ default: stubComponent('RestoreBatchDialog') }))
 vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default: stubComponent('MetaCommentsDrawer') }))
+vi.mock('../src/multitable/components/MetaPersonPicker.vue', () => ({ default: capturingStub('MetaPersonPicker') }))
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
 vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubComponent('MetaFieldManager') }))
 vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({ default: capturingStub('MetaGalleryView') }))
@@ -130,7 +133,9 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
 
 /** The drawer asks for the version the server returns on every save (`patchCell`'s `onCommitted`). */
-const ROW_SAVE = { onCommitted: expect.any(Function) }
+const GRID_IDENTITY = { principal: 'account-a', tenant: undefined, orgClaim: '' }
+const ROW_SAVE = { writeIdentity: GRID_IDENTITY, onCommitted: expect.any(Function) }
+const COPY_SAVE = { ...ROW_SAVE, chainVersion: false }
 import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
 
 async function flushUi(cycles = 6): Promise<void> {
@@ -185,6 +190,8 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
       getConfigHistory: vi.fn().mockResolvedValue([]), deleteSheet: vi.fn(),
       createManualRow: vi.fn(), copyAsManualRow: vi.fn(),
       aggregateView: vi.fn().mockResolvedValue({ aggregates: {} }),
+      countManualRowParentDependents: vi.fn().mockResolvedValue({ count: 0 }),
+      patchManualRowFields: vi.fn().mockResolvedValue({ updated: [{ recordId: 'rec_wb_manual', version: 4 }] }),
     },
     sheets: ref([{ id: 'sheet_wb', baseId: 'base_wb', name: 'Sheet', description: null }]),
     fields: ref(FIELDS),
@@ -205,6 +212,7 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
 function createGridMock() {
   const manualRowsOnly = ref(false)
   return {
+    captureWriteIdentity: () => GRID_IDENTITY, isRowsIdentity: () => true, isWriteIdentityCurrent: () => true,
     fields: ref(FIELDS), rows: ref(ROWS()), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 2, hasMore: false }), visibleFields: ref(FIELDS), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
@@ -770,12 +778,12 @@ describe('W-10 the drawer on a manual row', () => {
       await mergedCopyOfManualRow()
       await onPatch()(F.total, 6)
       // The version returned is asked for, for the copy the drawer holds.
-      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_manual', F.total, 6, 3, { onCommitted: expect.any(Function) }]])
+      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_manual', F.total, 6, 3, ROW_SAVE]])
       gridMock.patchCell.mockClear()
       unmount()
       await newManualRowOffThePage()
       await onPatch()(F.total, 6)
-      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_new', F.total, 6, 1, { onCommitted: expect.any(Function), chainVersion: false }]])
+      expect(gridMock.patchCell.mock.calls).toEqual([['rec_wb_new', F.total, 6, 1, COPY_SAVE]])
     })
 
     it('a new row opened off the page: ADR §3.4\'s two steps (规格, then 备注) both store', async () => {
@@ -796,12 +804,27 @@ describe('W-10 the drawer on a manual row', () => {
 // record's version, moves it one on, and answers only when told. So the drawer's own one-at-a-time rule (a copy off the
 // page) and the grid's per-record queue (`patchCell`) meet for real.
 
-type SentWrite = { route: 'manual' | 'patch'; recordId: string; fieldId: string; value: unknown; at: number; outcome?: string }
+const sessionKeys = ['auth_token', 'jwt', 'devToken', 'tenantId', 'workspaceId', EXPLICIT_SESSION_ORG_KEY]
+function setGridSession(account: string, serial = 1) {
+  localStorage.setItem('auth_token', `test.${btoa(JSON.stringify({ sub: account, serial }))}.test`)
+}
+function currentAccount(): string {
+  return String(JSON.parse(atob(localStorage.getItem('auth_token')!.split('.')[1])).sub)
+}
+const PARENT = { code: 'fld_wb_pcode', name: 'fld_wb_pname' }
+const PARENT_FIELDS = [
+  ...FIELDS,
+  { id: PARENT.code, name: 'Parent code', type: 'string', property: { ...LOCK } },
+  { id: PARENT.name, name: 'Parent name', type: 'string', property: { ...LOCK } },
+]
+const PARENT_BLOCK = { ...BLOCK, parentFieldIds: { ...PARENT }, componentCodeFieldId: F.code }
+
+type SentWrite = { route: 'manual' | 'patch'; recordId: string; fieldId: string; value: unknown; at: number; outcome?: string; sentAs: string }
 
 function versionCheckingServer(records: Array<{ id: string; version: number; data: Record<string, unknown> }>, page: string[], manual: string[]) {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const stored = new Map(records.map((r) => [r.id, { version: r.version, data: { ...r.data } }]))
-  const state = { page: [...page], manual: [...manual], holdViews: false }
+  const state = { page: [...page], manual: [...manual], holdViews: false, fields: FIELDS, viewLoadsAs: [] as string[], personSummaries: {} as Record<string, unknown> }
   const heldViews: Array<() => void> = []
   const sent: SentWrite[] = []
   const waiting: Array<{ compute: () => Response; resolve: (response: Response) => void }> = []
@@ -814,7 +837,7 @@ function versionCheckingServer(records: Array<{ id: string; version: number; dat
       const change = manualMatch
         ? { recordId: decodeURIComponent(manualMatch[1]), fieldId: Object.keys(body.data)[0], value: Object.values(body.data)[0], expectedVersion: body.expectedVersion as number }
         : body.changes[0] as { recordId: string; fieldId: string; value: unknown; expectedVersion: number }
-      const entry: SentWrite = { route: manualMatch ? 'manual' : 'patch', recordId: change.recordId, fieldId: change.fieldId, value: change.value, at: change.expectedVersion }
+      const entry: SentWrite = { route: manualMatch ? 'manual' : 'patch', recordId: change.recordId, fieldId: change.fieldId, value: change.value, at: change.expectedVersion, sentAs: currentAccount() }
       sent.push(entry)
       return new Promise<Response>((resolve) => {
         waiting.push({
@@ -834,10 +857,11 @@ function versionCheckingServer(records: Array<{ id: string; version: number; dat
       })
     }
     if (input.startsWith('/api/multitable/view?') && method === 'GET') {
+      state.viewLoadsAs.push(currentAccount())
       const rows = state.page.filter((id) => stored.has(id)).map((id) => ({ id, version: stored.get(id)!.version, data: { ...stored.get(id)!.data } }))
       const overrides = Object.fromEntries(state.manual.filter((id) => state.page.includes(id)).map((id) => [id, MANUAL_ACTIONS]))
       const viewBody = { ok: true, data: {
-        fields: FIELDS, rows, page: { offset: 0, limit: 50, total: rows.length, hasMore: false },
+        fields: state.fields, rows, personSummaries: state.personSummaries, page: { offset: 0, limit: 50, total: rows.length, hasMore: false },
         meta: { permissions: { fieldPermissions: PERMS, rowActions: { canEdit: true, canDelete: true, canComment: true }, rowActionOverrides: overrides } },
       } }
       if (state.holdViews) return new Promise<Response>((resolve) => { heldViews.push(() => resolve(json(viewBody))) })
@@ -878,6 +902,7 @@ function versionCheckingServer(records: Array<{ id: string; version: number; dat
 }
 
 describe('W-10R the drawer on the REAL grid composable (a stand-in server checks each write\'s version)', () => {
+  let previousSession: Array<string | null>
   let server: ReturnType<typeof versionCheckingServer>
   const records = () => [
     { id: 'rec_wb_manual', version: 3, data: { [F.name]: 'Synthetic part', [F.spec]: 'SPEC-A', [F.notes]: '', [F.total]: 5 } },
@@ -900,11 +925,21 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
   const step = () => flushUi(3)
 
   beforeEach(() => {
+    previousSession = sessionKeys.map((key) => localStorage.getItem(key))
+    sessionKeys.forEach((key) => localStorage.removeItem(key))
+    setGridSession('account-a')
     server = versionCheckingServer(records(), ['rec_wb_manual', 'rec_wb_plm'], ['rec_wb_manual', 'rec_wb_new'])
     realGridClient = new MultitableApiClient({ fetchFn: server.fetchFn as unknown as typeof fetch })
     realGrid = null
   })
-  afterEach(() => { realGridClient = null; realGrid = null })
+  afterEach(() => {
+    realGridClient = null; realGrid = null
+    sessionKeys.forEach((key, index) => {
+      const value = previousSession[index]
+      if (value === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, value)
+    })
+  })
 
   function getRecordFromServer() {
     workbenchMock.client.getRecord.mockImplementation(async (recordId: string) => {
@@ -917,8 +952,8 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
       }
     })
   }
-  async function mountReal(): Promise<void> {
-    await mount('grid', withBlock())
+  async function mountReal(block: Record<string, unknown> = BLOCK): Promise<void> {
+    await mount('grid', withBlock(block))
     await vi.waitFor(() => expect(realGrid.rows.value).toHaveLength(2))
     await flushUi()
     getRecordFromServer()
@@ -969,6 +1004,238 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     await flushUi(10)
     expect(shown()).toBe(row(recordId))
   }
+
+  it('a held drawer save is sent only as the account that made it', async () => {
+    await newRowOffThePage()
+    const first = onPatch()(F.total, 6)
+    await step()
+    const second = onPatch()(F.total, 7)
+    await step()
+    expect(server.sent).toHaveLength(1)
+    setGridSession('account-b')
+    await realtime().reloadCurrentSheetPage()
+    await server.answerAll()
+    await Promise.all([first, second])
+    expect(server.state.viewLoadsAs.at(-1)).toBe('account-b')
+    expect(server.sent.map((entry) => [entry.value, entry.sentAs])).toEqual([[6, 'account-a']])
+    expect(server.stored.get('rec_wb_new')!.data[F.total]).toBe(6)
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', true))
+  })
+
+  it.each(['without', 'with'])('held drawer saves keep their order after a same-account reload %s a token refresh', async (refresh) => {
+    await newRowOffThePage()
+    const first = onPatch()(F.total, 6)
+    await step()
+    const second = onPatch()(F.total, 7)
+    await step()
+    if (refresh === 'with') setGridSession('account-a', 2)
+    await realtime().reloadCurrentSheetPage()
+    await server.answerAll()
+    await Promise.all([first, second])
+    expect(writes()).toEqual([[F.total, 6, 1, 'stored v2'], [F.total, 7, 2, 'stored v3']])
+    expect(server.sent.map((entry) => entry.sentAs)).toEqual(['account-a', 'account-a'])
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a held drawer save is refused after an account switch without a reload', async () => {
+    await newRowOffThePage()
+    const first = onPatch()(F.total, 6)
+    await step()
+    const second = onPatch()(F.total, 7)
+    await step()
+    setGridSession('account-b')
+    await server.answerAll()
+    await Promise.all([first, second])
+    expect(server.sent.map((entry) => [entry.value, entry.sentAs])).toEqual([[6, 'account-a']])
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', true))
+  })
+
+  it.each([
+    ['rec_wb_manual', F.total, 6, 7],
+    ['rec_wb_plm', F.notes, 'a-title-1', 'a-title-2'],
+  ] as Array<[string, string, unknown, unknown]>)('a queued drawer save of %s is refused after another account reloads the page', async (recordId, fieldId, firstValue, secondValue) => {
+    await onTheRow(recordId)
+    const first = onPatch()(fieldId, firstValue)
+    await step()
+    const second = onPatch()(fieldId, secondValue)
+    await step()
+    setGridSession('account-b')
+    await realtime().reloadCurrentSheetPage()
+    await server.answerAll()
+    await Promise.all([first, second])
+    expect(server.sent.map((entry) => [entry.value, entry.sentAs])).toEqual([[firstValue, 'account-a']])
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', false))
+  })
+
+  async function onParentRow(): Promise<void> {
+    server.state.fields = PARENT_FIELDS
+    Object.assign(server.stored.get('rec_wb_manual')!.data, {
+      [F.code]: 'PART-A', [PARENT.code]: 'PARENT-A', [PARENT.name]: 'Parent A',
+    })
+    await mountReal(PARENT_BLOCK)
+    workbenchMock.fields.value = PARENT_FIELDS
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_manual')
+    await flushUi()
+  }
+
+  it.each(['drawer', 'grid', 'bulk'])('a %s edit cannot start a dependency check on rows of another organization', async (source) => {
+    await onParentRow()
+    localStorage.setItem('tenantId', 'org-b')
+    if (source === 'drawer') await onPatch()(F.code, 'PART-B')
+    else if (source === 'grid') await gridEdit('rec_wb_manual', F.code, 'PART-B')
+    else await (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_manual'])
+    expect(workbenchMock.client.countManualRowParentDependents).not.toHaveBeenCalled()
+    expect(server.sent).toEqual([])
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', false))
+  })
+
+  it('keeps the editor on token renewal and remounts it when the same rows move to another organization', async () => {
+    await onTheRow()
+    const table = captured.MetaGridTable
+    setGridSession('account-a', 2)
+    await realtime().reloadCurrentSheetPage()
+    await flushUi()
+    expect(captured.MetaGridTable).toBe(table)
+    localStorage.setItem('tenantId', 'org-b')
+    await realtime().reloadCurrentSheetPage()
+    await flushUi()
+    expect(captured.MetaGridTable).not.toBe(table)
+    expect(shown() == null).toBe(true)
+  })
+
+  it.each(['drawer', 'grid'])('a %s code edit keeps its account while the dependent confirmation is open', async (source) => {
+    await onParentRow()
+    let resolveCount!: (value: { count: number }) => void
+    workbenchMock.client.countManualRowParentDependents.mockReturnValue(new Promise((resolve) => { resolveCount = resolve }))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const save = source === 'drawer' ? onPatch()(F.code, 'PART-B') : gridEdit('rec_wb_manual', F.code, 'PART-B')
+    expect(workbenchMock.client.countManualRowParentDependents).toHaveBeenCalledWith('rec_wb_manual')
+    setGridSession('account-b')
+    await realtime().reloadCurrentSheetPage()
+    resolveCount({ count: 2 })
+    await server.answerAll()
+    await save
+    expect(server.sent).toHaveLength(0)
+    expect(row('rec_wb_manual')!.data[F.code]).toBe('PART-A')
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', false))
+  })
+
+  it.each(['single', 'bulk'])('a %s delete keeps its account while the dependent confirmation is open', async (source) => {
+    await onParentRow()
+    let resolveCount!: (value: { count: number }) => void
+    workbenchMock.client.countManualRowParentDependents.mockReturnValue(new Promise((resolve) => { resolveCount = resolve }))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const deletion = source === 'single'
+      ? (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+      : (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_manual'])
+    expect(workbenchMock.client.countManualRowParentDependents).toHaveBeenCalledWith('rec_wb_manual')
+    setGridSession('account-b')
+    await realtime().reloadCurrentSheetPage()
+    resolveCount({ count: 2 })
+    await deletion
+    expect(server.fetchFn.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0)
+    expect(row('rec_wb_manual')).toBeDefined()
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', false))
+  })
+
+  it('a parent dialog submit keeps its account while a drawer save is pending', async () => {
+    await onParentRow()
+    const save = onPatch()(F.total, 6)
+    await step()
+    ;(captured.MetaRecordInspector!.onEditManualParent as () => void)()
+    await flushUi()
+    const modal = document.body.querySelector('[data-testid="manual-parent-dialog"]')!
+    expect(modal).not.toBeNull()
+    const remove = modal.querySelector<HTMLInputElement>('[data-manual-parent-mode="remove"]')!
+    remove.checked = true
+    remove.dispatchEvent(new Event('change'))
+    await flushUi()
+    modal.querySelector<HTMLButtonElement>('[data-action="manual-parent-dialog-submit"]')!.click()
+    await step()
+    expect(workbenchMock.client.patchManualRowFields).not.toHaveBeenCalled()
+    setGridSession('account-b')
+    await realtime().reloadCurrentSheetPage()
+    await server.answerAll()
+    await save
+    await flushUi()
+    expect(workbenchMock.client.patchManualRowFields).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-testid="manual-parent-dialog"]')).toBeNull()
+    expect(showErrorSpy).toHaveBeenCalledWith(metaCoreLabel('grid.errorSessionChanged', false))
+  })
+
+  it('a refresh under another organization is handled without fetching a foreign record or triggering a reload', async () => {
+    await afterMerge()
+    const initial = { ...shown()!.data }
+    workbenchMock.client.getRecord.mockClear()
+    localStorage.setItem('tenantId', 'org-b')
+    expect(await realtime().mergeRemoteRecord('rec_wb_manual')).toBe(true)
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(row('rec_wb_manual')!.data).toEqual(initial)
+  })
+
+  it.each(['success', 'failure'])('a late realtime %s cannot overwrite the new page or trigger a fallback reload', async (outcome) => {
+    await afterMerge()
+    let resolveRecord!: (value: unknown) => void
+    let rejectRecord!: (value: unknown) => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve, reject) => {
+      resolveRecord = resolve
+      rejectRecord = reject
+    }))
+    const refresh = realtime().mergeRemoteRecord('rec_wb_manual')
+    setGridSession('account-b')
+    server.stored.get('rec_wb_manual')!.data[F.name] = 'Part B'
+    await realtime().reloadCurrentSheetPage()
+    if (outcome === 'failure') rejectRecord(new Error('Offline'))
+    else resolveRecord({ record: { id: 'rec_wb_manual', version: 20, data: { [F.name]: 'Part A' } }, personSummaries: { people: [{ id: 'person-a', display: 'Person A' }] } })
+    expect(await refresh).toBe(true)
+    expect(row('rec_wb_manual')).toMatchObject({ version: 3, data: { [F.name]: 'Part B' } })
+    await rowLeavesThePage('rec_wb_manual')
+    expect(shown() == null).toBe(true)
+    expect(captured.MetaRecordInspector?.['person-summaries-by-field'] ?? {}).not.toHaveProperty('people')
+  })
+
+  it('replacing the page under another organization retires an off-page copy and its pending refresh', async () => {
+    await afterMerge()
+    await rowLeavesThePage('rec_wb_manual')
+    expect(shown()?.id).toBe('rec_wb_manual')
+    let release!: (value: unknown) => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const read = realtime().reloadSelectedRecordContext('rec_wb_manual')
+    localStorage.setItem('tenantId', 'org-b')
+    await realtime().reloadCurrentSheetPage()
+    release({ record: { id: 'rec_wb_manual', version: 20, data: { [F.name]: 'Prior' } } })
+    await read
+    await flushUi()
+    expect(shown() == null).toBe(true)
+  })
+
+  it('a record refresh still merges after a same-account token refresh', async () => {
+    await onTheRow()
+    setGridSession('account-a', 2)
+    server.stored.get('rec_wb_manual')!.data[F.name] = 'Part A'
+    expect(await realtime().mergeRemoteRecord('rec_wb_manual')).toBe(true)
+    expect(row('rec_wb_manual')!.data[F.name]).toBe('Part A')
+    await rowLeavesThePage('rec_wb_manual')
+    expect(shown()!.data[F.name]).toBe('Part A')
+  })
+
+  it('a late person picker answer leaves summaries loaded by another account unchanged', async () => {
+    const field = { id: 'fld_wb_people', name: 'People', type: 'person', property: {} }
+    server.state.fields = [...FIELDS, field]
+    await onTheRow('rec_wb_plm')
+    ;(captured.MetaGridTable!.onOpenPersonPicker as (ctx: unknown) => void)({ recordId: 'rec_wb_plm', field })
+    await flushUi()
+    const save = (captured.MetaPersonPicker!.onConfirm as (value: unknown) => Promise<void>)({ userIds: ['person-a'], summaries: [{ id: 'person-a', display: 'Person A' }] })
+    await step()
+    expect(server.sent).toHaveLength(1)
+    setGridSession('account-b')
+    const summaries = { rec_wb_plm: { [field.id]: [{ id: 'person-b', display: 'Person B' }] } }
+    server.state.personSummaries = summaries
+    await realtime().reloadCurrentSheetPage()
+    await server.answerAll()
+    await save
+    expect(realGrid.personSummaries.value).toEqual(summaries)
+  })
 
   it('a manual row on the page: two drawer saves of 总用量, then a grid edit of the cell, all before the first answer: the newest value is stored, with no conflict', async () => {
     await onTheRow()

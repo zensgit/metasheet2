@@ -5649,7 +5649,7 @@ export class MetaSheetServer {
         // record write decision comes from the auth checker above; this one answers for the fields
         // the change touches, with the same property guards and per-subject field permissions the
         // flush below applies. A field that is not a field of the record's sheet is refused.
-        yjsWsAdapter.setFieldWriteChecker(async (userId, recordId, fieldIds) => {
+        yjsWsAdapter.setFieldWriteChecker(async (userId, recordId, fieldIds, fieldTypes) => {
           try {
             const query = pool.query.bind(pool)
             const recResult = await query('SELECT sheet_id FROM meta_records WHERE id = $1', [recordId])
@@ -5672,6 +5672,7 @@ export class MetaSheetServer {
               if (!field) return false
               if (isFieldReadOnlyForPeople(field as any)) return false
               if (field.property.hidden === true || field.property.permissionHidden === true) return false
+              fieldTypes?.set(fieldId, field.type)
             }
             const visibleSheetFields = sheetFields.filter((f) => !(f.property.hidden === true || f.property.permissionHidden === true))
             const { capabilities } = await resolveSheetCapabilitiesForUser(query, sheetId, userId)
