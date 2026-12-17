@@ -735,7 +735,7 @@ _OPEN_WORK = term(
     r'采购(?:这边|那边)?的?(?:活|任务|工作)(?:眼下|目前|现在)?还?剩(?:多少|几)[件项条笔]',
     r'left to (?:complete|finish)|(?:still )?needs? to (?:finish|complete)|yet to be (?:fully )?purchased|'
     r'short of completion|work left|left to do|in progress|left to finish|outstanding purchases?|'
-    r'still to be (?:finished|completed)|still outstanding on the (?:purchasing|procurement) side',
+    r'still (?:got to (?:finish|complete)|to be (?:finished|completed))|still outstanding on the (?:purchasing|procurement) side',
 )
 _REPLY_GAP = _either(_ABSENT, _RESPONSE_DUE, term(
     r'还差|还欠|欠着', r'still need|owed|awaiting|due|remain outstanding',
@@ -802,3 +802,49 @@ def complete_read(q, lexicon):
     if name == 'missing_components':
         vocab += (_LOOKUP_FRAME, _LOOKUP_WORDS)
     return name if _fully_recognised(q, vocab, lexicon) else None
+
+
+# A subject and a request for information can be expressed without the
+# fixed word order of a direct command. These are evidence requirements,
+# never permission to answer a question about a restricted subset.
+_READ_CUE = _either(_ITEM_ASK, _STATUS_ASK, _LIST, _COUNT_ASK, term(
+    r'看看|给我|核对|能看|帮我|想知道|还有|请问|告诉|列给|查下|报个数|数一下|看下|[?]',
+    r"how|what|which|give|tell|list|any|count|where|who|can|could|does|did|show|number|total",
+))
+_SUBJECT = {
+    'active_rows': (_ACTIVE, c.ROWS, _COUNT_ASK),
+    'pending_decisions': (_either(_DECISION, _DECISION_QUEUE, term(r'定主意|敲定|没定', r'settle|settled')),
+                          _either(_UNDECIDED, term(r'得有人|还要|要有人', r'yet to')), _COUNT_ASK),
+    'archive_batches': (_ARCHIVE, _COUNT_ASK),
+    'archive_changes': (_ARCHIVE, _either(_DIFF_ASK, _IMPACT, term(r'出入', r"don’t match|don't match"))),
+    'live_changes': (c.LIVE, _either(_DIFF_ASK, _IMPACT, term(r'动到', r"differs?|differed"))),
+    'bom_review_candidates': (_BOM, _REVISIT),
+    'missing_components': (_PART_OBJECT, _MASTER,
+                           _either(_LOOKUP, term(r'拉资料|抓资料|取资料', r'fetching|pull|lookup')),
+                           _either(_GAP, term(r'查不着|没查着|没在|没查到|没对上|没有匹配|没这号|主数据缺',
+                                             r"no match|not found|don't exist|didn't exist"))),
+    'handoff_status': (_HANDOFF, _either(_ASSIGNMENT, _OWNER, _STATUS_ASK)),
+    'warehouse_status': (c.WAREHOUSE, _either(_PROGRESS, term(r'备妥|备好|完了|做完没', r'finished|ready|complete'))),
+    'unanswered_purchases': (_BUYER, _REPLY, _REPLY_GAP),
+    'unfinished_purchases': _ROLES['unfinished_purchases'][:3],
+}
+
+
+def subject_read(q, lexicon):
+    """Require a single read and reject additional arguments independently."""
+    if (not lexicon or not _READ_CUE.search(q) or _NON_BOARD.search(q)
+            or _MORE_THAN_ONE.search(q) or _INVERTED.search(q) or _IMPERATIVE.search(q)):
+        return None
+    topics = {name for name, roles in _SUBJECT.items() if all(p.search(q) for p in roles)}
+    if len(topics) != 1:
+        return None
+    name = topics.pop()
+    if name == 'archive_batches' and _DIFF_ASK.search(q):
+        return None
+    if name in ('unanswered_purchases', 'unfinished_purchases') and _OPEN.search(q) and _REPLY.search(q):
+        return None
+    if name == 'handoff_status' and _BUYER.search(q) and _REPLY.search(q):
+        return None
+    if len(c.readings(q)) > 1 or unknown_argument(q, name, lexicon, context=(_NARRATIVE, _READ_SHAPE)):
+        return None
+    return name

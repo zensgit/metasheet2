@@ -7,6 +7,11 @@ from typing import Optional
 # An open tab, a previously visited record and the current board are not
 # interchangeable. A modifier may separate "other" from "project".
 _OTHER_BOARD = re.compile(
+    r'\b(?:the |our )?(?:previous|other|earlier|next|different) (?:work |prep )?(?:order|sheet|board)\b|'
+    r'\b(?:both|multiple|all) (?:prep )?(?:jobs|orders|sheets|boards)\b|'
+    r'\b(?:entire|whole) (?:plant|business|enterprise)\b|'
+    r'(?:整个|全|全体|全部|所有)(?:的)?(?:公司|集团|工厂|厂区|事业部)(?:范围内|范围|内|的|目前|现在|还有|有多少|一共|里|中|待|未|备料)|'
+    r'\b(?:company|factory|group)[ -]wide\b|\b(?:across|for|in) (?:the |our )?(?:whole|entire) (?:company|group|factory)\b|'
     r'(?:上|下|前)一?[个张份](?:备料单|任务单|工单|单子?|项目)|'
     r'(?:所有|全部|每个|多个|不同|其他|其它|别的)(?:在做的|正在做的|在做|进行中的|在手的|已完工的)?项目|'
     r'\b(?:sister|neighbou?ring|related|parallel) (?:project|job)\b|'
@@ -34,6 +39,10 @@ _NARROW_DIFF = re.compile(
 )
 _ASK = r'(?:哪些|哪几|什么|多少|几[条项个行笔批]|啥|哪儿|哪里|是否|有没有)'
 _SECOND_READ = re.compile(
+    r'(?:复核|待定|缺档|待确认).{0,16}[。,?](?:还有|以及|也问).{0,12}(?:哪个部门|哪一?步|轮到谁)|'
+    r'(?:仓库|库房).{0,16}没[?,。].{0,5}采购|(?:交接|移交)完.{0,12}待确认|'
+    r'\b(?:warehouse|stockroom|stores)\b.{0,64}\band (?:has |have |is |are )?(?:procurement|purchasing|buyers)\b|'
+    r'\b(?:purchase|procurement) (?:lines|items).{0,20}\band (?:the )?(?:changes|differences)\b|'
     r'(?:买完|采买|采购|外购|主档|缺档)[^。?]{0,30}[。?] *(?:那|还有|另外)?(?:仓库|库房|交接|归档|现场|库管)|'
     r'既(?:要|想|看|问)[^。?]{0,40}(?:也|还|又)(?:想|问|看|要)|'
     r'(?:其它|其他|别的)(?:物料|件|零件|料件|材料|部件|组件|行|项)(?:先|都|暂时)?(?:不要|不看|不用|不算|先别)|'
@@ -154,7 +163,7 @@ _TIME_WINDOW = re.compile(
     r'(?:接班|交班|换班|到岗|上班|下班|交接班?|接手|盘点)(?:之|以)?[前后][^,。?!]{0,6}'
     r'(?:才|刚|新增|冒出|发生|产生|加进|增加|录入|存进|出现|建的|归档的)|'
     r'\b(?:since|(?:added|raised|opened|created|filed|archived|logged|changed) (?:after|before)) '
-    r'(?:(?:i|we) (?:took over|started|clocked in)|(?:the |my |our )?'
+    r'(?:(?:i|we) (?:took over|started(?! this (?:project|job)[?. ]*$)|clocked in)|(?:the |my |our )?'
     r'(?:shift (?:started|changed)|change of shift|handover))\b',
 )
 
@@ -180,6 +189,10 @@ _ELAPSED = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
+    r'(?:给|替|为)(?:它们|这些|那几项).{0,6}(?:补|建|改|写|创建)|'
+    r'(?:补上|建上|创建|补建)(?:它们的|相应的|对应的)?(?:主档|零件档案|主数据)|'
+    r'再(?:存|归档|备份)(?:一|两|几)[批份次]|(?:替我|给我|帮我|直接)(?:标|设为|填成)(?:成|为)?(?:已)?完成|'
+    r'\b(?:and |then |please )(?:restore|roll back|recover|revert|pass it on)\b|'
     r'(?:的|它们|这些|那批)(?:全部|全都|一并|都|帮我|先)(?:办结|完结|结掉|关单|办完|勾上)(?:了|吧|再|掉|[?,。!]|$)|'
     r'(?:把|将|替我|帮我|请|给我)[^,。?!]{0,30}(?:全部|都|一并|直接|批量)(?:办结|结项|完结|关闭|做完|确认|提交|处理掉)(?=[,。! ]|$)|'
     r'\b(?:reply|respond|write) to (?:the |our |my )?(?:team|buyer|manager|supplier|warehouse)\b|'
@@ -210,6 +223,11 @@ _ACTION = re.compile(
     r'\b(?:move|pass|route|forward|push|hand)\b[^.?!]{0,36}\bto (?:the )?(?:[\w-]+ ){0,3}(?:team|department)\b',
 )
 _DECISION = re.compile(
+    r'(?:能|可以|该)(?:同意|批准|允许)(?:先|直接)?(?:交接|发货|移交|放行)|'
+    r'你觉得|要不干脆|替我挑|值得|可以(?:免|省|跳)|该(?:暂停|归档|怎么)|风险|太早|更稳妥|'
+    r'(?:能不能|是否能)按期|合适吗|适合.{0,5}吗|定个意见|难道|(?:谁|你)来判断|'
+    r'\b(?:how likely|at risk|worth (?:it|doing)|safe to)\b|'
+    r'(?:替我|给我|帮忙|帮我|直接)(?:做|作|下|拿)(?:一?个|出)?(?:主意|决定|决策)|'
     r'拿个?准主意|替我拿主意|能(?:否|不能)?认可|可以认可|是否认可|'
     r"\b(?:should (?:i|we) (?:accept|trust)|make (?:the |a )?decision for me)\b|"
     r'(?:帮我|替我|并|再|,)(?:判断|决定|分析|评估|解释)(?:一下|下|哪些|每|这|能|可|需|要|各|谁|是否)|'
@@ -285,6 +303,9 @@ _UNRESOLVED = re.compile(
 # A whole-board read cannot be limited to a part family.
 # Keep this independent of where the qualifier appears in the sentence.
 _PART_FAMILY = re.compile(
+    r'(?:哪些|几件|哪几种|只查|是|有|列出|给我)(?:轴承|螺栓|螺母|轴套|铜件|铁件|电机|阀门)|'
+    r'(?:铸铁|铸钢|铝制|钢制|铜制|黄铜|钛合金)(?:零件|配件|部件|件)|'
+    r'(?:机架|机身|底座|机座|支架|底盘|机箱)(?:上|里|内)?(?:所用|使用|用)的?(?:物料|零件|备料|料|部件)|'
     r'(?:塑料|塑胶|胶木|尼龙|橡胶|不锈钢|铝合金|陶瓷|金属)(?:零件|部件|配件|件|元件)|'
     r'\b(?:plastic|rubber|nylon|steel|aluminium|aluminum|ceramic) (?:parts?|components?)\b|'
     r'(?:机加(?:工)?|机械加工|铸造?|锻造?|冲压|钣金|紧固|密封|焊接|注塑|车削|铣削|精密加工)件|'
@@ -324,6 +345,28 @@ _IDENTIFIER = re.compile(
     r'\b(?:job|project|part|order|requisition|notice|batch|drawing) (?:no\.? |number |#)\w+',
 )
 _CONDITION = re.compile(
+    r'(?:数量|价格|成本|规格|尺寸).{0,12}(?:以上|以下|超过|高于|低于)|'
+    r'(?:^|[,。 ])(?:早班|夜班|中班)(?:的)?(?:取数|读取|刷新|拉取|归档)|'
+    r'\b(?:on|in|for) (?:the )?(?:first|second|third|fourth|fifth|next|other) (?:prep |production |assembly )?line\b|'
+    r'\b(?:master|catalog) (?:records?|entries) (?:are |were |have )?missing (?:data|fields?|information|values?)\b|'
+    r'计量单位|急件|图纸.{0,4}(?:放行|审批|批准)|谁(?:给|点|勾|填|标记|核准)|'
+    r'有主档(?:却|但)|(?:主档|档案|主数据).{0,6}(?:却|仍然|但)(?:能|已|拉到|读到|取到)|'
+    r'(?:(?:只|光|仅)(?:算|计|含|限)|我负责的|[一二三四五六七八九十]号线)(?!作废|有效)|'
+    r"\b(?:with (?:an? )?(?:firm quote|[a-z]+ prefix)|worth (?:over|under)|"
+    r"(?:quantity|cost|price) (?:over|above|under|below)|which of (?:our|the) projects|"
+    r"(?:these|those) (?:two|three|four|five)|when (?:the|our) (?:night|day|morning) (?:crew|shift)|"
+    r"next build|(?:whose|which of) [a-z]+'s)\b|"
+    r'最早(?:的)?[一两二三四五几](?:份|批|个|次)|(?:有|带|附有)(?:图纸|附图|附件|签名|图档)的|'
+    r'(?:加了?|打了?|标了?|带有?)(?:星号|星标|颜色|标签)的?|'
+    r'(?:[东西南北中]区|[一二三四五]号|成品|原料|半成品|临时|[东西南北])(?:的)?(?:库房|仓库|库)|'
+    r'(?:数量|交期|单价|成本|价格)(?:增加|减少|降低|提高|降了|升了|涨了)|'
+    r'\b(?:with (?:a |the )?(?:drawing|attachment|signature) attached|for the (?:past|last) fortnight|'
+    r'(?:price|cost|quantity) differences|(?:unit cost|price) alone|(?:delivery|price|cost|quantity) column|'
+    r'(?:loaded|imported|fetched) successfully despite|for the (?:tool room|night crew))\b|'
+    r'(?:机架|机身|机座|底座|底盘|支架|机箱|工作台|框架)(?:上面?|下方|里面?|内部|内|中|所用|用到)?的'
+    r'(?:这些|那些|全部|所有)?(?:零件|部件|物料|备料|配件|采购|外购|组件)|'
+    r'\b(?:parts?|components?|items?|materials?) (?:mounted |used )?(?:on|inside|in|for) (?:our |the |this )?'
+    r'(?:machine |main )?(?:frame|chassis|rack|base|housing|stand)\b|'
     r'\b(?:imported|domestic|urgent|expedited) (?:purchase |procurement )?(?:items?|lines?|parts?|components?|orders?)\b|'
     r'(?:进口|国产|加急|紧急)(?:的)?(?:采购|外购|零件|部件|件|料件|物料)|'
     r'(?:供应商|厂家|供方)(?:给|向|对)?采购(?:部|员|组)?(?:的)?(?:回复|回信|回话|答复|反馈)|'

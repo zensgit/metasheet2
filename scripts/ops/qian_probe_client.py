@@ -10,6 +10,7 @@ from concurrent.futures import Future, TimeoutError as WaitTimeout
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
+from typing import Optional
 
 from qian_semantics import BOARD_LABELS
 
@@ -26,6 +27,10 @@ class Vote:
     intent: str
     support: float
     margin: float
+    topic: Optional[str] = None
+    strength: float = 0.
+    gap: float = 0.
+    scope: float = 0.
 
 
 class _NoReply(TimeoutError):
@@ -77,13 +82,20 @@ def _handshake(child, deadline, ready):
 
 
 def _vote(row, seq):
-    if not isinstance(row, list) or len(row) != 4:
+    if not isinstance(row, list) or len(row) not in (4, 8):
         raise ValueError()
-    received, intent, support, margin = row
+    received, intent, support, margin = row[:4]
     if (type(received) is not int or received != seq or intent not in BOARD_LABELS.values()
             or not all(type(x) in (float, int) and math.isfinite(x) for x in (support, margin))
             or margin < 0):
         raise ValueError()
+    if len(row) == 8:
+        topic, strength, gap, scope = row[4:]
+        if (topic not in BOARD_LABELS.values() or topic == 'clarify'
+                or not all(type(x) in (float, int) and math.isfinite(x) for x in (strength, gap, scope))
+                or gap < 0):
+            raise ValueError()
+        return Vote(intent, float(support), float(margin), topic, float(strength), float(gap), float(scope))
     return Vote(intent, float(support), float(margin))
 
 

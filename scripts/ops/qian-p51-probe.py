@@ -128,6 +128,23 @@ def validate(features, weights, version=1):
         raise ValueError('Invalid probe')
 
 
+HEADS_SHA256 = '5d0493edf3f699eef14df7deaa494e0f672b09a67a446347b64de48bbb1749a5'
+
+
+def read_heads(folder):
+    import numpy as np
+    if not folder.exists() and not folder.is_symlink():
+        return None  # Pre-P6 deployments use only the original classifier.
+    path = folder / 'heads.npy'
+    if folder.is_symlink() or path.is_symlink() or checksum(path) != HEADS_SHA256:
+        raise ValueError('Read weights mismatch')
+    weights = np.load(path, allow_pickle=False)
+    if (weights.dtype != np.float32 or weights.shape != (SIZE, len(CLASSES))
+            or not np.isfinite(weights).all() or CLASSES[-1] != 'clarify'):
+        raise ValueError('Invalid read weights')
+    return weights
+
+
 class Probe:
     def __init__(self, bundle):
         import numpy as np
@@ -139,6 +156,7 @@ class Probe:
         with np.load(path, allow_pickle=False) as data:
             self.x, self.weights = data['features'], data['weights']
         validate(self.x, self.weights, version)
+        self.heads = read_heads(bundle.with_name('qian-read-v1')) if version == 2 else None
         self.encoder = Encoder(bundle / 'model')
 
     def predict(self, question):
@@ -148,7 +166,17 @@ class Probe:
         if not np.isfinite(evidence).all():
             raise ValueError('Invalid prediction')
         one, two = np.argsort(-evidence, kind='stable')[:2]
-        return CLASSES[one], float(evidence[one]), float(evidence[one] - evidence[two])
+        primary = CLASSES[one], float(evidence[one]), float(evidence[one] - evidence[two])
+        if self.heads is None:
+            return primary
+        # Reuse the same normalized question vector. The last column
+        # tests whether a whole-board read can satisfy this question.
+        scores = vec @ self.heads
+        if not np.isfinite(scores).all():
+            raise ValueError('Invalid read scores')
+        first, second = np.argsort(-scores[:-1], kind='stable')[:2]
+        return (*primary, CLASSES[first], float(scores[first]),
+                float(scores[first] - scores[second]), float(scores[-1]))
 
 
 def serve(bundle):

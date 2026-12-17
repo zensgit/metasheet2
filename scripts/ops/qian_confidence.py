@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
-from qian_board import ReadCandidate, agreement_read, normalise_read, state_read
+from qian_board import ReadCandidate, TopicHint, agreement_read, normalise_read, scoped_subject, state_read
 from qian_context import focus_read, reporting_read
 from qian_evidence import candidate_allowed, complete_read, conversational_read, unknown_argument
 from qian_models import model_letters
@@ -25,7 +25,7 @@ class Resolver:
 
     def resolve(self, question, local):
         # Existing scope, mutation, ambiguity and input validation take precedence.
-        if local == 'clarify' or (isinstance(local, ReadCandidate) and not (self.probe and self.lexicon)):
+        if local == 'clarify' or (isinstance(local, (ReadCandidate, TopicHint)) and not (self.probe and self.lexicon)):
             return Decision('clarify', 'boundary')
         if out_of_scope(question):
             # A caller with no local read has insufficient evidence to
@@ -46,6 +46,11 @@ class Resolver:
                 vote = self.probe.predict(original)
             except (RuntimeError, OSError, ValueError):
                 return Decision('clarify', 'probe_error')
+            # The scope score can veto a suggestion, never switch its intent.
+            if vote.topic is not None and vote.scope < .20:
+                return Decision('clarify', 'scope')
+            if isinstance(local, TopicHint):
+                return self._split_read(local.name, match, vote)
             if isinstance(local, ReadCandidate):
                 result = self._agreement(local.name, match, vote)
                 candidate = local.name
@@ -68,6 +73,13 @@ class Resolver:
                         result = self._agreement(candidate, match, vote)
                     else:
                         candidate = None
+            if (result.source == 'insufficient' and vote.topic is not None
+                    and (local is None or local == vote.topic
+                         or isinstance(local, ReadCandidate) and local.name == vote.topic)
+                    and scoped_subject(question, self.lexicon) == vote.topic):
+                checked = self._split_read(vote.topic, match, vote)
+                if checked.intent != 'clarify':
+                    return checked
             if (result.source == 'insufficient' and candidate == vote.intent
                     and self._reviewable(match, vote)
                     and self.reviewed_vote(original, candidate) == candidate):
@@ -97,6 +109,19 @@ class Resolver:
         candidates = [label for label in CLASSES if candidate_allowed(question, label)]
         if len(candidates) == 1 and match.similarity >= .90 and candidates[0] in (match.intent, match.nearest):
             return Decision(None, 'model')
+        return Decision('clarify', 'insufficient')
+
+    @staticmethod
+    def _split_read(name, match, vote):
+        # The two new scores share a representation with the old probe.
+        # Keep independent lexical and E5 evidence for the same read.
+        supported = match.intent == name or (match.intent == 'clarify' and match.nearest == name
+                                              and (match.support < .70 and match.margin < .25
+                                                   or vote.scope >= .75 and match.support < .80 and match.margin < .40))
+        if (vote.topic == vote.intent == name and supported and match.similarity >= .87
+                and vote.scope >= .56 and vote.strength >= .45 and vote.gap >= .18
+                and vote.support >= .35 and vote.margin >= .08):
+            return Decision(name, 'split')
         return Decision('clarify', 'insufficient')
 
     @staticmethod

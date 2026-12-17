@@ -546,7 +546,39 @@ def local_board_intent(labels, prompt, *, semantic=False, lexicon=None):
     if _can_reconsider(q) and (conversational_read(q, lexicon) or state_read(q, lexicon)):
         return None
     proposed = agreement_read(q, lexicon)
-    return ReadCandidate(proposed) if proposed else 'clarify'
+    if proposed:
+        return ReadCandidate(proposed)
+    topic = scoped_subject(q, lexicon)
+    return TopicHint(topic) if topic else 'clarify'
+
+
+class TopicHint(NamedTuple):
+    """A partial reading requires the independently trained scope check."""
+    name: str
+
+
+def scoped_subject(question, lexicon):
+    from qian_evidence import subject_read
+    if not lexicon or out_of_scope(question):
+        return None
+    q = reporting_read(normalise_read(question))
+    if ARCHIVE.search(q):
+        q = re.sub(r' since we started this (?:job|project)(?=[?. ]*$)', '', q)
+    # Comparison operands do not specify a reporting window. Keep every
+    # modifier outside these fixed comparisons for the boundary checks.
+    scope = q
+    if LIVE.search(q):
+        scope = re.sub(r'\b(?:right |just )?before (?:the (?:pull|refresh|live (?:data )?refresh)|i did that|and after)\b',
+                       'prior state', scope)
+    if ARCHIVE.search(q):
+        scope = re.sub(r'\b(?:just )?before it\b', 'preceding it', scope)
+        scope = re.sub(r'\bacross the (?:latest|newest|last) two (?:archived )?(?:batches|snapshots)\b',
+                       'between snapshots', scope)
+    if re.search(r'主档|主数据|建档|master records?', q):
+        scope = re.sub(r'\btheir (?=master records? (?:were|are) missing\b)', 'the ', scope)
+    if not _can_reconsider(scope):
+        return None
+    return subject_read(q, lexicon)
 
 
 class ReadCandidate(NamedTuple):
