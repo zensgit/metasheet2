@@ -1425,6 +1425,11 @@ const grid = useMultitableGrid({
   resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
   onRowsOwnerChanged() {
     rowsOwnerGeneration.value++
+    formDirty.value = false
+    formSubmitting.value = false
+    formSuccessMessage.value = null
+    formErrorMessage.value = null
+    formFieldErrors.value = {}
     resetRecordCopies()
   },
   holdsHistory: () => attachmentWrites > 0 || gridTableRef.value?.attachmentEditPending?.() === true,
@@ -3797,7 +3802,9 @@ async function onHierarchyReparentRecord(payload: {
 // in. It now opens in the inspector; resolveDeepLink fetches it when it is not among the loaded rows.
 async function onAddRecord() {
   if (!ensureCanCreateRecord()) return
+  const generation = rowsOwnerGeneration.value
   const newRecordId = await grid.createRecord()
+  if (generation !== rowsOwnerGeneration.value) return
   if (newRecordId) {
     await resolveDeepLink(newRecordId)
     return
@@ -3823,6 +3830,7 @@ async function onDeleteRecord() {
   }
   if (selectedRecordId.value !== deletingId) return
   const deleted = await grid.deleteRecord(deletingId)
+  if (!grid.isWriteIdentityCurrent(writeIdentity)) return
   if (deleted) {
     selectedRecordId.value = null
     showComments.value = false
@@ -3856,7 +3864,9 @@ async function onDuplicateRecord(recordId?: string | null) {
   }
   if (!ensureCanCreateRecord()) return
   if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
+  const generation = rowsOwnerGeneration.value
   const newRecordId = await grid.duplicateRecord(sourceId)
+  if (generation !== rowsOwnerGeneration.value) return
   if (newRecordId) {
     showSuccess(wb('toast.recordDuplicated', isZh.value))
     await selectRecord(newRecordId)
@@ -4753,6 +4763,10 @@ async function onCopyRecordLink() {
 
 async function onFormSubmit(data: Record<string, unknown>) {
   const viewId = workbench.activeViewId.value
+  const writeIdentity = beginRowEdit()
+  if (!writeIdentity) return
+  const formGeneration = rowsOwnerGeneration.value
+  const current = () => formGeneration === rowsOwnerGeneration.value && grid.isWriteIdentityCurrent(writeIdentity)
   if (viewId && activeViewType.value === 'form') {
     if (!(selectedRecordResolved.value ? ensureCanEditRecord(selectedRecordResolved.value.id) : ensureCanSubmitNewFormRecord())) return
     try {
@@ -4765,31 +4779,38 @@ async function onFormSubmit(data: Record<string, unknown>) {
         expectedVersion: selectedRecordResolved.value?.version,
         data,
       })
+      if (!current()) return
       deepLinkedRecord.value = result.record
       deepLinkedRecordAttachmentSummaries.value = result.attachmentSummaries ?? {}
       deepLinkedRecordCommentsScope.value = result.commentsScope
       selectedRecordId.value = result.record.id
       formDirty.value = false
       await grid.loadViewData(grid.page.value.offset)
+      if (!current()) return
       formSuccessMessage.value = fmtFormSubmitSuccess(result.mode, isZh.value)
       formFieldErrors.value = {}
       showSuccess(formSuccessMessage.value)
     } catch (e: any) {
+      if (!current()) return
       const message = e.message ?? wb('toast.formSubmitFailed', isZh.value)
       formErrorMessage.value = message
       formFieldErrors.value = e.fieldErrors ?? {}
       showError(message)
     } finally {
-      formSubmitting.value = false
-      await nextTick()
-      await replayPendingExternalContextIfReady()
+      if (rowsOwnerGeneration.value === formGeneration) {
+        formSubmitting.value = false
+        await nextTick()
+        if (current()) await replayPendingExternalContextIfReady()
+      }
     }
   } else if (selectedRecordResolved.value) {
     if (!ensureCanEditRecord(selectedRecordResolved.value.id)) return
     const changes = Object.entries(data).filter(([k, v]) => v !== selectedRecordResolved.value!.data[k]).map(([fieldId, value]) => ({ recordId: selectedRecordResolved.value!.id, fieldId, value, expectedVersion: selectedRecordResolved.value!.version }))
     if (changes.length) {
       await workbench.client.patchRecords({ sheetId: workbench.activeSheetId.value || undefined, viewId: viewId || undefined, changes })
+      if (!current()) return
       await grid.loadViewData(grid.page.value.offset)
+      if (!current()) return
       showSuccess(wb('toast.recordUpdated', isZh.value))
     }
   } else {
@@ -7168,6 +7189,7 @@ async function onBulkDelete(recordIds: string[]) {
     return
   }
   const results = await Promise.all(recordIds.map((rid) => grid.deleteRecord(rid)))
+  if (!grid.isWriteIdentityCurrent(writeIdentity)) return
   const deletedIds = recordIds.filter((_, i) => results[i])
   const failedIds = recordIds.filter((_, i) => !results[i])
   if (selectedRecordId.value && deletedIds.includes(selectedRecordId.value)) selectedRecordId.value = null

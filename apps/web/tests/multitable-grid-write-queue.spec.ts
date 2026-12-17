@@ -2161,6 +2161,43 @@ describe('grid writes stay bound to the session they were made in', () => {
     expect(grid.conflict.value).toBe(conflict)
   })
 
+  it.each(['createRecord', 'duplicateRecord', 'deleteRecord'] as const)('ignores a stale row response from %s before reloading the page', async (action) => {
+    const { grid, client } = await setup([r1()])
+    const load = vi.spyOn(client, 'loadView')
+    const sent = action === 'deleteRecord'
+      ? vi.spyOn(client, action).mockResolvedValueOnce({ deleted: 'r1' })
+      : vi.spyOn(client, action).mockResolvedValueOnce({ record: r1() })
+    const pending = action === 'createRecord' ? grid.createRecord() : grid[action]('r1')
+    expect(sent).toHaveBeenCalledOnce()
+    localStorage.setItem('tenantId', 'org-b')
+    expect(await pending).toBe(action === 'deleteRecord' ? false : null)
+    expect(load).not.toHaveBeenCalled()
+    expect(grid.error.value).toBeNull()
+  })
+
+  it('ignores a stale row response when a new account owns the error message', async () => {
+    const { grid, client } = await setup([r1()])
+    vi.spyOn(client, 'deleteRecord').mockRejectedValueOnce(new Error('Previous owner'))
+    const pending = grid.deleteRecord('r1')
+    setGridSession('account-b')
+    grid.error.value = 'Current owner'
+    expect(await pending).toBe(false)
+    expect(grid.error.value).toBe('Current owner')
+  })
+
+  it('returns the created record after same-account renewal but not after a switch during its reload', async () => {
+    const { grid, client } = await setup([r1()])
+    vi.spyOn(client, 'createRecord').mockResolvedValue({ record: r1() })
+    const first = grid.createRecord()
+    setGridSession('account-a', 2)
+    expect(await first).toBe('r1')
+    vi.spyOn(client, 'loadView').mockImplementationOnce(async () => {
+      setGridSession('account-b')
+      return { id: 'view_1', fields: FIELDS, rows: [r1()] }
+    })
+    expect(await grid.createRecord()).toBeNull()
+  })
+
   it.each(['createRecord', 'duplicateRecord', 'deleteRecord'] as const)('refuses %s after a session switch and returns its usual failure value', async (action) => {
     const { grid, server } = await setup([r1()])
     server.fetchFn.mockClear()
