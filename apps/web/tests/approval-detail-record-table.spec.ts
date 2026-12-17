@@ -69,8 +69,22 @@ vi.mock('../src/stores/featureFlags', () => ({
 }))
 
 const mockCanAct = ref(false)
+// Company-zone display (2026-12-17): `null` keeps every older test on the no-attendance:read path.
+const mockApprovalAccess = ref<{ isAdmin: boolean; permissions: string[] } | null>(null)
 vi.mock('../src/approvals/permissions', () => ({
-  useApprovalPermissions: () => ({ canAct: mockCanAct }),
+  useApprovalPermissions: () => ({ canAct: mockCanAct, permissions: mockApprovalAccess }),
+}))
+const { apiFetchMock, mockDeviceZone } = vi.hoisted(() => ({
+  apiFetchMock: vi.fn(),
+  mockDeviceZone: { value: 'Asia/Shanghai' as string | null },
+}))
+vi.mock('../src/utils/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/utils/api')>()
+  return { ...actual, apiFetch: (...args: Parameters<typeof actual.apiFetch>) => apiFetchMock(...args) }
+})
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => mockDeviceZone.value,
 }))
 
 // member-display-identity (2026-08-19): defaults to "nothing resolves" — this file's raw-id-shaped
@@ -385,8 +399,13 @@ function recordTableRows(container: HTMLElement): HTMLElement[] {
 
 // O-8 / F8-1: the approval member surfaces follow the shell locale (useLocale); this suite asserts
 // their zh-CN copy, so pin zh-CN before every test (a describe that needs English sets it itself).
-beforeEach(() => {
+beforeEach(async () => {
   useLocale().setLocale('zh-CN')
+  mockApprovalAccess.value = null
+  mockDeviceZone.value = 'Asia/Shanghai'
+  const actual = await vi.importActual<typeof import('../src/utils/api')>('../src/utils/api')
+  apiFetchMock.mockReset()
+  apiFetchMock.mockImplementation((...args: Parameters<typeof actual.apiFetch>) => actual.apiFetch(...args))
 })
 
 describe('ApprovalDetailView — UI-6 detail tab anchors + audit-derived record table', () => {
@@ -1564,13 +1583,52 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     }
   }
 
-  it('an attendance-sourced instance shows the requested punch time as a zone-labelled local time, never the raw UTC string', async () => {
+  it('an attendance-sourced instance without attendance:read shows the punch time in the labeled device zone, never GMT or the raw string', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
     mockActiveApproval.value = baseInstance({ workflowKey: 'attendance.request', formSchema: null, formSnapshot: attendanceSnapshot() })
     await mountView()
 
-    expect(formValue('requestedInAt')).toBe(formatApprovalInstant(ATTENDANCE_IN, 'zh-CN'))
-    expect(formValue('requestedOutAt')).toBe('-')
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
+    expect(formValue('结束／申请下班时间')).toBe('-')
+    expect(formValue('requestedInAt')).toBeUndefined()
+    expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('公司时区未能读取，以下时间按本机时区显示')
     expect(container!.textContent).not.toContain(ATTENDANCE_IN)
+    expect(container!.textContent).not.toMatch(/GMT|UTC/)
+    expect(apiFetchMock.mock.calls.filter((call) => String(call[0]).includes('/api/attendance/'))).toEqual([])
+  })
+
+  it('an attendance-sourced instance with attendance:read shows the punch time and process stamps in the company zone', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    apiFetchMock.mockImplementation(async (path: string) => String(path).startsWith('/api/attendance/rules/me')
+      ? new Response(JSON.stringify({ ok: true, data: { orgId: 'org_att', attendanceTimeContext: {
+        resolvedForInstant: '2026-12-05T01:00:00.000Z', effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default',
+        mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-05', nextEffectiveBoundary: null,
+      } } }), { status: 200 })
+      : new Response('{}', { status: 404 }))
+    mockActiveApproval.value = baseInstance({ workflowKey: 'attendance.request', formSchema: null,
+      formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att' }, createdAt: '2026-12-05T02:00:00.000Z' })
+    await mountView()
+    await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)'))
+
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/attendance/rules/me', expect.objectContaining({ omitHeaders: expect.arrayContaining(['x-tenant-id']) }))
+    expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('以下时间为公司时区 +08:00 · 北京')
+    expect(container!.textContent).toContain('2026/12/5 10:00:00 (+08:00 · 北京)')
+    expect(container!.textContent).not.toMatch(/GMT|UTC/)
+  })
+
+  it('an attendance-sourced instance from another organization falls back to the labeled device zone', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    apiFetchMock.mockImplementation(async () => new Response(JSON.stringify({ ok: true, data: { orgId: 'org_other', attendanceTimeContext: {
+      resolvedForInstant: '2026-12-05T01:00:00.000Z', effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default',
+      mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-05', nextEffectiveBoundary: null,
+    } } }), { status: 200 }))
+    mockActiveApproval.value = baseInstance({ workflowKey: 'attendance.request', formSchema: null,
+      formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att' } })
+    await mountView()
+    await vi.waitFor(() => expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('公司时区未能读取，以下时间按本机时区显示'))
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
   })
 
   it('the same snapshot keys on a non-attendance instance keep their raw rendering', async () => {

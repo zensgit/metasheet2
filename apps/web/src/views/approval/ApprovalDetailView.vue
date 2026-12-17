@@ -133,6 +133,7 @@
         <!-- Left: form snapshot -->
         <div ref="formSectionRef" class="approval-detail__form" data-testid="approval-detail-form-section">
           <h2>{{ t.formInfo }}</h2>
+          <p v-if="attendanceZoneHint" class="approval-detail__zone-hint" data-attendance-company-zone-hint>{{ attendanceZoneHint }}</p>
           <div class="approval-detail__meta">
             <div class="approval-detail__meta-item">
               <span class="approval-detail__label">{{ t.metaRequestNo }}</span>
@@ -1282,6 +1283,12 @@ import { fetchApprovalAttachmentBlob } from '../../approvals/attachmentDownload'
 import { phrasesForAction, recentPhrases, rememberPhrase } from '../../approvals/quickPhrases'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { formatApprovalInstant } from '../../approvals/instantDisplay'
+import { apiFetch } from '../../utils/api'
+import {
+  attendanceSnapshotInstantLabels, companyZoneDegradedHint, companyZoneDisplayLocale, companyZonePageHint,
+  formatCompanyInstant, formatDeviceInstant, readDeviceTimezone,
+} from '../attendance/attendanceCompanyZoneDisplay'
+import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import { buildUpcomingNodes, type UpcomingApprovalNode } from '../../approvals/upcomingNodes'
 import {
   addSignModeHint,
@@ -1668,6 +1675,9 @@ const displayFields = computed<DisplayField[]>(() =>
     // by the form-user watch below), never the stored id.
     resolveUserName: getResolvedUserName,
     schemaLessInstantKeys: isAttendanceSourcedApproval.value ? ATTENDANCE_SNAPSHOT_INSTANT_KEYS : undefined,
+    // Both apply only to the keys above, so they change nothing on a non-attendance page.
+    schemaLessInstantFormat: formatAttendanceSourcedInstant,
+    schemaLessInstantLabels: attendanceSnapshotInstantLabels(isZh.value),
   }),
 )
 
@@ -1848,6 +1858,31 @@ const canDecideCurrentNode = computed(() => approval.value?.canDecideCurrentNode
 const isCancelRound = computed(() => isCancelRoundWorkflow(approval.value))
 const canDecideAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
 const canOpenAttendance = computed(() => canDecideAttendance.value || approvalAccess?.value?.permissions.includes('attendance:read'))
+// Company-zone display (owner ruling 2026-12-17): an attendance-sourced page shows every instant
+// (requested times and process stamps) in the company zone, the org's default attendance-rule zone,
+// read through rules/me and only for a viewer who may read attendance; the snapshot's organization
+// must match. Without it the instants use this device's zone with the attendance offset label and a
+// hint saying so; never `GMT+8`. Mixed lists, mobile, metrics and todo keep the shared formatter.
+const attendanceSnapshotOrgId = computed(() => {
+  const value = approval.value?.formSnapshot?.orgId
+  return typeof value === 'string' ? value : null
+})
+const { zone: attendanceCompanyZone, state: attendanceCompanyZoneState } = useAttendanceCompanyTimezone({
+  send: apiFetch,
+  enabled: () => isAttendanceSourcedApproval.value && !!canOpenAttendance.value,
+  expectedOrgId: () => attendanceSnapshotOrgId.value,
+})
+const attendanceZoneHint = computed(() => {
+  if (!isAttendanceSourcedApproval.value || attendanceCompanyZoneState.value === 'loading') return ''
+  const zone = attendanceCompanyZone.value
+  return zone ? companyZonePageHint(zone, new Date(), isZh.value) : companyZoneDegradedHint(isZh.value)
+})
+function formatAttendanceSourcedInstant(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const locale = companyZoneDisplayLocale(isZh.value)
+  const zone = attendanceCompanyZone.value
+  return zone ? formatCompanyInstant(value, locale, zone) : formatDeviceInstant(value, locale, readDeviceTimezone())
+}
 const isHandlerNode = computed(() => approval.value?.currentNodeType === 'handler')
 const canHandle = computed(() => isHandlerNode.value && !isBatchPostStep(approval.value) && !isAttendanceSourcedApproval.value && !isCancelRound.value
   && canAct.value && approval.value?.canDecideCurrentNode === true && approval.value.status === 'pending'
@@ -2636,6 +2671,7 @@ function nodeLabel(nodeKey: string): string {
 
 function formatDate(dateStr: string) {
   if (!dateStr) return '-'
+  if (isAttendanceSourcedApproval.value) return formatAttendanceSourcedInstant(dateStr) ?? dateStr
   // Shared approval-time formatter: same text as before plus the zone it is shown in.
   return formatApprovalInstant(dateStr, isZh.value ? 'zh-CN' : 'en-US') ?? dateStr
 }
@@ -3589,6 +3625,12 @@ watch(
 .approval-detail__record-time {
   font-size: 12px;
   color: var(--ms-text-3);
+}
+
+.approval-detail__zone-hint {
+  margin: 0 0 12px;
+  color: var(--ms-text-3);
+  font-size: 13px;
 }
 
 .approval-detail__meta {

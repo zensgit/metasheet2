@@ -194,6 +194,18 @@ export function companyZonePageHint(zone: string | null | undefined, at: Date, i
   return isZh ? `以下时间为公司时区 ${label}` : `Times below are in the company timezone: ${label}`
 }
 
+/** The display locale the company-zone texts are formatted in. */
+export function companyZoneDisplayLocale(isZh: boolean): 'zh-CN' | 'en-US' {
+  return isZh ? 'zh-CN' : 'en-US'
+}
+
+/** Labels for the attendance approval snapshot's two requested-time keys. */
+export function attendanceSnapshotInstantLabels(isZh: boolean): Readonly<Record<'requestedInAt' | 'requestedOutAt', string>> {
+  return isZh
+    ? { requestedInAt: '开始／申请上班时间', requestedOutAt: '结束／申请下班时间' }
+    : { requestedInAt: 'Start / requested in', requestedOutAt: 'End / requested out' }
+}
+
 /** Approval detail fallback: no company zone, so times use this device's zone (still labeled). */
 export function companyZoneDegradedHint(isZh: boolean): string {
   return isZh

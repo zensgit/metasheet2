@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  attendanceSnapshotInstantLabels,
   companyZoneDegradedHint,
+  companyZoneDisplayLocale,
   companyZoneFromCurrentContext,
   companyZoneFromDefaultRule,
   companyZoneFromRulesMe,
@@ -157,6 +159,15 @@ describe('page hints', () => {
     expect(companyZonePageHint(null, at, false)).toBe("The company timezone could not be read. Times below use each record's attendance timezone.")
     expect(companyZoneDegradedHint(true)).toBe('公司时区未能读取，以下时间按本机时区显示')
     expect(companyZoneDegradedHint(false)).toBe("The company timezone could not be read. Times below use this device's timezone.")
+  })
+})
+
+describe('approval snapshot labels', () => {
+  it('names the two requested-time keys in zh and en', () => {
+    expect(attendanceSnapshotInstantLabels(true)).toEqual({ requestedInAt: '开始／申请上班时间', requestedOutAt: '结束／申请下班时间' })
+    expect(attendanceSnapshotInstantLabels(false)).toEqual({ requestedInAt: 'Start / requested in', requestedOutAt: 'End / requested out' })
+    expect(companyZoneDisplayLocale(true)).toBe('zh-CN')
+    expect(companyZoneDisplayLocale(false)).toBe('en-US')
   })
 })
 
