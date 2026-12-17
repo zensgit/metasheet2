@@ -177,6 +177,8 @@ export interface IsolationReadiness {
   /** Tables registered in `org_scoped_tables`. */
   scopedTables: number
   blockers: {
+    /** Scoped tables the switch guard does not check yet (registered outside the tables MO-A2a's guard reads). */
+    uncheckedTables: number
     /** Rows of forbidden tables without an organization, and legacy rows of attributed tables. */
     unattributedRows: number
     /** Rows whose ownership evidence is a conflict, mixed or unassignable. */
@@ -204,7 +206,7 @@ const REGISTRY_SQL = `SELECT
     AND NOT EXISTS (SELECT 1 FROM org_profiles p WHERE p.org_id = o.org_id)) AS only_business
   FROM orgs o`
 
-const ISOLATION_SQL = `SELECT count(*) AS scoped, COALESCE(sum(unattributed), 0) AS unattributed,
+const ISOLATION_SQL = `SELECT count(*) AS scoped, count(*) FILTER (WHERE NOT checked) AS unchecked, COALESCE(sum(unattributed), 0) AS unattributed,
   COALESCE(sum(unresolved), 0) AS unresolved, COALESCE(sum(drift), 0) AS drift
   FROM mo.mo_scoped_table_blockers()`
 
@@ -233,7 +235,10 @@ export async function readOrganizationReadiness(query: IsolationRulesQuery): Pro
       mode: mode('isolation'),
       multiOrgData: mode('multi_org_data'),
       scopedTables: n(i.scoped),
-      blockers: { unattributedRows: n(i.unattributed), unresolvedEvidenceRows: n(i.unresolved), evidenceDriftRows: n(i.drift) },
+      blockers: {
+        uncheckedTables: n(i.unchecked),
+        unattributedRows: n(i.unattributed), unresolvedEvidenceRows: n(i.unresolved), evidenceDriftRows: n(i.drift),
+      },
     },
   }
 }

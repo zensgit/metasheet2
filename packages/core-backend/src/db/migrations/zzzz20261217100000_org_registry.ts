@@ -1,5 +1,5 @@
 import { sql, type Kysely } from 'kysely'
-import { ORGANIZATION_ID_COLUMNS } from '../../org/organization-id-columns'
+import { MO_A2A_ORGANIZATION_ID_COLUMNS, MO_A2A_ORGANIZATION_ID_TABLES } from './_org-registry-columns'
 
 /**
  * MO-A2a (ADR v5 B.1, without the home organization of MO-A3a; appendix X.8 E5): the organization registry, the
@@ -15,6 +15,10 @@ import { ORGANIZATION_ID_COLUMNS } from '../../org/organization-id-columns'
  * - `org_scoped_tables`, `mo_org_fill`, `mo_org_immutable` and `mo_org_open` are the shared pieces later slices attach
  *   to their tables; the evidence ledger and its verdict view; the isolation switch guard (registry closed, the two
  *   rules it stands on enforcing, every scoped table clean, every verdict settled and materialized — E5) and the latch.
+ * - The two dynamic statements of this file (the backfill union, the per-table reads of the switch guard) reach only
+ *   the tables of the organization-id columns in ./_org-registry-columns.ts (plus `orgs` and the evidence ledger);
+ *   a scoped table outside them blocks the switch until the slice that registers it extends the guard. They are
+ *   registered as AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS DX-20 (src/rbac/authorization-input-writers.ts).
  *
  * Today's legal writes are unchanged: nothing is refused except rows written for a closed organization, and no
  * organization can be closed yet (MO-A2b).
@@ -27,12 +31,12 @@ import { ORGANIZATION_ID_COLUMNS } from '../../org/organization-id-columns'
 
 const RULES = ['registry', 'single_home', 'isolation', 'multi_org_data'] as const
 
-function organizationColumnsArray(): string {
-  for (const column of ORGANIZATION_ID_COLUMNS) {
-    if (!/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(column)) throw new Error(`MO-A2a: unexpected organization column ${column}`)
-  }
-  return `ARRAY[${ORGANIZATION_ID_COLUMNS.map(column => `'${column}'`).join(', ')}]::text[]`
+function textArray(names: readonly string[], shape: RegExp): string {
+  for (const name of names) if (!shape.test(name)) throw new Error(`MO-A2a: unexpected identifier ${name}`)
+  return `ARRAY[${names.map(name => `'${name}'`).join(', ')}]::text[]`
 }
+const organizationColumnsArray = () => textArray(MO_A2A_ORGANIZATION_ID_COLUMNS, /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/)
+const organizationTablesArray = () => textArray(MO_A2A_ORGANIZATION_ID_TABLES, /^[a-z_][a-z0-9_]*$/)
 
 const UP: readonly string[] = [
   `INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES
@@ -337,65 +341,48 @@ SELECT table_name, row_id,
   // evidence is not settled (conflict, mixed, unassignable), and rows whose materialized organization differs from
   // the latest verdict. Only rows that still exist count. Rows of an attributed table that a slice declared as
   // another class (system rows) are not compared with a verdict; legacy rows are already counted as unattributed.
+  // The dynamic reads reach only the tables named in this migration (`checked`); a scoped table outside them is
+  // returned unchecked, and the switch guard refuses it until the slice that registers it extends this function.
   // One function for the switch guard and the readiness report, so a report with zero blockers is one the guard
   // lets through. No locks: it also runs inside the report's read-only snapshot.
   `CREATE FUNCTION mo.mo_scoped_table_blockers()
-RETURNS TABLE (table_name text, unattributed bigint, unresolved bigint, drift bigint)
+RETURNS TABLE (table_name text, checked boolean, unattributed bigint, unresolved bigint, drift bigint)
 LANGUAGE plpgsql STABLE AS $$
 DECLARE t record;
 BEGIN
   FOR t IN SELECT s.table_name, s.anchor_column, s.key_column, s.null_policy
              FROM public.org_scoped_tables s ORDER BY s.table_name LOOP
     table_name := t.table_name;
-    IF t.null_policy = 'forbidden' THEN
-      EXECUTE format('SELECT count(*) FROM public.%I WHERE %I IS NULL', t.table_name, t.anchor_column) INTO unattributed;
-    ELSIF t.null_policy = 'attributed' THEN
-      EXECUTE format('SELECT count(*) FROM public.%I WHERE org_attribution = %L', t.table_name, 'legacy') INTO unattributed;
-    ELSE
-      unattributed := 0;
+    checked := t.table_name = ANY (${organizationTablesArray()});
+    unattributed := NULL; unresolved := NULL; drift := NULL;
+    IF checked THEN
+      IF t.null_policy = 'forbidden' THEN
+        EXECUTE format('SELECT count(*) FROM public.%I WHERE %I IS NULL', t.table_name, t.anchor_column) INTO unattributed;
+      ELSIF t.null_policy = 'attributed' THEN
+        EXECUTE format('SELECT count(*) FROM public.%I WHERE org_attribution = %L', t.table_name, 'legacy') INTO unattributed;
+      ELSE
+        unattributed := 0;
+      END IF;
+      EXECUTE format(
+        'SELECT count(*) FILTER (WHERE v.verdict <> %L),
+                count(*) FILTER (WHERE v.verdict = %L AND r.%I IS DISTINCT FROM v.org_id)
+           FROM public.org_backfill_verdict v JOIN public.%I r ON r.%I::text = v.row_id
+          WHERE v.table_name = %L%s',
+        'assigned', 'assigned', t.anchor_column, t.table_name, t.key_column, t.table_name,
+        CASE WHEN t.null_policy = 'attributed' THEN format(' AND r.org_attribution IN (%L, %L)', 'org', 'legacy') ELSE '' END)
+        INTO unresolved, drift;
     END IF;
-    EXECUTE format(
-      'SELECT count(*) FILTER (WHERE v.verdict <> %L),
-              count(*) FILTER (WHERE v.verdict = %L AND r.%I IS DISTINCT FROM v.org_id)
-         FROM public.org_backfill_verdict v JOIN public.%I r ON r.%I::text = v.row_id
-        WHERE v.table_name = %L%s',
-      'assigned', 'assigned', t.anchor_column, t.table_name, t.key_column, t.table_name,
-      CASE WHEN t.null_policy = 'attributed' THEN format(' AND r.org_attribution IN (%L, %L)', 'org', 'legacy') ELSE '' END)
-      INTO unresolved, drift;
     RETURN NEXT;
   END LOOP;
 END $$`,
 
-  // E5: the backfill is re-runnable and not only for empty rows. Applies every settled verdict of one scoped table
-  // whose organization differs from the row's (an attributed row becomes 'org'), in shadow only: once isolation is
-  // enforced the owner of a row is frozen. Returns how many rows changed.
-  `CREATE FUNCTION mo.mo_backfill_apply(p_table text) RETURNS bigint LANGUAGE plpgsql AS $$
-DECLARE t record; v_changed bigint;
-BEGIN
-  SELECT s.table_name, s.anchor_column, s.key_column, s.null_policy INTO t
-    FROM public.org_scoped_tables s WHERE s.table_name = p_table;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'table % is not organization-scoped', p_table USING ERRCODE = '23514', CONSTRAINT = 'ost_missing';
-  END IF;
-  IF mo.mo_rule_mode('isolation') = 'enforcing' THEN
-    RAISE EXCEPTION 'the organization of rows is frozen once isolation is enforced'
-      USING ERRCODE = '23514', CONSTRAINT = 'org_backfill_after_isolation';
-  END IF;
-  IF t.null_policy = 'attributed' THEN
-    EXECUTE format(
-      'UPDATE public.%I r SET %I = v.org_id, org_attribution = %L FROM public.org_backfill_verdict v
-        WHERE v.table_name = %L AND v.row_id = r.%I::text AND v.verdict = %L
-          AND r.org_attribution IN (%L, %L) AND (r.%I IS DISTINCT FROM v.org_id OR r.org_attribution <> %L)',
-      t.table_name, t.anchor_column, 'org', t.table_name, t.key_column, 'assigned', 'org', 'legacy', t.anchor_column, 'org');
-  ELSE
-    EXECUTE format(
-      'UPDATE public.%I r SET %I = v.org_id FROM public.org_backfill_verdict v
-        WHERE v.table_name = %L AND v.row_id = r.%I::text AND v.verdict = %L AND r.%I IS DISTINCT FROM v.org_id',
-      t.table_name, t.anchor_column, t.table_name, t.key_column, 'assigned', t.anchor_column);
-  END IF;
-  GET DIAGNOSTICS v_changed = ROW_COUNT;
-  RETURN v_changed;
-END $$`,
+  // E5, the other half: the backfill of a scoped table is re-runnable and corrects old values in shadow, not only empty
+  // ones. Each slice writes it as a literal statement over its own table (the ADR's UPDATE ... FROM org_backfill_verdict
+  // with the materialized organization compared, not only tested for NULL):
+  //   UPDATE <table> r SET org_id = v.org_id FROM org_backfill_verdict v
+  //    WHERE v.table_name = '<table>' AND v.row_id = r.<key>::text AND v.verdict = 'assigned'
+  //      AND r.org_id IS DISTINCT FROM v.org_id
+  // Once isolation is enforced mo_org_immutable refuses it.
 
   // ---- isolation: shadow -> enforcing, and the one-way latch -----------------------------------------------------
   `CREATE FUNCTION mo.mo_oir_isolation_guard() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -411,6 +398,10 @@ BEGIN
       USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_rules_shadow';
   END IF;
   FOR b IN SELECT * FROM mo.mo_scoped_table_blockers() LOOP
+    IF NOT b.checked THEN
+      RAISE EXCEPTION 'table % is registered but the switch guard does not check it', b.table_name
+        USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_table_unchecked';
+    END IF;
     IF b.unattributed > 0 THEN
       RAISE EXCEPTION 'table % still has rows without an organization', b.table_name
         USING ERRCODE = '23514', CONSTRAINT = 'oir_isolation_unattributed';
@@ -495,7 +486,7 @@ const DOWN: readonly string[] = [
   `DELETE FROM org_isolation_rules WHERE rule IN (${RULES.map(rule => `'${rule}'`).join(', ')})`,
   `ALTER TABLE org_isolation_rules ENABLE TRIGGER oir_no_delete`,
   `DROP FUNCTION mo.mo_oir_isolation_latch(), mo.mo_oir_isolation_depends(), mo.mo_oir_isolation_guard(),
-    mo.mo_backfill_apply(text), mo.mo_scoped_table_blockers(), mo.mo_org_immutable(), mo.mo_org_fill(),
+    mo.mo_scoped_table_blockers(), mo.mo_org_immutable(), mo.mo_org_fill(),
     mo.mo_ost_shape(), mo.mo_oir_registry_guard(), mo.mo_org_open(), mo.mo_orgs_latch(), mo.mo_latch_if_multi_org(),
     mo.mo_orgs_no_delete(), mo.mo_orgs_guard(), mo.mo_orgs_insert_guard()`,
 ]
