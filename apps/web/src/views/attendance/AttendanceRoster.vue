@@ -4,7 +4,7 @@
     <form @submit.prevent="search">
       <label>姓名或工号<input v-model.trim="keyword" :disabled="saving" type="search" maxlength="100"></label>
       <label>当前组织的职能部门<select v-model="filter" :disabled="saving" @change="search">
-        <option value="all">全部部门（{{ groups.reduce((n, g) => n + g.count, 0) }}）</option>
+        <option value="all">全部部门（{{ loaded || groups.length ? groups.reduce((n, g) => n + g.count, 0) : '—' }}）</option>
         <option v-for="g in groups" :key="groupKey(g)" :value="groupKey(g)">{{ g.department || '未分配部门' }}（{{ g.count }}）</option>
       </select></label>
       <button :disabled="saving">查询</button>
@@ -123,7 +123,10 @@ async function load() {
     if (page.value > 1 && !data.items.length) { page.value = 1; return void load() }
     items.value = data.items; total.value = data.total; size.value = data.pageSize; loaded.value = true
   } catch (e) {
-    if (current()) { groups.value = []; notice.value = e instanceof Error ? e.message : '读取失败，请重新查询。' }
+    if (current()) {
+      groups.value = []; filter.value = 'all'; page.value = 1
+      notice.value = e instanceof Error ? e.message : '读取失败，请重新查询。'
+    }
   } finally { if (current()) loading.value = false }
 }
 function search() { applied = keyword.value; page.value = 1; notice.value = ''; void load() }

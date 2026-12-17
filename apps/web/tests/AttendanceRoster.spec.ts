@@ -98,6 +98,43 @@ it('clears a previous access error when the roster reopens with read access', as
   } finally { app.unmount() }
 })
 
+it.each([
+  { department: '质检', filter: 'dept:质检', param: 'department=质检', status: 503 },
+  { department: null, filter: 'none', param: 'unassigned=true', status: 403 },
+])('clears the hidden $filter filter and page after a $status read failure', async ({ department, filter, param, status }) => {
+  const read = () => Response.json({ ok: true, data: {
+    items: [{ id: 'one', name: '示例员工', department }], total: 2, pageSize: 1, groups: [{ department, count: 2 }],
+  } })
+  const fetch = vi.mocked(apiFetch).mockReset().mockResolvedValueOnce(read()).mockResolvedValueOnce(read())
+    .mockResolvedValueOnce(new Response(null, { status })).mockResolvedValueOnce(read())
+  const app = createApp(AttendanceRoster)
+  const root = document.createElement('div')
+  app.mount(root)
+  try {
+    const details = root.querySelector('details')!
+    const select = root.querySelector('select')!
+    details.open = true
+    await vi.waitFor(() => expect(select.options).toHaveLength(2))
+    select.value = filter
+    select.dispatchEvent(new Event('change'))
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(root.querySelector('nav')).not.toBeNull())
+    root.querySelector<HTMLButtonElement>('nav button:last-child')!.click()
+    await vi.waitFor(() => expect(root.querySelector('[role="status"]')).not.toBeNull())
+    expect(decodeURIComponent(String(fetch.mock.calls[2][0]))).toBe('/api/attendance-admin/roster?q=&page=2&' + param)
+    expect(root.querySelector('table')).toBeNull()
+    expect(select.options).toHaveLength(1)
+    expect(select.value).toBe('all')
+    expect(select.selectedOptions[0].textContent).toBe('全部部门（—）')
+    details.open = false
+    await new Promise(resolve => setTimeout(resolve, 0))
+    details.open = true
+    await vi.waitFor(() => expect(select.options).toHaveLength(2))
+    expect(fetch.mock.calls.map(([url]) => url).slice(3)).toEqual(['/api/attendance-admin/roster?q=&page=1'])
+    expect(select.selectedOptions[0].textContent).toBe('全部部门（2）')
+  } finally { app.unmount() }
+})
+
 it('keeps the original employee and draft locked until the department save returns', async () => {
   const fetch = vi.mocked(apiFetch).mockReset()
   let finish!: (value: Response) => void
