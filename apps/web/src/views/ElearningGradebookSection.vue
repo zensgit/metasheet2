@@ -17,11 +17,13 @@
           <select v-model="selected" data-testid="gradebook-course" :disabled="!courses.length || busy === 'export' || saving" @change="selectCourse">
             <option disabled value="">{{ text('Select a course', '请选择课程') }}</option>
             <option v-for="c in courses" :key="c.courseVersionId" :value="c.courseVersionId">
-              {{ c.title }} · v{{ c.version }} · {{ text(`${c.attemptCount} submissions`, `${c.attemptCount} 次交卷`) }}
+              {{ c.title }} · v{{ c.version }} · {{ c.attemptCount === 0 && c.privateTableId && sharing
+                ? text('Revoke access only', '仅可撤销权限')
+                : text(`${c.attemptCount} submissions`, `${c.attemptCount} 次交卷`) }}
             </option>
           </select>
         </label>
-        <button type="button" :disabled="!!busy" data-testid="gradebook-refresh" @click="selected ? loadRows(workspace || privateView) : loadCourses()">
+        <button type="button" :disabled="!!busy" data-testid="gradebook-refresh" @click="refresh">
           {{ text('Refresh', '刷新') }}
         </button>
         <button
@@ -29,13 +31,13 @@
           data-testid="gradebook-members" :disabled="!!busy" :aria-expanded="!!access" @click="toggleMembers"
         >{{ access ? text('Hide collaborators', '收起协作成员')
           : table ? text('Invite collaborators', '邀请协作') : text('Manage collaborators', '管理协作成员') }}</button>
-        <a v-if="!workspace && privateView && privateTableId" :href="baseUrl + 'multitable/my-grades?tableId=' + privateTableId">
+        <a v-if="!workspace && privateView && privateTableId && !revokeOnly" :href="baseUrl + 'multitable/my-grades?tableId=' + privateTableId">
           {{ text('Open in Multitable', '在多维表中打开') }}
         </a>
-        <button v-if="!workspace && privateView" type="button" data-testid="gradebook-private-back" :disabled="saving" @click="loadRows()">
+        <button v-if="!workspace && privateView && !revokeOnly" type="button" data-testid="gradebook-private-back" :disabled="saving" @click="loadRows()">
           {{ text('Back to results', '返回考试成绩') }}
         </button>
-        <template v-else-if="!workspace">
+        <template v-else-if="!workspace && !revokeOnly">
           <button type="button" class="primary" data-testid="gradebook-export" :disabled="!!busy || !rows.length" @click="download">
             {{ busy === 'export' ? text('Preparing…', '正在生成…') : text('Download all (.xlsx)', '下载全部成绩 (.xlsx)') }}
           </button>
@@ -46,6 +48,12 @@
       </div>
       <p v-if="error || tableError" role="alert">{{ error || tableError }}</p>
       <p v-else-if="busy === 'load'" role="status">{{ text('Loading…', '正在加载…') }}</p>
+      <p v-else-if="revokeOnly" role="status">
+        {{ text('No visible submissions. Manage collaborators to revoke existing access.', '当前没有可见交卷，可在「管理协作成员」中撤销已有权限。') }}
+      </p>
+      <p v-else-if="noCollaborators" role="status">
+        {{ text('No collaborators remain. The original table will reopen when submissions are visible.', '已无协作成员。原表仍保留，恢复可见交卷后可再次打开。') }}
+      </p>
       <p v-else-if="workspace && !courses.length" role="status">
         {{ text('Export results from Classroom Admin to create your first table.', '暂无私有表，请先在云课堂管理的考试成绩中导出到在线多维表。') }}
       </p>
@@ -124,6 +132,7 @@ const headers = computed(() => gradeTableHeaders(isZh.value))
 const { hasFeature } = useFeatureFlags()
 const sharing = computed(() => hasFeature('elearningGradeSharing'))
 const access = shallowRef<{ revision: number; members: GradeTableMember[] }>()
+const noCollaborators = ref(false)
 const { workspace = false, initialTableId } = defineProps<{ workspace?: boolean; initialTableId?: string }>()
 const open = ref(workspace)
 const table = shallowRef<PrivateGradeTable>()
@@ -131,7 +140,9 @@ onMounted(() => { if (workspace) void loadCourses() })
 const selected = ref('')
 const courses = shallowRef<GradebookCourse[]>([])
 const privateView = ref(false)
-const privateTableId = computed(() => courses.value.find(c => c.courseVersionId === selected.value)?.privateTableId)
+const selectedCourse = computed(() => courses.value.find(c => c.courseVersionId === selected.value))
+const privateTableId = computed(() => selectedCourse.value?.privateTableId)
+const revokeOnly = computed(() => sharing.value && !!privateTableId.value && selectedCourse.value?.attemptCount === 0)
 const rows = shallowRef<GradebookAttempt[]>([])
 const page = ref(1)
 const pageSize = 20
@@ -142,11 +153,12 @@ const busy = ref<'' | Operation>('')
 const saving = computed(() => busy.value === 'save' || busy.value === 'members')
 const error = ref('')
 const tableError = ref('')
-const canManage = computed(() => sharing.value && !!privateTableId.value && !!(table.value || tableError.value))
+const canManage = computed(() => revokeOnly.value || (sharing.value && !!privateTableId.value && !!(table.value || tableError.value)))
 let generation = 0
 
 function clear() {
   generation++
+  noCollaborators.value = false
   selected.value = ''
   privateView.value = false
   table.value = undefined
@@ -159,8 +171,14 @@ function clear() {
 }
 watch(draft.stale, clear)
 watch([privateTableId, sharing], () => { access.value = undefined })
+watch(sharing, enabled => {
+  if (!enabled && open.value && !draft.stale.value) {
+    clear()
+    void loadCourses()
+  }
+})
 watch(() => initialTableId, id => {
-  if (!workspace || draft.stale.value || (id && id === privateTableId.value)) return
+  if (!workspace || draft.stale.value || (id && id === privateTableId.value) || (!id && noCollaborators.value)) return
   clear()
   void loadCourses()
 })
@@ -197,6 +215,7 @@ async function run(operation: Operation, task: (current: () => boolean) => Promi
   const request = ++generation
   const current = () => request === generation && draft.isCurrent()
   busy.value = operation
+  noCollaborators.value = false
   error.value = ''
   if (operation !== 'members') tableError.value = ''
   try {
@@ -238,22 +257,31 @@ async function run(operation: Operation, task: (current: () => boolean) => Promi
   }
 }
 
-function loadCourses() {
+function refresh() {
+  if (!selected.value) return loadCourses()
+  if (!sharing.value || !privateTableId.value) return loadRows(workspace || privateView.value)
+  const id = privateTableId.value
+  const asPrivate = workspace || privateView.value
+  clear()
+  return loadCourses(id, asPrivate)
+}
+
+function loadCourses(id = workspace ? initialTableId : undefined, asPrivate = workspace) {
   return run('load', async current => {
-    const versions = await listGradebookCourses(draft.fetch)
+    const versions = await listGradebookCourses(draft.fetch, sharing.value)
     if (!current()) return
     courses.value = workspace ? versions.filter(c => c.privateTableId) : versions
-    if (workspace && initialTableId) {
-      const target = courses.value.find(c => c.privateTableId === initialTableId)
+    if (id) {
+      const target = courses.value.find(c => c.privateTableId === id)
       if (!target) throw new ElearningApiError('not_found', 404)
       selected.value = target.courseVersionId
-      await loadRows(true)
+      if (!revokeOnly.value) await loadRows(asPrivate)
     }
   })
 }
 
 function loadRows(asPrivate = false) {
-  if (asPrivate && !workspace && (busy.value || !rows.value.length)) return
+  if (asPrivate && !workspace && !privateTableId.value && (busy.value || !rows.value.length)) return
   table.value = undefined
   access.value = undefined
   privateView.value = asPrivate
@@ -261,6 +289,7 @@ function loadRows(asPrivate = false) {
   rows.value = []
   page.value = 1
   return run('load', async current => {
+    if (revokeOnly.value) return
     let tableId = privateTableId.value
     if (asPrivate && !tableId) {
       if (workspace) throw new ElearningApiError('not_found', 404)
@@ -274,7 +303,7 @@ function loadRows(asPrivate = false) {
     if (asPrivate && tableId) {
       const data = await readPrivateGradeTable(tableId, versionId, draft.fetch)
       if (!current()) return
-      table.value = data
+      if (!sharing.value || data.items.length) table.value = data
       rows.value = data.items
     } else {
       const data = await listGradebookAttempts(versionId, draft.fetch)
@@ -301,6 +330,15 @@ function updateMembers(userId?: string, role?: GradeTableRole | 'revoke') {
     const result = await gradeTableMembers(id, draft.fetch, change)
     if (!current() || !sharing.value || id !== privateTableId.value) return
     if (!change && table.value && result.revision !== revision) throw new ElearningApiError('revision_conflict', 409)
+    if (revokeOnly.value && !result.members.length) {
+      noCollaborators.value = true
+      courses.value = courses.value.filter(c => c.privateTableId !== id)
+      selected.value = ''
+      privateView.value = false
+      access.value = undefined
+      if (workspace && router) void router.replace({ query: {} })
+      return
+    }
     access.value = result
     if (table.value) table.value = { ...table.value, revision: result.revision }
   })

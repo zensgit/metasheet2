@@ -6764,7 +6764,7 @@
                   {{ tr('Preview rows', '预览行数') }}: {{ importAsyncJob.preview?.total ?? 0 }} / {{ importAsyncJob.preview?.rowCount }}
                 </div>
                 <div class="attendance__field-hint">{{ importPreviewTimezoneHint }}</div>
-                <div v-if="importAsyncJob.error">{{ tr('Error', '错误') }}: {{ importAsyncJob.error }}</div>
+                <div v-if="importAsyncJob.error">{{ tr('Error', '错误') }}: {{ importAsyncJobErrorText }}</div>
               </div>
               <div v-if="importCsvWarnings.length" class="attendance__status attendance__status--error">
                 <div>{{ tr('CSV warnings', 'CSV 警告') }}: {{ importCsvWarnings.join('; ') }}</div>
@@ -14533,6 +14533,29 @@ const importAsyncJobTelemetryText = computed(() => {
   return parts.join(' · ')
 })
 
+// Preview jobs store `{code,message}` JSON. inferErrorCodeFromMessage matches the key
+// CODE first, so read a JSON code field and otherwise use that same scanner.
+function importJobErrorCode(message: string): string {
+  const text = String(message || '').trim()
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as { code?: unknown }
+      if (parsed && typeof parsed.code === 'string' && parsed.code.trim()) {
+        return normalizeErrorCode(parsed.code)
+      }
+    } catch {
+      // Not JSON; the scanner below is the parser nestedCode already uses.
+    }
+  }
+  return inferErrorCodeFromMessage(text)
+}
+
+const importAsyncJobErrorText = computed(() => {
+  const stored = String(importAsyncJob.value?.error || '')
+  if (!stored) return ''
+  return attendanceTimezoneErrorMessage(importJobErrorCode(stored), tr) ?? stored
+})
+
 const shiftEditingId = ref<string | null>(null)
 const assignmentEditingId = ref<string | null>(null)
 const assignmentEditingPublishStatus = ref<AttendanceSchedulePublishStatus | null>(null)
@@ -18923,6 +18946,8 @@ function attendanceResultEditErrorMessage(error: unknown, fallback = tr('Result 
   if (code === 'ATTENDANCE_RESULT_EDIT_IDEMPOTENCY_CONFLICT') return tr('This modal retry key was already used for a different edit. Close and reopen the modal.', '该弹窗重试键已用于另一笔更正，请关闭后重新打开。')
   if (code === 'DB_NOT_READY') return tr('Attendance tables are not ready; the edit was not applied.', '考勤表尚未就绪，更正未应用。')
   if (code === 'VALIDATION_ERROR') return (error as Error)?.message || tr('Check the required fields.', '请检查必填字段。')
+  const timezoneMessage = attendanceTimezoneErrorMessage(code, tr)
+  if (timezoneMessage) return timezoneMessage
   return (error as Error)?.message || fallback
 }
 
@@ -21426,10 +21451,10 @@ async function runChunkedImportPreview(payload: Record<string, any>, plan: Impor
     })
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
-      throw new Error(readErrorMessage(data, tr(
+      throw createApiError(response, data, tr(
         `Failed to preview chunk ${chunkIndex + 1}/${plan.chunkCount}`,
         `预览分片 ${chunkIndex + 1}/${plan.chunkCount} 失败`
-      )))
+      ))
     }
 
     const chunkItems = Array.isArray(data.data?.items) ? data.data.items as AttendanceImportPreviewItem[] : []
@@ -21691,10 +21716,15 @@ async function previewImport() {
     importCommitTokenExpiresAt.value = ''
   } catch (error) {
     if (importPreviewTask.value) {
+      const apiError = error as AttendanceApiError
+      const timezoneMessage = attendanceTimezoneErrorMessage(apiError?.code, tr)
+        ?? (apiError?.code === 'IMPORT_JOB_FAILED'
+          ? attendanceTimezoneErrorMessage(importJobErrorCode(apiError.message), tr)
+          : null)
       importPreviewTask.value = {
         ...importPreviewTask.value,
         status: 'failed',
-        message: readErrorMessage(error, tr('Preview failed', '预览失败')),
+        message: timezoneMessage ?? readErrorMessage(error, tr('Preview failed', '预览失败')),
       }
     }
     setStatusFromErrorWithContext(
@@ -22345,6 +22375,8 @@ function classifyStatusError(
     message = makeupCopy.message
     if (makeupCopy.hint) meta.hint = makeupCopy.hint
     if (makeupCopy.action) meta.action = makeupCopy.action
+  } else if (code === 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') {
+    message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
   } else if (code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
     message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
     meta.hint = tr('Try again when no employee is on a scheduled shift, for example at night or at the weekend when nobody is scheduled.', '可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
@@ -22425,9 +22457,13 @@ function classifyStatusError(
       meta.hint = tr('Split the CSV into smaller files, then retry import.', '请将 CSV 拆分为更小文件后重试导入。')
       meta.action = 'reload-import-csv'
     } else {
-      message = rawMessage
-      meta.hint = tr('Inspect job error details, then retry import.', '请先查看任务错误详情，再重试导入。')
-      meta.action = 'retry-run-import'
+      const jobCode = importJobErrorCode(originalMessage)
+      const timezoneMessage = attendanceTimezoneErrorMessage(jobCode, tr)
+      message = timezoneMessage ?? rawMessage
+      if (jobCode !== 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') {
+        meta.hint = tr('Inspect job error details, then retry import.', '请先查看任务错误详情，再重试导入。')
+        meta.action = 'retry-run-import'
+      }
     }
   } else if (code === 'IMPORT_JOB_CANCELED') {
     message = tr('Async import job was canceled before completion.', '异步导入任务在完成前被取消。')

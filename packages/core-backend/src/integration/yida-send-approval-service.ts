@@ -14,6 +14,7 @@ type Row = Record<string, unknown>
 // IDENTITY_RESERVED (design baseline v2.3 §3.3, D16 a): the row's logical creation identity (key value +
 // project number, the material code's inputs) already has a ledger row under this target; refused at approval,
 // before any grant, so the operator sees it early. The partial unique index on the ledger is the final guarantee.
+// Managed reviews also reject an occupied business key or a live grant reserving either identity.
 // GENERATED_LAYOUT_CONFLICT (external review P1, 2026-11-08; migration zzzz20261108120000): the target's generated layout
 // was sealed by an earlier approval / admission and this selection's layout signature differs (another template shape on
 // the same target could give another identity the same code). Refused at approval and at admission, before any write.
@@ -110,7 +111,7 @@ function record(value: unknown, keys: readonly string[], required = keys): Row {
 }
 function id(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
+    || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail('INPUT')
   return value
 }
 function digest(value: unknown): string {
@@ -235,10 +236,10 @@ type Dependencies = {
   // TEST copy, R-71 decision 1). Every other target refuses an unbound row at approval and at admission. The
   // runtime parses INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS once per run; absent = empty.
   unboundTestTargetRefs?: ReadonlySet<string>
-  // D21 (§7.2): re-authorizes a BOUND row inside approve() / persistAdmission(); never consulted for an unbound row.
+  // D21 (§7.2): re-authorizes a BOUND row in the transaction reading that row.
   // Absent = every bound row is refused (fail closed); the host runtime always wires it (yida-owner-runtime.ts).
   checkSetting?: (trx: Queryable, actor: Readonly<Context>, targetRef: string, operationId: string,
-    binding?: YidaSourceRowBinding | null) => Promise<boolean>
+    binding?: YidaSourceRowBinding | null, requireManaged?: boolean, beforeRecord?: () => Promise<void>) => Promise<boolean>
   reauthorizeSourceBinding?: YidaSourceBindingReauthorizer
 }
 // A multi-target transaction names its target: explicitly (draft/preview/approve) or through the
@@ -280,6 +281,7 @@ export type YidaSendExecutionHandle = Readonly<{
 function createApprovalInternals({ database, security, context, primitives, multiTarget, sheetSource, unboundTestTargetRefs, reauthorizeSourceBinding, checkSetting }: Dependencies,
   executionPrimitives?: YidaSendExecutionPrimitives) {
   const multi = multiTarget === true
+  const reviewSource = multi && !!checkSetting
   const sheetSourceOnly = !multi && sheetSource === true
   // Captured once: a Set of exact target refs, or empty. Never widened after construction.
   const unboundTargets: ReadonlySet<string> = new Set(unboundTestTargetRefs instanceof Set
@@ -292,7 +294,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
     || ['resolveSelectionInTransaction', 'executionPayloadDigest', 'sendBudget', 'sealGeneratedLayoutInTransaction', 'prepareInTransaction']
       .some(key => typeof primitives[key as keyof YidaSendAuthorityPrimitives] !== 'function')) fail('UNAVAILABLE')
 
-  // D21 phase 1 (approve / admit only): the actor's subject authorization version row FOR SHARE BEFORE the
+  // D21 phase 1: the actor's subject authorization version row FOR SHARE BEFORE the
   // live-actor rows, so this holder's order on the subject layer is the writer rule's (subject row → users): an
   // access-graph writer that bumped the subject row first waits here until the commit instead of forming a cycle
   // with the `users FOR SHARE` the live-actor check takes next. The sheet version rows and the bound record follow
@@ -304,12 +306,20 @@ function createApprovalInternals({ database, security, context, primitives, mult
   // The callback also learns the locked target's slot: slot 1 is the material TEST copy (R-71 decision 1), the
   // one target that may take unbound rows without being listed (D20).
   async function transaction<T>(callback: (trx: Queryable, targetRef: string, bound: TargetBinding, slot: number) => Promise<T>,
-    checkpoint = noCheckpoint, selector?: TargetSelector, subjectLock = false): Promise<T> {
+    checkpoint = noCheckpoint, selector?: TargetSelector, subjectLock: boolean | 'preview' = false): Promise<T> {
     try {
       if (selector !== undefined && !multi) fail('INPUT')
       return await checked(checkpoint, () => database.transaction(async trx => {
         // The provider has BEGIN already. This must precede even the xid probe.
         await checked(checkpoint, () => trx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'))
+        // The authorization lock helpers can initialize missing version rows. A preview must
+        // discard those local effects too, while taking the same locks in the same order.
+        if (subjectLock === 'preview') await trx.query('SAVEPOINT yida_preview')
+        const run = async (target: string, binding: TargetBinding, slot: number) => {
+          const result = await checked(checkpoint, () => callback(trx, target, binding, slot))
+          if (subjectLock === 'preview') await trx.query('ROLLBACK TO SAVEPOINT yida_preview')
+          return result
+        }
         if (subjectLock) await checked(checkpoint, () => lockSubjectVersion(trx))
         await checked(checkpoint, () => assertAutomationIntegrationActor(trx, fixed))
         if (selector === undefined) {
@@ -318,7 +328,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
           if (result.rows.length !== 1 || slot.tenant_id !== fixed.tenantId || slot.workspace_id !== null
             || slot.owner_id !== fixed.actorId) fail('NOT_FOUND')
           if (slot.slot !== 1 || slot.status !== 'manually_confirmed' || slot.evidence_version !== 1) fail('UNAVAILABLE')
-          return checked(checkpoint, () => callback(trx, id(slot.target_ref), null, 1))
+          return run(id(slot.target_ref), null, 1)
         }
         // Y2: a grant names its target for good (append-only row); read that binding, then lock the
         // target row exactly as the slot-1 path does. A grant of another owner/tenant is NOT_FOUND.
@@ -337,7 +347,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
         if (!Number.isInteger(slot.slot) || Number(slot.slot) < 1 || Number(slot.slot) > MAX_SLOT || slot.status !== 'manually_confirmed'
           || slot.evidence_version !== 1) fail('UNAVAILABLE')
         const binding: TargetBinding = Object.freeze({ draftTargetRef: id(slot.draft_target_ref) })
-        return checked(checkpoint, () => callback(trx, id(slot.target_ref), binding, Number(slot.slot)))
+        return run(id(slot.target_ref), binding, Number(slot.slot))
       }))
     } catch (error) { closeError(error) }
   }
@@ -357,12 +367,40 @@ function createApprovalInternals({ database, security, context, primitives, mult
       [fixed.tenantId, targetRef, 'create', selected.creationIdentityDigest])
     if (reserved.rows.length !== 0) fail('IDENTITY_RESERVED')
   }
+  // The target row already serializes approvals. Even a new operation (e.g. a revised
+  // source) must wait for a conflicting grant to expire or be revoked. The ledger's
+  // two CREATE fences survive admission, including delivery with an unknown outcome.
+  async function assertPreviewAvailable(trx: Queryable, selected: YidaSendAuthoritySelection) {
+    const occupied = await trx.query(`SELECT 1 FROM integration_yida_delivery_ledger
+      WHERE tenant_id=$1 AND workspace_id IS NULL AND target_ref=$2 AND intent='create'
+        AND (business_key_digest=$3 OR creation_identity_digest=$4)
+      UNION ALL
+      SELECT 1 FROM integration_yida_send_approvals a
+      WHERE a.tenant_id=$1 AND a.workspace_id IS NULL AND a.target_ref=$2 AND a.owner_id=$5
+        AND (a.business_key_digest=$3 OR a.creation_identity_digest=$4)
+        AND a.expires_at_ms > floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
+        AND NOT EXISTS (SELECT 1 FROM integration_yida_send_revocations r WHERE r.grant_id=a.grant_id)
+        AND NOT EXISTS (SELECT 1 FROM integration_yida_send_admissions s WHERE s.grant_id=a.grant_id)
+      LIMIT 1`, [fixed.tenantId, selected.targetRef, selected.businessKeyDigest, selected.creationIdentityDigest, fixed.actorId])
+    if (occupied.rows.length) fail('IDENTITY_RESERVED')
+  }
   // D21 (§7.2): a bound row is re-authorized INSIDE this transaction, on this trx, by the host's in-transaction re-check
   // (every check of the draft-time read, from locked rows). Only a frozen plain verdict passes. A refused check or a
   // lock conflict is CONFLICT (nothing written: the enclosing transaction rolls back, the grant keeps its attempt);
   // a protocol gap, a malformed verdict, a thrown error or an absent re-authorizer is UNAVAILABLE. An unbound row
   // (pasted rowsText) has nothing to re-authorize: D20 decides whether its target may take it.
-  async function reauthorize(trx: Queryable, selected: YidaSendAuthoritySelection) {
+  async function reauthorize(trx: Queryable, selected: YidaSendAuthoritySelection, requireManaged = false) {
+    if (!selected.sourceBinding) return
+    if (!reviewSource || !checkSetting) return reauthorizeBinding(trx, selected)
+    // Keep the operation, setting and view stable for the filter check. D21 locks the
+    // sheet version before its record, in the same order as field/permission writers.
+    let authorization: Promise<void> | undefined
+    const lockSource = () => authorization ??= reauthorizeBinding(trx, selected)
+    if (!await checkSetting(trx, fixed, selected.targetRef, selected.operationId, selected.sourceBinding, requireManaged, lockSource)) fail('CONFLICT')
+    // Unmanaged operations have no setting digest to check but still require D21.
+    await lockSource()
+  }
+  async function reauthorizeBinding(trx: Queryable, selected: YidaSendAuthoritySelection) {
     if (selected.sourceBinding === null) return
     if (typeof reauthorizeSourceBinding !== 'function' || types.isProxy(reauthorizeSourceBinding)) fail('UNAVAILABLE')
     let verdict: unknown
@@ -475,7 +513,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
       admissionId: admission ? id(admission.id) : null, ledgerId: admission ? id(admission.ledger_id) : null,
       canSend: false, externalWriteAttempted: false })
   }
-  async function selection(trx: Queryable, targetRef: string, operationId: string, rowKey: string, bound: TargetBinding = null) {
+  async function selection(trx: Queryable, targetRef: string, operationId: string, rowKey: string, bound: TargetBinding = null, requireManaged = false) {
     await assertOperationTarget(trx, bound, operationId)
     const selected = await primitives.resolveSelectionInTransaction(trx, targeted({ operationId, rowKey }, targetRef, bound))
     const checked = record(selected, SELECTION_KEYS)
@@ -495,7 +533,10 @@ function createApprovalInternals({ database, security, context, primitives, mult
       if (typeof rowBinding.keyValue !== 'string' || !rowBinding.keyValue) fail('UNAVAILABLE')
     }
     canonical(selected)
-    if (checkSetting && !await checkSetting(trx, fixed, targetRef, operationId, selected.sourceBinding)) fail('CONFLICT')
+    if (requireManaged && (!checkSetting || !selected.sourceBinding)) fail('CONFLICT')
+    // Bound multi-target operations validate their setting inside reauthorize().
+    if (checkSetting && !(reviewSource && selected.sourceBinding)
+      && !await checkSetting(trx, fixed, targetRef, operationId, selected.sourceBinding, requireManaged)) fail('CONFLICT')
     // Preserve the original object's private port brand for the digest call.
     return selected
   }
@@ -505,8 +546,9 @@ function createApprovalInternals({ database, security, context, primitives, mult
       approvedAt: millis(row.approved_at_ms), expiresAt: millis(row.expires_at_ms), ttlMs: row.ttl_ms, maxAttempts: 1,
       executionPayloadDigest: row.execution_payload_digest, selection: selected }
   }
-  async function authenticatedSelection(trx: Queryable, targetRef: string, row: Row, checkpoint = noCheckpoint, bound: TargetBinding = null) {
-    const selected = await checked(checkpoint, () => selection(trx, targetRef, id(row.operation_id), id(row.row_key), bound))
+  async function authenticatedSelection(trx: Queryable, targetRef: string, row: Row, checkpoint = noCheckpoint,
+    bound: TargetBinding = null, requireManaged = false) {
+    const selected = await checked(checkpoint, () => selection(trx, targetRef, id(row.operation_id), id(row.row_key), bound, requireManaged))
     const executionDigest = digest(await checked(checkpoint, async () => primitives.executionPayloadDigest(selected,
       { grantRef: id(row.grant_id), expiresAt: millis(row.expires_at_ms), actorId: fixed.actorId })))
     if (executionDigest !== row.execution_payload_digest || selected.credentialRef !== row.credential_ref
@@ -572,12 +614,15 @@ function createApprovalInternals({ database, security, context, primitives, mult
       || result.rows[0].actor_id !== fixed.actorId) fail('UNAVAILABLE')
   }
   async function approve(input: unknown) {
-    const parsed = record(input, multi ? ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef']
+    const parsed = record(input, multi ? ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest']
       : ['operationId', 'rowKey', 'confirmationId', 'ttlMs'], ['operationId', 'rowKey', 'confirmationId'])
     const operationId = id(parsed.operationId), rowKey = id(parsed.rowKey), confirmationId = id(parsed.confirmationId)
     const ttlMs = Object.hasOwn(parsed, 'ttlMs') ? parsed.ttlMs : MAX_TTL
     if (!Number.isInteger(ttlMs) || Number(ttlMs) < 1 || Number(ttlMs) > MAX_TTL) fail('INPUT')
     const selector = Object.hasOwn(parsed, 'targetRef') ? Object.freeze({ targetRef: id(parsed.targetRef) }) : undefined
+    const reviewed = Object.hasOwn(parsed, 'planDigest') || Object.hasOwn(parsed, 'rowPayloadDigest')
+    if (reviewed && (!selector || typeof parsed.planDigest !== 'string' || !DIGEST.test(parsed.planDigest)
+      || typeof parsed.rowPayloadDigest !== 'string' || !DIGEST.test(parsed.rowPayloadDigest))) fail('INPUT')
     return transaction(async (trx, targetRef, bound, slot) => {
       const previous = await trx.query('SELECT * FROM integration_yida_send_approvals WHERE tenant_id = $1 AND owner_id = $2 AND confirmation_id = $3 FOR UPDATE',
         [fixed.tenantId, fixed.actorId, confirmationId])
@@ -585,12 +630,23 @@ function createApprovalInternals({ database, security, context, primitives, mult
       if (previous.rows.length) {
         const old = checkGrant(previous.rows[0], targetRef)
         if (old.operation_id !== operationId || old.row_key !== rowKey || old.ttl_ms !== ttlMs) fail('CONFLICT')
+        if (reviewed) {
+          if (old.plan_digest !== parsed.planDigest || old.row_payload_digest !== parsed.rowPayloadDigest
+            || old.source_record_digest === null) fail('CONFLICT')
+          // A lost response may be recovered under its original command only. Revalidate
+          // a still-live selection before presenting it as usable. Never renew its deadline.
+          if ((await metadata(trx, old)).status === 'approved') {
+            const { selected } = await authenticatedSelection(trx, targetRef, old, noCheckpoint, bound, true)
+            await reauthorize(trx, selected, true)
+          }
+        }
         return Object.freeze({ ...await metadata(trx, old), reused: true })
       }
       // Recover an already committed confirmation even when its material has
       // since expired or been revoked. This returns history, not a new permit;
       // a fresh approval and first admission still authenticate current state.
-      const selected = await selection(trx, targetRef, operationId, rowKey, bound)
+      const selected = await selection(trx, targetRef, operationId, rowKey, bound, reviewed)
+      if (reviewed && (selected.planDigest !== parsed.planDigest || selected.rowPayloadDigest !== parsed.rowPayloadDigest)) fail('CONFLICT')
       const window = await trx.query(`WITH instant AS MATERIALIZED
         (SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS at_ms)
         SELECT at_ms::text AS approved_at_ms, (at_ms + $1::bigint)::text AS expires_at_ms FROM instant`, [ttlMs])
@@ -600,10 +656,13 @@ function createApprovalInternals({ database, security, context, primitives, mult
       const executionDigest = digest(await primitives.executionPayloadDigest(selected, { grantRef: grantId, expiresAt, actorId: fixed.actorId }))
       // Gate 4: refuse before the grant row (and its sealed snapshot) exists.
       assertSendBudget(selected, { grantRef: grantId, expiresAt, actorId: fixed.actorId })
-      // D20, then the early identity rejection (§3.3), then the D21 re-authorization: all before any grant row exists.
+      // A legacy client can still approve a bound selection without preview digests.
+      // Its reservation must be the same as for a reviewed command on this target.
       assertBindingRequired(selected, targetRef, slot)
-      await assertIdentityFree(trx, selected, targetRef)
-      await reauthorize(trx, selected)
+      const reserveSource = reviewSource && selected.sourceBinding !== null
+      if (!reserveSource) await assertIdentityFree(trx, selected, targetRef)
+      await reauthorize(trx, selected, reviewed)
+      if (reserveSource) await assertPreviewAvailable(trx, selected)
       // P1: the first approval with a generated entry seals the target's generated layout; another layout is refused here.
       await sealGeneratedLayout(trx, selected, 'approve')
       const row: Row = { grant_id: grantId, confirmation_id: confirmationId, tenant_id: fixed.tenantId, workspace_id: null,
@@ -853,8 +912,16 @@ function createApprovalInternals({ database, security, context, primitives, mult
     const selector = Object.hasOwn(parsed, 'targetRef') ? Object.freeze({ targetRef: id(parsed.targetRef) }) : undefined
     if (!executionPrimitives?.previewInTransaction) fail('UNAVAILABLE')
     return transaction(async (trx, targetRef, bound) => {
-      await assertOperationTarget(trx, bound, operationId)
-      if (checkSetting && !await checkSetting(trx, fixed, targetRef, operationId)) fail('CONFLICT')
+      const selected = reviewSource ? await selection(trx, targetRef, operationId, rowKey, bound) : null
+      if (selected) {
+        if (selected.sourceBinding) {
+          await reauthorize(trx, selected)
+          await assertPreviewAvailable(trx, selected)
+        }
+      } else {
+        await assertOperationTarget(trx, bound, operationId)
+        if (checkSetting && !await checkSetting(trx, fixed, targetRef, operationId)) fail('CONFLICT')
+      }
       const result = await executionPrimitives.previewInTransaction!(trx, targeted({ operationId, rowKey }, targetRef, bound))
       const view = record(result, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload',
         'policy', 'canSend', 'externalWriteAttempted'])
@@ -867,13 +934,14 @@ function createApprovalInternals({ database, security, context, primitives, mult
         || policy.intent !== 'create' || policy.maxAttempts !== 1 || policy.maxTtlMs !== MAX_TTL
         || policy.requiresExplicitConfirmation !== true || policy.unknownMustNotRetry !== true) fail('UNAVAILABLE')
       digest(view.planDigest); digest(view.rowPayloadDigest)
+      if (selected && (view.planDigest !== selected.planDigest || view.rowPayloadDigest !== selected.rowPayloadDigest)) fail('CONFLICT')
       for (const key of ['targetRef', 'reviewRef', 'appType', 'formUuid']) id(target[key])
       if (Object.hasOwn(target, 'organizationId')) id(target.organizationId)
       if (!view.payload || typeof view.payload !== 'object' || Array.isArray(view.payload)
         || types.isProxy(view.payload) || !Object.isFrozen(view.payload)) fail('UNAVAILABLE')
       canonical(result)
       return result
-    }, noCheckpoint, selector)
+    }, noCheckpoint, selector, reviewSource ? 'preview' : false)
   }
   const permits = new WeakMap<object, ExecutionAnchor>()
   async function admitForExecution(input: unknown) {
@@ -901,6 +969,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
       if (state.revocation) fail('REVOKED')
       if (await checked(checkpoint, () => now(trx)) >= millis(row.expires_at_ms)) fail('EXPIRED')
       const { selected } = await authenticatedSelection(trx, targetRef, row, checkpoint, bound)
+      if (reviewSource) await checked(checkpoint, () => reauthorize(trx, selected))
       const raw = await checked(checkpoint, () => executionPrimitives.loadExecutionMaterialInTransaction(trx,
         targeted({ credentialRef: selected.credentialRef, credentialGeneration: selected.credentialGeneration }, targetRef, bound)))
       const material = record(raw, [...BINDING_KEYS, 'appKey', 'appSecret', 'systemToken', 'userId'])
@@ -919,7 +988,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
       }
       checkpoint()
       return { row, selected, material }
-    }, checkpoint, grantSelector(anchor.grantId))
+    }, checkpoint, grantSelector(anchor.grantId), reviewSource)
   }
   function takeExecution(permit: unknown): YidaSendExecutionHandle {
     const found = permits.get(permit as object)
