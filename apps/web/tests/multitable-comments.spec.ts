@@ -116,6 +116,31 @@ describe('useMultitableComments', () => {
       }
     })
 
+    describe.each(['create', 'update'])('a pending %s response', (action) => {
+      it.each([401, 403, 'empty', 'offline', 'readable'])('respects a newer %s refresh of the same thread', async (refresh) => {
+        let finish!: (result: Response) => void
+        const pending = new Promise<Response>((resolve) => { finish = resolve })
+        const fetchFn = vi.fn().mockResolvedValueOnce(response({ items: [root] })).mockReturnValueOnce(pending)
+        if (refresh === 'offline') fetchFn.mockRejectedValueOnce(new Error('Offline'))
+        else if (refresh === 'readable') fetchFn.mockResolvedValueOnce(response({ items: [root] }))
+        else if (refresh === 'empty') fetchFn.mockResolvedValueOnce(response({ items: [], total: 0, limit: 50, offset: 0 }))
+        else fetchFn.mockResolvedValueOnce(new Response(null, { status: Number(refresh) }))
+
+        const state = useMultitableComments(new MultitableApiClient({ fetchFn }))
+        await state.loadComments(scope)
+        const saved = action === 'create' ? reply : { ...root, content: 'Edited', authorName: 'Sam' }
+        const saving = action === 'create'
+          ? state.addComment({ ...scope, content: saved.content, parentId: root.id })
+          : state.updateComment(root.id, { content: saved.content })
+        await state.loadComments(scope)
+        const visible = refresh === 'offline' || refresh === 'readable'
+        expect(state.comments.value).toMatchObject(visible ? [root] : [])
+        finish(response({ comment: saved }))
+        await saving
+        expect(state.comments.value).toMatchObject(visible ? (action === 'create' ? [reply, root] : [saved]) : [])
+      })
+    })
+
     it.each([401, 403, 'offline'])('refreshing the same thread after %s keeps old text only when offline', async (failure) => {
       const fetchFn = vi.fn().mockResolvedValueOnce(response({ items: [root] }))
       if (failure === 'offline') fetchFn.mockRejectedValueOnce(new Error('Offline'))
