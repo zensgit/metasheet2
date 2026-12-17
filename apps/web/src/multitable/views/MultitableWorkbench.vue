@@ -594,7 +594,7 @@
           :remote-cursors-by-cell="sheetPresenceState.remoteCursorsByCell.value"
           @cursor-focus="onCellCursorFocus"
           @select-record="onSelectRecord" @toggle-sort="onToggleSort" @patch-cell="onPatchCell"
-          @go-to-page="grid.goToPage" @load-more="grid.loadMore" @open-link-picker="onGridLinkPicker" @open-person-picker="onGridPersonPicker" @resize-column="onSetColumnWidth"
+          @go-to-page="onGridGoToPage" @load-more="grid.loadMore" @open-link-picker="onGridLinkPicker" @open-person-picker="onGridPersonPicker" @resize-column="onSetColumnWidth"
           @bulk-delete="onBulkDelete" @bulk-edit="onBulkEditRequest" @bulk-restore="onBulkRestoreRequest" @reorder-field="onReorderField"
           @create-record="onAddRecord"
           @create-manual-row="openManualRowDialog"
@@ -3664,6 +3664,11 @@ async function selectRecord(recordId: string, opts?: { openComments?: boolean; o
       markReadCommentId: opts?.markReadCommentId ?? null,
     })
   }
+}
+
+function onGridGoToPage(page: number) {
+  notificationNavigation += 1
+  grid.goToPage(page)
 }
 
 function onSelectRecord(recordId: string) {

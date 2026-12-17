@@ -459,7 +459,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     // `select-record` alone is now a plain cursor move (W2 lock §3.1 erratum) and no longer opens
     // the inspector; tests that need the panel OPEN click the new `data-expand-record` button
     // (mirrors the real grid's row-number icon → `expand-record`).
-    emits: ['patch-cell', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
+    emits: ['patch-cell', 'go-to-page', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
     render() {
       gridStubSeen.fetchRecord = this.$props.fetchRecord as typeof gridStubSeen.fetchRecord
       gridStubSeen.mentionSearch = this.$props.mentionSearch as typeof gridStubSeen.mentionSearch
@@ -468,6 +468,10 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
         'data-grid-collapsed-keys': JSON.stringify(this.$props.collapsedGroupKeys ?? []),
         'data-grid-row-density': this.$props.rowDensity ?? '',
       }, [
+        h('button', {
+          'data-test': 'grid-page',
+          onClick: () => this.$emit('go-to-page', 2),
+        }, 'go-to-page'),
         h(
           'button',
           {
@@ -3343,6 +3347,7 @@ describe('MultitableWorkbench view wiring', () => {
   it.each([
     ['local', 'success'], ['remote', 'success'], ['local', 'error'], ['remote', 'error'],
     ['expand', 'success'], ['expand', 'error'], ['reopen', 'success'],
+    ['grid page', 'success'], ['grid page', 'error'],
     ['account', 'success'], ['switch back', 'error'], ['switch back', 'success'],
     ['denied then recovered', 'success'], ['denied then recovered', 'error'],
     ['sheet', 'success'], ['view', 'error'], ['base', 'success'],
@@ -3390,6 +3395,12 @@ describe('MultitableWorkbench view wiring', () => {
     const storage = () => window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
     if (newer) await pick(1)
     if (manual) await expand()
+    if (action === 'grid page') {
+      container!.querySelector<HTMLButtonElement>('[data-test="grid-page"]')!.click()
+      await flushUi()
+      expect(gridMock.goToPage).toHaveBeenCalledTimes(1)
+      expect(gridMock.goToPage).toHaveBeenCalledWith(2)
+    }
     if (action === 'denied then recovered') {
       gridMock.loadError.value = { kind: 'denied' }
       await flushUi()
