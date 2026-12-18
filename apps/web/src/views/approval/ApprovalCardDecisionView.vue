@@ -47,6 +47,15 @@
         data-testid="card-decision-stale"
       />
 
+      <el-alert
+        v-else-if="attendanceOnly"
+        :title="t.handleInAttendance"
+        type="info"
+        show-icon
+        :closable="false"
+        data-testid="card-decision-attendance"
+      />
+
       <template v-else>
         <el-alert
           v-if="outcomeNote === 'pending'"
@@ -162,6 +171,7 @@ const loadError = computed(() =>
   loadErrorServerMessage.value || (loadErrorKey.value ? t.value[loadErrorKey.value] : ''),
 )
 const canRetrySummaryRead = ref(false)
+const attendanceOnly = ref(false)
 const outcomeNote = ref<'unconfirmed' | 'pending' | null>(null)
 // Lock §5: unauthenticated deep link auto-launches DingTalk OAuth ONCE per delivery; a bounce-back
 // still unauthenticated (cancelled/failed OAuth) renders a manual retry button instead of looping.
@@ -235,6 +245,7 @@ function outcomeMayBeUnknown(error: unknown, cardError: ApprovalCardActionError 
 }
 
 function clearCard(): void {
+  attendanceOnly.value = false
   summary.value = null
   summarySession = ''
   loginSession = ''
@@ -428,7 +439,7 @@ async function readSummary() {
 }
 
 async function submit(decision: 'approve' | 'reject') {
-  if (!summary.value?.actionable || submitting.value || loading.value || outcomeNote.value === 'unconfirmed') return
+  if (!summary.value?.actionable || attendanceOnly.value || submitting.value || loading.value || outcomeNote.value === 'unconfirmed') return
   const visit = cardVisit
   const requestSession = readAuthSessionSignature()
   if (summarySession !== requestSession) {
@@ -470,6 +481,10 @@ async function submit(decision: 'approve' | 'reject') {
       // The service may have committed before the response was lost. Only reread the delivery.
       outcomeNote.value = 'unconfirmed'
       await readSummary()
+      return
+    }
+    if (cardError?.status === 409 && cardError.code === 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED') {
+      attendanceOnly.value = true
       return
     }
     if (typeof cardError?.message === 'string') submitErrorServerMessage.value = cardError.message

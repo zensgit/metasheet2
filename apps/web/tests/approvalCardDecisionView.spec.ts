@@ -560,6 +560,67 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     expect(stale.getAttribute('data-title')).toContain('已处理')
   })
 
+  const attendanceOnly = 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED'
+
+  it('directs the current card to attendance without offering a second decision', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({
+        error: { code: attendanceOnly, message: 'Synthetic refusal' },
+        data: summaryFixture(),
+      }, 409))
+    await mountView()
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    approve.click()
+    const notice = await waitForElement('[data-testid="card-decision-attendance"], [data-testid="card-decision-submit-error"]')
+    expect(notice.getAttribute('data-testid')).toBe('card-decision-attendance')
+    expect(notice.textContent).toBe('请在考勤应用中处理这次撤销申请。')
+    expect(container!.textContent).not.toContain('Synthetic refusal')
+    expect(container!.querySelector('button, textarea, [data-testid="card-decision-stale"]')).toBeNull()
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(notice.textContent).toBe('Handle this cancellation in the attendance application.')
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture({ deliveryId: 'del_2' }) }))
+    route.query = { d: 'del_2', t: 'b'.repeat(32) }
+    await waitForElement('[data-testid="card-decision-approve"]')
+    expect(container!.querySelector('[data-testid="card-decision-attendance"]')).toBeNull()
+    expect(apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+  })
+
+  it.each([
+    [409, 'APPROVAL_COMMENT_REQUIRED'],
+    [422, attendanceOnly],
+  ] as const)('keeps a correctable decision editable for %s / %s', async (status, code) => {
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({ error: { code, message: 'Correct the input' }, data: summaryFixture() }, status))
+    await mountView()
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    approve.click()
+    const feedback = await waitForElement('[data-testid="card-decision-submit-error"]')
+    expect(feedback.textContent).toBe('Correct the input')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture({ cardState: 'acted', actionable: false }) }))
+    approve.click()
+    await waitForElement('[data-testid="card-decision-stale"]')
+    expect(apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'POST'])
+  })
+
+  it('keeps the terminal summary authoritative even on an attendance refusal', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({
+        error: { code: attendanceOnly },
+        data: summaryFixture({ cardState: 'superseded', actionable: false }),
+      }, 409))
+    await mountView()
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    approve.click()
+    await waitForElement('[data-testid="card-decision-stale"]')
+    expect(container!.querySelector('[data-testid="card-decision-attendance"]')).toBeNull()
+  })
+
   it('a 409 stale response swaps in the REAL terminal summary instead of a dead form', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: summaryFixture() }))
     await mountView()
