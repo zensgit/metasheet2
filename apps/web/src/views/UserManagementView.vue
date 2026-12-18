@@ -6437,6 +6437,7 @@ async function submitBatchCreatePreview(): Promise<void> {
   }
   const items = preview.items
   batchCreatePreview.value = null
+  if (onboardingPanel.value) onboardingPanel.value.scrollTop = 0
   await submitBatchCreate(items)
 }
 

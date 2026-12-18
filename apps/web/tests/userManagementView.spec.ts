@@ -3693,6 +3693,7 @@ describe('UserManagementView', () => {
           await fillRequiredAndSubmit()
         } else {
           const confirm = await prepareExtendedImport()
+          field<HTMLElement>('.user-admin__panel--create').scrollTop = 360
           confirm.click()
           await flushUi()
         }
@@ -3703,6 +3704,10 @@ describe('UserManagementView', () => {
             expect(modal.contains(document.activeElement)).toBe(true)
             expect(name().closest('[inert]')).toBe(field('.onboarding-layout'))
             expect(field<HTMLInputElement>('.onboarding-footer input').disabled).toBe(true)
+          } else {
+            const dialog = field<HTMLElement>('.user-admin__panel--create')
+            expect(dialog.scrollTop).toBe(0)
+            dialog.scrollTop = 120
           }
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
           field<HTMLButtonElement>('.onboarding-close').click()
@@ -3719,6 +3724,7 @@ describe('UserManagementView', () => {
         }
         await flushUi(30)
         expect(creates()).toHaveLength(mode === 'create' ? 1 : 2)
+        if (mode === 'import') expect(field<HTMLElement>('.user-admin__panel--create').scrollTop).toBe(120)
         const panel = field<HTMLElement>(mode === 'create' ? '.onboarding-single' : '[data-testid="batch-import-panel"]')
         expect(panel.style.display).not.toBe('none')
         if (mode === 'create') {
@@ -9514,7 +9520,10 @@ describe('UserManagementView authorization handlers', () => {
     expect(target?.textContent).not.toContain('角色目录没有这份角色')
     expect(root.querySelector('[data-testid="batch-create-platform-admin"]')?.textContent).toContain('平台管理员拥有平台管理权限')
     expect(root.querySelector('[data-testid="batch-create-effects"]')?.textContent).toContain('插件使用默认都不开通')
+    const dialog = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    dialog.scrollTop = 20
     ;(root.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement).click()
+    expect(dialog.scrollTop).toBe(0)
     await waitForCondition(() => batchCreatePosts().length === 1)
     expect(batchCreatePosts()).toEqual([{
       url: '/api/admin/users/batch/create',
