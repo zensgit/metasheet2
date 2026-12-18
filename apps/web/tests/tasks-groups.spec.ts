@@ -2469,6 +2469,91 @@ describe('C8 — automatic board refresh safety', () => {
     expect([reads(ASSIGNED), reads(nextPage)]).toEqual([3, 1])
     expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4'])
   })
+
+  it.each(['groups', 'placements'] as const)('keeps the newer automatic layout when the initial %s read resolves late', async (source) => {
+    const initial = deferred<Response>()
+    const reply = source === 'groups' ? h_.listGroupsReply : h_.listPlacementsReply
+    const stale = source === 'groups' ? listGroups.tl_1 : listPlacements.tl_1
+    reply.mockImplementationOnce(() => initial.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    expect(rowOrder(el, 'tasks-list-detail-item')).toEqual(['t1', 't2', 't3'])
+    expect(board(el)).toBeNull()
+
+    listGroups.tl_1 = [listGroup('tg_x', 'Doing', 0), listGroup('tg_l1', '默认分组', 1, true)]
+    listPlacements.tl_1 = [at('tg_x', 't1', 0), at('tg_x', 't3', 1)]
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    const fresh = [['tg_x', ['t1', 't3'], []], ['tg_l1', [], ['t2']]]
+    expect(layout(el)).toEqual(fresh)
+
+    initial.resolve(jsonResponse(200, { items: stale, total: stale.length }))
+    await flush()
+    expect(layout(el)).toEqual(fresh)
+    expect(writes()).toEqual([])
+  })
+
+  it('keeps the pending first read usable when an automatic snapshot is incomplete', async () => {
+    const initial = deferred<Response>()
+    h_.listGroupsReply.mockImplementationOnce(() => initial.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    h_.listPlacementsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(listGroupsRead())).toBe(2)
+    expect(board(el)).toBeNull()
+
+    initial.resolve(jsonResponse(200, { items: listGroups.tl_1, total: 2 }))
+    await flush()
+    expect(layout(el)).toEqual([['tg_l1', [], ['t1', 't2']], ['tg_x', ['t3'], []]])
+    expect(writes()).toEqual([])
+  })
+
+  it('retains the Load More failure message when an automatic read also fails', async () => {
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: assigned, total: 5 }))
+    const el = await mountAt('/tasks')
+    h_.tasksReply.mockImplementation(() => jsonResponse(503, {}))
+    await click(el, 'tasks-list-load-more')
+    must(el, 'tasks-list-load-more-error')
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    must(el, 'tasks-list-load-more-error')
+    expect(disabled(must(el, 'tasks-list-load-more'))).toBe(false)
+    expect(writes()).toEqual([])
+  })
+
+  it('lets Load More win over a pending focus refresh and keeps manual refresh unchanged', async () => {
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: assigned, total: 5 }))
+    const el = await mountAt('/tasks')
+    must(el, 'tasks-list-load-more')
+
+    const automatic = deferred<Response>()
+    h_.tasksReply.mockImplementationOnce(() => automatic.promise)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    const loadMore = must(el, 'tasks-list-load-more') as HTMLButtonElement
+    expect(loadMore.disabled).toBe(false)
+
+    const nextPage = ASSIGNED + '&limit=100&offset=4'
+    h_.tasksReply.mockImplementationOnce(() => jsonResponse(200, { items: [row('t5')], total: 5 }))
+    loadMore.click()
+    loadMore.click()
+    await flush()
+    expect(reads(nextPage)).toBe(1)
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4', 't5'])
+
+    automatic.resolve(jsonResponse(200, { items: assigned, total: 5 }))
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4', 't5'])
+
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items: assigned, total: 5 }))
+    await click(el, 'tasks-groups-refresh')
+    expect([reads(ASSIGNED), reads(nextPage)]).toEqual([3, 1])
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't2', 't3', 't4'])
+    expect(disabled(must(el, 'tasks-list-load-more'))).toBe(false)
+    expect(writes()).toEqual([])
+  })
 })
 
 describe('/tasks — refresh', () => {

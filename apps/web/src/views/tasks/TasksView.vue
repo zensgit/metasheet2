@@ -1383,16 +1383,18 @@ async function loadList(): Promise<void> {
  *  Automatic transient failures retain that state, and automatic reads leave Load More alone. */
 async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
   const automatic = isCurrent !== undefined
-  if (automatic && (loadingMore.value || loadedMore.value)) return
+  if (automatic && (loadingMore.value || loadedMore.value || refreshingList.value)) return
   if (!peopleIdentityHolds() || isCurrent?.() === false) return
   const mine = ++listGeneration
-  loadingMore.value = false
-  if (!automatic) loadedMore.value = false
-  loadMoreFailed.value = false
-  refreshingList.value = true
+  if (!automatic) {
+    loadingMore.value = false
+    loadedMore.value = false
+    loadMoreFailed.value = false
+    refreshingList.value = true
+  }
   const result = await readList()
   if (mine !== listGeneration || !peopleIdentityHolds()) return
-  refreshingList.value = false
+  if (!automatic) refreshingList.value = false
   if (isCurrent?.() === false || (automatic && result.kind === 'error')) return
   if (result.kind === 'ok') {
     listResult.value =

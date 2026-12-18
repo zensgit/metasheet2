@@ -794,6 +794,9 @@ async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void>
 
   listResult.value = { kind: 'ok', list: snapshot.list.list }
   acceptItems(snapshot.items)
+  // Only a complete snapshot can replace both initial board reads still in flight.
+  groupsGeneration += 1
+  placementsGeneration += 1
   groupsResult.value = {
     kind: 'ok',
     groups: snapshot.groups.items,
