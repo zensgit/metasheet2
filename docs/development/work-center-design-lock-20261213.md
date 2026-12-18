@@ -19,3 +19,11 @@ No new write path, permission, feature switch, schema or external integration. V
 1. Include process steps in My to-dos when the viewer has approval read access. Keep the Approvals and personal task reminder numbers separate. Show the process step subtotal inside My to-dos when positive. Keep the first read to one aggregate request.
 2. An older service can omit the process step source alongside a healthy approval response. An explicitly unavailable source hides the aggregate and keeps healthy subtotals. Never reuse withdrawn sources or late responses after a refresh or session change.
 3. Filter and search visible process steps, return from the existing detail with the selection intact and reload on window focus. Clear an inaccessible filter. Check the combined branch with real services and synthetic handlers in Chromium, Firefox and WebKit.
+
+## B5 · Access changes during task search (2026-12-14)
+
+| Gate | Acceptance |
+| --- | --- |
+| B5.1 Access | If a subsequent task page explicitly denies access, discard every task from this read, including the first page and its matches. Remove task links and the unavailable filter. Preserve readable approvals and process steps. A later authorized refresh may restore tasks. |
+| B5.2 Partial results | A transport error or temporary service failure preserves the partial-results warning and retry. Classify denials by HTTP status. Never infer access from an error message. |
+| B5.3 Isolation | A superseded page or a previous account's denial cannot remove the new list. Verify more than 100 tasks, filtering, title matches and counts, and detail return in Chromium, Firefox and WebKit. |

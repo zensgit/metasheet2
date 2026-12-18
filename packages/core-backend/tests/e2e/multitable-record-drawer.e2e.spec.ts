@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
+import { text } from 'node:stream/consumers'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { API_BASE_URL, captureEditingCells, getRecord, patchRecord, seedEditingGrid, trackRequests } from './multitable-helpers'
+import { API_BASE_URL, captureEditingCells, createField, getRecord, injectTokenAndGo, makeAuthClient, patchRecord, seedEditingGrid, trackRequests } from './multitable-helpers'
 
 type Grid = Awaited<ReturnType<typeof seedEditingGrid>>
 
@@ -202,4 +204,80 @@ test('reloading a drawer conflict hides a row the editor can no longer read', as
   expect(await sawSuccess.evaluate(finish => finish())).toBe(false)
   expect(patches.count()).toBe(1)
   expect(await getRecord(client, sheetId, a)).toMatchObject({ data: { [text]: 'from elsewhere' }, version })
+})
+
+test('the grid and whole-sheet CSV show Unknown user for a creator without a name', async ({ page, request }) => {
+  const grid = await seedEditingGrid(page, request)
+  await createField(grid.client, grid.sheetId, 'Creator', 'createdBy')
+  await page.reload()
+
+  const cell = grid.row(grid.a).getByRole('gridcell', { name: 'Creator', exact: true })
+  await expect(cell).toHaveText('Unknown user', { timeout: 15_000 })
+  await captureEditingCells(cell)
+
+  await page.getByRole('button', { name: 'Export CSV', exact: true }).click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('.meta-export__btn--primary').click(),
+  ])
+  const csv = await text(await download.createReadStream())
+  // The seeded values contain no commas, quotes or line breaks. Column and row order may vary.
+  const [headers, ...rows] = csv.trim().split(/\r?\n/).map(row => row.split(','))
+  const title = headers.indexOf('Title')
+  const creator = headers.indexOf('Creator')
+  expect(title).toBeGreaterThanOrEqual(0)
+  expect(creator).toBeGreaterThanOrEqual(0)
+  expect(rows.map(row => [row[title], row[creator]]).sort()).toEqual([
+    ['Alpha', 'Unknown user'],
+    ['Beta', 'Unknown user'],
+  ])
+})
+
+test('the open thread reads author names again after a live update', async ({ page, request }) => {
+  const grid = await seedEditingGrid(page, request)
+  // A development token alone has no directory entry. Give a real fixture user access to this sheet.
+  const registration = await request.post(`${API_BASE_URL}/api/auth/register`, {
+    data: { name: 'Casey', email: `${randomUUID()}@example.test`, password: `Aa1!${randomUUID()}` },
+    maxRedirects: 0,
+  })
+  expect(registration.status()).toBe(201)
+  const { data: { user } } = await registration.json()
+  const access = await request.put(`${API_BASE_URL}/api/multitable/sheets/${grid.sheetId}/permissions/user/${user.id}`, {
+    headers: { Authorization: `Bearer ${grid.token}` }, data: { accessLevel: 'read' }, maxRedirects: 0,
+  })
+  expect(access.status()).toBe(200)
+  const login = await request.get(`${API_BASE_URL}/api/auth/dev-token`, {
+    params: { userId: user.id, roles: 'user', perms: 'multitable:read,comments:read,comments:write' }, maxRedirects: 0,
+  })
+  expect(login.status()).toBe(200)
+  const { token } = await login.json()
+  const scope = { spreadsheetId: grid.sheetId, rowId: grid.a }
+  await grid.client.post('/api/comments', { ...scope, content: 'First note' })
+  await injectTokenAndGo(page, token, `/multitable/${grid.sheetId}/${grid.viewId}`)
+  await grid.row(grid.a).locator('.meta-grid__comment-action').click()
+  const authors = page.locator('.meta-comments-drawer__author')
+  const contents = page.locator('.meta-comments-drawer__content')
+  await expect(authors).toHaveText('Unknown user')
+  await expect(contents).toHaveText('First note')
+
+  // Post outside the page. The open drawer must read the record again through the session.
+  const [read] = await Promise.all([
+    page.waitForResponse(async response => {
+      const { pathname, searchParams } = new URL(response.url())
+      if (response.request().method() !== 'GET' || pathname !== '/api/comments'
+        || searchParams.get('spreadsheetId') !== grid.sheetId || searchParams.get('rowId') !== grid.a) return false
+      // The initial room acknowledgement can trigger an earlier read of just the first note.
+      const { data } = await response.json()
+      return data.items.some((item: { content: string; authorName?: string }) =>
+        item.content === 'Second note' && item.authorName === 'Casey')
+    }, { timeout: 15_000 }),
+    makeAuthClient(request, token).post('/api/comments', { ...scope, content: 'Second note' }),
+  ])
+  expect(read.status()).toBe(200)
+  await expect(contents).toHaveCount(2)
+  await expect(contents.filter({ hasText: 'Second note' })).toHaveCount(1)
+  const named = authors.filter({ hasText: 'Casey' })
+  await expect(named).toHaveText('Casey')
+  await expect(authors.filter({ hasText: 'Unknown user' })).toHaveCount(1)
+  await captureEditingCells(named)
 })

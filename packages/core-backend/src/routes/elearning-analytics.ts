@@ -27,10 +27,21 @@ import {
   getElearningDepartmentStatsDaily,
   type ElearningStatsDailyReadDb,
 } from '../services/elearning-stats-daily-read'
+import {
+  ElearningStatsMultitableProjectionError,
+  type projectElearningStatsToMultitable,
+} from '../services/elearning-stats-multitable-projection'
+import { syncElearningDailyReport } from '../services/elearning-stats-multitable-sync'
 
 const QUERY_KEYS = new Set(['periodStart', 'periodEnd'])
 const EXPORT_BODY_KEYS = new Set(['requestId', 'departmentId', 'periodStart', 'periodEnd'])
-const jsonParser = json({ limit: 16 * 1024 })
+const jsonParser = json({
+  limit: 16 * 1024,
+  verify: (_req, _res, bytes) => {
+    // Express otherwise treats an absent JSON payload as the explicit empty object.
+    if (!bytes.length) throw new Error('invalid_input')
+  },
+})
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /**
@@ -47,6 +58,7 @@ export interface ElearningAnalyticsRouteDeps {
   orgId(req: Request): string | null
   isGlobalAdmin(req: Request): boolean
   getElearningDepartmentStats?: typeof getElearningDepartmentStats
+  projectElearningStatsToMultitable?: typeof projectElearningStatsToMultitable
   getElearningDepartmentStatsDaily?: typeof getElearningDepartmentStatsDaily
   createElearningAnalyticsExport?: typeof createElearningAnalyticsExport
   getElearningAnalyticsExport?: typeof getElearningAnalyticsExport
@@ -118,6 +130,7 @@ function sendError(res: Response, error: unknown): void {
   if (
     !(error instanceof ElearningDepartmentStatsError)
     && !(error instanceof ElearningStatsDailyReadError)
+    && !(error instanceof ElearningStatsMultitableProjectionError)
     && !(error instanceof ElearningAnalyticsExportError)
   ) {
     res.status(500).json({ error: 'internal_error' })
@@ -282,6 +295,37 @@ export function createElearningAnalyticsRouter(
       })().catch(() => {
         if (!res.headersSent) res.status(500).json({ error: 'internal_error' })
       })
+    },
+  )
+
+  router.post(
+    '/api/elearning/admin/analytics/departments/:departmentId/daily/:statsDate/multitable',
+    requireContext,
+    deps.statsGuard,
+    parseJson,
+    (req, res): void => {
+      if (!isElearningAnalyticsSurfaceEnabled(deps.env ?? process.env)) {
+        res.status(404).json({ error: 'feature_disabled' })
+        return
+      }
+      const orgId = deps.orgId(req)
+      const actorId = deps.viewerId(req)
+      const departmentId = departmentParam(req)
+      const statsDate = req.params.statsDate
+      if (
+        !orgId || !actorId || !departmentId || typeof statsDate !== 'string'
+        || Object.keys(req.query).length !== 0
+        || !req.is('application/json') || !req.body || Array.isArray(req.body)
+        || typeof req.body !== 'object' || Object.keys(req.body).length !== 0
+      ) {
+        res.status(400).json({ error: 'invalid_input' })
+        return
+      }
+      void syncElearningDailyReport(deps.db, {
+        orgId, actorId, departmentId, statsDate, isGlobalAdmin: deps.isGlobalAdmin(req),
+      }, deps.env ?? process.env, deps.projectElearningStatsToMultitable)
+        .then((result) => res.status(200).json(result))
+        .catch((error: unknown) => sendError(res, error))
     },
   )
 

@@ -151,7 +151,7 @@ const ID_ROUTES: Array<{
     send: (a) => a.patch(`/api/comments/${COMMENT_ID}`).query({ spreadsheetId: OTHER_SHEET }).send({ content: 'edited', spreadsheetId: OTHER_SHEET }),
     service: 'updateComment',
     okStatus: 200,
-    args: [COMMENT_ID, ACTOR, { content: 'edited' }],
+    args: [COMMENT_ID, ACTOR, { content: 'edited', includeAuthorNames: true }],
   },
   {
     name: 'DELETE /api/comments/:commentId',

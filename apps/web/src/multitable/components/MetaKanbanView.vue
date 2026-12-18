@@ -131,7 +131,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaKanbanViewConfig, MetaRecord, MultitableCommentPresenceSummary } from '../types'
+import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaKanbanViewConfig, MetaRecord, MultitableCommentPresenceSummary, PersonSummary } from '../types'
 import { resolveKanbanViewConfig } from '../utils/view-config'
 import { formatFieldDisplay } from '../utils/field-display'
 import { useLocale } from '../../composables/useLocale'
@@ -163,6 +163,7 @@ const props = defineProps<{
   groupInfo?: Record<string, unknown> | null
   viewConfig?: Record<string, unknown> | null
   linkSummaries?: Record<string, Record<string, LinkedRecordSummary[]>>
+  personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
 }>()
@@ -328,6 +329,9 @@ function formatValue(row: MetaRecord, field: MetaField): string {
     field,
     value: row.data[field.id],
     linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
+    personSummaries: field.type === 'createdBy' || field.type === 'modifiedBy'
+      ? props.personSummaries?.[row.id]?.[field.id]
+      : undefined,
     attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
     isZh: isZh.value,
   })

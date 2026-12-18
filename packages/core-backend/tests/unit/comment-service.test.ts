@@ -28,7 +28,9 @@ vi.mock('../../src/db/db', () => {
       self[m] = vi.fn(chainFn)
     }
     self.execute = vi.fn(async () => {
-      return _executeResults.shift() ?? []
+      const result = _executeResults.shift()
+      if (result instanceof Error) throw result
+      return result ?? []
     })
     self.executeTakeFirst = vi.fn(async () => {
       return _executeTakeFirstResults.shift()
@@ -178,6 +180,111 @@ describe('CommentService', () => {
       mockCollabService as unknown as CollabService,
       mockLogger,
     )
+  })
+
+  type Chain = Record<string, ReturnType<typeof vi.fn>>
+  async function usersChains(): Promise<Chain[]> {
+    const { db } = await import('../../src/db/db') as unknown as { db: { selectFrom: ReturnType<typeof vi.fn> } }
+    return db.selectFrom.mock.calls
+      .map((args, index) => ({ table: args[0], chain: db.selectFrom.mock.results[index]?.value as Chain }))
+      .filter((entry) => entry.table === 'users')
+      .map((entry) => entry.chain)
+  }
+
+  describe('comment author display', () => {
+    function expectUnnamedNotifications(event: 'comment:created' | 'comment:updated') {
+      const broadcasts = mockCollabService.broadcastTo.mock.calls.filter(([, kind]) => kind === event)
+      expect(broadcasts).toHaveLength(2)
+      expect(mockCollabService.sendTo).toHaveBeenCalledTimes(1)
+      for (const [, , payload] of [...broadcasts, ...mockCollabService.sendTo.mock.calls]) {
+        expect(payload.comment.authorId).toBe('user-author')
+        expect(payload.comment).not.toHaveProperty('authorName')
+      }
+      expect(JSON.stringify(mockCollabService.broadcastTo.mock.calls)).not.toContain('authorName')
+    }
+
+    it.each(['list', 'inbox'])('names active authors on %s with one bounded lookup', async (surface) => {
+      const authorIds = ['ada', 'ada', 'blank', 'mail', 'same', 'inactive', '  ']
+      pushTakeFirst({ c: authorIds.length })
+      pushExec(authorIds.map((authorId, index) => makeCommentRow({ id: `c${index + 1}`, author_id: authorId })))
+      if (surface === 'list') pushExec([])
+      pushExec([
+        { id: 'ada', name: ' Sam ' },
+        { id: 'blank', name: ' ' },
+        { id: 'mail', name: 'synthetic@example.invalid' },
+        { id: 'same', name: 'same' },
+      ])
+
+      const { items } = surface === 'list'
+        ? await service.getComments('sheet-1', { includeAuthorNames: true })
+        : await service.getInbox('viewer', { includeAuthorNames: true }, INBOX_SCOPE)
+      expect(items.map((comment) => comment.authorName)).toEqual(['Sam', 'Sam', undefined, undefined, undefined, undefined, undefined])
+      for (const comment of items.slice(2)) expect(comment).not.toHaveProperty('authorName')
+
+      const chains = await usersChains()
+      expect(chains).toHaveLength(1)
+      expect(chains[0].select).toHaveBeenCalledWith(['id', 'name'])
+      expect(chains[0].where).toHaveBeenCalledWith('id', 'in', ['ada', 'blank', 'mail', 'same', 'inactive'])
+      expect(chains[0].where).toHaveBeenCalledWith('is_active', '=', true)
+    })
+
+    it.each(['list', 'inbox'])('omits author names without an interactive session on %s', async (surface) => {
+      pushTakeFirst({ c: 1 })
+      pushExec([makeCommentRow()])
+      const page = surface === 'list'
+        ? await service.getComments('sheet-1', { viewerId: 'viewer', includeAuthorNames: false })
+        : await service.getInbox('viewer', undefined, INBOX_SCOPE)
+
+      expect(page.items).toHaveLength(1)
+      expect(page.items[0].authorId).toBe('user-author')
+      expect(page.items[0]).not.toHaveProperty('authorName')
+      expect(await usersChains()).toHaveLength(0)
+    })
+
+    it('skips the author lookup on an empty page', async () => {
+      pushTakeFirst({ c: 0 })
+      pushExec([])
+      expect(await service.getComments('sheet-1', { includeAuthorNames: true })).toEqual({ items: [], total: 0 })
+      expect(await usersChains()).toHaveLength(0)
+    })
+
+    it.each([true, false])('keeps create response names separate from notifications (display %s)', async (includeAuthorNames) => {
+      pushTakeFirst(makeCommentRow())
+      pushExec([], [], [{ id: 'user-author', name: 'Active author' }])
+      const comment = await service.createComment({
+        spreadsheetId: 'sheet-1', rowId: 'row-1', content: 'Example',
+        authorId: 'user-author', mentions: ['viewer'], includeAuthorNames,
+      })
+
+      if (includeAuthorNames) expect(comment.authorName).toBe('Active author')
+      else expect(comment).not.toHaveProperty('authorName')
+      expect(await usersChains()).toHaveLength(includeAuthorNames ? 1 : 0)
+      expectUnnamedNotifications('comment:created')
+    })
+
+    it('keeps a committed create successful when the optional name lookup fails', async () => {
+      pushTakeFirst(makeCommentRow())
+      pushExec([], [], new Error('synthetic lookup failure'))
+      const comment = await service.createComment({
+        spreadsheetId: 'sheet-1', rowId: 'row-1', content: 'Example',
+        authorId: 'user-author', includeAuthorNames: true,
+      })
+
+      expect(comment.authorId).toBe('user-author')
+      expect(comment).not.toHaveProperty('authorName')
+      expect(mockLogger.warn).toHaveBeenCalledWith('Failed to load comment author name after write')
+    })
+
+    it('includes the author on an interactive edit without changing the notification', async () => {
+      pushTakeFirst(makeCommentRow(), makeCommentRow({ content: 'Updated' }))
+      pushExec([], [{ id: 'user-author', name: 'Active author' }])
+      const comment = await service.updateComment('cmt_test-1', 'user-author', {
+        content: 'Updated', mentions: ['viewer'], includeAuthorNames: true,
+      })
+
+      expect(comment.authorName).toBe('Active author')
+      expectUnnamedNotifications('comment:updated')
+    })
   })
 
   // ── parseMentions (tested via createComment / updateComment) ──────────
@@ -833,6 +940,16 @@ describe('CommentService', () => {
   // ── getComments ───────────────────────────────────────────────────────
 
   describe('getComments', () => {
+    it('uses a stable order for equal timestamps across comment pages', async () => {
+      pushTakeFirst({ c: 51 })
+      pushExec([])
+      const { db } = await import('../../src/db/db') as unknown as { db: { selectFrom: ReturnType<typeof vi.fn> } }
+      await service.getComments('sheet-1', { rowId: 'row-1', offset: 50 })
+      const chain = db.selectFrom.mock.results.at(-1)?.value as Chain
+      expect(chain.orderBy.mock.calls).toEqual([['created_at', 'asc'], ['id', 'asc']])
+      expect(chain.offset).toHaveBeenCalledWith(50)
+    })
+
     it('returns mapped items and total', async () => {
       // getComments does: executeTakeFirst (total count), execute (rows)
       pushTakeFirst({ c: 2 })
@@ -862,15 +979,6 @@ describe('CommentService', () => {
     // (and keep) those mentions when its author edits it. The list names them — for the caller's OWN
     // comments only, active users only, one batched lookup, bounded per page. Fake ids/emails only.
     describe('#5808 edit-time mention labels', () => {
-      type Chain = Record<string, ReturnType<typeof vi.fn>>
-      async function usersChains(): Promise<Chain[]> {
-        const { db } = await import('../../src/db/db') as unknown as { db: { selectFrom: ReturnType<typeof vi.fn> } }
-        return db.selectFrom.mock.calls
-          .map((args, index) => ({ table: args[0], chain: db.selectFrom.mock.results[index]?.value as Chain }))
-          .filter((entry) => entry.table === 'users')
-          .map((entry) => entry.chain)
-      }
-
       function queuePage(rows: Array<Record<string, unknown>>, userRows?: Array<Record<string, unknown>>) {
         pushTakeFirst({ c: rows.length })
         pushExec(rows)

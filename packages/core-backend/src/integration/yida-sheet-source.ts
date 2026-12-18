@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Request } from 'express'
 
 /**
@@ -49,12 +50,14 @@ export type YidaSheetSourceAccess = Readonly<{
   live: boolean; bounded: boolean; capabilities: unknown
 }>
 type FilterNode = unknown
-type FilterLeaf = Readonly<{ fieldId: string }>
+type FilterLeaf = Readonly<{ fieldId: string; operator?: string; value?: unknown }>
 export type YidaSheetSourceDependencies = Readonly<{
   resolveAccess(req: Request, sheetId: string): Promise<YidaSheetSourceAccess>
   loadFields(sheetId: string): Promise<readonly YidaSheetSourceField[]>
   readableFieldIds(sheetId: string, userId: string, fields: readonly YidaSheetSourceField[], capabilities: unknown): Promise<ReadonlySet<string>>
   loadView(viewId: string): Promise<Readonly<{ sheetId: string; filterInfo: unknown }> | null>
+  loadRecord?(sheetId: string, recordId: string): Promise<readonly Readonly<{ id: string; data: unknown }>[]>
+  loadSelectedRecords?(sheetId: string, recordIds: readonly string[]): Promise<readonly Readonly<{ id: string; data: unknown }>[]>
   loadRecords(sheetId: string, limit: number): Promise<readonly Readonly<{ id: string; data: unknown }>[]>
   readableRecordIds(sheetId: string, userId: string, isAdminRole: boolean, recordIds: readonly string[], capabilities: unknown): Promise<ReadonlySet<string>>
   filter: Readonly<{
@@ -63,6 +66,7 @@ export type YidaSheetSourceDependencies = Readonly<{
     leaves(node: FilterNode): readonly FilterLeaf[]
     evaluate(node: FilterNode, leaf: (leaf: FilterLeaf) => boolean): boolean
     leafMatches(fieldType: string, value: unknown, leaf: FilterLeaf): boolean
+    supports?(fieldType: string, leaf: FilterLeaf): boolean
     effectiveType(field: YidaSheetSourceField): string
   }>
   /**
@@ -79,20 +83,24 @@ export type YidaSheetSourceDependencies = Readonly<{
  * `records[i]` is the row `rowsText[i]` came from. The draft compiler turns it into the two row digests.
  */
 export type YidaSheetSourceBinding = Readonly<{
-  sheetId: string; keyFieldId: string; fieldBindings: Readonly<Record<string, string>>
+  sheetId: string; keyFieldId: string; profileVersion?: number; profileDigest?: string; fieldBindings: Readonly<Record<string, string>>
   records: readonly Readonly<{ recordId: string; keyValue: string; projectNo: string }>[]
 }>
 const MAX_KEY_VALUE_LENGTH = 4096
-function isKeyColumn(field: YidaSheetSourceField): boolean {
+export function isKeyColumn(field: YidaSheetSourceField): boolean {
   const property = field.property
   if (!property || typeof property !== 'object' || Array.isArray(property)) return false
   const marker = (property as Record<string, unknown>).stockPreparation
   return Boolean(marker) && typeof marker === 'object' && !Array.isArray(marker) && (marker as Record<string, unknown>).key === true
 }
 
+function hasAsciiControl(value: string): boolean {
+  return Array.from(value).some(char => char < ' ' || char === '\u007f')
+}
+
 function literal(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
+    || hasAsciiControl(value)) fail('INPUT')
   return value
 }
 /** Closed, values-free capture of the request's `source` object (route body). */
@@ -135,8 +143,98 @@ function cell(value: unknown): string | number | boolean | undefined {
  * host hands to the draft compiler and which never enters rowsText; a registered sheet whose key column is
  * not among the read columns, or whose row lacks a key, is refused rather than drafted unbound.
  */
-export async function readYidaSheetSourceRows(req: Request, input: YidaSheetSourceInput,
-  dependencies: YidaSheetSourceDependencies): Promise<Readonly<{ rowsText: string; rowCount: number; binding?: YidaSheetSourceBinding }>> {
+export function readYidaSheetSourceRows(req: Request, input: YidaSheetSourceInput,
+  dependencies: YidaSheetSourceDependencies) {
+  return readRows(req, input, dependencies).then(result => result ?? fail('INPUT'))
+}
+
+// PostgreSQL JSONB replies may have different object key order across readers. Hash the same snapshot
+// of a single selected record and its view, including filter dependencies that are not sent.
+export function selectedSourceDigest(data: unknown, filter: unknown): string {
+  const snapshot = JSON.stringify([data, filter], (_key, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
+  return createHash('sha256').update(snapshot).digest('hex')
+}
+
+// The grid can discard malformed conditions while loading an old view. That must not silently
+// broaden the scope of a managed send. Check every branch before evaluating even a single row.
+function selectedFilter(raw: unknown, api: YidaSheetSourceDependencies['filter'],
+  fields: ReadonlyMap<string, YidaSheetSourceField>, readable: ReadonlySet<string>): FilterNode | null {
+  if (raw == null) return null
+  const parsed = api.parse(raw)
+  function inspect(value: unknown, node: unknown, root: boolean) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) fail('UNSUPPORTED')
+    const entry = value as Record<string, unknown>
+    const children = entry.conditions
+    if (root && !Object.keys(entry).length) return
+    if (root || Object.hasOwn(entry, 'conditions')) {
+      if (!Array.isArray(children) || 'fieldId' in entry || 'operator' in entry
+        || ('conjunction' in entry && (typeof entry.conjunction !== 'string' || !/^(and|or)$/iu.test(entry.conjunction.trim())))) fail('UNSUPPORTED')
+      if (root && children.length === 0) return
+      const kept = (node as { conditions?: unknown } | null)?.conditions
+      if (!children.length || !Array.isArray(kept) || children.length !== kept.length) fail('UNSUPPORTED')
+      children.forEach((child, index) => inspect(child, kept[index], false))
+      return
+    }
+    const leaf = node as FilterLeaf | null
+    if (!leaf || !leaf.operator?.trim() || !leaf.fieldId?.trim()) fail('UNSUPPORTED')
+    const field = fields.get(leaf.fieldId)
+    if (!field || !readable.has(field.id)) fail('DENIED')
+    const type = api.effectiveType(field)
+    if (COMPUTED_FILTER_TYPES.has(field.type) || COMPUTED_FILTER_TYPES.has(type)
+      || (api.supports && !api.supports(type, leaf))) fail('UNSUPPORTED')
+  }
+  inspect(raw, parsed, true)
+  return parsed
+}
+
+// The settings route handles one explicitly selected record per draft and can report a skipped row.
+// This parameter never comes from the general /drafts body. No selection can fall back to a full read.
+export async function readYidaSelectedRow(req: Request, input: YidaSheetSourceInput,
+  dependencies: YidaSheetSourceDependencies, recordId: string, version: number) {
+  if (!Number.isSafeInteger(version) || version < 1) fail('INPUT')
+  return readRows(req, input, dependencies, { recordId: literal(recordId), version })
+}
+
+// One request, actor, sheet, view and target revision. Share the page's permission and
+// field reads only for this projection, never between requests or with a send operation.
+// Preserve the single-record validation (including skipped and inaccessible rows).
+export async function readYidaHistoryPage(req: Request, input: YidaSheetSourceInput,
+  sheet: YidaSheetSourceDependencies, recordIds: readonly string[], version: number) {
+  if (!recordIds.length || recordIds.length > 20 || new Set(recordIds).size !== recordIds.length) fail('INPUT')
+  const ids = recordIds.map(literal)
+  function once<A extends unknown[], T>(load: (...args: A) => Promise<T>) {
+    let pending: Promise<T> | undefined
+    return (...args: A) => pending ??= load(...args)
+  }
+  const records = once((sheetId: string) => sheet.loadSelectedRecords!(sheetId, ids))
+  const permissions = once((sheetId: string, userId: string, admin: boolean, capabilities: unknown) =>
+    sheet.readableRecordIds(sheetId, userId, admin, ids, capabilities))
+  const page: YidaSheetSourceDependencies = {
+    ...sheet,
+    resolveAccess: once(sheet.resolveAccess),
+    loadFields: once(sheet.loadFields),
+    readableFieldIds: once(sheet.readableFieldIds),
+    loadView: once(sheet.loadView),
+    resolveProjectSheet: sheet.resolveProjectSheet && once(sheet.resolveProjectSheet),
+    readableRecordIds: (sheetId, userId, admin, _single, capabilities) => permissions(sheetId, userId, admin, capabilities),
+    loadRecord: sheet.loadSelectedRecords
+      ? async (sheetId, recordId) => (await records(sheetId)).filter(row => row.id === recordId)
+      : sheet.loadRecord,
+  }
+  const reads = []
+  for (const recordId of ids) {
+    const read = await readYidaSelectedRow(req, input, page, recordId, version)
+    reads.push({ recordId, read })
+  }
+  return reads
+}
+
+async function readRows(req: Request, input: YidaSheetSourceInput, dependencies: YidaSheetSourceDependencies,
+  selected?: { recordId: string; version: number }): Promise<Readonly<{
+    rowsText: string; rowCount: number; binding?: YidaSheetSourceBinding; sourceDigest?: string
+  }> | null> {
   try {
     const access = await dependencies.resolveAccess(req, input.sheetId)
     if (!access.userId) fail('DENIED')
@@ -157,34 +255,50 @@ export async function readYidaSheetSourceRows(req: Request, input: YidaSheetSour
     // Binding (§7.2): only a registered, active project sheet is bound. Exactly one key column must exist, it
     // must be one of the read (so owner-readable) columns, and the registered project is every row's project.
     const registered = dependencies.resolveProjectSheet ? await dependencies.resolveProjectSheet(req, input.sheetId) : null
+    if (selected && !registered) fail('NOT_FOUND')
+    const columns = [...input.columns]
     let keyFieldId: string | null = null
     if (registered) {
       literal(registered.projectNo)
       const keyColumns = fields.filter(isKeyColumn)
       if (keyColumns.length !== 1) fail('UNSUPPORTED')
       keyFieldId = keyColumns[0].id
-      if (!input.columns.some(column => column.fieldId === keyFieldId)) fail('INPUT')
+      if (selected) {
+        if (!readable.has(keyFieldId) || !YIDA_SHEET_SOURCE_FIELD_TYPES.has(keyColumns[0].type)
+          || columns.some(column => column.fieldId === keyFieldId || column.source === 'idempotencyKey')) fail('INPUT')
+        columns.push({ fieldId: keyFieldId, source: 'idempotencyKey' })
+      } else if (!columns.some(column => column.fieldId === keyFieldId)) fail('INPUT')
     }
     const boundRecords: Array<{ recordId: string; keyValue: string; projectNo: string }> = []
-    let filter: FilterNode | null = null
+    let filter: FilterNode | null = null, filterInfo: unknown = null
     if (input.viewId !== undefined) {
       const view = await dependencies.loadView(input.viewId)
       if (!view || view.sheetId !== input.sheetId) fail('NOT_FOUND')
-      const parsed = dependencies.filter.parse(view.filterInfo)
-      // Same selection rule as the grid: a leaf on a field the owner cannot read is treated as absent.
-      filter = parsed ? dependencies.filter.prune(parsed, leaf => byId.has(leaf.fieldId) && readable.has(leaf.fieldId)) : null
-      if (filter && dependencies.filter.leaves(filter).some(leaf => {
-        const field = byId.get(leaf.fieldId)
-        return !field || COMPUTED_FILTER_TYPES.has(field.type) || COMPUTED_FILTER_TYPES.has(dependencies.filter.effectiveType(field))
-      })) fail('UNSUPPORTED')
+      filterInfo = view.filterInfo ?? null
+      if (selected) filter = selectedFilter(filterInfo, dependencies.filter, byId, readable)
+      else {
+        // Legacy sheet reads use the grid's pruning semantics.
+        const parsed = dependencies.filter.parse(view.filterInfo)
+        filter = parsed ? dependencies.filter.prune(parsed, leaf => byId.has(leaf.fieldId) && readable.has(leaf.fieldId)) : null
+        if (filter && dependencies.filter.leaves(filter).some(leaf => {
+          const field = byId.get(leaf.fieldId)
+          return !field || COMPUTED_FILTER_TYPES.has(field.type) || COMPUTED_FILTER_TYPES.has(dependencies.filter.effectiveType(field))
+        })) fail('UNSUPPORTED')
+      }
     }
-    const records = await dependencies.loadRecords(input.sheetId, YIDA_SHEET_SOURCE_LIMITS.maxScan + 1)
+    const records = selected && dependencies.loadRecord
+      ? await dependencies.loadRecord(input.sheetId, selected.recordId)
+      : await dependencies.loadRecords(input.sheetId, YIDA_SHEET_SOURCE_LIMITS.maxScan + 1)
     if (records.length > YIDA_SHEET_SOURCE_LIMITS.maxScan) fail('LIMIT')
     const allowed = await dependencies.readableRecordIds(input.sheetId, access.userId, access.isAdminRole,
       records.map(record => record.id), access.capabilities)
+    // Only a readable, existing row can be reported as filtered. Missing and inaccessible
+    // rows get the same refusal so a selected id cannot reveal whether a record exists.
+    if (selected && (!allowed.has(selected.recordId) || !records.some(row => row.id === selected.recordId))) fail('DENIED')
     const rows: Record<string, string | number | boolean>[] = []
+    let sourceDigest: string | undefined
     for (const record of records) {
-      if (!allowed.has(record.id)) continue
+      if ((selected && record.id !== selected.recordId) || !allowed.has(record.id)) continue
       const data = record.data && typeof record.data === 'object' && !Array.isArray(record.data)
         ? record.data as Record<string, unknown> : {}
       if (filter && !dependencies.filter.evaluate(filter, leaf => {
@@ -192,7 +306,7 @@ export async function readYidaSheetSourceRows(req: Request, input: YidaSheetSour
         return dependencies.filter.leafMatches(dependencies.filter.effectiveType(field), data[leaf.fieldId], leaf)
       })) continue
       const row: Record<string, string | number | boolean> = {}
-      for (const column of input.columns) {
+      for (const column of columns) {
         const value = cell(Object.hasOwn(data, column.fieldId) ? data[column.fieldId] : undefined)
         if (value !== undefined) row[column.source] = value
       }
@@ -200,21 +314,24 @@ export async function readYidaSheetSourceRows(req: Request, input: YidaSheetSour
         // The key cell is the server-read idempotency key: a non-empty, trimmed, control-free string.
         const keyValue = Object.hasOwn(data, keyFieldId) ? data[keyFieldId] : undefined
         if (typeof keyValue !== 'string' || !keyValue || keyValue.length > MAX_KEY_VALUE_LENGTH
-          || keyValue.trim() !== keyValue || /[\u0000-\u001f\u007f]/u.test(keyValue)) fail('INPUT')
+          || keyValue.trim() !== keyValue || hasAsciiControl(keyValue)) fail('INPUT')
         boundRecords.push({ recordId: literal(record.id), keyValue, projectNo: registered.projectNo })
       }
+      if (selected) sourceDigest = selectedSourceDigest(data, filterInfo)
       rows.push(row)
       if (rows.length > YIDA_SHEET_SOURCE_LIMITS.maxRows) fail('LIMIT')
     }
-    if (rows.length === 0) fail('INPUT')
+    if (rows.length === 0) return null
+    if (selected && rows.length !== 1) fail('INPUT')
     const rowsText = JSON.stringify(rows)
     if (Buffer.byteLength(rowsText, 'utf8') > YIDA_SHEET_SOURCE_LIMITS.maxTextBytes) fail('LIMIT')
     if (!registered || keyFieldId === null) return Object.freeze({ rowsText, rowCount: rows.length })
     const fieldBindings: Record<string, string> = {}
-    for (const column of input.columns) fieldBindings[column.source] = column.fieldId
+    for (const column of columns) fieldBindings[column.source] = column.fieldId
     const binding: YidaSheetSourceBinding = Object.freeze({ sheetId: input.sheetId, keyFieldId,
+      ...(selected ? { profileVersion: selected.version, profileDigest: sourceDigest } : {}),
       fieldBindings: Object.freeze(fieldBindings), records: Object.freeze(boundRecords.map(entry => Object.freeze(entry))) })
-    return Object.freeze({ rowsText, rowCount: rows.length, binding })
+    return Object.freeze({ rowsText, rowCount: rows.length, binding, ...(selected ? { sourceDigest } : {}) })
   } catch (error) {
     // Never forward a dependency message, row, id or value.
     throw new YidaSheetSourceError(ownErrors.get(error as object) ?? 'UNAVAILABLE')
@@ -278,6 +395,11 @@ export type YidaSourceReauthorizationDependencies = Readonly<{
   loadFields(trx: YidaSourceReauthorizationQueryable, sheetId: string): Promise<readonly YidaSheetSourceField[]>
   readableFieldIds(trx: YidaSourceReauthorizationQueryable, sheetId: string, userId: string, fields: readonly YidaSheetSourceField[], capabilities: unknown): Promise<ReadonlySet<string>>
   readableRecordIds(trx: YidaSourceReauthorizationQueryable, sheetId: string, userId: string, isAdminRole: boolean, recordIds: readonly string[], capabilities: unknown): Promise<ReadonlySet<string>>
+  // Only for operations checked by the managed-settings guard. No plugin binding or payload changes.
+  loadOperationFilter?(trx: YidaSourceReauthorizationQueryable, actor: YidaSourceReauthorizationActor,
+    binding: YidaSourceReauthorizationBinding, operationId: string): Promise<Readonly<{
+      filterInfo: unknown; filter: YidaSheetSourceDependencies['filter']
+    }> | null | false>
 }>
 /**
  * The gap-registry entries this re-authorization handles, by id, and HOW:
@@ -307,7 +429,7 @@ function refuse(code: YidaSourceReauthorizationCode): YidaSourceReauthorizationV
 class ReauthorizationInput extends Error {}
 function opaque(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) throw new ReauthorizationInput()
+    || hasAsciiControl(value)) throw new ReauthorizationInput()
   return value
 }
 function plainRecord(value: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -356,7 +478,7 @@ function closedActor(value: unknown): YidaSourceReauthorizationActor {
  * dependency message leaves this function. The caller holds the transaction open through its own commit.
  */
 export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizationQueryable, actor: unknown, binding: unknown,
-  dependencies: YidaSourceReauthorizationDependencies): Promise<YidaSourceReauthorizationVerdict> {
+  dependencies: YidaSourceReauthorizationDependencies, operationId?: string): Promise<YidaSourceReauthorizationVerdict> {
   let who: YidaSourceReauthorizationActor, bound: YidaSourceReauthorizationBinding
   try { who = closedActor(actor); bound = closedBinding(binding) } catch { return refuse('INPUT') }
   try {
@@ -390,6 +512,25 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
     if (!record || record.recordId !== bound.recordId || record.sheetId !== bound.sheetId || record.deletedAt !== null) return refuse('RECORD')
     const allowed = await dependencies.readableRecordIds(trx, bound.sheetId, who.actorId, locked.isAdmin === true, [bound.recordId], access.capabilities)
     if (!allowed.has(bound.recordId)) return refuse('RECORD')
+    // A view can depend on unmapped columns. Recheck their visibility and current types, and re-evaluate
+    // relative filters on the locked record, even when the stored view and row snapshots did not change.
+    if (operationId !== undefined) {
+      if (!dependencies.loadOperationFilter) return refuse('PROTOCOL')
+      const view = await dependencies.loadOperationFilter(trx, who, bound, operationId)
+      if (view === false) return refuse('CONFLICT')
+      if (view) {
+        const byId = new Map(fields.map(field => [field.id, field] as const))
+        const data = record.data as Record<string, unknown>
+        try {
+          const filter = selectedFilter(view.filterInfo, view.filter, byId, readable)
+          if (filter && !view.filter.evaluate(filter, leaf => view.filter.leafMatches(
+            view.filter.effectiveType(byId.get(leaf.fieldId)!), data[leaf.fieldId], leaf))) return refuse('RECORD')
+        } catch (error) {
+          if (ownErrors.has(error as object)) return refuse('FIELD')
+          throw error
+        }
+      }
+    }
     return REAUTHORIZED
   } catch (error) {
     // A dependency failure is never a pass and never projected. A lock conflict met by ANY step (PostgreSQL picks the

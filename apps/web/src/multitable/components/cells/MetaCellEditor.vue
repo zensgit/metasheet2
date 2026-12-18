@@ -7,7 +7,7 @@
       class="meta-cell-editor__input"
       type="date"
       :value="dateControlValue(scalarActive ? scalarValue : modelValue)"
-      @input="commitScalar(($event.target as HTMLInputElement).value)"
+      @input="commitDateOrChoice(($event.target as HTMLInputElement).value)"
       @keydown.enter="onEnterScalarConfirm"
       @keydown.escape="onEscapeCancel"
       @keydown.tab="onScalarTab"
@@ -179,7 +179,7 @@
       ref="inputRef"
       class="meta-cell-editor__select"
       :value="(scalarActive ? scalarValue : modelValue) ?? ''"
-      @change="commitScalar(($event.target as HTMLSelectElement).value); scalarConfirm()"
+      @change="commitDateOrChoice(($event.target as HTMLSelectElement).value); scalarConfirm()"
       @keydown.escape="onEscapeCancel"
     >
       <option value="">—</option>
@@ -397,7 +397,7 @@ import {
   locationAddressValue,
   locationValueFromAddress,
 } from '../../utils/field-display'
-import { resolveDateTimeTimezone } from '../../utils/business-timezone'
+import { dayKeyOrdinal, resolveDateTimeTimezone } from '../../utils/business-timezone'
 import MetaDateTimeInput from './MetaDateTimeInput.vue'
 import { useYjsCellBinding, type YjsCellBinding } from '../../composables/useYjsCellBinding'
 import { useYjsScalarCell, type YjsScalarCellBinding } from '../../composables/useYjsScalarCell'
@@ -423,6 +423,7 @@ const props = defineProps<{
    * existing REST path regardless of the build-time flag.
    */
   recordId?: string | null
+  captureRealtimeOwner?: () => () => boolean
   /**
    * A3 AI shortcut run opt-in. Present (non-null) only when the HOST wires
    * an `ai-run` listener (MetaGridTable). `pending` is the unified in-flight
@@ -580,6 +581,20 @@ function dateControlValue(value: unknown): string {
 // `modelValue`. On any failure (flag off, timeout, server error, mid-edit
 // disconnect) `yjsActive` stays/returns to false and the input falls
 // back to the REST path untouched.
+// A live binding writes before the grid's REST confirmation. Never attach an old
+// row under a new owner or let a rejected editor resume after a switch back.
+const ownsEdit = props.recordId ? props.captureRealtimeOwner?.() : undefined
+let ownerRejected = ownsEdit?.() === false
+function allowRealtimeEdit() {
+  if (ownerRejected) return false
+  if (!ownsEdit || ownsEdit()) return true
+  ownerRejected = true
+  yjsBinding.release()
+  scalarBinding.release()
+  emit('cancel')
+  return false
+}
+
 const recordIdRef = toRef(props, 'recordId') as unknown as import('vue').Ref<string | null | undefined>
 const fieldIdRef = computed<string | null>(() => {
   if (props.field?.type !== 'string') return null
@@ -587,6 +602,8 @@ const fieldIdRef = computed<string | null>(() => {
   if (!props.recordId) return null
   return props.field.id
 })
+// A local hint only. The server still decides whether the update is valid.
+let invalidYjsInput = false
 const inertYjsBinding: YjsCellBinding = {
   active: ref(false),
   text: ref(''),
@@ -606,11 +623,14 @@ const inertYjsBinding: YjsCellBinding = {
 // synced anything yet" apart from "a collaborator just synced an empty
 // string", and resolving that ambiguity from the client is unsafe — see the
 // removed watcher in git history (P3-B, round 2) for the superseded attempt.
-const yjsEligibleAtSetup = isYjsTextEligible(props.field, props.recordId, props.modelValue)
+const yjsEligibleAtSetup = !ownerRejected && isYjsTextEligible(props.field, props.recordId, props.modelValue)
 const yjsBinding = yjsEligibleAtSetup
   ? useYjsCellBinding({
+      canConnect: ownsEdit ? allowRealtimeEdit : undefined,
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: fieldIdRef,
+      hasInvalidInput: () => invalidYjsInput,
+      onInvalidChange: () => emit('cancel'),
       onFallback: (reason) => {
         if (reason === 'disabled') return // expected, no noise
         // Soft warning only — the REST path remains fully usable.
@@ -680,11 +700,14 @@ const inertScalarBinding: YjsScalarCellBinding = {
   setValue: () => { /* inactive: caller keeps using REST */ },
   release: () => { /* nothing to release */ },
 }
-const scalarEligibleAtSetup = !!props.field && isScalarYjsType(props.field.type) && !!props.recordId
+const scalarEligibleAtSetup = !ownerRejected && !!props.field && isScalarYjsType(props.field.type) && !!props.recordId
 const scalarBinding = scalarEligibleAtSetup
   ? useYjsScalarCell({
+      canConnect: ownsEdit ? allowRealtimeEdit : undefined,
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: scalarFieldIdRef,
+      hasInvalidInput: () => invalidYjsInput,
+      onInvalidChange: () => emit('cancel'),
       // Dual-reader for string-stored atomics so a persisted Y.Text reads as a string.
       coerceText: !!props.field && STRING_STORED_ATOMIC_YJS_TYPES.includes(props.field.type),
       onFallback: (reason) => {
@@ -746,16 +769,27 @@ function onDateTimeBlur(e: FocusEvent) {
 }
 const scalarValue = computed(() => scalarBinding.value.value)
 
+function commitDateOrChoice(next: string | string[]) {
+  const invalidDate = props.field.type === 'date' && typeof next === 'string' && next !== ''
+    && (next.startsWith('0000') || dayKeyOrdinal(next) === null)
+  const hasNul = Array.isArray(next) ? next.some(value => value.includes('\0')) : next.includes('\0')
+  invalidYjsInput = scalarActive.value && (invalidDate || hasNul)
+  commitScalar(next)
+}
+
 // Mirror onTextInput: when the scalar Yjs path is live, drive the Y.Map (LWW)
 // AND emit update:modelValue so the parent's edit buffer/preview stays in sync.
 // Inactive → only the emit fires (REST path, byte-identical to before).
 function commitScalar(next: unknown) {
+  if (!allowRealtimeEdit()) return
   if (scalarActive.value) scalarBinding.setValue(next)
+  if (invalidYjsInput) return // Do not put a rejected candidate in the REST draft.
   emit('update:modelValue', next)
 }
 // Mirror onTextConfirm: signal yjs-commit so the host skips the redundant REST
 // patch (the server bridge persists the Y.Map change), then confirm.
 function scalarConfirm() {
+  if (!allowRealtimeEdit()) return
   if (scalarActive.value) emit('yjs-commit')
   emit('confirm')
 }
@@ -765,6 +799,7 @@ function scalarConfirm() {
 // number) to the Y.Map when live, then signal yjs-commit so the host skips the redundant
 // REST patch; inactive → just emit('confirm'), byte-identical to before.
 function durationConfirm() {
+  if (!allowRealtimeEdit()) return
   if (scalarActive.value) {
     scalarBinding.setValue(durationSecondsFromInput(durationText.value, durationFormat.value))
     emit('yjs-commit')
@@ -778,16 +813,20 @@ function onBooleanChange(event: Event) {
 }
 
 function onTextInput(event: Event) {
+  if (!allowRealtimeEdit()) return
   const next = (event.target as HTMLInputElement).value
   if (yjsActive.value) {
     // Drive Y.Text; mirror via update:modelValue so parent state
     // (undo buffers, derived cell previews) stays in sync.
+    invalidYjsInput = next.includes('\0')
     yjsBinding.setText(next)
+    if (invalidYjsInput) return
   }
   emit('update:modelValue', next)
 }
 
 function onTextConfirm() {
+  if (!allowRealtimeEdit()) return
   if (yjsActive.value) emit('yjs-commit')
   emit('confirm')
 }
@@ -1032,7 +1071,7 @@ function onMultiSelectChange(event: Event) {
   // drives the Y.Map when live (Y.Map.set stores a plain array — NOT a Y.Array — so
   // the bridge flushes it verbatim through patchRecords) and always mirrors via
   // update:modelValue. Inactive → byte-identical REST emit.
-  commitScalar(Array.from(select.selectedOptions).map((option) => option.value))
+  commitDateOrChoice(Array.from(select.selectedOptions).map((option) => option.value))
 }
 
 const linkButtonLabel = computed(() => {
@@ -1321,6 +1360,10 @@ async function clearAttachments() {
 }
 
 onMounted(() => {
+  if (ownerRejected) {
+    emit('cancel')
+    return
+  }
   if (inputRef.value && 'focus' in inputRef.value) {
     ;(inputRef.value as HTMLInputElement).focus()
   }

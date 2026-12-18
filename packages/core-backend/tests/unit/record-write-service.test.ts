@@ -763,8 +763,13 @@ describe('RecordWriteService', () => {
         ['fld1', { type: 'string' as const, readOnly: false, hidden: true }],
       ])
 
-      await expect(service.validateChanges({ sheetId: 's1', changesByRecord, fieldById }))
-        .rejects.toThrow(RecordFieldForbiddenError)
+      const validation = service.validateChanges({ sheetId: 's1', changesByRecord, fieldById })
+      await expect(validation).rejects.toThrow(RecordFieldForbiddenError)
+      await expect(validation).rejects.toMatchObject({
+        code: 'FIELD_HIDDEN',
+        fieldId: 'fld1',
+        message: 'Field is hidden: fld1',
+      })
     })
 
     it('rejects readOnly field', async () => {

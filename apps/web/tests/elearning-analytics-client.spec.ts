@@ -11,6 +11,7 @@ import {
   getElearningAnalyticsExport,
   getElearningAnalyticsExportAvailability,
   getElearningDepartmentStatsDaily,
+  syncElearningDepartmentStatsDaily,
   getElearningDepartmentStatsPeriod,
 } from '../src/services/elearningAnalytics'
 
@@ -77,6 +78,61 @@ beforeEach(() => apiFetchMock.mockReset())
 afterEach(() => vi.clearAllMocks())
 
 describe('e-learning analytics client', () => {
+  const baseId = 'base_el_stats_' + 'a'.repeat(32)
+  const sheetId = 'sht_el_stats_' + 'a'.repeat(32)
+  const syncResult = { outcome: 'noop', baseId, sheetId, suppressed: true }
+
+  it('sends only the daily key, initializes a missing view and verifies the accessible grid before linking', async () => {
+    const ctx = {
+      base: { id: baseId },
+      sheet: { id: sheetId, baseId },
+      capabilities: { canRead: true, canManageViews: true },
+      views: [],
+      viewPermissions: {},
+    }
+    const grid = { id: 'grid_1', sheetId, type: 'grid' }
+    const send = vi.fn()
+      .mockResolvedValueOnce(response(syncResult))
+      .mockResolvedValueOnce(response({ ok: true, data: ctx }))
+      .mockResolvedValueOnce(response({ ok: true, data: { views: [grid] } }))
+      .mockResolvedValueOnce(response({ ok: true, data: {
+        ...ctx,
+        views: [{ ...grid, id: 'hidden' }, grid],
+        viewPermissions: { hidden: { canAccess: false }, grid_1: { canAccess: true } },
+      } }))
+    await expect(syncElearningDepartmentStatsDaily(DEPARTMENT, DATE, send)).resolves.toEqual({
+      outcome: 'noop', suppressed: true, href: `/multitable/${sheetId}/grid_1?baseId=${baseId}`,
+    })
+    expect(send.mock.calls).toEqual([
+      [`/api/elearning/admin/analytics/departments/${DEPARTMENT}/daily/${DATE}/multitable`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }],
+      [`/api/multitable/context?baseId=${baseId}&sheetId=${sheetId}`],
+      [`/api/multitable/views?sheetId=${sheetId}`],
+      [`/api/multitable/context?baseId=${baseId}&sheetId=${sheetId}`],
+    ])
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('does not advertise an inaccessible workspace after a successful projection', async () => {
+    apiFetchMock.mockResolvedValueOnce(response(syncResult)).mockResolvedValueOnce(response({}, 403))
+    await expect(syncElearningDepartmentStatsDaily(DEPARTMENT, DATE)).resolves.toEqual({
+      outcome: 'noop', suppressed: true, href: null,
+    })
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { ...syncResult, outcome: 'created' },
+    { ...syncResult, sheetId: 'not-a-system-sheet' },
+    { ...syncResult, baseId: 'base_el_stats_' + 'b'.repeat(32) },
+    { ...syncResult, metrics: {} },
+    { ...syncResult, suppressed: 1 },
+  ])('rejects malformed sync results before opening a table %#', async (body) => {
+    apiFetchMock.mockResolvedValueOnce(response(body))
+    await expect(syncElearningDepartmentStatsDaily(DEPARTMENT, DATE)).rejects.toMatchObject({ code: 'invalid_response' })
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('requests the exact daily path and parses a closed visible projection', async () => {
     apiFetchMock.mockResolvedValueOnce(response(base()))
     await expect(getElearningDepartmentStatsDaily(DEPARTMENT.toUpperCase(), DATE)).resolves.toEqual(base())
@@ -94,6 +150,8 @@ describe('e-learning analytics client', () => {
 
   it.each([
     base({ extra: true }),
+    base({ departmentId: REQUEST }),
+    base({ statsDate: '2026-08-28', periodStart: '2026-08-28T00:00:00.000Z', periodEnd: START }),
     base({ statsDate: '2026-02-30' }),
     base({ periodStart: '2026-08-29T00:00:00Z' }),
     base({ periodEnd: '2026-08-31T00:00:00.000Z' }),
