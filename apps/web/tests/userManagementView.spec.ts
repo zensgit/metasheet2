@@ -3410,6 +3410,21 @@ describe('UserManagementView', () => {
         return field<HTMLButtonElement>('[data-testid="batch-create-confirm"]')
       }
 
+      it('enters the import review before the first Escape and restores the import button without creating accounts', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await prepareExtendedImport()
+        const preview = field<HTMLElement>('[data-testid="batch-create-preview"]')
+        expect(document.activeElement).toBe(preview)
+        expect(preview.tabIndex).toBe(0)
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await flushUi()
+        expect(container!.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+        expect(field('.user-admin__modal').getAttribute('aria-hidden')).toBe('false')
+        expect(document.activeElement).toBe(findButtonByText(container!, '确认导入'))
+        expect(apiFetchMock.mock.calls.some(([url]) => url === '/api/admin/users/batch/create')).toBe(false)
+      })
+
       it.each(['account', 'organization'])('discards the previous import preview when changing %s', async change => {
         mountCatalogues()
         await flushUi(20)
@@ -3540,6 +3555,28 @@ describe('UserManagementView', () => {
         expect(creates()).toEqual([])
       })
 
+      it.each(['refocus', 'tab', 'session'])('does not move review focus after a %s change before rendering', async change => {
+        mountCatalogues()
+        await flushUi(20)
+        field<HTMLButtonElement>('[data-testid="open-invite-user"]').click()
+        await flushUi()
+        field<HTMLButtonElement>('[data-testid="paste-emails-tab"]').click()
+        await flushUi()
+        const input = field<HTMLTextAreaElement>('[data-testid="paste-emails-panel"] textarea')
+        input.value = 'preview@example.invalid'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+        const submit = field<HTMLButtonElement>('[data-testid="paste-emails-panel"] button')
+        submit.focus()
+        submit.click()
+        if (change === 'refocus') input.focus()
+        if (change === 'tab') findButtonByText(container!, '单个邀请').click()
+        if (change === 'session') publishOrg('beta')
+        await flushUi()
+        expect(document.activeElement).toBe(change === 'refocus' ? input : submit)
+        expect(apiFetchMock.mock.calls.some(([url]) => url === '/api/admin/users/batch/create')).toBe(false)
+      })
+
       it.each(['click', 'escape', 'hidden', 'outside'])('leaves the paste preview without submitting on %s', async (how) => {
         mountCatalogues()
         await flushUi(20)
@@ -3554,6 +3591,7 @@ describe('UserManagementView', () => {
         const submit = field<HTMLButtonElement>('[data-testid="paste-emails-panel"] button')
         submit.click()
         await flushUi()
+        expect(document.activeElement).toBe(field('[data-testid="batch-create-preview"]'))
         const cancel = field<HTMLButtonElement>('[data-testid="batch-create-cancel"]')
         cancel.focus()
         const escape = (el: HTMLElement) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))

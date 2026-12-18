@@ -539,7 +539,7 @@
         </div>
         <p v-if="pastedEmailList.length" class="user-admin__hint">将邀请 {{ pastedEmailList.length }} 个邮箱。</p>
       </div>
-      <div v-if="batchCreatePreview" ref="batchPreviewPanel" v-show="inviteTab === batchCreatePreview.source" class="user-admin__confirm" role="dialog" aria-label="确认批量创建" data-testid="batch-create-preview">
+      <div v-if="batchCreatePreview" ref="batchPreviewPanel" v-show="inviteTab === batchCreatePreview.source" class="user-admin__confirm" role="dialog" tabindex="0" aria-label="确认批量创建" data-testid="batch-create-preview">
         <strong>确认创建这些账号</strong>
         <p class="user-admin__hint" data-testid="batch-create-effects">不写入直接权限。直接权限：无。插件使用默认都不开通。</p>
         <p v-if="batchCreateHoldsPlatformAdmin" class="user-admin__hint" data-testid="batch-create-platform-admin">
@@ -6401,6 +6401,16 @@ function openBatchCreatePreview(source: 'import' | 'paste'): void {
     targets: items.map((item) => describeBatchCreateTarget(item)),
     fingerprint: batchCreateLiveFingerprint(),
   }
+  const preview = batchCreatePreview.value
+  const session = inviteSession
+  const previous = document.activeElement
+  void nextTick(() => {
+    if (!inviteOpen.value || inviteTab.value !== source || batchCreatePreview.value !== preview || !inviteStillCurrent(session)) return
+    if (document.activeElement !== previous && document.activeElement !== document.body) return
+    const panel = batchPreviewPanel.value
+    panel?.focus({ preventScroll: true })
+    panel?.scrollIntoView?.({ block: 'start', inline: 'nearest' })
+  })
 }
 
 function cancelBatchCreatePreview(): void {
