@@ -2188,6 +2188,7 @@ const EXPECTED_ATTENDANCE_SUITES = Object.freeze([
   'tests/integration/attendance-approval-todo.db.test.ts',
   'tests/integration/attendance-business-trip.db.test.ts',
   'tests/integration/attendance-calculation-group-membership-w1.db.test.ts',
+  'tests/integration/attendance-cancel-round-decision-session-org.db.test.ts',
   'tests/integration/attendance-comp-time-expiry-reminder.test.ts',
   'tests/integration/attendance-coordination-acquire.db.test.ts',
   'tests/integration/attendance-coordination-approval-handover.db.test.ts',
