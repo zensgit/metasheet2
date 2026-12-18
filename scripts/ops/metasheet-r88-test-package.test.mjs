@@ -1308,3 +1308,41 @@ test('refuse an unbound PM2 service or a changed binding under the lock before w
     assert.deepEqual(ctx.restarts, [])
   }
 })
+
+test('Windows PM2 restart does not introduce the operator LOGONSERVER into the service', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { root, instance } = fixture(t)
+  const oldPath = process.env.PATH
+  const oldServer = process.env.LOGONSERVER
+  t.after(() => {
+    process.env.PATH = oldPath
+    if (oldServer === undefined) delete process.env.LOGONSERVER
+    else process.env.LOGONSERVER = oldServer
+  })
+  process.env.PATH = root + ';' + oldPath
+  process.env.LOGONSERVER = 'operator-only'
+  fs.writeFileSync(path.join(root, 'service.json'), JSON.stringify(instance()))
+  fs.writeFileSync(path.join(root, 'pm2.cmd'), '@"' + process.execPath + '" "%~dp0pm2.cjs" %*\r\n')
+  fs.writeFileSync(path.join(root, 'pm2.cjs'), `
+    const fs = require('node:fs')
+    const file = __dirname + '/service.json'
+    const app = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (process.argv[2] === 'jlist') {
+      console.log(JSON.stringify([app]))
+    } else if (process.argv[2] === 'restart') {
+      app.pid++
+      app.pm2_env.restart_time++
+      fs.writeFileSync(file, JSON.stringify(app))
+      fs.writeFileSync(__dirname + '/observed.txt', process.env.LOGONSERVER ?? 'absent')
+    } else process.exit(1)
+  `)
+  const restart = preparePm2Restart(root, 8900, { health: async () => true })
+  for (const value of [undefined, 'service-only']) {
+    const env = { PATH: process.env.PATH }
+    if (value !== undefined) env.LOGONSERVER = value
+    await restart({ env })
+    assert.equal(fs.readFileSync(path.join(root, 'observed.txt'), 'utf8'), value ?? 'absent')
+    assert.equal(process.env.LOGONSERVER, 'operator-only')
+  }
+})

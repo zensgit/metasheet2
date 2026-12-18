@@ -74,7 +74,7 @@ function addRuntime(stage) {
 // Keep the v15 tool and installer source intact. Only adapt the pinned template,
 // including both the initial check and the second check under the install lock.
 export function renderInstaller(template, manifestHash) {
-  if (hashFile(template) !== '9d6f73b6ef2c5b6bb1b71d12282bdc6876763fe1a6a79f8a4ab9ae4868bc96e3') {
+  if (hashFile(template) !== '7be922939e35a752adb2cd87699a7604ffa13c1a0a4f767bcc0f8d65e93e14ec') {
     throw new Error('Unexpected installer template')
   }
   const source = read(template)

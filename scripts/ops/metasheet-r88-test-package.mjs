@@ -158,8 +158,11 @@ function runPm2(...args) {
   // (used only with --update-env, carrying the instance's own environment plus the YiDa keys).
   const extra = args.length && typeof args.at(-1) === 'object' ? args.pop() : {}
   const options = { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, ...(extra.env ? { env: extra.env } : {}) }
+  // On Windows libuv copies LOGONSERVER from the caller even for a custom env
+  // that omits it. Clear it in the child before PM2 merges the CLI environment.
+  const clearLogonServer = windows && extra.env && !Object.keys(extra.env).some(key => key.toUpperCase() === 'LOGONSERVER')
   const result = windows
-    ? spawnSync('cmd.exe', ['/d', '/c', 'pm2 ' + args.join(' ')], options)
+    ? spawnSync('cmd.exe', ['/d', '/c', (clearLogonServer ? 'set LOGONSERVER=&' : '') + 'pm2 ' + args.join(' ')], options)
     : spawnSync('pm2', args, options)
   if (result.status !== 0) throw new Error('PM2 ' + args[0] + ' failed for ' + backendName)
   return result.stdout
