@@ -83,6 +83,7 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { Logger } from '../core/logger'
 import { listUserPermissions } from '../rbac/service'
 import { resolveApprovalPushRecipientRoles } from '../services/approval-actor-roles'
+import { grantCancelRoundEntryPortDispatchV1 } from './approval-cancel-round-central-decision-gate'
 
 const logger = new Logger('ApprovalCancelRoundEntryPort')
 
@@ -880,9 +881,14 @@ export async function dispatchOnLatestCancelRound(
     : []
   try {
     const service = new ApprovalProductService()
+    // AOI-12: this very object, for this round's own instance, is what the service's cancel-round
+    // gate recognises as coming from the entry port. Registered here and nowhere else; the object
+    // carries no mark of it, so a copy of it (or a request built by any other door) is not recognised.
+    const dispatchRequest = { action, ...(typeof comment === 'string' ? { comment } : {}) }
+    grantCancelRoundEntryPortDispatchV1(dispatchRequest, row.engine_instance_id)
     await service.dispatchAction(
       row.engine_instance_id,
-      { action, ...(typeof comment === 'string' ? { comment } : {}) },
+      dispatchRequest,
       {
         userId: actor.userId,
         userName: actor.userName || actor.userId,
