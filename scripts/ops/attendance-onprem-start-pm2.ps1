@@ -577,9 +577,9 @@ function Assert-Pm2UpgradeConfiguration {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
   }
   if ($BeforeActivation) { return $app }
-  # Rollback preview and apply share this read-only check. Reject conflicting
-  # PM2 views before restoring the file, while the switches still match it.
-  if ($VerifyUpgradeConfig -and $RequireOnline) {
+  # Check both PM2 views before planning, migrating or writing the file.
+  # An older upgrade target may still lack the binding required for rollback.
+  if ($VerifyUpgradeConfig -and ($YidaActivation -eq 'upgrade' -or $RequireOnline)) {
     $null = Get-Pm2PreservedSettings -App $app
   }
   if ($null -ne $Preserved) {

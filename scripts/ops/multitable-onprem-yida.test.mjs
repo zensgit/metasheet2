@@ -30,6 +30,7 @@ const apps = fs.existsSync(state) ? JSON.parse(fs.readFileSync(state)) : []
 const cmd = process.argv[2]
 if (cmd === 'jlist') {
   if (!fs.existsSync(state) && !process.argv.includes('--silent')) console.log('[PM2] PM2 Successfully daemonized')
+  if (fs.existsSync(state + '.conflict')) apps[0].pm2_env.KEEP = 'inconsistent'
   console.log(JSON.stringify(apps))
 }
 else if (cmd === 'describe') process.exit(apps.length ? 0 : 1)
@@ -59,6 +60,7 @@ test('Windows bootstrap: fresh, rollback, re-plan, upgrade and explicit off use 
   const file = path.join(base, 'selected file.env')
   const backup = path.join(root, 'output/yida-backup')
   const state = path.join(base, 'pm2', 'state.json')
+  const ledger = path.join(base, 'pm2', 'ledger')
   const runtime = () => JSON.parse(fs.readFileSync(state))[0].pm2_env.env
   const other = path.join(root, 'docker/app.env')
   const unselected = 'DATABASE_URL=other\n'
@@ -75,8 +77,16 @@ test('Windows bootstrap: fresh, rollback, re-plan, upgrade and explicit off use 
   write(path.join(pkg, 'packages/core-backend/dist/src/db/migrate.js'), `
 if (process.env.DATABASE_URL !== 'fixture') process.exit(5)
 if (process.argv[2] === '--plan-upgrade') console.log('PACKAGE_MIGRATION_PLAN={"migrations":[]}')
-else if (process.argv[2] === '--ledger') console.log('MIGRATION_LEDGER_SHA256=' + 'a'.repeat(64))
-else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
+else {
+  const fs = require('node:fs')
+  const ledger = require('node:path').join(process.env.PM2_HOME, 'ledger')
+  if (process.argv[2] === '--ledger') {
+    if (process.env.CONFLICT_AFTER_LEDGER) fs.writeFileSync(require('node:path').join(process.env.PM2_HOME, 'state.json.conflict'), '')
+    const entries = fs.existsSync(ledger) ? fs.readFileSync(ledger) : ''
+    console.log('MIGRATION_LEDGER_SHA256=' + require('node:crypto').createHash('sha256').update(entries).digest('hex'))
+  } else if (process.argv[2] === '--apply-package-plan') fs.appendFileSync(ledger, 'committed;')
+  else process.exit(6)
+}
 `)
   fs.mkdirSync(path.join(pkg, 'scripts/ops'), { recursive: true })
   for (const name of [start, 'multitable-onprem-apply-package.ps1', 'multitable-onprem-yida.mjs',
@@ -182,9 +192,35 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
     view.METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED = 'false'
   }
   fs.writeFileSync(state, JSON.stringify(legacy))
+  const beforeUpgrade = fs.readFileSync(state, 'utf8')
+  const conflictMarker = state + '.conflict'
+  const beforeLedger = fs.readFileSync(ledger, 'utf8')
+  const beforeBackups = fs.readdirSync(backup)
+  // Also try a valid plan prepared before the PM2 views started disagreeing.
   await deploy('second', '-PlanMigrations')
-  assert.equal(fs.readFileSync(file, 'utf8'), original)
+  const checkBlocked = async (...args) => {
+    await assert.rejects(deploy(...args), error => {
+      assert.match(error.stdout, /PACKAGE_PM2_CONFIG_MISMATCH: PM2 views disagree on KEEP/)
+      assert.doesNotMatch(error.stdout, /PACKAGE_MIGRATION_RECOVERY_REQUIRED/)
+      return true
+    })
+    assert.equal(fs.existsSync(path.join(base, 'blocked')), false)
+    assert.equal(fs.readFileSync(file, 'utf8'), original)
+    assert.equal(fs.readFileSync(state, 'utf8'), beforeUpgrade)
+    assert.equal(fs.readFileSync(ledger, 'utf8'), beforeLedger)
+    assert.deepEqual(fs.readdirSync(backup), beforeBackups)
+  }
+  fs.writeFileSync(conflictMarker, '')
+  await checkBlocked('blocked', '-PlanMigrations')
+  await checkBlocked('second')
+  fs.unlinkSync(conflictMarker)
+  // A conflict appearing during ledger inspection must stop the commit too.
+  env.CONFLICT_AFTER_LEDGER = '1'
+  await checkBlocked('second')
+  delete env.CONFLICT_AFTER_LEDGER
+  fs.unlinkSync(conflictMarker)
   await deploy('second')
+  assert.equal(fs.readFileSync(ledger, 'utf8'), beforeLedger + 'committed;')
   assert.notEqual(runtime().unique_id, initialId)
   assert.equal(runtime().METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED, undefined)
   assert.deepEqual(otherSettings(), baseline)

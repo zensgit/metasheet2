@@ -1141,7 +1141,7 @@ try {
   }
   if ($NoYidaPush -and !$manageYida) { throw 'This package does not support -NoYidaPush' }
   if ($RunMigrations -ne '0' -or $manageYida) {
-    & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig
+    & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig @yidaStart
   }
   if ($manageYida) {
     $yidaTool = Join-Path $packageRoot 'scripts\ops\multitable-onprem-yida.mjs'
@@ -1348,6 +1348,10 @@ try {
       throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during activation'
     }
 
+    # The optional ACL step can write the selected file after dependency refresh.
+    if ($manageYida -and $installedBackend -and $S6aArtifactRootAcl -ne 'off' -and (Test-S6aSealedSnapshotFlagEnabled)) {
+      & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig @yidaStart
+    }
     # Must precede the restart: the attestation is written into the same app.env
     # the PM2 startup helper re-imports, so the service can only ever start with an
     # attestation that this run just proved.
@@ -1358,12 +1362,6 @@ try {
     $envHash = (Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash
 
     if ($RunMigrations -ne '0') {
-      $backendArgs = @()
-      if ($installedBackend) {
-        $backendPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid
-        if ($backendPid -isnot [int] -or $backendPid -le 0) { throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 backend PID is missing' }
-        $backendArgs += [string]$backendPid
-      }
       $env:NODE_ENV = 'production'
       $migratePath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\db\migrate.js'
       if (-not (Test-Path -LiteralPath $migratePath)) {
@@ -1371,6 +1369,12 @@ try {
       }
       $ledgerBefore = Read-MigrationLedger -MigratePath $migratePath
       Write-Info "Before upgrade: $ledgerBefore"
+      $backendArgs = @()
+      if ($installedBackend) {
+        $backendPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid @yidaStart
+        if ($backendPid -isnot [int] -or $backendPid -le 0) { throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 backend PID is missing' }
+        $backendArgs += [string]$backendPid
+      }
       if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
         throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before migration'
       }
@@ -1382,7 +1386,7 @@ try {
 
     if ($manageYida) {
       if ($installedBackend) {
-        $verifiedPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid
+        $verifiedPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid @yidaStart
         if ($verifiedPid -isnot [int] -or $verifiedPid -le 0 -or ($RunMigrations -ne '0' -and $verifiedPid -ne $backendPid)) {
           throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend changed during activation'
         }
