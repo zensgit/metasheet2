@@ -1,3 +1,4 @@
+import { todoSessionGuard } from '../todo/session'
 import { apiFetch } from '../utils/api'
 
 export const TASK_ACTIVITY_EVENT_TYPES = [
@@ -51,7 +52,7 @@ export async function listTaskActivity(
   let response: Response
   try {
     const cursor = options.cursor === undefined ? '' : `&cursor=${encodeURIComponent(options.cursor)}`
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/events?limit=${options.limit}${cursor}`)
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/events?limit=${options.limit}${cursor}`, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }

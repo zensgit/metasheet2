@@ -41,6 +41,22 @@ beforeEach(() => {
 })
 
 describe('listTaskActivity', () => {
+  it('binds the request to the current account before a delayed denial can expire a new login', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-reader')
+      h.apiFetch.mockResolvedValue(jsonResponse(401, null))
+      await listTaskActivity('tsk_1', { limit: 20 })
+      const guard = lastCall()[1]?.assertSession as () => void
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-reader')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   const event = { eventType: 'created', occurredAt: '2026-12-18T00:00:00.123456Z', actorName: '备料员' }
 
   it('requests a cursor page and keeps only the safe event projection', async () => {
