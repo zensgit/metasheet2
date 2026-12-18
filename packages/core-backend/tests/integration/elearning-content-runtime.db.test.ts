@@ -1190,7 +1190,8 @@ describe('e-learning content runtime PostgreSQL authority', () => {
         [userId, orgId, opts.memberActive ?? true],
       )
     }
-    const tag = NS.replace(/[^a-z0-9]/gi, '')
+    // A base-36 timestamp can contain the literal initials 'sn' in every searchable name.
+    const tag = randomUUID()
     const alice = `${NS}-assignee-alice`
     const bob = `${NS}-assignee-bob`
     const percent = `${NS}-assignee-percent`

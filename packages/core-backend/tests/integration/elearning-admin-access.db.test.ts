@@ -45,7 +45,8 @@ if (!DATABASE_URL) {
 }
 
 const pool = new Pool({ connectionString: DATABASE_URL, max: 6 })
-const NS = `el-admin-${process.pid}-${Date.now().toString(36)}`
+// IDs double as names, so the unique suffix must not match initials such as ZN or ZS.
+const NS = `el-admin-${process.pid}-${Date.now()}`
 
 async function exec(target: Pool | PoolClient, sql: string, params?: unknown[]) {
   const result = await target.query(sql, params as never)
