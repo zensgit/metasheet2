@@ -18,6 +18,7 @@ import {
   transferTaskListOwner,
 } from '../../src/services/task-list-records'
 import { completeTask, countPending, createTask, listTasksPage, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
+import { fingerprintTaskCreate } from '../../src/services/task-create'
 import { addAssignee, addComment, addFollower, deleteTaskById, leaveTask, removeAssignee, removeFollower, switchCompletionMode } from '../../src/services/task-structure'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
 import { sendError } from '../../src/routes/tasks-http'
@@ -209,14 +210,30 @@ describe('createTask dates (M4 PR-3a)', () => {
     // No settings row in this mock: the default policy, thirty minutes before due_at.
     expect(params.slice(5)).toEqual([
       '2026-09-30', '10:00:00', null, null, 'Asia/Shanghai', '2026-09-30T02:00:00.000Z', '2026-09-30T01:30:00.000Z',
+      null, null,
     ])
   })
 
-  it('a create without dates never reads the settings table and binds seven nulls', async () => {
+  it('a create without dates never reads the settings table and binds nine nulls', async () => {
     await createTask({ ...base })
     expect(state.calls.some((call) => call.sql.includes('task_user_settings'))).toBe(false)
     const insert = state.calls.find((call) => call.sql.includes('INSERT INTO tasks'))
-    expect(insert?.params?.slice(5)).toEqual([null, null, null, null, null, null, null])
+    expect(insert?.params?.slice(5)).toEqual([null, null, null, null, null, null, null, null, null])
+  })
+
+  it('binds an ordinary create key and its stable fingerprint', async () => {
+    const createKey = 'create-key-0001'
+    await createTask({ ...base, createKey })
+    const insert = state.calls.find((call) => call.sql.includes('INSERT INTO tasks'))
+    const fingerprint = fingerprintTaskCreate({
+      title: '备料复核',
+      assignees: ['usr-1'],
+      completionMode: 'all',
+      dates: { dueDate: null, dueTime: null, startDate: null, startTime: null, timeZone: null },
+      dueAt: null,
+      remindAt: undefined,
+    })
+    expect(insert?.params?.slice(12)).toEqual([createKey, fingerprint])
   })
 
   it('an explicit remindAt (null or an instant) skips the settings read', async () => {
