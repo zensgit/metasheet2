@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, YIDA_PUSH_FLAGS, applyPackage, migrations, parseEnvText, parseRunnerReceipt, runMigrationRunner, setEnvFlags, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
+import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, YIDA_PUSH_FLAGS, applyPackage, migrations, parseEnvText, parseRunnerReceipt, runMigrationRunner, setEnvFlags, preparePm2Restart, verifyPackage, windowsHealthPeerPid } from './metasheet-r88-test-package.mjs'
 import { buildBundle } from './metasheet-r88-test-build.mjs'
 
 const index = 'apps/web/dist/index.html'
@@ -1345,4 +1345,17 @@ test('Windows PM2 restart does not introduce the operator LOGONSERVER into the s
     assert.equal(fs.readFileSync(path.join(root, 'observed.txt'), 'utf8'), value ?? 'absent')
     assert.equal(process.env.LOGONSERVER, 'operator-only')
   }
+})
+
+test('Windows health probes require one exact established server-side socket with an unambiguous PID', () => {
+  const row = '  TCP    127.0.0.1:8900    127.0.0.1:54001     ESTABLISHED     4242  '
+  const lookup = text => windowsHealthPeerPid(text, 8900, 54001)
+  const client = 'TCP 127.0.0.1:54001 127.0.0.1:8900 ESTABLISHED 42'
+  assert.equal(lookup('Active Connections\r\n' + client + '\r\n' + row + '\r\n'), 4242)
+  for (const invalid of [
+    client, '', row.replace('TCP', 'UDP'), row.replace('ESTABLISHED', 'LISTENING'),
+    row.replace('8900', '8901'), row.replace('54001', '54002'), row.replace('127.0.0.1', '127.0.0.2'),
+    row.replace('127.0.0.1:54001', '127.0.0.2:54001'), row.replace('4242', '0'),
+    row.replace('4242', '4242abc'), row + ' 8', row + '\n' + row.replace('4242', '9876'),
+  ]) assert.equal(lookup(invalid), null)
 })

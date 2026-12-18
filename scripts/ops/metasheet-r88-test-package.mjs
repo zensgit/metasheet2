@@ -157,13 +157,17 @@ function runPm2(...args) {
   // An options object may close the argument list: { env } replaces the PM2 CLI environment
   // (used only with --update-env, carrying the instance's own environment plus the YiDa keys).
   const extra = args.length && typeof args.at(-1) === 'object' ? args.pop() : {}
-  const options = { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, ...(extra.env ? { env: extra.env } : {}) }
+  // PM2 can collect Windows process metrics several times during one restart.
+  // Keep the deadline bounded without interrupting an otherwise healthy restart.
+  const timeout = windows && args[0] === 'restart' ? 180000 : 60000
+  const options = { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, ...(extra.env ? { env: extra.env } : {}) }
   // On Windows libuv copies LOGONSERVER from the caller even for a custom env
   // that omits it. Clear it in the child before PM2 merges the CLI environment.
   const clearLogonServer = windows && extra.env && !Object.keys(extra.env).some(key => key.toUpperCase() === 'LOGONSERVER')
   const result = windows
     ? spawnSync('cmd.exe', ['/d', '/c', (clearLogonServer ? 'set LOGONSERVER=&' : '') + 'pm2 ' + args.join(' ')], options)
     : spawnSync('pm2', args, options)
+  if (result.error?.code === 'ETIMEDOUT') throw new Error('PM2 ' + args[0] + ' timed out for ' + backendName)
   if (result.status !== 0) throw new Error('PM2 ' + args[0] + ' failed for ' + backendName)
   return result.stdout
 }
@@ -232,23 +236,27 @@ function pm2Status(app) {
   return Object.hasOwn(env, 'status') ? env.status : app.status
 }
 
+// The client opens an IPv4 loopback socket. Accept exactly one established
+// server-side match for BOTH endpoints. Never infer ownership from a listener.
+export function windowsHealthPeerPid(output, port, localPort) {
+  const rows = output.split(/\r?\n/).map(line => line.trim().split(/\s+/))
+    .filter(([, local, remote]) => local === healthHost + ':' + port && remote === healthHost + ':' + localPort)
+  if (rows.length !== 1) return null
+  const [protocol, , , state, pid] = rows[0]
+  if (rows[0].length !== 5 || protocol !== 'TCP' || state !== 'ESTABLISHED' || !/^[1-9]\d*$/.test(pid)) return null
+  return Number.isSafeInteger(Number(pid)) ? Number(pid) : null
+}
+
 function healthPeerPid(port, localPort) {
   const options = { encoding: 'utf8', timeout: 8000, windowsHide: true }
   if (windows) {
-    const command = [
-      "$ErrorActionPreference = 'Stop'",
-      'function IsLoopback([string]$address) {',
-      '  $ip = [Net.IPAddress]::Parse($address)',
-      '  if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }',
-      "  return $ip.Equals([Net.IPAddress]::Loopback)",
-      '}',
-      '$peers = @(Get-NetTCPConnection -State Established -LocalPort ' + port + ' -RemotePort ' + localPort + ' |',
-      '  Where-Object { (IsLoopback $_.LocalAddress) -and (IsLoopback $_.RemoteAddress) })',
-      'if ($peers.Count -eq 1) { $peers[0].OwningProcess }',
-    ].join('\n')
-    const query = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-      Buffer.from(command, 'utf16le').toString('base64')], options)
-    return query.status === 0 && /^\d+$/.test(query.stdout.trim()) ? Number(query.stdout.trim()) : null
+    // Avoid starting a PowerShell/WMI query for every probe on slow hosts.
+    // Do not search the installation directory or PATH for the system tool.
+    const systemRoot = process.env.SystemRoot
+    if (!systemRoot || !path.isAbsolute(systemRoot)) return null
+    const query = spawnSync(path.join(systemRoot, 'System32', 'netstat.exe'), ['-ano', '-p', 'tcp'],
+      { ...options, timeout: 20000, maxBuffer: 8 * 1024 * 1024 })
+    return query.status === 0 ? windowsHealthPeerPid(query.stdout, port, localPort) : null
   }
 
   const query = spawnSync('ss', ['-Htnp', 'state', 'established', 'sport', '=', ':' + port,
@@ -261,7 +269,7 @@ function healthPeerPid(port, localPort) {
 }
 
 async function boundHealth(port, expectedPid) {
-  const signal = AbortSignal.timeout(12000)
+  const signal = AbortSignal.timeout(windows ? 30000 : 12000)
   const socket = createConnection({ host: healthHost, port, signal })
   try {
     await once(socket, 'connect')
