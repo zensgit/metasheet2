@@ -335,6 +335,143 @@ describe('private grade table', () => {
     expect(gradeFetch).toHaveBeenLastCalledWith(membersPath, { method: 'GET', cache: 'no-store', assertSession: expect.any(Function) })
   }
 
+  const revocableEntry = { courseVersionId: second, title: '暂不可见', version: 1, privateTableId: tableId }
+
+  it.each(['admin', 'link'])('allows revocation only and removes the empty table after the last grant (%s)', async origin => {
+    enableSharing()
+    const versions = { items: [courses[0]], revocable: [revocableEntry] }
+    let router
+    if (origin === 'admin') {
+      await mount()
+      gradeFetch.mockResolvedValueOnce(json(versions))
+      button('toggle').click()
+      await flush()
+      await choose(second)
+    } else {
+      router = await openRoutedWorkspace('?tableId=' + tableId, versions)
+    }
+    expect(root.textContent).toContain('暂不可见 · v1 · 仅可撤销权限')
+    expect(gradeFetch.mock.calls.map(([path]) => path)).toEqual([`${base}/courses`])
+    expect(grid()).toBeNull()
+    for (const name of ['export', 'private', 'private-back']) expect(button(name)).toBeNull()
+    gradeFetch.mockResolvedValueOnce(json({ revision: 4, members: [member] }))
+    button('members').click()
+    await flush()
+    await vi.dynamicImportSettled()
+    expect(gradeFetch).toHaveBeenLastCalledWith(membersPath, expect.objectContaining({ method: 'GET' }))
+    for (const name of ['member-search', 'invite', 'change-role']) expect(button(name)).toBeNull()
+    gradeFetch.mockResolvedValueOnce(json({ revision: 5, members: [] }))
+    button('revoke').click()
+    await flush()
+    expect(gradeFetch).toHaveBeenLastCalledWith(membersPath, expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ userId: member.userId, role: 'revoke', revision: 4 }),
+    }))
+    expect(root.textContent).not.toContain(member.name)
+    expect(root.textContent).not.toContain(revocableEntry.title)
+    expect(root.textContent).toContain('原表仍保留')
+    expect(root.textContent).not.toContain('暂无私有表')
+    if (router) expect(router.currentRoute.value.query).toEqual({})
+    expect(button('members')).toBeNull()
+    expect(gradeFetch).toHaveBeenCalledTimes(3)
+    if (origin === 'admin') {
+      gradeFetch.mockResolvedValueOnce(json({ items: [graded] }))
+      await choose(first)
+      expect(root.textContent).toContain(graded.learnerName)
+      expect(root.textContent).not.toContain('原表仍保留')
+    }
+  })
+
+  it('does not offer editing or inviting if the loaded table itself has no visible rows', async () => {
+    enableSharing()
+    await selectCourse()
+    await openPrivate([])
+    expect(grid()).toBeNull()
+    expect(button('members')?.textContent).toContain('管理协作成员')
+    gradeFetch.mockResolvedValueOnce(json({ revision: 3, members: [member] }))
+    button('members').click()
+    await flush()
+    await vi.dynamicImportSettled()
+    expect(button('invite')).toBeNull()
+    expect(button('change-role')).toBeNull()
+    expect(button('revoke')).not.toBeNull()
+  })
+
+  it('rechecks the original table on refresh when submissions disappear and return', async () => {
+    enableSharing()
+    await openWorkspace(tableId)
+    expect(column(0)).toEqual([graded.learnerName])
+    gradeFetch.mockResolvedValueOnce(json({ items: [], revocable: [revocableEntry] }))
+    button('refresh').click()
+    await flush()
+    expect(gradeFetch.mock.calls.at(-1)?.[0]).toBe(`${base}/courses`)
+    expect(grid()).toBeNull()
+    expect(root.textContent).not.toContain(graded.learnerName)
+    expect(button('members')?.textContent).toContain('管理协作成员')
+    gradeFetch.mockResolvedValueOnce(json({ items: [courses[1]] }))
+      .mockResolvedValueOnce(json(table([pending])))
+    button('refresh').click()
+    await flush()
+    await vi.dynamicImportSettled()
+    expect(column(0)).toEqual([pending.learnerName])
+    expect(button('members')?.textContent).toContain('邀请协作')
+  })
+
+  it('ignores revoke-only entries when sharing is disabled and rejects malformed or conflicting ones', async () => {
+    const { listGradebookCourses } = await import('../src/services/elearningGradebook')
+    const request = vi.fn()
+    request.mockResolvedValueOnce(json({ items: [courses[0]], revocable: [revocableEntry] }))
+    expect(await listGradebookCourses(request)).toEqual([courses[0]])
+    for (const response of [
+      { items: [], revocable: [{ ...revocableEntry, privateTableId: null }] },
+      { items: [], revocable: [{ ...revocableEntry, attemptCount: 0 }] },
+      { items: [], revocable: [revocableEntry, revocableEntry] },
+      { items: [courses[1]], revocable: [revocableEntry] },
+      { items: [courses[1]], revocable: [{ ...revocableEntry, courseVersionId: first }] },
+    ]) {
+      request.mockResolvedValueOnce(json(response))
+      await expect(listGradebookCourses(request, true)).rejects.toMatchObject({ code: 'invalid_response' })
+    }
+  })
+
+  it('distinguishes names by department and revokes exactly the selected collaborator', async () => {
+    const other = { ...member, userId: 'peer-2', department: '培训部' }
+    const firstMember = { ...member, department: '销售部' }
+    await manageMembers([firstMember, other, { ...member, userId: 'peer-3' }])
+    const entries = root.querySelectorAll('.grade-members li')
+    expect(entries).toHaveLength(3)
+    expect(entries[0].textContent).toContain('销售部')
+    expect(entries[1].textContent).toContain('培训部')
+    expect(entries[2].textContent).toContain('同名')
+    expect(entries[2].textContent).toContain('核实')
+    expect(root.textContent).not.toContain('peer-3')
+    gradeFetch.mockResolvedValueOnce(json({ revision: 2, members: [firstMember, { ...member, userId: 'peer-3' }] }))
+    entries[1].querySelector<HTMLButtonElement>('[data-testid="gradebook-revoke"]')!.click()
+    await flush()
+    expect(gradeFetch).toHaveBeenLastCalledWith(membersPath, expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ userId: other.userId, role: 'revoke', revision: 1 }),
+    }))
+    expect(root.textContent).not.toContain(other.department)
+    expect(root.textContent).toContain(firstMember.department)
+  })
+
+  it('warns only when names in the same department cannot be distinguished', async () => {
+    const same = { ...member, department: '培训部' }
+    await manageMembers([same, { ...same, userId: 'peer-2' }, { ...same, department: '销售部', userId: 'peer-3' }])
+    const entries = root.querySelectorAll('.grade-members li')
+    for (const entry of [entries[0], entries[1]]) {
+      expect(entry.textContent).toContain('培训部')
+      expect(entry.textContent).toContain('核实')
+    }
+    expect(entries[2].textContent).not.toContain('核实')
+    expect(root.textContent).not.toContain('peer-2')
+  })
+
+  it.each(['', '  ', null])('rejects an invalid department (%s)', async department => {
+    const { gradeTableMembers } = await import('../src/services/elearningGradebook')
+    const request = vi.fn().mockResolvedValueOnce(json({ revision: 1, members: [{ ...member, department }] }))
+    await expect(gradeTableMembers(tableId, request)).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
   it('keeps member management hidden when disabled or outside an owned table', async () => {
     await selectCourse()
     expect(button('members')).toBeNull()
@@ -594,20 +731,25 @@ describe('private grade table', () => {
     expect(gradeFetch.mock.calls[1][0]).toBe(`${base}/private-tables/${tableId}`)
   })
 
-  it('keeps the chosen table in the URL and clears rows when navigating to a foreign table in place', async () => {
+  async function openRoutedWorkspace(query = '', response: { items: typeof courses; revocable?: (typeof revocableEntry)[] } = { items: courses }) {
     const { createMemoryHistory, createRouter, RouterView } = await import('vue-router')
     const { default: Workspace } = await import('../src/views/ElearningGradebookSection.vue')
     const router = createRouter({ history: createMemoryHistory(), routes: [{
       path: '/multitable/my-grades', component: Workspace,
       props: route => ({ workspace: true, initialTableId: route.query.tableId }),
     }] })
-    await router.push('/multitable/my-grades')
-    gradeFetch.mockResolvedValueOnce(json({ items: courses }))
+    await router.push('/multitable/my-grades' + query)
+    gradeFetch.mockResolvedValueOnce(json(response))
     send.mockImplementation(gradeFetch)
     root = document.createElement('div')
     app = createApp(RouterView).use(router)
     app.mount(root)
     await flush()
+    return router
+  }
+
+  it('keeps the chosen table in the URL and clears rows when navigating to a foreign table in place', async () => {
+    const router = await openRoutedWorkspace()
     gradeFetch.mockResolvedValueOnce(json(table([graded])))
     await choose(second)
     await vi.dynamicImportSettled()

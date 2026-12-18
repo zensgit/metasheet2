@@ -1366,6 +1366,7 @@ export default defineConfig({
       'tests/integration/attendance-self-service-session-org.db.test.ts',
       'tests/integration/attendance-report-session-org.db.test.ts',
       'tests/integration/attendance-admin-config-session-org.db.test.ts',
+      'tests/integration/attendance-cancel-round-decision-session-org.db.test.ts',
       // AOI-13 (attendance org isolation): the mirror read fence end to end. Boots a real MetaSheetServer with
       // the attendance plugin, lets the plugin provision its mirror sheets and reads them back through the
       // multitable routes for two organizations; meaningless without real PostgreSQL.

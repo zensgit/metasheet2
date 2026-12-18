@@ -28,6 +28,7 @@ import {
   type YjsInvalidator,
 } from './post-commit-hooks'
 import { BATCH1_FIELD_TYPES, classifySelectCellValue, coerceBatch1Value, isPersonSingleRecord, normalizeMultiSelectValue, validateLongTextValue, validatePersonValue } from './field-codecs'
+import { cellInputError } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { fieldHumanWriteLockKind, humanWriteLockRefusalCode } from './human-write-lock'
 import {
@@ -632,6 +633,9 @@ export class RecordWriteService {
           }
           continue
         }
+
+        const inputError = cellInputError(field.type, change.value)
+        if (inputError) throw new RecordValidationError(inputError)
 
         if (field.type === 'select') {
           const verdict = classifySelectCellValue(change.value, field.options ?? [])

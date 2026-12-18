@@ -8,6 +8,7 @@ type Handler = (...args: any[]) => void
 const handlers = new Map<string, Handler>()
 const emitMock = vi.fn()
 const disconnectMock = vi.fn()
+const reconnectMock = vi.fn()
 const ioMock = vi.fn(() => ({
   connected: true,
   on: (event: string, handler: Handler) => {
@@ -15,6 +16,7 @@ const ioMock = vi.fn(() => ({
   },
   emit: emitMock,
   disconnect: disconnectMock,
+  connect: reconnectMock,
 }))
 
 vi.mock('socket.io-client', () => ({
@@ -53,6 +55,7 @@ describe('useYjsCellBinding', () => {
     handlers.clear()
     emitMock.mockReset()
     disconnectMock.mockReset()
+    reconnectMock.mockReset()
     ioMock.mockClear()
     container = document.createElement('div')
     document.body.appendChild(container)
@@ -123,6 +126,64 @@ describe('useYjsCellBinding', () => {
     await flushLazyRuntime()
 
     expect(ioMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['text', 'scalar'] as const)('checks the editor owner after loading the %s binding', async (kind) => {
+    vi.stubEnv('VITE_ENABLE_YJS_COLLAB', 'true')
+    const { useYjsCellBinding } = await loadBinding()
+    const { useYjsScalarCell } = await import('../src/multitable/composables/useYjsScalarCell')
+    let current = true
+    app = createApp(defineComponent({
+      setup() {
+        const options = { recordId: ref('rec_1'), fieldId: ref('fld_1'), canConnect: () => current }
+        if (kind === 'text') useYjsCellBinding(options)
+        else useYjsScalarCell(options)
+        return () => h('div')
+      },
+    }))
+    app.mount(container!)
+    current = false
+    await flushLazyRuntime()
+    expect(ioMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['user lookup', 'subscribe', 'reopen', 'retry', 'same owner'])('checks the owner during %s', async (stage) => {
+    const { useYjsDocument } = await import('../src/multitable/composables/useYjsDocument')
+    vi.useFakeTimers()
+    let current = true
+    const api = useYjsDocument(ref('rec_1'), { registerUnmount: false, canConnect: () => current })
+    try {
+      if (stage === 'user lookup') current = false
+      await flushUi()
+      if (stage === 'user lookup') {
+        expect(ioMock).not.toHaveBeenCalled()
+        return
+      }
+      expect(ioMock).toHaveBeenCalledTimes(1)
+      if (stage === 'subscribe') current = false
+      if (stage === 'retry') {
+        handlers.get('connect_error')!({ data: { code: 'REALTIME_UNAVAILABLE', retry: true } })
+        current = false
+        await vi.advanceTimersByTimeAsync(31_000)
+        expect(reconnectMock).not.toHaveBeenCalled()
+        expect(disconnectMock).toHaveBeenCalledTimes(1)
+        return
+      }
+      handlers.get('connect')!()
+      if (stage === 'subscribe') {
+        expect(emitMock.mock.calls.filter(([event]) => event === 'yjs:subscribe')).toEqual([])
+        expect(disconnectMock).toHaveBeenCalledTimes(1)
+        return
+      }
+      expect(emitMock).toHaveBeenCalledWith('yjs:subscribe', { recordId: 'rec_1', protocol: 1, generation: null })
+      handlers.get('yjs:error')!({ recordId: 'rec_1', code: 'HELD_ELSEWHERE', message: 'held' })
+      current = stage === 'same owner'
+      await vi.advanceTimersByTimeAsync(31_000)
+      await flushUi()
+      expect(ioMock).toHaveBeenCalledTimes(current ? 2 : 1)
+    } finally {
+      api.dispose()
+    }
   })
 
   it('drives Y.Text when flag is on and the sync handshake completes', async () => {
@@ -320,6 +381,7 @@ describe('a text cell of the grid edited over the realtime record document', () 
     handlers.clear()
     emitMock.mockReset()
     disconnectMock.mockReset()
+    reconnectMock.mockReset()
     ioMock.mockClear()
     vi.useRealTimers()
   })

@@ -21,6 +21,13 @@ function setup() {
   async function query(sql: string, params?: unknown[]) {
     queries.push(sql)
     if (sql.includes('FOR SHARE')) return { rows: [{}], rowCount: 1 }
+    if (sql.includes('AS "attemptCount"')) {
+      expect(params).toEqual([context.org, null, ['graded', 'awaiting_manual'], context.actor])
+      const rows = sql.includes('elearning_grade_table_members')
+        ? [{ courseVersionId: versionId, title: 'Empty', version: 1, privateTableId: versionId, attemptCount: 0 }]
+        : []
+      return { rows, rowCount: rows.length }
+    }
     if (sql.includes('INSERT INTO audit_logs')) return { rows: [], rowCount: context.audit ? 1 : 0 }
     expect(params).toEqual([context.org, null, ['graded', 'awaiting_manual'], versionId])
     return {
@@ -76,6 +83,20 @@ describe('gradebook HTTP boundary', () => {
     context.env.ELEARNING_ASSESSMENT_ENABLED = 'TRUE'
     await api.get(results).expect(404)
     expect(queries).toEqual([])
+  })
+
+  it('offers revocation only to administrators with sharing explicitly enabled', async () => {
+    const { api, context, queries } = setup()
+    const path = base + '/courses'
+    context.env.ELEARNING_GRADE_SHARING_ENABLED = 'TRUE'
+    await api.get(path).expect(200, { items: [] })
+    expect(queries.some(sql => sql.includes('elearning_grade_table_members'))).toBe(false)
+    context.env.ELEARNING_GRADE_SHARING_ENABLED = 'true'
+    await api.get(path).expect('Cache-Control', 'private, no-store').expect(200, {
+      items: [], revocable: [{ courseVersionId: versionId, title: 'Empty', version: 1, privateTableId: versionId }],
+    })
+    context.admin = false
+    await api.get(path).expect(403, { error: 'forbidden' })
   })
 
   it('preserves zero and failed attempts, returns only grades and sends a non-cacheable workbook', async () => {

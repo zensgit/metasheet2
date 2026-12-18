@@ -63,6 +63,48 @@ function expectInBand(p: Placement, rowNumber: string, label: string): void {
   expect(p.bottom, `${label}: row bottom above the scrollport bottom / aggregation footer`).toBeLessThanOrEqual(p.bandBottom + 0.5)
 }
 
+for (const manual of ['reader', 'writer']) {
+  test(`manual row filter stays on the left, beside any create action (${manual})`, async ({ page }) => {
+    const errs: string[] = []
+    await open(page, `manual=${manual}&mode=paged&total=300&size=50`, errs)
+    const footer = page.locator('.meta-grid__pagination')
+    const filter = page.getByTestId('grid-manual-row-filter')
+    const add = page.getByTestId('grid-footer-add-manual-row')
+    await expect(add).toHaveCount(manual === 'writer' ? 1 : 0)
+    const first = manual === 'writer' ? add : filter
+    for (const width of [1100, 360]) {
+      await page.setViewportSize({ width, height: 600 })
+      const left = await footer.evaluate(el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft))
+      expect((await first.boundingBox())!.x).toBeCloseTo(left, 0)
+      if (width === 1100 && manual === 'writer') {
+        const a = (await add.boundingBox())!
+        expect((await filter.boundingBox())!.x - (a.x + a.width)).toBeLessThanOrEqual(12)
+      }
+      await filter.click()
+      expect((await first.boundingBox())!.x).toBeCloseTo(left, 0)
+      expect(await footer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await expect(page.getByTestId('grid-row-jump-last')).toBeInViewport()
+    }
+    expect(errs).toEqual([])
+  })
+}
+
+for (const mode of ['all', 'paged']) {
+  test(`last-row button reaches the visible end above the sticky footer (${mode})`, async ({ page }) => {
+    const errs: string[] = []
+    await open(page, `mode=${mode}&total=1997&size=50&agg=1`, errs)
+    await page.getByTestId('grid-row-jump-last').click()
+    await expect(page.locator(INPUT)).toHaveValue('1997')
+    await expect.poll(() => page.evaluate(() => (window as W).__GRID_ROW_JUMP__!.selects.at(-1))).toBe('r1996')
+    await expect.poll(async () => {
+      const p = await placement(page)
+      return p.rowNumber === '1997' && p.top >= p.bandTop - 0.5 && p.bottom <= p.bandBottom + 0.5
+    }).toBe(true)
+    expect(await page.evaluate(() => (window as W).__GRID_ROW_JUMP__!.goToPage)).toEqual(mode === 'paged' ? [40] : [])
+    expect(errs).toEqual([])
+  })
+}
+
 test('windowed (2000 rows held): jumps down to 4-digit rows and back up land inside the visible band', async ({ page }) => {
   mkdirSync(OUT, { recursive: true })
   const errs: string[] = []

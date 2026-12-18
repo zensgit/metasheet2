@@ -759,7 +759,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   })))
   // Resolve the authoritative target list before any sheet read. The server owns the configuration,
   // bindings and preview, the client selects only one version and one record per operation.
-  function settingRoute(kind: 'list' | 'save' | 'state' | 'draft') {
+  function settingRoute(kind: 'list' | 'save' | 'state' | 'draft' | 'history' | 'review') {
     return whenMultiTarget(route(200, async (req, owner, signal) => {
       if (!sheetSource || !initializationPort?.targets || !targetSettings) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
       const data = await initializationPort.targets(owner, { signal })
@@ -770,6 +770,20 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
           return draft(result)
         })
       if (kind === 'list') return perform({ kind, sheetId: literalId(record(req.body, ['sheetId']).sheetId) })
+      if (kind === 'history' || kind === 'review') {
+        const body = record(req.body, ['sheetId', 'targetRef', 'version', ...(kind === 'history'
+          ? ['recordIds'] : ['recordId', 'ledgerId', 'reviewToken', 'confirmReviewed'])])
+        const scope = { sheetId: literalId(body.sheetId), targetRef: id(body.targetRef), version: integer(body.version, 1, 2147483647) }
+        if (kind === 'review') {
+          if (body.confirmReviewed !== true) fail()
+          return perform({ kind, ...scope, recordId: literalId(body.recordId), ledgerId: id(body.ledgerId),
+            reviewToken: digest(body.reviewToken) })
+        }
+        if (!Array.isArray(body.recordIds) || !body.recordIds.length || body.recordIds.length > 20) fail()
+        const recordIds = body.recordIds.map(literalId)
+        if (new Set(recordIds).size !== recordIds.length) fail()
+        return perform({ kind, ...scope, recordIds })
+      }
       if (kind === 'draft') {
         const body = record(req.body, ['sheetId', 'targetRef', 'version', 'recordId'])
         if (!sendEnabled()) fail('YIDA_OWNER_RUNTIME_DISABLED')
@@ -794,6 +808,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   router.post('/target-settings/save', settingRoute('save'))
   router.post('/target-settings/state', settingRoute('state'))
   router.post('/target-settings/draft', settingRoute('draft'))
+  router.post('/target-settings/history', settingRoute('history'))
+  router.post('/target-settings/review', settingRoute('review'))
   router.get('/targets', whenMultiTarget(route(200, async (req, owner, signal) => {
     empty(req.body)
     if (!initializationPort?.targets) fail('YIDA_OWNER_HTTP_UNAVAILABLE')

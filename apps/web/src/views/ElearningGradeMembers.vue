@@ -26,6 +26,12 @@
       <li v-for="member in members" :key="member.userId" class="row">
         <span>
           <strong>{{ member.name }}</strong>
+          <span v-if="member.department"> · {{ member.department }}</span>
+          <span v-if="needsVerification(member)" class="identity-hint">
+            {{ member.department
+              ? text('Same name and department. Verify identity first.', '同部门有同名成员，请先核实身份。')
+              : text('Duplicate name, department unavailable. Verify identity first.', '同名成员暂无部门信息，请先核实身份。') }}
+          </span>
           · {{ member.role === 'viewer' ? text('Viewer', '查看者') : text('Editor', '编辑者') }}
         </span>
         <button
@@ -53,6 +59,19 @@ const { isZh } = useLocale()
 const text = (en: string, zh: string) => isZh.value ? zh : en
 const userId = ref('')
 const role = ref<GradeTableRole>('viewer')
+const membersByName = computed(() => {
+  const groups = new Map<string, GradeTableMember[]>()
+  for (const member of props.members) {
+    const group = groups.get(member.name)
+    if (group) group.push(member)
+    else groups.set(member.name, [member])
+  }
+  return groups
+})
+function needsVerification(member: GradeTableMember) {
+  return membersByName.value.get(member.name)?.some(other =>
+    other.userId !== member.userId && (!member.department || member.department === other.department))
+}
 const alreadyInvited = computed(() => props.members.some(member => member.userId === userId.value))
 watch(() => props.members, () => {
   userId.value = ''
@@ -71,6 +90,7 @@ button, select { border: 1px solid #cbd5e1; background: white; color: #1d4ed8; b
 button { cursor: pointer; }
 button:disabled, select:disabled { opacity: .6; cursor: not-allowed; }
 .primary { color: white; background: #2563eb; border-color: #2563eb; }
+.identity-hint { color: #874600; }
 .revoke { color: #9b1c1c; }
 @media (max-width: 640px) { .picker, li span { flex-basis: 100%; } }
 </style>
