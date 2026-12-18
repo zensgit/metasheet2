@@ -9,6 +9,7 @@
  */
 import type { Request, RequestHandler } from 'express'
 import { Router, type Router as ExpressRouter } from 'express'
+import { userAccessTransaction } from '../auth/user-access-transaction'
 
 import {
   isElearningAnalyticsSurfaceEnabled,
@@ -531,7 +532,7 @@ export function createElearningPilotRuntime(
     getElearningDepartmentStats:
       opts.getElearningDepartmentStats ?? getElearningDepartmentStats,
   }) : null
-  const results = createElearningAssignmentResultsRouter({ db: opts.db, env })
+  const results = createElearningAssignmentResultsRouter({ db: { transaction: userAccessTransaction }, env })
   if (!portal && !practice && !enrollment && !inner && !credit && !profile && !analytics && !results) return null
 
   const router = Router()

@@ -111,7 +111,7 @@ function sendError(res: Response, error: unknown): void {
 }
 
 export function createElearningAssignmentResultsRouter(
-  { db, env = process.env }: { db: ElearningAdminAccessDb; env?: NodeJS.ProcessEnv },
+  { db, env = process.env }: { db: Pick<ElearningAdminAccessDb, 'transaction'>; env?: NodeJS.ProcessEnv },
 ): Router | null {
   if (!isElearningAssignmentResultsExportEnabled(env)) return null
   const router = Router()
