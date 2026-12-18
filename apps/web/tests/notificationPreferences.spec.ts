@@ -1828,15 +1828,37 @@ describe('notification session changes', () => {
     expect(writeCalls()).toEqual([])
   })
 
-  it('does not revoke when a storage event intervenes before confirmation resumes', async () => {
+  it.each(['test', 'revoke'] as const)('drops stale %s confirmation feedback when an account switch precedes focus', async (action) => {
+    h_.endpointsReply.mockReturnValue(response(200, endpointsListing({ delivery: { enabled: true, testSendAvailable: true, reason: null } })))
     const el = await mountView()
-    await click(el, 'notification-revoke-0')
+    await click(el, `notification-${action}-0`)
+    const result = must(el, 'notification-action-result')
     ;(must(el, 'notification-dialog-confirm') as HTMLButtonElement).click()
     localStorage.setItem('auth_token', 'synthetic-next')
     window.dispatchEvent(new Event('storage'))
     await flush()
     expect(writeCalls()).toEqual([])
     expect(shown(el, 'notification-channels')).toBeNull()
+    expect(text(el, 'notification-action-result')).toBe('')
+    expect(document.activeElement).not.toBe(result)
+    await click(el, 'notification-retry')
+    expect(page().loadState).toBe('ready')
+    expect(text(el, 'notification-action-result')).toBe('')
+    expect(writeCalls()).toEqual([])
+  })
+
+  it('drops a test confirmation when focus itself changes the session', async () => {
+    h_.endpointsReply.mockReturnValue(response(200, endpointsListing({ delivery: { enabled: true, testSendAvailable: true, reason: null } })))
+    const el = await mountView()
+    await click(el, 'notification-test-0')
+    must(el, 'notification-action-result').addEventListener('focus', () => {
+      localStorage.setItem('auth_token', 'synthetic-next')
+      window.dispatchEvent(new Event('storage'))
+    }, { once: true })
+    await click(el, 'notification-dialog-confirm')
+    expect(writeCalls()).toEqual([])
+    expect(shown(el, 'notification-channels')).toBeNull()
+    expect(text(el, 'notification-action-result')).toBe('')
   })
 
   it('removes a pending test retry on a storage switch', async () => {

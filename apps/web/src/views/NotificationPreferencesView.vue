@@ -784,8 +784,12 @@ function onDialogKeydown(event: KeyboardEvent): void {
 async function confirmDialog(): Promise<void> {
   const current = dialog.value
   if (!current || pendingWrite.value) return
+  const generation = writeGeneration
   dialog.value = null
-  await nextTick(() => actionResultElement.value?.focus())
+  await nextTick(() => {
+    if (writeIsCurrent(generation)) actionResultElement.value?.focus()
+  })
+  if (!writeIsCurrent(generation)) return
   if (current.kind === 'revoke') await revoke(current.endpoint)
   else await sendTest(current.endpoint)
 }
