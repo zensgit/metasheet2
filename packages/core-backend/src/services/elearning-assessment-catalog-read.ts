@@ -1,3 +1,4 @@
+import { REUSABLE_EXAM_FROM, REUSABLE_EXAM_WINDOW } from './elearning-reusable-exam'
 import {
   ElearningAssessmentCatalogError,
   type ElearningAssessmentCatalogDb,
@@ -223,6 +224,35 @@ async function runValuesFree<T>(handler: () => Promise<T>): Promise<T> {
     if (error instanceof ElearningAssessmentCatalogError) throw error
     throw new ElearningAssessmentCatalogError('unavailable')
   }
+}
+
+export async function listElearningReusableExams(
+  db: ElearningAssessmentCatalogDb,
+  input: ListElearningQuestionBanksInput & { q?: string },
+) {
+  if (!isPlainObject(input)) fail('invalid_input')
+  requireExactKeys(input, 'q' in input ? [...LIST_BANK_KEYS, 'q'] : LIST_BANK_KEYS)
+  const orgId = requireText(input.orgId)
+  const { page, pageSize, offset } = pagination(input.page, input.pageSize)
+  if (input.q !== undefined && typeof input.q !== 'string') fail('invalid_input')
+  const search = input.q?.trim() ?? ''
+  if (search.length > 200) fail('invalid_input')
+  return runValuesFree(() => db.transaction(async tx => {
+    // A single snapshot also supplies the total on an empty or out-of-range page.
+    const listed = await tx.query(`WITH candidates AS (
+      SELECT e.id, e.title, stats.question_count, stats.total_score ${REUSABLE_EXAM_FROM}
+      WHERE e.org_id=$1 AND e.status='published' AND ${REUSABLE_EXAM_WINDOW}
+        AND strpos(lower(e.title), lower($2)) > 0
+    ), page AS (SELECT * FROM candidates ORDER BY title, id LIMIT $3 OFFSET $4)
+    SELECT counts.total, page.* FROM (SELECT count(*)::integer AS total FROM candidates) counts
+      LEFT JOIN page ON TRUE ORDER BY page.title, page.id`, [orgId, search, pageSize, offset])
+    const total = asSafeInt(listed.rows[0]?.total)
+    const items = listed.rows.filter(row => row.id !== null).map(row => ({
+      examId: asUuid(row.id), title: asText(row.title),
+      questionCount: asSafeInt(row.question_count), totalScore: asSafeInt(row.total_score),
+    }))
+    return { items, page, pageSize, total }
+  }))
 }
 
 export async function listElearningQuestionBanks(
