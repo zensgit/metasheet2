@@ -15,7 +15,7 @@
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="emailResult && !emailResult.memberId" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
     <p v-if="loading" class="loading" role="status">正在读取通讯录…</p>
-    <p v-else-if="readError" role="alert">{{ readError }} <button ref="pageResult" class="secondary" @click="load({ reason: 'page' })">重试</button></p>
+    <p v-else-if="readError" role="alert">{{ readError }} <button ref="pageResult" class="secondary" @click="load({ reason: 'page', restore: retryEdit })">重试</button></p>
     <template v-else>
       <p v-if="!members.length" ref="pageResult" tabindex="-1">没有找到符合条件的成员。</p>
       <template v-else>
@@ -110,6 +110,7 @@ type DirectoryRead = {
 }
 const loading = shallowRef<DirectoryRead | null>({})
 const readError = ref('')
+let retryEdit: EmailEdit | undefined
 const canPublish = ref(false)
 const canManagePhone = ref(false)
 const phoneEdit = ref<{ opener: HTMLButtonElement; member?: Member; current: () => boolean } | null>(null)
@@ -182,6 +183,7 @@ async function focusEmailButton(id: string, afterRefresh: boolean) {
 
 async function load(options: DirectoryRead = {}): Promise<void> {
   const { reason, result, restore, focusEmail } = options
+  retryEdit = undefined
   emailResult.value = undefined
   refreshAfterEdit = false
   generation++
@@ -201,7 +203,8 @@ async function load(options: DirectoryRead = {}): Promise<void> {
     if (!current()) return
     if (!response.ok || !payload.ok) {
       readError.value = response.status === 409 ? '请先选择当前组织。' : response.status === 403 ? '当前账号不属于此组织或已停用。' : '暂时无法读取通讯录。'
-      if (response.status !== 503) departments.value = []
+      if (response.status === 503) retryEdit = restore
+      else departments.value = []
       return
     }
     departments.value = payload.data.departments
@@ -345,7 +348,7 @@ function focused() {
 
 function refreshDirectory() {
   // Repeat a pending read with its original paging, feedback and focus targets.
-  void load(loading.value ?? { reason: 'refresh' })
+  void load(loading.value ?? { reason: 'refresh', restore: retryEdit })
 }
 const unsubscribe = onAuthSessionSwitch(syncSession)
 const stopLocationSync = subscribeToLocationChanges(syncSession)

@@ -849,6 +849,42 @@ function manage() {
   mount()
 }
 
+it.each(['shrank', 'empty', 'unavailable'])('recovers a missing preview page without changing personal exceptions (%s)', async outcome => {
+  const remaining = outcome === 'empty' ? 0 : 1
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings))
+    .mockResolvedValueOnce(reply({ items: [colleagues[1]], total: 2, pageSize: 1 }))
+    .mockResolvedValueOnce(reply({ items: [], total: remaining, pageSize: 1 }))
+  if (outcome === 'unavailable') request.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  else if (remaining) request.mockResolvedValueOnce(reply({ items: [member], total: 1, pageSize: 1 }))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  manage()
+  await vi.waitFor(() => expect(button('管理手机号')).toBeTruthy())
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  await select('可见范围', 'custom')
+  const keyword = root.querySelector<HTMLInputElement>('dialog input[type=search]')!
+  keyword.value = '装配'
+  keyword.dispatchEvent(new Event('input'))
+  await nextTick()
+  button('查找').click()
+  await vi.waitFor(() => expect(button('下一页')?.disabled).toBe(false))
+  await select('预览对象', 'viewer')
+  button('加入名单').click()
+  await nextTick()
+  button('下一页').click()
+  await vi.waitFor(() => expect(button('下一页')).toBeUndefined())
+  const pages = remaining ? ['1', '2', '1'] : ['1', '2']
+  expect(request.mock.calls.slice(2).map(([url]) => Object.fromEntries(new URL(String(url), location.href).searchParams)))
+    .toEqual(pages.map(page => ({ q: '装配', page })))
+  const viewer = root.querySelector<HTMLSelectElement>('select[aria-label="预览对象"]')!
+  expect(Array.from(viewer.options, option => option.value)).toEqual(outcome === 'shrank' ? ['', member.id] : [''])
+  if (outcome === 'unavailable') expect(root.querySelector('dialog')?.textContent).toContain('未能查找同事')
+  expect(viewer.value).toBe('')
+  expect(root.querySelector('.entry')?.textContent).toContain('查看者')
+  expect(keyword.value).toBe('装配')
+})
+
 it('keeps same-name members distinct across search pages, preview and personal grants', async () => {
   const other = { ...member, id: 'other' }
   const page = (person: typeof member) => reply({ items: [person], total: 2, pageSize: 1, departments: [], canManagePhone: true })
@@ -1203,6 +1239,43 @@ it.each([
   expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
     ...(fallback ? ['GET'] : []), 'GET', 'GET', 'POST', ...(saved ? ['PUT'] : []), 'GET', ...(fallback || superseded || outcome === 'revoked' || outcome === 'refocus' ? ['GET'] : []),
   ])
+})
+
+it.each(['retry', 'focus', 'changed', 'revoked', 'forbidden', 'session', 'search'])('checks the email draft again after a phone refresh error (%s)', async mode => {
+  const list = (workEmail = 'old@example.test', canPublish = true) => reply({
+    items: [{ ...member, workEmail }], total: 1, pageSize: 30, departments: [], canPublish, canManagePhone: true,
+  })
+  request.mockResolvedValueOnce(list()).mockResolvedValueOnce(reply(settings))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(new Response(null, { status: mode === 'forbidden' ? 403 : 503 }))
+    .mockResolvedValueOnce(list(mode === 'changed' ? 'new@example.test' : 'old@example.test', mode !== 'revoked'))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  manage()
+  await vi.waitFor(() => expect(button('编辑工作邮箱')).toBeTruthy())
+  button('编辑工作邮箱').click()
+  await nextTick()
+  const input = root.querySelector<HTMLInputElement>('.editor input')!
+  input.value = 'draft@example.test'
+  input.dispatchEvent(new Event('input'))
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button('重新读取')).toBeTruthy())
+  root.querySelector<HTMLButtonElement>('dialog header button')!.click()
+  await vi.waitFor(() => expect(button('重试')).toBeTruthy())
+  expect(root.querySelector('.editor')).toBeNull()
+  if (mode === 'focus') window.dispatchEvent(new Event('focus'))
+  else if (mode === 'search') button('查询').click()
+  else if (mode === 'session') {
+    localStorage.setItem('auth_token', 'second')
+    window.dispatchEvent(new Event('storage'))
+  } else button('重试').click()
+  await vi.waitFor(() => expect(root.querySelectorAll('li')).toHaveLength(1))
+  const editor = root.querySelector<HTMLInputElement>('.editor input')
+  if (mode === 'retry' || mode === 'focus') expect(editor?.value).toBe('draft@example.test')
+  else expect(editor).toBeNull()
+  expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'GET', 'POST', 'GET', 'GET'])
 })
 
 it('refreshes after a conflict at preview without attempting to save', async () => {

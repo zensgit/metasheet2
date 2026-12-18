@@ -186,14 +186,24 @@ async function search(next: number) {
   busy.value = 'search'
   error.value = viewerId.value = ''
   try {
-    const params = new URLSearchParams({ q: keyword.value, page: String(next) })
-    const response = await apiFetch('/api/employee-directory?' + params, options)
-    const payload = await response.json()
-    if (!current()) return
-    if (!response.ok || !payload.ok) throw new Error('DIRECTORY_UNAVAILABLE')
-    setChoices(payload.data.items)
-    page.value = next
-    pages.value = Math.ceil(payload.data.total / payload.data.pageSize)
+    const q = keyword.value
+    for (const target of [next, 1]) {
+      const params = new URLSearchParams({ q, page: String(target) })
+      const response = await apiFetch('/api/employee-directory?' + params, options)
+      const payload = await response.json()
+      if (!current()) return
+      if (!response.ok || !payload.ok) throw new Error('DIRECTORY_UNAVAILABLE')
+      const count = Math.ceil(payload.data.total / payload.data.pageSize)
+      if (target > 1 && count > 0 && target > count) {
+        setChoices([])
+        page.value = pages.value = 1
+        continue
+      }
+      setChoices(payload.data.items)
+      page.value = target
+      pages.value = count
+      return
+    }
   } catch {
     if (current()) error.value = '未能查找同事，请重试。'
   } finally {
