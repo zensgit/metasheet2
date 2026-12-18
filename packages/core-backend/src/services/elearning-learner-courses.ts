@@ -60,6 +60,7 @@ export interface ElearningLearnerCoursesDb extends ElearningLearnerCoursesQuerya
 }
 
 export interface ListElearningLearnerCoursesInput {
+  includeGradedScore?: boolean
   orgId: string
   userId: string
 }
@@ -89,6 +90,7 @@ export interface ElearningLearnerVideo {
 }
 
 export interface ElearningLearnerExamAttempt {
+  earnedScore?: number
   attemptId: string
   attemptNo: number
   status: ElearningLearnerAttemptStatus
@@ -140,7 +142,8 @@ export type ElearningLearnerCourse =
   | ElearningLearnerAssessmentCourse
   | ElearningLearnerContentCourse
 
-const DETAILS_SQL = `/* elearning-learner-courses:details */
+function assessmentDetailsSql(includeGradedScore: boolean): string {
+  return `/* elearning-learner-courses:details */
 WITH access_input AS (
   SELECT
     course_version_id,
@@ -170,6 +173,7 @@ SELECT
   attempt.attempt_no AS attempt_no,
   attempt.status AS attempt_status,
   attempt.auto_score AS attempt_auto_score,
+  ${includeGradedScore ? 'attempt.earned_score AS attempt_earned_score,' : ''}
   attempt.total_score AS attempt_total_score,
   attempt.passed AS attempt_passed,
   attempt.started_at AS attempt_started_at,
@@ -235,6 +239,7 @@ LEFT JOIN LATERAL (
     att.attempt_no AS attempt_no,
     att.status AS status,
     att.auto_score AS auto_score,
+    ${includeGradedScore ? "CASE WHEN att.status = 'graded' THEN att.auto_score + att.manual_score END AS earned_score," : ''}
     att.total_score AS total_score,
     att.passed AS passed,
     att.started_at AS started_at,
@@ -281,6 +286,7 @@ WHERE (
   )
 )
 ORDER BY access.ordinality ASC`
+}
 
 const CONTENT_DETAILS_SQL = `/* elearning-learner-courses:content-details */
 WITH access_input AS (
@@ -545,7 +551,7 @@ function mapVideo(row: Record<string, unknown>): ElearningLearnerVideo {
   }
 }
 
-function mapLatestAttempt(row: Record<string, unknown>): ElearningLearnerExamAttempt | null {
+function mapLatestAttempt(row: Record<string, unknown>, includeGradedScore: boolean): ElearningLearnerExamAttempt | null {
   const attemptIdRaw = row.attempt_id
   if (attemptIdRaw === null || attemptIdRaw === undefined) {
     if (
@@ -553,6 +559,7 @@ function mapLatestAttempt(row: Record<string, unknown>): ElearningLearnerExamAtt
       || row.attempt_status != null
       || row.attempt_auto_score != null
       || row.attempt_total_score != null
+      || row.attempt_earned_score != null
       || row.attempt_passed != null
       || row.attempt_started_at != null
       || row.attempt_submitted_at != null
@@ -566,6 +573,10 @@ function mapLatestAttempt(row: Record<string, unknown>): ElearningLearnerExamAtt
   if (!statusText || !isAttemptStatus(statusText)) fail('unavailable')
   const autoScore = optionalScore(row.attempt_auto_score)
   const totalScore = optionalScore(row.attempt_total_score)
+  const earnedScore = optionalScore(row.attempt_earned_score)
+  if (includeGradedScore && statusText === 'graded' && (
+    earnedScore === null || totalScore === null || autoScore === null || earnedScore < autoScore || earnedScore > totalScore
+  )) fail('unavailable')
   const passed = row.attempt_passed == null ? null : asBoolean(row.attempt_passed)
   if (row.attempt_passed != null && passed === null) fail('unavailable')
   const submittedAt = optionalIsoTimestamp(row.attempt_submitted_at)
@@ -616,6 +627,7 @@ function mapLatestAttempt(row: Record<string, unknown>): ElearningLearnerExamAtt
     attemptId: requireUuid(attemptIdRaw),
     attemptNo: requirePositiveInt(row.attempt_no),
     status: statusText,
+    ...(includeGradedScore && statusText === 'graded' ? { earnedScore } : {}),
     autoScore,
     totalScore,
     passed,
@@ -628,6 +640,7 @@ function mapLatestAttempt(row: Record<string, unknown>): ElearningLearnerExamAtt
 function mapCourse(
   row: Record<string, unknown>,
   candidate: ElearningCourseAccessCandidate,
+  includeGradedScore: boolean,
 ): ElearningLearnerAssessmentCourse {
   const courseId = requireUuid(row.course_id)
   const courseVersionId = requireUuid(row.course_version_id)
@@ -635,7 +648,7 @@ function mapCourse(
     fail('unavailable')
   }
   const video = mapVideo(row)
-  const latestAttempt = mapLatestAttempt(row)
+  const latestAttempt = mapLatestAttempt(row, includeGradedScore)
   const anyPassed = requireBoolean(row.any_passed)
   const courseProgress = evaluateElearningCourseProgress({
     itemStates: [
@@ -769,6 +782,7 @@ export async function listElearningLearnerCourses(
 ): Promise<ElearningLearnerCourse[]> {
   const orgId = requireActor(input.orgId)
   const userId = requireActor(input.userId)
+  const includeGradedScore = input.includeGradedScore === true
 
   try {
     return await db.transaction(async (tx) => {
@@ -805,7 +819,7 @@ export async function listElearningLearnerCourses(
         scopeRevisionRuleIds,
       ]
       const contentResult = await tx.query(CONTENT_DETAILS_SQL, queryParams)
-      const result = await tx.query(DETAILS_SQL, queryParams)
+      const result = await tx.query(assessmentDetailsSql(includeGradedScore), queryParams)
       if (!Array.isArray(result.rows) || !Array.isArray(contentResult.rows)) {
         fail('unavailable')
       }
@@ -826,7 +840,7 @@ export async function listElearningLearnerCourses(
         const versionId = requireUuid(row.course_version_id)
         const candidate = candidateByVersion.get(versionId)
         if (!candidate || details.has(versionId)) fail('unavailable')
-        details.set(versionId, mapCourse(row, candidate))
+        details.set(versionId, mapCourse(row, candidate, includeGradedScore))
       }
       if (details.size !== candidates.length) fail('unavailable')
       return candidates.map(
