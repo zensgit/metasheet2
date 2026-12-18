@@ -6,6 +6,44 @@ const attendancePlugin = require('../../../../plugins/plugin-attendance/index.cj
 const helpers = attendancePlugin.__attendanceApprovalCenterForTests
 
 describe('attendance approval center bridge helpers', () => {
+  function response() {
+    let code = 200
+    let body: unknown
+    const res = { status: (value: number) => { code = value; return res }, json: (value: unknown) => { body = value } }
+    return { res, outcome: () => ({ code, body }) }
+  }
+
+  it('derives the request viewer and organization from the verified session, including the authenticated tenant fallback', () => {
+    const { res, outcome } = response()
+    expect(helpers.resolveAttendanceGroupRouteActorContext({ user: { id: 'viewer-a' }, authenticatedTenantId: 'org-a',
+      headers: { 'x-user-id': 'other-user' }, query: {}, body: {} }, res)).toEqual({ userId: 'viewer-a', orgId: 'org-a' })
+    expect(outcome()).toEqual({ code: 200, body: undefined })
+  })
+
+  it.each([
+    { query: { orgId: 'org-b' } },
+    { headers: { 'x-org-id': 'org-b' } },
+    { body: { orgId: 'org-b' } },
+    { query: { orgId: ['org-a', 'org-b'] } },
+  ])('rejects a conflicting organization selector without changing the signed scope %j', selectors => {
+    const { res, outcome } = response()
+    expect(helpers.resolveAttendanceGroupRouteActorContext({ user: { id: 'viewer-a', orgId: 'org-a', isAdmin: true },
+      headers: {}, query: {}, body: {}, ...selectors }, res)).toBeNull()
+    expect(outcome()).toEqual({ code: 404, body: { ok: false, error: { code: 'NOT_FOUND', message: 'Group not found' } } })
+  })
+
+  it('does not establish an authenticated actor from an identity header alone', () => {
+    const { res, outcome } = response()
+    expect(helpers.resolveAttendanceGroupRouteActorContext({ headers: { 'x-user-id': 'viewer-a', 'x-org-id': 'org-a' } }, res)).toBeNull()
+    expect(outcome()).toEqual({ code: 401, body: { ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } } })
+  })
+
+  it('does not establish a signed organization from an organization selector alone', () => {
+    const { res, outcome } = response()
+    expect(helpers.resolveAttendanceGroupRouteActorContext({ user: { id: 'viewer-a' }, headers: { 'x-org-id': 'org-a' }, query: {} }, res)).toBeNull()
+    expect(outcome()).toEqual({ code: 403, body: { ok: false, error: { code: 'FORBIDDEN', message: 'Authenticated organization not found' } } })
+  })
+
   it('assigns flow-backed attendance requests to the current approval step', () => {
     expect(helpers.buildAttendanceApprovalAssignments([
       {

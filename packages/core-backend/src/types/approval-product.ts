@@ -297,6 +297,8 @@ export interface ApprovalNode {
 export interface HandlerNodeConfig {
   assigneeSources: ApprovalAssigneeSource[]
   handlerMode?: HandlerMode
+  /** Each handler submits a personal result. The shared form stays unchanged. */
+  handlerWorkMode?: 'independent'
   /** 办理意见; absent ≡ false (corpus C-7 default / OD-L3-3(a)). */
   opinionRequired?: boolean
   fieldPermissions?: NodeFieldPermission[]
@@ -394,8 +396,10 @@ export interface ApprovalNodeConfig {
  *     behavior) in v1 and defers `'jump_back_to_current'`; §1.2 states flatly that no
  *     `returnReviewMode` control renders. Declared here so an out-of-enum value FAILS publish
  *     (gate A-6) rather than round-tripping as an unknown key.
- *   - `commentRequired`: schema-validated only in this slice. Its enforcement moves BOTH shipped
- *     hardcodings at once (§1.3) and lands in its own slice; until then it renders no control.
+ *   - `commentRequired`: ENFORCED at the approve / reject decision (§1.3, `effectiveCommentRequired`:
+ *     node value first, instance snapshot as fallback); rendered as the 审批意见 select in the
+ *     `操作权限` tab of APPROVAL nodes. A handler node admits the key but completes by 办理, which
+ *     this check does not cover, so no control renders for it there (its rule is `opinionRequired`).
  */
 export interface NodeOperationPolicy {
   /** C-1 允许转交. Absent ≡ true. */
@@ -408,7 +412,7 @@ export interface NodeOperationPolicy {
   allowReturn?: boolean
   /** §1.2 / OD-L5-6(a). Absent ≡ 'resume_forward' (today's behavior). Declared-inert this slice. */
   returnReviewMode?: 'resume_forward' | 'jump_back_to_current'
-  /** §1.3 / OD-L5-7(a). Absent ≡ the instance snapshot (≡ 'reject_only' today). Declared-inert this slice. */
+  /** §1.3 / OD-L5-7(a). Absent ≡ the instance snapshot (≡ 'reject_only' today). Enforced at approve / reject. */
   commentRequired?: 'never' | 'reject_only' | 'always'
 }
 
@@ -753,10 +757,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedupPolicy = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
   autoApproval?: AutoApprovalPolicy
+  handlerDedup?: HandlerDedupPolicy
 }
 
 export interface AutoApprovalPolicy {
@@ -815,6 +822,8 @@ export interface FormFieldVisibilityRule {
 }
 
 export interface FormField {
+  /** Authoring hint only; required and node permissions control runtime validation. */
+  simpleWorkflowStage?: 'request' | 'handling'
   id: string
   type: FormFieldType
   label: string
@@ -976,6 +985,7 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
@@ -1147,10 +1157,11 @@ export interface ApprovalActionRequest {
    * version the write lands on. Passing it here makes it a real precondition again: the check and
    * the write happen in ONE transaction under ONE lock, the way the doors' inline DML used to.
    *
-   * Absent ⇒ no version check at all (`/actions`, the DingTalk card wrapper and the after-sales
-   * bridge have no version concept and never set it) — byte-identical to today for them.
+   * Callers that omit this precondition retain their existing behavior.
    */
   expectedVersion?: number
+  /** Version displayed by the handler form, checked under the instance lock after action eligibility. */
+  handlerVersion?: number
 }
 
 export interface ApprovalTemplateListItemDTO {
@@ -1183,6 +1194,7 @@ export interface ApprovalTemplateListItemDTO {
 }
 
 export interface ApprovalTemplateDetailDTO extends ApprovalTemplateListItemDTO {
+  revision: string
   formSchema: FormSchema
   approvalGraph: ApprovalGraph
   /**
@@ -1222,6 +1234,8 @@ export interface CreateApprovalTemplateRequest {
 }
 
 export interface UpdateApprovalTemplateRequest {
+  /** Optional compare-and-swap token from the template detail; checked under its row lock. */
+  expectedRevision?: string
   key?: string
   name?: string
   description?: string | null
@@ -1241,6 +1255,7 @@ export interface UpdateApprovalTemplateRequest {
 }
 
 export interface PublishApprovalTemplateRequest {
+  expectedRevision?: string
   policy: RuntimePolicy
   /**
    * B3-09 (模板治理 — 发布说明): optional free-text note captured on THIS publish action and

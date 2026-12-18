@@ -18,6 +18,7 @@ vi.mock('../src/services/attendance/effectiveCalendar', () => {
   }
 })
 
+import { useLocale } from '../src/composables/useLocale'
 import AttendanceCalendarPolicyPreviewPanel from '../src/views/attendance/AttendanceCalendarPolicyPreviewPanel.vue'
 import {
   EffectiveCalendarFetchError,
@@ -123,6 +124,26 @@ describe('AttendanceCalendarPolicyPreviewPanel', () => {
     expect(root.textContent).toContain('调休上班')
     expect(root.textContent).toContain('policy_1')
     expect(root.textContent).toContain('加班')
+  })
+
+  it('anchors the header offset at the preview range when the range crosses a DST change', async () => {
+    useLocale().setLocale('zh-CN')
+    fetchEffectiveCalendarMock.mockResolvedValueOnce(buildResult({
+      from: '2026-03-01',
+      to: '2026-03-15',
+      timezone: 'America/New_York',
+      items: [],
+    }))
+    const root = mountPanel()
+    await flushUi()
+    setInput(root, '[data-attendance-calendar-policy-preview-from]', '2026-03-01')
+    setInput(root, '[data-attendance-calendar-policy-preview-to]', '2026-03-15')
+    clickPreview(root)
+    await flushUi(8)
+    const header = root.querySelector('[data-attendance-calendar-policy-preview-result]')?.textContent ?? ''
+    expect(header).toContain('-05:00→-04:00 · 纽约')
+    expect(header).not.toMatch(/utc|gmt/i)
+    useLocale().setLocale('en')
   })
 
   it('requires a target id for group/user preview modes before calling the API', async () => {

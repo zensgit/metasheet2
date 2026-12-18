@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks'
 import { Logger } from '../../core/logger'
 
 const logger = new Logger('DingTalkTransport')
@@ -34,25 +35,45 @@ const logger = new Logger('DingTalkTransport')
  * (per app/corp, Redis or equivalent) is explicitly out of scope — follow-up work.
  */
 
+/**
+ * R-41 follow-up (log hygiene): the provider body a DingTalk error carries is attached NON-enumerable and
+ * read-only. Callers keep reading it as `error.responseBody` (retry / ledger classification, the admin-surface
+ * errcode, the person-delivery ledger's explicit `stringifyResponseBody(error.responseBody)`), but
+ * JSON.stringify(error), a `{ ...error }` copy and a logger serialising `{ error }` object meta no longer write
+ * it: an oapi / v1.0 body can carry request ids, user profile fields and other provider text. The same
+ * technique DingTalkIncompleteResponseError introduced; tests/unit/dingtalk-incomplete-response-error.test.ts
+ * pins all three classes.
+ */
+function attachHiddenResponseBody(error: Error, responseBody: Record<string, unknown> | null): void {
+  Object.defineProperty(error, 'responseBody', {
+    value: responseBody,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  })
+}
+
 export class DingTalkRequestError extends Error {
   statusCode: number
-  responseBody: Record<string, unknown> | null
+  /** Non-enumerable, read-only — see attachHiddenResponseBody. */
+  declare readonly responseBody: Record<string, unknown> | null
 
   constructor(message: string, statusCode: number, responseBody: Record<string, unknown> | null) {
     super(message)
     this.name = 'DingTalkRequestError'
     this.statusCode = statusCode
-    this.responseBody = responseBody
+    attachHiddenResponseBody(this, responseBody)
   }
 }
 
 export class DingTalkBusinessError extends Error {
-  responseBody: Record<string, unknown> | null
+  /** Non-enumerable, read-only — see attachHiddenResponseBody. */
+  declare readonly responseBody: Record<string, unknown> | null
 
   constructor(message: string, responseBody: Record<string, unknown> | null) {
     super(message)
     this.name = 'DingTalkBusinessError'
-    this.responseBody = responseBody
+    attachHiddenResponseBody(this, responseBody)
   }
 }
 
@@ -83,6 +104,37 @@ export class DingTalkMalformedResponseError extends Error {
     this.name = 'DingTalkMalformedResponseError'
     this.httpStatus = httpStatus
     this.reason = reason
+  }
+}
+
+/**
+ * R-41: a 2xx response that passed the envelope checks above (for `'oapi'` endpoints: `errcode` 0) but lacks
+ * the one field the call exists to obtain — gettoken without `access_token`, the v1.0 userAccessToken
+ * exchange without `accessToken`, `contact/users/me` without `openId`. Thrown by client.ts AFTER the transport
+ * returned, so it is never retried and never carries the outcome-unknown marker.
+ *
+ * Deliberately NOT a DingTalkBusinessError: that type means "DingTalk rejected the request", and callers key
+ * retry / ledger / status decisions on it (AttendanceNotificationDeliveryWorker, dingtalk-todo-mirror-worker,
+ * elearning-notification-dingtalk, the container-login route's 401). These sites threw a plain Error before,
+ * and every such caller keeps treating this one exactly as it treated that. The message is the text the plain
+ * Error carried (it may be provider text — it is for the logs); the body rides along in `responseBody` so the
+ * provider's code survives for admin surfaces, which show only that code (directory/directory-failure-text.ts).
+ *
+ * `responseBody` is NON-enumerable (readable as `error.responseBody`, never written by JSON.stringify or by a
+ * logger serialising `{ error }` meta): the body of `contact/users/me` can carry the user's profile fields.
+ */
+export class DingTalkIncompleteResponseError extends Error {
+  declare readonly responseBody: Record<string, unknown>
+
+  constructor(message: string, responseBody: Record<string, unknown>) {
+    super(message)
+    this.name = 'DingTalkIncompleteResponseError'
+    Object.defineProperty(this, 'responseBody', {
+      value: responseBody,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    })
   }
 }
 
@@ -294,6 +346,52 @@ export interface DingTalkTransportRequest {
   timeoutMs?: number
   /** Caller's OVERALL signal: aborts the whole retry loop (incl. mid-backoff) immediately. */
   signal?: AbortSignal
+  /**
+   * `false`: the warn line for a rejected (non-2xx) response carries the HTTP status and a fixed
+   * note; the upstream message is left out (the caller keeps a redacted form of it). Default:
+   * the message is logged.
+   */
+  logUpstreamMessage?: boolean
+}
+
+/**
+ * Roadmap §7.7 (sync-performance telemetry): one retry the loop below DECIDED to perform —
+ * a failed attempt that was classified retryable and had budget left — reported to the
+ * observer installed by {@link observeDingTalkTransportRetries}, just before the backoff
+ * wait. `reason` is the same classification string the retry warn line carries
+ * (`flow_control_errcode_90018`, `http_429`, `network_error`, …).
+ */
+export interface DingTalkTransportRetryEvent {
+  reason: string
+  /** 1-based index of the attempt that just FAILED; the retry about to run is `attempt + 1`. */
+  attempt: number
+  kind: DingTalkCallKind
+  delayMs: number
+}
+
+/**
+ * Synchronous observers only: the call is try/catch-wrapped, so a thrown error is swallowed,
+ * but a returned promise is not awaited and a rejection from it would surface unhandled.
+ */
+export type DingTalkTransportRetryObserver = (event: DingTalkTransportRetryEvent) => void
+
+const retryObserverStorage = new AsyncLocalStorage<DingTalkTransportRetryObserver>()
+
+/**
+ * Run `fn` with `observer` installed for every transport call made inside its async
+ * context (AsyncLocalStorage), so a caller such as directory sync can count the retries
+ * of a whole multi-call pull without threading a callback through each client signature.
+ * Observation only: with no observer the loop is the exact pre-existing one, and an
+ * observer that throws is swallowed so it can never change a retry decision or the error
+ * shape (the invariants in the header comment). Calls running concurrently OUTSIDE the
+ * context (other DingTalk callers in the same process) are not reported to it. Nested
+ * calls do not chain: inside the inner `fn` only the innermost observer receives events.
+ */
+export function observeDingTalkTransportRetries<T>(
+  observer: DingTalkTransportRetryObserver,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return retryObserverStorage.run(observer, fn)
 }
 
 export function normalizeErrorMessage(payload: Record<string, unknown> | null, fallback: string): string {
@@ -501,7 +599,11 @@ async function performDingTalkAttempt(
 
     if (!response.ok) {
       const message = normalizeErrorMessage(payload, request.fallbackError)
-      logger.warn(`DingTalk request failed (${response.status}): ${message}`)
+      if (request.logUpstreamMessage === false) {
+        logger.warn(`DingTalk request failed (${response.status}); the upstream message is not logged for this call`)
+      } else {
+        logger.warn(`DingTalk request failed (${response.status}): ${message}`)
+      }
       const requestError = new DingTalkRequestError(message, response.status, payload)
       const retryAfterMs = parseRetryAfterMs(readResponseHeader(response, 'retry-after'))
       if (retryAfterMs !== null) retryAfterHints.set(requestError, retryAfterMs)
@@ -634,6 +736,14 @@ export async function requestDingTalkTransportJson(request: DingTalkTransportReq
     logger.warn(
       `DingTalk transport retry ${attempt + 1}/${config.maxAttempts} after ${failure.reason} (${kind}): backing off ${delayMs}ms`,
     )
+    const retryObserver = retryObserverStorage.getStore()
+    if (retryObserver) {
+      try {
+        retryObserver({ reason: failure.reason, attempt, kind, delayMs })
+      } catch {
+        // telemetry only — an observer failure must never alter the retry decision or the error shape
+      }
+    }
     const aborted = await sleepUnlessAborted(delayMs, callerSignal)
     if (aborted) {
       throw new DingTalkTimeoutError(timeoutMs)

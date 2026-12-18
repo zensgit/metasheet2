@@ -124,6 +124,8 @@ const DERIVED_PROCESSOR_SCOPE_LOCK = 'multitable/recovery-archive-derived-proces
 const RESTORE_JOB_BLOCK_LOCK = "multitable/recovery-archive-restore-jobs.ts :: SELECT id FROM public.meta_sheets WHERE id = $1 AND recovery_writer_state = 'archiving' AND recovery_writer_owner_kind = 'restore_job' AND recovery_writer_owner_id = $2 AND recovery_writer_owner_fence = $3::bigint AND recovery_writer_lease_until > clock_timestamp() FOR UPDATE"
 const OWNED_ARCHIVE_CLEANUP_LOCK = 'multitable/recovery-archive-owned-cleanup.ts :: SELECT recovery_writer_state AS state,recovery_writer_owner_kind AS kind, recovery_writer_owner_id AS id,recovery_writer_owner_fence::text AS fence,recovery_writer_lease_until::text AS lease, recovery_writer_updated_at::text AS updated,recovery_writer_lease_until<=clock_timestamp() AS expired FROM public.meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE'
 const OWNED_ARCHIVE_AUTHORITY_LOCK = 'multitable/recovery-archive-owned-authority.ts :: SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE'
+const EMPTY_TABLE_REPLAY_JOIN_LOCK = 'multitable/business-assistant-empty-table.ts :: SELECT v.id FROM meta_views v JOIN meta_sheets s ON s.id = v.sheet_id WHERE v.id = $1 AND s.id = $2 AND s.base_id = $3 AND s.deleted_at IS NULL FOR SHARE OF v, s'
+const FOLLOW_UP_TARGET_JOIN_LOCK = "multitable/business-assistant-follow-up.ts :: SELECT s.base_id,t.actor_id,t.source,t.disclosure,t.field_ids,v.hidden_field_ids, s.system_kind,s.description,s.row_level_read_permissions_enabled,s.conditional_read_rules, v.filter_info,v.sort_info,v.group_info,s.grid_export_closure IS NULL AS grid_export_open FROM business_assistant_follow_up_tables t JOIN meta_sheets s ON s.id=t.sheet_id JOIN meta_views v ON v.id=t.view_id AND v.sheet_id=s.id WHERE t.tenant_id=$1 AND s.id=$2 AND v.id=$3 AND v.type='grid' AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled FOR SHARE OF s,v,t"
 
 const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
   [OWNED_ARCHIVE_CLEANUP_LOCK, 'Owned expired cleanup reads sheet liveness in its locking statement, then fresh canonical full-read/management before archive mutations; no grant writes.'],
@@ -152,10 +154,25 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'Two call sites, same statement. Not a permission write.',
   ],
   [
+    'integration/automation-synthetic-preview.ts :: SELECT id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL FOR SHARE',
+    'C1/S2 synthetic integration preview admission (L2) — FOR SHARE (a read-side pin) on the rule\'s sheet, taken in '
+    + 'each checkpoint transaction after the rule row and before the actor authority rows; liveness is read IN the '
+    + 'locking statement (`deleted_at IS NULL`, no row → NOT_FOUND). It writes no permission, record or sheet row; '
+    + 'not a permission write.',
+  ],
+  [
     'multitable/exact-anchor-recovery-execute.ts :: SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE NOWAIT',
     'exact-anchor recovery apply — pins every AUTHORITY sheet for a RECORD recovery, sorted and NOWAIT '
     + '(it refuses rather than queues). Multi-sheet, so the single-id helper cannot express it; not a '
     + 'permission write.',
+  ],
+  [
+    'multitable/authz-version-protocol.ts :: SELECT id FROM meta_sheets WHERE id = $1 FOR KEY SHARE',
+    'D21 field-row writer rule (`bumpSheetPermissionVersionBehindSheetRow`, Y5a) — FOR KEY SHARE, exactly the lock an FK '
+    + 'child insert (a new meta_fields row, an auto-number sequence row) takes on the sheet row by itself, taken BEFORE the '
+    + 'sheet version row so an ensureFields overwrite and a bumping PATCH /fields keep the sheet-layer order meta_sheets → '
+    + 'version row. A lock-ORDER pin on field-definition writers, not a permission write and not a liveness gate (their '
+    + 'callers gate liveness on their own paths; it does not read `deleted_at`).',
   ],
   [
     'services/elearning-stats-multitable-projection.ts :: SELECT id, base_id, system_kind FROM meta_sheets WHERE id = $1 FOR UPDATE',
@@ -192,6 +209,16 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'only terminalizes/releases its persisted owner, deliberately without current liveness or admission. '
     + 'The dedicated AST proof below checks both uses; neither is an IN-statement liveness claim or a GAP.',
   ],
+  [
+    EMPTY_TABLE_REPLAY_JOIN_LOCK,
+    'Empty-table replay locks the committed view and its live sheet in the draft transaction. '
+    + 'authorizeReplay refuses a missing row before returning the existing identifiers.',
+  ],
+  [
+    FOLLOW_UP_TARGET_JOIN_LOCK,
+    'Follow-up targetAccess locks the table registration, live sheet and grid view in the same '
+    + 'transaction as replay, item reads and item updates. A missing target stops the operation.',
+  ],
 ])
 
 /**
@@ -204,6 +231,8 @@ const SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT = new Map<string, string>([
   [OWNED_ARCHIVE_CLEANUP_LOCK, 'deleted_at IS NULL'],
   [CLEANING_AUTHORITY_JOIN_LOCK, 'sheet.deleted_at IS NULL'],
   [DERIVED_PROCESSOR_SCOPE_LOCK, 'sheet.deleted_at IS NULL'],
+  [EMPTY_TABLE_REPLAY_JOIN_LOCK, 's.deleted_at IS NULL'],
+  [FOLLOW_UP_TARGET_JOIN_LOCK, 's.deleted_at IS NULL'],
 ])
 
 /** One tracked gap, in the shape of an issue: what is missing under the lock, the candidate fix, who decides. */

@@ -2,6 +2,9 @@ import { chromium } from '@playwright/test'
 import fs from 'fs/promises'
 import path from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
+import { AcceptanceTenantError, verifyAcceptanceTokenTenant } from './ops/attendance-acceptance-preflight.mjs'
+// One line on purpose: the test harness of this script strips imports line by line.
+import { ATTENDANCE_LEGACY_TAB_SELECTOR, detectAttendanceShellChrome, readAttendanceShellSectionLabels } from './ops/attendance-shell-sections.mjs'
 
 const webUrl = process.env.WEB_URL || 'http://localhost:8899/'
 const apiBase = resolveApiBase(process.env.API_BASE || '')
@@ -112,17 +115,27 @@ async function validateTokenWithAuthMe(tokenValue) {
   if (!tokenValue) return { usable: false, reason: 'missing' }
   try {
     const { response, payload } = await apiRequest('/auth/me', { method: 'GET' }, tokenValue)
-    if (response.ok && payload?.ok !== false && payload?.success !== false) {
-      return { usable: true, reason: 'ok' }
-    }
     if (response.status === 401 || response.status === 403) {
       return { usable: false, reason: `http_${response.status}` }
+    }
+    if (process.env.AUTH_EXPECTED_TENANT_ID !== undefined) {
+      if (response.status !== 200 || payload?.success !== true
+        || payload?.data?.user?.tenantId !== process.env.AUTH_EXPECTED_TENANT_ID) {
+        throw new AcceptanceTenantError()
+      }
+      await verifyAcceptanceTokenTenant(apiBase, tokenValue)
+      return { usable: true, reason: 'ok' }
+    }
+    if (response.ok && payload?.ok !== false && payload?.success !== false) {
+      return { usable: true, reason: 'ok' }
     }
     if (response.ok && (payload?.ok === false || payload?.success === false)) {
       return { usable: false, reason: 'payload_rejected' }
     }
     return { usable: null, reason: `http_${response.status}` }
   } catch (error) {
+    if (error instanceof AcceptanceTenantError) throw error
+    if (process.env.AUTH_EXPECTED_TENANT_ID !== undefined) throw new AcceptanceTenantError()
     return { usable: null, reason: `network:${error?.message || error}` }
   }
 }
@@ -133,6 +146,7 @@ async function loginForToken() {
     body: JSON.stringify({
       email: loginEmail,
       password: loginPassword,
+      ...(process.env.AUTH_EXPECTED_TENANT_ID !== undefined ? { tenantId: process.env.AUTH_EXPECTED_TENANT_ID } : {}),
     }),
   }, '')
   const nextToken = extractTokenFromPayload(payload)
@@ -169,6 +183,9 @@ async function resolveAuthToken() {
     try {
       const refreshedToken = await refreshTokenFromApi(authToken)
       const refreshStatus = await validateTokenWithAuthMe(refreshedToken)
+      if (process.env.AUTH_EXPECTED_TENANT_ID !== undefined && refreshStatus.usable === false) {
+        throw new AcceptanceTenantError()
+      }
       if (refreshStatus.usable !== false) {
         authToken = refreshedToken
         if (refreshStatus.usable === null) {
@@ -178,6 +195,7 @@ async function resolveAuthToken() {
       }
       log(`refresh token is not usable (${refreshStatus.reason}), continue to login fallback`)
     } catch (error) {
+      if (error instanceof AcceptanceTenantError) throw error
       log(`refresh fallback failed: ${error?.message || error}`)
     }
   }
@@ -192,6 +210,7 @@ async function resolveAuthToken() {
   const loginToken = await loginForToken()
   const loginStatus = await validateTokenWithAuthMe(loginToken)
   if (loginStatus.usable === false) {
+    if (process.env.AUTH_EXPECTED_TENANT_ID !== undefined) throw new AcceptanceTenantError()
     throw new Error('Login succeeded but returned token is unusable')
   }
   if (loginStatus.usable === null) {
@@ -448,8 +467,14 @@ async function verifyCalendarToggleChecks(page, options = {}) {
   return toggleCheck
 }
 
-async function verifyZhShellTabs(page, options = {}) {
+// The attendance sections are entries of the application top bar on builds from 2026-12 on (members of a menu
+// that stays closed here: their text is read all the same) and buttons of the page's own row before that. The
+// labels are read from whichever this deployment has; the result keeps its shape either way.
+//
+// Exported so it can be driven against a stub `page` (scripts/verify-attendance-locale-zh-smoke.test.mjs).
+export async function verifyZhShellTabs(page, options = {}) {
   const requireChecks = options.requireShellTabChecks === true
+  const waitMs = options.timeout ?? timeoutMs
   const result = {
     checked: false,
     overviewTab: false,
@@ -459,9 +484,8 @@ async function verifyZhShellTabs(page, options = {}) {
     tabTexts: [],
   }
 
-  const tabs = page.locator('.attendance-shell__tabs')
-  const tabsCount = await tabs.count().catch(() => 0)
-  if (tabsCount === 0) {
+  const chrome = await detectAttendanceShellChrome(page).catch(() => null)
+  if (!chrome) {
     if (requireChecks) {
       throw new Error('Attendance shell tabs are required but not available in this deployment')
     }
@@ -469,10 +493,11 @@ async function verifyZhShellTabs(page, options = {}) {
     return result
   }
 
-  const tabButtons = tabs.locator('.attendance-shell__tab')
-  await tabButtons.first().waitFor({ timeout: timeoutMs })
-  const rawTexts = await tabButtons.allTextContents().catch(() => [])
-  const tabTexts = rawTexts.map((text) => String(text || '').trim()).filter(Boolean)
+  // The page's own row is drawn visibly; the top-bar entries of a closed menu are in the document but hidden.
+  if (chrome === 'legacy-tabs') {
+    await page.locator(ATTENDANCE_LEGACY_TAB_SELECTOR).first().waitFor({ timeout: waitMs })
+  }
+  const tabTexts = (await readAttendanceShellSectionLabels(page).catch(() => ({ labels: [] }))).labels
   result.tabTexts = tabTexts.slice(0, 12)
   result.checked = true
   result.overviewTab = tabTexts.some((text) => text.includes('总览'))
@@ -589,6 +614,7 @@ async function run() {
 
   try {
     const authSource = await resolveAuthToken()
+    await verifyAcceptanceTokenTenant(apiBase, authToken)
     summary.authSource = authSource
     log(`auth resolved via ${authSource}`)
 
@@ -609,8 +635,12 @@ async function run() {
     await page.goto(target, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
     await page.waitForLoadState('networkidle', { timeout: timeoutMs })
 
+    // The language select lives inside the account menu, which is closed until someone opens
+    // it: the select is in the document but has no box. This probe only reads its value, so it
+    // waits for the element to be attached, not visible. (On a deployment that still has the
+    // select directly on the bar, attached is true as well.)
     const localeSelect = page.locator('nav.app-nav .nav-locale__select')
-    await localeSelect.waitFor({ timeout: timeoutMs })
+    await localeSelect.waitFor({ state: 'attached', timeout: timeoutMs })
     const localeValue = await localeSelect.inputValue()
     if (localeValue !== 'zh-CN') {
       throw new Error(`Expected locale select value zh-CN, got ${localeValue || '<empty>'}`)

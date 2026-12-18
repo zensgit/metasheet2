@@ -1,15 +1,49 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+const handlingMode = vi.hoisted(() => ({ enabled: false }))
+vi.mock('../src/stores/featureFlags', async importOriginal => {
+  const original = await importOriginal<typeof import('../src/stores/featureFlags')>()
+  return { ...original, useFeatureFlags: () => {
+    const flags = original.useFeatureFlags()
+    return { ...flags, hasFeature: (key: Parameters<typeof flags.hasFeature>[0]) =>
+      key === 'attendanceApprovalCenter' ? handlingMode.enabled : flags.hasFeature(key) }
+  } }
+})
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
+import { createApp, nextTick, reactive, ref, type App } from 'vue'
+import { routeLocationKey, type RouteLocationNormalizedLoaded } from 'vue-router'
+import AttendanceApprovalWorkspace from '../src/views/approval/AttendanceApprovalWorkspace.vue'
 import AttendanceView from '../src/views/AttendanceView.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { apiFetch } from '../src/utils/api'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from '../src/views/attendance/rulesMeContract'
 import { resolveMakeupPunchRequestStatusCopy } from '../src/views/attendance/makeupPunchRequestStatus'
+import { attendanceTimezoneErrorMessage } from '../src/views/attendance/attendanceTimezoneError'
+
+function missingDefaultRuleCopy(locale: string): string {
+  const copy = attendanceTimezoneErrorMessage(
+    'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+    (en, zh) => (locale === 'zh-CN' ? zh : en),
+  )
+  if (!copy) throw new Error('expected fixed copy for ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+  return copy
+}
+
+function expectMissingDefaultRuleBanner(root: HTMLElement, locale: string): void {
+  const copy = missingDefaultRuleCopy(locale)
+  const banner = root.querySelector<HTMLElement>('.attendance__status-block')
+  expect(banner, 'expected status banner').toBeTruthy()
+  expect(banner!.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+  expect(banner!.textContent).toContain('ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+  expect(banner!.textContent).toContain(locale === 'zh-CN' ? '代码:' : 'Code:')
+  expect(banner!.querySelector('button')).toBeNull()
+  expect(banner!.textContent).not.toContain('PRIVATE_SENTINEL')
+  expect(root.textContent).not.toContain('PRIVATE_SENTINEL')
+}
 
 const authMockState = vi.hoisted(() => ({
   currentUserId: 'swap-user-a',
+  sessionOrgId: '',
   identityPending: null as Promise<string> | null,
   pluginsPending: null as Promise<void> | null,
   // Absent (null) by default, like the rest of this file assumes: no getAccessSnapshot on the auth mock.
@@ -35,6 +69,7 @@ vi.mock('../src/composables/usePlugins', () => ({
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
     getCurrentUserId: vi.fn(() => authMockState.identityPending ?? Promise.resolve(authMockState.currentUserId)),
+    buildAuthHeaders: () => authMockState.sessionOrgId ? { 'x-tenant-id': authMockState.sessionOrgId } : {},
     ...(authMockState.accessSnapshot ? { getAccessSnapshot: () => authMockState.accessSnapshot } : {}),
   }),
 }))
@@ -48,12 +83,58 @@ function jsonResponse(status: number, payload: unknown): Response {
     ok: status >= 200 && status < 300,
     status,
     json: async () => payload,
+    clone: () => jsonResponse(status, payload),
     text: async () => JSON.stringify(payload),
     blob: async () => new Blob([JSON.stringify(payload)], { type: 'application/json' }),
   } as unknown as Response
 }
 
-async function flushUi(cycles = 8): Promise<void> {
+// The fixture server follows this legacy suite's fake timer, not production wall time.
+function rulesClockFixture(url = '') {
+  const resolvedAt = new Date().toISOString()
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US-u-ca-iso8601-nu-latn', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(resolvedAt)).map(part => [part.type, part.value]))
+  const currentLocalDate = parts.year + '-' + parts.month + '-' + parts.day
+  return {
+    resolvedAt,
+    resolvedForDate: new URL(url || '/api/attendance/rules/me', 'http://fixture.invalid').searchParams.get('asOf')
+      ?? currentLocalDate,
+    attendanceTimeContext: {
+      resolvedForInstant: resolvedAt,
+      effectiveTimezone: 'Asia/Shanghai',
+      timezoneSource: 'system_default',
+      mode: 'default_only',
+      policyVersion: 0,
+      referenceId: 'fixture-current-time-context',
+      version: 1,
+      currentLocalDate,
+      nextEffectiveBoundary: null,
+    },
+  }
+}
+
+function requestTimezoneFixture(url: string) {
+  const workDate = new URL(url, 'http://fixture.invalid').searchParams.get('workDate') ?? ''
+  return jsonResponse(200, {
+    ok: true,
+    data: {
+      orgId: authMockState.sessionOrgId,
+      userId: authMockState.currentUserId,
+      workDate,
+      timezone: 'Asia/Shanghai',
+      contextFingerprint: 'c'.repeat(64),
+      frozen: false,
+      referenceId: null,
+      provenance: null,
+      window: { startAt: workDate + 'T01:00:00.000Z', endAt: workDate + 'T10:00:00.000Z' },
+      rule: { workStartTime: '09:00', workEndTime: '18:00' },
+      isWorkingDay: true,
+    },
+  })
+}
+
+async function flushUi(cycles = 16): Promise<void> {
   for (let i = 0; i < cycles; i += 1) {
     await Promise.resolve()
     await nextTick()
@@ -65,6 +146,14 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement {
     candidate => candidate.textContent?.trim() === label
   )
   expect(button, `expected button "${label}"`).toBeTruthy()
+  return button as HTMLButtonElement
+}
+
+function findAnomalyCreateRequestButton(container: HTMLElement): HTMLButtonElement {
+  const button = Array.from(container.querySelectorAll('.attendance__table-actions button')).find(
+    candidate => candidate.textContent?.trim() === 'Create request',
+  )
+  expect(button, 'expected anomaly-row Create request button').toBeTruthy()
   return button as HTMLButtonElement
 }
 
@@ -123,7 +212,10 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               late_minutes: 18,
               early_leave_minutes: 18,
               status: 'late_early',
-              meta: {},
+              approvedPunchCorrections: [
+                { requestId: 'checkout-correction', requestType: 'missed_check_out', requestedInAt: null, requestedOutAt: '2026-04-15T17:42:00+08:00' },
+              ],
+              meta: { manual_result_edit: { auditId: 'legacy-edit' } },
               workday_context: { timezone: 'Asia/Shanghai' },
             },
             {
@@ -143,10 +235,11 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
         },
       })
     }
-    if (url.endsWith('/api/attendance/requests/request-focused')) {
+    if (url.endsWith(`/api/attendance/requests/request-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
       return jsonResponse(200, {
         ok: true,
         data: {
+          approvalCursor: { version: 4, node: 'attendance_request_step_0' },
           request: {
             id: 'request-focused',
             work_date: '2026-04-16',
@@ -160,7 +253,7 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
         },
       })
     }
-    if (url.endsWith('/api/attendance/requests/request-missing')) {
+    if (url.endsWith(`/api/attendance/requests/request-missing?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
       return jsonResponse(404, {
         ok: false,
         error: { message: 'Focused request is no longer available.' },
@@ -188,6 +281,8 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               requested_in_at: '2026-04-10T18:30:00+08:00',
               requested_out_at: '2026-04-10T21:30:00+08:00',
               status: 'approved',
+              // Older row shape: no metadata.resolution, so the decision time falls back to the column.
+              resolved_at: '2026-04-11T12:00:00.000Z',
               metadata: { minutes: 180 },
             },
             {
@@ -198,11 +293,15 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               requested_out_at: null,
               reason: 'Forgot to check in at the lobby kiosk',
               status: 'rejected',
+              // Deliberately different from resolution.resolvedAt: the list must show the decision
+              // instant from metadata.resolution, not this column.
+              resolved_at: '2026-04-20T12:00:00.000Z',
               metadata: {
                 resolution: {
                   action: 'reject',
                   status: 'rejected',
                   comment: 'Please attach lobby access evidence.',
+                  resolvedAt: '2026-04-09T12:00:00.000Z',
                 },
               },
             },
@@ -262,13 +361,16 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
         data: { makeup: 'clock-plus', leave: 'calendar', overtime: 'moon', swap: 'swap' },
       })
     }
+    if (url.includes('/api/attendance/timezone-context/me?')) {
+      return requestTimezoneFixture(url)
+    }
     if (url.includes('/api/attendance/rules/me')) {
       return jsonResponse(200, {
         ok: true,
         data: {
           userId: 'swap-user-a',
           orgId: 'default',
-          resolvedForDate: '2026-04-15',
+          ...rulesClockFixture(url),
           assignment: {
             attendanceGroups: [{ id: 'group-a', name: 'Shanghai Store A', attendanceType: 'scheduled_shift' }],
             scheduleGroups: [{ id: 'schedule-a', name: 'Morning rotation', effectiveFrom: '2026-04-01', effectiveTo: null }],
@@ -407,7 +509,7 @@ function installZeroStateMock(): void {
         data: {
           userId: 'swap-user-a',
           orgId: 'default',
-          resolvedForDate: '2026-04-15',
+          ...rulesClockFixture(url),
           assignment: { attendanceGroups: [], scheduleGroups: [] },
           runtimeRule: { timezone: 'Asia/Shanghai' },
           punchPolicy: { unscheduledMode: 'allow', outdoorApprovalRequired: false, merge: {} },
@@ -627,6 +729,39 @@ function installMakeupRejectMock(options: { code: string; status?: number; succe
   return { createBodies }
 }
 
+function latestRequestPostBody(): Record<string, unknown> | undefined {
+  const call = [...vi.mocked(apiFetch).mock.calls].reverse().find(([url, init]) =>
+    String(url).endsWith('/api/attendance/requests')
+    && String((init as RequestInit | undefined)?.method || 'GET').toUpperCase() === 'POST',
+  )
+  if (!call) return undefined
+  return JSON.parse(String((call[1] as RequestInit | undefined)?.body || '{}')) as Record<string, unknown>
+}
+
+function installHistoricalOnlyRecords(
+  record: Record<string, unknown>,
+  anomalyItems?: Array<Record<string, unknown>>,
+): void {
+  const baseImpl = vi.mocked(apiFetch).getMockImplementation()
+  vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url
+    if (url.includes('/api/attendance/records?')) {
+      return jsonResponse(200, { ok: true, data: { items: [record], total: 1 } })
+    }
+    if (anomalyItems && url.includes('/api/attendance/anomalies?')) {
+      return jsonResponse(200, { ok: true, data: { items: anomalyItems } })
+    }
+    if (url.includes('/api/attendance/leave-types')) {
+      return jsonResponse(200, {
+        ok: true,
+        data: { items: [{ id: 'leave-annual', name: 'Annual Leave', defaultMinutesPerDay: 480 }] },
+      })
+    }
+    if (!baseImpl) return jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
+    return baseImpl(input, init)
+  })
+}
+
 function setFormValue(root: HTMLElement, selector: string, value: string): void {
   const el = root.querySelector<HTMLInputElement | HTMLSelectElement>(selector)
   expect(el, `expected ${selector}`).toBeTruthy()
@@ -709,16 +844,21 @@ describe('Attendance self-service dashboard', () => {
   const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
 
   beforeEach(() => {
+    handlingMode.enabled = false
     vi.clearAllMocks()
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-04-15T08:00:00Z'))
+    // Legacy midnight fixtures advance both server sample and monotonic time with the fake timer.
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
     authMockState.currentUserId = 'swap-user-a'
+    authMockState.sessionOrgId = 'default'
     authMockState.identityPending = null
     authMockState.pluginsPending = null
     authMockState.accessSnapshot = null
     HTMLElement.prototype.scrollIntoView = vi.fn()
     window.localStorage.clear()
     window.localStorage.setItem('metasheet_locale', 'en')
+    useLocale().setLocale('en')
     window.history.replaceState({}, '', '/attendance')
     installOverviewMock()
     container = document.createElement('div')
@@ -730,6 +870,7 @@ describe('Attendance self-service dashboard', () => {
     if (container) container.remove()
     HTMLElement.prototype.scrollIntoView = originalScrollIntoView
     useLocale().setLocale('en')
+    vi.restoreAllMocks()
     vi.useRealTimers()
     app = null
     container = null
@@ -764,6 +905,8 @@ describe('Attendance self-service dashboard', () => {
     await flushUi()
 
     expect(container?.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('Late + Early')
+    expect(container?.querySelector('[data-attendance-adjustment]')?.textContent).toContain('Approved requests (Missed check-out)')
+    expect(container?.querySelector('[data-attendance-adjustment]')?.textContent).toContain('Administrator edit history')
     expect(container?.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('Both a late arrival and an early departure')
     // Employee-overview task-first design-lock (RATIFIED 2026-07-21) §4.2: ONE
     // canonical attention item replaces the old focus-list + primary-action
@@ -776,10 +919,10 @@ describe('Attendance self-service dashboard', () => {
     expect(container?.querySelector('[data-selfservice-request-followup]')?.textContent).toContain('Pending follow-up')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Shanghai Store A')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Morning rotation')
-    expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('09:00-18:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Summary timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Calendar timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Request timezone context: UTC+08:00 · Asia/Shanghai')
+    expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('09:00-18:00 · +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Summary timezone context: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Calendar timezone context: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Request timezone context: +08:00 · Asia/Shanghai')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Mon, Tue, Wed, Thu, Fri')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Late 5m / Early 5m')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Severe 30m / Absence 60m')
@@ -812,9 +955,10 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi(12)
 
-    expect(container!.textContent).toContain('Request report timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container!.textContent).toContain('Records timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container!.textContent).toContain('9:18:00 AM')
+    expect(container!.textContent).toContain('Request report timezone context: +08:00 · Asia/Shanghai')
+    expect(container!.textContent).toContain('Records timezone context: +08:00 · Asia/Shanghai')
+    expect(container!.textContent).toContain('09:18')
+    expect(container!.textContent).not.toContain('9:18:00 AM')
     expect(container!.textContent).not.toContain('1:18:00 AM')
   })
 
@@ -869,6 +1013,10 @@ describe('Attendance self-service dashboard', () => {
                 status: 'normal',
                 meta: {},
                 workday_context: null,
+                approvedPunchCorrections: [{
+                  requestId: 'correction-without-zone', requestType: 'missed_check_in',
+                  requestedInAt: '2026-04-14T00:34:00.000Z', requestedOutAt: null,
+                }],
               },
             ],
             total: 2,
@@ -893,7 +1041,8 @@ describe('Attendance self-service dashboard', () => {
     expect(container!.textContent).toContain('Some report record timezones are unavailable')
     const recordRows = container!.querySelectorAll('[data-report-card="records"] tbody > tr')
     expect(recordRows).toHaveLength(2)
-    expect(recordRows[0]?.textContent).toContain('9:18:00 AM')
+    expect(recordRows[0]?.textContent).toContain('09:18')
+    expect(recordRows[0]?.textContent).not.toContain('9:18:00 AM')
     expect(recordRows[1]?.textContent).toContain('--')
     expect(recordRows[1]?.textContent).not.toContain('8:34:00 AM')
 
@@ -913,6 +1062,9 @@ describe('Attendance self-service dashboard', () => {
     const missingTimezoneTimeline = container!.querySelector('.attendance__timeline-item')?.textContent ?? ''
     expect(missingTimezoneTimeline).toContain('--')
     expect(missingTimezoneTimeline).not.toContain('8:34:00 AM')
+    const correction = container!.querySelector('.attendance__record-adjustments')!.textContent
+    expect(correction).toMatch(/Check-in --.*Check-out --/)
+    expect(correction).toContain('Requested check-in --')
   })
 
   // ---- Employee-overview task-first design-lock (RATIFIED 2026-07-21) ----
@@ -1024,6 +1176,210 @@ describe('Attendance self-service dashboard', () => {
     const attention = container!.querySelector('[data-attendance-overview-attention]')
     expect(attention).toBeTruthy()
     expect(attention?.getAttribute('data-attendance-overview-attention-key')).not.toBe('punch_failure')
+  })
+
+  describe('AOI-6a Org ID fields', () => {
+    const membershipList = (...orgs: string[]) => jsonResponse(200, {
+      success: true, data: { orgs, currentOrgId: null },
+    })
+
+    function mockMemberships(reply: Response | Promise<Response>) {
+      localStorage.setItem('auth_token', 'synthetic-session')
+      const overview = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (input === '/api/auth/session-orgs') return reply
+        if (String(input).startsWith('/api/attendance/decision-trace?')) {
+          return jsonResponse(400, { ok: false, error: { code: 'ORG_ID_REQUIRED' } })
+        }
+        return overview(input, init)
+      })
+    }
+
+    async function mountMode(mode: 'overview' | 'reports') {
+      app?.unmount()
+      app = createApp(AttendanceView, { mode })
+      app.mount(container!)
+      await flushUi()
+      return container!
+    }
+
+    function expectField(root: ParentNode, id: string, shown: boolean) {
+      expect.soft(Boolean(root.querySelector(`label[for="${id}"]`)), `${id} label`).toBe(shown)
+      expect.soft(Boolean(root.querySelector(`input#${id}`)), `${id} input`).toBe(shown)
+    }
+
+    const orgIdQueries = (endpoint: string) => vi.mocked(apiFetch).mock.calls
+      .map(([input]) => String(input))
+      .filter(url => url.startsWith(endpoint))
+      .map(url => new URLSearchParams(url.slice(endpoint.length)))
+      .filter(query => query.get('pageSize') !== '1')
+    const orgIdInput = (root: ParentNode, scope: string) =>
+      root.querySelector<HTMLInputElement>(`${scope} #attendance-org-id`)
+
+    it.each([
+      { state: 'zero memberships', prefill: '', reply: membershipList(), shown: false },
+      { state: 'one membership', prefill: 'org-a', reply: membershipList('org-a'), shown: false },
+      { state: 'two memberships', prefill: 'org-a', reply: membershipList('org-a', 'org-b'), shown: true },
+      { state: 'pending membership request', prefill: '', reply: new Promise<Response>(() => {}), shown: true },
+      { state: 'failed membership request', prefill: '', reply: jsonResponse(503, {}), shown: true },
+      { state: 'unavailable membership list', prefill: '', reply: jsonResponse(200, { success: true, data: {} }), shown: true },
+    ])('gates both Org ID filters and keeps the server-requested trace org field with $state', async ({ prefill, reply, shown }) => {
+      authMockState.sessionOrgId = prefill
+      mockMemberships(reply)
+      const reports = await mountMode('reports')
+      expect(vi.mocked(apiFetch).mock.calls.some(([input]) => input === '/api/auth/session-orgs')).toBe(true)
+      const moreFilters = reports.querySelector('.attendance__filters-more')!
+      expect(moreFilters.querySelector('#attendance-user-id')).not.toBeNull()
+      expectField(moreFilters, 'attendance-org-id', shown)
+
+      const overview = await mountMode('overview')
+      const historyFilters = overview.querySelector('[data-attendance-history-filters]')!
+      expect(historyFilters.querySelector('#attendance-user-id')).not.toBeNull()
+      expectField(historyFilters, 'attendance-org-id', shown)
+      expect(overview.querySelector('[data-decision-trace-self-org]')).toBeNull()
+      overview.querySelector<HTMLButtonElement>('[data-decision-trace-self-load]')!.click()
+      await flushUi()
+      expect(overview.querySelector('[data-trace-error-kind="org_required"]')).not.toBeNull()
+      // Shown only because the server answered ORG_ID_REQUIRED; never hidden by the membership count.
+      expectField(overview, 'attendance-decision-trace-self-org', true)
+    })
+
+    it('one membership with a different prefill still sends the prefill on report and history requests', async () => {
+      authMockState.sessionOrgId = 'org-z'
+      mockMemberships(membershipList('org-a'))
+      for (const { mode, button, endpoint } of [
+        { mode: 'reports', button: 'Reload report', endpoint: '/api/attendance/reports/requests?' },
+        { mode: 'overview', button: 'Refresh', endpoint: '/api/attendance/records?' },
+      ] as const) {
+        const root = await mountMode(mode)
+        vi.mocked(apiFetch).mockClear()
+        findButton(root, button).click()
+        await flushUi()
+        const queries = orgIdQueries(endpoint)
+        expect(queries.length, mode).toBeGreaterThan(0)
+        for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(['org-z'])
+      }
+    })
+
+    it('one membership with a different prefill keeps the box on both surfaces with that value', async () => {
+      authMockState.sessionOrgId = 'org-z'
+      mockMemberships(membershipList('org-a'))
+      const reports = await mountMode('reports')
+      expect.soft(orgIdInput(reports, '.attendance__filters-more')?.value, 'reports box').toBe('org-z')
+      const overview = await mountMode('overview')
+      expect.soft(orgIdInput(overview, '[data-attendance-history-filters]')?.value, 'overview box').toBe('org-z')
+    })
+
+    it('a value typed while the membership list is pending is still sent and keeps the box', async () => {
+      authMockState.sessionOrgId = ''
+      let release!: (reply: Response) => void
+      mockMemberships(new Promise<Response>(done => { release = done }))
+      const reports = await mountMode('reports')
+      const input = orgIdInput(reports, '.attendance__filters-more')
+      expect(input, 'box shown while pending').not.toBeNull()
+      input!.value = 'org-typo'
+      input!.dispatchEvent(new Event('input'))
+      await flushUi()
+      input!.focus()
+      release(membershipList('org-a'))
+      await flushUi()
+      expect(orgIdInput(reports, '.attendance__filters-more')).toBe(input)
+      expect(document.activeElement).toBe(input)
+      vi.mocked(apiFetch).mockClear()
+      findButton(reports, 'Reload report').click()
+      await flushUi()
+      const queries = orgIdQueries('/api/attendance/reports/requests?')
+      expect(queries.length).toBeGreaterThan(0)
+      for (const query of queries) expect.soft(query.getAll('orgId'), 'typed value still sent').toEqual(['org-typo'])
+      expect.soft(orgIdInput(reports, '.attendance__filters-more')?.value, 'typed box kept').toBe('org-typo')
+    })
+
+    it('a box kept for a non-member value stays mounted while it is cleared or set to the membership', async () => {
+      authMockState.sessionOrgId = 'org-z'
+      mockMemberships(membershipList('org-a'))
+      const reports = await mountMode('reports')
+      const input = orgIdInput(reports, '.attendance__filters-more')
+      expect(input, 'precondition: a differing prefill keeps the box').not.toBeNull()
+      for (const next of ['', 'org-a']) {
+        input!.value = next
+        input!.dispatchEvent(new Event('input'))
+        await flushUi()
+        expect.soft(orgIdInput(reports, '.attendance__filters-more'), `still mounted after typing '${next}'`).not.toBeNull()
+      }
+    })
+
+    it.each([
+      { label: 'prefill equals the membership', prefill: 'org-a', orgs: ['org-a'] },
+      { label: 'empty prefill and one membership', prefill: '', orgs: ['org-a'] },
+      { label: 'empty prefill and zero memberships', prefill: '', orgs: [] as string[] },
+    ])('hides both Org ID filters when $label', async ({ prefill, orgs }) => {
+      authMockState.sessionOrgId = prefill
+      mockMemberships(membershipList(...orgs))
+      const reports = await mountMode('reports')
+      expectField(reports.querySelector('.attendance__filters-more')!, 'attendance-org-id', false)
+      const overview = await mountMode('overview')
+      expectField(overview.querySelector('[data-attendance-history-filters]')!, 'attendance-org-id', false)
+    })
+
+    it('shows the Org ID box for zero memberships when the prefill is non-empty', async () => {
+      authMockState.sessionOrgId = 'default'
+      mockMemberships(membershipList())
+      const reports = await mountMode('reports')
+      expectField(reports.querySelector('.attendance__filters-more')!, 'attendance-org-id', true)
+      const overview = await mountMode('overview')
+      expectField(overview.querySelector('[data-attendance-history-filters]')!, 'attendance-org-id', true)
+    })
+
+    it('hiding a matching prefill does not clear it from report and history requests', async () => {
+      authMockState.sessionOrgId = 'org-a'
+      mockMemberships(membershipList('org-a'))
+      for (const { mode, button, endpoint } of [
+        { mode: 'reports', button: 'Reload report', endpoint: '/api/attendance/reports/requests?' },
+        { mode: 'overview', button: 'Refresh', endpoint: '/api/attendance/records?' },
+      ] as const) {
+        const root = await mountMode(mode)
+        vi.mocked(apiFetch).mockClear()
+        findButton(root, button).click()
+        await flushUi()
+        const queries = orgIdQueries(endpoint)
+        expect(queries.length, mode).toBeGreaterThan(0)
+        for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(['org-a'])
+        if (mode === 'reports') {
+          vi.mocked(apiFetch).mockClear()
+          findButton(root, 'Export CSV').click()
+          await flushUi()
+          findButton(root, 'Export Excel').click()
+          await flushUi()
+          const exports = orgIdQueries('/api/attendance/export?')
+          expect(exports.length, 'export requests').toBeGreaterThan(0)
+          for (const query of exports) expect.soft(query.getAll('orgId'), 'export').toEqual(['org-a'])
+        }
+      }
+    })
+
+    it.each([
+      { hint: 'synthetic-tenant-hint', expected: ['synthetic-tenant-hint'] },
+      { hint: '', expected: [] },
+    ])('preserves report and history orgId with one membership and tenant hint $hint', async ({ hint, expected }) => {
+      authMockState.sessionOrgId = hint
+      mockMemberships(membershipList('org-a'))
+      for (const { mode, button, endpoint } of [
+        { mode: 'reports', button: 'Reload report', endpoint: '/api/attendance/reports/requests?' },
+        { mode: 'overview', button: 'Refresh', endpoint: '/api/attendance/records?' },
+      ] as const) {
+        const root = await mountMode(mode)
+        vi.mocked(apiFetch).mockClear()
+        findButton(root, button).click()
+        await flushUi()
+        const queries = vi.mocked(apiFetch).mock.calls
+          .map(([input]) => String(input))
+          .filter(url => url.startsWith(endpoint))
+          .map(url => new URLSearchParams(url.slice(endpoint.length)))
+          .filter(query => query.get('pageSize') !== '1') // Exclude the separate today-only lookup.
+        expect(queries.length, mode).toBeGreaterThan(0)
+        for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(expected)
+      }
+    })
   })
 
   it('W2/4355 OD-O2: history filters start collapsed, expand without resetting values or firing new requests', async () => {
@@ -1169,6 +1525,154 @@ describe('Attendance self-service dashboard', () => {
     expect(container!.querySelector('[data-attendance-leave-request-card]')).toBeNull()
     expect(container!.querySelector('[data-attendance-makeup-request-card]')).toBeNull()
     expect(container!.querySelector('[data-attendance-overtime-request-card]')).toBeNull()
+  })
+
+
+  it.each([
+    { locale: 'en', code: 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT', message: 'This leave spans multiple attendance dates or shifts. Please split it into separate requests.', rangeConflict: true, hint: null },
+    { locale: 'zh-CN', code: 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT', message: '该请假跨越多个考勤日期或班次，请拆分申请', rangeConflict: true, hint: null },
+    { locale: 'en', code: 'DUPLICATE_REQUEST', message: 'A request for the same date and type already exists.', rangeConflict: false, hint: 'Refresh the request list and continue from the existing item.' },
+    { locale: 'zh-CN', code: 'DUPLICATE_REQUEST', message: '同一天同类型的申请已存在。', rangeConflict: false, hint: '请刷新申请列表，并基于已有申请继续处理。' },
+  ])('renders $locale leave-card $code copy without mixing range and duplicate conflicts', async ({ locale, code, message, rangeConflict, hint }) => {
+    useLocale().setLocale(locale)
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    const bodies: Array<Record<string, unknown>> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      if (String(input) === '/api/attendance/requests' && init?.method === 'POST') {
+        bodies.push(JSON.parse(String(init.body)))
+        return jsonResponse(409, { ok: false, error: { code, message: code } })
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+    await flushUi()
+    const card = container!.querySelector<HTMLElement>('[data-attendance-leave-request-card]')!
+    setFormValue(card, '[data-leave-card-type]', 'leave-annual')
+    setFormValue(card, '[data-leave-card-start]', '2026-04-15T09:00')
+    setFormValue(card, '[data-leave-card-end]', rangeConflict ? '2026-04-16T18:00' : '2026-04-15T11:00')
+    await flushUi()
+    const submit = card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!
+    expect(submit.disabled).toBe(false)
+    submit.click()
+    await flushUi()
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]).toEqual({
+      workDate: '2026-04-15', requestType: 'leave', requestedInAt: '2026-04-15T01:00:00.000Z',
+      requestedOutAt: rangeConflict ? '2026-04-16T10:00:00.000Z' : '2026-04-15T03:00:00.000Z',
+      expectedTimezoneContextFingerprint: 'c'.repeat(64), leaveTypeId: 'leave-annual',
+      minutes: rangeConflict ? 1980 : 120, orgId: 'default',
+    })
+    const banner = container!.querySelector<HTMLElement>('.attendance__status-block')!
+    expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(message)
+    expect(banner.textContent).toContain(code)
+    if (hint) expect(banner.textContent).toContain(hint)
+    expect(container!.querySelector('[data-attendance-leave-request-card]')).toBe(card)
+    expect(submit.disabled).toBe(false)
+    if (rangeConflict) {
+      expect(banner.querySelector('button')).toBeNull()
+      expect(banner.textContent).not.toContain(locale === 'en' ? 'already exists' : '申请已存在')
+    }
+    await flushUi()
+    expect(bodies).toHaveLength(1)
+  })
+
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy on leave submit (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (String(input) === '/api/attendance/requests' && init?.method === 'POST') {
+          return jsonResponse(422, {
+            ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+          })
+        }
+        return baseMock(input, init)
+      })
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+      await flushUi()
+      const card = container!.querySelector<HTMLElement>('[data-attendance-leave-request-card]')!
+      setFormValue(card, '[data-leave-card-type]', 'leave-annual')
+      setFormValue(card, '[data-leave-card-start]', '2026-04-15T09:00')
+      setFormValue(card, '[data-leave-card-end]', '2026-04-15T11:00')
+      await flushUi()
+      const submit = card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!
+      expect(submit.disabled).toBe(false)
+      submit.click()
+      await flushUi()
+      expectMissingDefaultRuleBanner(container!, locale)
+      expect(container!.querySelector('.attendance__status-block')?.textContent).not.toContain(
+        locale === 'zh-CN' ? '重试提交申请' : 'Retry submit request',
+      )
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
+  // Helper codes with no classifyStatusError branch of their own. Excluded:
+  // ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED (the narrow banner) and
+  // ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT (its own branch).
+  // ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT has its own branch and is not a helper code.
+  it.each([
+    ['en', 'ATTENDANCE_TIMEZONE_DEFAULT_MISSING'],
+    ['en', 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_MIGRATION_REQUIRED'],
+    ['en', 'ATTENDANCE_TIMEZONE_DEFAULT_RECOVERY_SOURCE_AMBIGUOUS'],
+    ['en', 'ATTENDANCE_TIMEZONE_REPAIR_POSTURE_UNSUPPORTED'],
+    ['en', 'ATTENDANCE_TIMEZONE_INVALID_ZONE'],
+    ['en', 'ATTENDANCE_TIMEZONE_MULTIPLE_DEFAULTS'],
+    ['en', 'ATTENDANCE_TIMEZONE_INVALID_REVISION'],
+    ['en', 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_DEFAULT_MISSING'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_MIGRATION_REQUIRED'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_DEFAULT_RECOVERY_SOURCE_AMBIGUOUS'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_REPAIR_POSTURE_UNSUPPORTED'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_INVALID_ZONE'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_MULTIPLE_DEFAULTS'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_INVALID_REVISION'],
+    ['zh-CN', 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED'],
+  ] as const)('keeps the leave-submit retry outside the narrow banner (%s, %s)', async (locale, code) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const copy = attendanceTimezoneErrorMessage(code, (en, zh) => (locale === 'zh-CN' ? zh : en))
+      if (!copy) throw new Error(`expected fixed copy for ${code}`)
+      const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (String(input) === '/api/attendance/requests' && init?.method === 'POST') {
+          return jsonResponse(422, { ok: false, error: { code, message: code } })
+        }
+        return baseMock(input, init)
+      })
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+      await flushUi()
+      const card = container!.querySelector<HTMLElement>('[data-attendance-leave-request-card]')!
+      setFormValue(card, '[data-leave-card-type]', 'leave-annual')
+      setFormValue(card, '[data-leave-card-start]', '2026-04-15T09:00')
+      setFormValue(card, '[data-leave-card-end]', '2026-04-15T11:00')
+      await flushUi()
+      const submit = card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!
+      expect(submit.disabled).toBe(false)
+      submit.click()
+      await flushUi()
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block')
+      expect(banner, 'expected status banner').toBeTruthy()
+      expect(banner!.textContent).not.toContain(copy)
+      expect(banner!.querySelector('button')?.textContent?.trim()).toBe(
+        locale === 'zh-CN' ? '重试提交申请' : 'Retry submit request',
+      )
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
   })
 
   it('leave tile opens the dedicated leave card below 常用 and leaves the shared disclosure closed', async () => {
@@ -1402,7 +1906,7 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    // activeWorkbenchRecord — Today status card, unchanged anchor.
+    // Today's attendance row — Today status card, unchanged anchor.
     expect(container!.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('Late + Early')
     // heroTodayTimeline — unchanged data-testid.
     expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')).toBeTruthy()
@@ -1601,6 +2105,26 @@ describe('Attendance self-service dashboard', () => {
     expect(rulesCard()).not.toContain('Mon, Tue, Wed, Thu, Fri')
   })
 
+  // #7072 review: the current instant's source may differ from today's rule (e.g. a trip that
+  // starts after the shift), so the work window shows the zone only; the hero line carries the source.
+  it('keeps the work window to the rule zone without a timezone source', async () => {
+    useLocale().setLocale('en')
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const workWindowText = () => Array.from(container?.querySelectorAll('[data-selfservice-card="rules"] .attendance__summary-item') ?? [])
+      .find(entry => ['Work window', '工作时间'].includes(entry.querySelector('span')?.textContent?.trim() ?? ''))
+      ?.querySelector('strong')?.textContent?.trim()
+    expect(workWindowText()).toBe('09:00-18:00 · +08:00 · Asia/Shanghai')
+    expect(workWindowText()).not.toMatch(/utc|gmt/i)
+    useLocale().setLocale('zh-CN')
+    await flushUi(4)
+    expect(workWindowText()).toBe('09:00-18:00 · +08:00 · 北京')
+    expect(workWindowText()).not.toMatch(/utc|gmt/i)
+    useLocale().setLocale('en')
+  })
+
   it('clears stale self-service rules while a reload is in flight', async () => {
     installOverviewMock()
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()
@@ -1616,6 +2140,7 @@ describe('Attendance self-service dashboard', () => {
             data: {
               userId: 'swap-user-a',
               orgId: 'default',
+              ...rulesClockFixture(url),
               assignment: { attendanceGroups: [{ id: 'group-a', name: 'Store A' }], scheduleGroups: [] },
               runtimeRule: { timezone: 'Asia/Shanghai', workStartTime: '09:00', workEndTime: '18:00', workingDays: [1, 2, 3, 4, 5] },
               punchPolicy: { unscheduledMode: 'block', outdoorApprovalRequired: false, merge: {} },
@@ -1648,6 +2173,7 @@ describe('Attendance self-service dashboard', () => {
       data: {
         userId: 'swap-user-a',
         orgId: 'default',
+        ...rulesClockFixture(),
         assignment: { attendanceGroups: [{ id: 'group-b', name: 'Store B' }], scheduleGroups: [] },
         runtimeRule: { timezone: 'Asia/Shanghai', workStartTime: '10:00', workEndTime: '19:00', workingDays: [2, 3, 4] },
         punchPolicy: { unscheduledMode: 'allow', outdoorApprovalRequired: false, merge: {} },
@@ -1673,6 +2199,7 @@ describe('Attendance self-service dashboard', () => {
             data: {
               userId: 'swap-user-a',
               orgId: 'default',
+              ...rulesClockFixture(url),
               assignment: { attendanceGroups: [{ id: 'group-a', name: 'Store A' }], scheduleGroups: [] },
               runtimeRule: { timezone: 'Asia/Shanghai', workStartTime: '09:00', workEndTime: '18:00', workingDays: [1, 2, 3, 4, 5] },
               punchPolicy: { unscheduledMode: 'block', outdoorApprovalRequired: false, merge: {} },
@@ -1703,7 +2230,7 @@ describe('Attendance self-service dashboard', () => {
     resolveSecondRules!(jsonResponse(500, { ok: false, error: { message: 'rules failed' } }))
     await flushUi(12)
     const rulesCardAfterFailure = container?.querySelector('[data-selfservice-card="rules"]')?.textContent ?? ''
-    expect(rulesCardAfterFailure).toContain('rules failed')
+    expect(rulesCardAfterFailure).toContain('Server time or today’s attendance rules unavailable')
     expect(rulesCardAfterFailure).not.toContain('Store A')
   })
 
@@ -1767,12 +2294,51 @@ describe('Attendance self-service dashboard', () => {
     expect(actionsCard).toContain('Start with missing-punch handling to resolve the current anomaly reminder.')
   })
 
-  it('hides approval actions from employee self-service request cards', async () => {
+  it('shows the decision time of each decided request, preferring metadata.resolution.resolvedAt over resolved_at', async () => {
     app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
     await flushUi()
 
-    expect(findButton(container!, 'Cancel')).toBeTruthy()
+    const row = (id: string) => container!.querySelector(`[data-attendance-request-id="${id}"]`)
+    const decisions = (id: string) => Array.from(row(id)?.querySelectorAll('[data-attendance-request-decision]') ?? [])
+      .map(node => [node.getAttribute('data-attendance-request-decision'), node.textContent?.trim() ?? ''])
+
+    expect(row('request-pending')?.querySelector('[data-attendance-request-decision-times]')).toBeNull()
+
+    const approved = decisions('request-approved')
+    expect(approved.map(([kind]) => kind)).toEqual(['approved'])
+    expect(approved[0][1]).toMatch(/^Approved at: /)
+    expect(approved[0][1]).toContain('4/11/2026')
+    // The offset it is shown in is on screen (a fall-back hour repeats wall times), and it is the
+    // attendance zone's (Asia/Shanghai in this fixture), not the browser's.
+    expect(approved[0][1]).toMatch(/ \(\+08:00 · Asia\/Shanghai\)$/)
+
+    const rejected = decisions('request-rejected')
+    expect(rejected.map(([kind]) => kind)).toEqual(['rejected'])
+    expect(rejected[0][1]).toMatch(/^Rejected at: /)
+    expect(rejected[0][1]).toContain('4/9/2026')
+    expect(rejected[0][1]).not.toContain('4/20/2026')
+    expect(rejected[0][1]).toMatch(/ \(\+08:00 · Asia\/Shanghai\)$/)
+
+    // The In/Out lines next to them carry the same attendance-zone offset, on the request list and
+    // on the self-service card subtitle.
+    const inOut = (id: string) => ['in', 'out'].map(side =>
+      row(id)?.querySelector(`[data-attendance-request-${side}]`)?.textContent?.trim() ?? '')
+    expect(inOut('request-approved')).toEqual([
+      expect.stringMatching(/^In: 4\/10\/2026, 6:30:00 PM \(\+08:00 · Asia\/Shanghai\)$/),
+      expect.stringMatching(/^Out: 4\/10\/2026, 9:30:00 PM \(\+08:00 · Asia\/Shanghai\)$/),
+    ])
+    const requestsCard = container!.querySelector('[data-selfservice-card="requests"]')?.textContent ?? ''
+    expect(requestsCard).toMatch(/In: 4\/10\/2026, 6:30:00 PM \(\+08:00 · Asia\/Shanghai\) · Out: 4\/10\/2026, 9:30:00 PM \(\+08:00 · Asia\/Shanghai\)/)
+  })
+
+  it('hides approval actions from employee self-service request cards', async () => {
+    handlingMode.enabled = true
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    expect(container!.textContent).toContain('Open in approval center')
     expect(Array.from(container!.querySelectorAll('button')).some(
       candidate => candidate.textContent?.trim() === 'Approve'
     )).toBe(false)
@@ -1784,21 +2350,8 @@ describe('Attendance self-service dashboard', () => {
     )).toBe(false)
   })
 
-  it('shows approve/reject for a pending request owned by someone else, once the server actually returns one (fix 2)', async () => {
-    // IMPORTANT (corrected per independent review GATE-5086, P2-1): this fixture exercises
-    // `canReviewAttendanceRequestRow`'s entitlement predicate directly by mocking
-    // `/api/attendance/requests?` to return a foreign-owned row, regardless of what `userId`
-    // query param the request actually carried. It does NOT reproduce the task-home "Pending
-    // approvals" link's real path. That path calls `loadRequests()` with
-    // `userId: normalizedUserId()`, which is empty/self by default — so `targetUserId ===
-    // requesterId` server-side (index.cjs's `/api/attendance/requests` route) and the server
-    // returns ONLY the viewer's own rows, so `canReviewAttendanceRequestRow` still shows NO
-    // approve/reject buttons on the task-home path today — that gap is real and undisclosed by
-    // this test alone; it is tracked in the PR body's Fix 2 section, not fixed by this PR. What
-    // this fixture DOES represent: an approver has typed another user's id into the target-user
-    // box and the server's `canAccessOtherUsers` check has legitimately let a foreign-owned row
-    // through — a real path that was equally broken before this fix, and the one fix 2 actually
-    // repairs.
+  it('links a foreign pending request to the center for review', async () => {
+    handlingMode.enabled = true
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : (input as Request).url
@@ -1831,18 +2384,9 @@ describe('Attendance self-service dashboard', () => {
 
     const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-foreign-pending"]')
     expect(row).toBeTruthy()
-    expect(row?.textContent).toContain('Approve')
-    expect(row?.textContent).toContain('Reject')
-
-    const approveButton = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
-      .find(candidate => candidate.textContent?.trim() === 'Approve')
-    expect(approveButton).toBeTruthy()
-    approveButton!.click()
-    await flushUi(4)
-
-    expect(vi.mocked(apiFetch).mock.calls.some(call =>
-      String(call[0]).includes('/api/attendance/requests/request-foreign-pending/approve'),
-    )).toBe(true)
+    expect(row?.textContent).toContain('Open in approval center')
+    expect(row?.textContent).not.toContain('Approve')
+    expect(row?.textContent).not.toContain('Reject')
   })
 
   it('still hides approve/reject for a pending request the viewer owns themselves, even with an explicit user_id (fix 2)', async () => {
@@ -1882,23 +2426,65 @@ describe('Attendance self-service dashboard', () => {
     expect(row?.textContent).not.toContain('Reject')
   })
 
-  it('opens a focused attendance approval request from approval center and exposes review actions', async () => {
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-focused',
+  it.each([
+    { label: 'tells a viewer who can decide attendance requests why their own request has no review actions', permissions: ['attendance:read', 'attendance:approve'], shown: true },
+    { label: 'does not show that note to an employee who cannot decide attendance requests', permissions: ['attendance:read'], shown: false },
+  ])('$label while the approval center is off', async ({ permissions, shown }) => {
+    authMockState.accessSnapshot = { isAdmin: false, permissions }
+    const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes('/api/attendance/requests?')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [{
+              id: 'request-self-note',
+              work_date: '2026-04-15',
+              request_type: 'leave',
+              requested_in_at: '2026-04-15T09:00:00+08:00',
+              requested_out_at: '2026-04-15T18:00:00+08:00',
+              reason: 'Own pending request',
+              status: 'pending',
+              user_id: authMockState.currentUserId,
+              metadata: {},
+            }],
+          },
+        })
+      }
+      return baseImpl(input, init)
     })
+
+    app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
+    await flushUi()
+
+    const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-self-note"]')
+    expect(row).toBeTruthy()
+    expect(row?.textContent).not.toContain('Approve')
+    const note = 'You cannot review attendance requests that involve you.'
+    if (shown) expect(row?.textContent).toContain(note)
+    else expect(row?.textContent).not.toContain(note)
+  })
+
+  function mountCenter(id: string) {
+    authMockState.accessSnapshot ??= { isAdmin: false, permissions: ['attendance:approve'] }
+    const route = reactive({ query: { requestId: id, tab: 'pending' } })
+    app = createApp(AttendanceApprovalWorkspace)
+    app.provide(routeLocationKey, route as unknown as RouteLocationNormalizedLoaded)
+    app.mount(container!)
+    return route
+  }
+
+  it('opens a focused attendance approval request from approval center and exposes review actions', async () => {
+    mountCenter('request-focused')
     await flushUi(12)
 
     expect(vi.mocked(apiFetch).mock.calls.some(call =>
-      String(call[0]).endsWith('/api/attendance/requests/request-focused'),
+      String(call[0]).endsWith(`/api/attendance/requests/request-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`),
     )).toBe(true)
 
-    const focusedItem = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-focused"]')
-    expect(focusedItem).toBeTruthy()
-    expect(focusedItem?.dataset.attendanceRequestFocused).toBe('true')
-    expect(focusedItem?.textContent).toContain('Opened from Approval Center')
+    const focusedItem = container!.querySelector('article')
     expect(focusedItem?.textContent).toContain('Time correction')
     expect(focusedItem?.textContent).toContain('Approval-center pending item')
     expect(focusedItem?.textContent).toContain('Approve')
@@ -1922,12 +2508,221 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
 
     expect(vi.mocked(apiFetch).mock.calls.some(call =>
-      String(call[0]).endsWith('/api/attendance/requests/request-missing'),
+      String(call[0]).endsWith(`/api/attendance/requests/request-missing?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`),
     )).toBe(true)
 
     expect(container!.textContent).toContain('Focused request is no longer available.')
     expect(container!.textContent).toContain('Family medical appointment')
     expect(container!.querySelector('[data-attendance-request-focused="true"]')).toBeNull()
+  })
+
+  // The approval center is off by default; the workbench keeps its own approve / reject / cancel
+  // actions. Organizations on the canonical write boundary refuse an unidentified command with
+  // 422 W4C0_OPERATION_ID_REQUIRED; the workbench then resends it with an operation id and the
+  // version read from the request detail.
+  function negotiatedWrites(pathPart: string, base: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) {
+    const bodies: Array<Record<string, unknown>> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes(pathPart) && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        bodies.push(body)
+        if (!body.operationId) {
+          return jsonResponse(422, { ok: false, error: { code: 'W4C0_OPERATION_ID_REQUIRED', message: 'W4C0_OPERATION_ID_REQUIRED' } })
+        }
+      }
+      return base(input as RequestInfo, init)
+    })
+    return bodies
+  }
+
+  it('shows approve/reject for a pending request owned by someone else in the workbench while the approval center is off', async () => {
+    const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes('/api/attendance/requests?')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [{
+              id: 'request-foreign-pending',
+              work_date: '2026-04-15',
+              request_type: 'leave',
+              requested_in_at: '2026-04-15T09:00:00+08:00',
+              requested_out_at: '2026-04-15T18:00:00+08:00',
+              reason: 'Foreign owner pending request',
+              status: 'pending',
+              user_id: 'other-admin-x',
+              metadata: {},
+            }],
+          },
+        })
+      }
+      if (url.includes('/api/attendance/requests/request-foreign-pending?')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            request: { id: 'request-foreign-pending', user_id: 'other-admin-x', status: 'pending' },
+            approvalCursor: { version: 2, node: 'attendance_request_step_0' },
+          },
+        })
+      }
+      if (url.includes('/api/attendance/requests/request-foreign-pending/approve')) {
+        return jsonResponse(200, { ok: true, data: { requestId: 'request-foreign-pending', status: 'approved' } })
+      }
+      return baseImpl(input, init)
+    })
+    const bodies = negotiatedWrites('/api/attendance/requests/request-foreign-pending/approve', vi.mocked(apiFetch).getMockImplementation()!)
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-foreign-pending"]')
+    expect(row).toBeTruthy()
+    expect(row?.textContent).toContain('Approve')
+    expect(row?.textContent).toContain('Reject')
+    expect(row?.textContent).not.toContain('Open in approval center')
+
+    const approveButton = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(candidate => candidate.textContent?.trim() === 'Approve')
+    expect(approveButton).toBeTruthy()
+    approveButton!.click()
+    await flushUi(12)
+
+    expect(bodies).toEqual([
+      {},
+      {
+        expectedApprovalVersion: 2,
+        expectedApprovalNode: 'attendance_request_step_0',
+        operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      },
+    ])
+  })
+
+  // The unidentified approve is refused with W4C0_OPERATION_ID_REQUIRED. The missing-default
+  // 422 is the identified command that follows, once the detail cursor is on the body.
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy when final approve fails while the approval center is off (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    try {
+      useLocale().setLocale(locale)
+      const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/api/attendance/requests?')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: {
+              items: [{
+                id: 'request-foreign-pending',
+                work_date: '2026-04-15',
+                request_type: 'leave',
+                requested_in_at: '2026-04-15T09:00:00+08:00',
+                requested_out_at: '2026-04-15T18:00:00+08:00',
+                reason: 'Foreign owner pending request',
+                status: 'pending',
+                user_id: 'other-admin-x',
+                metadata: {},
+              }],
+            },
+          })
+        }
+        if (url.includes('/api/attendance/requests/request-foreign-pending?')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: {
+              request: { id: 'request-foreign-pending', user_id: 'other-admin-x', status: 'pending' },
+              approvalCursor: { version: 2, node: 'attendance_request_step_0' },
+            },
+          })
+        }
+        if (url.includes('/api/attendance/requests/request-foreign-pending/approve')) {
+          return jsonResponse(422, {
+            ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+          })
+        }
+        return baseImpl(input, init)
+      })
+      negotiatedWrites('/api/attendance/requests/request-foreign-pending/approve', vi.mocked(apiFetch).getMockImplementation()!)
+
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-foreign-pending"]')
+      expect(row).toBeTruthy()
+      const approveLabel = locale === 'zh-CN' ? '批准' : 'Approve'
+      const approveButton = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
+        .find(candidate => candidate.textContent?.trim() === approveLabel)
+      expect(approveButton).toBeTruthy()
+      approveButton!.click()
+      await flushUi(12)
+      // A single flushUi(12) returns with the status block still unmounted. Four more
+      // cycles paint the live banner (measured: 0 blocks after 12, copy present after 16).
+      await flushUi(4)
+      expectMissingDefaultRuleBanner(container!, locale)
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block')
+      expect(banner, 'expected status banner').toBeTruthy()
+      expect(banner!.textContent).not.toContain(locale === 'zh-CN' ? '重载申请' : 'Reload requests')
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
+  it('opens a focused approval request in the workbench while the approval center is off and exposes review actions', async () => {
+    app = createApp(AttendanceView, {
+      mode: 'overview',
+      initialSectionId: 'attendance-overview-requests',
+      initialRequestId: 'request-focused',
+    })
+    app.mount(container!)
+    await flushUi(12)
+
+    expect(vi.mocked(apiFetch).mock.calls.some(call =>
+      String(call[0]).endsWith(`/api/attendance/requests/request-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`),
+    )).toBe(true)
+
+    const focusedItem = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-focused"]')
+    expect(focusedItem).toBeTruthy()
+    expect(focusedItem?.dataset.attendanceRequestFocused).toBe('true')
+    expect(focusedItem?.textContent).toContain('Opened from Approval Center')
+    expect(focusedItem?.textContent).toContain('Time correction')
+    expect(focusedItem?.textContent).toContain('Approval-center pending item')
+    expect(focusedItem?.textContent).toContain('Approve')
+    expect(focusedItem?.textContent).toContain('Reject')
+
+    findButton(container!, 'Approve').click()
+    await flushUi(12)
+
+    const approveCalls = vi.mocked(apiFetch).mock.calls.filter(call =>
+      String(call[0]).includes('/api/attendance/requests/request-focused/approve'))
+    expect(approveCalls).toHaveLength(1)
+    expect(approveCalls[0][1]?.method).toBe('POST')
+  })
+
+  it('cancels an own pending request in the workbench with an operation id when required', async () => {
+    const bodies = negotiatedWrites('/api/attendance/requests/request-pending/cancel', vi.mocked(apiFetch).getMockImplementation()!)
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-pending"]')
+    expect(row).toBeTruthy()
+    const cancel = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(candidate => candidate.textContent?.trim() === 'Cancel')
+    expect(cancel).toBeTruthy()
+    cancel!.click()
+    await flushUi(12)
+
+    expect(bodies).toEqual([
+      {},
+      {
+        expectedSnapshotVersion: 0,
+        expectedSnapshotFingerprint: '0'.repeat(64),
+        operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      },
+    ])
   })
 
   // 撤销锁增补 P-11 (a): a cancel round's todo item links to the ORIGINAL leave with the same deep link
@@ -1938,7 +2733,7 @@ describe('Attendance self-service dashboard', () => {
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : (input as Request).url
-      if (url.endsWith('/api/attendance/requests/request-leave-focused')) {
+      if (url.endsWith(`/api/attendance/requests/request-leave-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
         return jsonResponse(200, {
           ok: true,
           data: {
@@ -1975,23 +2770,12 @@ describe('Attendance self-service dashboard', () => {
       return baseImpl(input, init)
     })
 
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-leave-focused',
-    })
-    app.mount(container!)
+    mountCenter('request-leave-focused')
     await flushUi(16)
-
-    const tools = container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')
-    expect(tools?.open).toBe(true)
-    const rows = container!.querySelectorAll<HTMLElement>('.attendance__request-list [data-attendance-request-id]')
-    expect(rows[0]?.dataset.attendanceRequestId).toBe('request-leave-focused')
-    expect(rows[0]?.dataset.attendanceRequestFocused).toBe('true')
     expect(vi.mocked(apiFetch).mock.calls.some(call =>
       String(call[0]).endsWith('/api/attendance/requests/request-leave-focused/cancel-round'),
     )).toBe(true)
-    const block = rows[0]!.querySelector<HTMLElement>('[data-attendance-cancel-round="request-leave-focused"]')
+    const block = container!.querySelector<HTMLElement>('[data-attendance-cancel-round="request-leave-focused"]')
     expect(block).toBeTruthy()
     expect(block!.querySelector('[data-cancel-round-status]')?.textContent).toBe('Cancellation pending approval')
   })
@@ -2003,7 +2787,7 @@ describe('Attendance self-service dashboard', () => {
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : (input as Request).url
-      if (url.endsWith('/api/attendance/cancel-rounds/pending')) {
+      if (url.endsWith(`/api/attendance/cancel-rounds/pending?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
         return jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
       }
       return baseImpl(input, init)
@@ -2014,7 +2798,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(16)
 
     const pendingReads = vi.mocked(apiFetch).mock.calls.filter(call =>
-      String(call[0]).endsWith('/api/attendance/cancel-rounds/pending'))
+      String(call[0]).endsWith(`/api/attendance/cancel-rounds/pending?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`))
     expect(pendingReads).toHaveLength(1)
     expect(container!.querySelector('[data-attendance-request-tools]')).toBeTruthy()
     expect(container!.querySelector('[data-cancel-round-pending]')).toBeNull()
@@ -2030,7 +2814,7 @@ describe('Attendance self-service dashboard', () => {
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : (input as Request).url
-      if (url.endsWith('/api/attendance/cancel-rounds/pending')) {
+      if (url.endsWith(`/api/attendance/cancel-rounds/pending?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
         return jsonResponse(200, {
           ok: true,
           data: {
@@ -2049,7 +2833,7 @@ describe('Attendance self-service dashboard', () => {
           },
         })
       }
-      if (url.endsWith('/api/attendance/requests/request-leave-focused')) {
+      if (url.endsWith(`/api/attendance/requests/request-leave-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
         return jsonResponse(200, {
           ok: true,
           data: {
@@ -2067,12 +2851,7 @@ describe('Attendance self-service dashboard', () => {
       return baseImpl(input, init)
     })
 
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-leave-focused',
-    })
-    app.mount(container!)
+    mountCenter('request-leave-focused')
     await flushUi(16)
 
     const card = container!.querySelector<HTMLElement>('[data-cancel-round-pending]')
@@ -2080,9 +2859,6 @@ describe('Attendance self-service dashboard', () => {
     const marked = [...card!.querySelectorAll<HTMLElement>('[data-cancel-round-pending-focused="true"]')]
     expect(marked.map(row => row.dataset.cancelRoundPendingItem)).toEqual(['request-leave-focused'])
     expect(marked[0]!.querySelector('[data-cancel-round-pending-approve]')).toBeTruthy()
-    // the request tools still open on the focused leave (the page's own deep-link landing is kept) …
-    expect(container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')?.open).toBe(true)
-    // … and the last thing scrolled into view is the approver row
     const scroll = vi.mocked(HTMLElement.prototype.scrollIntoView)
     expect(scroll.mock.instances.at(-1)).toBe(marked[0])
   })
@@ -2095,7 +2871,7 @@ describe('Attendance self-service dashboard', () => {
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : (input as Request).url
-      if (url.endsWith('/api/attendance/cancel-rounds/pending')) {
+      if (url.endsWith(`/api/attendance/cancel-rounds/pending?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
         return jsonResponse(200, {
           ok: true,
           data: {
@@ -2110,7 +2886,7 @@ describe('Attendance self-service dashboard', () => {
           },
         })
       }
-      if (url.endsWith('/api/attendance/requests/request-leave-focused')) {
+      if (url.endsWith(`/api/attendance/requests/request-leave-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`)) {
         return jsonResponse(200, {
           ok: true,
           data: {
@@ -2128,75 +2904,44 @@ describe('Attendance self-service dashboard', () => {
       return baseImpl(input, init)
     })
 
-    const routeProps = reactive({ mode: 'overview', initialSectionId: '', initialRequestId: 'request-leave-focused' })
-    app = createApp({ render: () => h(AttendanceView, { ...routeProps }) })
-    app.mount(container!)
+    const route = mountCenter('request-leave-focused')
     await flushUi(16)
-
     const scroll = vi.mocked(HTMLElement.prototype.scrollIntoView)
     const markedRow = () => container!.querySelector<HTMLElement>(
       '[data-cancel-round-pending] [data-cancel-round-pending-focused="true"]',
     )
     expect(markedRow()?.dataset.cancelRoundPendingItem).toBe('request-leave-focused')
-    // no section yet ⇒ the page has not scrolled; the approver row is the last thing brought into view
     expect(scroll.mock.instances.at(-1)).toBe(markedRow())
-    // `requestId` alone already opened the request tools at mount; collapse them through their own summary
-    // so that seeing them open again below proves the page's deep-link pass really re-ran on `section`.
-    const requestTools = container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')!
-    expect(requestTools.open).toBe(true)
-    requestTools.querySelector<HTMLElement>('summary')!.click()
-    await flushUi()
-    expect(requestTools.open).toBe(false)
-    const callsBefore = scroll.mock.calls.length
-
-    routeProps.initialSectionId = 'attendance-overview-requests'
+    route.query.requestId = 'request-not-in-approver-list'
     await flushUi(16)
-
-    expect(container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')?.open).toBe(true)
-    const sectionScrolls = scroll.mock.calls.slice(callsBefore)
-      .filter(call => (call[0] as ScrollIntoViewOptions | undefined)?.block === 'start')
-    expect(sectionScrolls).toEqual([])
-    expect(scroll.mock.instances.at(-1)).toBe(markedRow())
-
-    // control: a deep link to a leave that is NOT in the approver list gets the page's own section scroll
-    const toolsCallsBefore = scroll.mock.calls.length
-    routeProps.initialRequestId = 'request-not-in-approver-list'
-    await flushUi(16)
-    const tools = container!.querySelector<HTMLElement>('[data-attendance-request-tools]')
-    const laterSectionScrolls = scroll.mock.calls.slice(toolsCallsBefore)
-      .filter(call => (call[0] as ScrollIntoViewOptions | undefined)?.block === 'start')
-    expect(laterSectionScrolls.length).toBeGreaterThan(0)
-    expect(scroll.mock.instances.at(-1)).toBe(tools)
+    expect(markedRow()).toBeNull()
   })
 
   it('keeps focused attendance rejection comment required before calling the API', async () => {
-    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValueOnce('').mockReturnValueOnce('Need evidence')
-
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-focused',
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (url, options) => {
+      if (String(url).includes('/request-focused/reject') && !JSON.parse(String(options?.body)).operationId) {
+        return jsonResponse(422, { error: { code: 'W4C0_OPERATION_ID_REQUIRED' } })
+      }
+      return original(url, options)
     })
-    app.mount(container!)
-    await flushUi(12)
-
+    mountCenter('request-focused')
+    await flushUi(16)
+    expect(findButton(container!, 'Reject').disabled).toBe(true)
+    const field = container!.querySelector('textarea')!
+    field.value = 'Need evidence'
+    field.dispatchEvent(new Event('input'))
+    await flushUi()
     findButton(container!, 'Reject').click()
-    await flushUi(4)
-
-    expect(vi.mocked(apiFetch).mock.calls.some(call =>
+    await flushUi(16)
+    const rejectCall = vi.mocked(apiFetch).mock.calls.filter(call =>
       String(call[0]).includes('/api/attendance/requests/request-focused/reject'),
-    )).toBe(false)
-    expect(container!.textContent).toContain('Rejection reason is required.')
-
-    findButton(container!, 'Reject').click()
-    await flushUi(12)
-
-    const rejectCall = vi.mocked(apiFetch).mock.calls.find(call =>
-      String(call[0]).includes('/api/attendance/requests/request-focused/reject'),
-    )
+    ).at(-1)
     expect(rejectCall).toBeTruthy()
-    expect(JSON.parse(String(rejectCall?.[1]?.body ?? '{}'))).toEqual({ comment: 'Need evidence' })
-    promptSpy.mockRestore()
+    expect(JSON.parse(String(rejectCall?.[1]?.body ?? '{}'))).toEqual({
+      comment: 'Need evidence', operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      expectedApprovalVersion: 4, expectedApprovalNode: 'attendance_request_step_0',
+    })
   })
 
   it('prefills the request form from quick actions without leaving overview', async () => {
@@ -2245,10 +2990,10 @@ describe('Attendance self-service dashboard', () => {
     await flushUi()
 
     expect(vi.mocked(apiFetch).mock.calls.some(call =>
-      String(call[0]) === '/api/attendance/leave-types?isActive=true'
+      String(call[0]) === '/api/attendance/leave-types?orgId=default&isActive=true'
     )).toBe(true)
     expect(vi.mocked(apiFetch).mock.calls.some(call =>
-      String(call[0]) === '/api/attendance/overtime-rules?isActive=true'
+      String(call[0]) === '/api/attendance/overtime-rules?orgId=default&isActive=true'
     )).toBe(true)
 
     const requestType = container!.querySelector<HTMLSelectElement>('#attendance-request-type')
@@ -2386,13 +3131,16 @@ describe('Attendance self-service dashboard', () => {
     reason!.dispatchEvent(new Event('input', { bubbles: true }))
 
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
+    // The first and only create request already carries the operation id.
     expect(createBodies).toEqual([
       {
         requesterAssignmentId: 'assignment-a',
+        orgId: 'default',
         counterpartyAssignmentId: 'assignment-b',
         reason: 'Need to swap with evening shift',
+        operationId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
       },
     ])
     const genericRequestPosts = vi.mocked(apiFetch).mock.calls.filter(([url, init]) =>
@@ -2442,7 +3190,49 @@ describe('Attendance self-service dashboard', () => {
     expect(rejectCalls).toEqual(['/api/attendance/shift-swap-requests/swap-request-1/reject'])
   })
 
-  it('lets the requester cancel a pending shift-swap request through the dedicated route', async () => {
+  it('lets the requester cancel a pending shift-swap request through the dedicated route while the approval center is off', async () => {
+    authMockState.currentUserId = 'swap-user-a'
+    const { cancelCalls } = installShiftSwapSelfServiceMock({ actorUserId: 'swap-user-a' })
+    const bodies: Array<Record<string, unknown>> = []
+    const swapImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.endsWith('/api/attendance/shift-swap-requests/swap-request-1/cancel') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        bodies.push(body)
+        if (!body.operationId) {
+          return jsonResponse(422, { ok: false, error: { code: 'W4C0_OPERATION_ID_REQUIRED', message: 'W4C0_OPERATION_ID_REQUIRED' } })
+        }
+      }
+      return swapImpl(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const shiftSwapSection = container!.querySelector<HTMLElement>('[data-shift-swap-requests]')
+    expect(shiftSwapSection).toBeTruthy()
+    expect(shiftSwapSection!.textContent).toContain('Cancel')
+    expect(shiftSwapSection!.textContent).not.toContain('Open in approval center')
+    expect(shiftSwapSection!.textContent).not.toContain('Accept swap')
+    expect(shiftSwapSection!.textContent).not.toContain('Reject swap')
+
+    const cancel = Array.from(shiftSwapSection!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === 'Cancel')
+    expect(cancel).toBeTruthy()
+    cancel!.click()
+    await flushUi(12)
+
+    expect(cancelCalls).toEqual(['/api/attendance/shift-swap-requests/swap-request-1/cancel'])
+    expect(bodies).toEqual([
+      {},
+      expect.objectContaining({ operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) }),
+    ])
+    expect(Object.keys(bodies[1]).sort()).toEqual(['expectedSnapshotFingerprint', 'expectedSnapshotVersion', 'operationId'])
+  })
+
+  it('links the requester to the center to withdraw a pending shift swap', async () => {
+    handlingMode.enabled = true
     authMockState.currentUserId = 'swap-user-a'
     const { cancelCalls } = installShiftSwapSelfServiceMock({ actorUserId: 'swap-user-a' })
     app = createApp(AttendanceView, { mode: 'overview' })
@@ -2451,17 +3241,10 @@ describe('Attendance self-service dashboard', () => {
 
     const shiftSwapSection = container!.querySelector<HTMLElement>('[data-shift-swap-requests]')
     expect(shiftSwapSection).toBeTruthy()
-    expect(shiftSwapSection!.textContent).toContain('Cancel')
+    expect(shiftSwapSection!.textContent).toContain('Open in approval center')
     expect(shiftSwapSection!.textContent).not.toContain('Accept swap')
     expect(shiftSwapSection!.textContent).not.toContain('Reject swap')
-
-    const cancel = Array.from(shiftSwapSection!.querySelectorAll<HTMLButtonElement>('button'))
-      .find(button => button.textContent?.trim() === 'Cancel')
-    expect(cancel).toBeTruthy()
-    cancel!.click()
-    await flushUi(4)
-
-    expect(cancelCalls).toEqual(['/api/attendance/shift-swap-requests/swap-request-1/cancel'])
+    expect(cancelCalls).toEqual([])
   })
 
   it('explains zero-data onboarding when no attendance records exist yet', async () => {
@@ -2540,6 +3323,39 @@ describe('Attendance self-service dashboard', () => {
     expect(pageText).toContain('Retry refresh')
   })
 
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy on punch (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/punch')) {
+          expect((init as RequestInit | undefined)?.method).toBe('POST')
+          return jsonResponse(422, {
+            ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+          })
+        }
+        if (!defaultImpl) return jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
+        return defaultImpl(input, init)
+      })
+
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+
+      findButton(container!, locale === 'zh-CN' ? '下班打卡' : 'Check Out').click()
+      await flushUi(4)
+      expectMissingDefaultRuleBanner(container!, locale)
+      expect(container!.querySelector('.attendance__status-block')?.textContent).not.toContain(
+        locale === 'zh-CN' ? '重试刷新' : 'Retry refresh',
+      )
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
   // PR2 review fix (Codex Blocking #1): the personal calendar must read a
   // userId committed at Refresh-time, NOT the live v-model value of the
   // targetUserId input. This test types into the input without refreshing
@@ -2584,15 +3400,15 @@ describe('Attendance self-service dashboard', () => {
     await flushUi()
 
     // Anomaly quick action = per-anomaly "Create request" button → prefill only, no POST.
-    findButton(container!, 'Create request').click()
-    await flushUi(3)
+    findAnomalyCreateRequestButton(container!).click()
+    await flushUi(12)
     expect(container!.querySelector<HTMLSelectElement>('#attendance-request-type')?.value).toBe('missed_check_in')
     expect(requestPostCount()).toBe(0)
 
     const listGetsBefore = requestListGetCount()
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('Makeup-punch quota for this cycle has been used.')
@@ -2613,9 +3429,10 @@ describe('Attendance self-service dashboard', () => {
     setFormValue(container!, '#attendance-request-type', 'missed_check_in')
     await flushUi(2)
     setFormValue(container!, '#attendance-request-work-date', '2026-04-01')
+    await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-01T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('This work date is outside the allowed makeup-punch window.')
@@ -2632,9 +3449,10 @@ describe('Attendance self-service dashboard', () => {
     setFormValue(container!, '#attendance-request-type', 'missed_check_in')
     await flushUi(2)
     setFormValue(container!, '#attendance-request-work-date', '2026-05-01')
+    await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-05-01T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('Future work dates cannot be submitted for makeup punch.')
@@ -2648,11 +3466,11 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    findButton(container!, 'Create request').click()
-    await flushUi(3)
+    findAnomalyCreateRequestButton(container!).click()
+    await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('The selected date/type is not eligible under the current makeup-punch policy.')
@@ -2671,9 +3489,10 @@ describe('Attendance self-service dashboard', () => {
     setFormValue(container!, '#attendance-request-type', 'missed_check_in')
     await flushUi(2)
     setFormValue(container!, '#attendance-request-work-date', '2026-04-13')
+    await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-13T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('A reason is required by the makeup-punch policy.')
@@ -2698,9 +3517,10 @@ describe('Attendance self-service dashboard', () => {
     const attachments = container!.querySelectorAll('#attendance-request-attachment')
     expect(attachments).toHaveLength(1) // no duplicate DOM id
     setFormValue(container!, '#attendance-request-work-date', '2026-04-13')
+    await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-13T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const afterReject = container!.textContent ?? ''
     expect(afterReject).toContain('An attachment is required by the makeup-punch policy.')
@@ -2713,7 +3533,7 @@ describe('Attendance self-service dashboard', () => {
     // Fill the attachment URL and retry → succeeds and carries attachmentUrl.
     setFormValue(container!, '#attendance-request-attachment', 'https://example.com/proof.png')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     expect(createBodies).toHaveLength(2)
     expect(createBodies[1].attachmentUrl).toBe('https://example.com/proof.png')
@@ -2736,7 +3556,7 @@ describe('Attendance self-service dashboard', () => {
     expect(requestTools.open).toBe(false)
 
     container!.querySelector<HTMLButtonElement>('[data-selfservice-action="missing-punch"]')!.click()
-    await flushUi(3)
+    await flushUi(12)
 
     const card = container!.querySelector<HTMLElement>('[data-attendance-makeup-request-card]')
     expect(card).toBeTruthy()
@@ -2759,8 +3579,10 @@ describe('Attendance self-service dashboard', () => {
     expect(createBodies).toEqual([
       {
         workDate: '2026-04-15',
+        orgId: 'default',
         requestType: 'missed_check_in',
-        requestedInAt: '2026-04-15T09:00',
+        requestedInAt: '2026-04-15T01:00:00.000Z',
+        expectedTimezoneContextFingerprint: 'c'.repeat(64),
         leaveTypeId: 'leave-annual',
         overtimeRuleId: 'ot-default',
       },
@@ -2773,15 +3595,19 @@ describe('Attendance self-service dashboard', () => {
     expect(createBodies).toEqual([
       {
         workDate: '2026-04-15',
+        orgId: 'default',
         requestType: 'missed_check_in',
-        requestedInAt: '2026-04-15T09:00',
+        requestedInAt: '2026-04-15T01:00:00.000Z',
+        expectedTimezoneContextFingerprint: 'c'.repeat(64),
         leaveTypeId: 'leave-annual',
         overtimeRuleId: 'ot-default',
       },
       {
         workDate: '2026-04-15',
+        orgId: 'default',
         requestType: 'missed_check_in',
-        requestedInAt: '2026-04-15T09:00',
+        requestedInAt: '2026-04-15T01:00:00.000Z',
+        expectedTimezoneContextFingerprint: 'c'.repeat(64),
         leaveTypeId: 'leave-annual',
         overtimeRuleId: 'ot-default',
         attachmentUrl: 'https://example.com/proof.png',
@@ -2812,7 +3638,7 @@ describe('Attendance self-service dashboard', () => {
     expect(requestPostCount()).toBe(1)
     expect(createBodies).toHaveLength(1)
     expect(createBodies[0].requestType).toBe('missed_check_in')
-    expect(createBodies[0].requestedInAt).toBe('2026-04-15T09:00')
+    expect(createBodies[0].requestedInAt).toBe('2026-04-15T01:00:00.000Z')
     expect(createBodies[0].workDate).toBe('2026-04-15')
     await vi.waitFor(() => expect(container!.querySelector('[data-attendance-makeup-request-card]')).toBeNull())
   })
@@ -2852,7 +3678,7 @@ describe('Attendance self-service dashboard', () => {
     expect(requestPostCount()).toBe(1)
     expect(createBodies).toHaveLength(1)
     expect(createBodies[0].requestType).toBe('missed_check_in')
-    expect(createBodies[0].requestedInAt).toBe('2026-04-15T09:00')
+    expect(createBodies[0].requestedInAt).toBe('2026-04-15T01:00:00.000Z')
   })
 
   it('MP-5 no settings leak: the employee MP-5 flow makes no GET /api/attendance/settings', async () => {
@@ -2861,11 +3687,11 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    findButton(container!, 'Create request').click()
+    findAnomalyCreateRequestButton(container!).click()
     await flushUi(3)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     container!.querySelector<HTMLButtonElement>('[data-selfservice-action="missing-punch"]')!.click()
     await flushUi(3)
 
@@ -2878,11 +3704,11 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    findButton(container!, 'Create request').click()
-    await flushUi(3)
+    findAnomalyCreateRequestButton(container!).click()
+    await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Makeup-punch quota for this cycle has been used.')
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
@@ -2901,11 +3727,11 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    findButton(container!, 'Create request').click()
+    findAnomalyCreateRequestButton(container!).click()
     await flushUi(3)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Makeup-punch quota for this cycle has been used.')
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
@@ -2922,11 +3748,11 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    findButton(container!, 'Create request').click()
-    await flushUi(3)
+    findAnomalyCreateRequestButton(container!).click()
+    await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
     setFormValue(container!, '#attendance-request-type', 'time_correction')
@@ -2969,6 +3795,232 @@ describe('Attendance self-service dashboard', () => {
     expect(container!.querySelector('[data-attendance-overview-greeting]')?.textContent).toContain('2026-04-16')
   })
 
+  it.each([false, true])('#5986: historical filters keep accurate self today status (complete=%s)', async (complete) => {
+    authMockState.sessionOrgId = 'session-org-b'
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/attendance/records') {
+        const dedicated = url.searchParams.get('pageSize') === '1'
+        const date = dedicated ? '2026-04-15' : '2026-04-01'
+        return jsonResponse(200, { ok: true, data: { items: [{
+          id: dedicated ? 'self-today' : 'other-history', work_date: date,
+          first_in_at: `${date}T09:18:00+08:00`,
+          last_out_at: complete || !dedicated ? `${date}T17:42:00+08:00` : null,
+          work_minutes: complete || !dedicated ? 444 : 0, status: 'normal',
+          workday_context: { timezone: 'Asia/Shanghai' },
+        }], total: 1 } })
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi(16)
+    vi.mocked(apiFetch).mockClear()
+    setFormValue(container!, '#attendance-from-date', '2026-04-01')
+    setFormValue(container!, '#attendance-to-date', '2026-04-02')
+    setFormValue(container!, '#attendance-org-id', 'history-org-other')
+    setFormValue(container!, 'input[name="targetUserId"]', 'history-user-other')
+    // The existing org filter watcher refreshes immediately; count this explicit refresh only.
+    await flushUi(16)
+    vi.mocked(apiFetch).mockClear()
+    findButton(container!, 'Refresh').click()
+    await flushUi(16)
+    const status = container!.querySelector('.attendance-ew__clock-status')?.textContent
+    expect(status).toContain(complete ? 'Clocked out' : 'Clocked in')
+    expect(status).not.toContain('Not clocked in yet')
+    expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')?.textContent).toContain('09:18')
+    expect(container!.querySelector<HTMLInputElement>('#attendance-from-date')?.value).toBe('2026-04-01')
+    expect(container!.querySelector<HTMLInputElement>('#attendance-to-date')?.value).toBe('2026-04-02')
+    const todayCalls = vi.mocked(apiFetch).mock.calls.map(([input]) => new URL(String(input), 'http://localhost'))
+      .filter(url => url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1')
+    expect(todayCalls).toHaveLength(1)
+    expect(Object.fromEntries(todayCalls[0].searchParams)).toEqual({
+      from: '2026-04-15', to: '2026-04-15', page: '1', pageSize: '1', orgId: 'session-org-b',
+    })
+  })
+
+  it('#5986: failed self today read stays unknown and can be retried', async () => {
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    let failToday = true
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1') {
+        return failToday
+          ? jsonResponse(503, { ok: false, error: { code: 'UNAVAILABLE' } })
+          : jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+    setFormValue(container!, '#attendance-from-date', '2026-04-01')
+    setFormValue(container!, '#attendance-to-date', '2026-04-02')
+    findButton(container!, 'Refresh').click()
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Unable to load today')
+    expect(container!.querySelector('[data-attendance-hero-next="true"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')).toBeNull()
+    expect(container!.querySelector('[data-selfservice-card="status"]')?.textContent).not.toContain('No attendance record for today yet.')
+    expect(findButton(container!, 'Check In').disabled).toBe(false)
+    failToday = false
+    findButton(container!, 'Refresh').click()
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Not clocked in yet')
+  })
+
+  it('#5986: workbench history response cannot replace a fresh midnight self read', async () => {
+    vi.setSystemTime(new Date('2026-04-15T15:59:58Z'))
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    let holdHistory = false
+    let releaseHistory!: () => void
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1') {
+        return jsonResponse(200, { ok: true, data: { items: [{
+          id: 'fresh-next-day', work_date: '2026-04-16', first_in_at: '2026-04-16T00:00:00+08:00', last_out_at: null,
+          work_minutes: 0, status: 'partial', workday_context: { timezone: 'Asia/Shanghai' },
+        }], total: 1 } })
+      }
+      if (holdHistory && url.pathname === '/api/attendance/records') {
+        const response = await baseMock(input, init)
+        return new Promise<Response>(resolve => { releaseHistory = () => resolve(response) })
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, {
+      mode: 'overview', initialSectionId: 'attendance-overview-requests', initialRequestId: 'request-focused',
+    })
+    app.mount(container!)
+    await flushUi(16)
+    setFormValue(container!, '#attendance-to-date', '2026-04-16')
+    holdHistory = true
+    findButton(container!, 'Refresh').click()
+    await flushUi(48)
+    expect(releaseHistory).toBeTypeOf('function')
+    expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).endsWith('/api/attendance/requests/request-focused/approve'))).toBe(false)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked in')
+    releaseHistory()
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked in')
+  })
+
+  it('#5986: late refresh completion cannot replace a fresh midnight read with pre-midnight history', async () => {
+    vi.setSystemTime(new Date('2026-04-15T15:59:58Z'))
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    let holdSummary = false
+    let releaseSummary!: () => void
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (holdSummary && url.pathname === '/api/attendance/summary') {
+        const response = await baseMock(input, init)
+        return new Promise<Response>(resolve => { releaseSummary = () => resolve(response) })
+      }
+      if (url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1') {
+        return jsonResponse(200, { ok: true, data: { items: [{
+          id: 'fresh-next-day', work_date: '2026-04-16', first_in_at: '2026-04-16T00:00:00+08:00', last_out_at: null,
+          work_minutes: 0, status: 'partial', workday_context: { timezone: 'Asia/Shanghai' },
+        }], total: 1 } })
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi(16)
+    setFormValue(container!, '#attendance-to-date', '2026-04-16')
+    holdSummary = true
+    findButton(container!, 'Refresh').click()
+    await flushUi(16)
+    expect(releaseSummary).toBeTypeOf('function')
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked in')
+    releaseSummary()
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked in')
+  })
+
+  it('#5986: midnight invalidates an in-flight yesterday read and drops its late response', async () => {
+    vi.setSystemTime(new Date('2026-04-15T15:59:58Z'))
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    const pending = new Map<string, (response: Response) => void>()
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1') {
+        return new Promise<Response>(resolve => pending.set(url.searchParams.get('from')!, resolve))
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked out')
+    setFormValue(container!, '#attendance-from-date', '2026-04-01')
+    setFormValue(container!, '#attendance-to-date', '2026-04-02')
+    findButton(container!, 'Refresh').click()
+    await flushUi(16)
+    expect(pending.has('2026-04-15')).toBe(true)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Loading today')
+    expect(container!.querySelector('[data-attendance-hero-next="true"]')).toBeNull()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushUi(16)
+    expect(pending.has('2026-04-16')).toBe(true)
+    expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')).toBeNull()
+    pending.get('2026-04-16')!(jsonResponse(200, { ok: true, data: { items: [{
+      id: 'next-day', work_date: '2026-04-16', first_in_at: '2026-04-16T00:00:00+08:00', last_out_at: null,
+      work_minutes: 0, status: 'partial', workday_context: { timezone: 'Asia/Shanghai' },
+    }], total: 1 } }))
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked in')
+    pending.get('2026-04-15')!(jsonResponse(200, { ok: true, data: { items: [], total: 0 } }))
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked in')
+    expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')?.textContent).toContain('00:00')
+    expect(container!.querySelector('[data-attendance-hero-cta="check_out"]')?.getAttribute('data-attendance-hero-next')).toBe('true')
+  })
+
+  it('#5986: malformed current timezone context leaves today unknown without guessing or querying a day', async () => {
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/api/attendance/rules/me')) {
+        const clock = rulesClockFixture()
+        return jsonResponse(200, { ok: true, data: {
+          ...clock,
+          attendanceTimeContext: { ...clock.attendanceTimeContext, effectiveTimezone: 'Mars/Olympus' },
+          runtimeRule: { timezone: 'Asia/Shanghai' },
+        } })
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi(16)
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('rule timezone unavailable')
+    expect(container!.querySelector('[data-attendance-hero-next="true"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')).toBeNull()
+    expect(vi.mocked(apiFetch).mock.calls.filter(([input]) => String(input).includes('/api/attendance/records?')
+      && new URL(String(input), 'http://localhost').searchParams.get('pageSize') === '1')).toHaveLength(0)
+  })
+
+  it('#5986: an open page stops treating the completed row as today after rule-zone midnight', async () => {
+    vi.setSystemTime(new Date('2026-04-15T15:59:59Z'))
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked out')
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushUi()
+    expect(container!.querySelector('[data-attendance-overview-greeting]')?.textContent).toContain('2026-04-16')
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Not clocked in yet')
+    expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')).toBeNull()
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+    await flushUi()
+    expect(container!.querySelector<HTMLInputElement>('#attendance-request-work-date')?.value).toBe('2026-04-16')
+  })
+
   it('UI-P0 does not guess a browser timezone when the rule timezone is unavailable', async () => {
     vi.mocked(apiFetch).mockImplementation(async () =>
       jsonResponse(200, { ok: true, data: { items: [], summary: null } }))
@@ -2976,7 +4028,7 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    expect(container!.querySelector('[data-testid="attendance-hero-time"]')?.textContent).toBe('--:--:--')
+    expect(container!.querySelector('[data-testid="attendance-hero-time"]')?.textContent).toBe('Server time unavailable')
     expect(container!.textContent).toContain('Rule timezone unavailable')
   })
 
@@ -3024,43 +4076,179 @@ describe('Attendance self-service dashboard', () => {
     expect(warning!.textContent).toContain('18m / 18m')
   })
 
-  it('UI-P1: the latest completed record preserves both timeline nodes when today has no row', async () => {
-    const apiFetchMock = vi.mocked(apiFetch)
-    const baseImpl = apiFetchMock.getMockImplementation()!
-    apiFetchMock.mockImplementation(async (input: unknown, init?: unknown) => {
-      const url = String(input)
-      if (url.includes('/api/attendance/records?')) {
-        return jsonResponse(200, {
-          ok: true,
-          data: {
-            items: [{
-              id: 'record-yesterday',
-              work_date: '2026-04-14',
-              first_in_at: '2026-04-14T09:00:00+08:00',
-              last_out_at: '2026-04-14T18:06:00+08:00',
-              work_minutes: 486,
-              late_minutes: 0,
-              early_leave_minutes: 0,
-              status: 'adjusted',
-              meta: {},
-              workday_context: { timezone: 'Asia/Shanghai' },
-            }],
-            total: 1,
-          },
-        })
-      }
-      return baseImpl(input as never, init as never)
+  it('UI-P1 / #5986: no today row does not present yesterday\'s completed pair as today', async () => {
+    installHistoricalOnlyRecords({
+      id: 'record-yesterday',
+      work_date: '2026-04-14',
+      first_in_at: '2026-04-14T09:00:00+08:00',
+      last_out_at: '2026-04-14T18:06:00+08:00',
+      work_minutes: 486,
+      late_minutes: 0,
+      early_leave_minutes: 0,
+      status: 'adjusted',
+      meta: {},
+      workday_context: { timezone: 'Asia/Shanghai' },
     })
 
     app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
     await flushUi()
 
-    const timeline = container!.querySelector('[data-testid="attendance-hero-timeline"]')
-    expect(timeline).toBeTruthy()
-    expect(timeline!.textContent).toContain('09:00')
-    expect(timeline!.textContent).toContain('18:06')
-    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked out')
+    const hero = container!.querySelector('[data-testid="attendance-hero-punch"]')
+    expect(hero?.textContent).toContain('Not clocked in yet')
+    expect(hero?.textContent).not.toContain('Clocked out')
+    expect(hero?.textContent).not.toContain('09:00')
+    expect(hero?.textContent).not.toContain('18:06')
+    expect(container!.querySelector('[data-testid="attendance-hero-timeline"]')).toBeNull()
+    expect(container!.querySelector('[data-attendance-clock-state]')?.getAttribute('data-attendance-clock-state')).toBe('check_in')
+    expect(container!.querySelector('[data-attendance-hero-cta="check_in"]')?.getAttribute('data-attendance-hero-next')).toBe('true')
+    expect(container!.querySelector('[data-attendance-hero-cta="check_out"]')?.getAttribute('data-attendance-hero-next')).toBeNull()
+    expect(container!.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('No attendance record for today yet.')
+  })
+
+  it('#5986: yesterday missing checkout stays off today\'s punch emphasis and in the anomaly todo', async () => {
+    installHistoricalOnlyRecords({
+      id: 'record-yesterday',
+      work_date: '2026-04-14',
+      first_in_at: '2026-04-14T09:00:00+08:00',
+      last_out_at: null,
+      work_minutes: 0,
+      late_minutes: 0,
+      early_leave_minutes: 0,
+      status: 'partial',
+      meta: {},
+      workday_context: { timezone: 'Asia/Shanghai' },
+    }, [{
+      ...DEFAULT_OVERVIEW_ANOMALY,
+      recordId: 'record-yesterday',
+      workDate: '2026-04-14',
+      status: 'partial',
+      firstInAt: '2026-04-14T09:00:00+08:00',
+      lastOutAt: null,
+      suggestedRequestType: 'missed_check_out',
+      state: 'open',
+    }])
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Not clocked in yet')
+    expect(container!.querySelector('[data-attendance-clock-state]')?.getAttribute('data-attendance-clock-state')).toBe('check_in')
+    expect(container!.querySelector('[data-attendance-hero-cta="check_out"]')?.getAttribute('data-attendance-hero-next')).toBeNull()
+    expect(container!.querySelector('[data-attendance-overview-attention]')?.getAttribute('data-attendance-overview-attention-key')).toBe('anomaly')
+  })
+
+  it('#5990: leave and overtime drafts use today when no today attendance row exists', async () => {
+    installHistoricalOnlyRecords({
+      id: 'record-yesterday',
+      work_date: '2026-04-14',
+      first_in_at: '2026-04-14T09:00:00+08:00',
+      last_out_at: '2026-04-14T18:06:00+08:00',
+      work_minutes: 486,
+      late_minutes: 0,
+      early_leave_minutes: 0,
+      status: 'adjusted',
+      meta: {},
+      workday_context: { timezone: 'Asia/Shanghai' },
+    }, [])
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+    await flushUi(3)
+
+    expect(container!.querySelector<HTMLInputElement>('#attendance-request-work-date')?.value).toBe('2026-04-15')
+    const preset = container!.querySelector<HTMLButtonElement>('[data-leave-card-preset="full_day"]')
+    expect(preset?.disabled).toBe(false)
+    preset!.click()
+    await flushUi(2)
+    expect(container!.querySelector<HTMLInputElement>('[data-leave-card-start]')?.value.startsWith('2026-04-15T')).toBe(true)
+    expect(container!.querySelector<HTMLInputElement>('[data-leave-card-end]')?.value.startsWith('2026-04-15T')).toBe(true)
+
+    container!.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!.click()
+    await flushUi(8)
+    expect(latestRequestPostBody()?.workDate).toBe('2026-04-15')
+
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="overtime"]')!.click()
+    await flushUi(3)
+    expect(container!.querySelector<HTMLInputElement>('#attendance-request-work-date')?.value).toBe('2026-04-15')
+    setFormValue(container!, '[data-overtime-card-start]', '2026-04-15T18:00')
+    setFormValue(container!, '[data-overtime-card-end]', '2026-04-15T20:00')
+    container!.querySelector<HTMLButtonElement>('[data-overtime-card-submit]')!.click()
+    await flushUi(8)
+    expect(latestRequestPostBody()?.workDate).toBe('2026-04-15')
+    expect(latestRequestPostBody()?.requestedInAt).toBe('2026-04-15T01:00:00.000Z')
+  })
+
+  it('#5990: makeup without a qualifying anomaly falls back to today, not the historical work_date', async () => {
+    installHistoricalOnlyRecords({
+      id: 'record-yesterday',
+      work_date: '2026-04-14',
+      first_in_at: '2026-04-14T09:00:00+08:00',
+      last_out_at: '2026-04-14T18:06:00+08:00',
+      work_minutes: 486,
+      late_minutes: 0,
+      early_leave_minutes: 0,
+      status: 'adjusted',
+      meta: {},
+      workday_context: { timezone: 'Asia/Shanghai' },
+    }, [{
+      ...DEFAULT_OVERVIEW_ANOMALY,
+      state: 'pending',
+      workDate: '2026-04-14',
+      suggestedRequestType: 'missed_check_out',
+    }])
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="missing-punch"]')!.click()
+    await flushUi(3)
+    expect(container!.querySelector<HTMLInputElement>('#attendance-request-work-date')?.value).toBe('2026-04-15')
+  })
+
+  it('#5990: makeup with a qualifying anomaly still uses that anomaly work date', async () => {
+    installHistoricalOnlyRecords({
+      id: 'record-yesterday',
+      work_date: '2026-04-14',
+      first_in_at: '2026-04-14T09:00:00+08:00',
+      last_out_at: null,
+      work_minutes: 0,
+      late_minutes: 0,
+      early_leave_minutes: 0,
+      status: 'partial',
+      meta: {},
+      workday_context: { timezone: 'Asia/Shanghai' },
+    }, [{
+      ...DEFAULT_OVERVIEW_ANOMALY,
+      recordId: 'record-yesterday',
+      workDate: '2026-04-14',
+      state: 'open',
+      suggestedRequestType: 'missed_check_out',
+    }])
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="missing-punch"]')!.click()
+    await flushUi(3)
+    expect(container!.querySelector<HTMLInputElement>('#attendance-request-work-date')?.value).toBe('2026-04-14')
+  })
+
+  it('#5990: default history to-date includes rule-timezone today across a browser-day boundary', async () => {
+    vi.setSystemTime(new Date('2026-04-15T16:30:00.000Z'))
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi(16)
+
+    expect(container!.querySelector<HTMLInputElement>('input[name="toDate"]')?.value).toBe('2026-04-16')
+    const fromValue = container!.querySelector<HTMLInputElement>('input[name="fromDate"]')?.value ?? ''
+    expect(fromValue <= '2026-04-16').toBe(true)
   })
 
   it('UI-P1 768px targets exist: stat-card container class + filter fields (selector-preservation guard)', async () => {
@@ -3305,11 +4493,14 @@ describe('Attendance self-service dashboard', () => {
     card!.querySelector<HTMLButtonElement>('[data-shift-swap-card-submit]')!.click()
     await flushUi(4)
 
+    // The first and only create request already carries the operation id.
     expect(createBodies).toEqual([
       {
         requesterAssignmentId: 'assignment-a',
+        orgId: 'default',
         counterpartyAssignmentId: 'assignment-b',
         reason: 'Need to swap with evening shift',
+        operationId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
       },
     ])
     const genericRequestPosts = vi.mocked(apiFetch).mock.calls.filter(([url, init]) =>
@@ -3348,9 +4539,11 @@ describe('Attendance self-service dashboard', () => {
     expect(createBodies).toEqual([
       {
         workDate: '2026-04-15',
+        orgId: 'default',
         requestType: 'overtime',
-        requestedInAt: '2026-04-15T18:00',
-        requestedOutAt: '2026-04-15T20:30',
+        requestedInAt: '2026-04-15T10:00:00.000Z',
+        expectedTimezoneContextFingerprint: 'c'.repeat(64),
+        requestedOutAt: '2026-04-15T12:30:00.000Z',
         reason: '项目赶工',
         overtimeRuleId: 'ot-default',
         minutes: 150,

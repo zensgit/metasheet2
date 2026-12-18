@@ -71,6 +71,12 @@ const pgMocks = vi.hoisted(() => {
         && (!namespaces || namespaces.includes(scope.namespace)))
 
     if (/WITH RECURSIVE/i.test(s)) return { rows: [{ allowed: true }], rowCount: 1 }
+    if (/SELECT EXISTS \(/i.test(s) && /AS configured/i.test(s)) {
+      const adminUserId = String(params[0] ?? '')
+      const namespaces = Array.isArray(params[1]) ? (params[1] as unknown[]).map((namespace) => String(namespace)) : []
+      const configured = db.scopes.some((scope) => scope.adminUserId === adminUserId && namespaces.includes(scope.namespace))
+      return { rows: [{ configured }], rowCount: 1 }
+    }
     if (/^SELECT id FROM roles WHERE id = \$1 FOR SHARE$/i.test(s)) {
       const roleId = String(params[0])
       return db.roles.has(roleId) ? { rows: [{ id: roleId }], rowCount: 1 } : { rows: [], rowCount: 0 }
@@ -127,7 +133,7 @@ const pgMocks = vi.hoisted(() => {
       }))
       return { rows, rowCount: rows.length }
     }
-    if (/^SELECT role_id FROM user_roles WHERE user_id = \$1/i.test(s)) {
+    if (/^SELECT role_id(?:, assignment_source)? FROM user_roles WHERE user_id = \$1/i.test(s)) {
       const rows = Array.from(rolesOf(String(params[0]))).sort().map((role_id) => ({ role_id }))
       return { rows, rowCount: rows.length }
     }
@@ -159,6 +165,26 @@ const pgMocks = vi.hoisted(() => {
   }
 })
 
+vi.mock('../../src/integration/db/connection-pool', async () => {
+  const db = await import('../../src/db/pg')
+  return { poolManager: { get: () => ({
+    getInternalPool: () => null,
+    query: db.query,
+    transaction: async (work: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) => db.transaction(async client => {
+      let parent: Awaited<ReturnType<typeof client.query>> | undefined
+      return work({ query: async (sql, params) => {
+        if (/SET TRANSACTION|current_setting|set_config|pg_advisory/.test(sql)) return { rows: [] }
+        if (sql === 'SELECT id::text AS id FROM roles WHERE id = $1::text FOR SHARE') {
+          parent = await client.query('SELECT id FROM roles WHERE id = $1 FOR SHARE', params)
+          return parent
+        }
+        if (sql === 'SELECT id FROM roles WHERE id = $1 FOR SHARE' && parent) return parent
+        return client.query(sql, params)
+      } })
+    }),
+  }) } }
+})
+
 vi.mock('../../src/db/pg', () => ({
   query: pgMocks.query,
   transaction: pgMocks.transaction,
@@ -176,6 +202,7 @@ import {
   type RoleAssignmentScope,
 } from '../../src/rbac/role-assignment'
 import { Logger } from '../../src/core/logger'
+import { matchesPermission } from '../../src/auth/permission-match'
 
 const ROLE_ROUTE = '/api/admin/role-delegation/users/:userId/roles/:action(assign|unassign)'
 const ADMISSION_ROUTE = '/api/admin/role-delegation/users/:userId/namespaces/:namespace/admission'
@@ -186,10 +213,11 @@ const PLATFORM_ASSIGN_ROUTE = '/api/admin/users/:userId/roles/assign'
 const PLATFORM_ADMIN = 'platform-admin-1'
 const TARGET = 'target-user-1'
 
-function profile(id: string) {
+function profile(id: string, role = 'user') {
   return {
     id, email: `${id}@example.test`, username: null, name: id, mobile: null, employeeNo: null, department: null,
-    position: null, hireDate: null, role: 'user', is_active: true, is_admin: false, last_login_at: null,
+    position: null, hireDate: null, role, is_active: true, is_admin: false, last_login_at: null,
+    activation_status: 'activated', deleted_at: null, purged_at: null,
     created_at: 'now', updated_at: 'now',
   }
 }
@@ -243,7 +271,7 @@ const userRoleWrites = () => db.seen.filter((entry) => /(INSERT INTO|DELETE FROM
 const auditCalls = () => auditMocks.auditLog.mock.calls.map(([entry]) => entry as Record<string, any>)
 
 beforeEach(() => {
-  db.users = new Map([[TARGET, profile(TARGET)], [PLATFORM_ADMIN, profile(PLATFORM_ADMIN)]])
+  db.users = new Map([[TARGET, profile(TARGET)], [PLATFORM_ADMIN, profile(PLATFORM_ADMIN, 'admin')]])
   db.userRoles = new Map()
   db.roles = new Map([
     ['attendance_admin', ['attendance:admin', 'attendance:read']],
@@ -574,6 +602,27 @@ describe('R5 — the delegate is never offered what the route refuses', () => {
     }
   })
 
+  it('platform admin: a membership whose role row is gone is not offered for revoke (the route answers it 404), on both the access read and the write response', async () => {
+    // No user_roles -> roles FK on the migrated schema, so such memberships are a normal state.
+    db.userRoles.set(TARGET, new Set(['attendance_employee', 'stock-prep_admin', 'ghost_role']))
+    expect(db.roles.has('ghost_role')).toBe(false)
+
+    const access = await call('get', ACCESS_ROUTE, { actor: PLATFORM_ADMIN, params: { userId: TARGET } })
+    expect(access.statusCode).toBe(200)
+    expect(access.body.data.roles).toContain('ghost_role')
+    expect(access.body.data.delegableRoles).toEqual(['attendance_employee', 'stock-prep_admin'])
+
+    // The route really refuses that revoke — the list agrees with it.
+    const revoke = await call('post', ROLE_ROUTE, { actor: PLATFORM_ADMIN, params: { userId: TARGET, action: 'unassign' }, body: { roleId: 'ghost_role' } })
+    expect({ status: revoke.statusCode, code: revoke.body?.error?.code }).toEqual({ status: 404, code: 'ROLE_NOT_FOUND' })
+
+    // The write response carries the same cut.
+    const write = await call('post', ROLE_ROUTE, { actor: PLATFORM_ADMIN, params: { userId: TARGET, action: 'unassign' }, body: { roleId: 'attendance_employee' } })
+    expect(write.statusCode).toBe(200)
+    expect(write.body.data.roles).toContain('ghost_role')
+    expect(write.body.data.delegableRoles).toEqual(['stock-prep_admin'])
+  })
+
   it('POSITIVE CONTROL — a platform admin still sees the whole catalog, main-admin roles included', async () => {
     const res = await call('get', ACCESS_ROUTE, { actor: PLATFORM_ADMIN, params: { userId: TARGET } })
 
@@ -764,10 +813,50 @@ describe('R7 — admin power via codes: a role carrying an admin-level code of i
       expect({ code, adminLevel: isAdminLevelPermissionCode(code) }).toEqual({ code, adminLevel: true })
     }
     // Domain actions are not wildcards in any access matcher (`manage` is approval-templates',
-    // `all` is a wildcard only in the demo metrics middleware).
-    for (const code of ['attendance:read', 'attendance:approve', 'attendance:manage', 'attendance:all', 'stock-prep:pull', 'attendance', 'attendance:', ':admin', '', 'attendance:administer', 'attendance:Admin']) {
+    // `all` is a wildcard only in the demo metrics middleware). Case variants are NOT here: the
+    // predicate folds case (see the normalisation leg below).
+    for (const code of ['attendance:read', 'attendance:approve', 'attendance:manage', 'attendance:all', 'stock-prep:pull', 'attendance', 'attendance:', ':admin', '', 'attendance:administer', 'Attendance:Read']) {
       expect({ code, adminLevel: isAdminLevelPermissionCode(code) }).toEqual({ code, adminLevel: false })
     }
+  })
+
+  it('NORMALISATION — the predicate covers every case/whitespace variant of an admin-level code, and every code the matcher treats as admin-level', () => {
+    // How codes travel: the role editor TRIMS on write and keeps case (routes/roles.ts
+    // normalizePermissionCodes); rbacGuard and permission-match TRIM and compare case-sensitively.
+    // So a stored ` stock-prep:admin ` is `stock-prep:admin` to the guard (must be admin-level), and
+    // `Attendance:Admin` grants nothing today but is folded to admin-level anyway (an over-refusal,
+    // never an admission, and the editor's former case-folded gate is preserved).
+    const canonical = ['attendance:admin', 'stock-prep:admin', 'attendance:*', '*:*', 'admin:all', 'admin:users']
+    for (const code of canonical) {
+      const [resource, action] = code.split(':')
+      const variants = [
+        code,
+        ` ${code} `,
+        `\t${code}\n`,
+        code.toUpperCase(),
+        `${resource.charAt(0).toUpperCase()}${resource.slice(1)}:${action.charAt(0).toUpperCase()}${action.slice(1)}`,
+        `${resource} : ${action}`,
+      ]
+      for (const variant of variants) {
+        expect({ variant, adminLevel: isAdminLevelPermissionCode(variant) }).toEqual({ variant, adminLevel: true })
+      }
+    }
+    // Superset of the access matcher: any code that, held alone, admits an action it does not
+    // name (the admin/wildcard power) must be admin-level here — over the variants above too.
+    const corpus = [
+      ...canonical, ...canonical.map((code) => ` ${code} `),
+      'attendance:read', 'attendance:write', 'attendance:approve', 'attendance:manage', 'Attendance:Admin', ' ATTENDANCE:* ',
+    ]
+    let matcherAdminCodes = 0
+    for (const code of corpus) {
+      const resource = code.trim().split(':')[0]
+      const grantsUnnamedAction = matchesPermission([code], `${resource}:zz-unnamed-probe`)
+      if (!grantsUnnamedAction) continue
+      matcherAdminCodes += 1
+      expect({ code, adminLevel: isAdminLevelPermissionCode(code) }).toEqual({ code, adminLevel: true })
+    }
+    // Floor: the matcher really does treat some of the corpus as admin-level (the loop is not vacuous).
+    expect(matcherAdminCodes).toBeGreaterThanOrEqual(8)
   })
 
   it.each([
@@ -910,7 +999,8 @@ describe('R8 — the write boundary refuses by itself under the delegated `names
     const exec = executor()
     const result = await assignUserRoles({ userIds: [TARGET], roleId: 'attendance_employee', scope: delegated, executor: exec })
     expect(result.affectedUserIds).toEqual([TARGET])
-    expect(exec.seen.map((sql) => sql.split(' ').slice(0, 3).join(' '))).toEqual(['SELECT id FROM', 'SELECT permission_code FROM', 'INSERT INTO user_roles'])
+    // D21 (Y5a): the subject authorization version bump sits between the code read and the write.
+    expect(exec.seen.map((sql) => sql.split(' ').slice(0, 3).join(' '))).toEqual(['SELECT id FROM', 'SELECT permission_code FROM', 'INSERT INTO subject_authorization_versions', 'INSERT INTO user_roles'])
   })
 
   it('POSITIVE CONTROL — the platform arms skip the code review: a platform admin through the attendance router appoints attendance_admin', async () => {

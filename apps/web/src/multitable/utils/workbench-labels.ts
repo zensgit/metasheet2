@@ -15,6 +15,9 @@ export type WorkbenchLabelKey =
   | 'conflict.fieldFallback'
   // §3.1 conflict banner
   | 'conflict.title' | 'conflict.reload' | 'conflict.retry' | 'conflict.dismiss'
+  | 'viewLoad.denied' | 'viewLoad.failed' | 'viewLoad.staleRows' | 'viewLoad.retry'
+  | 'access.sharedTitle'
+  | 'access.sharedMessage'
   // §3.2 toolbar
   | 'toolbar.commentInbox' | 'toolbar.fields' | 'toolbar.access' | 'toolbar.views'
   | 'toolbar.workflow' | 'toolbar.automations' | 'toolbar.templates'
@@ -32,11 +35,15 @@ export type WorkbenchLabelKey =
   | 'kbd.recordPrev' | 'kbd.recordNext'
   // §3.5 static (non-interpolated) toast subset
   | 'toast.recordCreateBlocked' | 'toast.recordEditBlocked' | 'toast.recordDeleteBlocked'
+  // R68 (#6454 judge note): status note + toast when /context reports `recordCreateBlockedByLock`
+  | 'notice.recordCreateBlockedByLock'
+  // 备料分批拉取第一期 step 3: reason on the disabled export buttons + toast when /context reports `gridExportClosure`
+  | 'notice.gridExportClosed'
   | 'toast.datesUpdated' | 'toast.hierarchyUpdated' | 'toast.recordDeleted' | 'toast.recordDuplicated'
   | 'toast.recordLocked' | 'toast.recordUnlocked' | 'toast.recordLockFailed'
   | 'toast.loadedLatest' | 'toast.changeReapplied' | 'toast.recordUpdated' | 'toast.viewInHistory'
   | 'toast.commentUpdated' | 'toast.commentAdded'
-  | 'toast.commentResolved' | 'toast.commentDeleted' | 'toast.linkedRecordsUpdated'
+  | 'toast.commentResolved' | 'toast.commentDeleted' | 'toast.linkedRecordsUpdated' | 'toast.pickerSaveSessionChanged'
   | 'toast.viewSettingsSaved'
   // T3E-1 template-library fallback/toast residuals
   | 'toast.templateInstallBlocked' | 'toast.templateRefreshFailed'
@@ -83,6 +90,11 @@ export type WorkbenchLabelKey =
   | 'confirm.discardContextChanges' | 'confirm.discardRecordChanges'
   // #5813: the header Comments button ends an in-progress comment edit (see onToggleComments).
   | 'confirm.discardCommentEdit'
+  // Customer feedback 2026-10-27: the drawer's 复制 asks first; /context `recordDuplicateBlocked` reason.
+  | 'confirm.duplicateRecord' | 'notice.recordDuplicateBlocked'
+  // R-66: PLM rows of a stock-preparation template sheet cannot be deleted (rowActions.deleteBlockedReason) and a
+  // deleted one cannot be restored while its key is live / unresolvable (trash restoreBlocked).
+  | 'notice.plmRowDeleteBlocked' | 'notice.plmRowRestoreBlocked' | 'notice.plmKeyColumnMissing'
   | 'confirm.pageLeaveBusy' | 'confirm.pageLeaveDirty'
   // B1-S1 D0-A: default confirm copy for a side-effecting button run (used when
   // the button's own confirm.message is blank).
@@ -103,9 +115,12 @@ export type WorkbenchLabelKey =
   | 'saveTpl.open' | 'saveTpl.title' | 'saveTpl.hint'
   | 'saveTpl.nameLabel' | 'saveTpl.fieldsLabel' | 'saveTpl.selectAll' | 'saveTpl.selectNone'
   | 'saveTpl.shareLabel' | 'saveTpl.shareHint'
+  | 'saveTpl.batchLabel' | 'saveTpl.batchHint' | 'saveTpl.batchLoading' | 'saveTpl.batchSavedNote'
+  | 'saveTpl.errorBatchWorkflow' | 'saveTpl.errorBatchUnread'
   | 'saveTpl.submit' | 'saveTpl.saving' | 'saveTpl.cancel' | 'saveTpl.close'
   | 'saveTpl.errorNoName' | 'saveTpl.errorNoFields' | 'saveTpl.failed'
   | 'saveTpl.successTitle' | 'saveTpl.warningsTitle' | 'saveTpl.openCenter'
+  | 'batchSetup.denied'
   // A10 phase 1(客户反馈 2026-09-24 #8):对话框说清楚存的是哪张表/哪些视图,
   // 且成功后给一句「装出来是什么」的说明。
   | 'saveTpl.viewsLabel' | 'saveTpl.viewsNote' | 'saveTpl.installNote'
@@ -119,6 +134,15 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'conflict.reload': { en: 'Reload latest', zh: '重新加载最新' },
   'conflict.retry': { en: 'Retry change', zh: '重试本次修改' },
   'conflict.dismiss': { en: 'Dismiss', zh: '忽略' },
+  'viewLoad.denied': { en: 'You do not have permission to view this view.', zh: '你没有权限查看此视图。' },
+  'viewLoad.failed': { en: 'This view could not be loaded.', zh: '此视图加载失败。' },
+  'viewLoad.staleRows': { en: 'The rows shown are from the last successful load.', zh: '当前显示的是上次成功加载的数据。' },
+  'viewLoad.retry': { en: 'Retry', zh: '重试' },
+  'access.sharedTitle': { en: 'Shared sheet access', zh: '共享数据表权限' },
+  'access.sharedMessage': {
+    en: 'This sheet is available through a direct sheet share, not just your workspace role.',
+    zh: '您可以通过直接共享访问此数据表，权限不只取决于您的工作区角色。',
+  },
 
   'toolbar.commentInbox': { en: 'Comment Inbox', zh: '评论收件箱' },
   'toolbar.fields': { en: 'Fields', zh: '字段' },
@@ -159,6 +183,15 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'kbd.recordPrev': { en: 'Previous record (inspector open)', zh: '上一条记录（检查器打开时）' },
   'kbd.recordNext': { en: 'Next record (inspector open)', zh: '下一条记录（检查器打开时）' },
 
+  'notice.recordCreateBlockedByLock': {
+    en: 'Required columns on this sheet are maintained by PLM, so rows cannot be added by hand.',
+    zh: '此表的必填列由 PLM 维护，不能手工加行。',
+  },
+  // The zh text is the server's MULTITABLE_GRID_EXPORT_CLOSED copy verbatim (multitable/sheet-grid-export-closure.ts).
+  'notice.gridExportClosed': {
+    en: 'This is a pilot stock-preparation sheet: generic export (whole sheet, selected rows, CSV, Excel) is closed. Use the project material export for a formal hand-off; printing and copying a selection are not a hand-off basis.',
+    zh: '这是试点备料表，通用导出（整表、选中行、CSV、Excel）已关闭。正式交接请用「项目物料导出」；打印和复制选区不能作为交接依据。',
+  },
   'toast.recordCreateBlocked': {
     en: 'Record creation is not allowed in this view.',
     zh: '当前视图不允许创建记录。',
@@ -174,7 +207,32 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.datesUpdated': { en: 'Dates updated', zh: '日期已更新' },
   'toast.hierarchyUpdated': { en: 'Hierarchy updated', zh: '层级已更新' },
   'toast.recordDeleted': { en: 'Record deleted', zh: '记录已删除' },
-  'toast.recordDuplicated': { en: 'Record duplicated', zh: '记录已复制' },
+  // Customer feedback 2026-10-27: 「记录已复制」 read as "copied to the clipboard"; the record is already added.
+  'toast.recordDuplicated': { en: 'Added 1 duplicated record', zh: '已新增 1 条复制的记录' },
+  'confirm.duplicateRecord': {
+    en: 'Add a new record to this sheet with the same content as this row? (This does not copy to the clipboard.)',
+    zh: '将在本表新增一条与此行内容相同的记录（不是复制到剪贴板），确定吗？',
+  },
+  // The zh text is the server's RECORD_DUPLICATE_REFUSED_PLUGIN_MAINTAINED_SHEET copy verbatim
+  // (core-backend multitable/record-duplicate-guard.ts).
+  'notice.recordDuplicateBlocked': {
+    en: 'Rows on this sheet are maintained by the stock-preparation plugin (PLM pull) and cannot be duplicated.',
+    zh: '这张表的行由备料插件（PLM 拉取）维护，不能复制为新行。',
+  },
+  // R-66: the zh texts are the server's RECORD_DELETE_REFUSED_PLM_ROW / RECORD_RESTORE_REFUSED_PLM_KEY_ACTIVE /
+  // key_column_missing copy verbatim (core-backend multitable/plm-row-delete-guard.ts).
+  'notice.plmRowDeleteBlocked': {
+    en: 'This row is maintained by the stock-preparation plugin (PLM pull) and cannot be deleted; handle it in PLM and pull again.',
+    zh: '这一行由备料插件（PLM 拉取）维护，不能删除；请在 PLM 里处理后重新拉取。',
+  },
+  'notice.plmRowRestoreBlocked': {
+    en: 'A live row with the same unique key already exists, so this deleted PLM row cannot be restored (two rows with one key would hold the pull).',
+    zh: '表里已有同一唯一键的有效行，这条已删除的 PLM 行不能恢复（恢复会造成同键两行，拉取会被卡住）。',
+  },
+  'notice.plmKeyColumnMissing': {
+    en: 'This sheet is maintained by the stock-preparation plugin, but its unique-key column cannot be identified, so rows cannot be deleted or restored.',
+    zh: '这张表由备料插件维护，但识别不出唯一键列，为安全起见不能删除 / 恢复行。',
+  },
   'toast.recordLocked': { en: 'Record locked', zh: '记录已锁定' },
   'toast.recordUnlocked': { en: 'Record unlocked', zh: '记录已解锁' },
   'toast.recordLockFailed': { en: 'Failed to update record lock', zh: '更新锁定状态失败' },
@@ -186,6 +244,10 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.commentAdded': { en: 'Comment added', zh: '评论已添加' },
   'toast.commentResolved': { en: 'Comment resolved', zh: '评论已解决' },
   'toast.commentDeleted': { en: 'Comment deleted', zh: '评论已删除' },
+  'toast.pickerSaveSessionChanged': {
+    en: 'Refresh the current record to see whether your changes were saved.',
+    zh: '请刷新当前记录，确认刚才的修改是否已保存。',
+  },
   'toast.linkedRecordsUpdated': { en: 'Linked records updated', zh: '关联记录已更新' },
   'toast.viewSettingsSaved': { en: 'View settings saved', zh: '视图设置已保存' },
   'toast.templateInstallBlocked': {
@@ -392,6 +454,28 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
     en: 'Unchecked: only you can see this template.',
     zh: '不勾选时只有你自己看得见这个模板。',
   },
+  'saveTpl.batchLabel': { en: 'Include batch workflow settings', zh: '同时保存批次办理设置' },
+  'saveTpl.batchHint': {
+    en: 'Optional. Saves the batch workflow for review after install. It does not copy records, people, or permissions, and it does not run the workflow. Leave unchecked to save the table structure only.',
+    zh: '可选。把批次办理设置一并保存，安装后需要核对才能使用。不复制记录、人员或权限，也不会启动流程。不勾选则只保存表结构。',
+  },
+  'saveTpl.batchLoading': { en: 'Reading batch settings…', zh: '正在读取批次办理设置…' },
+  'saveTpl.batchSavedNote': {
+    en: 'Batch workflow settings were saved with this template. After install they still need review. This is not a copy of the whole application.',
+    zh: '批次办理设置已写入模板。安装后仍需核对，这不是整套应用的复制。',
+  },
+  'saveTpl.errorBatchWorkflow': {
+    en: 'Batch settings need a saved, published default workflow before they can be included.',
+    zh: '要保存批次办理设置，请先在自动化里保存一个已发布的常用流程。',
+  },
+  'saveTpl.errorBatchUnread': {
+    en: 'Could not read the current batch settings. Check automation access and try again.',
+    zh: '读不到当前的批次办理设置。请核对自动化权限后重试。',
+  },
+  'batchSetup.denied': {
+    en: 'This table has batch workflow settings waiting for review. You need automation management permission to open them. Ask someone with that permission to review the imported settings.',
+    zh: '这张表有待核对的批次办理设置。你没有自动化管理权限，无法打开设置。请让有权限的人核对导入的方案。',
+  },
   'saveTpl.submit': { en: 'Save as template', zh: '保存为模板' },
   'saveTpl.saving': { en: 'Saving...', zh: '正在保存...' },
   'saveTpl.cancel': { en: 'Cancel', zh: '取消' },
@@ -423,6 +507,18 @@ export function workbenchLabel(key: WorkbenchLabelKey, isZh: boolean): string {
 // N7(2026-09-26 对抗评审):bases 列表是异步加载的(loadBases() 在 onMounted 里跑),对话框在
 // 那次请求落地前打开时 baseName 会是空串——`来源：/ 订单`(空前缀 + 斜杠)比不写工作区名更难看、
 // 更像是坏了。工作区名未知时只显示数据表名,不留一个空的 "/" 前缀。
+export function saveTplBatchFields(names: string[], isZh: boolean, unavailableCount = 0): string {
+  const known = names.map((name) => name.trim()).filter((name) => name.length > 0)
+  const count = Number.isFinite(unavailableCount) && unavailableCount > 0 ? Math.floor(unavailableCount) : 0
+  const knownText = known.length === 0 ? '' : isZh
+    ? `批次办理设置引用了这些字段，请勾选后再保存：${known.join('、')}`
+    : `Batch settings use these fields. Select them before saving: ${known.join(', ')}`
+  const unavailableText = count === 0 ? '' : isZh
+    ? `有 ${count} 列已不可用。这些列不在当前表中，请先处理后再保存。`
+    : `${count} bound ${count === 1 ? 'column is' : 'columns are'} unavailable. ${count === 1 ? 'It is' : 'They are'} not on this table; resolve ${count === 1 ? 'it' : 'them'} before saving.`
+  return [knownText, unavailableText].filter(Boolean).join(' ')
+}
+
 export function saveTplSource(baseName: string, sheetName: string, isZh: boolean): string {
   const trimmedBase = baseName.trim()
   const trimmedSheet = sheetName.trim()

@@ -24,7 +24,7 @@ vi.mock('vue-router', async () => {
 })
 
 vi.mock('../src/composables/useLocale', () => ({
-  useLocale: () => ({ isZh: ref(false) }),
+  useLocale: () => ({ isZh: ref(true) }),
 }))
 
 vi.mock('../src/composables/useAuth', () => ({
@@ -107,8 +107,7 @@ function mountView(): HTMLDivElement {
 const refreshBtn = (root: HTMLElement) => root.querySelector('.mt-comment-inbox__refresh') as HTMLButtonElement
 const actionBtns = (root: HTMLElement) =>
   Array.from(root.querySelectorAll('.mt-comment-inbox__button')) as HTMLButtonElement[]
-const openBtn = (root: HTMLElement) =>
-  actionBtns(root).find((b) => b.textContent?.includes('Open')) as HTMLButtonElement
+const openBtn = (root: HTMLElement) => actionBtns(root)[0]
 // Positional: the second per-card action (labels cycle Mark read → Saving... → Read).
 const markReadBtn = (root: HTMLElement) => actionBtns(root)[1]
 
@@ -150,6 +149,7 @@ describe('MultitableCommentInboxView — MtButton migration (UI-P2-1c batch-1)',
     const root = mountView()
     await flushUi()
 
+    expect(openBtn(root).textContent).toContain('打开')
     openBtn(root).click()
     await flushUi()
 
@@ -181,7 +181,7 @@ describe('MultitableCommentInboxView — MtButton migration (UI-P2-1c batch-1)',
 
     expect(apiFetchMock).toHaveBeenCalledWith('/api/comments/c1/read', { method: 'POST' })
     await flushUi(12) // let the busy state (Saving...) clear after the post-mark refresh
-    expect(markReadBtn(root).textContent).toContain('Read')
+    expect(markReadBtn(root).textContent).toContain('已读')
     expect(markReadBtn(root).disabled).toBe(true) // !item.unread → disabled expression preserved
   })
 })

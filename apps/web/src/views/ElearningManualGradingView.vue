@@ -1,9 +1,32 @@
 <template>
-  <section class="grading-view" aria-labelledby="grading-view-title">
+  <ElearningSessionOrgStaleBanner
+    v-if="sessionOrgStale"
+    :is-zh="isZh"
+    @reload="reloadSessionOrgPage"
+  />
+  <section
+    class="grading-view"
+    aria-labelledby="grading-view-title"
+    :inert="sessionOrgStale || undefined"
+    :aria-hidden="sessionOrgStale || undefined"
+  >
     <header class="grading-view__header">
       <h1 id="grading-view-title">{{ elearningLabel('grading.title', isZh) }}</h1>
       <p>{{ elearningLabel('grading.subtitle', isZh) }}</p>
     </header>
+
+    <SessionOrgSwitcher
+      v-if="sessionOrgVisible"
+      :tr="sessionOrgText"
+      :orgs="sessionOrgIds"
+      :model-value="sessionOrgSelectedId"
+      :loading="sessionOrgLoading"
+      :switching="sessionOrgSwitching"
+      :disabled="loading"
+      :error-message="sessionOrgError"
+      :has-usable-claim="Boolean(sessionOrgCurrentId)"
+      @change="changeSessionOrg"
+    />
 
     <ElearningManualGradingAttempt
       v-if="selectedAttemptId"
@@ -49,7 +72,7 @@
         data-testid="elearning-grading-error"
         role="alert"
       >
-        {{ errorMessage }}
+        {{ explainOrgContext(errorMessage) }}
       </p>
       <template v-else>
         <p
@@ -89,7 +112,7 @@
               <td>{{ item.userId }}</td>
               <td>{{ item.examTitle }}</td>
               <td>{{ item.courseTitle }}</td>
-              <td>{{ item.submittedAt }}</td>
+              <td>{{ formatElearningDate(item.submittedAt, isZh) }}</td>
               <td>{{ elearningManualGradingProgressLabel(item.gradedQuestions, item.manualQuestions) }}</td>
               <td>
                 <button
@@ -134,6 +157,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useLocale } from '../composables/useLocale'
+import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
+import { useElearningSessionOrg } from '../composables/useElearningSessionOrg'
+import ElearningSessionOrgStaleBanner from './ElearningSessionOrgStaleBanner.vue'
 import { ElearningApiError } from '../services/elearning'
 import {
   listElearningManualGradingQueue,
@@ -145,9 +171,28 @@ import {
   elearningManualGradingErrorMessage,
   elearningManualGradingProgressLabel,
   elearningManualGradingQueuePageLabel,
+  formatElearningDate,
 } from './elearningLabels'
 
 const { isZh } = useLocale()
+const {
+  draft: draftSession,
+  visible: sessionOrgVisible,
+  orgs: sessionOrgIds,
+  selectedOrgId: sessionOrgSelectedId,
+  currentOrgId: sessionOrgCurrentId,
+  loading: sessionOrgLoading,
+  switching: sessionOrgSwitching,
+  errorMessage: sessionOrgError,
+  stale: sessionOrgStale,
+  changeSessionOrg,
+  reloadPage: reloadSessionOrgPage,
+  explainOrgContext,
+} = useElearningSessionOrg()
+
+function sessionOrgText(en: string, zh: string): string {
+  return isZh.value ? zh : en
+}
 
 const loading = ref(false)
 const closed = ref(false)
@@ -173,7 +218,8 @@ async function loadQueue(targetPage = page.value, preserveNotice = false): Promi
   errorMessage.value = ''
   if (!preserveNotice) reconciliationNotice.value = ''
   try {
-    const result = await listElearningManualGradingQueue(targetPage)
+    const result = await listElearningManualGradingQueue(targetPage, undefined, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (result.items.length === 0 && result.page > 1) {
       loading.value = false
       await loadQueue(result.page - 1)
@@ -183,6 +229,7 @@ async function loadQueue(targetPage = page.value, preserveNotice = false): Promi
     page.value = result.page
     hasMore.value = result.hasMore
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     items.value = []
     hasMore.value = false
     reconciliationNotice.value = ''
@@ -222,6 +269,7 @@ async function onConflict(detailError: string | null): Promise<void> {
     ? ''
     : elearningLabel('grading.conflictRefreshNotice', isZh.value)
   await loadQueue(1, detailError === null)
+  if (!draftSession.isCurrent()) return
   if (detailError && !errorMessage.value) {
     reconciliationNotice.value = ''
     errorMessage.value = detailError

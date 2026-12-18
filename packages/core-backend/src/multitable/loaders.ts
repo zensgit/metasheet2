@@ -1,3 +1,5 @@
+import { snapshotFieldRowForRecheck, type FieldRowRecheckSnapshot } from './field-row-write-guard'
+import { currentSheetMetadataEntry } from './stock-preparation-metadata-cache'
 import {
   normalizeJson,
   normalizeJsonArray,
@@ -80,6 +82,26 @@ export async function loadSheetRow(
   return sheet
 }
 
+export type SheetFieldRow = { id: string; name: string; type: string; property: unknown; order: number }
+
+export type SheetFieldDefinition = FieldRowRecheckSnapshot & { id: string }
+
+export function snapshotSheetFieldDefinition(row: SheetFieldRow): SheetFieldDefinition {
+  return { id: row.id, ...snapshotFieldRowForRecheck(row) }
+}
+
+export async function loadSheetFieldRows(
+  poolOrQuery: MultitableLoaderQueryFn | { query: MultitableLoaderQueryFn },
+  sheetId: string,
+): Promise<SheetFieldRow[]> {
+  const query = normalizeQueryArg(poolOrQuery)
+  const result = await query(
+    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
+    [sheetId],
+  )
+  return result.rows as SheetFieldRow[]
+}
+
 export async function loadFieldsForSheet(
   poolOrQuery: MultitableLoaderQueryFn | { query: MultitableLoaderQueryFn },
   sheetId: string,
@@ -88,12 +110,8 @@ export async function loadFieldsForSheet(
   const cached = cache?.get(sheetId)
   if (cached) return cached
 
-  const query = normalizeQueryArg(poolOrQuery)
-  const fieldRes = await query(
-    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
-    [sheetId],
-  )
-  const fields = (fieldRes.rows as any[]).map((f: any) => serializeFieldRow(f))
+  const rows = await loadSheetFieldRows(poolOrQuery, sheetId)
+  const fields = rows.map(serializeFieldRow)
   cache?.set(sheetId, fields)
   return fields
 }
@@ -103,10 +121,10 @@ export async function tryResolveView(
   viewId: string,
   cache: Map<string, MultitableViewConfig> = DEFAULT_VIEW_CACHE,
 ): Promise<MultitableViewConfig | null> {
-  const cached = cache.get(viewId)
-  if (cached) return cached
-
   const query = normalizeQueryArg(poolOrQuery)
+  const entry = await currentSheetMetadataEntry(query, cache.get(viewId)?.sheetId, cache, viewId)
+  if (entry.cached) return entry.cached
+
   const result = await query(
     'SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1',
     [viewId],
@@ -125,6 +143,6 @@ export async function tryResolveView(
     hiddenFieldIds: normalizeJsonArray(row.hidden_field_ids),
     config: normalizeJson(row.config),
   }
-  cache.set(viewId, view)
+  entry.store(view)
   return view
 }

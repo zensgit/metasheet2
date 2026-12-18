@@ -1,5 +1,5 @@
 /**
- * Tests for YjsSyncService's fresh-doc seed from meta_records.
+ * Tests for the first state of a record document: built from the committed record.
  *
  * This closes the P0 data-overwrite vector from the 2026-04-20 review
  * of PR #960: before the fix, opening an existing text cell for the
@@ -7,26 +7,17 @@
  * and the first user edit would overwrite the real value in meta_records
  * with whatever they typed on top of the empty state.
  *
- * The fix: when getOrCreateDoc runs and the persistence adapter returns
- * no state, call the injected recordSeed to load the record's current
- * data and seed the Y.Doc fields map with one Y.Text per string field.
+ * The record is read by the document store inside its open; the store here is the one kept in
+ * memory, and the committed record comes from a function the test supplies. A record that cannot be
+ * read, or does not exist, gives no document at all: an empty document would bring the overwrite back.
  */
 import { describe, it, expect, vi } from 'vitest'
 import * as Y from 'yjs'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
-
-function makePersistence(load: Uint8Array | null = null) {
-  return {
-    loadDoc: vi.fn().mockResolvedValue(load),
-    storeUpdate: vi.fn().mockResolvedValue(undefined),
-    storeSnapshot: vi.fn().mockResolvedValue(undefined),
-    compactDoc: vi.fn().mockResolvedValue(undefined),
-  }
-}
+import { YjsDocUnavailableError, YjsSyncService, encodeRecordSeed } from '../../src/collab/yjs-sync-service'
+import { seededMemoryStore } from '../helpers/yjs-memory-document-store'
 
 describe('YjsSyncService fresh-doc seed', () => {
   it('seeds Y.Text entries from meta_records.data when no Yjs state exists', async () => {
-    const persistence = makePersistence(null)
     const recordSeed = vi.fn().mockResolvedValue({
       fld_title: 'existing value',
       fld_name: 'alice',
@@ -35,7 +26,7 @@ describe('YjsSyncService fresh-doc seed', () => {
       fld_tags: ['a', 'b'], // multiSelect array → plain LWW value
       fld_empty: null, // null → not seeded
     })
-    const svc = new YjsSyncService(persistence as any, recordSeed)
+    const svc = new YjsSyncService(seededMemoryStore(recordSeed).store)
 
     const doc = await svc.getOrCreateDoc('rec_1')
 
@@ -62,70 +53,67 @@ describe('YjsSyncService fresh-doc seed', () => {
     await svc.destroy()
   })
 
-  it('does NOT seed if the persistence adapter returns existing state', async () => {
-    // Simulate existing Y.Doc with a different value in the snapshot.
-    const primer = new Y.Doc()
-    const primerFields = primer.getMap('fields')
-    const primerText = new Y.Text()
-    primerText.insert(0, 'persisted value')
-    primerFields.set('fld_title', primerText)
-    const persistedState = Y.encodeStateAsUpdate(primer)
-    primer.destroy()
+  it('does NOT rebuild from the record when a stored generation can be loaded as it is', async () => {
+    // A first service builds the document on version 1 and gives it up clean.
+    let data: Record<string, unknown> = { fld_title: 'persisted value' }
+    const { store, world } = seededMemoryStore(async () => data)
+    const first = new YjsSyncService(store)
+    await first.getOrCreateDoc('rec_1')
+    expect(await first.releaseDoc('rec_1')).toBe('released')
+    await first.destroy()
+    const generation = world.control.get('rec_1')!.epoch
 
-    const persistence = makePersistence(persistedState)
-    const recordSeed = vi.fn().mockResolvedValue({
-      fld_title: 'stale DB value',
-    })
-    const svc = new YjsSyncService(persistence as any, recordSeed)
-
+    // The record reads differently now but is still at the version the stored generation stands on.
+    data = { fld_title: 'stale DB value' }
+    const svc = new YjsSyncService(store)
     const doc = await svc.getOrCreateDoc('rec_1')
-
-    expect(recordSeed).not.toHaveBeenCalled()
 
     const title = doc.getMap('fields').get('fld_title') as Y.Text
     expect(title).toBeInstanceOf(Y.Text)
-    // Persisted Y.Doc wins — the record_seed's stale DB value would
-    // have silently reverted concurrent edits.
+    // The stored document wins — rebuilding from the record would silently revert what the
+    // document holds.
     expect(title.toString()).toBe('persisted value')
+    expect(world.control.get('rec_1')).toMatchObject({ epoch: generation, owner: svc.instanceId })
 
     await svc.destroy()
   })
 
-  it('seeding does NOT create a DB update row (origin=seed is filtered)', async () => {
-    const persistence = makePersistence(null)
-    const recordSeed = vi.fn().mockResolvedValue({ fld_title: 'v' })
-    const svc = new YjsSyncService(persistence as any, recordSeed)
+  it('the first state is stored as the confirmed base of its generation, not as an update', async () => {
+    const { store, world } = seededMemoryStore(async () => ({ fld_title: 'v' }))
+    const svc = new YjsSyncService(store)
 
     await svc.getOrCreateDoc('rec_seed')
 
-    // The persistence listener should skip origin='seed' so the seed
-    // stays in memory; it's only written to DB on the first compact()
-    // (e.g. after an actual user edit triggered a flush).
-    expect(persistence.storeUpdate).not.toHaveBeenCalled()
+    expect(world.updates).toEqual([])
+    expect(world.snapshots.get('rec_seed')).toMatchObject({ epoch: world.control.get('rec_seed')!.epoch, seq: 1 })
+    expect(world.control.get('rec_seed')).toMatchObject({ writtenSeq: 1, confirmedSeq: 1, baseVersion: 1, owner: svc.instanceId })
+    expect(world.log).toEqual(['open:rec_seed'])
 
     await svc.destroy()
   })
 
-  it('returning null from recordSeed leaves the Y.Doc empty (no crash)', async () => {
-    const persistence = makePersistence(null)
-    const recordSeed = vi.fn().mockResolvedValue(null)
-    const svc = new YjsSyncService(persistence as any, recordSeed)
+  it('a record that does not exist gives no document, and nothing is stored for it', async () => {
+    const { store, world } = seededMemoryStore(async () => null)
+    const svc = new YjsSyncService(store)
 
-    const doc = await svc.getOrCreateDoc('rec_missing')
+    await expect(svc.getOrCreateDoc('rec_missing')).rejects.toBeInstanceOf(YjsDocUnavailableError)
 
-    expect(doc.getMap('fields').size).toBe(0)
+    expect(svc.getDoc('rec_missing')).toBeUndefined()
+    expect(world.control.has('rec_missing')).toBe(false)
+    expect(world.snapshots.has('rec_missing')).toBe(false)
 
     await svc.destroy()
   })
 
-  it('recordSeed throwing is caught and yields an empty Y.Doc', async () => {
-    const persistence = makePersistence(null)
-    const recordSeed = vi.fn().mockRejectedValue(new Error('db down'))
-    const svc = new YjsSyncService(persistence as any, recordSeed)
+  it('a record that cannot be read gives no document: an empty one is never published in its place', async () => {
+    const { store, world } = seededMemoryStore(async () => { throw new Error('db down') })
+    const svc = new YjsSyncService(store)
 
-    const doc = await svc.getOrCreateDoc('rec_err')
+    await expect(svc.getOrCreateDoc('rec_err')).rejects.toBeInstanceOf(YjsDocUnavailableError)
 
-    expect(doc.getMap('fields').size).toBe(0)
+    expect(svc.getDoc('rec_err')).toBeUndefined()
+    expect(svc.size).toBe(0)
+    expect(world.control.has('rec_err')).toBe(false)
 
     await svc.destroy()
   })
@@ -133,9 +121,8 @@ describe('YjsSyncService fresh-doc seed', () => {
   it('does NOT overwrite an existing entry via seed (idempotent)', async () => {
     // Two calls to getOrCreateDoc for the same record should not
     // re-seed. First creates the doc; second returns cached.
-    const persistence = makePersistence(null)
-    const recordSeed = vi.fn().mockResolvedValue({ fld_title: 'first' })
-    const svc = new YjsSyncService(persistence as any, recordSeed)
+    const { store, world } = seededMemoryStore(async () => ({ fld_title: 'first' }))
+    const svc = new YjsSyncService(store)
 
     const doc1 = await svc.getOrCreateDoc('rec_1')
     // User edits
@@ -143,25 +130,40 @@ describe('YjsSyncService fresh-doc seed', () => {
     text.delete(0, text.length)
     text.insert(0, 'edited')
 
-    // Second getOrCreateDoc should return the same cached doc; recordSeed
-    // should NOT be called again.
+    // Second getOrCreateDoc should return the same cached doc; the document
+    // is NOT opened, and so not built, a second time.
     const doc2 = await svc.getOrCreateDoc('rec_1')
     expect(doc2).toBe(doc1)
-    expect(recordSeed).toHaveBeenCalledTimes(1)
+    expect(world.log.filter((entry) => entry.startsWith('open'))).toEqual(['open:rec_1'])
     const stillEdited = doc2.getMap('fields').get('fld_title') as Y.Text
     expect(stillEdited.toString()).toBe('edited')
 
     await svc.destroy()
   })
 
-  it('no recordSeed provided → behavior unchanged (empty Y.Doc, no error)', async () => {
-    const persistence = makePersistence(null)
-    // Legacy call site with no seeder — must still work.
-    const svc = new YjsSyncService(persistence as any)
+  it('two simultaneous opens share one seed read, one identity check and one published document', async () => {
+    const recordSeed = vi.fn().mockResolvedValue({ fld_title: 'once' })
+    const { store, world } = seededMemoryStore(recordSeed)
+    const svc = new YjsSyncService(store)
 
-    const doc = await svc.getOrCreateDoc('rec_1')
-    expect(doc.getMap('fields').size).toBe(0)
+    const [doc1, doc2] = await Promise.all([svc.getOrCreateDoc('rec_1'), svc.getOrCreateDoc('rec_1')])
+
+    expect(doc2).toBe(doc1)
+    expect(recordSeed).toHaveBeenCalledTimes(2)
+    expect(world.heartbeatLog.filter(op => op.startsWith('inspect:'))).toEqual(['inspect:rec_1'])
+    expect(world.log).toEqual(['open:rec_1'])
 
     await svc.destroy()
+  })
+
+  it('the encoder leaves record data that carries nothing out of the first state', () => {
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, encodeRecordSeed({ a: null, b: undefined, c: 0, d: '', e: false }).state)
+    const fields = doc.getMap('fields')
+    expect([...fields.keys()].sort()).toEqual(['c', 'd', 'e'])
+    expect(fields.get('c')).toBe(0)
+    expect(fields.get('d')).toBeInstanceOf(Y.Text)
+    expect(fields.get('e')).toBe(false)
+    doc.destroy()
   })
 })

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
@@ -502,6 +503,45 @@ describeIfRealDbStep('D2 attachment source-pin authority (real DB)', () => {
       ),
     )
     expect(immutable.message).toBe('recovery_archive_source_pin_verified_immutable')
+  })
+
+  test.each(['purged', 'absent'])('stock preparation shared trash protects an archive pin when local file metadata is %s', async local => {
+    const { planSheetDependencies } = createRequire(import.meta.url)(
+      '../../../../plugins/plugin-integration-core/lib/stock-preparation-project-delete-sheet-dependencies.cjs')
+    const generationId = await insertArchive()
+    const attachmentId = `${PREFIX}_purged`
+    const recordId = `${PREFIX}_trashed`
+    const trashId = randomUUID()
+    if (local === 'purged') {
+      await insertAttachment(attachmentId)
+      await q('UPDATE multitable_attachments SET deleted_at=now(), blob_purged_at=now() WHERE id=$1', [attachmentId])
+    }
+    // A dropped field no longer has metadata; the trash snapshot still names its file.
+    await q('INSERT INTO meta_records_trash(id, sheet_id, record_id, data) VALUES ($1,$2,$3,$4::jsonb)',
+      [trashId, SHEET, recordId, { removed_attachment_field: [attachmentId] }])
+    try {
+      const tx = { query: async (sql: string, args: unknown[]) => (await q(sql, args)).rows }
+      const selected = new Map([[SHEET, { live: [], trash: [trashId], recordIds: [recordId] }]])
+      // A purged file referenced only through a cell is not owned metadata to delete.
+      expect((await planSheetDependencies(tx, null, selected, true)).count).toBe(0)
+      if (local === 'absent') {
+        await transaction(async ({ query }) => {
+          await claimRecoveryArchiveSourcePinIntent(query, owner(generationId, attachmentId))
+          await expect(planSheetDependencies(tx, null, selected, true)).rejects.toMatchObject({ code: '55P03' })
+        })
+      } else {
+        await claimIntent(generationId, attachmentId)
+      }
+      const pin = () => q('SELECT * FROM meta_recovery_archive_attachment_refs WHERE generation_id=$1 AND attachment_id=$2', [generationId, attachmentId])
+      const before = (await pin()).rows
+      expect(before).toHaveLength(1)
+      await expect(planSheetDependencies(tx, null, selected, true)).rejects.toMatchObject({
+        code: 'STOCK_PREPARATION_PROJECT_DELETE_DEPENDENCY', status: 409, details: { reason: 'recovery' },
+      })
+      expect((await pin()).rows).toEqual(before)
+    } finally {
+      await q('DELETE FROM meta_records_trash WHERE id=$1', [trashId])
+    }
   })
 
   test('helpers reject autocommit before claim or verification can persist', async () => {

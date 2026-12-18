@@ -8,7 +8,7 @@
  * deep link carrying ONLY deliveryId + HMAC token (values-free — never the instanceId).
  * Placement gate: the card action saves ONLY on approval.task_created (create + update).
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { db } from '../../src/db/db'
@@ -34,6 +34,8 @@ const REQUESTER = `u_card_req_${TS}`
 const APPROVER = `u_card_appr_${TS}`
 import { createHmac, randomUUID } from 'crypto'
 import { normalizeStoredSecretValue } from '../../src/security/encrypted-secrets'
+const APP_KEY_A = `card-app-a-${TS}`
+const APP_KEY_B = `card-app-b-${TS}`
 const DD_INTEGRATION = randomUUID()
 const DD_ACCOUNT = randomUUID()
 const DD_USER_ID = `dd_ext_${TS}`
@@ -161,10 +163,10 @@ function cardTemplateRequestB() {
 // Corp-B directory binding: APPROVER_B ↔ DD_USER_ID_B under DD_INTEGRATION_B (a distinct corp).
 async function ensureDingTalkBindingB(): Promise<void> {
   await q(
-    `INSERT INTO directory_integrations (id, name, corp_id)
-     VALUES ($1, 'card-test-corp-b', 'corp_card_test_b')
+    `INSERT INTO directory_integrations (id, name, corp_id, config)
+     VALUES ($1, 'card-test-corp-b', 'corp_card_test_b', jsonb_build_object('appKey', $2::text))
      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, corp_id = EXCLUDED.corp_id`,
-    [DD_INTEGRATION_B],
+    [DD_INTEGRATION_B, APP_KEY_B],
   )
   await q(
     `INSERT INTO directory_accounts
@@ -205,10 +207,10 @@ async function waitFor<T>(fn: () => Promise<T[]>, timeoutMs = 6000): Promise<T[]
 
 async function ensureDingTalkBinding(): Promise<void> {
   await q(
-    `INSERT INTO directory_integrations (id, name, corp_id)
-     VALUES ($1, 'card-test', 'corp_card_test')
+    `INSERT INTO directory_integrations (id, name, corp_id, config)
+     VALUES ($1, 'card-test', 'corp_card_test', jsonb_build_object('appKey', $2::text))
      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, corp_id = EXCLUDED.corp_id`,
-    [DD_INTEGRATION],
+    [DD_INTEGRATION, APP_KEY_A],
   )
   await q(
     `INSERT INTO directory_accounts
@@ -237,7 +239,7 @@ describeIfDatabase('A-2b send_dingtalk_approval_card action (real DB)', () => {
   const savedEnv: Record<string, string | undefined> = {}
   beforeAll(async () => {
     for (const [k, v] of Object.entries({
-      DINGTALK_APP_KEY: 'test_app_key',
+      DINGTALK_APP_KEY: APP_KEY_A,
       DINGTALK_APP_SECRET: 'test_app_secret',
       DINGTALK_AGENT_ID: '1000001',
       PUBLIC_APP_URL: 'https://ms.example.test',
@@ -291,6 +293,7 @@ describeIfDatabase('A-2b send_dingtalk_approval_card action (real DB)', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     delete process.env[DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED_ENV]
     delete process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_ID_ENV]
     delete process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_SECRET_ENV]
@@ -302,7 +305,7 @@ describeIfDatabase('A-2b send_dingtalk_approval_card action (real DB)', () => {
   /** Enable the interactive-card Stream flag bound to a specific corp integration (P1-2). */
   function enableInteractiveStream(streamIntegrationId: string): void {
     process.env[DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED_ENV] = '1'
-    process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_ID_ENV] = 'stream-app-key'
+    process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_ID_ENV] = APP_KEY_A
     process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_SECRET_ENV] = 'stream-app-secret'
     process.env[DINGTALK_INTERACTIVE_CARD_TEMPLATE_ID_ENV] = 'stream-card-template'
     process.env[DINGTALK_INTERACTIVE_CARD_STREAM_INTEGRATION_ID_ENV] = streamIntegrationId
@@ -467,7 +470,7 @@ describeIfDatabase('A-2b send_dingtalk_approval_card action (real DB)', () => {
     expect(body.userId).toBe(DD_USER_ID)
     expect(body.openSpaceId).toBe(`dtv1.card//IM_ROBOT.${DD_USER_ID}`)
     expect(body.imRobotOpenSpaceModel).toEqual({ supportForward: false })
-    expect(body.imRobotOpenDeliverModel).toEqual({ robotCode: 'stream-app-key', spaceType: 'IM_ROBOT' })
+    expect(body.imRobotOpenDeliverModel).toEqual({ robotCode: APP_KEY_A, spaceType: 'IM_ROBOT' })
     expect(body).not.toHaveProperty('openSpaceModel')
     expect(body).not.toHaveProperty('openDeliverModel')
 
@@ -485,6 +488,7 @@ describeIfDatabase('A-2b send_dingtalk_approval_card action (real DB)', () => {
     await ensureDingTalkBinding()   // corp A: APPROVER ↔ DD_INTEGRATION
     await ensureDingTalkBindingB()  // corp B: APPROVER_B ↔ DD_INTEGRATION_B
     enableInteractiveStream(DD_INTEGRATION) // the global Stream app belongs to corp A only
+    vi.stubEnv('DINGTALK_APP_KEY', APP_KEY_B) // the fallback OA app belongs to corp B
 
     // Corp-B recipient: routes through DD_INTEGRATION_B ≠ the Stream app's corp. The card must NOT
     // be sent via corp A's Stream app; it falls through to the per-corp OA action-card. RED-before:
@@ -540,7 +544,7 @@ describeIfDatabase('A-2b send_dingtalk_approval_card action (real DB)', () => {
     // deliberately unset: the config is enabled:true but carries integrationId ''. The send path
     // must NOT interactive-dispatch to anyone (there is no corp to legitimize the app's identity).
     process.env[DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED_ENV] = '1'
-    process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_ID_ENV] = 'stream-app-key'
+    process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_ID_ENV] = APP_KEY_A
     process.env[DINGTALK_INTERACTIVE_CARD_CLIENT_SECRET_ENV] = 'stream-app-secret'
     process.env[DINGTALK_INTERACTIVE_CARD_TEMPLATE_ID_ENV] = 'stream-card-template'
     expect(resolveDingTalkInteractiveCardStreamConfig()).toMatchObject({ enabled: true, integrationId: '' })

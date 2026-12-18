@@ -1,0 +1,1307 @@
+// Actual native core authority + private material/readers + token client/exchange,
+// runner, form transport and 088-093. Only the explicit fetch returns synthetic
+// native Responses: it cannot access a network. No HTTP/JWT/full-app claim.
+import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
+import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Pool, type PoolClient } from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import type { createYidaSendApprovalService, YidaSendApprovalMetadata } from '../../src/integration/yida-send-approval-service'
+
+const root = path.resolve(__dirname, '..', '..', '..', '..')
+const requireCjs = createRequire(import.meta.url)
+const importNative = requireCjs('../utils/yida-native-module-import.cjs')
+const APPROVAL = 'integration_yida_send_approvals', REVOCATION = 'integration_yida_send_revocations'
+const ADMISSION = 'integration_yida_send_admissions', AUDIT = 'integration_yida_send_approval_audit'
+const RETRY_EVENTS = 'integration_yida_send_retry_events'
+const LEDGER = 'integration_yida_delivery_ledger', LEDGER_AUDIT = 'integration_yida_delivery_audit'
+const OP = 'integration_yida_draft_operations', TARGET = 'integration_yida_approved_target'
+const PIN = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED'
+// D21 (slice Y5): approve and admit first ENSURE the actor's subject authorization version row (an idempotent upsert of
+// a version row, never a grant, admission, audit or ledger row). "No INSERT" below means no business write: only this
+// exact statement is exempt, every other INSERT still fails those assertions.
+const SUBJECT_VERSION_ENSURE = /^INSERT INTO subject_authorization_versions \(subject_id\) VALUES \(\$1\) ON CONFLICT \(subject_id\) DO NOTHING$/
+const businessInsert = (sql: string) => /^INSERT /i.test(sql.trim()) && !SUBJECT_VERSION_ENSURE.test(sql.trim())
+const proofTables = [APPROVAL, REVOCATION, ADMISSION, AUDIT, LEDGER, LEDGER_AUDIT]
+type Row = Record<string, unknown>
+type Context = { tenantId: string; workspaceId: null; ownerId: string }
+type HostSecurity = { encrypt(value: string): Promise<string>; decrypt(value: string): Promise<string> }
+type Approvals = ReturnType<typeof createYidaSendApprovalService>
+type Approval = YidaSendApprovalMetadata & { reused: boolean }
+type Delivery = { id: string; status: string; durable: true }
+type Observation = { approval: YidaSendApprovalMetadata; delivery: Delivery | null; retryAvailable?: true }
+type Handle = { context: Row; operation: Row; credentialBinding: Row
+  resolveExecutionSnapshot(identity: unknown, options: { signal: AbortSignal }): Promise<Row>
+  loadCredential(binding: unknown, options: { signal: AbortSignal }): Promise<Row>; close(): void }
+type Authority = { approvals: Approvals; admitForExecution(input: unknown): Promise<{ approval: Approval; permit: object | null }>
+  takeExecution(permit: unknown): Handle; observe(input: unknown): Promise<Observation>
+  prepareDraft(input: unknown): Promise<Draft & { reused: boolean }>; preview(input: unknown): Promise<{ payload: Row }> }
+type Submit = Observation & { reused: boolean; status: string; externalWriteAttempted: boolean; businessVerified: false; durable: boolean }
+type Port = { submit(input: unknown, options?: { signal?: AbortSignal }): Promise<Submit>; inspect(input: unknown): Promise<Observation> }
+type Database = { query(sql: string, params?: unknown[]): Promise<Row[]>
+  transaction<T>(callback: (trx: Pick<Database, 'query'>) => Promise<T>): Promise<T> }
+type Draft = { operationId: string; targetRef: string; rows: Array<{ rowKey: string; index: number }> }
+type DraftStore = { createDraft(input: unknown): Promise<Draft> }
+type MaterialStore = { create(input: unknown): Promise<{ credentialRef: string; credentialGeneration: number }>
+  rotate(input: unknown): Promise<unknown>; revoke(input: unknown): Promise<unknown> }
+type TargetStore = { register(input: unknown): Promise<{ targetRef: string }> }
+type LedgerStore = { prepare(input: unknown): Promise<{ record: Row; reused: boolean }> }
+type Input = { config: Row; rowsText: string; allocation: Row }
+type Compiled = { plan: { rows: Array<{ payload: Row }> } }
+type Gate = { reached: Promise<void>; release(): void }
+type Latch = Gate & { enter(): void; open: Promise<void> }
+type FetchDouble = { fetch: (url: string, init: RequestInit) => Promise<Response>; token: number; form: number
+  requestValid: boolean; formPayload: Row | null; tokenCommitted: boolean; gateToken(): Gate; gateForm(): Gate; release(): void }
+type Stage = 'admission' | 'claim' | 'other' | 'retry'
+type Session = { client: PoolClient; pid: number; db: unknown; authority: Authority; draft: DraftStore
+  target: TargetStore; material: MaterialStore; ledger: LedgerStore; statements: string[]
+  port(http: FetchDouble, enablement?: (() => unknown) | null, timeoutMs?: number): Port
+  gateCommit(stage: Stage): Gate; gateRead(table: string, occurrence?: number): Gate; release(): void; loseCommit(stage: Stage): void }
+type Fixture = { draft: Draft; credentialRef: string; credentialGeneration: number; targetRef: string; input: Input
+  grant: Approval; request: { grantId: string; submissionId: string } }
+
+it('sentinel: owner send proof requires EXPECT_DB=1 and a dedicated DATABASE_URL', () => {
+  expect(process.env.EXPECT_DB).toBe('1')
+  expect(Boolean(process.env.DATABASE_URL)).toBe(true)
+})
+const databaseSuite = process.env.EXPECT_DB === '1' && process.env.DATABASE_URL ? describe : describe.skip
+
+databaseSuite('SA05 internal owner send port — actual authority and synthetic-only fetch', () => {
+  let pool: Pool, owner: PoolClient, first: Session, second: Session, security: HostSecurity
+  let schema = '', ddl = ''
+  let createDb: (options: { database: Database }) => unknown
+  let createAuthority: (options: { database: { transaction<T>(callback: (trx: Queryable) => Promise<T>): Promise<T> }
+    security: HostSecurity; context: { actorId: string; tenantId: string; workspaceId: null }; primitives: unknown; sheetSource?: true; multiTarget?: true
+    reauthorizeSourceBinding?: (...args: never[]) => Promise<unknown> }) => Authority
+  let createPrimitives: (options: { security: HostSecurity; context: Context }) => unknown
+  let createPort: (options: { db: unknown; context: Row; authority: Authority; fetch: FetchDouble['fetch']
+    readEnablement?: () => unknown; timeoutMs?: number }) => Port
+  let createDraft: (options: { db: unknown; security: HostSecurity; context: Context }) => DraftStore
+  let createTarget: (options: { db: unknown; security: HostSecurity; context: Context }) => TargetStore
+  let createMaterial: (options: { db: unknown; security: HostSecurity; context: Context }) => MaterialStore
+  let createLedger: (options: { db: unknown }) => LedgerStore
+  let compile: (input: Input) => Compiled
+  let canonical: (input: unknown) => string
+  const sessions: Session[] = [], doubles: FetchDouble[] = []
+  const envKeys = ['NODE_ENV', 'ENCRYPTION_KEY', 'ENCRYPTION_SALT'] as const
+  let savedEnv: Array<[typeof envKeys[number], string | undefined]> = []
+  const context = (patch: Partial<Context> = {}): Context => ({ tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner', ...patch })
+  const material = () => ({ appKey: ' synthetic-owner-port-app ', appSecret: ' synthetic-owner-port-secret ',
+    systemToken: ' synthetic-owner-port-system ', userId: 'synthetic-executor' })
+  function input(mode = 'original', quantity = 6): Input {
+    return { config: { version: 2, kind: 'yida-form-protocol-static', intent: 'create',
+      target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form' },
+      businessKey: ['projectNo', 'lineId', 'parentCode'], emptyKeyFields: ['parentCode'],
+      fieldCatalog: [
+        { id: 'project', control: 'text', required: true }, { id: 'line', control: 'text', required: true },
+        { id: 'parent', control: 'text', required: false }, { id: 'qty', control: 'number', required: true },
+        { id: 'description', control: 'text', required: false },
+      ],
+      fieldMap: [
+        { source: 'projectNo', target: 'project', type: 'string', required: true },
+        { source: 'lineId', target: 'line', type: 'string', required: true },
+        { source: 'parentCode', target: 'parent', type: 'string', required: false },
+        { source: 'quantity', target: 'qty', type: 'number', required: true },
+        { source: 'description', target: 'description', type: 'string', required: false },
+      ],
+    }, rowsText: JSON.stringify([{ projectNo: 'DEMO-P1', lineId: 'LINE-1', parentCode: null,
+      quantity, description: 'synthetic owner port part' }]),
+    allocation: mode === 'original' ? { mode } : { mode, projects: ['DEMO-P1', 'DEMO-P2', 'DEMO-P3'],
+      projectField: 'projectNo', quantityField: 'quantity' } }
+  }
+  const ident = (value: string) => {
+    if (!/^[a-z][a-z0-9_]*$/.test(value)) throw new Error('SYNTHETIC_IDENTIFIER_REQUIRED')
+    return `"${value}"`
+  }
+  const codeOf = (error: unknown) => error && typeof error === 'object' && 'code' in error ? String(error.code) : 'NO_FIXED_CODE'
+  const outcome = async (promise: Promise<unknown>) => {
+    try { await promise; return { ok: true as const } }
+    catch (error) { return { ok: false as const, code: codeOf(error) } }
+  }
+  function assertError(error: unknown, code: string) {
+    expect(codeOf(error)).toBe(code)
+    expect((error as Error)?.message).toBe(code)
+    expect(Object.keys(error as object).sort()).toEqual(['code', 'name'])
+    expect('cause' in (error as object)).toBe(false)
+  }
+  async function rejected(promise: Promise<unknown>, code = 'YIDA_OWNER_SEND_UNAVAILABLE') {
+    let caught: unknown
+    try { await promise } catch (error) { caught = error }
+    assertError(caught, code)
+  }
+  function rejectedSync(callback: () => unknown, code = 'YIDA_SEND_APPROVAL_CONFLICT') {
+    let caught: unknown
+    try { callback() } catch (error) { caught = error }
+    assertError(caught, code)
+  }
+  const tableRows = async (table: string) => (await owner.query(`SELECT * FROM ${ident(table)} ORDER BY 1`)).rows as Row[]
+  async function evidence() {
+    const rows = await Promise.all(proofTables.map(tableRows))
+    return { counts: rows.map(value => value.length), digest: createHash('sha256').update(JSON.stringify(rows)).digest('hex') }
+  }
+  function latch(): Latch {
+    let enter!: () => void, release!: () => void
+    const reached = new Promise<void>(resolve => { enter = resolve }), open = new Promise<void>(resolve => { release = resolve })
+    return { reached, open, enter, release }
+  }
+  async function reached(gate: Gate) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try { await Promise.race([gate.reached, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('SYNTHETIC_GATE_TIMEOUT')), 5000)
+    })]) } finally { clearTimeout(timer) }
+  }
+  // A late send phase can take longer than the latch's five-second setup budget. Observe
+  // the in-flight submit itself: a terminal result before the gate must fail immediately.
+  // The port's own deadline and the suite's test timeout remain in force.
+  async function reachedDuringSubmit(gate: Gate, pending: ReturnType<typeof outcome>) {
+    await Promise.race([
+      gate.reached,
+      pending.then(() => { throw new Error('SUBMIT_FINISHED_BEFORE_SYNTHETIC_GATE') }),
+    ])
+  }
+  async function blocked(waiter: Session, holder: Session) {
+    expect(waiter.pid !== holder.pid).toBe(true)
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const result = await owner.query("SELECT wait_event_type='Lock' AND $2::int=ANY(pg_blocking_pids(pid)) AS blocked FROM pg_stat_activity WHERE pid=$1", [waiter.pid, holder.pid])
+      if (result.rows[0]?.blocked === true) return
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    throw new Error('SYNTHETIC_PG_LOCK_NOT_OBSERVED')
+  }
+  function http(rejectToken = false): FetchDouble {
+    let tokenGate: Latch | undefined, formGate: Latch | undefined
+    const value: FetchDouble = { token: 0, form: 0, requestValid: true, formPayload: null, tokenCommitted: false,
+      async fetch(url, init) {
+        // Fixed synthetic implementation; never calls global fetch or opens a socket.
+        value.requestValid &&= init.method === 'POST' && init.redirect === 'error'
+        if (url.endsWith('/v1.0/oauth2/accessToken')) {
+          value.token++
+          const body = JSON.parse(String(init.body)) as Row
+          value.requestValid &&= body.appKey === material().appKey && body.appSecret === material().appSecret
+          const rows = await tableRows(ADMISSION), ledger = await tableRows(LEDGER)
+          value.tokenCommitted = rows.length === 1 && ledger.length === 1 && ledger[0].status === 'prepared'
+          if (tokenGate) { tokenGate.enter(); await tokenGate.open }
+          if (rejectToken) return new Response('{"code":"synthetic-invalid-client"}', { status: 401 })
+          return new Response(JSON.stringify({ accessToken: 'synthetic-token', expireIn: 3600 }), { status: 200 })
+        }
+        if (url.endsWith('/v1.0/yida/forms/instances')) {
+          value.form++
+          const body = JSON.parse(String(init.body)) as Row
+          value.formPayload = JSON.parse(String(body.formDataJson)) as Row
+          value.requestValid &&= body.systemToken === material().systemToken && body.userId === material().userId
+            && (init.headers as Record<string, string>)['x-acs-dingtalk-access-token'] === 'synthetic-token'
+          if (formGate) { formGate.enter(); await formGate.open }
+          return new Response(JSON.stringify({ result: 'synthetic-instance' }), { status: 201 })
+        }
+        throw new Error('SYNTHETIC_UNEXPECTED_FETCH')
+      },
+      gateToken() { tokenGate = latch(); return tokenGate }, gateForm() { formGate = latch(); return formGate },
+      release() { tokenGate?.release(); formGate?.release() },
+    }
+    doubles.push(value); return value
+  }
+  // Gate 4: `budget` overrides only the send-budget verdict (null = the real primitive verdict).
+  // `overrides` (slice YE): replaces named primitives of the real set (only the verdict seams the test names).
+  // `switches` (D17 b): the authority's own construction bits (sheetSource), as the owner runtime hands them over, plus
+  // (YD × YE stack merge) a synthetic D21 re-authorizer so a bound slot-1 row can be approved and seal the layout.
+  async function session(scope = context(), budget?: { within: boolean | null; calls: number }, overrides: Row = {},
+    switches: { sheetSource?: true; multiTarget?: true; reauthorizeSourceBinding?: (...args: never[]) => Promise<unknown> } = {}): Promise<Session> {
+    const client = await pool.connect()
+    await client.query(`SET search_path TO ${ident(schema)}`)
+    await client.query("SET statement_timeout='10s'")
+    await client.query("SET default_transaction_isolation='repeatable read'")
+    const pid = Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+    const statements: string[] = []
+    let stage: Stage = 'other', lostStage: Stage | undefined
+    let commitGate: (Latch & { stage: Stage }) | undefined, readGate: (Latch & { table: string; remaining: number }) | undefined
+    const query: Queryable['query'] = async (sql, params) => {
+      statements.push(sql) // Shapes only. No values or driver errors retained.
+      if (sql === 'BEGIN') stage = 'other'
+      if (/^INSERT INTO/i.test(sql.trim()) && sql.includes(ADMISSION)) stage = 'admission'
+      if (/^INSERT INTO/i.test(sql.trim()) && sql.includes(RETRY_EVENTS) && params?.includes('retry_authorized')) stage = 'retry'
+      if (/^UPDATE/i.test(sql.trim()) && sql.includes(LEDGER) && params?.includes('dispatching')) stage = 'claim'
+      if (readGate && /^SELECT/i.test(sql.trim()) && sql.includes(readGate.table) && --readGate.remaining === 0) {
+        const held = readGate; held.enter(); await held.open
+        if (readGate === held) readGate = undefined
+      }
+      const result = await client.query(sql, params)
+      if (sql === 'COMMIT' && commitGate?.stage === stage) {
+        const held = commitGate; held.enter(); await held.open
+        if (commitGate === held) commitGate = undefined
+      }
+      return { rows: result.rows as Row[], rowCount: result.rowCount }
+    }
+    const database = { async transaction<T>(callback: (trx: Queryable) => Promise<T>): Promise<T> {
+      await query('BEGIN')
+      try {
+        const result = await callback({ query }); await query('COMMIT')
+        if (lostStage === stage) { lostStage = undefined; throw new Error('SYNTHETIC_COMMIT_RESPONSE_LOST') }
+        return result
+      } catch (error) { await query('ROLLBACK'); throw error }
+    } }
+    const pluginDatabase: Database = { query: async (sql, params) => (await query(sql, params)).rows,
+      transaction: callback => database.transaction(trx => callback({ query: async (sql, params) => (await trx.query(sql, params)).rows })) }
+    const db = createDb({ database: pluginDatabase }), config = { db, security, context: scope }
+    const real = createPrimitives({ security, context: scope }) as Record<string, unknown> & { sendBudget(selection: unknown, grant: unknown): unknown }
+    const primitives = { ...(budget ? { ...real, sendBudget(selection: unknown, grant: unknown) {
+      budget.calls++
+      const verdict = real.sendBudget(selection, grant)
+      return budget.within === null ? verdict : Object.freeze({ withinBudget: budget.within })
+    } } : real), ...overrides }
+    const authority = createAuthority({ database, security, context: { actorId: scope.ownerId, tenantId: scope.tenantId, workspaceId: null },
+      primitives, ...switches })
+    const value: Session = { client, pid, db, authority, statements, draft: createDraft(config), target: createTarget(config),
+      material: createMaterial(config), ledger: createLedger({ db }),
+      port(fake, enablement = () => 'true', timeoutMs = 10000) {
+        return createPort({ db, context: { ...scope, actorId: scope.ownerId }, authority, fetch: fake.fetch,
+          ...(enablement === null ? {} : { readEnablement: enablement }), timeoutMs })
+      }, gateCommit(heldStage) { commitGate = { ...latch(), stage: heldStage }; return commitGate },
+      gateRead(table, occurrence = 1) {
+        ident(table)
+        if (!Number.isInteger(occurrence) || occurrence < 1) throw new Error('SYNTHETIC_GATE_OCCURRENCE_REQUIRED')
+        readGate = { ...latch(), table, remaining: occurrence }; return readGate
+      },
+      release() { commitGate?.release(); readGate?.release() }, loseCommit(heldStage) { lostStage = heldStage },
+    }
+    sessions.push(value); return value
+  }
+  async function fixture(value = input(), ordinal = 0, ttlMs = 900000): Promise<Fixture> {
+    const draft = await first.draft.createDraft(value), secret = await first.material.create({ material: material() })
+    const target = await first.target.register({ operationId: draft.operationId, credentialRef: secret.credentialRef,
+      credentialGeneration: secret.credentialGeneration, attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review',
+        organizationId: 'synthetic-organization', executionIdentity: 'synthetic-executor' } })
+    const grant = await first.authority.approvals.approve({ operationId: draft.operationId, rowKey: draft.rows[ordinal].rowKey,
+      confirmationId: 'synthetic-confirmation', ttlMs })
+    return { draft, ...secret, targetRef: target.targetRef, input: value, grant,
+      request: { grantId: grant.grantId, submissionId: 'synthetic-submission' } }
+  }
+  async function corrupt(table: string, trigger: string, column: string, value: unknown) {
+    await owner.query('BEGIN')
+    try {
+      await owner.query(`ALTER TABLE ${ident(table)} DISABLE TRIGGER ${ident(trigger)}`)
+      await owner.query(`UPDATE ${ident(table)} SET ${ident(column)}=$1`, [value])
+      await owner.query(`ALTER TABLE ${ident(table)} ENABLE TRIGGER ${ident(trigger)}`)
+      await owner.query('COMMIT')
+    } catch (error) { await owner.query('ROLLBACK'); throw error }
+  }
+  async function privateHandle(f: Fixture) {
+    const result = await first.authority.admitForExecution(f.request)
+    expect(result.approval.reused === false && result.permit !== null).toBe(true)
+    const handle = first.authority.takeExecution(result.permit)
+    return { result, handle, identity: { ...handle.context, ...handle.operation }, options: { signal: new AbortController().signal } }
+  }
+
+  beforeAll(async () => {
+    const lib = path.join(root, 'plugins/plugin-integration-core/lib')
+    createDb = requireCjs(path.join(lib, 'db.cjs')).createDb
+    createMaterial = requireCjs(path.join(lib, 'yida-credential-material-store.cjs')).createYidaCredentialMaterialStore
+    createLedger = requireCjs(path.join(lib, 'yida-delivery-store.cjs')).createYidaDeliveryStore
+    canonical = requireCjs(path.join(lib, 'gip-canonical-json.cjs')).stableCanonicalStringify
+    createDraft = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-plan-store.mjs')).href)).createYidaDraftPlanStore
+    createTarget = (await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)).createYidaApprovedTargetStore
+    createPrimitives = (await importNative(pathToFileURL(path.join(lib, 'yida-send-authority-primitives.mjs')).href)).createYidaSendAuthorityPrimitives
+    createPort = (await importNative(pathToFileURL(path.join(lib, 'yida-owner-send-port.mjs')).href)).createYidaOwnerSendPort
+    compile = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-plan.mjs')).href)).compileYidaDraft
+    createAuthority = (await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/integration/yida-send-approval-service.ts')).href)).createInternalYidaSendExecutionAuthority
+    ddl = ['090_create_integration_yida_delivery_ledger.sql', '091_create_integration_yida_create_fence.sql',
+      '092_create_integration_yida_credential_materials.sql', '093_create_integration_yida_draft_plans.sql',
+      '094_create_integration_yida_approved_target.sql', '095_create_integration_yida_send_approvals.sql']
+      .map(name => readFileSync(path.join(root, 'packages/core-backend/migrations', name), 'utf8')).join('\n')
+    // Source binding (design baseline v2.3 §7.2): migration zzzz20261106110300 exactly as its up() executes.
+    ddl += '\n' + ((await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/db/migrations/zzzz20261106110300_add_integration_yida_source_binding.ts')).href)) as
+      { YIDA_SOURCE_BINDING_UP_SQL: string }).YIDA_SOURCE_BINDING_UP_SQL
+    // P1 fix r1 (2026-11-08): the generated-layout seal table, exactly what zzzz20261108120000 up() executes (it references
+    // 093 / 094). Since fix r1 the send authority reads the target's seal row for EVERY selection — v2 included — so an
+    // approval in a schema without it fails closed (UNAVAILABLE); this file sends v2 drafts only and never seals.
+    ddl += '\n' + ((await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/db/migrations/zzzz20261108120000_create_integration_yida_generated_layout.ts')).href)) as
+      { YIDA_GENERATED_LAYOUT_UP_SQL: string }).YIDA_GENERATED_LAYOUT_UP_SQL
+    savedEnv = envKeys.map(key => [key, process.env[key]])
+    process.env.NODE_ENV = 'production'; process.env.ENCRYPTION_KEY = randomBytes(32).toString('hex'); process.env.ENCRYPTION_SALT = randomBytes(32).toString('hex')
+    const { PluginRuntimeSecurityService } = await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/security/plugin-runtime-security-service.ts')).href) as { PluginRuntimeSecurityService: new () => HostSecurity }
+    security = new PluginRuntimeSecurityService()
+    pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 9, connectionTimeoutMillis: 5000 })
+    owner = await pool.connect(); await owner.query("SET statement_timeout='10s'")
+  }, 30000)
+  beforeEach(async () => {
+    schema = 'yida_owner_port_' + randomUUID().replaceAll('-', '')
+    await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
+    await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL + '\n' + YIDA_SEND_RETRY_EVENTS_UP_SQL)
+    // Only the six consumed ACL table shapes, not all user/auth migrations.
+    await owner.query(`
+      CREATE TABLE users (id text PRIMARY KEY, role text, permissions jsonb, is_active boolean,
+        activation_status text, local_password_set boolean, is_admin boolean);
+      CREATE TABLE user_roles (user_id varchar(255),role_id varchar(255),PRIMARY KEY(user_id,role_id));
+      CREATE TABLE role_permissions (role_id varchar(255),permission_code varchar(255),PRIMARY KEY(role_id,permission_code));
+      CREATE TABLE user_permissions (user_id varchar(255),permission_code varchar(255),PRIMARY KEY(user_id,permission_code));
+      CREATE TABLE user_orgs (user_id text,org_id text,is_active boolean NOT NULL,PRIMARY KEY(user_id,org_id));
+      CREATE TABLE user_namespace_admissions (user_id text,namespace text,enabled boolean NOT NULL DEFAULT false,UNIQUE(user_id,namespace));
+      -- D21 (slice Y5): the subject authorization version row approve/admit hold first (zzzz20261106110500 shape; this
+      -- file sends pasted, unbound rows only, so no trigger, sheet row or record lock is consulted here).
+      CREATE TABLE subject_authorization_versions (subject_id text PRIMARY KEY, version bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now());
+      INSERT INTO users VALUES ('synthetic-owner','user','[]',true,'activated',false,false),
+        ('synthetic-other-actor','admin','["role:admin"]',true,'activated',false,true);
+      INSERT INTO user_roles VALUES ('synthetic-owner','integration_admin'),('synthetic-other-actor','admin'),('synthetic-other-actor','foreign_admin');
+      INSERT INTO role_permissions VALUES ('foreign_admin','integration:admin'),('foreign_admin','role:admin');
+      INSERT INTO user_permissions VALUES ('synthetic-owner','integration:admin'),('synthetic-other-actor','role:admin');
+      INSERT INTO user_orgs VALUES ('synthetic-owner','synthetic-tenant',true),('synthetic-owner','synthetic-other-tenant',true),
+        ('synthetic-other-actor','synthetic-tenant',true);
+      INSERT INTO user_namespace_admissions VALUES ('synthetic-owner','integration',true),('synthetic-other-actor','integration',true);
+    `)
+    first = await session(); second = await session()
+  }, 30000)
+  afterEach(async () => {
+    for (const value of doubles) value.release()
+    for (const active of sessions) active.release()
+    for (const active of sessions) { await active.client.query('ROLLBACK').catch(() => {}); active.client.release() }
+    sessions.length = 0; doubles.length = 0
+    if (schema) { await owner.query(`DROP SCHEMA ${ident(schema)} CASCADE`); schema = '' }
+  })
+  afterAll(async () => {
+    try {
+      if (owner) { if (schema) await owner.query(`DROP SCHEMA ${ident(schema)} CASCADE`); owner.release() }
+      await pool?.end()
+    } finally { for (const [key, value] of savedEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value } }
+  })
+
+  it.each(['original', 'equal_integer', 'equal_decimal_exact'])('confirmed admission drives one actual token/claim/form/ACK, then refresh only observes: %s', async mode => {
+    const ordinal = mode === 'original' ? 0 : 2
+    const f = await fixture(input(mode, mode === 'equal_decimal_exact' ? 0.3 : 6), ordinal)
+    const fake = http(), port = first.port(fake)
+    const initial = await port.inspect({ grantId: f.grant.grantId })
+    expect(initial.delivery === null && initial.approval.remainingAttempts === 1 && initial.approval.canSend === false).toBe(true)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect((await evidence()).counts).toEqual([1, 0, 0, 1, 0, 0])
+    first.statements.length = 0
+    const result = await port.submit(f.request)
+    expect([result.status, result.reused, result.externalWriteAttempted, result.businessVerified, result.durable])
+      .toEqual(['acknowledged', false, true, false, true])
+    expect([fake.token, fake.form, fake.requestValid, fake.tokenCommitted]).toEqual([1, 1, true, true])
+    expect(canonical(fake.formPayload) === canonical(compile(f.input).plan.rows[ordinal].payload)).toBe(true)
+    expect(fake.formPayload?.qty === (mode === 'original' ? 6 : mode === 'equal_integer' ? 2 : 0.1)).toBe(true)
+    if (mode !== 'original') expect((JSON.parse(f.input.rowsText) as Row[])[ordinal] === undefined).toBe(true)
+    expect(result.approval.remainingAttempts === 0 && result.approval.ledgerId === result.delivery?.id).toBe(true)
+    expect(Object.keys(result).sort()).toEqual(['approval', 'businessVerified', 'delivery', 'durable', 'externalWriteAttempted', 'reused', 'status'])
+    expect(Object.keys(result.delivery!).sort()).toEqual(['durable', 'id', 'status'])
+    expect(Object.keys(port).sort()).toEqual(['inspect', 'submit'])
+    expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 3])
+    expect((await tableRows(LEDGER_AUDIT)).map(row => row.event).sort()).toEqual(['acknowledgement', 'claim', 'prepare'])
+    const before = await evidence(), restarted = await session(), freshHttp = http(), refreshed = restarted.port(freshHttp)
+    const observed = await refreshed.submit(f.request), inspected = await refreshed.inspect({ grantId: f.grant.grantId })
+    expect([observed.status, observed.reused, observed.externalWriteAttempted, observed.approval.remainingAttempts])
+      .toEqual(['acknowledged', true, false, 0])
+    expect(observed.delivery?.id === result.delivery?.id && inspected.delivery?.id === result.delivery?.id).toBe(true)
+    expect([freshHttp.token, freshHttp.form]).toEqual([0, 0])
+    expect(restarted.statements.some(sql => sql.includes(OP) || sql.includes('integration_yida_credential_materials') || businessInsert(sql))).toBe(false)
+    expect(await evidence()).toEqual(before)
+    const publicText = JSON.stringify([result, observed, inspected])
+    for (const privateValue of [...Object.values(material()), 'synthetic-token', 'synthetic-instance', 'synthetic owner port part', 'synthetic_owner_form'])
+      expect(publicText.includes(privateValue)).toBe(false)
+  })
+
+  it.each(['default', 'false', 'TRUE', ' true ', 'boolean', 'promise'])('non-exact enablement is closed before any SQL or HTTP: %s', async mode => {
+    const f = await fixture(), fake = http(), before = await evidence()
+    const enablement = mode === 'default' ? null : () => mode === 'boolean' ? true : mode === 'promise' ? Promise.resolve('true') : mode
+    const port = first.port(fake, enablement); first.statements.length = 0
+    await rejected(port.submit(f.request), 'YIDA_OWNER_SEND_DISABLED')
+    expect(first.statements.length).toBe(0); expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await evidence()).toEqual(before)
+  })
+
+  it('closed submit rejects caller authority, getters and pre-aborted signal before admission', async () => {
+    const f = await fixture(), fake = http(), port = first.port(fake), before = await evidence()
+    first.statements.length = 0
+    for (const key of ['actorId', 'operationId', 'rowKey', 'permit', 'credential', 'config'])
+      await rejected(port.submit({ ...f.request, [key]: 'synthetic-forged' }), 'YIDA_OWNER_SEND_INPUT')
+    let calls = 0
+    const accessor = { ...f.request }; Object.defineProperty(accessor, 'grantId', { enumerable: true, get() { calls++; return f.grant.grantId } })
+    await rejected(port.submit(accessor), 'YIDA_OWNER_SEND_INPUT')
+    const controller = new AbortController(); controller.abort()
+    await rejected(port.submit(f.request, { signal: controller.signal }), 'YIDA_OWNER_SEND_CANCELLED')
+    expect(calls).toBe(0); expect(first.statements.length).toBe(0)
+    expect([fake.token, fake.form]).toEqual([0, 0]); expect(await evidence()).toEqual(before)
+  })
+
+  it.each(['permission', 'inactive', 'foreign-owner', 'foreign-tenant', 'material-revoke', 'material-rotate', 'expired', 'grant-revoke', 'draft', 'target'])
+    ('actual pre-admission %s refusal performs no HTTP and creates no attempt', async mode => {
+      const f = await fixture(input(), 0, mode === 'expired' ? 20 : 900000), fake = http()
+      let active = first
+      if (mode === 'permission') await owner.query("DELETE FROM user_permissions WHERE user_id='synthetic-owner'")
+      if (mode === 'inactive') await owner.query("UPDATE users SET is_active=false WHERE id='synthetic-owner'")
+      if (mode === 'foreign-owner') active = await session(context({ ownerId: 'synthetic-other-actor' }))
+      if (mode === 'foreign-tenant') active = await session(context({ tenantId: 'synthetic-other-tenant' }))
+      if (mode === 'material-revoke') await second.material.revoke({ credentialRef: f.credentialRef, expectedGeneration: 1 })
+      if (mode === 'material-rotate') await second.material.rotate({ credentialRef: f.credentialRef, expectedGeneration: 1, material: material() })
+      if (mode === 'expired') await new Promise(resolve => setTimeout(resolve, 60))
+      if (mode === 'grant-revoke') await second.authority.approvals.revoke({ grantId: f.grant.grantId })
+      if (mode === 'draft') {
+        const sealed = JSON.parse(await security.decrypt(String((await tableRows(OP))[0].snapshot_encrypted))) as Row
+        ;(sealed.source as Row).rowsText = input('original', 7).rowsText
+        await corrupt(OP, 'trg_yida_draft_operations_immutable', 'snapshot_encrypted', await security.encrypt(JSON.stringify(sealed)))
+      }
+      if (mode === 'target') {
+        const sealed = JSON.parse(await security.decrypt(String((await tableRows(TARGET))[0].evidence_encrypted))) as Row
+        sealed.targetRef = randomUUID()
+        await corrupt(TARGET, 'trg_yida_approved_target_immutable', 'evidence_encrypted', await security.encrypt(JSON.stringify(sealed)))
+      }
+      const before = await evidence(); await rejected(active.port(fake).submit(f.request))
+      expect([fake.token, fake.form]).toEqual([0, 0]); expect(await evidence()).toEqual(before)
+    })
+
+  it('full execution material must match the encrypted human-attested execution identity before token exchange', async () => {
+    const f = await fixture(), fake = http()
+    const sealed = JSON.parse(await security.decrypt(String((await tableRows(TARGET))[0].evidence_encrypted))) as Row
+    ;(sealed.attestation as Row).executionIdentity = 'synthetic-wrong-executor'
+    await corrupt(TARGET, 'trg_yida_approved_target_immutable', 'evidence_encrypted', await security.encrypt(JSON.stringify(sealed)))
+    await rejected(first.port(fake).submit(f.request))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    // Admission authenticates target/material metadata; the new full-material
+    // reader authenticates executionIdentity. Its refusal does not refund 093.
+    expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
+    expect((await tableRows(LEDGER))[0].status).toBe('prepared')
+    const observed = await second.port(http()).submit(f.request)
+    expect(observed.reused && observed.approval.remainingAttempts === 0).toBe(true)
+  })
+
+  it('two actual PIDs competing for one submission produce one permit, token exchange and form attempt', async () => {
+    const f = await fixture(), oneHttp = http(), twoHttp = http(), gate = first.gateRead('integration_yida_credential_materials')
+    let one: Submit | undefined, two: Submit | undefined
+    const winner = outcome(first.port(oneHttp).submit(f.request).then(value => { one = value }))
+    let follower: ReturnType<typeof outcome> | undefined
+    try {
+      await reached(gate)
+      follower = outcome(second.port(twoHttp).submit(f.request).then(value => { two = value }))
+      await blocked(second, first)
+    } finally { gate.release() }
+    expect(await winner).toEqual({ ok: true }); expect(await follower).toEqual({ ok: true })
+    expect(one?.reused === false && one?.status === 'acknowledged' && two?.reused === true
+      && one?.delivery?.id === two?.delivery?.id).toBe(true)
+    expect([oneHttp.token, oneHttp.form, twoHttp.token, twoHttp.form]).toEqual([1, 1, 0, 0])
+    expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 3])
+  })
+
+  const multiSession = () => session(context(), undefined, {}, { multiTarget: true })
+  async function failedExchange(ttlMs = 900000) {
+    const f = await fixture(input(), 0, ttlMs), primary = await multiSession(), failed = http(true)
+    const result = await primary.port(failed).submit(f.request)
+    expect(result).toMatchObject({ status: 'prepared', retryAvailable: true, reused: false,
+      externalWriteAttempted: false, durable: true, approval: { status: 'admitted', remainingAttempts: 0 } })
+    expect([failed.token, failed.form]).toEqual([1, 0])
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.event)).toEqual(['token_failed'])
+    const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
+    return { f, primary, retry, ledgerId: result.delivery!.id }
+  }
+
+  it('#7251: the retry is a separate confirmation on the same admission and ledger, consumed once across two PIDs', async () => {
+    const { f, primary, retry, ledgerId } = await failedExchange(), peer = await multiSession()
+    const one = http(), two = http()
+    expect((await peer.port(two).inspect({ grantId: f.grant.grantId })).retryAvailable).toBe(true)
+    expect(await peer.port(two).submit(f.request)).toMatchObject({ status: 'prepared', reused: true, retryAvailable: true })
+    await rejected(peer.port(two).submit({ ...f.request, retryConfirmed: true }))
+    await rejected(peer.port(two).submit({ ...retry, retryConfirmed: false }), 'YIDA_OWNER_SEND_INPUT')
+    await rejected(first.port(two).submit(retry))
+    const original = await tableRows(ADMISSION), grants = await tableRows(APPROVAL)
+    const gate = primary.gateRead('integration_yida_credential_materials')
+    const winner = primary.port(one).submit(retry)
+    let follower!: Promise<Submit>
+    try {
+      await reached(gate)
+      follower = peer.port(two).submit(retry)
+      await blocked(peer, primary)
+    } finally { gate.release() }
+    const [sent, replay] = await Promise.all([winner, follower])
+    expect(sent).toMatchObject({ status: 'acknowledged', reused: false, externalWriteAttempted: true, delivery: { id: ledgerId } })
+    expect(replay).toMatchObject({ reused: true, externalWriteAttempted: false, delivery: { id: ledgerId } })
+    expect(sent.retryAvailable || replay.retryAvailable).toBeUndefined()
+    expect(await peer.port(two).submit(f.request)).toMatchObject({ status: 'acknowledged', reused: true })
+    await rejected(peer.port(two).submit({ ...retry, submissionId: 'another' }))
+    expect([one.token, one.form, two.token, two.form]).toEqual([1, 1, 0, 0])
+    expect(await tableRows(ADMISSION)).toEqual(original)
+    expect(await tableRows(APPROVAL)).toEqual(grants)
+    expect((await tableRows(LEDGER)).map(row => row.id)).toEqual([ledgerId])
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.event).sort()).toEqual(['retry_authorized', 'token_failed'])
+    await expect(owner.query(`DELETE FROM ${RETRY_EVENTS}`)).rejects.toMatchObject({ message: 'YIDA_SEND_APPROVAL_IMMUTABLE' })
+    await expect(owner.query(YIDA_SEND_RETRY_EVENTS_DOWN_SQL)).rejects.toMatchObject({ message: 'YIDA_SEND_RETRY_EVENTS_PRESENT' })
+  })
+
+  it('#7251: lost retry COMMIT reply gives no permit, and restarting cannot reissue either attempt', async () => {
+    const { f, primary, retry } = await failedExchange(), fake = http()
+    primary.loseCommit('retry')
+    await rejected(primary.port(fake).submit(retry))
+    const restarted = await multiSession()
+    for (const command of [retry, f.request]) {
+      expect(await restarted.port(fake).submit(command)).toMatchObject({ reused: true, status: 'prepared' })
+    }
+    expect((await restarted.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+    await rejected(restarted.port(fake).submit({ ...retry, submissionId: 'another' }))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(2)
+  })
+
+  it('#7251: one bound row reaches both forms but only B retries, after confirming the source is still readable', async () => {
+    await owner.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
+    await owner.query(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id, status)
+      VALUES ('synthetic-registry', $1, 'DEMO-P1', 'synthetic-sheet', 'synthetic-object', 'active')`, [context().tenantId])
+    await owner.query(YIDA_MULTI_TARGET_UP_SQL)
+    await slot()
+    const targetA = (await tableRows(TARGET))[0].target_ref
+    const b = input()
+    b.config.target = { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form_b' }
+    const producerModule = await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-initialization-producer.mjs')).href)
+    const producer = producerModule.createYidaInitializationBinding({ security: {
+      encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security) } }).createInitializationProducer({
+      actorId: context().ownerId, tenantId: context().tenantId, workspaceId: null })
+    const register = async () => {
+      await owner.query('BEGIN')
+      try {
+        const target = await producer.registerTargetInTransaction({ query: owner.query.bind(owner) },
+          { commandId: randomUUID(), material: material(), draft: b,
+            attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review-b', executionIdentity: material().userId } })
+        await owner.query('COMMIT')
+        return target.targetRef as string
+      } catch (error) { await owner.query('ROLLBACK'); throw error }
+    }
+    const targetB = await register()
+    let readable = true
+    const active = await session(context(), undefined, {}, { multiTarget: true,
+      reauthorizeSourceBinding: async () => Object.freeze(readable ? { authorized: true } : { authorized: false, code: 'FIELD' }) })
+    const boundRequest = async (targetRef: unknown, draft: Input) => {
+      const made = await active.authority.prepareDraft({ ...draft, targetRef, sourceBinding: {
+        sheetId: 'synthetic-sheet', keyFieldId: 'fld_line',
+        fieldBindings: { projectNo: 'fld_project', lineId: 'fld_line', parentCode: 'fld_parent', quantity: 'fld_qty', description: 'fld_description' },
+        records: [{ recordId: 'synthetic-record-1', keyValue: 'LINE-1', projectNo: 'DEMO-P1' }] } })
+      const grant = await active.authority.approvals.approve({ operationId: made.operationId, rowKey: made.rows[0].rowKey,
+        confirmationId: randomUUID(), ttlMs: 900000, targetRef })
+      return { grantId: grant.grantId, submissionId: randomUUID() }
+    }
+    const firstForm = await boundRequest(targetA, input()), secondForm = await boundRequest(targetB, b)
+    const a = http(), failed = http(true), recovered = http()
+    expect((await active.port(a).submit(firstForm)).status).toBe('acknowledged')
+    expect((await active.port(failed).submit(secondForm)).retryAvailable).toBe(true)
+    const retry = { grantId: secondForm.grantId, submissionId: randomUUID(), retryConfirmed: true }
+    await rejected(active.port(recovered).submit({ ...retry, grantId: firstForm.grantId }))
+    readable = false
+    await rejected(active.port(recovered).submit(retry))
+    expect([recovered.token, recovered.form]).toEqual([0, 0])
+    readable = true
+    expect((await active.port(recovered).submit(retry)).status).toBe('acknowledged')
+    expect([a.form, failed.form, recovered.form]).toEqual([1, 0, 1])
+    const rows = await tableRows(LEDGER)
+    expect(rows.map(row => row.target_ref).sort()).toEqual([targetA, targetB].sort())
+    expect(rows.every(row => row.status === 'acknowledged' && row.creation_identity_digest === rows[0].creation_identity_digest
+      && row.creation_identity_digest !== null)).toBe(true)
+    const admissionB = (await tableRows(ADMISSION)).find(row => row.grant_id === secondForm.grantId)
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.admission_id)).toEqual([admissionB?.id, admissionB?.id])
+  })
+
+  it('#7251: a second failed exchange never creates another permit or changes the original ledger', async () => {
+    const { primary, retry } = await failedExchange(), fake = http(true)
+    await rejected(primary.port(fake).submit(retry))
+    const replay = await primary.port(fake).submit(retry)
+    expect(replay).toMatchObject({ status: 'prepared', reused: true })
+    expect(replay.retryAvailable).toBeUndefined()
+    await rejected(primary.port(fake).submit({ ...retry, submissionId: 'another' }))
+    expect([fake.token, fake.form]).toEqual([1, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(2)
+    expect((await tableRows(LEDGER_AUDIT)).map(row => row.event)).toEqual(['prepare'])
+  })
+
+  it('#7251: the original database deadline also ends retry availability', async () => {
+    // Allow the first exchange to finish on slower hosts, then prove the retry is
+    // available on the original grant before crossing its actual database deadline.
+    const { primary, retry, f } = await failedExchange(9000), fake = http()
+    expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBe(true)
+    const before = await owner.query('SELECT clock_timestamp() < to_timestamp($1::double precision / 1000) AS active',
+      [f.grant.expiresAt])
+    expect(before.rows[0].active).toBe(true)
+    await owner.query('SELECT pg_sleep(greatest(0, $1::double precision / 1000 - extract(epoch FROM clock_timestamp()) + 0.05))',
+      [f.grant.expiresAt])
+    expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+    await rejected(primary.authority.admitForExecution(retry), 'YIDA_SEND_APPROVAL_EXPIRED')
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(1)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+  }, 15000)
+
+  it('#7251: neither a still-running token exchange nor an interrupted attempt is evidence of failure', async () => {
+    const f = await fixture(), primary = await multiSession(), peer = await multiSession()
+    const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
+    const fake = http(), gate = fake.gateToken(), other = http(), controller = new AbortController()
+    await rejected(peer.port(other).submit(retry)) // no original admission
+    const running = outcome(primary.port(fake).submit(f.request, { signal: controller.signal }))
+    try {
+      await reached(gate)
+      await rejected(peer.port(other).submit(retry))
+      expect((await peer.port(other).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+      controller.abort()
+    } finally { gate.release() }
+    expect((await running).ok).toBe(false)
+    await rejected(peer.port(other).submit(retry))
+    expect([fake.token, fake.form, other.token, other.form]).toEqual([1, 0, 0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toEqual([])
+  })
+
+  it.each(['schema absent', 'insert refused'])('#7251: a token failure without durable evidence (%s) is not retryable', async fault => {
+    const f = await fixture(), primary = await multiSession(), fake = http(true)
+    if (fault === 'schema absent') await owner.query(YIDA_SEND_RETRY_EVENTS_DOWN_SQL)
+    else await owner.query(`ALTER TABLE ${RETRY_EVENTS} ADD CONSTRAINT synthetic_refusal CHECK (false)`)
+    await rejected(primary.port(fake).submit(f.request))
+    const observation = await primary.port(fake).inspect({ grantId: f.grant.grantId })
+    expect(observation.delivery?.status).toBe('prepared')
+    expect(observation.retryAvailable).toBeUndefined()
+    await rejected(primary.port(fake).submit({ grantId: f.grant.grantId, submissionId: 'another', retryConfirmed: true }))
+    expect([fake.token, fake.form]).toEqual([1, 0])
+  })
+
+  it.each(['not_sent', 'dispatching', 'outcome_unknown', 'acknowledged'])('#7251: even a confirmed pre-claim failure cannot retry %s', async status => {
+    const { primary, retry } = await failedExchange(), fake = http()
+    // Simulate another writer acquiring the original prepared ledger before the owner's confirmation.
+    if (status === 'not_sent') await owner.query(`UPDATE ${LEDGER} SET status='not_sent'`)
+    else {
+      await owner.query(`UPDATE ${LEDGER} SET status='dispatching', claim_token=repeat('b',64), claim_actor_id=owner_id`)
+      if (status === 'outcome_unknown') await owner.query(`UPDATE ${LEDGER} SET status='outcome_unknown'`)
+      if (status === 'acknowledged') await owner.query(`UPDATE ${LEDGER} SET status='acknowledged', ack_status_code=201, ack_instance_id='synthetic-id'`)
+    }
+    expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+    await rejected(primary.port(fake).submit(retry))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(1)
+  })
+
+  it.each(['permission', 'material', 'grant'])('#7251: a retry rechecks %s after the failed token exchange', async kind => {
+    const { f, primary, retry } = await failedExchange(), fake = http()
+    if (kind === 'permission') await owner.query("DELETE FROM user_permissions WHERE user_id='synthetic-owner'")
+    if (kind === 'material') await second.material.revoke({ credentialRef: f.credentialRef, expectedGeneration: 1 })
+    if (kind === 'grant') await second.authority.approvals.revoke({ grantId: f.grant.grantId })
+    await rejected(primary.port(fake).submit(retry))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(1)
+  })
+
+  it.each(['permission', 'material', 'grant'])('actual %s revocation during token exchange prevents claim/body, without refunding admission', async kind => {
+    const f = await fixture(), fake = http(), gate = fake.gateToken(), port = first.port(fake)
+    const pending = outcome(port.submit(f.request))
+    try {
+      await reached(gate)
+      if (kind === 'permission') await owner.query("DELETE FROM user_permissions WHERE user_id='synthetic-owner'")
+      if (kind === 'material') await second.material.revoke({ credentialRef: f.credentialRef, expectedGeneration: 1 })
+      if (kind === 'grant') await second.authority.approvals.revoke({ grantId: f.grant.grantId })
+    } finally { gate.release() }
+    expect(await pending).toEqual({ ok: false, code: 'YIDA_OWNER_SEND_UNAVAILABLE' })
+    expect([fake.token, fake.form]).toEqual([1, 0])
+    expect((await tableRows(LEDGER))[0].status).toBe('prepared')
+    expect((await tableRows(ADMISSION)).length).toBe(1)
+    expect((await tableRows(LEDGER_AUDIT)).map(row => row.event)).toEqual(['prepare'])
+    if (kind !== 'permission') {
+      const refreshed = await second.port(http()).submit(f.request)
+      expect(refreshed.reused && refreshed.status === 'prepared' && refreshed.approval.remainingAttempts === 0).toBe(true)
+    }
+  })
+
+  it('literal enablement is checked again after real private credential loading and immediately before token HTTP', async () => {
+    const f = await fixture(), fake = http()
+    let enabled = 'true'
+    // The actual live-ACL user_roles reads are admission, resolver #1, then
+    // token loader #1. No SQL/result/authority is replaced by this pause.
+    first.statements.length = 0
+    const gate = first.gateRead('user_roles', 3)
+    const pending = outcome(first.port(fake, () => enabled).submit(f.request))
+    try {
+      await reached(gate)
+      expect(first.statements.filter(sql => /^SELECT/i.test(sql.trim()) && sql.includes('user_roles')).length).toBe(3)
+      expect((await tableRows(ADMISSION)).length).toBe(1)
+      expect((await tableRows(LEDGER))[0].status).toBe('prepared')
+      enabled = 'false'
+    } finally { gate.release() }
+    expect(await pending).toEqual({ ok: false, code: 'YIDA_OWNER_SEND_UNAVAILABLE' })
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
+    const observed = await second.port(http()).submit(f.request)
+    expect(observed.reused && observed.status === 'prepared' && observed.approval.remainingAttempts === 0).toBe(true)
+  })
+
+  it('grant revocation after confirmed claim but before final resolver marks unknown without publishing a form body', async () => {
+    const f = await fixture(), fake = http(), gate = first.gateCommit('claim')
+    let result: Submit | undefined
+    const pending = outcome(first.port(fake).submit(f.request).then(value => { result = value }))
+    try {
+      await reachedDuringSubmit(gate, pending)
+      expect((await tableRows(LEDGER))[0].status).toBe('dispatching')
+      await second.authority.approvals.revoke({ grantId: f.grant.grantId })
+    } finally { gate.release() }
+    expect(await pending).toEqual({ ok: true })
+    expect([result?.status, result?.externalWriteAttempted, result?.approval.remainingAttempts]).toEqual(['outcome_unknown', false, 0])
+    expect([fake.token, fake.form]).toEqual([1, 0])
+    expect((await tableRows(LEDGER_AUDIT)).map(row => row.event).sort()).toEqual(['claim', 'prepare', 'unknown'])
+    const replay = await second.port(http()).submit(f.request)
+    expect(replay.reused && replay.status === 'outcome_unknown' && replay.externalWriteAttempted === false).toBe(true)
+  })
+
+  it.each(['token', 'form'])('cancelled pending %s fetch never makes its consumed CREATE attempt available again', async phase => {
+    const f = await fixture(), fake = http(), gate = phase === 'token' ? fake.gateToken() : fake.gateForm()
+    const controller = new AbortController(), port = first.port(fake)
+    let result: Submit | undefined
+    const pending = outcome(port.submit(f.request, { signal: controller.signal }).then(value => { result = value }))
+    try {
+      await reachedDuringSubmit(gate, pending); controller.abort()
+      const duplicateHttp = http(), duplicate = await second.port(duplicateHttp).submit(f.request)
+      expect(duplicate.reused && duplicate.approval.remainingAttempts === 0).toBe(true)
+      expect([duplicateHttp.token, duplicateHttp.form]).toEqual([0, 0])
+      expect((await tableRows(ADMISSION)).length).toBe(1)
+    } finally { gate.release() }
+    if (phase === 'form') {
+      // Gate 6: the fake form fetch ignored the abort and answered 201. That receipt is acknowledged,
+      // not discarded; the attempt is still consumed exactly once.
+      expect(await pending).toEqual({ ok: true })
+      expect([result?.status, result?.externalWriteAttempted]).toEqual(['acknowledged', true])
+    } else expect(await pending).toEqual({ ok: false, code: 'YIDA_OWNER_SEND_UNAVAILABLE' })
+    expect([fake.token, fake.form]).toEqual([1, phase === 'form' ? 1 : 0])
+    expect((await tableRows(LEDGER))[0].status).toBe(phase === 'form' ? 'acknowledged' : 'prepared')
+    const third = await session(), lateHttp = http(), late = await third.port(lateHttp).submit(f.request)
+    expect(late.reused && late.approval.remainingAttempts === 0).toBe(true)
+    expect([lateHttp.token, lateHttp.form]).toEqual([0, 0])
+  })
+
+  it('gate 1: an abort while the admission COMMIT reply is held is not consulted by the port; the runner refuses before any IO and the attempt stays consumed', async () => {
+    // gateCommit holds the reply AFTER PostgreSQL has committed the admission, so the abort lands past the durable
+    // point. From there the port no longer reads the signal; it hands it to the runner, which refuses an aborted run
+    // before its first write or fetch, and the port seals that as UNAVAILABLE. A port that consulted the signal again
+    // right after admission would answer CANCELLED instead (same ledger and HTTP outcome; only the sealed code moves).
+    const f = await fixture(), fake = http(), gate = first.gateCommit('admission')
+    const controller = new AbortController()
+    let result: Submit | undefined
+    const pending = outcome(first.port(fake).submit(f.request, { signal: controller.signal }).then(value => { result = value }))
+    try {
+      await reached(gate)
+      expect((await tableRows(ADMISSION)).length).toBe(1)
+      controller.abort()
+    } finally { gate.release() }
+    expect(await pending).toEqual({ ok: false, code: 'YIDA_OWNER_SEND_UNAVAILABLE' })
+    expect(result).toBeUndefined()
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
+    expect((await tableRows(LEDGER)).map(row => row.status)).toEqual(['prepared'])
+    expect((await tableRows(LEDGER_AUDIT)).map(row => row.event)).toEqual(['prepare'])
+    const before = await evidence(), replayHttp = http(), replay = await second.port(replayHttp).submit(f.request)
+    expect([replay.reused, replay.approval.remainingAttempts, replay.status, replay.externalWriteAttempted])
+      .toEqual([true, 0, 'prepared', false])
+    expect([replayHttp.token, replayHttp.form, fake.token, fake.form]).toEqual([0, 0, 0, 0])
+    expect(await evidence()).toEqual(before)
+  })
+
+  it.each(['admission', 'claim'] as const)('lost real %s COMMIT reply yields no resumed permit or second token/send', async stage => {
+    const f = await fixture(), fake = http(); first.loseCommit(stage)
+    await rejected(first.port(fake).submit(f.request))
+    expect([fake.token, fake.form]).toEqual([stage === 'claim' ? 1 : 0, 0])
+    const expected = stage === 'claim' ? 'dispatching' : 'prepared'
+    expect((await tableRows(LEDGER))[0].status).toBe(expected)
+    const before = await evidence(), restarted = await session(), laterHttp = http()
+    const replay = await restarted.port(laterHttp).submit(f.request)
+    expect([replay.status, replay.reused, replay.externalWriteAttempted, replay.approval.remainingAttempts]).toEqual([expected, true, false, 0])
+    expect([laterHttp.token, laterHttp.form]).toEqual([0, 0]); expect(await evidence()).toEqual(before)
+    const admission = await restarted.authority.admitForExecution(f.request)
+    expect(admission.approval.reused && admission.permit === null).toBe(true)
+  })
+
+  it('real acknowledgement SQL failure records unknown and is never automatically sent again', async () => {
+    const f = await fixture(), fake = http()
+    await owner.query(`CREATE FUNCTION synthetic_reject_ack() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.event='acknowledgement' THEN RAISE EXCEPTION 'SYNTHETIC_ACK_FAILURE'; END IF; RETURN NEW; END $$`)
+    await owner.query(`CREATE TRIGGER synthetic_reject_ack BEFORE INSERT ON ${ident(LEDGER_AUDIT)} FOR EACH ROW EXECUTE FUNCTION synthetic_reject_ack()`)
+    const result = await first.port(fake).submit(f.request)
+    expect([result.status, result.externalWriteAttempted, result.durable]).toEqual(['outcome_unknown', true, true])
+    expect([fake.token, fake.form]).toEqual([1, 1])
+    expect((await tableRows(LEDGER_AUDIT)).map(row => row.event).sort()).toEqual(['claim', 'prepare', 'unknown'])
+    const before = await evidence(), lateHttp = http(), replay = await second.port(lateHttp).submit(f.request)
+    expect(replay.reused && replay.status === 'outcome_unknown' && replay.approval.remainingAttempts === 0).toBe(true)
+    expect([lateHttp.token, lateHttp.form]).toEqual([0, 0]); expect(await evidence()).toEqual(before)
+  })
+
+  it('a fresh permit is empty, factory-bound and synchronously consumable exactly once', async () => {
+    const f = await fixture(), admission = await first.authority.admitForExecution(f.request)
+    expect(admission.permit !== null && Object.isFrozen(admission.permit)).toBe(true)
+    expect(Reflect.ownKeys(admission.permit!)).toEqual([])
+    rejectedSync(() => first.authority.takeExecution({ ...admission.permit }))
+    rejectedSync(() => second.authority.takeExecution(admission.permit))
+    const handle = first.authority.takeExecution(admission.permit)
+    expect(Object.keys(handle).sort()).toEqual(['close', 'context', 'credentialBinding', 'loadCredential', 'operation', 'resolveExecutionSnapshot'])
+    expect(Object.keys(handle.context).sort()).toEqual(['actorId', 'ownerId', 'tenantId', 'workspaceId'])
+    expect(Object.keys(handle.operation).sort()).toEqual(['operationId', 'rowKey'])
+    expect(Object.keys(handle.credentialBinding).sort()).toEqual(['credentialGeneration', 'credentialRef', 'ownerId', 'tenantId', 'workspaceId'])
+    rejectedSync(() => first.authority.takeExecution(admission.permit))
+    handle.close()
+    const replay = await first.authority.admitForExecution(f.request)
+    expect(replay.approval.reused && replay.permit === null).toBe(true)
+  })
+
+  it('public admit consumes the attempt but cannot later be upgraded to an execution permit', async () => {
+    const f = await fixture(); await first.authority.approvals.admit(f.request)
+    const recovered = await second.authority.admitForExecution(f.request)
+    expect(recovered.approval.reused && recovered.permit === null).toBe(true)
+    const fake = http(), result = await second.port(fake).submit(f.request)
+    expect(result.reused && result.status === 'prepared' && result.approval.remainingAttempts === 0).toBe(true)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+  })
+
+  it.each(['loader-first', 'resolve-without-loader', 'loader-after-resolve-two', 'final-before-claim', 'wrong-identity', 'wrong-binding', 'closed', 'aborted'])
+    ('real private execution handle closes on %s misuse', async mode => {
+      const f = await fixture(), { handle, identity, options } = await privateHandle(f)
+      let operation: Promise<unknown>
+      if (mode === 'loader-first') operation = handle.loadCredential(handle.credentialBinding, options)
+      else if (mode === 'wrong-identity') operation = handle.resolveExecutionSnapshot({ ...identity, rowKey: randomUUID() }, options)
+      else if (mode === 'closed') { handle.close(); operation = handle.resolveExecutionSnapshot(identity, options) }
+      else if (mode === 'aborted') {
+        const controller = new AbortController(); controller.abort()
+        operation = handle.resolveExecutionSnapshot(identity, { signal: controller.signal })
+      } else {
+        await handle.resolveExecutionSnapshot(identity, options)
+        if (mode === 'resolve-without-loader') operation = handle.resolveExecutionSnapshot(identity, options)
+        else if (mode === 'wrong-binding') operation = handle.loadCredential({ ...handle.credentialBinding, credentialGeneration: 2 }, options)
+        else {
+          const loaded = await handle.loadCredential(handle.credentialBinding, options)
+          expect(Object.keys(loaded).sort()).toEqual(['appKey', 'appSecret', 'credentialGeneration', 'credentialRef', 'ownerId', 'tenantId', 'workspaceId'])
+          await handle.resolveExecutionSnapshot(identity, options)
+          operation = mode === 'loader-after-resolve-two' ? handle.loadCredential(handle.credentialBinding, options)
+            : handle.resolveExecutionSnapshot(identity, options)
+        }
+      }
+      await rejected(operation, `YIDA_SEND_APPROVAL_${mode === 'aborted' ? 'CANCELLED' : 'CONFLICT'}`)
+      await rejected(handle.resolveExecutionSnapshot(identity, options), 'YIDA_SEND_APPROVAL_CONFLICT')
+      expect((await tableRows(LEDGER))[0].status).toBe('prepared')
+      expect((await tableRows(ADMISSION)).length).toBe(1)
+    })
+
+  it.each(['initial-resolver', 'token-loader'])('private %s independently rechecks database expiry after a valid committed admission', async phase => {
+    const f = await fixture()
+    const shortGrant = await first.authority.approvals.approve({ operationId: f.draft.operationId, rowKey: f.draft.rows[0].rowKey,
+      confirmationId: 'synthetic-private-expiry-confirmation', ttlMs: 2000 })
+    const request = { ...f.request, grantId: shortGrant.grantId }
+    const { handle, identity, options, result } = await privateHandle({ ...f, grant: shortGrant, request })
+    expect(result.approval.status === 'admitted' && result.approval.remainingAttempts === 0).toBe(true)
+    if (phase === 'token-loader') {
+      const initial = await handle.resolveExecutionSnapshot(identity, options)
+      expect(initial.grantRef === shortGrant.grantId && initial.expiresAt === shortGrant.expiresAt).toBe(true)
+    }
+    const before = await evidence()
+    expect(before.counts).toEqual([2, 0, 1, 3, 1, 1])
+    // Read the actual DB clock; never replace Date.now, SQL, expiry or material.
+    // The bounded wait tolerates scheduling delays without assuming wall-clock
+    // agreement between the Node process and the owned PostgreSQL instance.
+    let expired = false
+    for (let poll = 0; poll < 40; poll++) {
+      const time = await owner.query('SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint::text AS now_ms')
+      const nowMs = Number(time.rows[0].now_ms)
+      expect(Number.isSafeInteger(nowMs)).toBe(true)
+      if (nowMs >= shortGrant.expiresAt + 25) { expired = true; break }
+      await new Promise(resolve => setTimeout(resolve, Math.min(250, shortGrant.expiresAt + 25 - nowMs)))
+    }
+    if (!expired) throw new Error('SYNTHETIC_DB_EXPIRY_TIMEOUT')
+    await rejected(phase === 'token-loader' ? handle.loadCredential(handle.credentialBinding, options)
+      : handle.resolveExecutionSnapshot(identity, options), 'YIDA_SEND_APPROVAL_EXPIRED')
+    await rejected(handle.resolveExecutionSnapshot(identity, options), 'YIDA_SEND_APPROVAL_CONFLICT')
+    expect(await evidence()).toEqual(before)
+    const fake = http(), observed = await second.port(fake).submit(request)
+    expect(observed.reused && observed.status === 'prepared' && observed.approval.remainingAttempts === 0).toBe(true)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await evidence()).toEqual(before)
+  }, 12000)
+
+  it('private final expiry gate refuses material that finishes after the valid entry check crossed its DB deadline', async () => {
+    const f = await fixture()
+    const shortGrant = await first.authority.approvals.approve({ operationId: f.draft.operationId, rowKey: f.draft.rows[0].rowKey,
+      confirmationId: 'synthetic-cross-deadline-confirmation', ttlMs: 2000 })
+    const request = { ...f.request, grantId: shortGrant.grantId }
+    const { handle, identity, options } = await privateHandle({ ...f, grant: shortGrant, request })
+    const before = await evidence()
+    expect(before.counts).toEqual([2, 0, 1, 3, 1, 1])
+    first.statements.length = 0
+    // This is the first actual structured 090 read INSIDE the private resolver,
+    // after its entry now_ms check, not the earlier ACL or public admission.
+    const gate = first.gateRead('integration_yida_credential_materials')
+    const pending = outcome(handle.resolveExecutionSnapshot(identity, options))
+    try {
+      await reached(gate)
+      const heldIndex = first.statements.length - 1
+      expect(/^SELECT\b[\s\S]*\bFROM "integration_yida_credential_materials"/.test(first.statements[heldIndex])).toBe(true)
+      const timeIndexes = first.statements.flatMap((sql, index) => sql.includes('AS now_ms') ? [index] : [])
+      expect(timeIndexes.length).toBe(1)
+      expect(timeIndexes[0] < heldIndex).toBe(true)
+      const atGate = await owner.query('SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint::text AS now_ms')
+      const enteredAt = Number(atGate.rows[0].now_ms)
+      expect(Number.isSafeInteger(enteredAt) && enteredAt < shortGrant.expiresAt).toBe(true)
+      let expired = false
+      for (let poll = 0; poll < 40; poll++) {
+        const time = await owner.query('SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint::text AS now_ms')
+        const nowMs = Number(time.rows[0].now_ms)
+        expect(Number.isSafeInteger(nowMs)).toBe(true)
+        if (nowMs >= shortGrant.expiresAt + 25) { expired = true; break }
+        await new Promise(resolve => setTimeout(resolve, Math.min(250, shortGrant.expiresAt + 25 - nowMs)))
+      }
+      if (!expired) throw new Error('SYNTHETIC_DB_EXPIRY_TIMEOUT')
+    } finally { gate.release() }
+    // Assert the private rejection first, so a deleted final check fails here
+    // on returned snapshot, not on a later runner wall clock or count assertion.
+    expect(await pending).toEqual({ ok: false, code: 'YIDA_SEND_APPROVAL_EXPIRED' })
+    await rejected(handle.resolveExecutionSnapshot(identity, options), 'YIDA_SEND_APPROVAL_CONFLICT')
+    expect(await evidence()).toEqual(before)
+    const fake = http(), observed = await second.port(fake).submit(request)
+    expect(observed.reused && observed.status === 'prepared' && observed.approval.remainingAttempts === 0).toBe(true)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await evidence()).toEqual(before)
+  }, 12000)
+
+  it.each(['close', 'abort'])('a private resolver with real PG work pending discards late output after %s', async action => {
+    const f = await fixture(), { handle, identity } = await privateHandle(f), controller = new AbortController()
+    const gate = first.gateRead('integration_yida_credential_materials')
+    const pending = outcome(handle.resolveExecutionSnapshot(identity, { signal: controller.signal }))
+    let revoking: ReturnType<typeof outcome> | undefined
+    try {
+      await reached(gate)
+      revoking = outcome(second.authority.approvals.revoke({ grantId: f.grant.grantId }))
+      await blocked(second, first)
+      if (action === 'close') handle.close(); else controller.abort()
+    } finally { gate.release() }
+    expect(await pending).toEqual({ ok: false, code: `YIDA_SEND_APPROVAL_${action === 'close' ? 'CONFLICT' : 'CANCELLED'}` })
+    expect(await revoking).toEqual({ ok: true })
+    expect((await tableRows(LEDGER))[0].status).toBe('prepared')
+    expect((await tableRows(ADMISSION)).length).toBe(1)
+  })
+
+  it('an identical orphan prepared ledger cannot mint an execution capability', async () => {
+    const f = await fixture(), approved = (await tableRows(APPROVAL))[0]
+    const snapshot = { tenantId: approved.tenant_id, workspaceId: approved.workspace_id, ownerId: approved.owner_id,
+      operationId: approved.operation_id, rowKey: approved.row_key, targetRef: approved.target_ref,
+      targetRevision: approved.target_revision, planRevision: approved.plan_revision,
+      credentialRef: approved.credential_ref, credentialGeneration: approved.credential_generation,
+      businessKeyDigest: approved.business_key_digest, payloadDigest: approved.execution_payload_digest, intent: 'create' }
+    const seeded = await first.ledger.prepare(snapshot), exact = await second.ledger.prepare(snapshot)
+    expect(seeded.reused === false && exact.reused === true && seeded.record.id === exact.record.id).toBe(true)
+    const before = await evidence(), fake = http()
+    await rejected(first.authority.admitForExecution(f.request), 'YIDA_SEND_APPROVAL_CONFLICT')
+    await rejected(first.port(fake).submit(f.request))
+    expect([fake.token, fake.form]).toEqual([0, 0]); expect(await evidence()).toEqual(before)
+    expect(before.counts).toEqual([1, 0, 0, 1, 1, 1])
+  })
+
+  it('gate 4: a submit whose admission the send budget refuses stays 503-masked, performs zero fetch and consumes nothing', async () => {
+    const budget = { within: null as boolean | null, calls: 0 }
+    const active = await session(context(), budget)
+    const value = input(), draft = await active.draft.createDraft(value), secret = await active.material.create({ material: material() })
+    await active.target.register({ operationId: draft.operationId, credentialRef: secret.credentialRef,
+      credentialGeneration: secret.credentialGeneration, attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review',
+        organizationId: 'synthetic-organization', executionIdentity: 'synthetic-executor' } })
+    const grant = await active.authority.approvals.approve({ operationId: draft.operationId, rowKey: draft.rows[0].rowKey,
+      confirmationId: 'synthetic-confirmation' })
+    const request = { grantId: grant.grantId, submissionId: 'synthetic-submission' }
+    expect(budget.calls).toBe(1)
+    const before = await evidence()
+    expect(before.counts).toEqual([1, 0, 0, 1, 0, 0])
+    budget.within = false
+    const fake = http(), port = active.port(fake)
+    active.statements.length = 0
+    // c1: the port keeps its existing mask; the fixed approval code stays behind the 503 boundary.
+    await rejected(port.submit(request), 'YIDA_OWNER_SEND_UNAVAILABLE')
+    expect(budget.calls).toBe(2)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(active.statements.some(sql => sql.includes(LEDGER) || businessInsert(sql))).toBe(false)
+    expect(await evidence()).toEqual(before)
+    const view = await port.inspect({ grantId: grant.grantId })
+    expect([view.delivery, view.approval.status, view.approval.remainingAttempts]).toEqual([null, 'approved', 1])
+    // h1: not revoked or consumed. Lifting the refusal lets the very same grant send once.
+    budget.within = null
+    const sent = await port.submit(request)
+    expect([sent.status, sent.reused, sent.externalWriteAttempted, sent.approval.grantId]).toEqual(['acknowledged', false, true, grant.grantId])
+    expect([fake.token, fake.form, fake.requestValid]).toEqual([1, 1, true])
+    expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 3])
+  })
+
+  // R-71 ⑦.3: a v2 layout restated as v3 keeps the slot's locator and key definition (key parts are
+  // the same targets, types and nullable parts), so its rows keep their business-key digests. It adds
+  // a copy, a constant and a concat that reads ext_size, a column no payload carries; ext_unmapped is
+  // read by nothing and must never reach a grant, snapshot or form body.
+  function liftV3(value: Input, extras: Row[] = []): Input {
+    const config = value.config as { businessKey: string[]; emptyKeyFields: string[]; fieldCatalog: Row[]
+      fieldMap: Array<Row & { source: string; target: string }> }
+    const target = (source: string) => config.fieldMap.find(entry => entry.source === source)!.target
+    const rows = (JSON.parse(value.rowsText) as Row[]).map((row, index) => ({ ...row, ext_size: 1200 + index, ext_unmapped: 'SYN-UNMAPPED' }))
+    return { config: { ...value.config, version: 3, businessKey: config.businessKey.map(target), emptyKeyFields: config.emptyKeyFields.map(target),
+      fieldCatalog: [...config.fieldCatalog, { id: 'keyCopy', control: 'text', required: false }, { id: 'rule', control: 'text', required: true },
+        { id: 'label', control: 'text', required: false }, ...extras.map(entry => ({ id: entry.target, control: 'text', required: false }))],
+      fieldMap: [...config.fieldMap.map(entry => ({ transform: 'direct', ...entry })),
+        { transform: 'copy', copyOf: target(config.businessKey[1]), target: 'keyCopy', type: 'string', required: false },
+        { transform: 'constant', value: 'SYN-RULE', target: 'rule', type: 'string', required: true },
+        { transform: 'concat', parts: [{ source: 'ext_size' }, { literal: 'mm' }], separator: ' ', blank: 'skip', target: 'label', type: 'string', required: false },
+        ...extras] },
+    rowsText: JSON.stringify(rows), allocation: value.allocation }
+  }
+  const constants = (count: number) => Array.from({ length: count }, (_, index) => ({ transform: 'constant',
+    value: '中'.repeat(4096), target: 'big' + index, type: 'string', required: false }))
+  async function slot(value: Input = input()) {
+    const draft = await first.draft.createDraft(value), secret = await first.material.create({ material: material() })
+    await first.target.register({ operationId: draft.operationId, credentialRef: secret.credentialRef,
+      credentialGeneration: secret.credentialGeneration, attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review',
+        organizationId: 'synthetic-organization', executionIdentity: 'synthetic-executor' } })
+    return draft
+  }
+  const draftCounts = async () => Promise.all(['integration_yida_draft_targets', OP, 'integration_yida_draft_rows', 'integration_yida_draft_audit']
+    .map(async table => (await tableRows(table)).length))
+
+  it('R-71 ⑦.3: a v3 draft for the v2-initialized slot is drafted, previewed, approved, admitted and sent once; the form body is the preview payload', async () => {
+    await slot()
+    const drafted = await first.authority.prepareDraft(liftV3(input()))
+    expect(drafted.reused).toBe(false)
+    const rowKey = drafted.rows[0].rowKey
+    const previewed = await first.authority.preview({ operationId: drafted.operationId, rowKey })
+    expect(previewed.payload).toEqual({ project: 'DEMO-P1', line: 'LINE-1', qty: 6, description: 'synthetic owner port part',
+      keyCopy: 'LINE-1', rule: 'SYN-RULE', label: '1200 mm' })
+    const grant = await first.authority.approvals.approve({ operationId: drafted.operationId, rowKey, confirmationId: 'synthetic-confirmation' })
+    const fake = http()
+    const sent = await first.port(fake).submit({ grantId: grant.grantId, submissionId: 'synthetic-submission' })
+    expect([sent.status, sent.reused, sent.externalWriteAttempted]).toEqual(['acknowledged', false, true])
+    expect([fake.token, fake.form, fake.requestValid]).toEqual([1, 1, true])
+    expect(canonical(fake.formPayload) === canonical(previewed.payload)).toBe(true)
+    expect(JSON.stringify(fake.formPayload).includes('SYN-UNMAPPED')).toBe(false)
+    expect((await tableRows(LEDGER)).length).toBe(1)
+  })
+
+  it('R-71 ⑦.3: a row sent through v2 and then drafted in v3 with the same seven-key business digest is refused at admission with no send', async () => {
+    const planner = await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-static-plan.mjs')).href) as {
+      createYidaProtocolExample(): { config: Row; text: string } }
+    const example = planner.createYidaProtocolExample()
+    const sevenKey: Input = { config: { ...example.config, target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form' } },
+      rowsText: example.text, allocation: { mode: 'original' } }
+    expect((sevenKey.config.businessKey as string[]).length).toBe(7)
+    const draft = await slot(sevenKey)
+    const sentGrant = await first.authority.approvals.approve({ operationId: draft.operationId, rowKey: draft.rows[0].rowKey,
+      confirmationId: 'synthetic-confirmation' })
+    const sentHttp = http()
+    const sent = await first.port(sentHttp).submit({ grantId: sentGrant.grantId, submissionId: 'synthetic-submission' })
+    expect([sent.status, sentHttp.form]).toEqual(['acknowledged', 1])
+    const drafted = await first.authority.prepareDraft(liftV3(sevenKey))
+    expect(drafted.operationId === draft.operationId).toBe(false)
+    const [delivered] = await tableRows(LEDGER)
+    const members = (await owner.query('SELECT business_key_digest FROM integration_yida_draft_rows WHERE operation_id = $1 ORDER BY ordinal',
+      [drafted.operationId])).rows as Row[]
+    expect(members[0].business_key_digest === delivered.business_key_digest).toBe(true)
+    const grant = await first.authority.approvals.approve({ operationId: drafted.operationId, rowKey: drafted.rows[0].rowKey,
+      confirmationId: 'synthetic-confirmation-v3' })
+    const request = { grantId: grant.grantId, submissionId: 'synthetic-submission-v3' }
+    const before = await evidence(), fake = http()
+    await rejected(first.authority.admitForExecution(request), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    await rejected(first.port(fake).submit(request))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await evidence()).toEqual(before)
+    expect((await tableRows(LEDGER)).length).toBe(1)
+    expect((await tableRows(ADMISSION)).length).toBe(1)
+    const view = await first.port(fake).inspect({ grantId: grant.grantId })
+    expect([view.delivery, view.approval.status, view.approval.remainingAttempts]).toEqual([null, 'approved', 1])
+  })
+
+  it('R-71 ⑦.3 C1: an over-budget v3 draft is refused at creation with YIDA_SEND_APPROVAL_LIMIT and writes no draft row', async () => {
+    await slot()
+    const before = await draftCounts()
+    await rejected(first.authority.prepareDraft(liftV3(input(), constants(20))), 'YIDA_SEND_APPROVAL_LIMIT')
+    expect(await draftCounts()).toEqual(before)
+    const within = await first.authority.prepareDraft(liftV3(input(), constants(2)))
+    expect(within.reused).toBe(false)
+    expect(await draftCounts()).toEqual([before[0], before[1] + 1, before[2] + 1, before[3] + 1])
+  })
+  // D17 b (owner 2026-11-07, R-88): INTEGRATION_YIDA_SHEET_SOURCE_ENABLED. Without multi-target, the run's authority takes the
+  // host's sheet-source binding only when the runtime told it the switch is on (sheetSource: true); the bound draft lands on
+  // slot 1 with both binding digests. Off (today's coupling, D17 a) the same input is refused at the closed key set.
+  it('D17 b: the single-target authority drafts a bound slot-1 draft only with the sheet-source bit; without it the binding key is refused', async () => {
+    await slot()
+    const value = input()
+    const bound = { ...value, sourceBinding: { sheetId: 'synthetic-sheet', keyFieldId: 'fld_line',
+      fieldBindings: { projectNo: 'fld_project', lineId: 'fld_line', parentCode: 'fld_parent', quantity: 'fld_qty', description: 'fld_description' },
+      records: [{ recordId: 'synthetic-record-1', keyValue: 'LINE-1', projectNo: 'DEMO-P1' }] } }
+    const before = await draftCounts()
+    await rejected(first.authority.prepareDraft(bound), 'YIDA_SEND_APPROVAL_INPUT')
+    expect(await draftCounts()).toEqual(before)
+    const switched = await session(context(), undefined, {}, { sheetSource: true })
+    const drafted = await switched.authority.prepareDraft(bound)
+    expect(drafted.reused).toBe(false)
+    const members = (await tableRows('integration_yida_draft_rows')).filter(row => row.operation_id === drafted.operationId)
+    expect(members).toHaveLength(1)
+    expect(/^[0-9a-f]{64}$/.test(String(members[0].source_record_digest)) && /^[0-9a-f]{64}$/.test(String(members[0].creation_identity_digest))).toBe(true)
+    // The same slot as the unbound initialization draft, and still never a targetRef without multi-target.
+    expect(drafted.targetRef).toBe((await tableRows('integration_yida_draft_targets'))[0].target_ref)
+    await rejected(switched.authority.prepareDraft({ ...bound, targetRef: drafted.targetRef }), 'YIDA_SEND_APPROVAL_INPUT')
+  })
+  // YD × YE (stack merge, 2026-11-16): the D17 b sheet-source path (slot 1, no targetRef) is where YD's single-target binding
+  // meets YE's two draft-time checks. Switch off, the closed key set refuses the binding first (INPUT, never a SOURCE_* code);
+  // switch on, the real compiler's source kinds are their fixed codes with nothing written, the valid preset drafts bound in
+  // either D2 form while slot 1 is unsealed, and once an approval sealed slot 1 the other D2 form is refused already at draft
+  // creation (GENERATED_LAYOUT_CONFLICT) while a declared uuid-36 is the default layout byte for byte (the same draft, reused).
+  it('YD × YE: on the D17 b sheet-source path the real source verdict answers its fixed SOURCE_* codes (switch off: INPUT first); after a seal the other D2 form is refused at draft creation', async () => {
+    await slot()
+    const value = input(), v2 = value.config as Row & { fieldCatalog: Row[]; fieldMap: Row[] }
+    const preset = (patch: Row = {}) => ({ preset: 'material-code-v1', rowIdOf: 'line', projectOf: 'project', ...patch })
+    const generated = (template: Row[]): Input => ({ ...value, config: { ...v2, version: 3, businessKey: ['project', 'line', 'parent'],
+      emptyKeyFields: ['parent'], fieldCatalog: [...v2.fieldCatalog, { id: 'code', control: 'text', required: false }],
+      fieldMap: [...v2.fieldMap.map(entry => ({ transform: 'direct', ...entry })),
+        { transform: 'generated', template, target: 'code', type: 'string', required: false }] } })
+    const bound = (template: Row[], projectNo = 'DEMO-P1') => ({ ...generated(template), sourceBinding: { sheetId: 'synthetic-sheet', keyFieldId: 'fld_line',
+      fieldBindings: { projectNo: 'fld_project', lineId: 'fld_line', parentCode: 'fld_parent', quantity: 'fld_qty', description: 'fld_description' },
+      records: [{ recordId: 'synthetic-record-1', keyValue: 'LINE-1', projectNo }] } })
+    const switched = await session(context(), undefined, {}, { sheetSource: true,
+      reauthorizeSourceBinding: async () => Object.freeze({ authorized: true }) })
+    const before = await draftCounts()
+    await rejected(first.authority.prepareDraft(bound([preset({ rowIdOf: 'description' })])), 'YIDA_SEND_APPROVAL_INPUT')
+    await rejected(switched.authority.prepareDraft(generated([preset()])), 'YIDA_SEND_APPROVAL_SOURCE_UNBOUND')
+    await rejected(switched.authority.prepareDraft(bound([preset()], 'DEMO-P2')), 'YIDA_SEND_APPROVAL_SOURCE_PROJECT_MISMATCH')
+    await rejected(switched.authority.prepareDraft(bound([preset({ rowIdOf: 'description' })])), 'YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH')
+    await rejected(switched.authority.prepareDraft(bound([preset({ rowIdOf: 'description', form: 'uuid-32' })])), 'YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH')
+    expect(await draftCounts()).toEqual(before)
+    const drafts: Array<Readonly<Row>> = []
+    for (const form of ['default', 'uuid-32']) {
+      const drafted = await switched.authority.prepareDraft(bound([form === 'default' ? preset() : preset({ form })]))
+      expect(drafted.reused).toBe(false)
+      const members = (await tableRows('integration_yida_draft_rows')).filter(row => row.operation_id === drafted.operationId)
+      expect(members).toHaveLength(1)
+      expect(/^[0-9a-f]{64}$/.test(String(members[0].source_record_digest)) && /^[0-9a-f]{64}$/.test(String(members[0].creation_identity_digest))).toBe(true)
+      drafts.push(drafted)
+    }
+    expect(await tableRows('integration_yida_generated_layout')).toEqual([])
+    // The first approval of the default-form draft seals slot 1's generated layout.
+    const sealing = drafts[0], rows = sealing.rows as Array<{ rowKey: string }>
+    await switched.authority.approvals.approve({ operationId: sealing.operationId, rowKey: rows[0].rowKey, confirmationId: 'synthetic-yd-ye-seal' })
+    const seal = await tableRows('integration_yida_generated_layout')
+    expect(seal).toHaveLength(1)
+    const sealed = await draftCounts()
+    // The uuid-32 form (and a draft without a generated entry) is now refused at draft creation, even though the uuid-32
+    // draft already exists: the refusal precedes the draft writer's reuse.
+    await rejected(switched.authority.prepareDraft(bound([preset({ form: 'uuid-32' })])), 'YIDA_SEND_APPROVAL_GENERATED_LAYOUT_CONFLICT')
+    await rejected(switched.authority.prepareDraft(value), 'YIDA_SEND_APPROVAL_GENERATED_LAYOUT_CONFLICT')
+    expect(await draftCounts()).toEqual(sealed)
+    expect(await tableRows('integration_yida_generated_layout')).toEqual(seal)
+    // A declared uuid-36 is the absent option: the sealed layout, the same draft.
+    const declared = await switched.authority.prepareDraft(bound([preset({ form: 'uuid-36' })]))
+    expect([declared.reused, declared.operationId]).toEqual([true, sealing.operationId])
+    expect(await draftCounts()).toEqual(sealed)
+  })
+
+  // R-71 ⑦.5 RC14 (plan §3.7 layer 2): a legacy record registered by the cut-over reconciliation occupies the
+  // 091 create fence for its seven keys, so the full owner send stack never creates it again. The legacy record
+  // carries the empty-allowed key (parentCode) as null, the planner folds it to '': the digests must still meet.
+  it('R-71 ⑦.5 RC14: a reconciled legacy record blocks the same seven keys at admission with zero form POST; another key still sends', async () => {
+    const lib = path.join(root, 'plugins/plugin-integration-core/lib')
+    const planner = await importNative(pathToFileURL(path.join(lib, 'yida-static-plan.mjs')).href) as {
+      createYidaProtocolExample(): { config: Row; text: string } }
+    const { createYidaReconciliationPort } = await importNative(pathToFileURL(path.join(lib, 'yida-reconciliation-port.mjs')).href) as {
+      createYidaReconciliationPort(options: Row): { step(input: Row): Promise<Row & { counts: Row }> } }
+    const receipt = (await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/db/migrations/zzzz20261105033000_add_integration_yida_delivery_audit_receipt_unparsed.ts')).href)) as
+      { YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL: string }
+    const reconcile = (await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/db/migrations/zzzz20261106110700_add_integration_yida_delivery_reconciled_existing.ts')).href)) as
+      { YIDA_RECONCILED_EXISTING_UP_SQL: string }
+    // Deployment order: 033000 (reason CHECK) and 110300 (in ddl) before 110700.
+    await owner.query(receipt.YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL)
+    await owner.query(reconcile.YIDA_RECONCILED_EXISTING_UP_SQL)
+    const example = planner.createYidaProtocolExample()
+    const sevenKey: Input = { config: { ...example.config, target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form' } },
+      rowsText: example.text, allocation: { mode: 'original' } }
+    const keyTargets = ['project', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
+    const draft = await slot(sevenKey)
+    const planned = compile(sevenKey).plan.rows
+    // The legacy record: row 0's form body with the empty-allowed key as null (the planner itself sends '').
+    const legacy = { ...planned[0].payload, parentCode: null }
+    const calls = { token: 0, search: 0, form: 0, other: 0 }
+    const fetchDouble = async (url: string, init: RequestInit) => {
+      // Fixed synthetic implementation; never calls global fetch or opens a socket.
+      if (init.method !== 'POST') { calls.other++; throw new Error('SYNTHETIC_UNEXPECTED_METHOD') }
+      const pathname = new URL(url).pathname
+      if (pathname === '/v1.0/oauth2/accessToken') {
+        calls.token++
+        return new Response(JSON.stringify({ accessToken: 'synthetic-token', expireIn: 3600 }), { status: 200 })
+      }
+      if (pathname === '/v1.0/yida/forms/instances/advances/query') {
+        calls.search++
+        const body = JSON.parse(String(init.body)) as Row
+        expect([body.appType, body.formUuid, body.pageNumber]).toEqual(['synthetic_owner_app', 'synthetic_owner_form', 1])
+        return new Response(JSON.stringify({ pageNumber: 1, totalCount: 1,
+          data: [{ formInstanceId: 'FINST-synthetic-legacy-1', formUuid: 'synthetic_owner_form', formData: legacy }] }), { status: 200 })
+      }
+      if (pathname === '/v1.0/yida/forms/instances') {
+        calls.form++
+        return new Response(JSON.stringify({ result: 'synthetic-instance' }), { status: 201 })
+      }
+      calls.other++; throw new Error('SYNTHETIC_UNEXPECTED_FETCH')
+    }
+    const reconciler = createYidaReconciliationPort({ db: first.db, security,
+      context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner', actorId: 'synthetic-owner' },
+      fetch: fetchDouble, readEnablement: () => 'true', readProjectSheetsEnablement: () => undefined, timeoutMs: 10000, sleep: async () => {} })
+    const run = await reconciler.step({ commandId: randomUUID(), mode: 'register', projectNo: 'DEMO-P1', projectKeyTarget: 'project',
+      expectedKeyTargets: keyTargets })
+    expect([run.status, run.counts.registered, run.counts.key_unmatchable, run.lastErrorCode]).toEqual(['completed', 1, 0, null])
+    expect(calls).toEqual({ token: 1, search: 1, form: 0, other: 0 })
+    const ledgerRows = async () => (await owner.query(`SELECT status, intent, observed_instance_id, ack_instance_id, source_record_digest,
+      creation_identity_digest, business_key_digest FROM ${ident(LEDGER)} ORDER BY status`)).rows as Row[]
+    const [reconciled] = await ledgerRows()
+    expect([reconciled.status, reconciled.intent, reconciled.observed_instance_id, reconciled.ack_instance_id,
+      reconciled.source_record_digest, reconciled.creation_identity_digest])
+      .toEqual(['reconciled_existing', 'create', 'FINST-synthetic-legacy-1', null, null, null])
+    const members = (await owner.query('SELECT business_key_digest FROM integration_yida_draft_rows WHERE operation_id = $1 ORDER BY ordinal',
+      [draft.operationId])).rows as Row[]
+    expect(members[0].business_key_digest === reconciled.business_key_digest).toBe(true)
+    expect(members[1].business_key_digest === reconciled.business_key_digest).toBe(false)
+    // The same seven keys: drafted, approved, then refused at admission. No token, no form POST, no ledger row.
+    const grant = await first.authority.approvals.approve({ operationId: draft.operationId, rowKey: draft.rows[0].rowKey,
+      confirmationId: 'synthetic-confirmation' })
+    const request = { grantId: grant.grantId, submissionId: 'synthetic-submission' }
+    const before = await evidence()
+    await rejected(first.authority.admitForExecution(request), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    await rejected(first.port({ fetch: fetchDouble } as FetchDouble).submit(request))
+    expect(calls).toEqual({ token: 1, search: 1, form: 0, other: 0 })
+    expect(await evidence()).toEqual(before)
+    expect((await ledgerRows()).map(row => row.status)).toEqual(['reconciled_existing'])
+    const audit = async (event: string) => Number((await owner.query(
+      `SELECT count(*)::int AS n FROM ${ident(LEDGER_AUDIT)} WHERE event = $1`, [event])).rows[0].n)
+    expect([await audit('reconcile'), await audit('prepare'), await audit('acknowledgement')]).toEqual([1, 0, 0])
+    const view = await first.port({ fetch: fetchDouble } as FetchDouble).inspect({ grantId: grant.grantId })
+    expect([view.delivery, view.approval.status, view.approval.remainingAttempts]).toEqual([null, 'approved', 1])
+    // Another business key (row 1, parentCode set) is not over-blocked: it sends once.
+    const other = await first.authority.approvals.approve({ operationId: draft.operationId, rowKey: draft.rows[1].rowKey,
+      confirmationId: 'synthetic-confirmation-other' })
+    const sent = await first.port({ fetch: fetchDouble } as FetchDouble).submit({ grantId: other.grantId, submissionId: 'synthetic-submission-other' })
+    expect([sent.status, sent.reused, sent.externalWriteAttempted]).toEqual(['acknowledged', false, true])
+    expect(calls).toEqual({ token: 2, search: 1, form: 1, other: 0 })
+    expect((await ledgerRows()).map(row => row.status)).toEqual(['acknowledged', 'reconciled_existing'])
+  })
+
+  // Slice YE (external review recommendation 2, 2026-11-08): the host's draft source-verdict seam on the actual authority.
+  // The real compiler reaches three of the four kinds (the HTTP real-DB cases in the initialization HTTP file); this pins
+  // the mapping of all four — SOURCE_KEY_MISMATCH included, which no public input reaches — and the verdict's strictness.
+  it('YE: each frozen { valid: false, code } source verdict is that fixed YIDA_SEND_APPROVAL_SOURCE_* code, a malformed verdict is UNAVAILABLE, nothing is written', async () => {
+    await slot()
+    let verdict: unknown = Object.freeze({ valid: true })
+    const probe = await session(context(), undefined, { validateDraftSource: () => verdict })
+    const before = await draftCounts()
+    for (const code of ['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH']) {
+      verdict = Object.freeze({ valid: false, code })
+      await rejected(probe.authority.prepareDraft(liftV3(input())), `YIDA_SEND_APPROVAL_${code}`)
+    }
+    for (const malformed of [{ valid: false, code: 'SOURCE_UNBOUND' }, Object.freeze({ valid: false, code: 'PLAN' }),
+      Object.freeze({ valid: false, code: 'GENERATED_LAYOUT_CONFLICT' }), Object.freeze({ valid: false }),
+      Object.freeze({ valid: true, code: 'SOURCE_UNBOUND' }), Object.freeze({ valid: 'true' }), Object.freeze({ valid: false, code: 'SOURCE_UNBOUND', extra: 1 }),
+      Promise.resolve(Object.freeze({ valid: true })), new Proxy(Object.freeze({ valid: true }), {}), null]) {
+      verdict = malformed
+      await rejected(probe.authority.prepareDraft(liftV3(input())), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    }
+    expect(await draftCounts()).toEqual(before)
+    // Control: a valid verdict lets the same draft through, and the real verdict of a v3 draft without a generated entry is valid.
+    verdict = Object.freeze({ valid: true })
+    expect((await probe.authority.prepareDraft(liftV3(input()))).reused).toBe(false)
+    expect((await first.authority.prepareDraft(liftV3(input()))).reused).toBe(true)
+  })
+})

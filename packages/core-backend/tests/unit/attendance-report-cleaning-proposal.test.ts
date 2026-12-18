@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   AttendanceMultitableCleaningAuthorityError,
   buildAttendanceCanonicalSourceDigest,
@@ -31,11 +31,38 @@ const {
   normalizeAttendanceMultitableCleaningPolicy,
   assertAttendanceCleaningFreshSource,
   createAttendanceCleaningOperationAdapter,
+  createAttendanceCleaningApplyHandler,
   verifyAttendanceCleaningCompletedRecovery,
   readAttendanceCleaningReviewDescriptor,
 } = require('../../../../plugins/plugin-attendance/lib/attendance-report-cleaning-proposal.cjs')
 
 describe('attendance report cleaning proposal', () => {
+  it.each(['ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', 'W4C3C_RECORD_ORG_OUTSIDE_W4_DOMAIN'])(
+    'AOI-8 cleaning-apply reports %s from the manual-edit boundary as 422',
+    async code => {
+      const executeAttendanceCleaning = vi.fn().mockRejectedValue(Object.assign(new Error(code), { code }))
+      for (const enforced of [false, true]) {
+        const handler = createAttendanceCleaningApplyHandler({
+          sessionOrgEnforced: enforced,
+          getUserId: () => 'operator',
+          getTokenSubject: () => 'operator',
+          loadSettings: async () => ({ attendanceMultitableCleaningPolicy: { enabled: true } }),
+          getAuthority: () => ({
+            readSeed: async () => ({ requested: true, reason: 'fixture', sourceFingerprint: 'a'.repeat(40) }),
+            readCompleted: async () => [],
+          }),
+          getBoundary: () => ({ executeAttendanceCleaning }),
+        })
+        const response = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+        await handler({ body: { expectedVersion: 1 }, params: { recordId: 'rec_fixture' } }, response, 'org-a')
+        const expectedCode = enforced ? code : 'ATTENDANCE_CLEANING_UNAVAILABLE'
+        expect(executeAttendanceCleaning).toHaveBeenCalledTimes(enforced ? 2 : 1)
+        expect(response.status).toHaveBeenCalledWith(enforced ? 422 : 503)
+        expect(response.json).toHaveBeenCalledWith({ ok: false, error: { code: expectedCode, message: expectedCode } })
+      }
+    },
+  )
+
   it('exposes a review descriptor only for an enabled existing daily projection', async () => {
     let lookups = 0
     const provisioning = {

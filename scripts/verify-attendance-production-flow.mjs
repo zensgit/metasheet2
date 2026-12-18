@@ -2,9 +2,12 @@ import { chromium } from '@playwright/test'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import { pathToFileURL } from 'node:url'
 import { selectAttendanceAdminWorkspaceSection } from './ops/attendance-admin-navigation.mjs'
+import { hasAttendanceShellSection, openAttendanceShellSection } from './ops/attendance-shell-sections.mjs'
 import { AcceptanceTenantError, verifyAcceptanceTokenTenant } from './ops/attendance-acceptance-preflight.mjs'
 import { randomUUID } from 'node:crypto'
+import { scopeAttendanceImportUrl } from './ops/attendance-import-scope.mjs'
 
 const webUrl = process.env.WEB_URL || 'http://localhost:8899/'
 const apiBaseEnv = process.env.API_BASE || ''
@@ -233,6 +236,19 @@ async function ensureAttendanceLoaded(page) {
   }
 }
 
+export async function ensureAttendanceHistoryFiltersOpen(page) {
+  const details = page.locator('details[data-attendance-history-filters]')
+  await details.waitFor({ state: 'visible', timeout: timeoutMs })
+  if (await details.evaluate((element) => element.open)) return
+
+  const summary = details.locator('summary')
+  await summary.waitFor({ state: 'visible', timeout: timeoutMs })
+  await summary.click()
+  if (!await details.evaluate((element) => element.open)) {
+    throw new Error('ATTENDANCE_HISTORY_FILTERS_NOT_OPEN')
+  }
+}
+
 function getRecordsCard(page) {
   return page.locator('section.attendance__card').filter({
     has: headingByNames(page, uiText.records),
@@ -249,10 +265,11 @@ async function getVisibleRecordsCard(page) {
   const recordsCard = getRecordsCard(page)
   if (await recordsCard.count() && await recordsCard.first().isVisible().catch(() => false)) return recordsCard
 
-  const reportsTab = buttonByNames(page, uiText.reports)
-  if (await reportsTab.count()) {
+  // The Reports section is an entry of the application top bar on builds from 2026-12 on, and a button of the
+  // page's own row before that (scripts/ops/attendance-shell-sections.mjs).
+  if (await hasAttendanceShellSection(page, 'reports', exactNamePattern(uiText.reports))) {
     logInfo('Records card not visible on overview; switching to Reports tab')
-    await reportsTab.first().click()
+    await openAttendanceShellSection(page, 'reports', exactNamePattern(uiText.reports), timeoutMs)
     await recordsCard.first().waitFor({ timeout: timeoutMs })
     return recordsCard
   }
@@ -261,9 +278,8 @@ async function getVisibleRecordsCard(page) {
 }
 
 async function switchToOverview(page) {
-  const overviewTab = buttonByNames(page, uiText.overview)
-  if (await overviewTab.count()) {
-    await overviewTab.first().click()
+  if (await hasAttendanceShellSection(page, 'overview', exactNamePattern(uiText.overview))) {
+    await openAttendanceShellSection(page, 'overview', exactNamePattern(uiText.overview), timeoutMs)
     await buttonByNames(page, uiText.checkIn).waitFor({ timeout: timeoutMs })
   }
 }
@@ -492,20 +508,19 @@ async function run() {
   const workDate = formatDateOnly(today)
   const start = new Date(today)
   start.setHours(9, 0, 0, 0)
-  const end = new Date(today)
-  end.setHours(18, 0, 0, 0)
   await clickAndMaybeContinue(
     (async () => {
-      await page.locator('#attendance-request-work-date').fill(workDate)
-      await page.locator('#attendance-request-type').selectOption('missed_check_in')
-      await page.locator('#attendance-request-in').fill(formatDatetimeLocal(start))
-      await page.locator('#attendance-request-out').fill(formatDatetimeLocal(end))
+      await page.locator('[data-selfservice-action="missing-punch"]').click()
+      const makeupCard = page.locator('[data-attendance-makeup-request-card]')
+      await makeupCard.waitFor({ state: 'visible', timeout: timeoutMs })
+      await makeupCard.locator('[data-makeup-card-time]').fill(formatDatetimeLocal(start))
+      await makeupCard.locator('[data-makeup-card-reason]').fill('Synthetic acceptance')
       const reqResp = waitForJsonResponse(
         page,
         (resp) => resp.request().method() === 'POST' && resp.url().includes('/api/attendance/requests'),
         { label: 'Submit request' }
       )
-      await buttonByNames(page, uiText.submitRequest).click()
+      await makeupCard.locator('[data-makeup-card-submit]').click()
       const { body } = await reqResp
       logInfo(`Request API ok: ${Boolean(body?.ok)} id=${body?.data?.request?.id || ''}`)
     })(),
@@ -519,7 +534,7 @@ async function run() {
   }
 
   logInfo('Entering Admin Center')
-  await buttonByNames(page, uiText.adminCenter).click()
+  await openAttendanceShellSection(page, 'admin', exactNamePattern(uiText.adminCenter), timeoutMs)
   if (mobile) {
     await headingByNames(page, uiText.desktopRecommended).waitFor({ timeout: timeoutMs })
     await page.screenshot({ path: path.join(outputDir, '03-admin-mobile-gated.png'), fullPage: true })
@@ -686,7 +701,10 @@ async function run() {
   }
   await page.screenshot({ path: path.join(outputDir, '05-import-batches.png'), fullPage: true })
 
-  const batchItems = await apiGetJson(`${apiBase}/attendance/import/batches/${batchId}/items?pageSize=200`, token)
+  const batchItems = await apiGetJson(scopeAttendanceImportUrl(
+    `${apiBase}/attendance/import/batches/${batchId}/items?pageSize=200`,
+    process.env.ORG_ID || 'default',
+  ), token)
   if (!batchItems.ok) {
     throw new Error(`GET /attendance/import/batches/:id/items failed: ${batchItems.status}`)
   }
@@ -717,8 +735,9 @@ async function run() {
 
   // 5) Back to overview and verify records can be refreshed for that date.
   logInfo('Returning to Overview')
-  await buttonByNames(page, uiText.overview).click()
+  await openAttendanceShellSection(page, 'overview', exactNamePattern(uiText.overview), timeoutMs)
   await ensureAttendanceLoaded(page)
+  await ensureAttendanceHistoryFiltersOpen(page)
   await page.locator('#attendance-from-date').fill(workDate)
   await page.locator('#attendance-to-date').fill(workDate)
   if (userId) {
@@ -734,7 +753,9 @@ async function run() {
   logInfo('Production flow verification complete')
 }
 
-run().catch((error) => {
-  console.error('[attendance-production-flow] Failed:', error)
-  process.exit(1)
-})
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  run().catch((error) => {
+    console.error('[attendance-production-flow] Failed:', error)
+    process.exit(1)
+  })
+}

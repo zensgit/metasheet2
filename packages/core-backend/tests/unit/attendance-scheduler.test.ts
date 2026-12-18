@@ -19,6 +19,7 @@ import {
   type AttendanceNotificationDeliveryQuery,
 } from '../../src/services/AttendanceNotificationDeliveryWorker'
 import { DingTalkBusinessError, DingTalkRequestError, type DingTalkMessageConfig } from '../../src/integrations/dingtalk/client'
+import { DingTalkMessageConfigError } from '../../src/integrations/dingtalk/config-validation-error'
 import {
   AttendanceNotifier,
   createAttendanceNotifierChannelsFromEnv,
@@ -180,7 +181,7 @@ describe('AttendanceScheduler (④ C4)', () => {
       return Promise.resolve({ targetDate: '2026-06-11', claimed: 0, deliveries: 0 })
     })
 
-    const job = resolveUnscheduledReminderJob()
+    const job = resolveUnscheduledReminderJob(false)
     expect(job?.name).toBe('unscheduled-reminder')
 
     await job?.run()
@@ -190,7 +191,7 @@ describe('AttendanceScheduler (④ C4)', () => {
   })
 
   it('resolves the comp-time expiry reminder job with one stable service instance', async () => {
-    expect(resolveCompTimeExpiryReminderJob()).toBeNull()
+    expect(resolveCompTimeExpiryReminderJob(false)).toBeNull()
 
     process.env.ATTENDANCE_COMP_TIME_EXPIRY_REMINDER_ENABLED = 'true'
     const instances = new Set<unknown>()
@@ -199,7 +200,7 @@ describe('AttendanceScheduler (④ C4)', () => {
       return Promise.resolve({ candidates: 0, deliveries: 0 })
     })
 
-    const job = resolveCompTimeExpiryReminderJob()
+    const job = resolveCompTimeExpiryReminderJob(false)
     expect(job?.name).toBe('comp-time-expiry-reminder')
 
     await job?.run()
@@ -209,7 +210,7 @@ describe('AttendanceScheduler (④ C4)', () => {
   })
 
   it('resolves the notification delivery worker job with one stable worker instance', async () => {
-    expect(resolveAttendanceNotificationDeliveryJob()).toBeNull()
+    expect(resolveAttendanceNotificationDeliveryJob(false)).toBeNull()
 
     process.env.ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED = 'true'
     process.env.ATTENDANCE_NOTIFICATION_FAKE_CHANNEL_ENABLED = 'true'
@@ -219,7 +220,7 @@ describe('AttendanceScheduler (④ C4)', () => {
       return Promise.resolve({ claimed: 0, sent: 0, retrying: 0, failed: 0 })
     })
 
-    const job = resolveAttendanceNotificationDeliveryJob()
+    const job = resolveAttendanceNotificationDeliveryJob(false)
     expect(job?.name).toBe('attendance-notification-delivery')
 
     await job?.run()
@@ -357,11 +358,11 @@ describe('Attendance C5 delivery worker primitives', () => {
 
     expect(query).toHaveBeenCalledWith(expect.stringContaining('directory_account_links'), ['u1', 'default'])
     expect(readConfig).toHaveBeenCalledWith('dir-1')
-    expect(fetchAccessToken).toHaveBeenCalledWith(config)
+    expect(fetchAccessToken).toHaveBeenCalledWith({ ...config, integrationId: 'dir-1' })
     expect(sendWorkNotification).toHaveBeenCalledWith(
       'access-token',
       { userIds: ['dt-user-1'], title: '排班提醒', content: '明天还没有排班。' },
-      config,
+      { ...config, integrationId: 'dir-1' },
     )
   })
 
@@ -493,6 +494,24 @@ describe('Attendance C5 delivery worker primitives', () => {
       retryable: false,
       error: expect.stringContaining('dingtalk_work_notification_config_unavailable'),
     })
+
+    // A typed failure of the integration-scoped resolver is non-retryable by its TYPE: this message
+    // carries none of the words the text classifier matches, so the branch is load-bearing here.
+    const typedMessage = 'DingTalk directory integration dir-1 is not active, so its stored work-notification credentials were not used; environment credentials were not borrowed for it'
+    expect(typedMessage).not.toMatch(/not configured|required|not found|Agent ID/i)
+    await expect(new DingTalkAttendanceDeliveryChannel({
+      query,
+      readConfig: async () => { throw new DingTalkMessageConfigError('integration_inactive', typedMessage) },
+    }).send(base)).resolves.toEqual({
+      ok: false,
+      retryable: false,
+      error: `dingtalk_work_notification_config_unavailable: ${typedMessage}`,
+    })
+    // The same words in a plain Error stay retryable, so the type is what decides.
+    await expect(new DingTalkAttendanceDeliveryChannel({
+      query,
+      readConfig: async () => { throw new Error(typedMessage) },
+    }).send(base)).resolves.toMatchObject({ ok: false, retryable: true })
 
     await expect(new DingTalkAttendanceDeliveryChannel({
       query,

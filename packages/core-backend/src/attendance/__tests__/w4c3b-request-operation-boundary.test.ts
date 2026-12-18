@@ -126,7 +126,7 @@ describe('W4C-3b request operation boundary', () => {
       routeInput: { requestType: 'leave' },
     })).resolves.toEqual({ kind: 'legacy', response: { id: REQUEST_ID } })
 
-    expect(events).toEqual(['prepare', 'execute'])
+    expect(events).toEqual(['prepareIdentity', 'prepare', 'execute'])
     expect(acceptedWritePostures).toEqual(['legacy_projection_only'])
     expect(client.calls.some(({ sqlText }) => sqlText.includes('FROM users WHERE id = $1'))).toBe(false)
     expect(client.calls.some(({ sqlText }) => sqlText.includes('attendance_result_operations'))).toBe(false)
@@ -154,6 +154,44 @@ describe('W4C-3b request operation boundary', () => {
     expect(client.calls.some(({ sqlText }) => sqlText.includes('INSERT INTO attendance_result_operations'))).toBe(true)
     expect(client.calls.some(({ sqlText }) => sqlText.includes('attendance_result_event_outbox'))).toBe(false)
     expect(client.calls.some(({ sqlText }) => sqlText.startsWith('UPDATE attendance_result_operations'))).toBe(true)
+  })
+
+  it.each([
+    ['outside the W4 domain', 'org-legacy', null, 'legacy_projection_only'],
+    ['legacy', ORG_ID, null, 'legacy_projection_only'],
+    ['canonical', ORG_ID, 'shadow', 'shadow'],
+  ] as const)('observes %s edit posture before a fresh preparation refusal; observer failure is isolated', async (
+    _label, orgId, state, expected,
+  ) => {
+    process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = ORG_ID
+    const client = fakeClient(state)
+    const events: string[] = []
+    const requestAdapters = adapters(events)
+    const refusal = new Error('fresh preparation refused')
+    requestAdapters.request_pending_edit = {
+      ...requestAdapters.request_pending_edit,
+      async prepareIdentity() {
+        return { ...preparedState(), orgId, commandPayload: {
+          requestId: REQUEST_ID, expectedSnapshotVersion: 1, expectedSnapshotHash: '0'.repeat(64), patch: { reason: 'edited' },
+        } }
+      },
+      observeFreshWritePosture(posture) {
+        events.push(posture)
+        throw new Error('observer failed')
+      },
+      async prepareFreshTimezoneContext() {
+        events.push('fresh')
+        throw refusal
+      },
+    }
+    const boundary = createAttendanceRequestOperationBoundaryV1({
+      acquireConnection: async () => ({ client, release: vi.fn() }), adapters: requestAdapters,
+    })
+    await expect(boundary.execute({
+      kind: 'request_pending_edit', operationId: state ? OPERATION_ID : null,
+      correlationId: 'edit-posture', routeVariant: null, routeInput: {},
+    })).rejects.toBe(refusal)
+    expect(events).toEqual([expected, 'fresh'])
   })
 
   it('rejects extra top-level keys and nested callbacks before acquiring a connection', async () => {

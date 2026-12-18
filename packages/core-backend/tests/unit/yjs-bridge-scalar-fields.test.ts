@@ -12,37 +12,10 @@ import { describe, it, expect, vi } from 'vitest'
 import * as Y from 'yjs'
 import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
-
-function makePersistence() {
-  const snapshots = new Map<string, Uint8Array>()
-  const updates = new Map<string, Uint8Array[]>()
-  return {
-    store: { snapshots, updates },
-    loadDoc: vi.fn(async (recordId: string): Promise<Uint8Array | null> => {
-      const snap = snapshots.get(recordId)
-      const ups = updates.get(recordId) ?? []
-      if (!snap && ups.length === 0) return null
-      const doc = new Y.Doc()
-      if (snap) Y.applyUpdate(doc, snap)
-      for (const u of ups) Y.applyUpdate(doc, u)
-      const out = Y.encodeStateAsUpdate(doc)
-      doc.destroy()
-      return out
-    }),
-    storeUpdate: vi.fn(async (recordId: string, update: Uint8Array) => {
-      const list = updates.get(recordId) ?? []
-      list.push(update)
-      updates.set(recordId, list)
-    }),
-    storeSnapshot: vi.fn(async () => {}),
-    compactDoc: vi.fn(async () => {}),
-    purgeRecords: vi.fn(async () => {}),
-  }
-}
+import { seededMemoryStore } from '../helpers/yjs-memory-document-store'
 
 function makeBridge() {
-  const persistence = makePersistence()
-  const svc = new YjsSyncService(persistence as any, async () => ({}))
+  const svc = new YjsSyncService(seededMemoryStore().store)
   const captured: { patch: Record<string, unknown> | null } = { patch: null }
   const recordWriteService = {
     patchRecords: vi.fn().mockResolvedValue({ updated: [{ recordId: 'rec_1', version: 2 }] }),

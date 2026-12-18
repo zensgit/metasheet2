@@ -13,12 +13,22 @@ import {
   parseJwtPayload,
   readStoredToken,
 } from './authPrincipal'
+import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './adminAccessCapabilities'
 
 const USER_SNAPSHOT_KEYS = ['user_permissions', 'user_roles'] as const
 const TENANT_HINT_KEYS = ['tenantId', 'workspaceId'] as const
 
 type AuthAccessSnapshot = {
   email: string
+  /**
+   * The signed-in person's display name, or '' when this tab does not know one.
+   *
+   * Display only: nothing may gate on it. Unlike `email` it is not a token claim (the server signs
+   * no name into the token), so it is read from the session this tab loaded from `/api/auth/me` or
+   * was primed with at sign-in. It is kept in memory only and never written to storage. It is
+   * resolved when read, so building a snapshot for a permission check costs nothing extra.
+   */
+  name: string
   roles: string[]
   permissions: string[]
   isAdmin: boolean
@@ -37,7 +47,8 @@ type SessionBootstrapResult = {
 let sessionPromise: Promise<SessionBootstrapResult> | null = null
 let sessionToken: string | null = null
 let sessionCache: SessionBootstrapResult | null = null
-let explicitSessionRevision = 0
+let sessionCacheOwner: ReturnType<typeof captureSession> | null = null
+let sessionRevision = 0
 let sessionIdentity: string | null = null
 let sessionWasExplicit = false
 const observedScopes = new WeakSet<object>()
@@ -45,6 +56,16 @@ let storageSubscribers = 0
 let storageListener: ((event: StorageEvent) => void) | null = null
 let observedToken: string | null = null
 let observedMarker: string | null = null
+
+function captureSession() {
+  // The same employee may sign in again while a read is pending in this tab.
+  return { token: readStoredToken(), identity: getAuthPrincipalKey(), revision: sessionRevision }
+}
+
+function isCurrentSession(session: ReturnType<typeof captureSession>): boolean {
+  return session.revision === sessionRevision && session.token === readStoredToken()
+    && session.identity === getAuthPrincipalKey()
+}
 
 function readMarker(): string | null {
   try { return localStorage.getItem(EXPLICIT_SESSION_ORG_KEY) } catch { return 'unavailable' }
@@ -71,7 +92,6 @@ function observeExplicitSessionStorage(): void {
       const explicitTransition = observedMarker !== null || marker !== null
         || (event.key === EXPLICIT_SESSION_ORG_KEY && Boolean(event.oldValue || event.newValue))
       if (!explicitTransition || (token === observedToken && marker === observedMarker)) return
-      explicitSessionRevision++
       // Notification and local cache invalidation, not a write lock. The
       // principal/header guards detect changes synchronously before this event.
       resetSessionBootstrap(true, false, true)
@@ -121,10 +141,12 @@ function persistUserSnapshot(user: unknown): void {
 }
 
 function resetSessionBootstrap(clearUserSnapshot = false, clearTenantHint = false, preserveExplicitSession = false) {
+  sessionRevision++
   if (!preserveExplicitSession) clearExplicitSessionOrg()
   sessionPromise = null
   sessionToken = null
   sessionCache = null
+  sessionCacheOwner = null
   sessionIdentity = null
   sessionWasExplicit = false
   if (clearUserSnapshot) {
@@ -149,6 +171,33 @@ function extractSessionUser(payload: SessionBootstrapPayload | null): unknown {
     return (data as Record<string, unknown>).user ?? null
   }
   return payload.user ?? null
+}
+
+/**
+ * The display name of the person the CURRENT session belongs to, or ''.
+ *
+ * It answers from `sessionCache`, behind the same `isCurrentSession` check `getCurrentUser()` uses,
+ * so it can only ever name the principal whose token is in storage right now: every transition
+ * (`setToken`, `clearToken`, an explicit organization switch, a sign-in in another tab) either
+ * drops the cache through `resetSessionBootstrap` or stops matching its owner. A failed session
+ * read (`ok: false`) names nobody.
+ */
+function readSessionDisplayName(): string {
+  const cached = sessionCache
+  const owner = sessionCacheOwner
+  if (!cached?.ok || !owner) return ''
+  const user = extractSessionUser(cached.payload)
+  if (!user || typeof user !== 'object') return ''
+  const raw = (user as Record<string, unknown>).name
+  if (typeof raw !== 'string') return ''
+  const name = raw.trim()
+  if (!name) return ''
+  try {
+    if (!isCurrentSession(owner)) return ''
+  } catch {
+    return ''
+  }
+  return name
 }
 
 function extractUserId(user: unknown): string | null {
@@ -297,7 +346,6 @@ export function useAuth() {
       } catch { /* Keep the barrier if rollback storage itself is unavailable. */ }
       return false
     }
-    explicitSessionRevision++
     resetSessionBootstrap(true, false, true)
     return true
   }
@@ -328,26 +376,33 @@ export function useAuth() {
     const roles = Array.from(new Set([...storedRoles, ...payloadRoles, ...singularRole]))
     const permissions = Array.from(new Set([...storedPermissions, ...payloadPermissions]))
     const email = typeof payload?.email === 'string' ? payload.email : ''
+    // Permission-snapshot marker only: the admin role, `*:*`, or `admin:all`.
+    // `users:write`, `roles:write`, and `permissions:write` stay ordinary codes,
+    // and `:write` still satisfies `:read` in the shared matcher. This flag is not
+    // live platform-admin authority; nav and requiresAdmin follow the capability endpoint.
     const isAdmin =
       roles.includes('admin') ||
       permissions.includes('*:*') ||
-      permissions.includes('admin:all') ||
-      permissions.includes('users:write') ||
-      permissions.includes('roles:write') ||
-      permissions.includes('permissions:write')
+      permissions.includes('admin:all')
 
     return {
       email,
+      // Read when asked for, not when the snapshot is built: `hasPermission()` builds a snapshot
+      // for every single check and must not pay for a session comparison nobody looks at.
+      get name() {
+        return readSessionDisplayName()
+      },
       roles,
       permissions,
       isAdmin,
     }
   }
 
-  async function refreshDevToken(): Promise<string | null> {
+  async function refreshDevSession() {
     if (import.meta.env.PROD) return null
 
     try {
+      const previous = captureSession()
       const devTokenUrl = new URL('/api/auth/dev-token', getApiBase())
       const tenantHint = readTenantHint()
       if (tenantHint) {
@@ -365,8 +420,10 @@ export function useAuth() {
             ? (payload.data as Record<string, unknown>).token as string
             : null
 
-      if (!token) return null
+      if (!token || !isCurrentSession(previous)) return null
       setToken(token)
+      const installed = captureSession()
+      if (installed.token !== token) return null
       if (tenantHint) {
         persistTenantHint(tenantHint)
       }
@@ -377,37 +434,37 @@ export function useAuth() {
         console.warn('[auth] failed to persist devToken alias in localStorage', err)
       }
 
-      return token
+      return installed
     } catch (err) {
       console.warn('[auth] failed to refresh dev token', err)
       return null
     }
   }
 
+  async function refreshDevToken(): Promise<string | null> {
+    return (await refreshDevSession())?.token ?? null
+  }
+
   async function ensureToken(): Promise<string | null> {
     const existing = getToken()
     if (existing) return existing
-    return refreshDevToken()
+    await refreshDevToken()
+    return getToken()
   }
 
   /**
-   * `keepSessionOnFailure` IS THE ONLY NEW BEHAVIOUR HERE, and it is opt-in: with the default
-   * (`false`) every branch below is byte-for-byte today's. It exists for
-   * `installPermissionSnapshotRefresh`, a refresh nobody asked for that fires while the user is
-   * sitting in the app: a transient 401/offline answer to THAT request must not sign them out,
-   * must not drop the stored snapshot, and must not poison `sessionCache` into a login redirect
-   * on the next navigation. A user-initiated bootstrap (boot, route guard) still fails exactly
-   * as it does today.
+   * A background permission refresh keeps the current session on failure. A foreground
+   * bootstrap can clear a rejected session. Both discard results from a superseded session.
    */
   async function bootstrapSession(
     force = false,
     options: { keepSessionOnFailure?: boolean } = {},
   ): Promise<SessionBootstrapResult> {
     const keepSessionOnFailure = options.keepSessionOnFailure === true
-    const existingToken = getToken()
-    const startedExplicitRevision = explicitSessionRevision
+    let requestSession = captureSession()
+    const existingToken = requestSession.token
     const startedExplicit = Boolean(explicitSessionOrg(existingToken))
-    const startedIdentity = getAuthPrincipalKey()
+    const startedIdentity = requestSession.identity
     if (!existingToken) {
       resetSessionBootstrap(true)
       return {
@@ -418,7 +475,7 @@ export function useAuth() {
     }
 
     const matchingIdentity = (!startedExplicit && !sessionWasExplicit) || sessionIdentity === startedIdentity
-    if (!force && sessionCache && sessionToken === existingToken && matchingIdentity) {
+    if (!force && sessionCache && sessionCacheOwner && isCurrentSession(sessionCacheOwner)) {
       return sessionCache
     }
 
@@ -426,32 +483,36 @@ export function useAuth() {
       return sessionPromise
     }
 
+    if (sessionToken !== existingToken || !matchingIdentity) {
+      sessionCache = null
+      sessionCacheOwner = null
+    }
     sessionToken = existingToken
     sessionIdentity = startedIdentity
     sessionWasExplicit = startedExplicit
     sessionPromise = (async (): Promise<SessionBootstrapResult> => {
-      let resolvedToken = existingToken
-      const staleExplicitSession = () => startedExplicitRevision !== explicitSessionRevision
-        || ((startedExplicit || Boolean(explicitSessionOrg(getToken())))
-          && (resolvedToken !== getToken() || startedIdentity !== getAuthPrincipalKey()))
       const staleResult = (): SessionBootstrapResult => ({ ok: false, status: 0, payload: null })
       let response = await fetch(`${getApiBase()}/api/auth/me`, {
-        headers: buildAuthHeaders(resolvedToken),
+        headers: buildAuthHeaders(existingToken),
       }).catch(() => null)
 
-      if (staleExplicitSession()) return staleResult()
+      if (!isCurrentSession(requestSession)) return staleResult()
       if (response?.status === 401 && !startedExplicit) {
-        const refreshedToken = await refreshDevToken()
-        if (refreshedToken && refreshedToken !== resolvedToken) {
-          resolvedToken = refreshedToken
-          sessionToken = refreshedToken
-          response = await fetch(`${getApiBase()}/api/auth/me`, {
-            headers: buildAuthHeaders(resolvedToken),
-          }).catch(() => null)
+        const refreshed = await refreshDevSession()
+        if (refreshed) {
+          if (!isCurrentSession(refreshed)) return staleResult()
+          requestSession = refreshed
+          sessionToken = refreshed.token
+          sessionIdentity = refreshed.identity
+          if (refreshed.token !== existingToken) {
+            response = await fetch(`${getApiBase()}/api/auth/me`, {
+              headers: buildAuthHeaders(refreshed.token),
+            }).catch(() => null)
+          }
         }
       }
 
-      if (staleExplicitSession()) return staleResult()
+      if (!isCurrentSession(requestSession)) return staleResult()
       if (!response) {
         if (keepSessionOnFailure) return { ok: false, status: 0, payload: null }
         sessionCache = {
@@ -459,6 +520,7 @@ export function useAuth() {
           status: 0,
           payload: null,
         }
+        sessionCacheOwner = requestSession
         return sessionCache
       }
 
@@ -469,7 +531,7 @@ export function useAuth() {
         payload = null
       }
 
-      if (staleExplicitSession()) return staleResult()
+      if (!isCurrentSession(requestSession)) return staleResult()
       if (!response.ok) {
         // Reported, never acted on: no `clearToken()` (which would clear the token, the snapshot
         // and the tenant hint, and announce a principal change) and no `sessionCache` write
@@ -484,16 +546,18 @@ export function useAuth() {
           status: response.status,
           payload,
         }
+        sessionCacheOwner = requestSession
         return sessionCache
       }
 
       persistUserSnapshot(extractSessionUser(payload))
-      if (!explicitSessionOrg(resolvedToken)) persistTenantHint(extractTenantHint(extractSessionUser(payload)))
+      if (!explicitSessionOrg(requestSession.token)) persistTenantHint(extractTenantHint(extractSessionUser(payload)))
       sessionCache = {
         ok: true,
         status: response.status,
         payload,
       }
+      sessionCacheOwner = requestSession
       return sessionCache
     })()
 
@@ -506,18 +570,20 @@ export function useAuth() {
   }
 
   function primeSession(payload: SessionBootstrapPayload | null) {
-    const token = getToken()
+    const current = captureSession()
+    const token = current.token
     const explicitOrg = explicitSessionOrg(token)
     if (explicitOrg && (extractTenantHint(extractSessionUser(payload)) !== explicitOrg
       || extractUserId(extractSessionUser(payload)) !== extractUserId(parseJwtPayload(token!)))) return
     sessionToken = token
-    sessionIdentity = getAuthPrincipalKey()
+    sessionIdentity = current.identity
     sessionWasExplicit = Boolean(explicitOrg)
     sessionCache = {
       ok: true,
       status: 200,
       payload,
     }
+    sessionCacheOwner = current
     sessionPromise = null
     persistUserSnapshot(extractSessionUser(payload))
     if (!explicitOrg) persistTenantHint(extractTenantHint(extractSessionUser(payload)))
@@ -535,7 +601,11 @@ export function useAuth() {
   }
 
   function hasAdminAccess(): boolean {
-    return getAccessSnapshot().isAdmin
+    // Live active DB authority only. Unknown (not loaded), a failed read, and an
+    // identity change all deny. A token role, `*:*`, or `admin:all` does not grant it.
+    reconcileAdminAccessCapabilities()
+    return adminAccessCapabilitiesState.loaded === true
+      && adminAccessCapabilitiesState.isPlatformAdmin === true
   }
 
   /**
@@ -557,12 +627,20 @@ export function useAuth() {
 
   function getCurrentUser(): SessionUserRecord | null {
     try {
-      if ((sessionWasExplicit || Boolean(explicitSessionOrg(getToken()))) && sessionIdentity !== getAuthPrincipalKey()) return null
+      if (!sessionCacheOwner || !isCurrentSession(sessionCacheOwner)) return null
     } catch { return null }
     return (extractSessionUser(sessionCache?.payload ?? null) as SessionUserRecord | null) ?? null
   }
 
-  async function getCurrentUserId(force = false): Promise<string | null> {
+  // Reuse a matching session or read the current user again without signing out on failure.
+  async function getCurrentUserId(force = false, options: { revalidate?: boolean } = {}): Promise<string | null> {
+    if (!force && options.revalidate === true) {
+      if (sessionCache?.ok && sessionCacheOwner?.token && isCurrentSession(sessionCacheOwner)) {
+        return extractUserId(extractSessionUser(sessionCache.payload))
+      }
+      const session = await bootstrapSession(true, { keepSessionOnFailure: true })
+      return session.ok ? extractUserId(extractSessionUser(session.payload)) : null
+    }
     const cached = extractUserId(getCurrentUser())
     if (cached && !force) return cached
     const session = await bootstrapSession(force)

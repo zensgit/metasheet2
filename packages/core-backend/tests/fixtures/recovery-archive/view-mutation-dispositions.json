@@ -6,6 +6,18 @@
     "reason": "Kysely updateTable meta_views backfills newly added config in historical migration up; offline/schema migration disposition, not live writer admission."
   },
   {
+    "key": "gateway/APIGateway.ts#<module>#caller#index.ts#setupMiddleware#afd5f8f5442c66bf1694426d5660e30e6aecd8e1a19872b0f6d146057f7a5e0a",
+    "count": 1,
+    "disposition": "ambiguous",
+    "reason": "APIGateway calls its own setupMiddleware. The name matches the application method but does not establish a view write."
+  },
+  {
+    "key": "index.ts#<module>#caller#index.ts#setupMiddleware#afd5f8f5442c66bf1694426d5660e30e6aecd8e1a19872b0f6d146057f7a5e0a",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Application startup mounts the multitable routers. The shared-view commit path owns its transaction and fence."
+  },
+  {
     "key": "index.ts#ensureObjectDefaultView#caller#multitable/provisioning.ts#ensureObjectDefaultView#53d8b2bf288a186c4c2f64197182d25be27d1a57440b0d9481cee1debff68b61",
     "count": 1,
     "disposition": "inherited-admission",
@@ -16,6 +28,66 @@
     "count": 1,
     "disposition": "inherited-admission",
     "reason": "Host ensureView wraps imported ensureMultitableView in a transaction with txQuery; ensureView performs admission."
+  },
+  {
+    "key": "index.ts#promoteObjectViewToFirst#caller#multitable/view-landing.ts#promoteObjectViewToFirst#04d144a3203ccdaef77adad80f040478387b1e8bfb07df461031e6ebd06d850c",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The platform wrapper passes txQuery to promoteObjectViewToFirst, which fences the resolved sheet before reordering."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#callback:routes/univer-meta.ts#univerMetaRouter#039a442c545e7983a66dda16d1870759ee4481a9401afe6df0ed07b2bdcc1a4a",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The primary multitable mount supplies a router with optional archive settings. The commit handler delegates to the fenced writer."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#callback:routes/univer-meta.ts#univerMetaRouter#cc674fc3387d51fd8344f6a8d1570c57a4d6a742f5ffd364a894ec041dc6ea1e",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The non-production alias mounts the same router. The shared-view commit handler still delegates to the fenced writer."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#routes/univer-meta.ts#univerMetaRouter#8572a0f77770052b93f35b6064a05c2263b21a778a56eea519408c51728ae972",
+    "count": 2,
+    "disposition": "inherited-admission",
+    "reason": "Both mounts construct the router with recovery options. Admission remains in the shared-view transaction."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#routes/univer-meta.ts#univerMetaRouter#875d6bd3b2e203cc7b97a0b03749908affb838855bd58edd1b6965564aadb78f",
+    "count": 2,
+    "disposition": "inherited-admission",
+    "reason": "Both mounts also have a default router branch. Admission remains in the shared-view transaction."
+  },
+  {
+    "key": "multitable/automation-durable-dispatch-loop.ts#processClaimedRow#caller#routes/business-assistant-shared-view.ts#handle#68377443dceee1bb30b81247c679f76327acea61073a6d48bc6d6f14662304e0",
+    "count": 1,
+    "disposition": "ambiguous",
+    "reason": "The automation adapter has a method named handle. Its receiver does not identify the shared-view HTTP handler."
+  },
+  {
+    "key": "multitable/business-assistant-empty-table.ts#commitEmptyTable#caller#multitable/business-assistant-empty-table.ts#createStructure#bac15f2d6b055ea21dc8e92d0fc6e039237f5cf18b7a8a65b78c8d3addd2af9c",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Empty-table commit invokes createStructure in the draft transaction for a new sheet."
+  },
+  {
+    "key": "multitable/business-assistant-empty-table.ts#createStructure#caller#multitable/provisioning.ts#createView#8e094e7eebc2e3f12f32e6b4a57f31d718e11b46df4573c3e41cfe02df26bc5c",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "createStructure fences the new sheet and calls createView after creating the sheet with the same query."
+  },
+  {
+    "key": "multitable/business-assistant-follow-up.ts#commitFollowUp#caller#multitable/business-assistant-empty-table.ts#createStructure#f9cc43fa7cec1b81cc4cd21df3aee2699011b0c27fb0b2fa396824c1bbc5d83a",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Follow-up commit uses the same fresh-sheet createStructure path in its draft transaction."
+  },
+  {
+    "key": "multitable/business-assistant-shared-view.ts#commitSharedView#caller#multitable/provisioning.ts#createView#f1170331282b4f355581dba5176fdef16db76fe832d6cf3a8abdcec6abeafa2d",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "commitSharedView fences the resolved sheet and locks the source view before calling createView on the same query."
   },
   {
     "key": "multitable/config-restore.ts#applyConfigRevert#mutation#UPDATE#672edd874b92fff2b77617d642d41ef6edcb47cbb0d96eb0cea4f95dd09370e3",
@@ -78,6 +150,42 @@
     "reason": "Template installation creates a fresh sheet then invokes createView with the install query; createView also admits its supplied sheet."
   },
   {
+    "key": "multitable/view-landing.ts#promoteObjectViewToFirst#mutation#UPDATE#91fd5d1492764a0500c359fd2a5f155cfa8f7304167c71c4af16a983be7874e9",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "promoteObjectViewToFirst fences the resolved sheet and locks its view rows on input.query before updating their order."
+  },
+  {
+    "key": "routes/business-assistant-empty-table.ts#businessAssistantEmptyTableRouter#caller#multitable/business-assistant-empty-table.ts#commitEmptyTable#cdd654526aeff5b6999b8051d95d198c947c327987ba3c09621e41316adfa4fd",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "The empty-table commit route supplies its transaction query to commitEmptyTable."
+  },
+  {
+    "key": "routes/business-assistant-follow-up.ts#businessAssistantFollowUpRouter#caller#multitable/business-assistant-follow-up.ts#commitFollowUp#71a165faeaaf99fb3b8293f4db65ee39198f00a18d7824918d4c52aaedafaf7c",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "The follow-up commit route supplies its transaction query to commitFollowUp."
+  },
+  {
+    "key": "routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#caller#callback:routes/business-assistant-shared-view.ts#handle#8de9753e087259eebd05443af7b2cd60e12f6cf7f8315a80cb7e31519ba2622d",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The draft preview registers the shared handler. The commit branch alone delegates to commitSharedView."
+  },
+  {
+    "key": "routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#caller#callback:routes/business-assistant-shared-view.ts#handle#91fb0fea37bff5d03daa6e6919adcb8d4eeb2a0c839c95f8ae69b0089c6499ea",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The commit route registers the shared handler which delegates admission to commitSharedView."
+  },
+  {
+    "key": "routes/business-assistant-shared-view.ts#handle#caller#multitable/business-assistant-shared-view.ts#commitSharedView#7bd7922bd7175314ae4bef3601150107908399b4f467e2e5e34fdc0873927de0",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The shared handler supplies its transaction query to commitSharedView for the commit branch."
+  },
+  {
     "key": "routes/multitable-copy-sheet.ts#createMultitableCopySheetRoutes#caller#multitable/copy-sheet-service.ts#executeCopySheet#39aca702af5ac594db3e183049f39dbc864f50f61aaa2338473f2a0d0eab44f9",
     "count": 1,
     "disposition": "new-sheet",
@@ -108,10 +216,16 @@
     "reason": "recreateViewFromConfig inserts on caller query; exact undelete execute caller is separately enumerated and fenced."
   },
   {
-    "key": "routes/univer-meta.ts#runInstall#caller#multitable/template-library.ts#installMultitableTemplate#63494232a4b2e14101de753473e5e90771bb8866cb015d8018fc64df5f6191e7",
+    "key": "routes/univer-meta.ts#runInstall#caller#multitable/template-library.ts#installMultitableTemplate#e43411e3873c33c656023534c55c72facd60121d57891d6894f987b2f8464f01",
     "count": 1,
     "disposition": "new-sheet",
-    "reason": "Exact runInstall wrapper invokes installMultitableTemplate with its supplied transaction query; template creates fresh destination sheets."
+    "reason": "runInstall forwards the transaction query and creator to installMultitableTemplate for fresh destination sheets."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#callback:routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#b2403ba6c9364ecab8582a2be601b1da27ea3ea5f59591727fcaa12afbd58bb7",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The shared-view router is mounted with history keys. Its commit branch delegates admission to commitSharedView."
   },
   {
     "key": "routes/univer-meta.ts#univerMetaRouter#caller#callback:routes/univer-meta.ts#install#cb10809943147382a9bc9458fdc36e1eecf9c34cd678f2e0423de5076f5df5a2",
@@ -130,6 +244,12 @@
     "count": 1,
     "disposition": "inherited-admission",
     "reason": "Derived config-revert exact transaction calls fenceWriterEntry before applyConfigRevert(query,derived)."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#6a93427d4369ad34a08740b4eef3bf4f4485905bc9b8a6f121847da6c22a6df3",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The shared-view factory registers preview and commit handlers. Admission belongs to the commit transaction."
   },
   {
     "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#dropFieldCascade#54cd95cd59f7682f18b1dde752d394342b9d269f5d5b108c35bfd87c0d1ca1a2",

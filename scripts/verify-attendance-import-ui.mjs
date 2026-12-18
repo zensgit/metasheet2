@@ -1,6 +1,11 @@
 import { chromium } from '@playwright/test'
 import fs from 'fs/promises'
 import path from 'path'
+import {
+  hasAttendanceShellSection,
+  openAttendanceShellSection,
+  waitForAttendanceShellChrome,
+} from './ops/attendance-shell-sections.mjs'
 
 const webUrl = process.env.WEB_URL || 'http://localhost:8899/attendance'
 let token = process.env.AUTH_TOKEN || ''
@@ -131,28 +136,30 @@ async function assertHasRecords(page) {
 async function assertTabPresence(page, features) {
   if (!features) return
 
-  await page.locator('nav.attendance-shell__tabs').waitFor({ timeout: timeoutMs })
+  // The sections are entries of the application top bar on builds from 2026-12 on (inside a menu that is closed
+  // until its trigger is pressed) and buttons of the page's own row before that; the helper understands both.
+  await waitForAttendanceShellChrome(page, timeoutMs)
 
   const shouldHaveAdmin = Boolean(features.attendanceAdmin)
   const shouldHaveWorkflow = Boolean(features.workflow)
 
-  const adminTab = page.getByRole('button', { name: 'Admin Center' })
-  const workflowTab = page.getByRole('button', { name: 'Workflow Designer' })
+  const hasAdmin = await hasAttendanceShellSection(page, 'admin', 'Admin Center')
+  const hasWorkflow = await hasAttendanceShellSection(page, 'workflow', 'Workflow Designer')
 
   if (shouldHaveAdmin) {
-    if (!(await adminTab.count())) throw new Error('Expected Admin Center tab, but not found')
-  } else if (await adminTab.count()) {
+    if (!hasAdmin) throw new Error('Expected Admin Center tab, but not found')
+  } else if (hasAdmin) {
     throw new Error('Admin Center tab should not be visible')
   }
 
   if (shouldHaveWorkflow) {
-    if (!(await workflowTab.count())) throw new Error('Expected Workflow Designer tab, but not found')
-  } else if (await workflowTab.count()) {
+    if (!hasWorkflow) throw new Error('Expected Workflow Designer tab, but not found')
+  } else if (hasWorkflow) {
     throw new Error('Workflow Designer tab should not be visible')
   }
 
   if (mobile && shouldHaveWorkflow) {
-    await workflowTab.click()
+    await openAttendanceShellSection(page, 'workflow', 'Workflow Designer', timeoutMs)
     await page.getByRole('heading', { name: 'Desktop recommended' }).waitFor({ timeout: timeoutMs })
     await page.getByRole('button', { name: 'Back to Overview' }).click()
   }

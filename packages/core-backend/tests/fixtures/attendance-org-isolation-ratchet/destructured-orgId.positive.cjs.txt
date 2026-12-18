@@ -1,0 +1,25 @@
+const { orgId } = parsed.data
+const { orgId: chosen } = req.body
+const { userId, orgId = null } = req.query
+let { orgId } = await incoming.body
+const {
+  userId,
+  orgId,
+} = req.body
+const { body: { orgId } } = req
+const { orgId } = (req.body)
+const { orgId } =
+  req.body
+const {
+  query: {
+    orgId: picked,
+  },
+} =
+  request
+const { orgId = ';' } = req.body
+const { orgId } = await
+  req.body
+const { orgId } = (
+  req.body
+)
+const { 'orgId': picked } = req.body

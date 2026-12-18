@@ -1,9 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 import AttendanceView from '../src/views/AttendanceView.vue'
+import { attendanceTimezoneErrorMessage } from '../src/views/attendance/attendanceTimezoneError'
 import { apiFetch } from '../src/utils/api'
 import { useLocale } from '../src/composables/useLocale'
 import * as XLSX from 'xlsx'
+
+function timezoneCopy(code: string, locale: string): string {
+  const copy = attendanceTimezoneErrorMessage(
+    code,
+    (en, zh) => (locale === 'zh-CN' ? zh : en),
+  )
+  if (!copy) throw new Error(`expected fixed copy for ${code}`)
+  return copy
+}
+
+function missingDefaultRuleCopy(): string {
+  return timezoneCopy('ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', 'en')
+}
 
 vi.mock('../src/composables/usePlugins', () => ({
   usePlugins: () => ({
@@ -35,6 +49,14 @@ function jsonResponse(status: number, payload: unknown): Response {
   } as unknown as Response
 }
 
+function textResponse(status: number, body: string): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => body,
+  } as unknown as Response
+}
+
 async function flushUi(cycles = 4): Promise<void> {
   for (let i = 0; i < cycles; i += 1) {
     await Promise.resolve()
@@ -50,9 +72,10 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement {
   return button as HTMLButtonElement
 }
 
-function findImportSection(container: HTMLElement): HTMLElement {
+function findImportSection(container: HTMLElement, locale = 'en'): HTMLElement {
+  const label = locale === 'zh-CN' ? '导入（钉钉 / 手工）' : 'Import (DingTalk / Manual)'
   const heading = Array.from(container.querySelectorAll('h4')).find(
-    candidate => candidate.textContent?.trim() === 'Import (DingTalk / Manual)'
+    candidate => candidate.textContent?.trim() === label
   )
   expect(heading, 'expected import section heading').toBeTruthy()
   const section = heading!.closest('.attendance__admin-section')
@@ -408,6 +431,9 @@ describe('Attendance import preview regression', () => {
     const apiFetchMock = vi.mocked(apiFetch)
     apiFetchMock.mockImplementation(async (path: string) => {
       const url = String(path)
+      if (url.startsWith('/api/attendance/import/template.csv')) {
+        return textResponse(200, 'UserId,日期,工号,姓名,考勤组,上班1打卡时间,下班1打卡时间,考勤结果,异常原因\nuser@example.com,2026-06-01,EMP001,张三,总部日班,2026-06-01 09:00,2026-06-01 18:00,正常,\n')
+      }
       if (url.startsWith('/api/attendance/import/template')) {
         return jsonResponse(200, {
           ok: true,
@@ -462,7 +488,7 @@ describe('Attendance import preview regression', () => {
     expect(picker!.textContent).toContain('Punch times')
 
     const preview = () => (container!.querySelector('[data-testid="attendance-import-header-preview"]') as HTMLElement).textContent ?? ''
-    expect(preview()).toBe('日期,工号,姓名,上班1打卡时间,下班1打卡时间,考勤结果,异常原因,考勤组')
+    expect(preview()).toBe('UserId,日期,工号,姓名,上班1打卡时间,下班1打卡时间,考勤结果,异常原因,考勤组')
 
     const overtime = Array.from(picker!.querySelectorAll('label')).find(
       candidate => candidate.textContent?.trim() === '加班小时'
@@ -475,7 +501,7 @@ describe('Attendance import preview regression', () => {
     findButton(picker!, 'Download template (selected fields)').click()
     await flushUi(2)
     expect(createObjectURL).toHaveBeenCalledTimes(1)
-    expect(container!.textContent).toContain('CSV template downloaded (9 columns, with an example row).')
+    expect(container!.textContent).toContain('CSV template downloaded (10 columns, with an example row).')
     const downloadedBlob = createObjectURL.mock.calls[0][0] as Blob
     // readAsText strips the BOM during decode (per spec) — check raw bytes.
     const downloadedBytes = await new Promise<Uint8Array>((resolve) => {
@@ -497,13 +523,15 @@ describe('Attendance import preview regression', () => {
     expect(lines[1]).toContain('8.5')
   })
 
-  it('one-click template download: works from a cold panel by auto-loading first', async () => {
+  it('one-click template download: cold panel uses the server CSV without loading or changing JSON payload', async () => {
     const apiFetchMock = mockTemplateEndpoint()
     const { createObjectURL } = stubObjectUrl()
 
     app = createApp(AttendanceView, { mode: 'admin' })
-    app.mount(container!)
+    const vm = app.mount(container!)
     await flushUi(6)
+    const setupState = (vm as any).$?.setupState as Record<string, unknown>
+    const payloadBefore = (setupState.importForm as { payload: string }).payload
     apiFetchMock.mockClear()
 
     const importSection = findImportSection(container!)
@@ -512,45 +540,103 @@ describe('Attendance import preview regression', () => {
     download.click()
     await flushUi(8)
 
-    expect(apiFetchMock.mock.calls.some(call => String(call[0]).startsWith('/api/attendance/import/template'))).toBe(true)
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+    expect(String(apiFetchMock.mock.calls[0][0])).toBe('/api/attendance/import/template.csv')
     expect(createObjectURL).toHaveBeenCalledTimes(1)
     expect(container!.textContent).toContain('CSV template downloaded.')
+    expect((setupState.importForm as { payload: string }).payload).toBe(payloadBefore)
 
-    // The fallback download exit also ships an example row (#3793 NIT-3
-    // harmonization) — not an empty line.
-    const fallbackBlob = createObjectURL.mock.calls[0][0] as Blob
-    const fallbackBytes = await new Promise<Uint8Array>((resolve) => {
+    const downloadedBlob = createObjectURL.mock.calls[0][0] as Blob
+    const downloadedBytes = await new Promise<Uint8Array>((resolve) => {
       const reader = new FileReader()
       reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
-      reader.readAsArrayBuffer(fallbackBlob)
+      reader.readAsArrayBuffer(downloadedBlob)
     })
-    const fallbackLines = new TextDecoder('utf-8').decode(fallbackBytes).replace(/^\ufeff/, '').split('\n').filter(Boolean)
+    expect([downloadedBytes[0], downloadedBytes[1], downloadedBytes[2]]).toEqual([0xef, 0xbb, 0xbf])
+    const downloadedText = new TextDecoder('utf-8').decode(downloadedBytes).replace(/^\ufeff/, '')
+    const fallbackLines = downloadedText.split('\n').filter(Boolean)
     expect(fallbackLines).toHaveLength(2)
-    expect(fallbackLines[1]).toContain('2026-06-01')
-    expect(fallbackLines[1]).toContain('EMP001')
-    expect(fallbackLines[1]).toContain('2026-06-01 09:00')
+    expect(fallbackLines[0]).toBe('UserId,日期,工号,姓名,考勤组,上班1打卡时间,下班1打卡时间,考勤结果,异常原因')
+    expect(fallbackLines[1]).toBe('user@example.com,2026-06-01,EMP001,张三,总部日班,2026-06-01 09:00,2026-06-01 18:00,正常,')
   })
 
-  it('one-click download never destroys a hand-edited payload: errors instead of auto-loading', async () => {
-    const apiFetchMock = mockTemplateEndpoint()
-    stubObjectUrl()
+  it.each([
+    ['HTTP 530', () => textResponse(530, 'tunnel unavailable')],
+    ['non-200', () => textResponse(502, 'gateway error')],
+    ['fetch exception', () => { throw new Error('network unavailable') }],
+    ['empty body', () => textResponse(200, '   ')],
+  ])('download falls back to the loaded guide after %s and preserves the edited payload', async (_label, response) => {
+    const apiFetchMock = vi.mocked(apiFetch)
+    const { createObjectURL } = stubObjectUrl()
+    apiFetchMock.mockImplementation(async (path: string) => {
+      if (String(path).startsWith('/api/attendance/import/template.csv')) return response()
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
 
     app = createApp(AttendanceView, { mode: 'admin' })
     const vm = app.mount(container!)
     await flushUi(6)
     const setupState = (vm as any).$?.setupState as Record<string, unknown>
-    const editedPayload = '{"source":"manual","rows":['
+    const editedPayload = JSON.stringify({
+      source: 'manual',
+      mode: 'merge',
+      columns: ['UserId', '日期', '自定义映射列'],
+      customSetting: 'keep-me',
+    }, null, 2)
     ;(setupState.importForm as { payload: string }).payload = editedPayload
     await flushUi(2)
     apiFetchMock.mockClear()
 
-    const importSection = findImportSection(container!)
-    findButton(importSection, 'Download CSV template').click()
+    findButton(findImportSection(container!), 'Download CSV template').click()
     await flushUi(6)
 
-    expect(apiFetchMock.mock.calls.some(call => String(call[0]).startsWith('/api/attendance/import/template'))).toBe(false)
+    expect(apiFetchMock.mock.calls.map(call => String(call[0]))).toEqual(['/api/attendance/import/template.csv'])
     expect((setupState.importForm as { payload: string }).payload).toBe(editedPayload)
-    expect(container!.textContent).toContain('Payload JSON has content but no template columns')
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    const downloadedBlob = createObjectURL.mock.calls[0][0] as Blob
+    const bytes = await new Promise<Uint8Array>((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+      reader.readAsArrayBuffer(downloadedBlob)
+    })
+    expect([bytes[0], bytes[1], bytes[2]]).toEqual([0xef, 0xbb, 0xbf])
+    expect(new TextDecoder('utf-8').decode(bytes).replace(/^\ufeff/, '')).toBe(
+      'UserId,日期,自定义映射列\nuser@example.com,2026-06-01,\n',
+    )
+  })
+
+  it.each([
+    ['malformed JSON', '{"source":"manual","rows":['],
+    ['illegal JSON payload shape', '[]'],
+  ])('download from cold panel preserves %s and uses the built-in mapped template', async (_label, editedPayload) => {
+    const apiFetchMock = vi.mocked(apiFetch)
+    const { createObjectURL } = stubObjectUrl()
+    apiFetchMock.mockImplementation(async () => textResponse(530, 'template unavailable'))
+
+    app = createApp(AttendanceView, { mode: 'admin' })
+    const vm = app.mount(container!)
+    await flushUi(6)
+    const setupState = (vm as any).$?.setupState as Record<string, unknown>
+    ;(setupState.importForm as { payload: string }).payload = editedPayload
+    await flushUi(2)
+    apiFetchMock.mockClear()
+
+    findButton(findImportSection(container!), 'Download CSV template').click()
+    await flushUi(6)
+
+    expect(apiFetchMock.mock.calls.map(call => String(call[0]))).toEqual(['/api/attendance/import/template.csv'])
+    expect((setupState.importForm as { payload: string }).payload).toBe(editedPayload)
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    const downloadedBlob = createObjectURL.mock.calls[0][0] as Blob
+    const bytes = await new Promise<Uint8Array>((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+      reader.readAsArrayBuffer(downloadedBlob)
+    })
+    expect([bytes[0], bytes[1], bytes[2]]).toEqual([0xef, 0xbb, 0xbf])
+    expect(new TextDecoder('utf-8').decode(bytes).replace(/^\ufeff/, '')).toBe(
+      'UserId,日期,工号,姓名,考勤组,上班1打卡时间,下班1打卡时间,考勤结果,异常原因\nuser@example.com,2026-03-23,EMP001,张三,总部日班,2026-03-23 09:00,2026-03-23 18:00,正常,\n',
+    )
   })
 
   async function selectImportCsv(content: string, name = 'attendance.csv') {
@@ -749,7 +835,7 @@ describe('Attendance import preview regression', () => {
     await flushUi(8)
 
     const preview = (container!.querySelector('[data-testid="attendance-import-header-preview"]') as HTMLElement).textContent ?? ''
-    expect(preview).toBe('日期,工号,姓名,加班小时')
+    expect(preview).toBe('UserId,日期,工号,姓名,加班小时')
     // The header builder drops unknown keys anyway — the intersection guard is
     // locked at the SELECTION-SET level, where a ghost key would otherwise hide.
     const setupState = (vm as any).$?.setupState as Record<string, any>
@@ -930,5 +1016,395 @@ describe('Attendance import preview regression', () => {
     expect(overtimeRow).toContain('8.5')
     // datetime format
     expect(rowText('上班1打卡时间')).toContain('HH:mm')
+  })
+
+  it('import preview: missing-default-rule copy on the banner and task card', async () => {
+    const copy = missingDefaultRuleCopy()
+    const apiFetchMock = vi.mocked(apiFetch)
+    apiFetchMock.mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/import/prepare')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: { commitToken: 'token-default-required', expiresAt: '2099-01-01T00:00:00.000Z' },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/preview')) {
+        return jsonResponse(422, {
+          ok: false,
+          error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+        })
+      }
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
+
+    app = createApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(6)
+    findButton(findImportSection(container!), 'Preview').click()
+    await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+
+    const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+    expect(banner.textContent).toContain('Code: ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+    expect(banner.querySelector('button')).toBeNull()
+    expect(banner.textContent).not.toContain('Retry preview')
+    const taskCard = Array.from(container!.querySelectorAll('.attendance__status'))
+      .find(node => node.textContent?.includes('Preview task'))
+    expect(taskCard?.textContent).toContain(copy)
+    expect(taskCard?.textContent).not.toContain('PRIVATE_SENTINEL')
+    expect(container!.textContent).not.toContain('PRIVATE_SENTINEL')
+  })
+
+  it('import preview: chunked failure keeps the server code for the task card', async () => {
+    const copy = missingDefaultRuleCopy()
+    const apiFetchMock = vi.mocked(apiFetch)
+    apiFetchMock.mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/import/prepare')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: { commitToken: 'token-chunk', expiresAt: '2099-01-01T00:00:00.000Z' },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/preview')) {
+        return jsonResponse(422, {
+          ok: false,
+          error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+        })
+      }
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
+
+    app = createApp(AttendanceView, { mode: 'admin' })
+    const vm = app.mount(container!)
+    await flushUi(6)
+    const setupState = (vm as any).$?.setupState as Record<string, any>
+    const rows = Array.from({ length: 10000 }, () => ({ workDate: '2026-03-01', userId: 'user-1' }))
+    setupState.importForm.payload = JSON.stringify({ source: 'manual', rows })
+    await flushUi(2)
+    findButton(findImportSection(container!), 'Preview').click()
+    await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+
+    const taskCard = Array.from(container!.querySelectorAll('.attendance__status'))
+      .find(node => node.textContent?.includes('Chunked preview task'))
+    expect(taskCard?.textContent).toContain(copy)
+    expect(taskCard?.textContent).not.toContain('Failed to preview chunk')
+    expect(taskCard?.textContent).not.toContain('PRIVATE_SENTINEL')
+    const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+    expect(banner.textContent).toContain('Code: ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+    expect(banner.querySelector('button')).toBeNull()
+    expect(container!.textContent).not.toContain('PRIVATE_SENTINEL')
+  })
+
+  it('async import job: missing-default-rule copy on the banner and job card', async () => {
+    const copy = missingDefaultRuleCopy()
+    const stored = JSON.stringify({
+      code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+      message: 'PRIVATE_SENTINEL',
+    })
+    const apiFetchMock = vi.mocked(apiFetch)
+    apiFetchMock.mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/import/prepare')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: { commitToken: 'token-async', expiresAt: '2099-01-01T00:00:00.000Z' },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/preview-async')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            job: {
+              id: 'job-default-required',
+              batchId: 'batch-default-required',
+              status: 'queued',
+              progress: 0,
+              total: 1,
+              kind: 'preview',
+            },
+          },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/jobs/')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            id: 'job-default-required',
+            batchId: 'batch-default-required',
+            status: 'failed',
+            progress: 0,
+            total: 1,
+            kind: 'preview',
+            error: stored,
+          },
+        })
+      }
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
+
+    app = createApp(AttendanceView, { mode: 'admin' })
+    const vm = app.mount(container!)
+    await flushUi(6)
+    const setupState = (vm as any).$?.setupState as Record<string, any>
+    setupState.importForm.payload = JSON.stringify({
+      source: 'manual',
+      csvFileId: 'csv-file-default-required',
+    })
+    await flushUi(2)
+    findButton(findImportSection(container!), 'Preview').click()
+    await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+    await flushUi()
+
+    const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+    expect(banner.textContent).toContain('Code: IMPORT_JOB_FAILED')
+    expect(banner.querySelector('button')).toBeNull()
+    expect(banner.textContent).not.toContain('Retry import')
+    expect(banner.textContent).not.toContain('Inspect job error details')
+    const jobCard = Array.from(container!.querySelectorAll('.attendance__status'))
+      .find(node => node.textContent?.includes('Async preview job'))
+    expect(jobCard?.textContent).toContain(`Error: ${copy}`)
+    expect(jobCard?.textContent).not.toContain(stored)
+    expect(container!.textContent).not.toContain('PRIVATE_SENTINEL')
+  })
+
+  it.each(['en', 'zh-CN'])('import preview: invalid-zone copy on the task card, not the banner (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const copy = timezoneCopy('ATTENDANCE_TIMEZONE_INVALID_ZONE', locale)
+      const apiFetchMock = vi.mocked(apiFetch)
+      apiFetchMock.mockImplementation(async (path: string) => {
+        const url = String(path)
+        if (url.startsWith('/api/attendance/import/prepare')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: { commitToken: 'token-invalid-zone', expiresAt: '2099-01-01T00:00:00.000Z' },
+          })
+        }
+        if (url.startsWith('/api/attendance/import/preview')) {
+          return jsonResponse(422, {
+            ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_INVALID_ZONE', message: 'PRIVATE_SENTINEL' },
+          })
+        }
+        return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+      })
+
+      app = createApp(AttendanceView, { mode: 'admin' })
+      app.mount(container!)
+      await flushUi(6)
+      const previewLabel = locale === 'zh-CN' ? '预览' : 'Preview'
+      findButton(findImportSection(container!, locale), previewLabel).click()
+      await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+      await flushUi()
+
+      const taskTitle = locale === 'zh-CN' ? '预览任务' : 'Preview task'
+      const taskCard = Array.from(container!.querySelectorAll('.attendance__status'))
+        .find(node => node.textContent?.includes(taskTitle))
+      expect(taskCard?.textContent).toContain(copy)
+      expect(taskCard?.textContent).not.toContain('PRIVATE_SENTINEL')
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+      expect(banner.textContent).not.toContain(copy)
+      expect(banner.querySelector('button')?.textContent?.trim()).toBe(
+        locale === 'zh-CN' ? '重试预览' : 'Retry preview',
+      )
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
+  it('import preview: chunked failure shows the invalid-zone copy on the task card', async () => {
+    const copy = timezoneCopy('ATTENDANCE_TIMEZONE_INVALID_ZONE', 'en')
+    const apiFetchMock = vi.mocked(apiFetch)
+    apiFetchMock.mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/import/prepare')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: { commitToken: 'token-chunk-invalid-zone', expiresAt: '2099-01-01T00:00:00.000Z' },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/preview')) {
+        return jsonResponse(422, {
+          ok: false,
+          error: { code: 'ATTENDANCE_TIMEZONE_INVALID_ZONE', message: 'PRIVATE_SENTINEL' },
+        })
+      }
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
+
+    app = createApp(AttendanceView, { mode: 'admin' })
+    const vm = app.mount(container!)
+    await flushUi(6)
+    const setupState = (vm as any).$?.setupState as Record<string, any>
+    const rows = Array.from({ length: 10000 }, () => ({ workDate: '2026-03-01', userId: 'user-1' }))
+    setupState.importForm.payload = JSON.stringify({ source: 'manual', rows })
+    await flushUi(2)
+    findButton(findImportSection(container!), 'Preview').click()
+    await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+    await flushUi()
+
+    const taskCard = Array.from(container!.querySelectorAll('.attendance__status'))
+      .find(node => node.textContent?.includes('Chunked preview task'))
+    expect(taskCard?.textContent).toContain(copy)
+    expect(taskCard?.textContent).not.toContain('Failed to preview chunk')
+    expect(taskCard?.textContent).not.toContain('PRIVATE_SENTINEL')
+    const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(banner.textContent).not.toContain(copy)
+    expect(banner.querySelector('button')?.textContent?.trim()).toBe('Retry preview')
+  })
+
+  it.each(['en', 'zh-CN'])('async import job: invalid-zone copy on the banner and job card (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const copy = timezoneCopy('ATTENDANCE_TIMEZONE_INVALID_ZONE', locale)
+      const stored = JSON.stringify({
+        code: 'ATTENDANCE_TIMEZONE_INVALID_ZONE',
+        message: 'PRIVATE_SENTINEL',
+      })
+      const apiFetchMock = vi.mocked(apiFetch)
+      apiFetchMock.mockImplementation(async (path: string) => {
+        const url = String(path)
+        if (url.startsWith('/api/attendance/import/prepare')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: { commitToken: 'token-async-invalid-zone', expiresAt: '2099-01-01T00:00:00.000Z' },
+          })
+        }
+        if (url.startsWith('/api/attendance/import/preview-async')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: {
+              job: {
+                id: 'job-invalid-zone',
+                batchId: 'batch-invalid-zone',
+                status: 'queued',
+                progress: 0,
+                total: 1,
+                kind: 'preview',
+              },
+            },
+          })
+        }
+        if (url.startsWith('/api/attendance/import/jobs/')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: {
+              id: 'job-invalid-zone',
+              batchId: 'batch-invalid-zone',
+              status: 'failed',
+              progress: 0,
+              total: 1,
+              kind: 'preview',
+              error: stored,
+            },
+          })
+        }
+        return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+      })
+
+      app = createApp(AttendanceView, { mode: 'admin' })
+      const vm = app.mount(container!)
+      await flushUi(6)
+      const setupState = (vm as any).$?.setupState as Record<string, any>
+      setupState.importForm.payload = JSON.stringify({
+        source: 'manual',
+        csvFileId: 'csv-file-invalid-zone',
+      })
+      await flushUi(2)
+      const previewLabel = locale === 'zh-CN' ? '预览' : 'Preview'
+      findButton(findImportSection(container!, locale), previewLabel).click()
+      await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+      await flushUi()
+
+      const hint = locale === 'zh-CN'
+        ? '请先查看任务错误详情，再重试导入。'
+        : 'Inspect job error details, then retry import.'
+      const retry = locale === 'zh-CN' ? '重试导入' : 'Retry import'
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+      expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+      expect(banner.textContent).toContain(hint)
+      expect(banner.querySelector('button')?.textContent?.trim()).toBe(retry)
+      const errorLabel = locale === 'zh-CN' ? '错误' : 'Error'
+      const jobTitle = locale === 'zh-CN' ? '异步预览任务' : 'Async preview job'
+      const jobCard = Array.from(container!.querySelectorAll('.attendance__status'))
+        .find(node => node.textContent?.includes(jobTitle))
+      expect(jobCard?.textContent).toContain(`${errorLabel}: ${copy}`)
+      expect(jobCard?.textContent).not.toContain(stored)
+      const taskTitle = locale === 'zh-CN' ? '预览任务' : 'Preview task'
+      const taskCard = Array.from(container!.querySelectorAll('.attendance__status'))
+        .find(node => node.querySelector('.attendance__requests-header span')?.textContent?.trim() === taskTitle)
+      expect(taskCard?.textContent).toContain(copy)
+      expect(container!.textContent).not.toContain('PRIVATE_SENTINEL')
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
+  it('async import job: a plain-string stored error shows the missing-default-rule copy on the job card', async () => {
+    const copy = missingDefaultRuleCopy()
+    const stored = 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED'
+    const apiFetchMock = vi.mocked(apiFetch)
+    apiFetchMock.mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/import/prepare')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: { commitToken: 'token-async-plain', expiresAt: '2099-01-01T00:00:00.000Z' },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/preview-async')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            job: {
+              id: 'job-plain-default-required',
+              batchId: 'batch-plain-default-required',
+              status: 'queued',
+              progress: 0,
+              total: 1,
+              kind: 'preview',
+            },
+          },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/jobs/')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            id: 'job-plain-default-required',
+            batchId: 'batch-plain-default-required',
+            status: 'failed',
+            progress: 0,
+            total: 1,
+            kind: 'preview',
+            error: stored,
+          },
+        })
+      }
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
+
+    app = createApp(AttendanceView, { mode: 'admin' })
+    const vm = app.mount(container!)
+    await flushUi(6)
+    const setupState = (vm as any).$?.setupState as Record<string, any>
+    setupState.importForm.payload = JSON.stringify({
+      source: 'manual',
+      csvFileId: 'csv-file-plain-default-required',
+    })
+    await flushUi(2)
+    findButton(findImportSection(container!), 'Preview').click()
+    await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+    await flushUi()
+
+    const jobCard = Array.from(container!.querySelectorAll('.attendance__status'))
+      .find(node => node.textContent?.includes('Async preview job'))
+    expect(jobCard?.textContent).toContain(`Error: ${copy}`)
   })
 })

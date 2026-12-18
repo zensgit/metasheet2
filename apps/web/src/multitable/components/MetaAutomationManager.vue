@@ -4,7 +4,7 @@
     :model-value="visible"
     class="meta-automation"
     direction="rtl"
-    size="640px"
+    size="min(640px, 100vw)"
     @update:model-value="(value) => { if (!value) $emit('close') }"
   >
     <template #header>
@@ -12,6 +12,7 @@
     </template>
 
     <div class="meta-automation__body">
+        <MetaBatchResultConfig :key="sheetId" :sheet-id="sheetId" :fields="fields" :client="client" :selected-ids="selectedRecordIds" />
         <div v-if="error" class="meta-automation__error" role="alert">{{ error }}</div>
 
         <!-- Create / Edit form -->
@@ -165,7 +166,21 @@
               class="meta-automation__hint"
               data-automation-field="dingtalkDestinationEmpty"
             >
-              {{ l('dingtalk.noGroupsAvailable') }}
+              <div>{{ l('dingtalk.noGroupsAvailable') }}</div>
+              <div class="meta-automation__inline-actions">
+                <el-button
+                  v-if="props.canOpenDingTalkGroupSettings === true"
+                  size="small"
+                  data-automation-field="dingtalkOpenGroupSettings"
+                  @click="emit('open-dingtalk-groups')"
+                >{{ l('dingtalk.openGroupSettings') }}</el-button>
+                <el-button
+                  size="small"
+                  data-automation-field="dingtalkReloadGroups"
+                  :disabled="dingTalkDestinationsReloading"
+                  @click="void reloadDingTalkDestinations()"
+                >{{ l('dingtalk.reloadGroups') }}</el-button>
+              </div>
             </div>
             <div
               v-if="selectedDingTalkGroupDestinations.length"
@@ -384,7 +399,10 @@
                 <span v-if="isInactivePersonRecipientCandidate(candidate)">{{ l('dingtalk.inactiveUsersCannotBeAdded') }}</span>
               </button>
             </div>
-            <div v-else-if="dingtalkPersonUserSearch.trim()" class="meta-automation__hint">{{ l('dingtalk.noMatchingUsersOrGroups') }}</div>
+            <div v-else-if="dingtalkPersonUserSearch.trim()" class="meta-automation__hint" data-automation-field="dingtalkPersonNoMatch">
+              <div>{{ l('dingtalk.noMatchingUsersOrGroups') }}</div>
+              <div data-automation-field="dingtalkPersonSearchScopeHint">{{ l('dingtalk.recipientSearchScopeHint') }}</div>
+            </div>
             <div v-if="selectedDingTalkPersonRecipients.length" class="meta-automation__recipient-list meta-automation__recipient-list--selected">
               <button
                 v-for="recipient in selectedDingTalkPersonRecipients"
@@ -394,12 +412,19 @@
                 :data-automation-person-recipient="recipient.id"
                 @click="removeDingTalkPersonRecipient(recipient.id)"
               >
-                <strong>{{ recipient.label }}</strong>
+                <strong v-if="recipient.named" data-automation-field="dingtalkPersonRecipientName">{{ recipient.label }}</strong>
                 <span>{{ recipient.subtitle || recipient.id }}</span>
-                <span v-if="personRecipientDingTalkStatusLabel('user', recipient)">{{ personRecipientDingTalkStatusLabel('user', recipient) }}</span>
+                <span v-if="recipient.outsideMemberList" class="meta-automation__recipient-badge" data-automation-field="dingtalkPersonRecipientOutsideMemberList">{{ l('dingtalk.recipientOutsideMemberList') }}</span>
+                <span v-if="recipient.stateLabel" class="meta-automation__recipient-badge" data-automation-field="dingtalkPersonRecipientState" :data-state="recipient.state">{{ recipient.stateLabel }}</span>
+                <span v-else-if="personRecipientDingTalkStatusLabel('user', recipient)">{{ personRecipientDingTalkStatusLabel('user', recipient) }}</span>
                 <em>{{ l('dingtalk.remove') }}</em>
               </button>
             </div>
+            <div
+              v-if="selectedDingTalkPersonNotLinkedSummary"
+              class="meta-automation__hint meta-automation__hint--warning"
+              data-automation-field="dingtalkPersonNotLinkedSummary"
+            >{{ selectedDingTalkPersonNotLinkedSummary }}</div>
             <div v-if="selectedDingTalkPersonMemberGroups.length" class="meta-automation__recipient-list meta-automation__recipient-list--selected">
               <button
                 v-for="group in selectedDingTalkPersonMemberGroups"
@@ -422,6 +447,7 @@
               :rows="3"
               :placeholder="l('dingtalk.localUserIdsPlaceholder')"
               data-automation-field="dingtalkPersonUserIds"
+              @blur="onDingTalkPersonUserIdsBlur"
             />
             <label class="meta-automation__label">{{ l('dingtalk.memberGroupIds') }}</label>
             <el-input
@@ -680,7 +706,43 @@
           >
             {{ l('manager.quickLegacyForm') }}
           </el-button>
+          <el-button
+            class="meta-automation__btn-add"
+            data-automation-new-rule="template"
+            :aria-pressed="showTemplates"
+            @click="showTemplates = !showTemplates"
+          >
+            {{ l('manager.templatesOpen') }}
+          </el-button>
         </div>
+
+        <!-- Integration assistant 1d (R-99 ③): templates A / B. Each fills a NEW draft in the advanced editor
+             (never saved, never enabled here). A template whose session feature is off is listed LOCKED with the
+             reason — the same features the editor gates its trigger / action on. -->
+        <section v-if="showTemplates && !showForm && !showRuleEditor" class="meta-automation__templates" data-automation-templates="true">
+          <div class="meta-automation__recipe-title">{{ l('manager.templatesTitle') }}</div>
+          <p class="meta-automation__templates-hint">{{ l('manager.templatesHint') }}</p>
+          <div class="meta-automation__recipe-grid">
+            <button
+              v-for="offer in templateOffers"
+              :key="offer.template.key"
+              type="button"
+              class="meta-automation__recipe-card"
+              :class="{ 'meta-automation__recipe-card--locked': !offer.open }"
+              :data-automation-template="offer.template.key"
+              :data-template-locked="offer.open ? undefined : 'true'"
+              :disabled="!offer.open"
+              @click="openRuleEditorFromTemplate(offer)"
+            >
+              <span class="meta-automation__recipe-card-title">
+                {{ l(offer.template.titleKey) }}
+                <span v-if="!offer.open" class="meta-automation__template-badge">{{ l('manager.templateLockedBadge') }}</span>
+              </span>
+              <span class="meta-automation__recipe-card-desc">{{ l(offer.template.descriptionKey) }}</span>
+              <span v-if="!offer.open" class="meta-automation__template-reason" data-template-locked-reason="true">{{ l(offer.template.lockedReasonKey) }}</span>
+            </button>
+          </div>
+        </section>
 
         <!-- Rule list -->
         <div v-if="loading" class="meta-automation__empty">{{ l('manager.loading') }}</div>
@@ -809,6 +871,7 @@
           <div class="meta-automation__card-actions">
             <el-button data-automation-edit="true" @click="openRuleEditor(rule)">{{ l('manager.edit') }}</el-button>
             <el-button data-automation-logs="true" @click="openLogViewer(rule)">{{ l('manager.viewLogs') }}</el-button>
+            <el-button data-automation-flow-view-open="true" @click="openFlowView(rule)">{{ l('manager.viewFlow') }}</el-button>
             <el-button
               v-if="ruleHasActionType(rule, 'send_dingtalk_group_message')"
               :data-automation-group-deliveries="rule.id"
@@ -827,17 +890,30 @@
           </div>
         </div>
       </div>
+    <MetaAutomationIntegrationPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
     <MetaAutomationRuleEditor
       :visible="showRuleEditor"
       :sheet-id="sheetId"
       :rule="editingRule ?? undefined"
+      :seed-rule="ruleEditorSeed"
       :fields="fields"
       :client="client"
       :views="views"
       :test-run-state="activeRuleTestRunState"
-      @close="showRuleEditor = false"
+      :can-open-ding-talk-group-settings="props.canOpenDingTalkGroupSettings === true"
+      :save-error="ruleEditorSaveError"
+      @close="closeRuleEditor"
       @save="onRuleEditorSave"
       @test="onTestRule"
+      @open-dingtalk-groups="emit('open-dingtalk-groups')"
+    />
+    <MetaAutomationFlowView
+      :visible="showFlowView"
+      :rule="flowViewRule"
+      :fields="fields"
+      :sheet-id="sheetId"
+      :client="client"
+      @close="showFlowView = false"
     />
     <MetaAutomationLogViewer
       :visible="showLogViewer"
@@ -845,12 +921,14 @@
       :rule-id="logViewerRuleId"
       :client="client"
       @close="showLogViewer = false"
+      @open-person-deliveries="openPersonDeliveryViewerFromLog"
     />
     <MetaAutomationPersonDeliveryViewer
       :visible="showPersonDeliveryViewer"
       :sheet-id="sheetId"
       :rule-id="personDeliveryViewerRuleId"
       :client="client"
+      :initial-status-filter="personDeliveryViewerInitialFilter"
       @close="showPersonDeliveryViewer = false"
     />
     <MetaAutomationGroupDeliveryViewer
@@ -864,8 +942,17 @@
 </template>
 
 <script setup lang="ts">
+import MetaBatchResultConfig from './MetaBatchResultConfig.vue'
+import { copyText } from '../../utils/clipboard'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessageBox, ElOption, ElSelect } from 'element-plus'
+import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect } from 'element-plus'
+import {
+  forEachWithConcurrency,
+  RECIPIENT_NAME_LOOKUP_CONCURRENCY,
+  RECIPIENT_NAME_LOOKUP_RETRY_AFTER_MS,
+  useDingTalkPersonRecipientStatus,
+  type DingTalkPersonRecipientState,
+} from '../composables/useDingTalkPersonRecipientStatus'
 import { useRouter } from 'vue-router'
 import type {
   AutomationExecution,
@@ -883,8 +970,10 @@ import { useMultitableAutomations } from '../composables/useMultitableAutomation
 import type { MultitableApiClient } from '../api/client'
 import MetaAutomationRuleEditor from './MetaAutomationRuleEditor.vue'
 import MetaAutomationLogViewer from './MetaAutomationLogViewer.vue'
+import MetaAutomationFlowView from './MetaAutomationFlowView.vue'
 import MetaAutomationGroupDeliveryViewer from './MetaAutomationGroupDeliveryViewer.vue'
 import MetaAutomationPersonDeliveryViewer from './MetaAutomationPersonDeliveryViewer.vue'
+import MetaAutomationIntegrationPreview from './MetaAutomationIntegrationPreview.vue'
 import { applyDingTalkNotificationPreset, type DingTalkNotificationPreset } from '../utils/dingtalkNotificationPresets'
 import {
   appendTemplateToken,
@@ -926,21 +1015,36 @@ import {
   automationDingTalkPresetLabel,
   automationLabel,
   automationLastRunChip,
+  automationDingTalkRecipientOutcomeText,
+  automationDingTalkSaveNotice,
+  automationDingTalkSelectedNotLinkedSummary,
+  automationTestRunDingTalkOutcome,
   automationTestRunFailed,
   automationTestRunRequestFailed,
   automationTestRunSkipped,
   automationTestRunSucceeded,
+  readDingTalkRecipientOutcome,
   automationTriggerTypeLabel,
   type AutomationLabelKey,
   type AutomationLastRunChip,
 } from '../utils/meta-automation-labels'
 import { loadRuleEntriesConcurrently, mergeRuleEntries } from '../utils/automation-rule-concurrent-merge'
-import { AUTOMATION_RECIPES, applyRecipeToDraft, type AutomationRecipe } from '../automationRecipes'
+import {
+  AUTOMATION_RECIPES,
+  applyRecipeToDraft,
+  automationRuleTemplateOffers,
+  buildAutomationTemplateSeed,
+  type AutomationRecipe,
+  type AutomationRuleTemplateOffer,
+  type AutomationRuleTemplateSeed,
+} from '../automationRecipes'
+import { useFeatureFlags } from '../../stores/featureFlags'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
 
 const props = defineProps<{
   visible: boolean
   sheetId: string
+  selectedRecordIds?: string[]
   // `options` mirrors MetaField.options (types.ts): the backend-populated convenience shape for select
   // fields. Pass-through here, but the rule editor READS it (#5742 resultWriteback outcome picker + its
   // missing-option blocker), so leaving it off this declaration types the data away on the way through.
@@ -953,11 +1057,14 @@ const props = defineProps<{
   }>
   client?: MultitableApiClient
   views?: MetaView[]
+  /** 客户反馈 2026-10-21 (c): the host can open API & Webhooks > DingTalk Groups (the workbench can). */
+  canOpenDingTalkGroupSettings?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'updated'): void
+  (e: 'open-dingtalk-groups'): void
 }>()
 
 const router = useRouter()
@@ -965,7 +1072,7 @@ const { isZh } = useLocale()
 const l = (key: AutomationLabelKey) => automationLabel(key, isZh.value)
 
 type AutomationTestRunState = {
-  status: 'running' | 'success' | 'failed' | 'skipped'
+  status: 'running' | 'success' | 'failed' | 'skipped' | 'warning'
   message: string
 }
 
@@ -1031,6 +1138,21 @@ function emptyDraft(): DraftState {
 
 const draft = ref<DraftState>(emptyDraft())
 const dingTalkDestinations = ref<DingTalkGroupDestination[]>([])
+const dingTalkDestinationsReloading = ref(false)
+
+// 客户反馈 2026-10-21 (c): after adding a group in API & Webhooks > DingTalk Groups, pick it up without
+// closing the form.
+async function reloadDingTalkDestinations() {
+  if (!props.client || !props.sheetId || dingTalkDestinationsReloading.value) return
+  dingTalkDestinationsReloading.value = true
+  try {
+    dingTalkDestinations.value = await props.client.listDingTalkGroups(props.sheetId)
+  } catch {
+    // keep what we had
+  } finally {
+    dingTalkDestinationsReloading.value = false
+  }
+}
 const dingtalkPersonUserSearch = ref('')
 const dingtalkPersonUserSearchLoading = ref(false)
 const dingtalkPersonUserSearchError = ref('')
@@ -1053,6 +1175,7 @@ const notifyRecipientSearchLoading = ref(false)
 const notifyRecipientSearchError = ref('')
 const notifyRecipientMisses = ref<Record<string, boolean>>({})
 const notifyRecipientResolveInFlight = new Set<string>()
+const notifyRecipientLookupFailedAt = new Map<string, number>()
 let notifyRecipientSuggestionLoadId = 0
 const copiedPreviewKey = ref('')
 let dingtalkPersonSuggestionLoadId = 0
@@ -1146,19 +1269,64 @@ function rememberDingTalkPersonSuggestions(items: MetaSheetPermissionCandidate[]
   dingtalkPersonUserDirectory.value = next
 }
 
+// 客户反馈 2026-10-21 item 1 (review round 1, F2): the quick legacy form gets the same sender-side preflight
+// as the rule editor — picked or typed local user ids are checked against the sender's own query (the roster
+// only lists users with a multitable role), with 未找到该用户 / 已停用 / 未绑定钉钉 badges and counts.
+const dingtalkPersonRecipientStatus = useDingTalkPersonRecipientStatus({
+  client: () => props.client,
+  sheetId: () => props.sheetId,
+})
+const DINGTALK_PERSON_STATE_LABELS: Partial<Record<DingTalkPersonRecipientState, AutomationLabelKey>> = {
+  missing: 'dingtalk.recipientMissing',
+  inactive: 'dingtalk.recipientInactive',
+  unlinked: 'dingtalk.recipientNotLinked',
+  checking: 'dingtalk.recipientChecking',
+  failed: 'dingtalk.recipientCheckFailed',
+}
+
 const selectedDingTalkPersonRecipients = computed(() =>
-  parseUserIdsText(draft.value.dingtalkPersonUserIds).map((id) => {
+  Array.from(new Set(parseUserIdsText(draft.value.dingtalkPersonUserIds))).map((id) => {
     const directoryEntry = dingtalkPersonUserDirectory.value[personRecipientDirectoryKey('user', id)]
+    const state = dingtalkPersonRecipientStatus.stateOf(id)
+    const stateLabelKey = DINGTALK_PERSON_STATE_LABELS[state]
+    const known = state === 'missing' || state === 'inactive' || state === 'unlinked' || state === 'ready'
     return {
       id,
+      // Round 1b: a name only when the roster knows the user (see the rule editor).
+      // Round 2: the roster labels an unnamed user with its id — that is not a name either.
+      named: Boolean(directoryEntry?.label) && directoryEntry?.label !== id,
+      // Round 1c: exists for the sender, but not a member the search can name (see the rule editor).
+      outsideMemberList: !directoryEntry && notifyRecipientMisses.value[id] === true && (state === 'ready' || state === 'unlinked' || state === 'inactive'),
       label: directoryEntry?.label ?? id,
       subtitle: directoryEntry?.subtitle,
       dingtalkBound: directoryEntry?.dingtalkBound ?? null,
       dingtalkGrantEnabled: directoryEntry?.dingtalkGrantEnabled ?? null,
-      dingtalkPersonDeliveryAvailable: directoryEntry?.dingtalkPersonDeliveryAvailable ?? null,
+      dingtalkPersonDeliveryAvailable: known ? state === 'ready' : directoryEntry?.dingtalkPersonDeliveryAvailable ?? null,
+      state,
+      stateLabel: stateLabelKey ? l(stateLabelKey) : '',
     }
   }),
 )
+
+// Round 1b: typed ids get their name from the roster and their link/active status from the preflight.
+function onDingTalkPersonUserIdsBlur() {
+  const ids = parseUserIdsText(draft.value.dingtalkPersonUserIds)
+  void dingtalkPersonRecipientStatus.check(ids)
+  void resolveNotifyRecipientIds(ids)
+}
+
+const selectedDingTalkPersonCounts = computed(() => {
+  const recipients = selectedDingTalkPersonRecipients.value
+  const counts = dingtalkPersonRecipientStatus.counts(recipients.map((recipient) => recipient.id))
+  counts.notLinked += recipients.filter((recipient) => recipient.state === 'unknown' && recipient.dingtalkPersonDeliveryAvailable === false).length
+  return counts
+})
+
+// 客户反馈 2026-10-21 (a): visible BEFORE saving — selected users the sender will skip, as counts.
+const selectedDingTalkPersonNotLinkedSummary = computed(() => automationDingTalkSelectedNotLinkedSummary(
+  selectedDingTalkPersonCounts.value,
+  isZh.value,
+))
 
 const selectedDingTalkPersonMemberGroups = computed(() =>
   parseMemberGroupIdsText(draft.value.dingtalkPersonMemberGroupIds).map((id) => {
@@ -1226,6 +1394,7 @@ function addDingTalkPersonRecipient(candidate: MetaSheetPermissionCandidate) {
     const ids = new Set(parseUserIdsText(draft.value.dingtalkPersonUserIds))
     ids.add(candidate.subjectId)
     draft.value.dingtalkPersonUserIds = Array.from(ids).join(', ')
+    void dingtalkPersonRecipientStatus.check([candidate.subjectId])
   }
   rememberDingTalkPersonSuggestions([candidate])
   dingtalkPersonUserSearch.value = ''
@@ -1334,13 +1503,16 @@ function removeNotifyRecipient(userId: string) {
 async function resolveNotifyRecipientIds(ids: string[]) {
   const client = props.client
   if (!client) return
+  const now = Date.now()
   const pending = Array.from(new Set(ids)).filter((id) =>
     !dingtalkPersonUserDirectory.value[personRecipientDirectoryKey('user', id)]
     && notifyRecipientMisses.value[id] === undefined
-    && !notifyRecipientResolveInFlight.has(id),
+    && !notifyRecipientResolveInFlight.has(id)
+    && !(now - (notifyRecipientLookupFailedAt.get(id) ?? -Infinity) < RECIPIENT_NAME_LOOKUP_RETRY_AFTER_MS),
   )
-  await Promise.all(pending.map(async (id) => {
-    notifyRecipientResolveInFlight.add(id)
+  for (const id of pending) notifyRecipientResolveInFlight.add(id)
+  // Round 1b (F10): bounded concurrency; a failed lookup waits before a retry.
+  await forEachWithConcurrency(pending, RECIPIENT_NAME_LOOKUP_CONCURRENCY, async (id) => {
     try {
       const response = await client.listFormShareCandidates(props.sheetId, { q: id, limit: 50 })
       const matches = response.items.filter((item) => item.subjectType === 'user' && item.subjectId === id)
@@ -1349,12 +1521,14 @@ async function resolveNotifyRecipientIds(ids: string[]) {
       } else {
         notifyRecipientMisses.value = { ...notifyRecipientMisses.value, [id]: true }
       }
+      notifyRecipientLookupFailedAt.delete(id)
     } catch {
       // Lookup unavailable (no search permission, projection sheet, network): keep the raw id chip.
+      notifyRecipientLookupFailedAt.set(id, Date.now())
     } finally {
       notifyRecipientResolveInFlight.delete(id)
     }
-  }))
+  })
 }
 
 function parseGroupDestinationIds(value: unknown): string[] {
@@ -1545,14 +1719,15 @@ function openInternalView(viewId: string) {
 
 function copyPreviewText(key: string, text: string) {
   const trimmed = text.trim()
-  if (!trimmed || !navigator.clipboard?.writeText) return
-  void navigator.clipboard.writeText(trimmed).then(() => {
+  if (!trimmed) return
+  void copyText(trimmed).then((ok) => {
+    if (!ok) return
     copiedPreviewKey.value = key
     if (copiedPreviewResetTimer) window.clearTimeout(copiedPreviewResetTimer)
     copiedPreviewResetTimer = window.setTimeout(() => {
       if (copiedPreviewKey.value === key) copiedPreviewKey.value = ''
     }, 1500)
-  }).catch(() => {})
+  })
 }
 
 const dingTalkPersonRecipientSummary = computed(() => {
@@ -1752,12 +1927,15 @@ function appendPersonTemplateToken(field: 'title' | 'body', token: string) {
 // --- Rule editor + log viewer state ---
 const showRuleEditor = ref(false)
 const editingRule = ref<AutomationRule | null>(null)
+// The editor drawer covers this panel's own error line, so a refused save is handed to the editor to show.
+const ruleEditorSaveError = ref<string | null>(null)
 const showLogViewer = ref(false)
 const logViewerRuleId = ref('')
 const showGroupDeliveryViewer = ref(false)
 const groupDeliveryViewerRuleId = ref('')
 const showPersonDeliveryViewer = ref(false)
 const personDeliveryViewerRuleId = ref('')
+const personDeliveryViewerInitialFilter = ref('')
 const ruleStats = ref<Record<string, AutomationStats>>({})
 // G-B2-23: most-recent-first execution page (0 or 1 entries) per rule, feeding the card's
 // "last run" chip. Absent key = not fetched yet (component v-ifs the chip away); a rule
@@ -1774,13 +1952,51 @@ const activeRuleTestRunState = computed(() => {
 function openRuleEditor(rule?: AutomationRule) {
   editingRule.value = rule ?? null
   editingRuleId.value = rule?.id ?? null
+  ruleEditorSeed.value = null
+  ruleEditorSaveError.value = null
   showRuleEditor.value = true
   showForm.value = false
+}
+
+function closeRuleEditor() {
+  showRuleEditor.value = false
+  ruleEditorSeed.value = null
+}
+
+// Integration assistant 1d (register R-99 ③): templates A / B. A template opens the advanced editor on a NEW
+// rule whose draft the editor builds from the seed (its own draftFromRule) — nothing is saved until the author
+// saves through the editor's normal save gate. Open only while the editor's own gating feature is on.
+const featureFlags = useFeatureFlags()
+const showTemplates = ref(false)
+const ruleEditorSeed = ref<AutomationRuleTemplateSeed | null>(null)
+const templateOffers = computed<AutomationRuleTemplateOffer[]>(() => automationRuleTemplateOffers(
+  (feature) => featureFlags.hasFeature(feature),
+))
+
+function openRuleEditorFromTemplate(offer: AutomationRuleTemplateOffer) {
+  // Re-checked here as well as by the disabled button: a locked template never reaches the editor.
+  if (!offer.open || !featureFlags.hasFeature(offer.template.requiredFeature)) return
+  editingRule.value = null
+  editingRuleId.value = null
+  ruleEditorSeed.value = buildAutomationTemplateSeed(offer.template, isZh.value)
+  ruleEditorSaveError.value = null
+  showTemplates.value = false
+  showForm.value = false
+  showRuleEditor.value = true
 }
 
 function openLogViewer(rule: AutomationRule) {
   logViewerRuleId.value = rule.id
   showLogViewer.value = true
+}
+
+// Integration assistant stage 1a (register R-99 ③): read-only flow view of one rule.
+const showFlowView = ref(false)
+const flowViewRule = ref<AutomationRule | null>(null)
+
+function openFlowView(rule: AutomationRule) {
+  flowViewRule.value = rule
+  showFlowView.value = true
 }
 
 function openGroupDeliveryViewer(rule: AutomationRule) {
@@ -1790,21 +2006,39 @@ function openGroupDeliveryViewer(rule: AutomationRule) {
 
 function openPersonDeliveryViewer(rule: AutomationRule) {
   personDeliveryViewerRuleId.value = rule.id
+  personDeliveryViewerInitialFilter.value = ''
   showPersonDeliveryViewer.value = true
 }
 
-async function onRuleEditorSave(payload: Partial<AutomationRule>) {
+// 客户反馈 2026-10-21 item 1 (review round 1): a run log row that skipped DingTalk recipients names nobody; its
+// link opens this rule's person delivery records on 跳过（未绑定） (the log closes so the two overlays don't stack).
+function openPersonDeliveryViewerFromLog(ruleId: string) {
+  if (!ruleId) return
+  showLogViewer.value = false
+  personDeliveryViewerRuleId.value = ruleId
+  personDeliveryViewerInitialFilter.value = 'skipped'
+  showPersonDeliveryViewer.value = true
+}
+
+async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingtalkRecipientNotice?: string }) {
+  ruleEditorSaveError.value = null
   try {
     if (editingRule.value?.id) {
       await updateRule(props.sheetId, editingRule.value.id, payload)
     } else {
       await createRule(props.sheetId, payload as Omit<AutomationRule, 'id' | 'sheetId' | 'enabled' | 'createdAt' | 'updatedAt' | 'createdBy'>)
     }
+    // Review round 2: 「已保存。…」 only once the save really succeeded (a 400 / 503 leaves the editor open, silent).
+    if (meta?.dingtalkRecipientNotice) {
+      ElMessage({ type: 'warning', message: meta.dingtalkRecipientNotice, duration: 8000, showClose: true })
+    }
     showRuleEditor.value = false
     editingRule.value = null
+    ruleEditorSeed.value = null
     emit('updated')
   } catch {
-    // error ref is set by composable
+    // error ref is set by composable (readable copy for a refused webhook target included)
+    ruleEditorSaveError.value = error.value
   }
 }
 
@@ -1918,15 +2152,38 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
       message: automationTestRunFailed(execution.error || failedStep?.error || '', isZh.value),
     }
   }
+  // 客户反馈 2026-10-21 (a): a DingTalk person message that skipped recipients is never reported as a plain
+  // success (or a bare "skipped") — say how many received it and why the rest did not. Counts only.
+  for (const step of execution.steps ?? []) {
+    if (step.actionType !== 'send_dingtalk_person_message') continue
+    const outcome = readDingTalkRecipientOutcome(step.output)
+    if (!outcome) continue
+    return {
+      status: 'warning',
+      message: automationTestRunDingTalkOutcome(
+        duration,
+        automationDingTalkRecipientOutcomeText(outcome, isZh.value),
+        isZh.value,
+      ),
+    }
+  }
   if (execution.status === 'skipped') {
     return {
       status: 'skipped',
       message: automationTestRunSkipped(duration, isZh.value),
     }
   }
+  // A simulated person message resolved no recipients at all (the dry run reads no data), so its
+  // success says nothing about delivery — state that instead of letting it read as a delivery check.
+  const simulatedPersonMessage = (execution.steps ?? []).some(
+    (step) => step.actionType === 'send_dingtalk_person_message' && step.simulated === true,
+  )
+  const succeeded = automationTestRunSucceeded(duration, isZh.value)
   return {
     status: 'success',
-    message: automationTestRunSucceeded(duration, isZh.value),
+    message: simulatedPersonMessage
+      ? `${succeeded}${isZh.value ? '' : ' '}${l('manager.testRunDingTalkSimulatedNote')}`
+      : succeeded,
   }
 }
 
@@ -2051,6 +2308,7 @@ function openCreateForm() {
   dingtalkPersonUserSearch.value = ''
   dingtalkPersonUserSuggestions.value = []
   dingtalkPersonUserSearchError.value = ''
+  dingtalkPersonRecipientStatus.reset()
   resetNotifyRecipientPicker()
   showForm.value = true
 }
@@ -2104,6 +2362,9 @@ function openEditForm(rule: AutomationRule) {
   dingtalkPersonUserSearch.value = ''
   dingtalkPersonUserSuggestions.value = []
   dingtalkPersonUserSearchError.value = ''
+  dingtalkPersonRecipientStatus.reset()
+  void dingtalkPersonRecipientStatus.check(parseUserIdsText(draft.value.dingtalkPersonUserIds))
+  void resolveNotifyRecipientIds(parseUserIdsText(draft.value.dingtalkPersonUserIds))
   resetNotifyRecipientPicker()
   void resolveNotifyRecipientIds(parseUserIdsText(draft.value.notifyUserIds))
   showForm.value = true
@@ -2188,12 +2449,17 @@ async function onSave() {
     actionType: draft.value.actionType,
     actionConfig: buildActionConfig(),
   }
+  // Review round 1 F7: never blocks the save; says so when recipients are unchecked or unreachable.
+  const dingtalkNotice = draft.value.actionType === 'send_dingtalk_person_message'
+    ? automationDingTalkSaveNotice(selectedDingTalkPersonCounts.value, isZh.value)
+    : ''
   try {
     if (editingRuleId.value) {
       await updateRule(props.sheetId, editingRuleId.value, payload)
     } else {
       await createRule(props.sheetId, payload)
     }
+    if (dingtalkNotice) ElMessage({ type: 'warning', message: dingtalkNotice, duration: 8000, showClose: true })
     cancelForm()
     emit('updated')
   } catch {
@@ -2279,6 +2545,7 @@ function describeTrigger(rule: AutomationRule): string {
     case 'webhook.received':
     case 'approval.completed':
     case 'approval.task_created':
+    case 'integration.run_finished':
       return automationTriggerTypeLabel(rule.triggerType, isZh.value)
     default:
       return String(rule.triggerType)
@@ -2429,6 +2696,40 @@ watch(
 .meta-automation__recipe-card-desc {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.meta-automation__templates {
+  margin-bottom: 10px;
+}
+
+.meta-automation__templates-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.meta-automation__recipe-card--locked {
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+
+.meta-automation__recipe-card--locked:hover {
+  border-color: var(--el-border-color);
+}
+
+.meta-automation__template-badge {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  border: 1px solid var(--el-border-color);
+  border-radius: 999px;
+  padding: 0 6px;
+  color: var(--el-text-color-secondary);
+}
+
+.meta-automation__template-reason {
+  font-size: 12px;
+  color: var(--ms-color-warning);
 }
 
 .meta-automation__recipe-blank {
@@ -2739,5 +3040,8 @@ watch(
 .meta-automation__test-run-status--success { color: var(--el-color-success-dark-2); }
 .meta-automation__test-run-status--failed { color: var(--el-color-danger-dark-2); }
 .meta-automation__test-run-status--skipped { color: var(--el-color-warning-dark-2); }
+.meta-automation__test-run-status--warning { color: var(--el-color-warning-dark-2); }
+.meta-automation__hint--warning { color: var(--el-color-warning-dark-2); }
+.meta-automation__inline-actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
 .meta-automation__test-run-status--running { color: var(--el-color-primary-dark-2); }
 </style>

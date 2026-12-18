@@ -72,7 +72,7 @@
         <dt>{{ tr('Group type', '考勤类型') }}</dt>
         <dd>{{ groupTypeText }}</dd>
         <dt>{{ tr('Timezone', '时区') }}</dt>
-        <dd>{{ aggregate.timezone ?? tr('(none)', '（无）') }}</dd>
+        <dd>{{ timezoneLabel || tr('(none)', '（无）') }}</dd>
         <dt>{{ tr('Active members', '生效成员数') }}</dt>
         <dd>{{ aggregate.activeMemberCount }}</dd>
         <dt>{{ tr('Managers', '管理员') }}</dt>
@@ -166,6 +166,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useLocale } from '../../composables/useLocale'
+import { formatTimezoneOptionLabel } from './attendanceTimezones'
 import { apiFetch as sendApiFetch } from '../../utils/api'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
 import {
@@ -204,6 +205,11 @@ type PanelStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
 
 const status = ref<PanelStatus>('idle')
 const aggregate = ref<AttendanceGroupEffectivePolicyAggregateRawV1 | null>(null)
+const timezoneLabel = computed(() => {
+  const zone = aggregate.value?.timezone
+  if (typeof zone !== 'string' || !zone.trim()) return ''
+  return formatTimezoneOptionLabel(zone, new Date(), isZh.value ? 'zh' : 'en')
+})
 
 async function load(): Promise<void> {
   try { sessionGuard.assertCurrent() } catch { return }

@@ -55,6 +55,9 @@ export type RowDensity = 'compact' | 'normal' | 'expanded'
 
 // --- Core entities ---
 export interface MetaBase {
+  createdAt?: string | null
+  creatorName?: string | null
+  recordCount?: number | null
   id: string
   name: string
   icon?: string | null
@@ -309,6 +312,13 @@ export interface MetaViewData {
 }
 
 export interface MetaViewMeta {
+  stockPreparationBomReviewFields?: Partial<Record<
+    'projectNo' | 'active' | 'componentCode' | 'componentName' | 'parentComponentCode' | 'path', string
+  >>
+  stockPreparationProcurementFields?: Partial<Record<
+    'projectNo' | 'active' | 'makeOrBuy' | 'procurementReply' | 'procurementDone' | 'procurementReplyDate' | 'warehouseDone'
+    | 'componentSourceId' | 'componentCode' | 'componentName', string
+  >>
   warnings?: string[]
   computedFilterSort?: boolean
   ignoredSortFieldIds?: string[]
@@ -332,6 +342,110 @@ export interface MetaRowActions {
   canEdit: boolean
   canDelete: boolean
   canComment: boolean
+  /** R-66: set by the server only where `canDelete` is false because the row is a PLM row the stock-preparation
+   *  pull maintains (nobody may delete it). The delete entry is then shown disabled with the reason. */
+  deleteBlockedReason?: 'plm_row'
+  /** 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.7, OQ3): set by GET /view and GET /records/:id only on a
+   *  manual supplementary row, for every actor who can read it — the grid's 「人工补充」 label. A DISPLAY mark only:
+   *  no editing control is ever gated on it alone (#6664 note N2); they read /context's `stockPreparationManualRows`. */
+  manualSupplement?: true
+}
+
+/** 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.7): the state of a registered project sheet's manual rows. */
+export type MetaManualRowsState = 'allowed' | 'disabled' | 'unavailable'
+/** The closed reasons the host sends with `unavailable` (ADR §3.1). */
+export type MetaManualRowsUnavailableReason =
+  | 'lock_missing'
+  | 'project_archived'
+  | 'project_sheets_off'
+  | 'contract_mismatch'
+  | 'registry_unreadable'
+
+/**
+ * /context `capabilities.stockPreparationManualRows` as the host sends it (multitable/stock-preparation-manual-rows-gate.ts
+ * ManualRowsContextBlock): only on a registered project sheet (P_reg), only to an actor who can create, edit or delete.
+ * Every id list is SHEET-level; the web narrows them by the actor's field permissions (utils/manual-rows.ts, N5).
+ */
+export interface MetaManualRowsContextBlock {
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
+  state: MetaManualRowsState
+  /** Only with `unavailable`. */
+  reason?: string
+  /** The six fillable columns (physical ids) PATCH /records/:recordId/manual-fields may write on a manual row. */
+  editableFieldIds: string[]
+  /** The columns a manual-row create needs a value for (名称, then every column whose own validation requires it). */
+  requiredFieldIds: string[]
+  /** The 新增人工补充行 dialog's columns in its order (名称, 总用量, 图号, 规格, 材料, 用量, 备注 — the present ones). */
+  dialogFieldIds?: string[]
+  /**
+   * ADR §12.6: the physical ids of 父组件图号 / 父组件名称 — sent ONLY when the manual-row routes accept the pair on this
+   * sheet AND this actor may write both columns (rule P7). Never part of `editableFieldIds`: the two cells are never
+   * edited one at a time; they change together through the dialog / the drawer's 「修改父组件」.
+   */
+  parentFieldIds?: MetaManualRowParentFieldIds
+  /**
+   * ADR §12.6 / §12.3 P5: the physical id of the row's OWN 图号 column — sent ONLY beside `parentFieldIds`, and only when
+   * this actor may READ that column. Absent beside the pair = the actor cannot read 图号: PATCH …/manual-fields refuses
+   * their change of an existing row's parent (403), while a new row can still be given one. An id only, never a value.
+   */
+  componentCodeFieldId?: string
+  /** The selected component’s own name, when the actor can read it along with its code. */
+  componentNameFieldId?: string
+}
+
+export interface MetaManualRowParentFieldIds {
+  code: string
+  name: string
+}
+
+/** ADR §12.6: one entry of GET /sheets/:sheetId/manual-rows/parent-options (values exactly as stored, never trimmed). */
+export type MetaManualParentRef = { kind: 'new' } | { kind: 'parent'; id: string } | { kind: 'record'; id: string }
+
+export interface MetaManualRowParentOption {
+  parentId?: string
+  recordId?: string
+  childRecordId?: string
+  code: string
+  name: string | null
+  /** 'parent' = a 父组件 already used on some row (with `childCount`); 'component' = a row's own 图号 + 名称. */
+  kind: 'parent' | 'component'
+  childCount?: number
+}
+
+export interface MetaManualRowParentOptionsPage {
+  items: MetaManualRowParentOption[]
+  truncated: boolean
+}
+
+/**
+ * 备料 「查看子件」 / 「查看所有使用位置」: /context `capabilities.stockPreparationBomRelations` as the host sends it
+ * (multitable/stock-preparation-bom-relations-context.ts) — the PHYSICAL ids of five main-template columns, only on a
+ * stock-preparation main-template sheet and only when the actor may read each of them. Field ids only, never a value.
+ */
+export interface MetaBomRelationsBlock {
+  componentSourceFieldId: string
+  parentSourceFieldId: string
+  activeFieldId: string
+  componentCodeFieldId: string
+  componentNameFieldId: string
+}
+
+/** The block as the web reads it (utils/manual-rows.ts readManualRowsBlock): every list present, malformed → unavailable. */
+export interface MetaManualRowsBlock {
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
+  state: MetaManualRowsState
+  reason?: string
+  editableFieldIds: string[]
+  requiredFieldIds: string[]
+  dialogFieldIds: string[]
+  /** Present only when /context sent a well-formed pair (ADR §12.6); absent ⇒ no parent picker anywhere. */
+  parentFieldIds?: MetaManualRowParentFieldIds
+  /** The row's own 图号 column — kept only beside a well-formed `parentFieldIds` (absent ⇒ no drawer 「修改父组件」). */
+  componentCodeFieldId?: string
+  /** The selected component’s own name, when the actor can read it along with its code. */
+  componentNameFieldId?: string
 }
 
 export interface MetaScopedPermissions {
@@ -343,6 +457,7 @@ export interface MetaScopedPermissions {
 
 // --- Context (GET /api/multitable/context) ---
 export interface MetaContext {
+  businessAssistantFollowUpViewId?: string
   base?: MetaBase | null
   sheet?: MetaSheet | null
   sheets: MetaSheet[]
@@ -392,6 +507,9 @@ export interface MetaDeletedRecord {
   /** Backend-resolved display name (name → email) for `deletedBy`; null when unresolved → fall back to the id. */
   deletedByName?: string | null
   deletedAt: string
+  /** R-66: on a stock-preparation template sheet, why the server would refuse restoring this row (a live row holds
+   *  its key, or the key column is unresolvable). Absent ⇒ restorable as before. Display only; the route decides. */
+  restoreBlocked?: 'plm_key_active' | 'plm_key_unresolved'
 }
 
 export interface MetaRecordRevision {
@@ -578,6 +696,49 @@ export interface MetaCapabilities {
    * construction, like canDeleteSheet — never applied to the rail's other rows.
    */
   canCopySheet?: boolean
+  /**
+   * Customer feedback 2026-10-27: set by /context ONLY when true — the sheet's rows are maintained by the
+   * stock-preparation plugin (a `stockPreparation*` field namespace ∧ a plugin registry row), and
+   * `POST /records/:id/duplicate` answers 409 RECORD_DUPLICATE_REFUSED_PLUGIN_MAINTAINED_SHEET there. Sent only
+   * to an actor who could otherwise create. The drawer's duplicate entry is shown disabled with the reason.
+   * Absent ⇒ unchanged. Display only: the route refuses on its own.
+   */
+  recordDuplicateBlocked?: boolean
+  /**
+   * R68 (#6454 judge note): set by /context ONLY when true — the sheet has a column people may not write
+   * (`property.humanWriteLock`, the 备料 project sheet's PLM columns) that its own validation also marks
+   * required, so a person-created record can never pass (empty fails the rule, filled is a locked write).
+   * Sent only to an actor who could otherwise create. The workbench then hides its hand-create entries
+   * (toolbar add / import, grid "+ row", duplicate, new form submission) and says why. Absent ⇒ unchanged.
+   * Display only: every create route keeps its own refusal.
+   */
+  recordCreateBlockedByLock?: boolean
+  /**
+   * 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.7): set by /context ONLY on a registered project sheet, to an
+   * actor who can create, edit or delete. While it is present — whatever its state — the workbench hides EVERY generic
+   * create entry and shows either 「新增人工补充行」 (state `allowed`) or the state's reason; the drawer offers
+   * 「复制为新行」 (`allowed`); the six fillable cells of a manual row write through PATCH …/manual-fields. Absent ⇒
+   * unchanged. Display only: every route re-gates on its own (generic create answers 409 / 503 by state).
+   */
+  stockPreparationManualRows?: MetaManualRowsContextBlock
+  /** Whether the current sheet supports the manual-row filter for this reader. */
+  stockPreparationManualRowsFilter?: true
+  stockPreparationRowHandoffs?: true
+  /**
+   * 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07): set by /context ONLY on a stock-preparation
+   * main-template sheet, to any reader who may read the five columns (see MetaBomRelationsBlock). The record drawer then
+   * offers the two viewer-only filters (utils/bom-relations.ts); absent ⇒ no buttons. Display only: the narrowing is
+   * the GET /view `viewerFilter` parameter, which never writes the view.
+   */
+  stockPreparationBomRelations?: MetaBomRelationsBlock
+  /**
+   * 备料分批拉取第一期 step 3: set by /context ONLY on a sheet the host stamped closed for generic grid export
+   * (a stock-preparation pilot project sheet; `canExport` is then already false for everyone). The workbench
+   * keeps its export buttons visible but DISABLED with the reason, and re-checks before it builds a
+   * selected-rows CSV / XLSX in the browser. Absent ⇒ unchanged. Display only: the export route refuses itself
+   * (403 MULTITABLE_GRID_EXPORT_CLOSED) and copy-with-data refuses too. Print and copy-selection stay open.
+   */
+  gridExportClosure?: { reason: string }
 }
 
 export interface YjsPresenceUser {
@@ -607,6 +768,17 @@ export interface MetaSheetPermissionEntry {
   label: string
   subtitle?: string | null
   isActive: boolean
+}
+
+/**
+ * 客户反馈 2026-10-21 item 1: whether the DingTalk person-message sender would reach a local user id
+ * (POST …/automations/dingtalk-person-recipient-status). Booleans only — the server sends no name.
+ */
+export interface DingTalkPersonRecipientStatus {
+  userId: string
+  exists: boolean
+  active: boolean
+  dingtalkLinked: boolean
 }
 
 export interface MetaSheetPermissionCandidate {
@@ -821,12 +993,40 @@ export interface MetaTemplateView {
   config?: Record<string, unknown>
 }
 
+/** Template-local batch workflow descriptor. Field ids are template field ids, never source sheet ids. */
+export interface MetaTemplateBatchWorkflowField {
+  id: string
+  type: string
+  required: boolean
+}
+
+export interface MetaTemplateBatchWorkflow {
+  version: 1
+  definitionId: string | null
+  fields: MetaTemplateBatchWorkflowField[]
+  workflow: {
+    templateId?: string | null
+    groupFieldIds?: string[]
+    ownerFieldId?: string | null
+  }
+  handlerResults: {
+    definitionId: string
+    byNode: Record<string, MetaTemplateBatchWorkflowField[]>
+  } | null
+}
+
 export interface MetaTemplateSheet {
   id: string
   name: string
   description?: string | null
   fields: MetaTemplateField[]
   views: MetaTemplateView[]
+  /**
+   * Optional batch workflow captured with the table structure.
+   * Workflow and definition ids refer to this instance; they are not copied definitions.
+   * Absent on older templates.
+   */
+  batchWorkflow?: MetaTemplateBatchWorkflow
 }
 
 export interface MetaTemplate {
@@ -880,6 +1080,12 @@ export interface CreateTemplateFromBaseInput {
    * 同样地,显式传 `[]` = 零匹配 → 400:一个「什么都没勾」的请求绝不会被放大成「全都要」。
    */
   fieldIds?: string[]
+  /**
+   * Opt-in capture of the single requested sheet's batch workflow configuration.
+   * Omit the property when false so older callers stay byte-compatible.
+   * True still requires the server's schema and automation gates; it never copies records.
+   */
+  includeBatchWorkflow?: boolean
 }
 
 export interface CreateTemplateFromBaseResult {
@@ -896,7 +1102,11 @@ export interface InstallTemplateInput {
 export interface InstallTemplateResult {
   template: MetaTemplate
   base: MetaBase
-  sheets: MetaSheet[]
+  /**
+   * `batchWorkflowPending` is install-response only. It is not part of the persisted sheet schema.
+   * True means a proposal was stored and still needs review; the active batch config was not written.
+   */
+  sheets: Array<MetaSheet & { batchWorkflowPending?: boolean }>
   fields: MetaField[]
   views: MetaView[]
 }
@@ -1082,6 +1292,16 @@ export interface PatchRecordsInput {
   changes: CellChange[]
 }
 
+/** 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.4): PATCH /records/:recordId/manual-fields — the six fillable
+ *  columns of ONE manual row; the answer has the /patch shape (`updated` carries the new version). */
+export interface PatchManualRowFieldsInput {
+  parentRef?: MetaManualParentRef
+  numberParentId?: string
+  sheetId?: string
+  expectedVersion?: number
+  data: Record<string, unknown>
+}
+
 export interface FormSubmitInput {
   recordId?: string
   expectedVersion?: number
@@ -1115,6 +1335,15 @@ export type MetaAttachmentDeleteFn = (
   attachmentId: string,
   context?: MetaAttachmentUploadContext,
 ) => Promise<void>
+
+/** The record drawer's `patch` (MetaRecordFieldsPanel / MetaRecordAttachmentsPanel → MetaRecordInspector → the
+ *  workbench): an attachment write names the record it was made on, a remove or clear-all that ended after
+ *  the drawer moved to another record also the ids it took out, and an upload that adds to the list the ids it
+ *  added (an upload that replaces the list names none). Every other edit is (fieldId, value). A listener
+ *  writes to the record the third argument names when there is one (not to the record it shows); with a
+ *  fourth it takes those ids out of that record's list as it is now, and with a fifth it adds those ids to that
+ *  list as it is now: the value is then the list the write started from. */
+export type MetaDrawerPatchArgs = [fieldId: string, value: unknown, recordId?: string, removed?: string[], added?: string[]]
 
 // --- Timeline config ---
 export interface TimelineConfig {
@@ -1203,6 +1432,8 @@ export type AutomationTriggerType =
   | 'form.submitted'
   | 'approval.completed'
   | 'approval.task_created'
+  // R-69 1c: one values-free summary per integration job (dry run only; R-69 OPEN)
+  | 'integration.run_finished'
   // Legacy aliases
   | 'field.changed'
 
@@ -1251,6 +1482,9 @@ export type AutomationActionType =
   | 'parallel_branch'
   // FWB activation: create a new record on the rule sheet from approved form values.
   | 'write_approval_form_values'
+  // R-69 1b-iii: run an integration job (stock-prep pull, DRY RUN ONLY) on a schedule.cron rule; offered only
+  // while the server switch is on (session feature integrationAutomationRunAction). R-69 is OPEN.
+  | 'run_integration_job'
   // Legacy aliases
   | 'notify'
   | 'update_field'
@@ -1317,6 +1551,8 @@ export interface AutomationRule {
 export interface AutomationStepResult {
   actionType: AutomationActionType
   status: 'success' | 'failed' | 'skipped'
+  /** Test-run simulation marker: the step was planned but nothing was dispatched (backend AutomationStepResult.simulated). */
+  simulated?: boolean
   output?: unknown
   error?: string
   durationMs?: number
@@ -1648,6 +1884,8 @@ export interface Webhook {
   maxRetries?: number
   retryBaseDelayMs?: number
   retryMaxDelayMs?: number
+  /** The sheet the webhook is bound to; null = not bound yet (receives no events). */
+  sheetId: string | null
   createdAt: string
   updatedAt: string
 }
@@ -1656,6 +1894,8 @@ export interface WebhookCreateInput {
   name: string
   url: string
   events: string[]
+  /** The sheet the webhook is bound to. Required on create; on update only to bind an unbound webhook. */
+  sheetId: string
   secret?: string
   active?: boolean
   maxRetries?: number
@@ -1663,14 +1903,18 @@ export interface WebhookCreateInput {
   retryMaxDelayMs?: number
 }
 
+/** Delivery history item: status fields only (no stored request or response body). */
 export interface WebhookDelivery {
   id: string
   webhookId: string
   event: string
-  httpStatus: number | null
-  success: boolean
-  retryCount: number
-  timestamp: string
+  status: 'pending' | 'success' | 'failed'
+  httpStatus?: number | null
+  /** Attempts made so far, the first attempt included. */
+  attemptCount: number
+  createdAt: string
+  deliveredAt?: string
+  nextRetryAt?: string
 }
 
 // --- DingTalk Group Destinations ---
@@ -1740,7 +1984,12 @@ export interface DingTalkPersonDelivery {
   deliveredAt?: string
   localUserLabel?: string
   localUserSubtitle?: string
-  localUserIsActive: boolean
+  /** Review round 2: false when no user has this id (a mistyped id) — the viewer says 未找到该用户. */
+  localUserExists?: boolean
+  /** null when the user does not exist (unknown, not "inactive"). */
+  localUserIsActive: boolean | null
+  /** Codex review P2: linked to DingTalk NOW (a current fact, never the cause of a past skip); null if no user. */
+  localUserDingTalkLinked?: boolean | null
 }
 
 // --- Field Validation ---
@@ -1755,8 +2004,10 @@ export interface FieldValidationRule {
 // --- 记录级送审 / Record-level approval submit (多维表 × 审批 阶段二, design
 //     docs/development/takeover-beiliao-20260821/multitable-approval-phase2-record-submit-design-20260915.md §5) ---
 // These mirror the phase-2b BACKEND contract (design §4.1) rather than the approval centre's own DTOs:
-// the multitable surface must not import from `src/approvals/**` (separate window, separate lifecycle),
-// so the wire shapes it needs are declared — deliberately narrow and VALUES-FREE — here instead.
+// the wire shapes the record dialog needs are declared — deliberately narrow and VALUES-FREE — here
+// rather than reusing the approval centre's DTOs (separate window, separate lifecycle). The dialog DOES
+// reuse the approval centre's visibility EVALUATOR (`src/approvals/fieldVisibility.ts`), so both
+// surfaces hide exactly the same fields.
 
 /** A published approval template as the multitable template picker sees it (id + display name only). */
 export interface MetaApprovalTemplateSummary {
@@ -1772,9 +2023,27 @@ export interface MetaApprovalFormOption {
   value: string
 }
 
+/** The five operators the approval product's visibility evaluator understands (server + types/approval.ts). */
+export type MetaApprovalFormVisibilityOperator = 'eq' | 'neq' | 'in' | 'isEmpty' | 'notEmpty'
+
 /**
- * One form field of a template's ACTIVE version, normalized down to what the generic submit dialog
- * can render. `type` is kept as the RAW server string (normalization to a render kind happens in the
+ * A field's 显示条件 exactly as the template authored it — carried VERBATIM (no coercion of `value` /
+ * `values`), because the dialog evaluates it with the approval centre's own evaluator and the server
+ * evaluates the same rule with `===` / `includes`: coercing here would make the dialog disagree with
+ * the server. `value` / `values` are template-authored constants (option values, thresholds), never a
+ * record value or something a user typed.
+ */
+export interface MetaApprovalFormVisibilityRule {
+  fieldId: string
+  operator: MetaApprovalFormVisibilityOperator
+  value?: unknown
+  values?: unknown[]
+}
+
+/**
+ * One form field of the version the template read serves (the LATEST one — see
+ * activeVersionId/latestVersionId below), normalized down to what the generic submit dialog can
+ * render. `type` is kept as the RAW server string (normalization to a render kind happens in the
  * dialog) so an unknown type is visible as itself rather than silently coerced into a text box.
  * No `defaultValue` on purpose: the picker is values-free until the user types.
  */
@@ -1785,10 +2054,14 @@ export interface MetaApprovalFormField {
   required?: boolean
   placeholder?: string
   options?: MetaApprovalFormOption[]
+  /** The field's 显示条件 — present only when the template authored one. */
+  visibilityRule?: MetaApprovalFormVisibilityRule
 }
 
-/** A template + its active version's form fields (GET /api/approval-templates/:id). */
+/** A template + its served (latest) version's form fields (GET /api/approval-templates/:id). */
 export interface MetaApprovalTemplateDetail {
+  /** Explicit version served by a published-form read; absent on the legacy latest-version read. */
+  servedVersionId?: string
   id: string
   name?: string
   status?: string
@@ -1801,6 +2074,14 @@ export interface MetaApprovalTemplateDetail {
   activeVersionId?: string
   latestVersionId?: string
   formFields: MetaApprovalFormField[]
+  /**
+   * True when the SERVED version's approval graph has an approval or handler node whose assignee
+   * sources include `requester_choice` (the same scan as the server's
+   * collectRuntimeGraphRequesterChoiceSources). A boolean only — never the graph, node keys or scopes.
+   * Only meaningful for the ACTIVE version when activeVersionId === latestVersionId; the dialog applies
+   * that gate, not the normalizer. Absent ⇒ false / unknown.
+   */
+  servedGraphRequiresRequesterChoice?: true
 }
 
 /**

@@ -44,6 +44,11 @@ const path = require('node:path')
 const LIB = path.join(__dirname, '..', 'lib')
 
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
+// Batch-refresh step 4 PR-5: the directory's `pendingDecisionCount` is the UNION of the confirmation ledger and the
+// open refresh holds, counted through the REAL continuation store over the kit's empty step-4 tables (=> zero
+// holds, `ledgerReady` as before), wired here with a lock for the reader's generation read.
+const { createInMemoryProjectWriteLock } = require('./support/stock-preparation-project-write-lock-kit.cjs')
+const { withRefreshGovernance } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
 const {
   STOCK_PREP_ADMIN,
   STOCK_PREP_OPERATE,
@@ -223,6 +228,8 @@ function mainRow(stagingProjectId, sheetId, recordId, fields) {
  * "tenant A did not see them" proves nothing.
  */
 function mount({
+  writerActivity,
+  deletionSnapshot,
   ledgerProvisioned = true,
   directoryProvisioned = true,
   tenantPrincipalDirectory = { async verifyTenantMembership() { return { member: true } } },
@@ -432,6 +439,7 @@ function mount({
   const auditAppends = []
   const auditProbes = []
   const context = {
+    services: { stockPreparationProjectWriterActivity: writerActivity },
     api: {
       http: {
         addRoute(method, routePath, handler) {
@@ -462,6 +470,7 @@ function mount({
       : {},
   }
   const services = baseServices()
+  if (deletionSnapshot) services.stockPreparationProjectDelete = { deletionSnapshot }
   const auditListCalls = []
   services.stockPreparationAuditStore = {
     async append(entry) {
@@ -491,15 +500,17 @@ function mount({
   if (typeof sourceBindingGet === 'function') {
     services.stockPreparationSourceBindingStore = { get: sourceBindingGet }
   }
+  services.stockPreparationProjectWriteLock = createInMemoryProjectWriteLock({ timers: 'real' }).lock
 
   httpRoutes.registerIntegrationRoutes({
     context,
-    services,
+    services: withRefreshGovernance(services),
     logger: { info() {}, warn() {}, error() {} },
   })
   return {
     routes,
     auditAppends,
+    services,
     auditListCalls,
     auditProbes,
     hostCallCount: () => hostCalls,
@@ -1003,6 +1014,41 @@ async function main() {
     assert.equal(idle.pendingDecisionCount, 0)
   })
 
+  // Batch-refresh step 4 PR-5 (design §11): `pendingDecisionCount` is the UNION of the confirmation ledger's
+  // pending rows and the project's OPEN refresh holds (the second pending-work ledger), read through the REAL
+  // continuation store; a hold table that cannot be read makes `ledgerReady` false — never "zero holds".
+  await run('G-PR5a an open refresh hold (seeded through the REAL store) joins the project\'s pending count and the pending-project count; the response key sets are unchanged', async () => {
+    const refreshKit = require('./support/stock-preparation-refresh-store-kit.cjs')
+    const { hold } = await refreshKit.candidateHoldFixture()
+    const h = mount()
+    const before = await call(h.routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A })
+    const idleBefore = before.body.data.projects.find((project) => project.projectNo === PROJECT_A2_NO)
+    assert.equal(idleBefore.pendingDecisionCount, 0)
+    await h.services.refreshGovernanceEnv.seedHolds({ tenantId: TENANT_A, sheetId: MAIN_SHEET_A, projectNo: PROJECT_A2_NO }, [hold])
+    h.auditAppends.length = 0
+    const res = await call(h.routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A })
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body))
+    const idle = res.body.data.projects.find((project) => project.projectNo === PROJECT_A2_NO)
+    assert.equal(idle.pendingDecisionCount, 1, 'the open hold counts as pending work')
+    assert.equal(res.body.data.pendingProjectCount, before.body.data.pendingProjectCount + 1)
+    assert.equal(res.body.data.ledgerReady, true)
+    assert.deepEqual(Object.keys(res.body.data).sort(), Object.keys(before.body.data).sort(), 'no new top-level key (S-02a)')
+    assert.deepEqual(Object.keys(idle).sort(), Object.keys(idleBefore).sort(), 'no new row key')
+    assert.equal(h.auditAppends[0].detail.pendingProjectCount, before.body.data.pendingProjectCount + 1)
+    assert.equal(JSON.stringify(res.body).includes('D100-01'), false, 'no hold value crosses the directory')
+  })
+
+  await run('G-PR5b the hold table cannot be read: ledgerReady false and the ledger-only count — never "zero holds" dressed as all clear', async () => {
+    const refreshKit = require('./support/stock-preparation-refresh-store-kit.cjs')
+    const h = mount()
+    h.services.refreshGovernanceEnv.db.faults.select = (args) => (args && /integration_stock_prep_refresh_hold/.test(args.table) ? refreshKit.sqlError('42P01', 'relation does not exist') : null)
+    const res = await call(h.routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A })
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body))
+    assert.equal(res.body.data.directoryReady, true)
+    assert.equal(res.body.data.ledgerReady, false, 'the pending counts cannot be trusted')
+    h.services.refreshGovernanceEnv.db.faults.select = null
+  })
+
   // -------------------------------------------------------------------------
   // 设计稿 N1 — THE UNION, AND THE FLAG THAT FORBIDS A SILENT TRUNCATION
   // -------------------------------------------------------------------------
@@ -1465,6 +1511,53 @@ async function main() {
       'and it is the same answer, not a degraded one',
     )
     assert.equal(second.body.data.pullTargetReady, true)
+  })
+
+  await run('an OFF cleanup-capable directory re-reads a shared sheet after a peer removes its project rows', async () => {
+    const previous = process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED
+    process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = 'false'
+    try {
+      const { routes, recordsA } = mount({
+        mainTableRows: [{ projectNo: PROJECT_A3_NO }],
+        writerActivity: { withConnection() { assert.fail('directory is a read') } },
+      })
+      const list = () => call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })
+      const initial = await list()
+      assert.equal(initial.statusCode, 200)
+      assert.ok(initial.body.data.projects.some(row => row.projectNo === PROJECT_A3_NO))
+      const read = recordsA.queryRecords.bind(recordsA)
+      recordsA.queryRecords = input => input.sheetId === MAIN_SHEET_A ? [] : read(input)
+      const cleaned = await list()
+      assert.equal(cleaned.statusCode, 200)
+      assert.ok(cleaned.body.data.pullTargetReady)
+      assert.equal(cleaned.body.data.projects.some(row => row.projectNo === PROJECT_A3_NO), false)
+    } finally {
+      if (previous === undefined) delete process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED
+      else process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = previous
+    }
+  })
+
+  await run('a deletion invalidates cached scans on another replica while unchanged requests share the scan', async () => {
+    let version = '0'
+    const { routes, queryLog } = mount({
+      mainTableRows: [{ projectNo: PROJECT_A3_NO }],
+      deletionSnapshot: async ({ tenantId, projectNos }) => {
+        assert.equal(tenantId, TENANT_A)
+        return { version, deleted: version === '1' ? projectNos : [] }
+      },
+    })
+    const list = recentProjectNos => call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: { ...UNION_QUERY, recentProjectNos } })
+    const scans = () => queryLog.filter(row => row.sheetId === MAIN_SHEET_A).length
+    const first = await list('REMOVED')
+    assert.deepEqual(first.body.data.deletedRecentProjectNos, [])
+    const initial = scans()
+    assert.ok(initial > 0)
+    await list('REMOVED')
+    assert.equal(scans(), initial)
+    version = '1'
+    assert.deepEqual((await list('REMOVED')).body.data.deletedRecentProjectNos, ['REMOVED'])
+    assert.equal(scans(), initial * 2)
+    assert.equal((await list('invalid project')).statusCode, 400)
   })
 
   await run('N1-n a WARM window is still not a way past the tenant gate', async () => {
@@ -2020,7 +2113,6 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error)
-  process.exitCode = 1
-})
+// S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test
+// under the exit sentinel and the whole-suite timeout, so a check that hangs can never end this suite with exit 0.
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('stock-preparation-operator-project-directory.test.cjs', main)
