@@ -97,6 +97,7 @@ function makeApp(
 ) {
   const bankCalls: CreateElearningQuestionBankInput[] = []
   const bankListCalls: ListElearningQuestionBanksInput[] = []
+  const examListCalls: (ListElearningQuestionBanksInput & { q?: string })[] = []
   const questionListCalls: ListElearningBankQuestionsInput[] = []
   const questionCalls: CreateElearningBankQuestionInput[] = []
   const revisionCalls: AppendElearningQuestionRevisionInput[] = []
@@ -120,6 +121,13 @@ function makeApp(
       next()
     },
     readGuard: (_req, _res, next) => next(),
+    listElearningReusableExams: async (_db, input) => {
+      examListCalls.push(input)
+      return {
+        items: [{ examId: EXAM_ID, title: 'Safety', questionCount: 2, totalScore: 20, answerKey: [] }],
+        page: input.page, pageSize: input.pageSize, total: 1, audit: ACTOR,
+      }
+    },
     listElearningQuestionBanks: async (_db, input) => {
       bankListCalls.push(input)
       if (over.catalogError) throw over.catalogError
@@ -220,6 +228,7 @@ function makeApp(
     app,
     bankCalls,
     bankListCalls,
+    examListCalls,
     questionListCalls,
     questionCalls,
     revisionCalls,
@@ -340,6 +349,32 @@ describe('e-learning assessment admin routes', () => {
     expect(JSON.stringify([banks.body, questions.body])).not.toMatch(
       /internalOwner|internalAudit|internalRubric|paperSnapshot|answerKey/,
     )
+  })
+
+  test('lists only public reusable exam fields for the authenticated organization', async () => {
+    const teacher = makeApp()
+    const path = '/api/elearning/assessment/exams'
+    const listed = await serve(teacher.app).get(path).query({ page: 2, pageSize: 4, q: '  s%_  ' })
+    expect(listed.status).toBe(200)
+    expect(listed.body).toEqual({
+      items: [{ examId: EXAM_ID, title: 'Safety', questionCount: 2, totalScore: 20 }],
+      page: 2, pageSize: 4, total: 1,
+    })
+    expect(teacher.examListCalls).toEqual([{ orgId: ORG, page: 2, pageSize: 4, q: 's%_' }])
+    for (const query of ['orgId=other', 'q=a&q=b', 'page=0', 'q=' + 'a'.repeat(201)]) {
+      const rejected = await serve(teacher.app).get(path + '?' + query)
+      expect(rejected.status).toBe(400)
+      expect(rejected.body).toEqual({ error: 'invalid_input' })
+    }
+    expect(teacher.examListCalls).toHaveLength(1)
+    for (const [app, expectedStatus] of [
+      [makeApp({ viewer: null }), 401],
+      [makeApp({ hasAdmin: false }), 403],
+      [makeApp({ env: { ...FLAG_ON, ELEARNING_ASSESSMENT_ENABLED: 'false' } }), 404],
+    ] as const) {
+      expect((await serve(app.app).get(path)).status).toBe(expectedStatus)
+      expect(app.examListCalls).toEqual([])
+    }
   })
 
   test('authenticates reads before query parsing and rejects non-canonical pagination', async () => {

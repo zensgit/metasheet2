@@ -160,19 +160,19 @@ describe('ElearningContentAdminSection', () => {
     return enter
   }
 
-  it('F13: searches people by name, stores the picked id, and sends only that id', async () => {
+  it.each(['张', 'zhangsan', 'zs'])('sends query %s and assigns the chosen directory ID', async (term) => {
     h.searchAssignees.mockResolvedValue([
       { id: PICKED_ID, name: '张三', email: 'zhangsan@example.test' },
       { id: OTHER_ID, name: null, email: 'nameless@example.test' },
     ])
     const root = mountView()
     await fillArticleAndLink(root)
-    const enter = pickerSearch(root, ' 张 ')
+    const enter = pickerSearch(root, ` ${term} `)
     await flushUi()
     // Enter searches now and is consumed, so it can never submit the surrounding course form.
     expect(enter?.defaultPrevented).toBe(true)
     expect(h.searchAssignees).toHaveBeenCalledTimes(1)
-    expect(h.searchAssignees.mock.calls[0]?.[0]).toBe('张')
+    expect(h.searchAssignees.mock.calls[0]?.[0]).toBe(term)
     expect(root.querySelector('[data-testid="elearning-content-assignee-option-0"]')?.textContent)
       .toContain('张三')
     expect(root.querySelector('[data-testid="elearning-content-assignee-option-0"]')?.textContent)
