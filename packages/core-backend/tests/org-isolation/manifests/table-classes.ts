@@ -181,6 +181,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "directory_web_login": {"class":"O-direct","owner":"MO-A2b","orgColumn":"org_id","note":"non-null org_id column"},
   "elearning_admin_scopes": {"class":"O-direct","owner":"existing","orgColumn":"org_id","note":"non-null org_id root; elearning migrations"},
   "elearning_assignment_members": {"class":"O-parent","owner":"existing","parent":"assignment_id -> elearning_assignments","note":"non-null org_id; child chain in elearning migrations"},
+  "elearning_assignment_result_sheets": {"class":"O-direct","owner":"existing","orgColumn":"org_id","note":"private assignment result binding scoped by organization, exporter and assignment"},
   "elearning_assignments": {"class":"O-direct","owner":"existing","orgColumn":"org_id","note":"non-null org_id root; elearning migrations"},
   "elearning_certificate_heads": {"class":"O-direct","owner":"existing","orgColumn":"org_id","note":"non-null org_id root; elearning migrations"},
   "elearning_certificate_issues": {"class":"O-parent","owner":"existing","parent":"template_revision_id -> elearning_certificate_revisions","note":"non-null org_id; child chain in elearning migrations"},
