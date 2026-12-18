@@ -33,6 +33,7 @@ REQUIRED_PATHS=(
   "scripts/ops/attendance-onprem-package-upgrade.sh"
   "scripts/ops/attendance-onprem-deploy-easy.sh"
   "scripts/ops/attendance-onprem-start-pm2.ps1"
+  "scripts/ops/attendance-onprem-pm2-jlist-project.mjs"
   "scripts/ops/attendance-onprem-deploy-run.ps1"
   "scripts/ops/attendance-onprem-bootstrap.sh"
   "scripts/ops/attendance-onprem-bootstrap-admin.sh"
