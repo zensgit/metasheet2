@@ -85,6 +85,26 @@ const permissionLifecycleStep = {
   ].join('\n'),
 }
 
+// Additive zero-skip database gate for private learning results.
+const assignmentResultExportStep = {
+  name: "Run learning assignment results export real-DB gate",
+  id: "elearning-assignment-results-export-realdb",
+  if: "matrix.node-version == '20.x'",
+  env: {"DATABASE_URL":"postgresql://postgres@localhost:5432/metasheet_test"},
+  run: [
+    ": \"${DATABASE_URL:?DATABASE_URL is required for the assignment results gate}\"",
+    "mkdir -p artifacts/elearning-assignment-results",
+    "pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\",
+    "  tests/integration/elearning-assignment-results-source.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-snapshot.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-http.db.test.ts \\",
+    "  --reporter=dot --reporter=json \\",
+    "  --outputFile.json=\"$PWD/artifacts/elearning-assignment-results/vitest.json\"",
+    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3",
+    "",
+  ].join('\n'),
+}
+
 const permissionBrowserDatabase = {
   image: 'postgres:16',
   env: {
@@ -245,6 +265,10 @@ function assertParallelWorkflow(doc) {
     }
     if (suite === 'permissions') assert.deepEqual(actual.splice(-1), [permissionStep])
     if (suite === 'runtime-db') {
+      const exportAnchor = actual.findIndex(step => step.id === 'elearning-v01-content-assessment-schema-gate')
+      assert.ok(exportAnchor >= 0, 'Keep the migrated learning content gate')
+      assert.deepEqual(actual.splice(exportAnchor + 1, 1), [assignmentResultExportStep],
+        'Keep the three assignment result suites and zero-skip check after the learning content gate')
       const laneIndex = actual.findIndex(step => step.id === 'external-system-delete-bind-lock-protocol-real-db')
       assert.ok(laneIndex >= 0, 'Keep the original external-system / YiDa real-DB lane')
       assert.deepEqual(actual.splice(laneIndex + 1, 1), [syntheticPreviewRealDbStep],
@@ -278,6 +302,13 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'unit' && step.name === 'Run elearning V0.1 unit canaries') {
+        const addition = '  tests/unit/elearning-gradebook-routes.test.ts \\\n'
+        const predecessor = '  tests/unit/elearning-manual-grading-migration-contract.test.ts \\\n'
+        assert.equal(step.run.split(addition).length - 1, 1, 'Gradebook routes must run exactly once')
+        assert.ok(step.run.includes(predecessor + addition), 'Keep gradebook routes in the required elearning unit step')
+        step.run = step.run.replace(addition, '')
+      }
       if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
         const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
         const predecessor = '  tests/unit/attendance-live-punch-work-date.test.ts \\\n'
@@ -510,6 +541,15 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(deliveryAddition, '')
       }
       if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        // Explicit additive suite (attendance approval center access): asserted once at its reviewed position,
+        // then stripped so the frozen original command is still compared byte-for-byte.
+        const accessAddition = '  tests/integration/attendance-approval-center-access.db.test.ts \\\n'
+        const accessPredecessor = '  tests/integration/attendance-live-punch-order.db.test.ts \\\n'
+        assert.equal(step.run.split(accessAddition).length - 1, 1, 'Attendance approval center access DB suite must run exactly once')
+        assert.ok(step.run.includes(accessPredecessor + accessAddition), 'Keep the attendance approval center access suite right after the live punch order suite')
+        step.run = step.run.replace(accessAddition, '')
+      }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
         const reviewedPredecessor = '  tests/integration/attendance-online-punch-replay.db.test.ts \\\n'
         const reviewedSuite = '  tests/integration/attendance-approval-todo.db.test.ts \\\n'
         assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run attendance-approval-todo.db.test.ts once')
@@ -531,6 +571,10 @@ function assertParallelWorkflow(doc) {
         const adminConfigAddition = '  tests/integration/attendance-admin-config-session-org.db.test.ts \\\n'
         assert.equal(step.run.split(adminConfigAddition).length - 1, 1, 'Admin config session-org DB suite must run exactly once')
         assert.ok(step.run.includes(reportAddition + adminConfigAddition), 'Keep the admin config suite right after report')
+        const cancelRoundDecisionAddition = '  tests/integration/attendance-cancel-round-decision-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(cancelRoundDecisionAddition).length - 1, 1, 'Cancel-round decision session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(adminConfigAddition + cancelRoundDecisionAddition), 'Keep the cancel-round decision suite right after admin config')
+        step.run = step.run.replace(cancelRoundDecisionAddition, '')
         step.run = step.run.replace(adminConfigAddition, '')
         step.run = step.run.replace(reportAddition, '')
         step.run = step.run.replace(selfServiceAddition, '')
@@ -748,6 +792,7 @@ for (const [file, predecessor] of [
   ['tests/integration/attendance-self-service-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-report-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-admin-config-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-cancel-round-decision-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-timezone-display-browser.db.test.ts', 'tests/integration/attendance-multitimezone-browser.db.test.ts'],
 ]) {
   test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
@@ -912,6 +957,10 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs.unit.steps.find(s => s.name === directoryClientLintStep.name); assert.ok(step.run.includes(' src/auth/external/wecom-identity-adapter.ts')); step.run = step.run.replace(' src/auth/external/wecom-identity-adapter.ts', '') },
     doc => { doc.jobs.unit.steps.pop() },
     doc => { doc.jobs.unit.steps.find(step => step.name === 'Run core-backend tests').run += ' -t selected' },
+    doc => {
+      const step = doc.jobs.unit.steps.find(step => step.name === 'Run elearning V0.1 unit canaries')
+      step.run = step.run.replace('  tests/unit/elearning-gradebook-routes.test.ts \\\n', '')
+    },
     doc => { doc.jobs['attendance-db'].steps.find(step => step.id === 'attendance-real-db-integration').if = false },
     doc => { doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').run = 'echo skipped' },
     doc => { doc.jobs.contracts.steps.reverse() },

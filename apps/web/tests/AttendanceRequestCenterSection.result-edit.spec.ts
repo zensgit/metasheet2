@@ -20,6 +20,9 @@ const anomaly = {
   suggestedRequestType: 'time_correction',
 }
 
+const centerEnabled = ref(false)
+vi.mock('../src/stores/featureFlags', () => ({ useFeatureFlags: () => ({ hasFeature: () => centerEnabled.value }) }))
+
 function tr(en: string): string {
   return en
 }
@@ -47,7 +50,8 @@ function mountSection(overrides: Partial<{
     }),
     requestSubmitting: ref(false),
     loading: ref(false),
-    requests: ref([]),
+    requests: ref([{ id: 'a', request_type: 'leave', status: 'pending', work_date: '2026-12-09',
+      requested_in_at: null, requested_out_at: null, reason: 'Annual leave' }]),
     anomalies: ref([anomaly]),
     anomaliesLoading: ref(false),
     requestReport: ref([]),
@@ -82,11 +86,13 @@ function mountSection(overrides: Partial<{
     formatWarningsShort: (warnings: string[]) => warnings.join(', '),
     tr,
   })
+  app.component('RouterLink', { template: '<a><slot /></a>' })
   app.mount(container)
-  return { openResultEditModal, resultEditDisabledReason }
+  return { openResultEditModal, resultEditDisabledReason, requestCenter }
 }
 
 afterEach(() => {
+  centerEnabled.value = false
   app?.unmount()
   container?.remove()
   app = null
@@ -94,6 +100,17 @@ afterEach(() => {
 })
 
 describe('AttendanceRequestCenterSection result edit action', () => {
+  it.each([false, true])('switches between working inline actions and the center link (%s)', enabled => {
+    centerEnabled.value = enabled
+    const { requestCenter } = mountSection()
+    const approve = [...container!.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Approve')
+    expect(Boolean(approve)).toBe(!enabled)
+    expect(container!.textContent?.includes('Open in approval center')).toBe(enabled)
+    if (!enabled) {
+      approve!.click()
+      expect(requestCenter.resolveRequest).toHaveBeenCalledWith('a', 'approve')
+    }
+  })
   it('calls the shared result-edit modal callback from anomaly rows', async () => {
     const { openResultEditModal } = mountSection()
     await nextTick()

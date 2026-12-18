@@ -40,7 +40,7 @@ type StoredField = {
 
 function createStore(fields: StoredField[]) {
   const byId = new Map(fields.map((f) => [f.id, { ...f, property: { ...f.property } }]))
-  const inserted: Array<{ id: string; type: string; property: Record<string, unknown> }> = []
+  const inserted: Array<{ id: string; name: string; type: string; property: Record<string, unknown> }> = []
 
   const handler = (sql: string, params?: unknown[]): QueryResult => {
     if (sql.includes('FROM meta_sheets WHERE id = $1')) {
@@ -70,7 +70,7 @@ function createStore(fields: StoredField[]) {
       const [id, sheetId, name, type, propertyJson, order] = params as [string, string, string, string, string, number]
       const property = JSON.parse(propertyJson)
       byId.set(id, { id, sheet_id: sheetId, name, type, property, order })
-      inserted.push({ id, type, property })
+      inserted.push({ id, name, type, property })
       return { rows: [{ id, name, type, property, order }] }
     }
     // 真实语句是多行的 `UPDATE meta_fields\n SET name = $2, ...`，用列名片段匹配，避开 order 位移的那几条
@@ -365,15 +365,24 @@ describe('seed 出来的数据表不许自带"没有目标表的 link 字段"', 
 
   function createSeedStore() {
     const base = createStore([])
+    const dependencies: unknown[][] = []
+    const rows: Record<string, unknown>[] = []
     const handler = (sql: string, params?: unknown[]): QueryResult => {
       if (sql.includes('INSERT INTO meta_bases')) return { rows: [], rowCount: 1 }
       if (sql.includes('INSERT INTO meta_sheets')) return { rows: [], rowCount: 1 }
       // rows 为空 ⇒ 路由跳过默认视图的配置修订记录，和本用例无关
       if (sql.includes('INSERT INTO meta_views')) return { rows: [], rowCount: 0 }
-      if (sql.includes('INSERT INTO meta_records')) return { rows: [], rowCount: 1 }
+      if (sql.includes('INSERT INTO formula_dependencies')) {
+        dependencies.push(params ?? [])
+        return { rows: [], rowCount: 1 }
+      }
+      if (sql.includes('INSERT INTO meta_records')) {
+        rows.push(JSON.parse(String(params?.[2])))
+        return { rows: [], rowCount: 1 }
+      }
       return base.handler(sql, params)
     }
-    return { inserted: base.inserted, handler }
+    return { inserted: base.inserted, dependencies, rows, handler }
   }
 
   it('POST /sheets {seed:true}：种下的字段里没有一个是 link 而缺目标表', async () => {
@@ -394,5 +403,22 @@ describe('seed 出来的数据表不许自带"没有目标表的 link 字段"', 
         .find((value) => typeof value === 'string' && value.trim().length > 0)
     const targetless = store.inserted.filter((f) => f.type === 'link' && !foreignOf(f.property))
     expect(targetless).toEqual([])
+
+    const quantity = store.inserted.find(field => field.name === '数量')!
+    const price = store.inserted.find(field => field.name === '单价')!
+    const total = store.inserted.find(field => field.name === '总价')!
+    expect(total.type).toBe('formula')
+    expect(total.property).toEqual({ expression: `={${quantity.id}}*{${price.id}}` })
+    expect(store.dependencies).toEqual([
+      ['sheet_seed_lnkreq', total.id, quantity.id],
+      ['sheet_seed_lnkreq', total.id, price.id],
+    ])
+    expect(store.rows).toHaveLength(5)
+    for (const row of store.rows) {
+      expect(row[quantity.id]).toBeTypeOf('number')
+      expect(row[price.id]).toBeTypeOf('number')
+      expect(row[total.id]).toBe(Number(row[quantity.id]) * Number(row[price.id]))
+      expect(Object.values(row).filter(value => typeof value === 'string' && value.startsWith('='))).toEqual([])
+    }
   })
 })

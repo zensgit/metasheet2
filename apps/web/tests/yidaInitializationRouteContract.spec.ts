@@ -72,6 +72,7 @@ describe('Yida initialization client ↔ backend router (issue #7066)', () => {
     expect(routes).toEqual(expect.arrayContaining([
       { method: 'GET', path: '/initialization' }, { method: 'POST', path: '/initialization' },
       { method: 'GET', path: '/connections' }, { method: 'POST', path: '/connections' },
+      { method: 'POST', path: '/connections/from-initialized' },
       { method: 'POST', path: '/connections/:connectionId/replace' }, { method: 'POST', path: '/connections/:connectionId/revoke' },
       { method: 'GET', path: '/initialization/draft' }, { method: 'POST', path: '/initialization/draft' },
       { method: 'POST', path: '/initialization/draft/discard' }, { method: 'POST', path: '/initialization/connection-test' },
@@ -80,13 +81,13 @@ describe('Yida initialization client ↔ backend router (issue #7066)', () => {
 
   it('sends every client request to a route the backend registers with the same method', () => {
     const calls = clientCalls()
-    expect(calls.length).toBeGreaterThanOrEqual(10)
+    expect(calls.length).toBeGreaterThanOrEqual(11)
     const unmatched = calls.filter(call => !routes.some(route => route.method === call.method
       && pattern(prefix, route.path).test(call.url.replace(/:param/gu, 'x'))))
     expect(unmatched).toEqual([])
     // Initialization and draft stay under /initialization; saved connections sit at the root beside it.
     expect(calls.filter(call => call.url.includes('/connections')).map(call => `${call.method} ${call.url}`)).toEqual([
-      `GET ${prefix}/connections`, `POST ${prefix}/connections`,
+      `GET ${prefix}/connections`, `POST ${prefix}/connections`, `POST ${prefix}/connections/from-initialized`,
       `POST ${prefix}/connections/:param/replace`, `POST ${prefix}/connections/:param/revoke`,
     ])
   })
@@ -112,6 +113,12 @@ describe('Yida initialization client ↔ backend router (issue #7066)', () => {
         store = [...store, saved]
         return ok(saved, 201)
       },
+      'POST /connections/from-initialized': body => {
+        expect(body).toEqual({ commandId: command, name: '原表应用', confirm: true })
+        if (!store.length) store = [{ connectionId, name: body.name as string, appType: 'APP_SYNTHETIC01',
+          appKeyHint: 'SY**01', executorHint: 'SY**ON', version: 1 }]
+        return ok(store[0])
+      },
       'POST /connections/:connectionId/replace': (body, id) => {
         const current = store.find(row => row.connectionId === id)!
         const next = { ...current, version: current.version + 1 }
@@ -133,6 +140,23 @@ describe('Yida initialization client ↔ backend router (issue #7066)', () => {
     })
     beforeEach(() => { localStorage.setItem('auth_token', token); store = []; hits.length = 0; server.mockClear(); vi.stubGlobal('fetch', server) })
     afterEach(() => { for (const client of clients.splice(0)) client.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+    it('uses the dedicated #7250 route and returns the same masked summary on retry', async () => {
+      const client = createYidaInitializationClient(); clients.push(client)
+      server.mockResolvedValueOnce(ok({ commandId: command, status: 'initialized', canSend: false, tokenIssued: false,
+        externalWriteAttempted: false, sendEnabled: false, savedConnectionsEnabled: true, draft: {
+          targetRef: command, operationId: connectionId, status: 'unverified', identityKind: 'local-unverified',
+          canSend: false, canApply: false, tokenIssued: false, externalWriteAttempted: false, rowCount: 1,
+          rows: [{ rowKey: command, index: 0 }], reused: false,
+        } }))
+      await client.observe()
+      const input = { commandId: command, name: '原表应用', confirm: true as const }
+      const first = await client.saveConnectionFromInitialized(input)
+      expect(await client.saveConnectionFromInitialized(input)).toEqual(first)
+      expect(await client.listConnections()).toEqual([first])
+      expect(hits).toEqual([`POST ${prefix}/connections/from-initialized`, `POST ${prefix}/connections/from-initialized`,
+        `GET ${prefix}/connections`])
+    })
 
     it('finds the saved connection in the list once, then follows replace and revoke on the same id', async () => {
       const client = createYidaInitializationClient(); clients.push(client)

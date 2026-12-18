@@ -622,6 +622,23 @@ describe('todo center view', () => {
   // ───────────────────────────────────────────────────────────────────────────
   // TASK SOURCE — the group, and the folded refresh on task count signals.
   // ───────────────────────────────────────────────────────────────────────────
+  it.each([[true, '办理'], [false, 'Process steps']] as const)('labels process steps separately and refreshes them on focus (%s)', async (zh, heading) => {
+    mocks.isZh = zh
+    getTodoItemsSpy.mockResolvedValueOnce({
+      items: rows('handler', 1),
+      sources: { approval: 'ok', handler: 'ok' },
+    }).mockResolvedValue({ items: [], sources: { approval: 'ok', handler: 'ok' } })
+    const root = await mountView()
+    const group = groupOf(root, 'handler')
+    expect(group?.querySelector('h2')?.textContent).toBe(heading)
+    expect(group?.querySelector('[data-router-link-to="/approvals/handler-0"]')?.textContent).toContain('handler 0')
+    expect(groupOf(root, 'approval')?.querySelector('[data-router-link-to]')).toBeNull()
+    window.dispatchEvent(new Event('focus'))
+    await flushUi()
+    expect(groupOf(root, 'handler')?.querySelector('[data-router-link-to]')).toBeNull()
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+  })
+
   it('renders a task source under the 任务 heading with links to the task pages', async () => {
     getTodoItemsSpy.mockResolvedValue({
       items: [{ source: 'task', id: 'task-1', title: '复核物料', href: '/tasks/task-1', updatedAt: '2026-09-18T00:00:00.000Z' }],
@@ -669,6 +686,76 @@ describe('todo center view', () => {
       updatedAt: '2026-09-18T00:00:00.000Z',
     }))
   }
+
+  it.each([403, 500])('distinguishes HTTP %s on page three from an incomplete search', async status => {
+    const tasks = rows('task', 205)
+    const others = [...rows('handler', 1), ...rows('approval', 1)]
+    getTodoItemsSpy.mockResolvedValueOnce({
+      items: [...tasks.slice(0, 100), ...others], sources: { task: 'ok', handler: 'ok', approval: 'ok' },
+    }).mockResolvedValueOnce({ items: tasks.slice(0, 1), sources: { task: 'ok' } })
+    const { getTodoTaskPage } = await vi.importActual<typeof import('../src/todo/api')>('../src/todo/api')
+    let finish!: (response: Response) => void
+    const request = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    try {
+      getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(99, 199), total: tasks.length })
+        .mockImplementationOnce(getTodoTaskPage)
+      const root = await mountView()
+      await flushUi(8)
+      expect(request.mock.calls[0][0]).toMatch(/pending\?limit=100&offset=198$/)
+      root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+      await search(root, 'task 0')
+      expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+      finish(new Response('', { status, statusText: '403' }))
+      await flushUi(15)
+      if (status === 500) {
+        expect(root.querySelector('[data-testid="todo-more-failed"] button')).not.toBeNull()
+        expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+        expect(root.querySelector('[data-testid="todo-filter-task"]')?.getAttribute('aria-pressed')).toBe('true')
+        return
+      }
+      expect(root.querySelector('[data-testid="todo-filter-task"]')).toBeNull()
+      expect(root.querySelector('[data-testid="todo-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+      expect(root.querySelector('a[href^="/tasks/"]')).toBeNull()
+      await search(root, 'task 123')
+      expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+      await search(root, '')
+      expect(root.querySelector('[data-testid="todo-filter-all"] span')?.textContent).toBe('2')
+      expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+      expect(root.querySelector('a[href="/approvals/handler-0"]')).not.toBeNull()
+      window.dispatchEvent(new Event('focus'))
+      await flushUi()
+      expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+    } finally {
+      request.mockRestore()
+    }
+  })
+
+  it('ignores a previous session’s late denial after a switch', async () => {
+    const { getTodoTaskPage } = await vi.importActual<typeof import('../src/todo/api')>('../src/todo/api')
+    const fresh = { ...rows('task', 1)[0], id: 'fresh', href: '/tasks/fresh', title: 'New inbox' }
+    localStorage.setItem('auth_token', 'before')
+    getTodoItemsSpy.mockResolvedValueOnce({ items: rows('task', 100), sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ items: [fresh], sources: { task: 'ok' } })
+    let finish!: (response: Response) => void
+    const request = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    try {
+      getTaskPageSpy.mockImplementationOnce(getTodoTaskPage)
+      const root = await mountView()
+      expect(request).toHaveBeenCalledOnce()
+      localStorage.setItem('auth_token', 'after')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi(8)
+      expect(root.querySelector('a[href="/tasks/fresh"]')).not.toBeNull()
+      finish(new Response('', { status: 403 }))
+      await flushUi(12)
+      expect(root.querySelector('a[href="/tasks/fresh"]')).not.toBeNull()
+      expect(root.querySelector('a[href="/tasks/task-0"]')).toBeNull()
+      expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+    } finally {
+      request.mockRestore()
+    }
+  })
 
   it('removes a withdrawn process step before a slow task continuation returns', async () => {
     const tasks = rows('task', 101)
@@ -1080,6 +1167,42 @@ describe('todo center view', () => {
       quick.get.mockReset().mockResolvedValue({ kind: 'ok', task: detail })
       quick.post.mockReset().mockResolvedValue({ kind: 'ok', done: false })
       quick.viewer.mockReset().mockResolvedValue('me')
+    })
+
+    it.each([
+      ['late detail', 'missing'], ['confirmation', 'missing'],
+      ['late detail', 'denied'], ['confirmation', 'denied'],
+      ['late detail', 'unavailable'], ['confirmation', 'unavailable'],
+    ])('retires a %s when the task source is %s', async (scenario, access) => {
+      let finish!: (value: unknown) => void
+      if (scenario === 'late detail') {
+        quick.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      } else {
+        quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      }
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(quick.get).toHaveBeenCalledTimes(1)
+      if (scenario === 'confirmation') expect(confirm(root)).not.toBeNull()
+
+      if (access === 'denied') {
+        getTodoItemsSpy.mockRejectedValueOnce(new Error('HTTP 403'))
+      } else {
+        const sources = access === 'missing' ? { approval: 'ok' } : { task: 'unavailable' }
+        getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources })
+      }
+      capturedOnCountsUpdated!({ count: 0, sources: { approval: 'ok' } })
+      await flushUi(8)
+      expect(root.querySelector('a[href="/tasks/tsk_1"]')).toBeNull()
+
+      capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+      await flushUi(8)
+      if (scenario === 'late detail') finish({ kind: 'ok', task: detail })
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(confirm(root)).toBeNull()
+      expect(button(root).disabled).toBe(false)
     })
 
     it('keeps details separate and reloads personal pending even if the team is not done', async () => {

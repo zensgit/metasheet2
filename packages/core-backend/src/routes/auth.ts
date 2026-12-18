@@ -70,7 +70,7 @@ import {
   classifyAdminGrantActorInputSchema,
 } from '../auth/admin-grant-local-credential'
 import { FEATURE_FLAGS } from '../config/flags'
-import { isElearningEnabled } from '../elearning/feature-flags'
+import { isElearningEnabled, isElearningGradeSharingEnabled } from '../elearning/feature-flags'
 import { isTasksEnabled } from '../tasks/feature-flag'
 import { Logger } from '../core/logger'
 import { isApprovalAttachmentsEnabled } from './approval-attachments'
@@ -171,10 +171,12 @@ function buildFeaturePayload(authUser: User) {
     // W6-3 (#4556) OD-W6-7=(a): the group effective-policy panel's default-OFF, two-layer gate
     // (master env switch AND per-org exact allowlist — see w6-group-effective-policy-panel-flag.ts).
     // Never inferred from role/mode/plugin state.
+    attendanceApprovalCenter: process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED === 'true',
     attendanceGroupEffectivePolicyPanel: isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1(authUser.tenantId),
     // E-learning V0.1 named pilot: master flag only. Never inferred from admin
     // role, product mode, or plugin state.
     elearning: isElearningEnabled(),
+    elearningGradeSharing: isElearningGradeSharingEnabled() ? true : undefined,
     // Tasks: true only when TASKS_ENABLED is exactly 'true', i.e. exactly when tasksRouter() mounts
     // /api/tasks. The web hides the 任务 entry, its badge and the /tasks route otherwise, so a
     // server without the flag issues no /api/tasks request at all. Never inferred from role.

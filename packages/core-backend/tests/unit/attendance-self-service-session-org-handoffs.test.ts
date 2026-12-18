@@ -26,6 +26,10 @@ describe.each([false, true])('AOI-1 handoffs with enforcement %s', (enforce) => 
     if (sql === 'SELECT * FROM attendance_requests WHERE id = $1 AND org_id = $2' && args[1] === tripOrg) {
       return [{ id, org_id: tripOrg, user_id: actor, request_type: 'business_trip', work_date: '2026-12-02' }]
     }
+    // #7134's request detail reads the row with its applicant name, decision cursor and snapshot in one statement.
+    if (sql.includes('FROM attendance_requests ar LEFT JOIN approval_instances ai') && args[1] === tripOrg) {
+      return [{ id, org_id: tripOrg, user_id: actor, request_type: 'business_trip', work_date: '2026-12-02' }]
+    }
     if (sql.includes('FOR SHARE OF u,uo') && member && args[0] === actor && args[1] === tripOrg) {
       return [{ id: actor }]
     }

@@ -47,6 +47,32 @@ async function call(owner: YidaOwnerHttpPort, url: string, requestBody: unknown)
 }
 
 describe('owner HTTP: the approval service\'s closed codes and their statuses', () => {
+  it('accepts only paired preview digests with an explicit target on the multi-target route', async () => {
+    const requests: unknown[] = []
+    const multi: YidaOwnerHttpPort = {
+      ...port(() => new Error('unexpected call')),
+      multiTargetEnabled: () => true,
+      async approve(_owner, input) {
+        requests.push(input)
+        throw new YidaSendApprovalError('CONFLICT')
+      },
+    }
+    const targetRef = '66666666-6666-4666-8666-666666666666'
+    const planDigest = 'a'.repeat(64), rowPayloadDigest = 'b'.repeat(64)
+    const base = { operationId, rowKey, confirmationId, acknowledgeOnce: true }
+    const reviewed = { targetRef, planDigest, rowPayloadDigest }
+    for (const invalid of [{ planDigest, rowPayloadDigest }, { targetRef, planDigest }, { targetRef, rowPayloadDigest },
+      { ...reviewed, planDigest: 'A'.repeat(64) }, { ...reviewed, rowPayloadDigest: '0'.repeat(63) },
+      { ...reviewed, acknowledgeOnce: false }, { ...reviewed, payload: {} }]) {
+      expect((await call(multi, '/approvals', { ...base, ...invalid })).status).toBe(400)
+    }
+    expect((await call({ ...multi, multiTargetEnabled: () => false }, '/approvals', { ...base, ...reviewed })).status).toBe(400)
+    expect(requests).toEqual([])
+    expect((await call(multi, '/approvals', { ...base, ...reviewed })).status).toBe(409)
+    expect((await call(multi, '/approvals', { ...base, targetRef })).status).toBe(409)
+    expect(requests).toEqual([{ operationId, rowKey, confirmationId, ...reviewed }, { operationId, rowKey, confirmationId, targetRef }])
+  })
+
   it.each([
     ['GENERATED_LAYOUT_CONFLICT', 409], ['IDENTITY_RESERVED', 409], ['LIMIT', 422], ['CONFLICT', 409],
     ['EXPIRED', 409], ['REVOKED', 409], ['CANCELLED', 409], ['NOT_FOUND', 404], ['INPUT', 400], ['UNAVAILABLE', 503],

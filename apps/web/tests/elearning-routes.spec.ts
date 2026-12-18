@@ -91,6 +91,19 @@ describe('elearning V0.1 routes and plugin navigation', () => {
     expect(isLazyViewLoader(route.component, 'ElearningManualGradingView.vue')).toBe(true)
   })
 
+  it('uses a dedicated authenticated multitable analysis route with an elearning feature gate', () => {
+    const route = routeByName('multitable-learning-results')
+    expect(route.path).toBe('/multitable/learning-results/:sheetId')
+    expect(route.props).toBe(true)
+    expect(route.meta).toEqual({
+      title: 'Learning Results',
+      titleZh: '学习结果',
+      requiresAuth: true,
+      requiredFeature: 'elearning',
+    })
+    expect(isLazyViewLoader(route.component, 'MultitableLearningResultsView.vue')).toBe(true)
+  })
+
   it('keeps the catch-all last and does not expose broader e-learning routes', () => {
     expect(appRoutes.at(-1)).toMatchObject({
       path: '/:pathMatch(.*)*',
@@ -195,6 +208,32 @@ describe('elearning V0.1 focus-mode reachability (behavior)', () => {
   const decide = (path: string, meta: unknown, over: Partial<RouteGuardPolicyContext> = {}) =>
     resolveRouteGuardDecision({ path, meta }, ctx(over))
 
+  it('accepts a single shared table id and does not require teacher permissions, including in focused modes', () => {
+    const route = routeByName('multitable-shared-grades')
+    expect(route.path).toBe('/multitable/shared-grades')
+    expect(route.meta).toEqual({ requiredFeature: 'elearning', requiresAuth: true, title: 'Shared grade table', titleZh: '协作成绩表' })
+    expect(isLazyViewLoader(route.component, 'ElearningSharedGradeTable.vue')).toBe(true)
+    const props = route.props as (route: { query: Record<string, unknown> }) => { tableId: string }
+    expect(props({ query: { tableId: 'one' } })).toEqual({ tableId: 'one' })
+    expect(props({ query: { tableId: ['one', 'two'] } })).toEqual({ tableId: '' })
+    expect(props({ query: {} })).toEqual({ tableId: '' })
+    for (const focus of [{}, { attendanceFocused: true }, { plmWorkbenchFocused: true }]) {
+      expect(decide(route.path, route.meta, { ...focus, hasPermission: () => false })).toEqual({ action: 'allow' })
+      expect(decide(route.path, route.meta, { ...focus, hasFeature: () => false })).toEqual({ action: 'redirect', target: '/HOME' })
+    }
+  })
+
+  it('opens only the exact private workspace for a classroom administrator, including focused modes', () => {
+    const route = routeByName('multitable-my-grades')
+    expect(route.path).toBe('/multitable/my-grades')
+    expect(route.meta).toEqual({ ...adminMeta, requiresAuth: true, title: 'My grade tables', titleZh: '我的成绩表' })
+    for (const focus of [{}, { attendanceFocused: true }, { plmWorkbenchFocused: true }]) {
+      expect(decide(route.path, route.meta, focus)).toEqual({ action: 'allow' })
+      expect(decide(route.path, route.meta, { ...focus, hasPermission: () => false })).toEqual({ action: 'redirect', target: '/HOME' })
+      expect(decide(route.path, route.meta, { ...focus, hasFeature: () => false })).toEqual({ action: 'redirect', target: '/HOME' })
+    }
+  })
+
   it('allows exact /learn, /admin/elearning, and /elearning/grading in attendance and plm-workbench focus after feature and permission gates', () => {
     for (const focus of [
       { attendanceFocused: true },
@@ -203,6 +242,17 @@ describe('elearning V0.1 focus-mode reachability (behavior)', () => {
       expect(decide('/learn', learnerMeta, focus)).toEqual({ action: 'allow' })
       expect(decide('/admin/elearning', adminMeta, focus)).toEqual({ action: 'allow' })
       expect(decide('/elearning/grading', gradingMeta, focus)).toEqual({ action: 'allow' })
+    }
+  })
+
+  it('keeps the protected analysis route reachable in both focused shells', () => {
+    const route = routeByName('multitable-learning-results')
+    const path = '/multitable/learning-results/synthetic-sheet'
+    for (const focus of [{ attendanceFocused: true }, { plmWorkbenchFocused: true }]) {
+      const input = { path, name: String(route.name), meta: route.meta }
+      expect(resolveRouteGuardDecision(input, ctx(focus))).toEqual({ action: 'allow' })
+      expect(resolveRouteGuardDecision(input, ctx({ ...focus, hasFeature: () => false })))
+        .toEqual({ action: 'redirect', target: '/HOME' })
     }
   })
 
@@ -219,6 +269,10 @@ describe('elearning V0.1 focus-mode reachability (behavior)', () => {
       '/elearning/grading/x',
       '/elearning/grading-evil',
       '/elearning/gradings',
+      '/multitable/my-grades-extra',
+      '/multitable/my-grades/child',
+      '/multitable/shared-grades-extra',
+      '/multitable/shared-grades/child',
     ]
     for (const path of evil) {
       expect(decide(path, {}, { attendanceFocused: true })).toEqual({
