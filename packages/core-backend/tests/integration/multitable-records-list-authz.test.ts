@@ -314,6 +314,27 @@ describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
     expect(dataById.get(CURSOR_RECORD_IDS[10])?.[CURSOR_FIELD_ID]).toEqual(['array'])
   })
 
+  test.each([
+    ['asc', 9], ['desc', 9],
+    ['asc', 10], ['desc', 10],
+  ] as const)('C1: %s legacy structured anchor %i resumes at the SQL boundary', async (direction, index) => {
+    testUserId = USER_ID
+    testPerms = ['multitable:read']
+    const id = CURSOR_RECORD_IDS[index]
+    // The previous writer stringified the mapped JS value, not the PostgreSQL sort key.
+    const sv = String(CURSOR_RECORD_DATA[index][CURSOR_FIELD_ID])
+    const cursor = Buffer.from(JSON.stringify({ id, sv })).toString('base64url')
+    const ids = await cursorSortedIds(direction)
+    const anchor = ids.indexOf(id)
+    expect(anchor).toBeGreaterThanOrEqual(0)
+
+    const res = await recordsReq({ sheetId: CURSOR_SHEET_ID, sortField: CURSOR_FIELD_ID, sortDir: direction, cursor })
+    expect(res.status).toBe(200)
+    expect(res.body.data.records.map((record: { id: string }) => record.id)).toEqual(ids.slice(anchor + 1))
+    expect(res.body.data.hasMore).toBe(false)
+    expect(res.body.data.nextCursor).toBeNull()
+  })
+
   test('C1: a legacy empty token with an actual empty anchor keeps the non-null boundary', async () => {
     const anchorId = CURSOR_RECORD_IDS[0]
     const legacyCursor = Buffer.from(JSON.stringify({ id: anchorId, sv: '' })).toString('base64url')

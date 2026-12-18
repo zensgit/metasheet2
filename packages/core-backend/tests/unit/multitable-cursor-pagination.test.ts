@@ -7,6 +7,10 @@ import {
   type MultitableRecordsQueryFn,
 } from '../../src/multitable/records'
 
+function encodeV2RecordCursor(id: string, sortValue: string | null): string {
+  return Buffer.from(JSON.stringify({ id, sv: sortValue, v: 2 })).toString('base64url')
+}
+
 describe('encodeRecordCursor / decodeRecordCursor', () => {
   it('should round-trip encode then decode', () => {
     const id = 'rec_abc123'
@@ -46,6 +50,13 @@ describe('encodeRecordCursor / decodeRecordCursor', () => {
     expect(decodeRecordCursor(legacy)).toEqual({ id: 'rec_1', sortValue: '' })
   })
 
+  it('should accept v2 without exposing its version publicly', () => {
+    expect(decodeRecordCursor(encodeV2RecordCursor('rec_1', '{"nested":"object"}'))).toEqual({
+      id: 'rec_1',
+      sortValue: '{"nested":"object"}',
+    })
+  })
+
   it('should throw on invalid cursor string', () => {
     expect(() => decodeRecordCursor('not-valid-json!!!')).toThrow('Invalid cursor format')
   })
@@ -62,6 +73,10 @@ describe('encodeRecordCursor / decodeRecordCursor', () => {
     { id: 'rec_1', sv: 1 },
     { id: 'rec_1', sv: false },
     { id: 'rec_1', sv: {} },
+    { id: 'rec_1', sv: 'value', v: 1 },
+    { id: 'rec_1', sv: 'value', v: '2' },
+    { id: 'rec_1', sv: 'value', v: null },
+    { id: 'rec_1', sv: 'value', v: 3 },
   ])('should reject malformed cursor payload %j', (payload) => {
     const cursor = Buffer.from(JSON.stringify(payload)).toString('base64url')
     expect(() => decodeRecordCursor(cursor)).toThrow('Invalid cursor format')
@@ -114,12 +129,15 @@ describe('queryRecordsWithCursor', () => {
         return {
           ...row,
           cursor_sort_value: value == null ? null : typeof value === 'string' ? value : JSON.stringify(value),
+          cursor_raw_value: value ?? null,
         }
       })
       if (sql.startsWith('SELECT data ->>')) {
         const anchorId = params?.[params.length - 1]
         const anchor = projectedRows.find((row) => row.id === anchorId)
-        const anchorRows = anchor ? [{ cursor_sort_value: anchor.cursor_sort_value }] : []
+        const anchorRows = anchor
+          ? [{ cursor_sort_value: anchor.cursor_sort_value, cursor_raw_value: anchor.cursor_raw_value }]
+          : []
         return { rows: anchorRows, rowCount: anchorRows.length }
       }
       return { rows: projectedRows, rowCount: projectedRows.length }
@@ -180,6 +198,11 @@ describe('queryRecordsWithCursor', () => {
       limit: 2,
     })
     expect(result.nextCursor).not.toBeNull()
+    expect(JSON.parse(Buffer.from(result.nextCursor!, 'base64url').toString('utf8'))).toEqual({
+      id: 'rec_1',
+      sv: expected,
+      v: 2,
+    })
     expect(decodeRecordCursor(result.nextCursor!)).toEqual({ id: 'rec_1', sortValue: expected })
   })
 
@@ -202,6 +225,11 @@ describe('queryRecordsWithCursor', () => {
       })
       const [sql] = query.mock.calls.find(([sql]) => sql.includes('SELECT id,') && sql.includes('FROM meta_records')) ?? ['']
       expect(sql).toContain('data ->> $2 AS cursor_sort_value')
+      expect(JSON.parse(Buffer.from(result.nextCursor!, 'base64url').toString('utf8'))).toEqual({
+        id: 'rec_1',
+        sv: expected,
+        v: 2,
+      })
       expect(decodeRecordCursor(result.nextCursor!)).toEqual({ id: 'rec_1', sortValue: expected })
     })
   })
@@ -236,7 +264,9 @@ describe('queryRecordsWithCursor', () => {
       await queryRecordsWithCursor({
         query,
         sheetId: 'sheet1',
-        cursor: encodeRecordCursor('rec_10', 'sort-value'),
+        cursor: fieldId
+          ? encodeV2RecordCursor('rec_10', 'sort-value')
+          : encodeRecordCursor('rec_10', 'sort-value'),
         filter,
         sort: { fieldId, direction },
         limit: 10,
@@ -263,7 +293,7 @@ describe('queryRecordsWithCursor', () => {
       await queryRecordsWithCursor({
         query,
         sheetId: 'sheet1',
-        cursor: encodeRecordCursor('rec_10', 'sort-value'),
+        cursor: encodeV2RecordCursor('rec_10', 'sort-value'),
         sort: { fieldId: 'f1', direction },
         limit: 10,
       })
@@ -282,7 +312,7 @@ describe('queryRecordsWithCursor', () => {
       await queryRecordsWithCursor({
         query,
         sheetId: 'sheet1',
-        cursor: encodeRecordCursor('rec_10', null),
+        cursor: encodeV2RecordCursor('rec_10', null),
         sort: { fieldId: 'f1', direction },
         limit: 10,
       })
@@ -291,6 +321,67 @@ describe('queryRecordsWithCursor', () => {
       expect(sql).toContain('(data ->> $2 IS NULL AND id > $3)')
       expect(sql).toContain(`ORDER BY data ->> $2 ${direction.toUpperCase()} NULLS LAST, id ASC`)
       expect(params).toEqual(['sheet1', 'f1', 'rec_10', 11])
+    })
+
+    it.each([
+      { sortValue: '', anchorValue: null },
+      { sortValue: 'array', anchorValue: ['array'] },
+      { sortValue: '{"original":true}', anchorValue: { changed: true } },
+    ])('keeps the self-contained v2 boundary $sortValue without an anchor query', async ({ sortValue, anchorValue }) => {
+      const rows = [{ id: 'rec_10', sheet_id: 'sheet1', version: 1, data: { f1: anchorValue } }]
+      const query = vi.fn(makeMockQuery(rows))
+      await queryRecordsWithCursor({
+        query,
+        sheetId: 'sheet1',
+        cursor: encodeV2RecordCursor('rec_10', sortValue),
+        sort: { fieldId: 'f1', direction },
+        limit: 10,
+      })
+
+      expect(query.mock.calls.filter(([sql]) => sql.includes('FROM meta_records'))).toHaveLength(1)
+      const [sql, params = []] = query.mock.calls.find(([sql]) => sql.includes('SELECT id,') && sql.includes('FROM meta_records')) ?? ['', []]
+      expect(sql).toContain('data ->> $2 = $3')
+      expect(params).toEqual(['sheet1', 'f1', sortValue, 'rec_10', 11])
+    })
+
+    it.each([
+      { value: { nested: 'object' }, legacyValue: '[object Object]', expected: '{"nested":"object"}' },
+      { value: ['array'], legacyValue: 'array', expected: '["array"]' },
+      { value: 'changed', legacyValue: 'original', expected: 'original' },
+      { value: { nested: 'changed' }, legacyValue: 'stale', expected: 'stale' },
+      { value: { toString: 'not callable' }, legacyValue: '[object Object]', expected: '[object Object]' },
+    ])('uses SQL text only for a matching legacy structured anchor $value', async ({ value, legacyValue, expected }) => {
+      const rows = [{ id: 'rec_10', sheet_id: 'sheet1', version: 1, data: { f1: value } }]
+      const query = vi.fn(makeMockQuery(rows))
+      await queryRecordsWithCursor({
+        query,
+        sheetId: 'sheet1',
+        cursor: encodeRecordCursor('rec_10', legacyValue),
+        sort: { fieldId: 'f1', direction },
+        limit: 10,
+      })
+
+      const [anchorSql] = query.mock.calls.find(([sql]) => sql.startsWith('SELECT data ->>')) ?? ['']
+      expect(anchorSql).toContain('data -> $2 AS cursor_raw_value')
+      const [, params = []] = query.mock.calls.find(([sql]) => sql.includes('SELECT id,') && sql.includes('FROM meta_records')) ?? ['', []]
+      expect(params).toEqual(['sheet1', 'f1', expected, 'rec_10', 11])
+    })
+
+    it('preserves the legacy value when the anchor is missing or filter-excluded', async () => {
+      const query = vi.fn(makeMockQuery([]))
+      await queryRecordsWithCursor({
+        query,
+        sheetId: 'sheet1',
+        cursor: encodeRecordCursor('rec_10', 'stale'),
+        filter: { f2: 'active' },
+        sort: { fieldId: 'f1', direction },
+        limit: 10,
+      })
+
+      const [, anchorParams = []] = query.mock.calls.find(([sql]) => sql.startsWith('SELECT data ->>')) ?? ['', []]
+      expect(anchorParams).toEqual(['sheet1', 'f2', 'active', 'f1', 'rec_10'])
+      const [, params = []] = query.mock.calls.find(([sql]) => sql.includes('SELECT id,') && sql.includes('FROM meta_records')) ?? ['', []]
+      expect(params).toEqual(['sheet1', 'f2', 'active', 'f1', 'stale', 'rec_10', 11])
     })
 
     it('disambiguates a legacy empty token against its null anchor with matching filters', async () => {
@@ -313,7 +404,7 @@ describe('queryRecordsWithCursor', () => {
 
       const [anchorSql, anchorParams = []] = query.mock.calls.find(([sql]) => sql.startsWith('SELECT data ->>')) ?? ['', []]
       expect(anchorSql).toBe(
-        'SELECT data ->> $4 AS cursor_sort_value FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3 AND id = $5 LIMIT 1',
+        'SELECT data ->> $4 AS cursor_sort_value, data -> $4 AS cursor_raw_value FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3 AND id = $5 LIMIT 1',
       )
       expect(anchorParams).toEqual(['sheet1', 'f2', 'active', 'f1', 'rec_10'])
 
@@ -323,7 +414,8 @@ describe('queryRecordsWithCursor', () => {
     })
 
     it('keeps an actual empty string in the non-null boundary', async () => {
-      const query = vi.fn(makeMockQuery([]))
+      const rows = [{ id: 'rec_10', sheet_id: 'sheet1', version: 1, data: { f1: '' } }]
+      const query = vi.fn(makeMockQuery(rows))
       await queryRecordsWithCursor({
         query,
         sheetId: 'sheet1',

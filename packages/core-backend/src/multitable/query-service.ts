@@ -85,20 +85,32 @@ export function encodeRecordCursor(id: string, sortValue: string | null): string
   return Buffer.from(JSON.stringify({ id, sv: sortValue })).toString('base64url')
 }
 
-export function decodeRecordCursor(cursor: string): { id: string; sortValue: string | null } {
+function encodeSortedRecordCursor(id: string, sortValue: string | null): string {
+  return Buffer.from(JSON.stringify({ id, sv: sortValue, v: 2 })).toString('base64url')
+}
+
+function decodeRecordCursorDetails(
+  cursor: string,
+): { id: string; sortValue: string | null; version: 1 | 2 } {
   try {
     const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
     if (
       !parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-      typeof parsed.id !== 'string' || (typeof parsed.sv !== 'string' && parsed.sv !== null)
+      typeof parsed.id !== 'string' || (typeof parsed.sv !== 'string' && parsed.sv !== null) ||
+      (parsed.v !== undefined && parsed.v !== 2)
     ) {
       throw new MultitableRecordValidationError('Invalid cursor format')
     }
-    return { id: parsed.id, sortValue: parsed.sv }
+    return { id: parsed.id, sortValue: parsed.sv, version: parsed.v === 2 ? 2 : 1 }
   } catch (err) {
     if (err instanceof MultitableRecordValidationError) throw err
     throw new MultitableRecordValidationError('Invalid cursor format')
   }
+}
+
+export function decodeRecordCursor(cursor: string): { id: string; sortValue: string | null } {
+  const { id, sortValue } = decodeRecordCursorDetails(cursor)
+  return { id, sortValue }
 }
 
 /**
@@ -419,19 +431,27 @@ export async function queryRecordsWithCursor(
   }
 
   if (input.cursor) {
-    const decoded = decodeRecordCursor(input.cursor)
+    const decoded = decodeRecordCursorDetails(input.cursor)
     const op = direction === 'DESC' ? '<' : '>'
     if (orderBy.fieldId) {
       let cursorSortValue = decoded.sortValue
-      if (cursorSortValue === '') {
-        params.push(decoded.id)
+      if (decoded.version === 1 && typeof decoded.sortValue === 'string') {
         const anchorRes = await query(
-          `SELECT ${sortExpr} AS cursor_sort_value FROM meta_records WHERE ${where.join(' AND ')} AND id = $${params.length} LIMIT 1`,
-          [...params],
+          `SELECT ${sortExpr} AS cursor_sort_value, data -> $${params.length} AS cursor_raw_value FROM meta_records WHERE ${where.join(' AND ')} AND id = $${params.length + 1} LIMIT 1`,
+          [...params, decoded.id],
         )
-        params.pop()
-        const anchor = anchorRes.rows[0] as { cursor_sort_value?: unknown } | undefined
-        if (anchor?.cursor_sort_value === null) cursorSortValue = null
+        const anchor = anchorRes.rows[0] as { cursor_sort_value: string | null; cursor_raw_value: unknown } | undefined
+        const rawValue = anchor?.cursor_raw_value
+        if (cursorSortValue === '' && anchor?.cursor_sort_value === null) {
+          cursorSortValue = null
+        } else if (rawValue !== null && typeof rawValue === 'object' && typeof anchor?.cursor_sort_value === 'string') {
+          // Legacy writers used JS coercion, which can be lossy or throw for an own toString property.
+          try {
+            if (String(rawValue) === cursorSortValue) cursorSortValue = anchor.cursor_sort_value
+          } catch {
+            cursorSortValue = decoded.sortValue
+          }
+        }
       }
       if (cursorSortValue === null) {
         params.push(decoded.id)
@@ -480,7 +500,9 @@ export async function queryRecordsWithCursor(
       const fieldValue = rawRows[items.length - 1].cursor_sort_value
       sortValue = fieldValue == null ? null : String(fieldValue)
     }
-    nextCursor = encodeRecordCursor(last.id, sortValue)
+    nextCursor = orderBy.fieldId
+      ? encodeSortedRecordCursor(last.id, sortValue)
+      : encodeRecordCursor(last.id, sortValue)
   }
 
   return { items, nextCursor, hasMore }
