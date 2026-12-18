@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, h, nextTick, ref, shallowRef, type App } from 'vue'
 import StockPreparationYidaTargets from '../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import { approval, catalog, commandId, connection, draft, fields, id, initialized, list, observation,
   ok, preview, setting, submitted, token } from './fixtures/yidaTargetSettings'
@@ -8,9 +8,12 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   let app: App, root: HTMLDivElement
   const fetchSpy = vi.fn()
   const selectedIds = ref(['record1'])
+  const availableRows = shallowRef<{ id: string; label: string }[]>()
+  const visibleRows = [{ id: 'record1', label: '物料甲' }, { id: 'record2', label: '物料乙' }]
   beforeEach(() => {
     root = document.createElement('div'); document.body.append(root)
     selectedIds.value = ['record1']
+    availableRows.value = undefined
     localStorage.setItem('auth_token', token); vi.stubGlobal('fetch', fetchSpy); fetchSpy.mockReset()
   })
   afterEach(() => { app.unmount(); root.remove(); vi.unstubAllGlobals() })
@@ -31,15 +34,20 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     .map(([, req]) => JSON.parse(req.body))
   async function mount(options = {}) {
     fetchSpy.mockResolvedValueOnce(ok({ ...initialized, ...options }))
-    app = createApp(StockPreparationYidaTargets, { sheetId: 'sheet1', fields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
-      selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } })
+    app = createApp({ render: () => h(StockPreparationYidaTargets, { sheetId: 'sheet1', fields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
+      availableRows: availableRows.value, selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } }) })
     app.mount(root)
     await flush()
+    // Vue ignores a nested MtButton click at the outer MtPopover if its timestamp
+    // equals the mount time. Cross that millisecond before a synthetic click.
+    const mounted = Date.now()
+    await vi.waitUntil(() => Date.now() > mounted, { interval: 1, timeout: 500 })
   }
   async function open(slots = [1, 2, 3], configured = slots, options = {}) {
     await mount(options)
     fetchSpy.mockResolvedValueOnce(ok(list(slots))).mockResolvedValueOnce(ok({ settings: configured.map(slot => setting(slot)) }))
-    await click('sp-target-open')
+    await click('sp-push-open')
+    await click('sp-push-settings')
   }
   async function readForm(slot: number) {
     fetchSpy.mockResolvedValueOnce(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
@@ -64,14 +72,272 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   it('keeps the entry hidden while multi-target is off', async () => {
     await mount({ multiTargetEnabled: false })
     expect(find('sp-target-open')).toBeNull()
+    expect(find('sp-push-open')).toBeNull()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
+  describe('stock-preparation push menu', () => {
+    async function menu(settings = [setting(1), setting(2), setting(3)]) {
+      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok({ settings }))
+      await click('sp-push-open')
+    }
+    it('offers only enabled mappings for this sheet and previews exactly the checked targets on explicit action', async () => {
+      availableRows.value = visibleRows
+      selectedIds.value = ['offpage', 'record1']
+      await mount()
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(root.querySelectorAll('button')).toHaveLength(1)
+      expect(root.textContent).not.toContain('推送与配置')
+      expect(find('sp-target-open')).toBeNull()
+      await menu([setting(1), setting(2, { enabled: false }), setting(3)])
+      expect(q('sp-push-open').getAttribute('aria-expanded')).toBe('true')
+      expect(q('sp-push-menu').textContent).toContain('目标1')
+      expect(find('sp-push-pick-2')).toBeNull()
+      expect(q('sp-push-preview').disabled).toBe(true)
+      await click('sp-push-pick-3')
+      await click('sp-push-pick-1')
+      expect(q('sp-push-preview').textContent).toContain('预览 1 条记录 · 2 个目标')
+      expect(sent('/target-settings/draft')).toEqual([])
+      for (const slot of [1, 3]) {
+        fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: draft(slot) })).mockResolvedValueOnce(ok(preview(slot)))
+      }
+      await click('sp-push-preview')
+      expect(find('sp-push-menu')).toBeNull()
+      expect(sent('/target-settings/draft')).toEqual([1, 3].map(slot => ({
+        sheetId: 'sheet1', recordId: 'record1', version: 1, targetRef: id(slot),
+      })))
+      expect(q('sp-batch-counts').textContent).toContain('可授权 2')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+      await click('sp-target-settings')
+      expect(q('sp-target-pick-3').checked).toBe(true)
+      expect(q('sp-target-pick-2').disabled).toBe(true)
+      await click('sp-target-close')
+      expect(document.activeElement).toBe(q('sp-push-open'))
+    })
+    it('lets a read-only owner choose rows after choosing a target without auto-preview or altering the grid', async () => {
+      selectedIds.value = []
+      availableRows.value = visibleRows
+      await mount()
+      await menu([setting(2)])
+      expect(find('sp-push-pick-1')).toBeNull()
+      await click('sp-push-pick-2')
+      expect(q('sp-push-preview').textContent).toContain('选择记录')
+      await click('sp-push-preview')
+      expect(q('sp-source-toggle').closest('details')?.open).toBe(true)
+      await click('sp-source-row-record2')
+      expect(q('sp-target-preview').disabled).toBe(false)
+      expect(sent('/target-settings/draft')).toEqual([])
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: draft(2) })).mockResolvedValueOnce(ok(preview(2)))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toEqual([{ sheetId: 'sheet1', recordId: 'record2', version: 1, targetRef: id(2) }])
+      expect(selectedIds.value).toEqual([])
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('clears old choices on a source change or dismissal and rechecks the settings on next open', async () => {
+      availableRows.value = visibleRows
+      await mount()
+      await menu()
+      await click('sp-push-pick-1')
+      availableRows.value = [...visibleRows]
+      await flush()
+      expect(q('sp-push-preview').disabled).toBe(true)
+      await click('sp-push-pick-1')
+      q('sp-push-menu').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+      await flush()
+      expect(find('sp-push-menu')).toBeNull()
+      expect(document.activeElement).toBe(q('sp-push-open'))
+      await menu([setting(1), setting(3, { enabled: false })])
+      expect(find('sp-push-pick-3')).toBeNull()
+      expect(q('sp-push-pick-1').checked).toBe(false)
+      await click('sp-push-settings')
+      expect(q('sp-target-dialog').textContent).toContain('宜搭推送与配置')
+      expect(q('sp-target-pick-3').disabled).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledTimes(5)
+    })
+    it('keeps the history and settings accessible with sending off, including when no targets are enabled', async () => {
+      await mount({ sendEnabled: false })
+      await menu([setting(2)])
+      expect(q('sp-push-pick-2').disabled).toBe(true)
+      expect(find('sp-push-preview')).toBeNull()
+      await click('sp-push-history')
+      expect(q('sp-target-dialog').getAttribute('aria-label')).toBe('推送记录')
+      expect(find('sp-target-preview')).toBeNull()
+      await click('sp-target-close')
+      await menu([])
+      expect(q('sp-push-menu').textContent).toContain('尚未启用')
+      await click('sp-push-settings')
+      expect(q('sp-target-add').disabled).toBe(false)
+      expect(sent('/target-settings/draft')).toEqual([])
+    })
+    it('drops the live send list on entry to history while preserving revocation in settings', async () => {
+      await open([1])
+      await prepare([1]); await approve(1)
+      expect(q('sp-target-send-approved').disabled).toBe(false)
+      await click('sp-target-history')
+      expect(q('sp-target-dialog').getAttribute('aria-label')).toBe('推送记录')
+      await click('sp-target-settings')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(find('sp-send')).toBeNull()
+      expect(q('sp-revoke', row(1))).toBeTruthy()
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('opens durable records from the menu for the visible page even without send, then unloads the list', async () => {
+      availableRows.value = visibleRows
+      selectedIds.value = ['record1', 'offpage']
+      await mount({ sendEnabled: false })
+      await menu([setting(1)])
+      const scope = { sheetId: 'sheet1', targetRef: id(1), version: 1 }
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: visibleRows.map(row => ({
+        recordId: row.id, sourceKind: 'plm', status: 'unsubmitted', ledgerId: null, updatedAt: null, settingVersion: 1,
+        comparison: 'none', changes: [], reviewToken: null, reviewedAt: null,
+      })) }))
+      await click('sp-push-history')
+      expect(sent('/target-settings/history')).toEqual([{ ...scope, recordIds: ['record1', 'record2'] }])
+      expect(q('sp-push-history-panel').textContent).toContain('物料乙')
+      expect(q('sp-push-history-panel').textContent).toContain('未推送')
+      expect(sent('/target-settings/draft')).toEqual([])
+      await click('sp-target-close')
+      expect(find('sp-push-history-panel')).toBeNull()
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('hides retained labels and payloads after denied history, without losing revocation or retrying the read', async () => {
+      availableRows.value = visibleRows
+      await open([1]); await prepare([1]); await approve(1)
+      expect(row(1).textContent).toContain('物料甲')
+      expect(row(1).textContent).toContain('示例-1-1')
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SHEET_SOURCE_DENIED' } }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }))
+      await click('sp-target-history')
+      expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+      await click('sp-target-settings')
+      expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+      expect(q('sp-target-dialog').textContent).not.toContain('示例-1-1')
+      expect(q('sp-revoke', row(1))).toBeTruthy()
+      expect(sent('/target-settings/history')).toHaveLength(1)
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('does not offer loaded targets if a later list cannot be verified', async () => {
+      await mount()
+      await menu()
+      await click('sp-push-pick-1')
+      await click('sp-push-open')
+      fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(2)] }))
+      await click('sp-push-open')
+      expect(q('sp-push-menu').textContent).toContain('无法读取')
+      expect(find('sp-push-pick-1')).toBeNull()
+      expect(find('sp-push-preview')).toBeNull()
+      expect(sent('/target-settings/draft')).toEqual([])
+    })
+  })
   it('permits settings without opening send, and hides editing without saved connections', async () => {
+    availableRows.value = visibleRows
     await open([1], [1], { sendEnabled: false, savedConnectionsEnabled: false })
+    expect(find('sp-source-toggle')).toBeNull()
     expect(find('sp-target-add')).toBeNull()
     expect(find('sp-target-edit-1')).toBeNull()
     expect(find('sp-target-preview')).toBeNull()
     expect(q('sp-target-pick-1').disabled).toBe(true)
+  })
+  it('lets an owner without grid selection select only visible rows without changing the grid or making requests', async () => {
+    selectedIds.value = []
+    availableRows.value = [...visibleRows, visibleRows[0]]
+    await open([1], [1], { savedConnectionsEnabled: false })
+    expect(q('sp-source-toggle').closest('details')?.open).toBe(true)
+    expect(document.querySelectorAll('[data-testid^="sp-source-row-"]')).toHaveLength(2)
+    const requests = fetchSpy.mock.calls.length
+    await click('sp-target-pick-1')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    await click('sp-source-row-record1')
+    expect(q('sp-source-all').indeterminate).toBe(true)
+    expect(q('sp-target-preview').textContent).toContain('1 条记录')
+    await click('sp-source-all')
+    expect(q('sp-target-preview').textContent).toContain('2 条记录')
+    await click('sp-source-all')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(requests)
+    expect(selectedIds.value).toEqual([])
+  })
+  it('intersects grid defaults with the current page, discarding panel overrides when reopened', async () => {
+    selectedIds.value = ['record2', 'offpage', 'record2']
+    availableRows.value = visibleRows
+    await open([1])
+    expect(q('sp-source-row-record2').checked).toBe(true)
+    expect(q('sp-target-dialog').textContent).not.toContain('offpage')
+    await click('sp-source-row-record2')
+    await click('sp-source-row-record1')
+    await prepare([1])
+    expect(sent('/target-settings/draft').map(i => i.recordId)).toEqual(['record1'])
+    expect(row(1).textContent).toContain('物料甲')
+    await click('sp-batch-all'); await click('sp-batch-review')
+    expect(find('sp-batch-final')).toBeTruthy()
+    await click('sp-source-row-record2')
+    expect(find('sp-batch-final')).toBeNull()
+    expect(find('sp-batch-counts')).toBeNull()
+    await click('sp-target-close')
+    fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(1)] }))
+    await click('sp-push-open')
+    await click('sp-push-settings')
+    expect(q('sp-source-row-record1').checked).toBe(false)
+    expect(q('sp-source-row-record2').checked).toBe(true)
+    expect(selectedIds.value).toEqual(['record2', 'offpage', 'record2'])
+    expect(sent('/approvals')).toEqual([])
+  })
+  it('drops the send list and old labels on a source refresh even when ids match', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await prepare([1]); await approve(1)
+    expect(q('sp-target-send-approved').disabled).toBe(false)
+    availableRows.value = [{ id: 'record1', label: 'record1' }]
+    await flush()
+    expect(q('sp-target-send-approved').disabled).toBe(true)
+    expect(find('sp-observe')).toBeNull()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(q('sp-source-row-record1').checked).toBe(false)
+    expect(sent('/submissions')).toEqual([])
+  })
+  it('cancels a pending preview when rows disappear without trapping the owner in the panel', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await click('sp-target-pick-1')
+    let finish!: (value: Response) => void
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    await click('sp-target-preview')
+    expect(q('sp-source-row-record1').disabled).toBe(true)
+    availableRows.value = []
+    await flush()
+    finish(ok({ matched: true, draft: draft(1) }))
+    await flush()
+    expect(find('sp-source-row-record1')).toBeNull()
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(q('sp-target-close').disabled).toBe(false)
+    expect(find('sp-batch-counts')).toBeNull()
+    expect(q('sp-target-dialog').textContent).toContain('本次清单已清除')
+    expect(sent('/previews')).toEqual([])
+  })
+  it('withholds row labels on a denied preview and hides the picker on a denied reload', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await click('sp-target-pick-1')
+    const denied = () => new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SHEET_SOURCE_DENIED' } }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } })
+    fetchSpy.mockResolvedValueOnce(denied())
+    await click('sp-target-preview')
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-dialog').textContent).toContain('物料乙')
+    // A local grouping change is not proof that access to a denied title has returned.
+    const requests = fetchSpy.mock.calls.length
+    availableRows.value = [visibleRows[0]]
+    await flush()
+    expect(q('sp-source-row-record1').closest('label')?.textContent).not.toContain('物料甲')
+    availableRows.value = visibleRows
+    await flush()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-dialog').textContent).toContain('物料乙')
+    expect(fetchSpy).toHaveBeenCalledTimes(requests)
+    fetchSpy.mockResolvedValueOnce(denied())
+    await click('sp-target-reload')
+    expect(find('sp-source-toggle')).toBeNull()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料乙')
   })
   it('registers B with a synthetic sample and saves the selected mapping only after explicit review', async () => {
     await open([1], [1])
@@ -268,6 +534,19 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     function denied(code: string, status = 409) {
       return new Response(JSON.stringify({ ok: false, error: { code } }), { status, headers: { 'Content-Type': 'application/json' } })
     }
+    it('uses the existing four-item review and explicit send for two independently selected records', async () => {
+      availableRows.value = visibleRows
+      selectedIds.value = []
+      await open([1, 2])
+      await click('sp-source-all')
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      grid.forEach(matched)
+      await click('sp-target-preview')
+      await click('sp-batch-all')
+      await confirm(grid)
+      await send(grid)
+      expect(selectedIds.value).toEqual([])
+    })
     async function arrange(filtered = false) {
       selectedIds.value = ['record1', 'record2']
       await open()

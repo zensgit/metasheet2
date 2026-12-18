@@ -343,7 +343,7 @@ watch([gradeRevision, () => hasFeature('elearning'), () => hasFeature('elearning
   await Promise.allSettled([
     teacher && listGradebookCourses(draft.fetch).then(courses => {
       if (!draft.isCurrent() || !auth.hasPermission('elearning:admin')) return
-      gradeTables.value = courses.flatMap<HomeBase>(course => course.privateTableId ? [{
+      gradeTables.value = courses.flatMap<HomeBase>(course => course.privateTableId && course.attemptCount > 0 ? [{
         gradeTable: { href: '/multitable/my-grades?tableId=' + course.privateTableId, label: sharing ? '我管理的' : '仅自己可见' },
         id: course.privateTableId, name: `${course.title} · v${course.version} 成绩表`,
         icon: 'table', recordCount: course.attemptCount, isFavorite: false, lastOpenedAt: null,

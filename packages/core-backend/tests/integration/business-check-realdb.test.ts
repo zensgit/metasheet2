@@ -58,7 +58,7 @@ beforeAll(async () => {
   await db.query('CREATE TABLE meta_views (id text, sheet_id text, name text, type text, filter_info jsonb, sort_info jsonb, group_info jsonb, hidden_field_ids jsonb, config jsonb, created_at timestamptz DEFAULT now())')
   await db.query('CREATE TABLE meta_view_permissions (view_id text, permission text, subject_type text, subject_id text)')
   await db.query('CREATE TABLE meta_fields (id text, sheet_id text, name text, type text, property jsonb, "order" int)')
-  await db.query('CREATE TABLE meta_records (id text, sheet_id text, data jsonb, version int DEFAULT 1, created_by text, locked boolean DEFAULT false, locked_by text, locked_at timestamptz)')
+  await db.query('CREATE TABLE meta_records (id text, sheet_id text, data jsonb, version int DEFAULT 1, created_by text, modified_by text, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), locked boolean DEFAULT false, locked_by text, locked_at timestamptz)')
   await db.query('CREATE TABLE record_permissions (sheet_id text, record_id text, subject_type text, subject_id text, access_level text)')
   await db.query('CREATE TABLE field_permissions (sheet_id text, field_id text, subject_type text, subject_id text, visible boolean, read_only boolean)')
   await db.query("INSERT INTO meta_bases (id,name) VALUES ('base1','Base'),('base2','Other')")

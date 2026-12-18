@@ -9,6 +9,7 @@ import type { YjsContribution, YjsRecordBridge } from './yjs-record-bridge'
 import { baselineRealtimeProtection, type RealtimeProtection } from '../realtime-authz/protection'
 import type { CurrentAnswer, ProtectedConnections } from '../realtime-authz/protected-connections'
 import { bindingKey, type RealtimeSessionBinding } from '../realtime-authz/session-binding'
+import { cellInputError } from '../multitable/cell-input'
 import { canEditWhileLocked } from '../multitable/record-lock'
 import { mergeVisibilityOf, type YjsMergeVisibility } from './yjs-merge-visibility'
 
@@ -102,7 +103,7 @@ export type YjsInvalidatedPayload = {
  * Fresh write check for one user on one record: may this user write the record and every one of
  * these fields right now? Called for every write, never answered from a value cached at subscribe.
  */
-export type YjsFieldWriteChecker = (userId: string, recordId: string, fieldIds: string[]) => Promise<boolean | 'unknown'>
+export type YjsFieldWriteChecker = (userId: string, recordId: string, fieldIds: string[], fieldTypes?: Map<string, string>) => Promise<boolean | 'unknown'>
 
 /** allowed / denied by an authoritative fact / unknown: the facts could not be read or nothing is served. */
 export type YjsWriteVerdict = 'allowed' | 'denied' | 'unknown'
@@ -156,6 +157,7 @@ export type StagedYjsUpdate =
   | { kind: 'noop' }
   | { kind: 'fields'; fieldIds: string[] }
   | { kind: 'undeterminable' }
+  | { kind: 'invalid' }
 
 /** Whether an update carries nothing: no structure and no deletion. One that cannot be read does not count as empty. */
 export function isEmptyYjsUpdate(update: Uint8Array): boolean {
@@ -176,7 +178,7 @@ export function isEmptyYjsStateVector(decoder: decoding.Decoder): boolean {
   }
 }
 
-export function stageYjsUpdate(doc: Y.Doc, update: Uint8Array): StagedYjsUpdate {
+export function stageYjsUpdate(doc: Y.Doc, update: Uint8Array, fieldTypes?: ReadonlyMap<string, string>): StagedYjsUpdate {
   const staging = new Y.Doc()
   try {
     Y.applyUpdate(staging, Y.encodeStateAsUpdate(doc), 'staging-base')
@@ -209,6 +211,13 @@ export function stageYjsUpdate(doc: Y.Doc, update: Uint8Array): StagedYjsUpdate 
     if (store.pendingStructs || store.pendingDs) return { kind: 'undeterminable' }
     if (!determinable) return { kind: 'undeterminable' }
     if (!changed) return { kind: 'noop' }
+    if (fieldTypes) {
+      for (const id of fieldIds) {
+        const value = fields.get(id)
+        const input = value instanceof Y.AbstractType ? value.toJSON() : value
+        if (cellInputError(fieldTypes.get(id) ?? '', input)) return { kind: 'invalid' }
+      }
+    }
     return { kind: 'fields', fieldIds: [...fieldIds].sort() }
   } catch {
     return { kind: 'undeterminable' }
@@ -604,14 +613,14 @@ export class YjsWebSocketAdapter {
   }
 
   /** Fresh record and field write check; with no checker attached there is nothing to refuse. */
-  private async mayWrite(userId: string, recordId: string, fieldIds: string[]): Promise<YjsWriteVerdict> {
+  private async mayWrite(userId: string, recordId: string, fieldIds: string[], fieldTypes?: Map<string, string>): Promise<YjsWriteVerdict> {
     if (!this.authChecker) return 'allowed'
     try {
       const access = await this.authChecker(userId, recordId)
       if (access === 'unknown') return 'unknown'
       if (!access || !access.canWrite) return 'denied'
       if (this.fieldWriteChecker) {
-        const fields = await this.fieldWriteChecker(userId, recordId, fieldIds)
+        const fields = await this.fieldWriteChecker(userId, recordId, fieldIds, fieldTypes)
         if (fields === 'unknown') return 'unknown'
         if (fields !== true) return 'denied'
       }
@@ -822,7 +831,7 @@ export class YjsWebSocketAdapter {
     if (this.removePresence(recordId, socket.id)) this.emitPresence(recordId)
   }
 
-  private refuseVisibly(socket: Socket, recordId: string, code: 'FORBIDDEN' | 'UNAVAILABLE', message: string): void {
+  private refuseVisibly(socket: Socket, recordId: string, code: 'FORBIDDEN' | 'UNAVAILABLE' | 'VALIDATION_ERROR', message: string): void {
     if (this.stopping) return
     socket.emit('yjs:error', { recordId, code, message })
     // The local document of this client now holds a change the server did not take. It is told to
@@ -943,7 +952,7 @@ export class YjsWebSocketAdapter {
     }
     const staged = stageYjsUpdate(doc, update)
     if (staged.kind === 'noop') return 'done'
-    if (staged.kind === 'undeterminable') {
+    if (staged.kind !== 'fields') {
       this.refuseVisibly(socket, recordId, 'FORBIDDEN', 'Update cannot be attributed to record fields')
       return 'done'
     }
@@ -958,8 +967,9 @@ export class YjsWebSocketAdapter {
       socket.emit('yjs:error', { recordId, code: 'UNAUTHENTICATED', message: 'Not authenticated' })
       return 'done'
     }
+    const fieldTypes = new Map<string, string>()
     if (baselineUserId) {
-      const write = await this.withinHold<YjsWriteVerdict>(arrival, this.mayWrite(baselineUserId, recordId, staged.fieldIds), 'unknown')
+      const write = await this.withinHold<YjsWriteVerdict>(arrival, this.mayWrite(baselineUserId, recordId, staged.fieldIds, fieldTypes), 'unknown')
       if (write === 'unknown') return 'hold'
       if (write === 'denied') {
         this.refuseVisibly(socket, recordId, 'FORBIDDEN', 'No write access')
@@ -1006,6 +1016,19 @@ export class YjsWebSocketAdapter {
     // shared document, be shown to the other editors, and be refused only when it is written.
     if (this.lockedFor(recordId, userId ?? null)) {
       this.tellInvalidated(socket, recordId, 'locked')
+      return 'done'
+    }
+    // Another editor may have changed a Y.Text while the checks awaited. Validate the final
+    // merge now, with no await before applyUpdate. Only this packet's fields participate.
+    const final = stageYjsUpdate(doc, update, fieldTypes)
+    if (final.kind === 'noop') return 'done'
+    if (final.kind === 'invalid') {
+      this.refuseVisibly(socket, recordId, 'VALIDATION_ERROR', 'Invalid change. Reopen the record.')
+      return 'done'
+    }
+    const checked = new Set(staged.fieldIds)
+    if (final.kind !== 'fields' || final.fieldIds.some(id => !checked.has(id))) {
+      this.refuseVisibly(socket, recordId, 'FORBIDDEN', 'Update cannot be attributed to record fields')
       return 'done'
     }
     // Judged again, against what the server has taken in by now, in the stretch in which the

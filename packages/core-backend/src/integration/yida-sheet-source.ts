@@ -57,6 +57,7 @@ export type YidaSheetSourceDependencies = Readonly<{
   readableFieldIds(sheetId: string, userId: string, fields: readonly YidaSheetSourceField[], capabilities: unknown): Promise<ReadonlySet<string>>
   loadView(viewId: string): Promise<Readonly<{ sheetId: string; filterInfo: unknown }> | null>
   loadRecord?(sheetId: string, recordId: string): Promise<readonly Readonly<{ id: string; data: unknown }>[]>
+  loadSelectedRecords?(sheetId: string, recordIds: readonly string[]): Promise<readonly Readonly<{ id: string; data: unknown }>[]>
   loadRecords(sheetId: string, limit: number): Promise<readonly Readonly<{ id: string; data: unknown }>[]>
   readableRecordIds(sheetId: string, userId: string, isAdminRole: boolean, recordIds: readonly string[], capabilities: unknown): Promise<ReadonlySet<string>>
   filter: Readonly<{
@@ -194,6 +195,40 @@ export async function readYidaSelectedRow(req: Request, input: YidaSheetSourceIn
   dependencies: YidaSheetSourceDependencies, recordId: string, version: number) {
   if (!Number.isSafeInteger(version) || version < 1) fail('INPUT')
   return readRows(req, input, dependencies, { recordId: literal(recordId), version })
+}
+
+// One request, actor, sheet, view and target revision. Share the page's permission and
+// field reads only for this projection, never between requests or with a send operation.
+// Preserve the single-record validation (including skipped and inaccessible rows).
+export async function readYidaHistoryPage(req: Request, input: YidaSheetSourceInput,
+  sheet: YidaSheetSourceDependencies, recordIds: readonly string[], version: number) {
+  if (!recordIds.length || recordIds.length > 20 || new Set(recordIds).size !== recordIds.length) fail('INPUT')
+  const ids = recordIds.map(literal)
+  function once<A extends unknown[], T>(load: (...args: A) => Promise<T>) {
+    let pending: Promise<T> | undefined
+    return (...args: A) => pending ??= load(...args)
+  }
+  const records = once((sheetId: string) => sheet.loadSelectedRecords!(sheetId, ids))
+  const permissions = once((sheetId: string, userId: string, admin: boolean, capabilities: unknown) =>
+    sheet.readableRecordIds(sheetId, userId, admin, ids, capabilities))
+  const page: YidaSheetSourceDependencies = {
+    ...sheet,
+    resolveAccess: once(sheet.resolveAccess),
+    loadFields: once(sheet.loadFields),
+    readableFieldIds: once(sheet.readableFieldIds),
+    loadView: once(sheet.loadView),
+    resolveProjectSheet: sheet.resolveProjectSheet && once(sheet.resolveProjectSheet),
+    readableRecordIds: (sheetId, userId, admin, _single, capabilities) => permissions(sheetId, userId, admin, capabilities),
+    loadRecord: sheet.loadSelectedRecords
+      ? async (sheetId, recordId) => (await records(sheetId)).filter(row => row.id === recordId)
+      : sheet.loadRecord,
+  }
+  const reads = []
+  for (const recordId of ids) {
+    const read = await readYidaSelectedRow(req, input, page, recordId, version)
+    reads.push({ recordId, read })
+  }
+  return reads
 }
 
 async function readRows(req: Request, input: YidaSheetSourceInput, dependencies: YidaSheetSourceDependencies,

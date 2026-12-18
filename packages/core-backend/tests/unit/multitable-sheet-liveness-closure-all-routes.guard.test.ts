@@ -1263,6 +1263,8 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /target-settings/save': guardedYidaSettings(),
       'POST /target-settings/state': guardedYidaSettings(),
       'POST /target-settings/draft': guardedYidaSettings(),
+      'POST /target-settings/history': guardedYidaSettings(),
+      'POST /target-settings/review': guardedYidaSettings(),
     },
   },
   'routes/stock-preparation-row-handoffs.ts': {
@@ -1350,7 +1352,7 @@ const COVERED: Record<string, CoveredFile> = {
       named: {
         'GET /api/comments/inbox': {
           reason: INBOX_SCOPE_REASON,
-          stillTrue: (h) => inboxRouteScoped(h, /\bcommentService\.getInbox\(inbox\.userId, \{ limit, offset \}, inbox\.scope\)/)
+          stillTrue: (h) => inboxRouteScoped(h, /\bcommentService\.getInbox\(inbox\.userId, \{ limit, offset, includeAuthorNames \}, inbox\.scope\)/)
             && commentServiceScoped('getInbox'),
         },
         'GET /api/comments/unread-count': {
