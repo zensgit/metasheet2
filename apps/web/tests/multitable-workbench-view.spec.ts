@@ -803,6 +803,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       return h('div', {
         'data-record-drawer': recordId,
         'data-record-version': record?.version,
+        'data-comment-draft': this.$props.commentDraft,
         'data-current-comment-field': this.$props.commentTargetFieldId ?? '',
         'data-highlighted-comment': this.$props.highlightedCommentId ?? '',
         'data-mention-suggestions-count': String((this.$props.mentionSuggestions as unknown[]).length),
@@ -4189,6 +4190,47 @@ describe('MultitableWorkbench view wiring', () => {
     expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_orders', viewId })
     return { record, viewId }
   }
+
+  it.each(['timeline', 'gantt', 'hierarchy'] as const)('keeps the inspector closed when a same-record C2 refresh finishes after close (%s)', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'After close' } } })
+    await flushUi()
+
+    expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 8, data: { fld_title: 'After close' } })
+  })
+
+  it('only updates data when a same-record C2 refresh finishes with a comment draft', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    container!.querySelector<HTMLButtonElement>('[data-toggle-comments="true"]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+    await flushUi()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Refreshed' } } })
+    await flushUi()
+
+    const drawer = container!.querySelector('[data-record-drawer="rec_1"]')
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 8, data: { fld_title: 'Refreshed' } })
+    expect(drawer?.getAttribute('data-comment-draft')).toBe('Need review')
+  })
+
+  it('keeps a newer off-page realtime record when a same-record C2 refresh finishes late', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record: { id: 'rec_1', version: 9, data: { fld_title: 'Latest' } } })
+    const realtime = useMultitableSheetRealtimeMock.mock.calls[0]?.[0] as { mergeRemoteRecord: (id: string) => Promise<boolean> }
+    expect(await realtime.mergeRemoteRecord('rec_1')).toBe(true)
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9 })
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late' } } })
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9, data: { fld_title: 'Latest' } })
+  })
 
   it.each(['timeline', 'gantt', 'hierarchy'] as const)('keeps a newer in-page row when the %s off-page reply arrives late', async (view) => {
     const { record } = await beginC2OffPageRead(view)

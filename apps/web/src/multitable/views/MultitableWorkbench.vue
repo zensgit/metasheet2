@@ -3761,10 +3761,10 @@ function beginAlternativeViewRowEdit(recordId: string) {
     && grid.isWriteIdentityCurrent(writeIdentity)
     && (workbench.activeSheetId.value || undefined) === sheetId
     && (workbench.activeViewId.value || undefined) === viewId
-  const isCurrentRead = () => isCurrent()
+  const isCurrentRefresh = () => isCurrent()
     && selectedRecordId.value === recordId
     && !grid.rows.value.some((row) => row.id === recordId)
-  return { sheetId, viewId, isCurrent, isCurrentRead }
+  return { sheetId, viewId, isCurrent, isCurrentRefresh }
 }
 
 async function onTimelinePatchDates(payload: {
@@ -3791,7 +3791,7 @@ async function onTimelinePatchDates(payload: {
     await grid.loadViewData(grid.page.value.offset)
     if (!edit.isCurrent()) return
     if (selectedRecordId.value === payload.recordId) {
-      await resolveDeepLink(payload.recordId, { isCurrentRead: edit.isCurrentRead })
+      await resolveDeepLink(payload.recordId, { isCurrentRefresh: edit.isCurrentRefresh })
       if (!edit.isCurrent()) return
     }
     showSuccess(wb('toast.datesUpdated', isZh.value))
@@ -3826,7 +3826,7 @@ async function onHierarchyReparentRecord(payload: {
     await grid.loadViewData(grid.page.value.offset)
     if (!edit.isCurrent()) return
     if (selectedRecordId.value === payload.recordId) {
-      await resolveDeepLink(payload.recordId, { isCurrentRead: edit.isCurrentRead })
+      await resolveDeepLink(payload.recordId, { isCurrentRefresh: edit.isCurrentRefresh })
       if (!edit.isCurrent()) return
     }
     showSuccess(wb('toast.hierarchyUpdated', isZh.value))
@@ -7393,14 +7393,14 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 
 // --- Deep-link record fetch (when record not in current page) ---
 
-// Resolving a deep link opens the inspector. A conflict reload must not use this path.
+// Resolving a deep link opens the inspector. A same-record data-only refresh leaves its open and comment state alone.
 async function resolveDeepLink(recordId: string, options?: {
   openComments?: boolean
   highlightCommentId?: string | null
   markReadCommentId?: string | null
   targetFieldId?: string | null
   isCurrentEvidence?: () => boolean
-  isCurrentRead?: () => boolean
+  isCurrentRefresh?: () => boolean
 }) {
   if (recordViewDenied.value) return
   const denialGeneration = inspectorDenialGeneration
@@ -7408,25 +7408,26 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, isCurrentRead, ...recordOptions } = options ?? {}
+  const { isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
   if (isCurrentEvidence?.() === false) return
   const selectOpts = { ...recordOptions, open: true }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
   if (inPage) {
-    await selectRecord(recordId, selectOpts)
+    if (!isCurrentRefresh) await selectRecord(recordId, selectOpts)
     return
   }
   // Fetch from server
   try {
-    if (isCurrentRead?.() === false) return
+    if (isCurrentRefresh?.() === false) return
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrentEvidence?.() === false || isCurrentRead?.() === false) return
+    if (isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
+    if (isCurrentRefresh && deepLinkedRecord.value?.id === recordId && deepLinkedRecord.value.version > ctx.record.version) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
     const moves = recordId !== selectedRecordId.value
@@ -7453,12 +7454,13 @@ async function resolveDeepLink(recordId: string, options?: {
     deepLinkedRecordFieldPermissions.value = ctx.fieldPermissions ?? {}
     deepLinkedRecordViewPermissions.value = ctx.viewPermissions ?? {}
     deepLinkedRecordRowActions.value = ctx.rowActions ?? null
+    if (isCurrentRefresh) return
     // The focus comes back as soon as the drawer shows the record, not after its comments load.
     const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
     void restoreDrawerFocus?.()
     await selected
   } catch {
-    if (isCurrentRead?.() === false) return
+    if (isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
