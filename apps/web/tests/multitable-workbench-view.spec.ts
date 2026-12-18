@@ -356,6 +356,7 @@ vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({
 // workbench passed, so the sheet-switch specs see the real buttons (mount identity, `disabled`, the closed-reason
 // span). Off by default: every other spec keeps the stand-in below.
 const toolbarMode = vi.hoisted(() => ({ real: false }))
+const alternativeViewMode = vi.hoisted(() => ({ real: false }))
 vi.mock('../src/multitable/components/MetaToolbar.vue', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/multitable/components/MetaToolbar.vue')>()
   return {
@@ -802,6 +803,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       return h('div', {
         'data-record-drawer': recordId,
         'data-record-version': record?.version,
+        'data-comment-draft': this.$props.commentDraft,
         'data-current-comment-field': this.$props.commentTargetFieldId ?? '',
         'data-highlighted-comment': this.$props.highlightedCommentId ?? '',
         'data-mention-suggestions-count': String((this.$props.mentionSuggestions as unknown[]).length),
@@ -1244,19 +1246,23 @@ vi.mock('../src/multitable/components/MetaSheetPermissionManager.vue', () => ({
     },
   }),
 }))
-vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaKanbanView',
-    props: {
-      canEdit: { type: Boolean, default: false },
-    },
-    render() {
-      return h('div', {
-        'data-kanban-can-edit': String(this.$props.canEdit),
-      })
-    },
-  }),
-}))
+vi.mock('../src/multitable/components/MetaKanbanView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaKanbanView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaKanbanView',
+      props: {
+        canEdit: { type: Boolean, default: false },
+      },
+      render() {
+        if (alternativeViewMode.real) return h(actual.default, { ...this.$attrs, ...this.$props })
+        return h('div', {
+          'data-kanban-can-edit': String(this.$props.canEdit),
+        })
+      },
+    }),
+  }
+})
 vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
   default: defineComponent({
     name: 'MetaGalleryView',
@@ -1284,112 +1290,143 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
     },
   }),
 }))
-vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaTimelineView',
-    props: {
-      viewConfig: { type: Object, default: null },
-      canEdit: { type: Boolean, default: false },
-    },
-    emits: ['update-view-config', 'patch-dates'],
-    render() {
-      return h('div', {
-        'data-timeline-can-edit': String(this.$props.canEdit),
-      }, [
-        h(
-          'button',
-          {
-            'data-timeline-config': JSON.stringify(this.$props.viewConfig ?? null),
-            onClick: () => this.$emit('update-view-config', {
-              config: {
+vi.mock('../src/multitable/components/MetaTimelineView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaTimelineView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaTimelineView',
+      props: {
+        viewConfig: { type: Object, default: null },
+        canEdit: { type: Boolean, default: false },
+      },
+      emits: ['update-view-config', 'patch-dates'],
+      render() {
+        if (alternativeViewMode.real) {
+          return h(actual.default, {
+            ...this.$attrs,
+            ...this.$props,
+            onUpdateViewConfig: (input: { config: Record<string, unknown> }) => this.$emit('update-view-config', input),
+            onPatchDates: (payload: unknown) => this.$emit('patch-dates', payload),
+          })
+        }
+        return h('div', {
+          'data-timeline-can-edit': String(this.$props.canEdit),
+        }, [
+          h(
+            'button',
+            {
+              'data-timeline-config': JSON.stringify(this.$props.viewConfig ?? null),
+              onClick: () => this.$emit('update-view-config', {
+                config: {
+                  startFieldId: 'fld_start',
+                  endFieldId: 'fld_end',
+                  labelFieldId: 'fld_title',
+                  zoom: 'month',
+                },
+              }),
+            },
+            'timeline-config',
+          ),
+          h(
+            'button',
+            {
+              'data-timeline-patch': 'true',
+              onClick: () => this.$emit('patch-dates', {
+                recordId: 'rec_1',
+                version: 3,
                 startFieldId: 'fld_start',
                 endFieldId: 'fld_end',
-                labelFieldId: 'fld_title',
-                zoom: 'month',
-              },
-            }),
-          },
-          'timeline-config',
-        ),
-        h(
-          'button',
-          {
-            'data-timeline-patch': 'true',
-            onClick: () => this.$emit('patch-dates', {
-              recordId: 'rec_1',
-              version: 3,
-              startFieldId: 'fld_start',
-              endFieldId: 'fld_end',
-              startValue: '2026-03-25',
-              endValue: '2026-03-27',
-            }),
-          },
-          'timeline-patch',
-        ),
-      ])
-    },
-  }),
-}))
-vi.mock('../src/multitable/components/MetaGanttView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaGanttView',
-    props: {
-      sheetId: { type: String, default: '' },
-      canEdit: { type: Boolean, default: false },
-    },
-    emits: ['patch-dates'],
-    render() {
-      return h('div', {
-        'data-gantt-sheet-id': this.$props.sheetId,
-        'data-gantt-can-edit': String(this.$props.canEdit),
-      }, [
-        h(
-          'button',
-          {
-            'data-gantt-patch': 'true',
-            onClick: () => this.$emit('patch-dates', {
-              recordId: 'rec_1',
-              version: 4,
-              startFieldId: 'fld_start',
-              endFieldId: 'fld_end',
-              startValue: '2026-04-01',
-              endValue: '2026-04-04',
-            }),
-          },
-          'gantt-patch',
-        ),
-      ])
-    },
-  }),
-}))
-vi.mock('../src/multitable/components/MetaHierarchyView.vue', () => ({
-  default: defineComponent({
-    name: 'MetaHierarchyView',
-    props: {
-      canEdit: { type: Boolean, default: false },
-    },
-    emits: ['reparent-record'],
-    render() {
-      return h('div', {
-        'data-hierarchy-can-edit': String(this.$props.canEdit),
-      }, [
-        h(
-          'button',
-          {
-            'data-hierarchy-reparent': 'true',
-            onClick: () => this.$emit('reparent-record', {
-              recordId: 'rec_1',
-              version: 5,
-              parentFieldId: 'fld_parent',
-              parentRecordId: 'rec_parent',
-            }),
-          },
-          'hierarchy-reparent',
-        ),
-      ])
-    },
-  }),
-}))
+                startValue: '2026-03-25',
+                endValue: '2026-03-27',
+              }),
+            },
+            'timeline-patch',
+          ),
+        ])
+      },
+    }),
+  }
+})
+vi.mock('../src/multitable/components/MetaGanttView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaGanttView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaGanttView',
+      props: {
+        sheetId: { type: String, default: '' },
+        canEdit: { type: Boolean, default: false },
+      },
+      emits: ['patch-dates'],
+      render() {
+        if (alternativeViewMode.real) {
+          return h(actual.default, {
+            ...this.$attrs,
+            ...this.$props,
+            onPatchDates: (payload: unknown) => this.$emit('patch-dates', payload),
+          })
+        }
+        return h('div', {
+          'data-gantt-sheet-id': this.$props.sheetId,
+          'data-gantt-can-edit': String(this.$props.canEdit),
+        }, [
+          h(
+            'button',
+            {
+              'data-gantt-patch': 'true',
+              onClick: () => this.$emit('patch-dates', {
+                recordId: 'rec_1',
+                version: 4,
+                startFieldId: 'fld_start',
+                endFieldId: 'fld_end',
+                startValue: '2026-04-01',
+                endValue: '2026-04-04',
+              }),
+            },
+            'gantt-patch',
+          ),
+        ])
+      },
+    }),
+  }
+})
+vi.mock('../src/multitable/components/MetaHierarchyView.vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/multitable/components/MetaHierarchyView.vue')>()
+  return {
+    default: defineComponent({
+      name: 'MetaHierarchyView',
+      props: {
+        canEdit: { type: Boolean, default: false },
+      },
+      emits: ['reparent-record'],
+      render() {
+        if (alternativeViewMode.real) {
+          return h(actual.default, {
+            ...this.$attrs,
+            ...this.$props,
+            onReparentRecord: (payload: unknown) => this.$emit('reparent-record', payload),
+          })
+        }
+        return h('div', {
+          'data-hierarchy-can-edit': String(this.$props.canEdit),
+        }, [
+          h(
+            'button',
+            {
+              'data-hierarchy-reparent': 'true',
+              onClick: () => this.$emit('reparent-record', {
+                recordId: 'rec_1',
+                version: 5,
+                parentFieldId: 'fld_parent',
+                parentRecordId: 'rec_parent',
+              }),
+            },
+            'hierarchy-reparent',
+          ),
+        ])
+      },
+    }),
+  }
+})
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({
   default: defineComponent({
     name: 'MetaImportModal',
@@ -1508,6 +1545,10 @@ import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue
 const WRITE_IDENTITY = { principal: 'account-a', tenant: 'org-a', orgClaim: '' }
 /** The drawer asks for the version the server returns on every save (`patchCell`'s `onCommitted`). */
 const ROW_SAVE = { writeIdentity: WRITE_IDENTITY, onCommitted: expect.any(Function) }
+const C2_NEXT_OWNERS = [
+  ['account', { ...WRITE_IDENTITY, principal: 'account-b' }],
+  ['organization', { ...WRITE_IDENTITY, tenant: 'org-b' }],
+] as const
 import { DIALOG_META_REFRESH_INTERVAL_MS } from '../src/multitable/utils/dialog-meta-refresh'
 import { CELL_WRITE_SUPERSEDED } from '../src/multitable/utils/cell-write'
 import { createWorkbenchUndo, drawerCommitContainers, installWorkbenchUndo, isWorkbenchGridSurface, isWorkbenchGridTarget, textEntryHost } from '../src/multitable/utils/workbench-undo'
@@ -1741,6 +1782,7 @@ describe('MultitableWorkbench view wiring', () => {
     workbenchMock = createWorkbenchMock()
     gridMock = createGridMock()
     toolbarMode.real = false
+    alternativeViewMode.real = false
     inspectorStubSeen.openerEl = null
     inspectorStubSeen.renders = 0
     inspectorStubSeen.fieldLayout = undefined
@@ -2341,6 +2383,187 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi()
     expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
     expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_start', month + '-20', 7, { writeIdentity: nextOwner })
+  })
+
+  it.each(C2_NEXT_OWNERS)('discards a kanban drag after an %s switch, then accepts one fresh same-owner drag', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value.push({
+      id: 'view_kanban', sheetId: 'sheet_orders', name: 'Kanban', type: 'kanban',
+      config: { groupFieldId: 'fld_status', cardFieldIds: [] },
+    })
+    gridMock.fields.value = [
+      { id: 'fld_title', name: 'Title', type: 'string', order: 1 },
+      { id: 'fld_status', name: 'Status', type: 'select', order: 2, options: [{ value: 'todo' }, { value: 'Doing' }] },
+    ]
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_status: 'todo' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_kanban' })
+    await flushUi()
+
+    const start = () => container!.querySelector('.meta-kanban__card')!
+      .dispatchEvent(new Event('dragstart', { bubbles: true }))
+    const drop = () => {
+      const column = Array.from(container!.querySelectorAll('.meta-kanban__column'))
+        .find(item => item.querySelector('.meta-kanban__column-header span')?.textContent === 'Doing')!
+      column.querySelector('.meta-kanban__cards')!.dispatchEvent(new Event('drop', { bubbles: true }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_1', 'fld_status', 'Doing', 7, { writeIdentity: nextOwner })
+  })
+
+  it.each(C2_NEXT_OWNERS)('discards a timeline drag after an %s switch, then accepts one fresh same-owner drag', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value = [{
+      id: 'view_timeline', sheetId: 'sheet_orders', name: 'Timeline', type: 'timeline',
+      config: { startFieldId: 'fld_start', endFieldId: 'fld_end', labelFieldId: 'fld_title', zoom: 'week' },
+    }]
+    gridMock.fields.value.push(
+      { id: 'fld_start', name: 'Start', type: 'date' },
+      { id: 'fld_end', name: 'End', type: 'date' },
+    )
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_start: '2026-03-01', fld_end: '2026-03-03' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_timeline' })
+    await flushUi()
+
+    const start = () => container!.querySelector('.meta-timeline__bar')!
+      .dispatchEvent(new Event('dragstart', { bubbles: true }))
+    const drop = () => {
+      const area = container!.querySelector('.meta-timeline__bar-area') as HTMLElement
+      Object.defineProperty(area, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ left: 0, width: 200, top: 0, height: 24, right: 200, bottom: 24 }),
+      })
+      area.dispatchEvent(new MouseEvent('drop', { bubbles: true, clientX: 100 }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    drop()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.patchRecords.mock.calls[0][0].changes[0]).toMatchObject({ recordId: 'rec_1', expectedVersion: 7 })
+  })
+
+  it.each(C2_NEXT_OWNERS)('cleans up a gantt resize after an %s switch, then accepts one fresh same-owner resize', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value.push({
+      id: 'view_gantt', sheetId: 'sheet_orders', name: 'Gantt', type: 'gantt',
+      config: { startFieldId: 'fld_start', endFieldId: 'fld_end', titleFieldId: 'fld_title' },
+    })
+    gridMock.fields.value.push(
+      { id: 'fld_start', name: 'Start', type: 'date' },
+      { id: 'fld_end', name: 'End', type: 'date' },
+    )
+    const rows = () => [{ id: 'rec_1', version: 7, data: { fld_title: 'Alpha', fld_start: '2026-04-01', fld_end: '2026-04-03' } }]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_gantt' })
+    await flushUi()
+
+    const start = () => {
+      const area = container!.querySelector('.meta-gantt__bar-area') as HTMLElement
+      Object.defineProperty(area, 'getBoundingClientRect', {
+        value: () => ({ left: 0, width: 300, top: 0, height: 40, right: 300, bottom: 40 }),
+      })
+      container!.querySelector('.meta-gantt__resize-handle--end')!
+        .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 150 }))
+    }
+    const finish = () => {
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 300 }))
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 300 }))
+    }
+
+    start()
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    finish()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+
+    start()
+    gridMock.rows.value = rows()
+    await flushUi()
+    finish()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.patchRecords.mock.calls[0][0].changes[0]).toMatchObject({ recordId: 'rec_1', expectedVersion: 7 })
+  })
+
+  it.each(C2_NEXT_OWNERS)('rejects old hierarchy data after an %s switch, then accepts one fresh same-owner drag', async (_, nextOwner) => {
+    alternativeViewMode.real = true
+    workbenchMock.views.value.push({
+      id: 'view_hierarchy', sheetId: 'sheet_orders', name: 'Hierarchy', type: 'hierarchy',
+      config: { parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 2 },
+    })
+    gridMock.fields.value.push({ id: 'fld_parent', name: 'Parent', type: 'link', property: { limitSingleRecord: true } })
+    const rows = () => [
+      { id: 'rec_1', version: 7, data: { fld_title: 'Alpha' } },
+      { id: 'rec_parent', version: 2, data: { fld_title: 'Parent' } },
+    ]
+    gridMock.rows.value = rows()
+    mountWorkbench({ viewId: 'view_hierarchy' })
+    await flushUi()
+
+    const data = new Map<string, string>()
+    const oldTransfer = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+      effectAllowed: 'move',
+      dropEffect: 'none',
+    } as unknown as DataTransfer
+    const row = (title: string) => (Array.from(container!.querySelectorAll('.meta-hierarchy__title'))
+      .find(button => button.textContent === title)!.closest('.meta-hierarchy__row') as HTMLElement)
+    const dragEvent = (type: string, transfer?: DataTransfer) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      if (transfer) Object.defineProperty(event, 'dataTransfer', { value: transfer })
+      return event
+    }
+
+    row('Alpha').dispatchEvent(dragEvent('dragstart', oldTransfer))
+    gridMock.captureWriteIdentity.mockReturnValue(nextOwner)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.rows.value = rows()
+    await flushUi()
+    row('Parent').dispatchEvent(dragEvent('drop', oldTransfer))
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+
+    row('Alpha').dispatchEvent(dragEvent('dragstart'))
+    gridMock.rows.value = rows()
+    await flushUi()
+    row('Parent').dispatchEvent(dragEvent('drop'))
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.patchRecords.mock.calls[0][0].changes[0]).toMatchObject({
+      recordId: 'rec_1', fieldId: 'fld_parent', value: ['rec_parent'], expectedVersion: 7,
+    })
   })
 
   it('surfaces create-record validation failures from required-field sheets', async () => {
@@ -3838,6 +4061,272 @@ describe('MultitableWorkbench view wiring', () => {
     })
     expect(gridMock.loadViewData).toHaveBeenCalled()
     expect(showSuccessSpy).toHaveBeenCalledWith('Hierarchy updated', undefined)
+  })
+
+  it.each([
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]', 'accepted'],
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]', 'rejected'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]', 'accepted'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]', 'rejected'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]', 'accepted'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]', 'rejected'],
+  ] as const)('ignores a stale %s patch result after the rows owner changes (%s)', async (view, viewId, selector, outcome) => {
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    const reply = createDeferred<{ updated: unknown[] }>()
+    workbenchMock.client.patchRecords.mockReturnValueOnce(reply.promise)
+    mountWorkbench({ viewId })
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledOnce()
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    gridMock.loadViewData.mockClear()
+    showErrorSpy.mockClear()
+    showSuccessSpy.mockClear()
+    if (outcome === 'accepted') reply.resolve({ updated: [] })
+    else reply.reject(new Error('Old owner failure'))
+    await flushUi()
+
+    expect(gridMock.loadViewData).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]'],
+  ] as const)('ignores a stale %s reload completion after the rows owner changes', async (view, viewId, selector) => {
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    const reload = createDeferred<void>()
+    gridMock.loadViewData.mockReturnValueOnce(reload.promise)
+    mountWorkbench({ viewId })
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(gridMock.loadViewData).toHaveBeenCalledOnce()
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    showErrorSpy.mockClear()
+    showSuccessSpy.mockClear()
+    reload.resolve()
+    await flushUi()
+
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['timeline', 'view_timeline', '[data-timeline-patch="true"]'],
+    ['gantt', 'view_gantt', '[data-gantt-patch="true"]'],
+    ['hierarchy', 'view_hierarchy', '[data-hierarchy-reparent="true"]'],
+  ] as const)('ignores a stale %s deep-link completion after the rows owner changes', async (view, viewId, selector) => {
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    gridMock.loadViewData.mockResolvedValue(undefined)
+    const record = createDeferred<{ record: { id: string; version: number; data: Record<string, unknown> } }>()
+    mountWorkbench({ viewId, recordId: 'rec_1' })
+    await flushUi()
+    gridMock.rows.value = []
+    workbenchMock.client.getRecord.mockReturnValueOnce(record.promise)
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_orders', viewId })
+
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    gridOptions.onRowsOwnerChanged()
+    showErrorSpy.mockClear()
+    showSuccessSpy.mockClear()
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Old owner' } } })
+    await flushUi()
+
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  type C2DirectView = 'timeline' | 'gantt' | 'hierarchy'
+
+  async function beginC2OffPageRead(view: C2DirectView) {
+    const viewId = `view_${view}`
+    if (view !== 'timeline') {
+      workbenchMock.views.value.push({
+        id: viewId, sheetId: 'sheet_orders', name: view, type: view,
+        config: view === 'hierarchy' ? { parentFieldId: 'fld_parent' } : { zoom: 'week' },
+      })
+    }
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    gridMock.loadViewData.mockImplementationOnce(async () => {
+      gridMock.rows.value = [{ id: 'rec_2', version: 1, data: { fld_title: 'Beta' } }]
+    })
+    const record = createDeferred<{ record: { id: string; version: number; data: Record<string, unknown> } }>()
+    mountWorkbench({ viewId, recordId: 'rec_1' })
+    await flushUi()
+    workbenchMock.client.getRecord.mockReturnValueOnce(record.promise)
+    const selector = view === 'timeline'
+      ? '[data-timeline-patch="true"]'
+      : view === 'gantt' ? '[data-gantt-patch="true"]' : '[data-hierarchy-reparent="true"]'
+    container!.querySelector<HTMLButtonElement>(selector)!.click()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_orders', viewId })
+    return { record, viewId }
+  }
+
+  it.each(['timeline', 'gantt', 'hierarchy'] as const)('keeps the inspector closed when a same-record C2 refresh finishes after close (%s)', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'After close' } } })
+    await flushUi()
+
+    expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 8, data: { fld_title: 'After close' } })
+  })
+
+  it('only updates data when a same-record C2 refresh finishes with a comment draft', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    container!.querySelector<HTMLButtonElement>('[data-toggle-comments="true"]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+    await flushUi()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Refreshed' } } })
+    await flushUi()
+
+    const drawer = container!.querySelector('[data-record-drawer="rec_1"]')
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 8, data: { fld_title: 'Refreshed' } })
+    expect(drawer?.getAttribute('data-comment-draft')).toBe('Need review')
+  })
+
+  it('keeps a newer off-page realtime record when a same-record C2 refresh finishes late', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record: { id: 'rec_1', version: 9, data: { fld_title: 'Latest' } } })
+    const realtime = useMultitableSheetRealtimeMock.mock.calls[0]?.[0] as { mergeRemoteRecord: (id: string) => Promise<boolean> }
+    expect(await realtime.mergeRemoteRecord('rec_1')).toBe(true)
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9 })
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late' } } })
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9, data: { fld_title: 'Latest' } })
+  })
+
+  it.each(['timeline', 'gantt', 'hierarchy'] as const)('keeps a newer in-page row when the %s off-page reply arrives late', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    gridMock.mergeRemoteRecord.mockImplementation((next: { id: string; version: number; data: Record<string, unknown> }) => {
+      const index = gridMock.rows.value.findIndex((row: { id: string }) => row.id === next.id)
+      if (index < 0) return false
+      const rows = [...gridMock.rows.value]
+      rows[index] = next
+      gridMock.rows.value = rows
+      return true
+    })
+    gridMock.rows.value = [
+      { id: 'rec_1', version: 9, data: { fld_title: 'Latest v9' } },
+      { id: 'rec_2', version: 1, data: { fld_title: 'Beta' } },
+    ]
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9 })
+    gridMock.mergeRemoteRecord.mockClear()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late v8' } } })
+    await flushUi()
+
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9, data: { fld_title: 'Latest v9' } })
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['timeline', 'hierarchy'] as const)('does not reopen the %s record after the selection changes during its off-page reply', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    container!.querySelector<HTMLButtonElement>('[data-navigate-record="rec_2"]')!.click()
+    await flushUi()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_2' })
+    gridMock.mergeRemoteRecord.mockClear()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late selection' } } })
+    await flushUi()
+
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_2', data: { fld_title: 'Beta' } })
+  })
+
+  it.each(['timeline', 'hierarchy'] as const)('ignores the %s off-page reply after the active view changes', async (view) => {
+    const { record } = await beginC2OffPageRead(view)
+    workbenchMock.activeViewId.value = 'view_gallery'
+    await flushUi()
+    gridMock.mergeRemoteRecord.mockClear()
+    showSuccessSpy.mockClear()
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late view' } } })
+    await flushUi()
+
+    expect(workbenchMock.activeViewId.value).toBe('view_gallery')
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).not.toMatchObject({ version: 8, data: { fld_title: 'Late view' } })
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it('ignores an off-page date read that completes after the workbench unmounts', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    gridMock.mergeRemoteRecord.mockClear()
+    app!.unmount()
+    app = null
+
+    record.resolve({ record: { id: 'rec_1', version: 8, data: { fld_title: 'Late unmount' } } })
+    await flushUi()
+
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('uses the normal not-found error for a current off-page date read', async () => {
+    const { record } = await beginC2OffPageRead('timeline')
+    showErrorSpy.mockClear()
+
+    record.reject(new Error('Old read failed'))
+    await flushUi()
+
+    expect(showErrorSpy).toHaveBeenCalledWith('Record not found: rec_1')
+    expect(showErrorSpy).not.toHaveBeenCalledWith('The source record is unavailable.')
+  })
+
+  it('keeps the in-page fast path after a date update reloads the selected row', async () => {
+    workbenchMock.client.patchRecords.mockResolvedValue({ updated: [] })
+    gridMock.loadViewData.mockImplementationOnce(async () => {
+      gridMock.rows.value = [{ id: 'rec_1', version: 9, data: { fld_title: 'Latest v9' } }]
+    })
+    mountWorkbench({ viewId: 'view_timeline', recordId: 'rec_1' })
+    await flushUi()
+    workbenchMock.client.getRecord.mockClear()
+    container!.querySelector<HTMLButtonElement>('[data-timeline-patch="true"]')!.click()
+    await flushUi()
+
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9 })
+    expect(showSuccessSpy).toHaveBeenCalledWith('Dates updated', undefined)
   })
 
   it('blocks timeline patch updates when scoped rowActions disallow edits', async () => {
