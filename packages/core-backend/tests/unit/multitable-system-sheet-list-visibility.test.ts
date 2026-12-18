@@ -87,6 +87,7 @@ function createMockPool(store: Store) {
   const query = vi.fn(async (sql: string, params: unknown[] = []): Promise<QueryResult> => {
     const p = (i: number) => (params[i] === undefined || params[i] === null ? null : params[i])
     const lacking = store.sheetsLackSystemKind ? ['system_kind'] : []
+    const excludedId = /id !~ \$1/.test(sql) ? new RegExp(String(p(0))) : null
 
     if (store.sheetsLackSystemKind && /\bmeta_sheets\b/i.test(sql)) {
       // Both column-tolerant forms are safe on a column-less database: the projected read
@@ -104,7 +105,7 @@ function createMockPool(store: Store) {
 
     if (/FROM\s+meta_bases\b/i.test(sql)) {
       if (/WHERE\s+id\s*=\s*\$1/i.test(sql)) return { rows: store.bases.filter((b) => b.id === p(0)) }
-      return { rows: [...store.bases] }
+      return { rows: store.bases.filter(row => !excludedId?.test(row.id)).slice(0, 200) }
     }
 
     if (/FROM\s+meta_sheets\s+s\b[\s\S]*WHERE\s+s\.id\s*=\s*\$1/i.test(sql)) {
@@ -118,11 +119,12 @@ function createMockPool(store: Store) {
       rows = [...rows].sort((a, b) => a.created_at.localeCompare(b.created_at))
       return { rows: rows.map((s) => projectSelected(sql, s as unknown as Record<string, unknown>, lacking)) }
     }
-    if (/FROM\s+meta_sheets\s+WHERE\s+deleted_at\s+IS\s+NULL\s+(ORDER BY created_at|AND base_id = ANY)/i.test(sql)) {
+    if (/FROM\s+meta_sheets\s+WHERE\s+deleted_at\s+IS\s+NULL\s+(ORDER BY created_at|AND id !~|AND base_id = ANY)/i.test(sql)) {
       const rows = store.sheets
-        .filter((s) => s.deleted_at === null)
+        .filter((s) => s.deleted_at === null && !excludedId?.test(s.id))
         .sort((a, b) => a.created_at.localeCompare(b.created_at))
-      return { rows: rows.map((s) => projectSelected(sql, s as unknown as Record<string, unknown>, lacking)) }
+      const page = /LIMIT 200/.test(sql) ? rows.slice(0, 200) : rows
+      return { rows: page.map((s) => projectSelected(sql, s as unknown as Record<string, unknown>, lacking)) }
     }
     if (/FROM\s+meta_sheets\b/i.test(sql) && /WHERE\s+id\s*=\s*\$1/i.test(sql)) {
       const row = store.sheets.find((s) => s.id === p(0))
@@ -256,6 +258,24 @@ describe('#5825 — list visibility uses system_kind OR the People sentinel', ()
       }
     })
   }
+
+  it('private learning exports do not consume the base or sheet listing limit', async () => {
+    for (let index = 0; index < 200; index++) {
+      const suffix = index.toString(16).padStart(32, '0')
+      const baseId = `base_el_res_${suffix}`
+      store.bases.unshift({ ...store.bases[0], id: baseId })
+      store.sheets.push(sheet(`sht_el_res_${suffix}`, '2025-12-01T00:00:00.000Z', {
+        base_id: baseId, system_kind: 'elearning_assignment_results',
+      }))
+    }
+    pinned.setApp(await buildApp(store))
+    const bases = await request(pinned.url()).get('/api/multitable/bases')
+    expect(bases.status).toBe(200)
+    expect(bases.body.data.bases.map((base: { id: string }) => base.id)).toEqual([BASE_ID])
+    const sheets = await request(pinned.url()).get('/api/multitable/sheets')
+    expect(sheets.status).toBe(200)
+    expect(sheets.body.data.sheets.map((row: { id: string }) => row.id)).toEqual(['sheet_orders', 'sheet_approval_proj'])
+  })
 
   it('GET /context?sheetId= does not serve a description-edited people_directory sheet as the selected sheet', async () => {
     pinned.setApp(await buildApp(store))

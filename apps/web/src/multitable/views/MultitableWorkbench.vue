@@ -466,6 +466,7 @@
         <template v-else-if="viewLoadError && grid.rows.value.length === 0"></template>
         <MetaKanbanView
           v-else-if="activeViewType === 'kanban'"
+          :key="rowsOwnerGeneration"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :group-info="workbench.activeView.value?.groupInfo"
           :view-config="workbench.activeView.value?.config"
@@ -512,6 +513,7 @@
         />
         <MetaTimelineView
           v-else-if="activeViewType === 'timeline'"
+          :key="rowsOwnerGeneration"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
@@ -526,6 +528,7 @@
         />
         <MetaGanttView
           v-else-if="activeViewType === 'gantt'"
+          :key="rowsOwnerGeneration"
           :sheet-id="workbench.activeSheetId.value"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
@@ -538,6 +541,7 @@
         />
         <MetaHierarchyView
           v-else-if="activeViewType === 'hierarchy'"
+          :key="rowsOwnerGeneration"
           :person-summaries="grid.personSummaries.value"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
@@ -3765,6 +3769,23 @@ async function onPatchCell(recordId: string, fieldId: string, value: unknown, ve
   if (resolvePatchFailureRoute(failure) === 'conflict') return
   showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
 }
+function beginAlternativeViewRowEdit(recordId: string) {
+  const writeIdentity = beginRowEdit()
+  if (!writeIdentity) return null
+  const generation = rowsOwnerGeneration.value
+  const sheetId = workbench.activeSheetId.value || undefined
+  const viewId = workbench.activeViewId.value || undefined
+  const isCurrent = () => workbenchAlive
+    && generation === rowsOwnerGeneration.value
+    && grid.isWriteIdentityCurrent(writeIdentity)
+    && (workbench.activeSheetId.value || undefined) === sheetId
+    && (workbench.activeViewId.value || undefined) === viewId
+  const isCurrentRefresh = () => isCurrent()
+    && selectedRecordId.value === recordId
+    && !grid.rows.value.some((row) => row.id === recordId)
+  return { sheetId, viewId, isCurrent, isCurrentRefresh }
+}
+
 async function onTimelinePatchDates(payload: {
   recordId: string
   version: number
@@ -3773,22 +3794,28 @@ async function onTimelinePatchDates(payload: {
   startValue: string
   endValue: string
 }) {
+  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
     await workbench.client.patchRecords({
-      sheetId: workbench.activeSheetId.value || undefined,
-      viewId: workbench.activeViewId.value || undefined,
+      sheetId: edit.sheetId,
+      viewId: edit.viewId,
       changes: [
         { recordId: payload.recordId, fieldId: payload.startFieldId, value: payload.startValue, expectedVersion: payload.version },
         { recordId: payload.recordId, fieldId: payload.endFieldId, value: payload.endValue, expectedVersion: payload.version },
       ],
     })
+    if (!edit.isCurrent()) return
     await grid.loadViewData(grid.page.value.offset)
+    if (!edit.isCurrent()) return
     if (selectedRecordId.value === payload.recordId) {
-      await resolveDeepLink(payload.recordId)
+      await resolveDeepLink(payload.recordId, { isCurrentRefresh: edit.isCurrentRefresh })
+      if (!edit.isCurrent()) return
     }
     showSuccess(wb('toast.datesUpdated', isZh.value))
   } catch (error: any) {
+    if (!edit.isCurrent()) return
     showError(error?.message ?? wb('toast.timelineDatesUpdateFailed', isZh.value))
   }
 }
@@ -3798,11 +3825,13 @@ async function onHierarchyReparentRecord(payload: {
   parentFieldId: string
   parentRecordId: string | null
 }) {
+  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
     await workbench.client.patchRecords({
-      sheetId: workbench.activeSheetId.value || undefined,
-      viewId: workbench.activeViewId.value || undefined,
+      sheetId: edit.sheetId,
+      viewId: edit.viewId,
       changes: [
         {
           recordId: payload.recordId,
@@ -3812,12 +3841,16 @@ async function onHierarchyReparentRecord(payload: {
         },
       ],
     })
+    if (!edit.isCurrent()) return
     await grid.loadViewData(grid.page.value.offset)
+    if (!edit.isCurrent()) return
     if (selectedRecordId.value === payload.recordId) {
-      await resolveDeepLink(payload.recordId)
+      await resolveDeepLink(payload.recordId, { isCurrentRefresh: edit.isCurrentRefresh })
+      if (!edit.isCurrent()) return
     }
     showSuccess(wb('toast.hierarchyUpdated', isZh.value))
   } catch (error: any) {
+    if (!edit.isCurrent()) return
     showError(error?.message ?? wb('toast.hierarchyParentUpdateFailed', isZh.value))
   }
 }
@@ -7405,7 +7438,7 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 
 // --- Deep-link record fetch (when record not in current page) ---
 
-// Resolving a deep link opens the inspector. A conflict reload must not use this path.
+// Resolving a deep link opens the inspector. A same-record data-only refresh leaves its open and comment state alone.
 async function resolveDeepLink(recordId: string, options?: {
   openComments?: boolean
   highlightCommentId?: string | null
@@ -7413,6 +7446,7 @@ async function resolveDeepLink(recordId: string, options?: {
   targetFieldId?: string | null
   isCurrentEvidence?: () => boolean
   isCurrentNotification?: () => boolean
+  isCurrentRefresh?: () => boolean
 }) {
   if (recordViewDenied.value) return
   const denialGeneration = inspectorDenialGeneration
@@ -7420,25 +7454,27 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, isCurrentNotification, ...recordOptions } = options ?? {}
+  const { isCurrentEvidence, isCurrentNotification, isCurrentRefresh, ...recordOptions } = options ?? {}
   const isCurrent = isCurrentNotification ?? isCurrentEvidence
   if (isCurrent?.() === false) return
   const selectOpts = { ...recordOptions, open: true, fromNotification: !!isCurrentNotification }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
   if (inPage) {
-    await selectRecord(recordId, selectOpts)
+    if (!isCurrentRefresh) await selectRecord(recordId, selectOpts)
     return
   }
   // Fetch from server
   try {
+    if (isCurrentRefresh?.() === false) return
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrent?.() === false) return
+    if (isCurrent?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
+    if (isCurrentRefresh && deepLinkedRecord.value?.id === recordId && deepLinkedRecord.value.version > ctx.record.version) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
     const moves = recordId !== selectedRecordId.value
@@ -7465,12 +7501,13 @@ async function resolveDeepLink(recordId: string, options?: {
     deepLinkedRecordFieldPermissions.value = ctx.fieldPermissions ?? {}
     deepLinkedRecordViewPermissions.value = ctx.viewPermissions ?? {}
     deepLinkedRecordRowActions.value = ctx.rowActions ?? null
+    if (isCurrentRefresh) return
     // The focus comes back as soon as the drawer shows the record, not after its comments load.
     const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
     void restoreDrawerFocus?.()
     await selected
   } catch {
-    if (isCurrent?.() === false) return
+    if (isCurrent?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
