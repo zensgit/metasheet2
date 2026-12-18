@@ -16,6 +16,10 @@
  * therefore exactly the population such a caller can already assign to.
  */
 
+import { ELEARNING_ASSIGNEE_PINYIN_ENABLED, isElearningFlagEnabled } from '../elearning/feature-flags'
+import { directoryPinyinKey, matchesDirectoryPinyin } from './directory-pinyin'
+import { elearningManagedUsersCtes } from './elearning-admin-access'
+
 export const ELEARNING_ASSIGNEE_SEARCH_DEFAULT_LIMIT = 20
 export const ELEARNING_ASSIGNEE_SEARCH_MAX_LIMIT = 50
 export const ELEARNING_ASSIGNEE_SEARCH_MAX_QUERY_LENGTH = 100
@@ -95,41 +99,74 @@ export async function searchElearningAssignees(
   db: ElearningAssigneeDirectoryDb,
   input: SearchElearningAssigneesInput,
 ): Promise<ElearningAssigneeSearchResult> {
+  return db.transaction(tx => queryElearningAssignees(tx, input, null))
+}
+
+export async function queryElearningAssignees(
+  tx: ElearningAssigneeDirectoryQueryable,
+  input: SearchElearningAssigneesInput,
+  scopedActorId: string | null,
+): Promise<ElearningAssigneeSearchResult> {
   const term = input.query.trim()
   const pattern = `%${escapeElearningAssigneeLikeTerm(term)}%`
   const limit = clampElearningAssigneeLimit(input.limit)
-  const rows = await db.transaction(async (tx) => {
-    const result = await tx.query(
-      `/* elearning-assignee-directory:search */
-       SELECT platform_user.id, platform_user.name,
-              CASE WHEN lower(COALESCE(platform_user.email, '')) LIKE ANY($5::text[])
-                   THEN NULL ELSE platform_user.email END AS email
-       FROM users platform_user
-       JOIN user_orgs membership
-         ON membership.user_id = platform_user.id
-        AND membership.org_id = $1
-        AND membership.is_active = TRUE
-       WHERE platform_user.is_active = TRUE
-         AND (
-           $2::text = ''
-           OR COALESCE(platform_user.name, '') ILIKE $3 ESCAPE '\\'
-           OR (
-             COALESCE(platform_user.email, '') ILIKE $3 ESCAPE '\\'
-             AND NOT lower(COALESCE(platform_user.email, '')) LIKE ANY($5::text[])
-           )
+  const key = isElearningFlagEnabled(ELEARNING_ASSIGNEE_PINYIN_ENABLED) ? directoryPinyinKey(term) : null
+  const params: unknown[] = [input.orgId, term, pattern]
+  if (!key) params.push(limit)
+  params.push(PLACEHOLDER_EMAIL_LIKE_PATTERNS)
+  const placeholderParam = '$' + params.length
+  if (scopedActorId !== null) params.push(scopedActorId)
+  const scope = scopedActorId === null ? '' : elearningManagedUsersCtes(key ? '$5' : '$6')
+  const email = key ? "btrim(COALESCE(platform_user.email, ''))" : "COALESCE(platform_user.email, '')"
+  const placeholder = `lower(${email}) LIKE ANY(${placeholderParam}::text[])`
+  const literal = `(
+         $2::text = ''
+         OR COALESCE(platform_user.name, '') ILIKE $3 ESCAPE '\\'
+         OR (
+           COALESCE(platform_user.email, '') ILIKE $3 ESCAPE '\\'
+           AND NOT ${placeholder}
          )
-       ORDER BY COALESCE(NULLIF(platform_user.name, ''), platform_user.email, platform_user.id) ASC,
-                platform_user.id ASC
-       LIMIT $4`,
-      [input.orgId, term, pattern, limit, PLACEHOLDER_EMAIL_LIKE_PATTERNS],
-    )
-    return result.rows
-  })
-  const items: ElearningAssigneeCandidate[] = []
-  for (const row of rows) {
-    const id = optionalText(row.id)
-    if (!id) continue
-    items.push({ id, name: optionalText(row.name), email: visibleEmail(row.email) })
+       )`
+  const sql = `/* elearning-assignee-directory:search */
+     ${scope}
+     SELECT platform_user.id, platform_user.name,
+            CASE WHEN ${placeholder}
+                 THEN NULL ELSE platform_user.email END AS email
+            ${key ? `, ${literal} AS literal_match` : ''}
+     FROM users platform_user
+     JOIN user_orgs membership
+       ON membership.user_id = platform_user.id
+      AND membership.org_id = $1
+      AND membership.is_active = TRUE
+     WHERE platform_user.is_active = TRUE
+       ${scopedActorId === null ? '' : 'AND platform_user.id IN (SELECT user_id FROM managed_users)'}
+       AND ${key ? `(${literal} OR octet_length(platform_user.name) > char_length(platform_user.name))` : literal}
+     ORDER BY COALESCE(NULLIF(platform_user.name, ''), platform_user.email, platform_user.id) ASC,
+              platform_user.id ASC`
+  if (!key) {
+    const { rows } = await tx.query(`${sql} LIMIT $4`, params)
+    return { items: rows.map(readAssignee).filter((item): item is ElearningAssigneeCandidate => item !== null) }
   }
+
+  // Keep both literal and phonetic hits in the existing directory order. A late
+  // match must survive even when earlier authorized candidates fill a fetch.
+  await tx.query(`DECLARE elearning_assignee_search NO SCROLL CURSOR FOR ${sql}`, params)
+  const items: ElearningAssigneeCandidate[] = []
+  while (items.length < limit) {
+    const { rows } = await tx.query('FETCH FORWARD 256 FROM elearning_assignee_search')
+    for (const row of rows) {
+      if (row.literal_match !== true && !(typeof row.name === 'string' && matchesDirectoryPinyin(row.name, key, true))) continue
+      const item = readAssignee(row)
+      if (item) items.push(item)
+      if (items.length === limit) break
+    }
+    if (rows.length < 256) break
+  }
+  await tx.query('CLOSE elearning_assignee_search')
   return { items }
+}
+
+function readAssignee(row: Record<string, unknown>): ElearningAssigneeCandidate | null {
+  const id = optionalText(row.id)
+  return id ? { id, name: optionalText(row.name), email: visibleEmail(row.email) } : null
 }

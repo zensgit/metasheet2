@@ -1,3 +1,4 @@
+import { isAssignmentResultsStorageId } from './assignment-results-identity-protection'
 /**
  * Shared sheet capability resolution — used by both REST routes and Yjs bridge.
  *
@@ -275,6 +276,9 @@ export async function resolveSheetCapabilitiesForUser(
    *  `stock-prep:admin` holder there keeps the resolved canManageViews; canManageFields is false for every non-admin). */
   stockPrepProjectSheetSchemaClamped?: true
 }> {
+  if (isAssignmentResultsStorageId(sheetId)) {
+    return { capabilities: deriveCapabilities([], false), isAdminRole: false, permissions: [] }
+  }
   const isAdminRole = await isAdmin(userId)
   const permissions = await listUserPermissions(userId)
   const baseCapabilities = deriveCapabilities(permissions, isAdminRole)
