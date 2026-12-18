@@ -5,6 +5,7 @@ param(
   [string]$EnvFile = '',
   [string]$MigrationPlan = '',
   [switch]$PlanMigrations,
+  [switch]$NoYidaPush,
   [string]$ApiBase = 'http://127.0.0.1/api',
   [string]$BaseUrl = 'http://127.0.0.1',
   [string]$CheckNginx = '1',
@@ -1113,6 +1114,7 @@ $noDepsOverlayTransaction = $null
 $noDepsOverlayStarted = $false
 $preserveRollbackRoot = $false
 $migrationStarted = $false
+$yidaChange = $null
 $restartAttempted = $false
 $ledgerBefore = $null
 $installedBackend = Test-Path -LiteralPath (Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js') -PathType Leaf
@@ -1129,8 +1131,24 @@ try {
 
   Require-Command -Name 'node'
   $stagedStartScript = Join-Path $packageRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
-  if ($RunMigrations -ne '0') {
+  # The staged package owns the installation profile, including when an
+  # earlier launcher is applying this archive to an existing installation.
+  $metadata = Get-Content -LiteralPath (Join-Path $packageRoot 'PACKAGE-METADATA.json') -Raw | ConvertFrom-Json
+  $manageYida = $metadata.windowsYidaPush -is [bool] -and $metadata.windowsYidaPush
+  $yidaStart = @{}
+  if ($manageYida) {
+    $yidaStart.YidaActivation = if ($installedBackend) { 'upgrade' } else { 'new' }
+  }
+  if ($NoYidaPush -and !$manageYida) { throw 'This package does not support -NoYidaPush' }
+  if ($RunMigrations -ne '0' -or $manageYida) {
     & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig
+  }
+  if ($manageYida) {
+    $yidaTool = Join-Path $packageRoot 'scripts\ops\multitable-onprem-yida.mjs'
+    $yidaValue = if ($NoYidaPush) { 'false' } else { 'true' }
+    $null = node $yidaTool check $resolvedRoot $resolvedEnvFile $envHash $yidaValue
+    if ($LASTEXITCODE -ne 0) { throw 'PACKAGE_YIDA_PREFLIGHT_FAILED' }
+    Write-Info "YiDa: seven switches will be set to $yidaValue on apply"
   }
 
   if ($InstallDeps -ne '0') {
@@ -1296,7 +1314,11 @@ try {
             throw "Missing restored PM2 startup helper: $restoredStartScript"
           }
           Write-Info 'Restart restored PM2 service after package copy rollback'
-          & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
+          if ($manageYida) {
+            & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig @yidaStart
+          } else {
+            & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
+          }
           if ($LASTEXITCODE -ne 0) {
             throw 'restored pm2 startup failed'
           }
@@ -1358,6 +1380,24 @@ try {
       }
     }
 
+    if ($manageYida) {
+      if ($installedBackend) {
+        $verifiedPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid
+        if ($verifiedPid -isnot [int] -or $verifiedPid -le 0 -or ($RunMigrations -ne '0' -and $verifiedPid -ne $backendPid)) {
+          throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend changed during activation'
+        }
+        $yidaStart.ExpectedBackendPid = $verifiedPid
+      }
+      $receipt = node $yidaTool install $resolvedRoot $resolvedEnvFile $envHash $yidaValue
+      if ($LASTEXITCODE -ne 0) { throw 'PACKAGE_YIDA_APPLY_FAILED' }
+      $yidaChange = $receipt | ConvertFrom-Json
+      $envHash = $yidaChange.hash
+      if ($yidaChange.backup) { Write-Info "YiDa rollback ID: $($yidaChange.backup)" }
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: YiDa configuration did not verify'
+      }
+    }
+
     if ($RestartService -ne '0') {
       if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
         throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before restart'
@@ -1369,7 +1409,7 @@ try {
 
       Write-Info 'Start or restart PM2 service'
       $restartAttempted = $true
-      & $startScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0')
+      & $startScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0' -or $manageYida) @yidaStart
       if ($LASTEXITCODE -ne 0) {
         throw 'pm2 startup failed'
       }
@@ -1383,6 +1423,10 @@ try {
   }
   catch {
     $postApplyError = $_
+    # A restart of our own may already have produced a new PID. Recovery
+    # still checks the database and binding and must never touch a replacement.
+    $activationConflict = $postApplyError.Exception.Message -match 'PACKAGE_PM2_CONFIG_(MISMATCH|UNVERIFIED)'
+    $yidaStart.Remove('ExpectedBackendPid')
     if ($InstallDeps -ne '0') {
       $ledgerUnchanged = !$migrationStarted
       if ($migrationStarted) {
@@ -1398,16 +1442,26 @@ try {
         Write-Info "PACKAGE_MIGRATION_RECOVERY_REQUIRED: keep upgraded runtime and migrations; pre-upgrade $ledgerBefore; dependency backup suffix .mspa-backup-$transactionId"
         throw $postApplyError
       }
-
+    }
+    if ($yidaChange.backup) {
+      $restored = node $yidaTool rollback $resolvedRoot $resolvedEnvFile $envHash $yidaChange.backup
+      if ($LASTEXITCODE -ne 0) {
+        $preserveRollbackRoot = $true
+        throw "PACKAGE_YIDA_RECOVERY_REQUIRED after '$($postApplyError.Exception.Message)'"
+      }
+      $envHash = ($restored | ConvertFrom-Json).hash
+      Write-Info 'Restored the pre-start YiDa configuration'
+    }
+    if ($InstallDeps -ne '0') {
       try {
         Restore-WorkspaceNodeModules -Transaction $modulesTransaction
         Restore-PackageOverlay -Transaction $overlayTransaction
         Write-Info 'Migration ledger unchanged; restored previous package files and workspace node_modules'
-        if ($RestartService -ne '0' -and $installedBackend -and ($migrationStarted -or $restartAttempted)) {
+        if (!$activationConflict -and $RestartService -ne '0' -and $installedBackend -and ($migrationStarted -or $restartAttempted)) {
           if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
             throw 'PACKAGE_CONFIG_CHANGED: restore the confirmed app.env before restarting'
           }
-          & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0')
+          & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0' -or $manageYida) -RestoreYidaDefaults:([bool]$yidaChange.backup) @yidaStart
           if ($RunHealthcheck -ne '0' -and !(Invoke-Healthcheck -Urls @($healthUrl, $pluginsUrl) -Attempts $healthcheckAttemptsValue -DelaySec $healthcheckDelayValue)) {
             throw 'restored runtime healthcheck failed'
           }
@@ -1430,14 +1484,18 @@ try {
         $rollbackErrors += "package overlay rollback failed: $($_.Exception.Message)"
       }
 
-      if ($rollbackErrors.Count -eq 0 -and $RestartService -ne '0') {
+      if (!$activationConflict -and $rollbackErrors.Count -eq 0 -and $RestartService -ne '0') {
         try {
           $restoredStartScript = Join-Path $resolvedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
           if (-not (Test-Path -LiteralPath $restoredStartScript)) {
             throw "Missing restored PM2 startup helper: $restoredStartScript"
           }
           Write-Info 'Restart restored PM2 service after package rollback'
-          & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
+          if ($manageYida) {
+            & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig -RestoreYidaDefaults @yidaStart
+          } else {
+            & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
+          }
           if ($LASTEXITCODE -ne 0) {
             throw 'restored pm2 startup failed'
           }
