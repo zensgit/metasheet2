@@ -126,7 +126,7 @@ export function useWorkCounts(
   }
   if (!props.publicRoute) {
     try {
-      useTodoCountsRealtime({ onCountsUpdated: refresh, onTasksCountsUpdated: delayedRefresh })
+      useTodoCountsRealtime({ onCountsUpdated: refresh, onTasksCountsUpdated: delayedRefresh, onReconnected: delayedRefresh })
     } catch {
       // A socket failure should not prevent navigation or the initial REST read.
     }

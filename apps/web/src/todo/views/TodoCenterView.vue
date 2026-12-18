@@ -223,7 +223,7 @@
 // Both clear the rendered state synchronously on transition so the departing principal's list never
 // lingers for the width of the new read.
 //
-// The list refreshes on a count signal. It has no pending selection to erase.
+// The list refreshes on a count signal and after a reconnect. It has no pending selection to erase.
 // Permission or account changes invalidate the list and the socket subscription.
 // Block pushes until the auth funnel has finished writing the new session.
 //
@@ -598,9 +598,10 @@ function handleCountsUpdated(_payload: TodoCountsUpdatedPayload): void {
   void refresh()
 }
 
-// A task write sends one signal per recipient, so a bulk write is a burst. The first signal opens a
-// window of `TASKS_SIGNAL_WINDOW_MS`, the signals inside it are absorbed, and one `refresh()` runs when
-// it closes. Same length as the tasks badge's window; the badge keeps its own.
+// Task signals and reconnects share one window. A task write sends one signal per recipient, so a bulk
+// write is a burst. The first signal opens a window of `TASKS_SIGNAL_WINDOW_MS`, signals inside it are
+// absorbed, and one `refresh()` runs when it closes. Same length as the tasks badge's window; the badge
+// keeps its own.
 let taskSignalWindow: ReturnType<typeof setTimeout> | null = null
 
 function closeTaskSignalWindow(): void {
@@ -620,7 +621,7 @@ function handleTasksCountsUpdated(): void {
 
 // Isolated for the same reason `ApprovalTodoBadge.vue` isolates this call — see file-level note.
 try {
-  useTodoCountsRealtime({ onCountsUpdated: handleCountsUpdated, onTasksCountsUpdated: handleTasksCountsUpdated })
+  useTodoCountsRealtime({ onCountsUpdated: handleCountsUpdated, onTasksCountsUpdated: handleTasksCountsUpdated, onReconnected: handleTasksCountsUpdated })
 } catch {
   // No realtime refresh for this session; refresh() on mount and on auth transitions still keeps
   // the list current.

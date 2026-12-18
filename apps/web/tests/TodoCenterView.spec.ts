@@ -59,10 +59,12 @@ type CountsCallback = (payload: { count: number; sources: Record<string, string>
 
 let capturedOnCountsUpdated: CountsCallback | null = null
 let capturedOnTasksCountsUpdated: (() => void) | null = null
+let capturedOnReconnected: (() => void) | null = null
 vi.mock('../src/todo/useTodoCountsRealtime', () => ({
-  useTodoCountsRealtime: (options: { onCountsUpdated: CountsCallback; onTasksCountsUpdated?: () => void }) => {
+  useTodoCountsRealtime: (options: { onCountsUpdated: CountsCallback; onTasksCountsUpdated?: () => void; onReconnected?: () => void }) => {
     capturedOnCountsUpdated = options.onCountsUpdated
     capturedOnTasksCountsUpdated = options.onTasksCountsUpdated ?? null
+    capturedOnReconnected = options.onReconnected ?? null
     return { reconnect: vi.fn(), disconnect: vi.fn() }
   },
 }))
@@ -96,6 +98,7 @@ describe('todo center view', () => {
     getTodoItemsSpy.mockResolvedValue({ items: [], sources: {} })
     capturedOnCountsUpdated = null
     capturedOnTasksCountsUpdated = null
+    capturedOnReconnected = null
     // 判据 E tests drive `getAuthPrincipalKey()` through real storage — start clean.
     for (const key of TOKEN_KEYS) localStorage.removeItem(key)
   })
@@ -107,6 +110,7 @@ describe('todo center view', () => {
     container = null
     capturedOnCountsUpdated = null
     capturedOnTasksCountsUpdated = null
+    capturedOnReconnected = null
     vi.useRealTimers()
     for (const key of TOKEN_KEYS) localStorage.removeItem(key)
     vi.clearAllMocks()
@@ -592,6 +596,31 @@ describe('todo center view', () => {
     // never happen and the list would stay empty.
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
     expect(groupOf(root, 'approval')?.textContent).toContain('推送到达')
+  })
+
+  it('refreshes a task-only search into mixed sources after reconnect without a following event', async () => {
+    vi.useFakeTimers()
+    const oldTask = { ...rows('task', 1)[0], title: 'Needle old' }
+    const freshTask = { ...rows('task', 1)[0], id: 'task-fresh', href: '/tasks/task-fresh', title: 'Needle fresh' }
+    const approval = { ...rows('approval', 1)[0], title: 'Needle approval' }
+    getTodoItemsSpy.mockResolvedValueOnce({ items: [oldTask], sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ items: [freshTask, approval], sources: { task: 'ok', approval: 'ok' } })
+    const root = await mountView()
+    await search(root, 'needle')
+    expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+
+    capturedOnReconnected!()
+    await vi.advanceTimersByTimeAsync(499)
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushUi(8)
+
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+    expect(root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')?.value).toBe('needle')
+    expect(root.querySelector('a[href="/tasks/task-0"]')).toBeNull()
+    expect(root.querySelector('a[href="/tasks/task-fresh"]')).not.toBeNull()
+    expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-all"] span')?.textContent).toBe('2')
   })
 
   it('a push landing on the still-open socket after a CONFIRMED sign-out must not issue a new read (mirrors the badge\'s E3)', async () => {
@@ -1203,6 +1232,25 @@ describe('todo center view', () => {
       expect(quick.post).not.toHaveBeenCalled()
       expect(confirm(root)).toBeNull()
       expect(button(root).disabled).toBe(false)
+    })
+
+    it('retires an old confirmation when reconnect finds task permission revoked', async () => {
+      vi.useFakeTimers()
+      quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(confirm(root)).not.toBeNull()
+
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { approval: 'ok' } })
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(500)
+      await flushUi(10)
+
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(confirm(root)).toBeNull()
+      expect(button(root)).toBeNull()
+      expect(groupOf(root, 'task')).toBeNull()
     })
 
     it('keeps details separate and reloads personal pending even if the team is not done', async () => {
