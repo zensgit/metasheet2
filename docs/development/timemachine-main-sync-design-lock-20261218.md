@@ -16,3 +16,9 @@
 ## 验证边界
 
 仅在独立工作树运行本地合成回归、结构检查和独立审阅。保留原有数据库、APFS、归档、凭据和工作树。无外部指标采集、原生演练、staging 或部署。通过本地门槛不代表远端 CI 或实际恢复通过。上线前仍按[同一归档双场景约定](timemachine-same-archive-two-scenario-design-lock-20261010.md)重新固定源和镜像，核实复核范围及回滚条件。
+
+## 启用前单独验证的路径
+
+助手建空表时，`business-assistant-empty-table.ts` 的 `createStructure` 在插表前对新 ID 调用 `fenceWriterEntry`。归档和写围栏同时开启时，`canonical-sheet-fence.ts` 的 `assertNoActiveWriterBlock` 要求 READ COMMITTED 且必须有一条表记录。新 ID 查不到行。跟进表还会先遇到 `routes/business-assistant-follow-up.ts` 指定的 SERIALIZABLE 隔离级别。静态审阅预计两条路径都会被拒绝，未通过真实库复现。
+
+同时启用前需分别验证新建、跟进和已有表写入。禁止移除已有表保护、跳过缺行判断或降低事务隔离级别来消除冲突。本次保持开关默认关闭。
