@@ -42,6 +42,7 @@ import {
 import { isVersionConflict, patchTask } from '../services/task-patch'
 import { loadTaskPeople, resolveOrgPeople, searchOrgPeople } from '../services/task-people'
 import { createRateLimiter } from '../middleware/rate-limiter'
+import { isCreateKey } from '../services/task-create'
 import { PEOPLE_QUERY_MIN_LENGTH, parsePeopleRequest } from '../tasks/task-people-search'
 import { actorId, orgId, sendError } from './tasks-http'
 import { registerTaskListRoutes } from './tasks-lists'
@@ -216,6 +217,9 @@ export function tasksRouter(): Router | null {
         return
       }
       const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {}
+      if (body.createKey !== undefined && (
+        body.source !== undefined || body.dispatchKey !== undefined || !isCreateKey(body.createKey)
+      )) fail(422, 'INVALID_CREATE_KEY')
       // A dispatch from a multitable record adds `source` and, only with it, `dispatchKey`. Both are
       // parsed before anything is read; a body without them is created exactly as before.
       const dispatch = parseTaskSourceInput({ source: body.source, dispatchKey: body.dispatchKey })
@@ -254,6 +258,7 @@ export function tasksRouter(): Router | null {
         startTime: body.startTime,
         timeZone: body.timeZone,
         remindAt: body.remindAt,
+        ...(body.createKey !== undefined ? { createKey: body.createKey } : {}),
         ...(source ? { source, dispatchKey: dispatch.dispatchKey } : {}),
       })
       res.status(200).json(created)

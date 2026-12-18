@@ -36,10 +36,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { codeMessage, TASKS_EN, TASKS_ZH } from '../../tasks/labels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
+import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
 import { addTaskToList, createTask, type CreateTaskResult } from '../../tasks/tasksApi'
 
 const props = defineProps<{
@@ -57,6 +58,7 @@ const titleField = ref<HTMLInputElement | null>(null)
 const title = ref('')
 const retryTaskId = ref<string | null>(null)
 const retryHint = ref(false)
+const ordinaryCreateAttempt = createTaskAttempt()
 const createFailure = ref<Exclude<CreateTaskResult, { kind: 'ok' }> | null>(null)
 const createFailureText = computed(() => {
   const failure = createFailure.value
@@ -66,6 +68,7 @@ const createFailureText = computed(() => {
 })
 
 function reset(): void {
+  ordinaryCreateAttempt.reset()
   title.value = ''
   retryTaskId.value = null
   retryHint.value = false
@@ -87,7 +90,10 @@ async function submit(): Promise<void> {
     retryHint.value = false
     let taskId = retryTaskId.value
     if (taskId === null) {
-      const created = await createTask({ title: trimmedTitle })
+      const input = { title: trimmedTitle }
+      const createKey = ordinaryCreateAttempt.keyFor(input)
+      const created = await createTask({ ...input, createKey })
+      ordinaryCreateAttempt.settle(createKey, created)
       if (created.kind === 'ok') notifyTasksChanged()
       if (!isCurrent()) return false
       if (created.kind !== 'ok') {
@@ -112,6 +118,8 @@ async function submit(): Promise<void> {
     return true
   })
 }
+
+onBeforeUnmount(() => { ordinaryCreateAttempt.reset() })
 
 defineExpose({ reset })
 </script>

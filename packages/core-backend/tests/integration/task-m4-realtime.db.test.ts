@@ -355,6 +355,51 @@ describe('gate 26: touchpoints', () => {
     expect(refused.rooms).toEqual([])
   })
 
+  it('gate26|C3 create replay and rollback: one count change and created event, no residual effects, and the same key recovers', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('c3cr', stamp)
+    const c = await actor('c', stamp, orgId)
+    const a = await member('a', stamp, orgId)
+    const body = { title: '备料复核', assignees: [a], createKey: randomUUID() }
+    const first = await sendsOf(() => http('POST', '/api/tasks', c.bearer, body))
+    expect(first.result.status).toBe(200)
+    expect(first.rooms).toEqual(roomsOf(a))
+    const taskId = (first.result.body as { id: string }).id
+    const replay = await sendsOf(() => http('POST', '/api/tasks', c.bearer, body))
+    expect(replay.result.status).toBe(200)
+    expect(replay.result.body).toEqual(first.result.body)
+    expect(replay.rooms).toEqual([])
+    expect(await eventTypesOf(taskId)).toEqual(['created'])
+
+    const failedStamp = stampOf()
+    const failedOrg = orgOf('c3rb', failedStamp)
+    const failedCreator = await actor('c', failedStamp, failedOrg)
+    const failedAssignee = await member('a', failedStamp, failedOrg)
+    const failedBody = { title: '备料复核', assignees: [failedAssignee], createKey: randomUUID() }
+    const failure = await failAtCommitWhere(
+      { actor_id: failedCreator.userId, event_type: 'created' },
+      `${FAIL_PREFIX}${failedStamp}_create`,
+    )
+    try {
+      const failed = await sendsOf(() => http('POST', '/api/tasks', failedCreator.bearer, failedBody))
+      expect(failed.result.status).toBe(500)
+      expect(failed.result.text).toBe(INTERNAL_TEXT)
+      expect(failed.rooms).toEqual([])
+    } finally {
+      await failure.drop()
+    }
+    const effects = await poolManager.get().query<{ tasks: number; events: number }>(
+      `SELECT (SELECT count(*) FROM tasks WHERE org_id = $1)::int AS tasks,
+              (SELECT count(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1)::int AS events`,
+      [failedOrg],
+    )
+    expect(effects.rows[0]).toEqual({ tasks: 0, events: 0 })
+    const recovered = await sendsOf(() => http('POST', '/api/tasks', failedCreator.bearer, failedBody))
+    expect(recovered.result.status).toBe(200)
+    expect(recovered.rooms).toEqual(roomsOf(failedAssignee))
+    expect(await eventTypesOf((recovered.result.body as { id: string }).id)).toEqual(['created'])
+  })
+
   it('gate26|complete and reopen: every assignee, never the follower; a repeated complete or reopen sends nothing', async () => {
     const stamp = stampOf()
     const orgId = orgOf('cp', stamp)

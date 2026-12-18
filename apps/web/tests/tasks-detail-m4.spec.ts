@@ -2287,8 +2287,11 @@ describe('FE-8 — 422 INACTIVE_ORG_MEMBER at the task member adds and the creat
     h_.createReply.mockImplementation(() => inactive())
     const el = await mountAt('/tasks')
     await submitInto(el, 'tasks-create-title', 'tasks-create-form', 'New task')
-    const bodies = requests('POST', '/api/tasks').map(([, init]) => init?.body as string)
-    expect(bodies).toEqual(['{"title":"New task","completionMode":"all"}'])
+    const bodies = requests('POST', '/api/tasks').map(([, init]) => JSON.parse(init?.body as string) as Record<string, unknown>)
+    expect(bodies).toEqual([{
+      title: 'New task', completionMode: 'all', createKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    }])
+    expect(Object.keys(bodies[0])).toEqual(['title', 'completionMode', 'createKey'])
     expect(text(el, 'tasks-create-error')).toBe(INACTIVE)
     expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
   })

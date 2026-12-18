@@ -12,6 +12,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 
+const CREATE_KEY = /^[0-9a-f-]{36}$/
+
 const h = vi.hoisted(() => ({
   loadTasksContext: vi.fn(),
   listTasks: vi.fn(),
@@ -659,6 +661,7 @@ describe('G2-core status switch — with the all-mode row link and the create du
       dueDate: '2031-03-04',
       dueTime: '09:30',
       timeZone: 'UTC',
+      createKey: expect.stringMatching(CREATE_KEY),
     })
     expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'done')

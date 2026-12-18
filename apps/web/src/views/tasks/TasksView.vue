@@ -898,6 +898,7 @@ import {
 } from '../../tasks/tasksApi'
 import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
+import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
@@ -1058,6 +1059,7 @@ watch([newDueDate, newDueTime], () => {
   createDueError.value = null
 })
 const creating = ref(false)
+const ordinaryCreateAttempt = createTaskAttempt()
 let createSubmission = 0
 const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
@@ -1145,6 +1147,7 @@ function peopleIdentityHolds(): boolean {
   searchInput.value = ''
   activeSearch.value = ''
   resetCreatePeople()
+  ordinaryCreateAttempt.reset()
   creating.value = false
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
@@ -1562,6 +1565,7 @@ async function enterDetail(id: string): Promise<void> {
 function switchView(view: TaskView): void {
   if (view === currentView.value) return
   listPageToken += 1
+  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentView.value = view
   void loadList()
@@ -1572,6 +1576,7 @@ function switchView(view: TaskView): void {
 function switchStatus(status: TaskStatusFilter): void {
   if (status === currentStatus.value) return
   listPageToken += 1
+  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentStatus.value = status
   writeTaskStatusFilter(status)
@@ -1685,12 +1690,15 @@ async function onCreate(): Promise<void> {
     ? otherAssignees.length === 0 ? undefined : [currentUserId.value!, ...otherAssignees]
     : otherAssignees
   try {
-    const result = await createTask({
+    const input = {
       title,
       completionMode,
       ...(assignees === undefined ? {} : { assignees }),
       ...due.keys,
-    })
+    }
+    const createKey = ordinaryCreateAttempt.keyFor(input)
+    const result = await createTask({ ...input, createKey })
+    ordinaryCreateAttempt.settle(createKey, result)
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
     // its own states). A late success still notifies the badge bus because the task was created.
@@ -2635,6 +2643,7 @@ if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleSt
 
 onBeforeUnmount(() => {
   disposed = true
+  ordinaryCreateAttempt.reset()
   listGeneration += 1
   memberPeople.dispose()
   unsubscribeLists()
@@ -2714,6 +2723,7 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
+  ordinaryCreateAttempt.reset()
   createPeoplePickerOpen.value = false
   actionErrorKind.value = null
   // A navigation away invalidates whatever detail action was in flight for the PREVIOUS id — bump

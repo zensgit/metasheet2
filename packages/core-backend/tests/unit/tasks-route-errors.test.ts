@@ -149,6 +149,55 @@ describe('tasks route sendError', () => {
     expect(res.body).toEqual({ error: { code: 'INVALID_TITLE' } })
   })
 
+  it.each([
+    null,
+    '',
+    'short',
+    'k'.repeat(65),
+    'has space',
+    42,
+  ])('C3 rejects invalid createKey %j before the service', async (createKey) => {
+    const res = await request(pinned.url()).post('/api/tasks').send({ title: 't', createKey })
+    expect(res.status).toBe(422)
+    expect(res.body).toEqual({ error: { code: 'INVALID_CREATE_KEY' } })
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { source: { sheetId: 'sht_1', recordId: 'rec_1' } },
+    { dispatchKey: 'dispatch-key' },
+    { source: null },
+    { dispatchKey: null },
+  ])('C3 rejects createKey with record-dispatch fields %j', async (dispatch) => {
+    const res = await request(pinned.url()).post('/api/tasks').send({ title: 't', createKey: 'ordinary-key', ...dispatch })
+    expect(res.status).toBe(422)
+    expect(res.body).toEqual({ error: { code: 'INVALID_CREATE_KEY' } })
+    expect(createTask).not.toHaveBeenCalled()
+    expect(requireRecordReadable).not.toHaveBeenCalled()
+  })
+
+  it('C3 forwards a valid ordinary createKey without changing the other inputs', async () => {
+    createTask.mockResolvedValueOnce({ id: 'tsk_c3', version: 1 })
+    const res = await request(pinned.url()).post('/api/tasks').send({
+      title: 't', assignees: [], completionMode: 'any', createKey: '9d4c1b7e-2f3a-4c5d-8e6f-0a1b2c3d4e5f',
+    })
+    expect(res.status).toBe(200)
+    expect(createTask).toHaveBeenCalledWith({
+      orgId: 'org_route_errors',
+      creatorId: 'usr_route_errors',
+      title: 't',
+      assignees: [],
+      completionMode: 'any',
+      dueDate: undefined,
+      dueTime: undefined,
+      startDate: undefined,
+      startTime: undefined,
+      timeZone: undefined,
+      remindAt: undefined,
+      createKey: '9d4c1b7e-2f3a-4c5d-8e6f-0a1b2c3d4e5f',
+    })
+  })
+
   // M4 PR-3a S4: PATCH /api/tasks/:id goes through the same fallback.
   it.each(internalCases)('PATCH: $label is 500 { code: INTERNAL } and echoes nothing', async ({ error, secrets }) => {
     patchTask.mockRejectedValueOnce(error)

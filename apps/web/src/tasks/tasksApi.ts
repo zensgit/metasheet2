@@ -190,6 +190,8 @@ export interface CreateTaskInput {
   source?: CreateTaskSource
   /** Package 2: the dispatch's retry key, sent only with `source`. Sent only when given; never `null`. */
   dispatchKey?: string
+  /** C3: one ordinary create attempt's retry key. Never combined with source or dispatchKey. */
+  createKey?: string
 }
 
 /** The record a dispatched task comes from. `viewId` is sent only when given. */
@@ -217,6 +219,7 @@ export const CREATE_TASK_VALIDATION_CODES = [
   'INVALID_SOURCE',
   'INVALID_DISPATCH_KEY',
   'SOURCE_NOT_READABLE',
+  'INVALID_CREATE_KEY',
 ] as const
 export type CreateTaskValidationCode = (typeof CREATE_TASK_VALIDATION_CODES)[number]
 
@@ -532,6 +535,7 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
     body.source = source
   }
   if (input.dispatchKey !== undefined) body.dispatchKey = input.dispatchKey
+  if (input.createKey !== undefined) body.createKey = input.createKey
 
   let response: Response
   try {
@@ -561,6 +565,9 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   const okBody = await safeJson(response)
   if (okBody && typeof okBody === 'object' && typeof (okBody as Record<string, unknown>).id === 'string') {
     const { id, version, reused, sourceLinked } = okBody as Record<string, unknown>
+    if (input.createKey !== undefined && ((id as string).trim() === '' || !isPositiveInteger(version))) {
+      return { kind: 'error', status: response.status }
+    }
     if (version !== undefined && !isPositiveInteger(version)) return { kind: 'error', status: response.status }
     const result: { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean } = { kind: 'ok', id: id as string }
     if (version !== undefined) result.version = version as number
