@@ -1,7 +1,9 @@
 // MO-S2b E11 closed world: the known writers of bound json columns that sit outside their row's writer closure
 // (tests/org-isolation/json-writer-sites.ts). Measured in attack round 4 (2026-12-16 report, 2026-12-17 count): 272 writer
-// sites (row | file | enclosing function) across 118 rows. A reference field added in one of these writers does not
-// change the row's pinned digest, so these rows' `refs` rest on review, not on the guard — this list says exactly where.
+// sites (row | file | enclosing function) across 118 rows; 274 across 118 rows after main 89fa743e4, whose #7313 added the
+// elearning assignment-results snapshot (meta_fields.property in `provision`, meta_records.data in `writeRows`).
+// A reference field added in one of these writers does not change the row's pinned digest, so these rows' `refs` rest on
+// review, not on the guard — this list says exactly where.
 //
 // The guard compares this list with what it finds, both ways: a new writer outside its row's binding turns it red (bind it
 // in persisted-references.ts and re-read the row's refs, or — when it cannot be bound yet — add it here with the row
@@ -135,6 +137,7 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_fields.property | packages/core-backend/src/routes/univer-meta.ts | ensurePeopleSheetPreset.ensureField",
   "meta_fields.property | packages/core-backend/src/routes/univer-meta.ts | recreateFieldFromConfig",
   "meta_fields.property | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter",
+  "meta_fields.property | packages/core-backend/src/services/elearning-assignment-results-snapshot.ts | provision",
   "meta_fields.property | packages/core-backend/src/services/elearning-stats-multitable-projection.ts | ensureProjectionObjects",
   "meta_records.data | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.reconcile",
   "meta_records.data | packages/core-backend/src/multitable/auto-number-service.ts | backfillAutoNumberField",
@@ -156,6 +159,7 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_records.data | packages/core-backend/src/routes/univer-meta.ts | ensurePeopleSheetPreset",
   "meta_records.data | packages/core-backend/src/routes/univer-meta.ts | recreateFieldFromConfig",
   "meta_records.data | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter",
+  "meta_records.data | packages/core-backend/src/services/elearning-assignment-results-snapshot.ts | writeRows",
   "meta_records.data | packages/core-backend/src/services/elearning-stats-multitable-projection.ts | projectElearningStatsToMultitable",
   "meta_records_trash.data | packages/core-backend/src/multitable/exact-anchor-recovery-execute.ts | applyExactAnchorRecoveryAttempt",
   "meta_records_trash.data | packages/core-backend/src/multitable/side-door-delete-trash.ts | insertSideDoorTrashRow",
