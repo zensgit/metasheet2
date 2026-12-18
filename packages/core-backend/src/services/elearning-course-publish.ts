@@ -11,7 +11,7 @@ import {
 } from './elearning-course-lifecycle-policy'
 import { assertElearningCoursePublishReadiness } from './elearning-course-publish-readiness-policy'
 import { normalizeElearningCourseVersionItems } from './elearning-course-version-items-policy'
-import { REUSABLE_EXAM_FROM } from './elearning-reusable-exam'
+import { REUSABLE_EXAM_FROM, REUSABLE_EXAM_WINDOW } from './elearning-reusable-exam'
 import { ELEARNING_MEDIA_MIME } from './elearning-media-validation'
 import {
   ELEARNING_WATCH_POLICY_VERSION,
@@ -505,10 +505,14 @@ export async function publishElearningCourse(
       let questionCount: number
       let totalScore: number
       if ('existingExamId' in canonical) {
+        // Evaluate the deadline after acquiring both locks, even if the wait crossed the deadline.
         const selected = await tx.query(`/* elearning-publish:load-existing-exam */
-          SELECT stats.question_count, stats.total_score ${REUSABLE_EXAM_FROM}
-          WHERE e.org_id=$1 AND e.id=$2 AND e.status='published'
-          FOR SHARE OF e, p`, [canonical.orgId, examId])
+          WITH locked AS MATERIALIZED (
+            SELECT e.window_ends_at, stats.question_count, stats.total_score ${REUSABLE_EXAM_FROM}
+            WHERE e.org_id=$1 AND e.id=$2 AND e.status='published'
+            FOR SHARE OF e, p
+          )
+          SELECT e.question_count, e.total_score FROM locked e WHERE ${REUSABLE_EXAM_WINDOW}`, [canonical.orgId, examId])
         const existing = selected.rows[0]
         if (!existing) fail('exam_unavailable')
         const count = asSafeInt(existing.question_count)

@@ -1,4 +1,4 @@
-import { REUSABLE_EXAM_FROM } from './elearning-reusable-exam'
+import { REUSABLE_EXAM_FROM, REUSABLE_EXAM_WINDOW } from './elearning-reusable-exam'
 import {
   ElearningAssessmentCatalogError,
   type ElearningAssessmentCatalogDb,
@@ -241,7 +241,8 @@ export async function listElearningReusableExams(
     // A single snapshot also supplies the total on an empty or out-of-range page.
     const listed = await tx.query(`WITH candidates AS (
       SELECT e.id, e.title, stats.question_count, stats.total_score ${REUSABLE_EXAM_FROM}
-      WHERE e.org_id=$1 AND e.status='published' AND strpos(lower(e.title), lower($2)) > 0
+      WHERE e.org_id=$1 AND e.status='published' AND ${REUSABLE_EXAM_WINDOW}
+        AND strpos(lower(e.title), lower($2)) > 0
     ), page AS (SELECT * FROM candidates ORDER BY title, id LIMIT $3 OFFSET $4)
     SELECT counts.total, page.* FROM (SELECT count(*)::integer AS total FROM candidates) counts
       LEFT JOIN page ON TRUE ORDER BY page.title, page.id`, [orgId, search, pageSize, offset])

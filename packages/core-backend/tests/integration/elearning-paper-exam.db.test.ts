@@ -668,14 +668,19 @@ describe('e-learning L3 paper-bound exam rules', () => {
       const orgId = org('course-existing')
       const paper = await seedPublishedMixedPaper(db, orgId, 'course-existing')
       const title = 'Literal 20%_Mixed'
-      const selected = await publishElearningPaperExam(db, paperExamInput(orgId, paper.paperId, { title }))
+      const untimed = { title, windowStartsAt: null, windowEndsAt: null, disclosurePolicy: 'no_review' as const }
+      const selected = await publishElearningPaperExam(db, paperExamInput(orgId, paper.paperId, untimed))
       const otherPaper = await seedPublishedPaper(db, orgId, 'course-other')
       const other = await publishElearningPaperExam(
-        db, paperExamInput(orgId, otherPaper.paperId, { title: 'Literal 20XXMixed' }),
+        db, paperExamInput(orgId, otherPaper.paperId, {
+          title: 'Literal 20XXMixed',
+          windowStartsAt: new Date(Date.now() + 86_400_000).toISOString(),
+          windowEndsAt: new Date(Date.now() + 172_800_000).toISOString(),
+        }),
       )
       const foreignOrg = org('course-foreign')
       const foreignPaper = await seedPublishedPaper(db, foreignOrg, 'course-foreign')
-      const foreign = await publishElearningPaperExam(db, paperExamInput(foreignOrg, foreignPaper.paperId, { title }))
+      const foreign = await publishElearningPaperExam(db, paperExamInput(foreignOrg, foreignPaper.paperId, untimed))
 
       const visible = { examId: selected.examId, title, questionCount: 2, totalScore: 20 }
       const paging = { orgId, page: 1, pageSize: 1 }
@@ -724,6 +729,9 @@ describe('e-learning L3 paper-bound exam rules', () => {
       await expect(publishElearningCourse(db, { ...input, existingExamId: other.examId }))
         .rejects.toMatchObject({ code: 'conflict' })
 
+      await expect(publishElearningCourse(db, {
+        ...input, requestId: randomUUID(), existingExamId: other.examId,
+      })).resolves.toMatchObject({ status: 'published', examId: other.examId })
       await client.query("UPDATE elearning_exams SET status='retired' WHERE id=$1", [selected.examId])
       expect(await publishElearningCourse(db, input)).toEqual(receipt)
       await expect(publishElearningCourse(db, { ...input, requestId: randomUUID() }))
@@ -731,6 +739,33 @@ describe('e-learning L3 paper-bound exam rules', () => {
       expect(await listElearningReusableExams(db, { ...paging, q: '%_mixed' })).toEqual({
         page: 1, pageSize: 1, total: 0, items: [],
       })
+    })
+  })
+
+  it('excludes expired mixed exams from the picker and rejects direct publication before any writes', async () => {
+    await withRolledBackDb(async (client, db) => {
+      const orgId = org('expired-mixed')
+      const actorId = actor('expired-mixed')
+      const paper = await seedPublishedMixedPaper(db, orgId, 'expired-mixed')
+      const expired = await publishElearningPaperExam(db, paperExamInput(orgId, paper.paperId, {
+        windowStartsAt: new Date(Date.now() - 172_800_000).toISOString(),
+        windowEndsAt: new Date(Date.now() - 86_400_000).toISOString(),
+      }))
+      const mediaId = randomUUID()
+      await client.query(
+        `INSERT INTO elearning_media
+           (id, org_id, storage_key, mime_type, magic_mime_type, size_bytes, sha256, duration_ms, status, created_by)
+         VALUES ($1, $2, $3, 'video/mp4', 'video/mp4', 1024, $4, 60000, 'ready', $5)`,
+        [mediaId, orgId, `${orgId}/${mediaId}`, 'd'.repeat(64), actorId],
+      )
+      expect.soft(await listElearningReusableExams(db, { orgId, page: 1, pageSize: 10 })).toEqual({
+        page: 1, pageSize: 10, total: 0, items: [],
+      })
+      await expect(publishElearningCourse(db, {
+        orgId, actorId, mediaId, requestId: randomUUID(), title: 'Closed exam', existingExamId: expired.examId,
+      })).rejects.toMatchObject({ code: 'exam_unavailable' })
+      expect((await client.query('SELECT id FROM elearning_courses WHERE org_id = $1', [orgId])).rows).toEqual([])
+      expect((await client.query('SELECT id FROM elearning_course_publish_requests WHERE org_id = $1', [orgId])).rows).toEqual([])
     })
   })
 
