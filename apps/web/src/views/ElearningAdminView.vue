@@ -308,6 +308,8 @@
       @saved="updatePublishedEnrollment"
     />
 
+    <ElearningResultsExportSection v-if="resultsExportEnabled && !sessionOrgStale" :is-zh="isZh" />
+
     <ElearningPortalAdminSection v-if="contentEnabled" />
 
     <ElearningCreditAdminSection v-if="incentiveEnabled" />
@@ -364,6 +366,7 @@ import ElearningContentAdminSection from './ElearningContentAdminSection.vue'
 import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
 import ElearningPublishedExamPicker from './ElearningPublishedExamPicker.vue'
 import ElearningPortalAdminSection from './ElearningPortalAdminSection.vue'
+import ElearningResultsExportSection from './ElearningResultsExportSection.vue'
 import ElearningCreditAdminSection from './ElearningCreditAdminSection.vue'
 import ElearningPracticeAdminSection from './ElearningPracticeAdminSection.vue'
 import { isElearningPracticeReady } from '../services/elearningPractice'
@@ -436,6 +439,7 @@ const analyticsEnabled = ref(false)
 const contentEnabled = ref(false)
 const gradebookEnabled = ref(false)
 const assignmentEnabled = ref(false)
+const resultsExportEnabled = ref(false)
 const enrollmentEnabled = ref(false)
 const accessMode = ref<'assignment' | 'enrollment'>('assignment')
 const scopeBusy = ref(false)
@@ -452,6 +456,7 @@ function updatePublishedEnrollment(courseId: string, isOpen: boolean): void {
     ? sessionOrgText('Course published. Self-enrollment is open.', '课程已发布，自主报名已开放。')
     : sessionOrgText('Course published. Self-enrollment is closed.', '课程已发布，自主报名已关闭。')
 }
+
 const practiceEnabled = ref(false)
 // F11: null until GET /api/elearning/capabilities answers (and again after it fails), then the
 // deployment's MEDIA capability under the master flag.
@@ -655,6 +660,7 @@ async function ensureV01Ready(): Promise<void> {
   if (!draftSession.isCurrent()) return
   contentEnabled.value = isElearningContentReady(capabilities)
   gradebookEnabled.value = isElearningAssessmentAdminReady(capabilities)
+  resultsExportEnabled.value = capabilities.enabled && capabilities.capabilities.assignmentResultsExport === true
   assignmentEnabled.value = capabilities.enabled === true
     && capabilities.capabilities.assignment === true
   incentiveEnabled.value = capabilities.enabled === true
@@ -668,6 +674,7 @@ async function ensureV01Ready(): Promise<void> {
   mediaEnabled.value = capabilities.enabled === true && capabilities.capabilities.media === true
   if (
     !ready.value
+    && !resultsExportEnabled.value
     && !contentEnabled.value
     && !incentiveEnabled.value
     && !analyticsEnabled.value

@@ -174,7 +174,7 @@ async function loadCourseObjectByVersion(
   return courseId ? { courseId } : null
 }
 
-async function loadAssignmentOperationTarget(
+export async function loadAssignmentOperationTarget(
   tx: ElearningAdminOperationQueryable,
   input: { orgId: string; assignmentId: string; memberId?: string },
 ): Promise<{

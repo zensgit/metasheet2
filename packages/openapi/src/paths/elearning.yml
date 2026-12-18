@@ -115,7 +115,8 @@ paths:
       description: |
         Plugin route. JWT session is required by the global `/api` gate.
         Returns `{ enabled, capabilities }` with keys content, assignment,
-        assessment, incentive, analytics, media, enrollment. V0.1 readiness is enabled
+        assessment, incentive, analytics, media, enrollment, and an optional
+        assignmentResultsExport capability for managers. V0.1 readiness is enabled
         plus content/assignment/assessment/media only; incentive and analytics
         stay parked. Secondary master-off after registration is a values-free
         404 FEATURE_DISABLED (no flag names, no capabilities object).
@@ -141,6 +142,114 @@ paths:
                 error:
                   code: FEATURE_DISABLED
                   message: Feature is disabled
+
+  /api/elearning/assignment-results/cohorts:
+    get:
+      operationId: listElearningAssignmentResultCohorts
+      summary: List learning assignments whose complete roster the caller may export
+      description: |
+        Requires a live organization-bound session and learning management authority.
+        A delegated manager needs tracking access and scope over every learner.
+        A page may be empty while nextCursor points to more assignments.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: courseVersionId
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: One page of eligible assignment cohorts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningAssignmentResultCohortPage'
+        '400': { $ref: '#/components/responses/ElearningError' }
+        '401':
+          description: A live organization-bound session is required.
+        '403': { $ref: '#/components/responses/ElearningError' }
+        '404': { $ref: '#/components/responses/ElearningError' }
+        '503': { $ref: '#/components/responses/ElearningError' }
+
+  /api/elearning/assignments/{assignmentId}/result-export:
+    post:
+      operationId: exportElearningAssignmentResults
+      summary: Create or refresh the caller's private learning results sheet
+      description: |
+        Exports one row for every learner in the selected assignment. Results reflect
+        current attainment for the assigned course version. Repeating the same export
+        preserves the sheet and row identities. The caller must confirm the roster count.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - name: assignmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedMemberCount]
+              properties:
+                expectedMemberCount: { type: integer, minimum: 1, maximum: 10000 }
+      responses:
+        '200':
+          description: Private sheet identity and row change counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningAssignmentResultExport'
+        '400': { $ref: '#/components/responses/ElearningError' }
+        '401':
+          description: A live organization-bound session is required.
+        '403': { $ref: '#/components/responses/ElearningError' }
+        '404': { $ref: '#/components/responses/ElearningError' }
+        '409':
+          description: Roster changed since confirmation, or the snapshot cannot be updated safely.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [ROSTER_CHANGED, conflict] }
+        '503': { $ref: '#/components/responses/ElearningError' }
+
+  /api/elearning/assignment-results/exports/{sheetId}:
+    get:
+      operationId: getElearningAssignmentResultAnalysis
+      summary: Read the caller's private learning results sheet
+      description: |
+        Returns saved native rows after checking the caller's current authority
+        over the assignment and every stored learner.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - name: sheetId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^sht_el_res_[0-9a-f]{32}$' }
+      responses:
+        '200':
+          description: Private native analysis sheet.
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningAssignmentResultAnalysis'
+        '401':
+          description: A live organization-bound session is required.
+        '403': { $ref: '#/components/responses/ElearningError' }
+        '404': { $ref: '#/components/responses/ElearningError' }
+        '409': { $ref: '#/components/responses/ElearningError' }
+        '503': { $ref: '#/components/responses/ElearningError' }
 
   /api/elearning/admin/credit-rules:
     get:
