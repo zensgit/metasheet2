@@ -33,6 +33,7 @@ if (cmd === 'jlist') {
   console.log(JSON.stringify(apps))
 }
 else if (cmd === 'describe') process.exit(apps.length ? 0 : 1)
+else if (cmd === 'delete') fs.writeFileSync(state, '[]')
 else if (cmd === 'start' || cmd === 'restart') {
   const root = process.cwd()
   if (!process.argv.includes('--update-env')) process.exit(2)
@@ -40,6 +41,7 @@ else if (cmd === 'start' || cmd === 'restart') {
   for (const [key, value] of Object.entries(process.env)) {
     if (/^(INTEGRATION_YIDA_|DATABASE_URL$|METASHEET_ONPREM_ENV_FILE$|KEEP$|EXTRA$|PM2_HOME$|PATH$|SYSTEMROOT$|COMSPEC$)/i.test(key)) env[key] = value
   }
+  if (cmd === 'start') env.unique_id = require('node:crypto').randomUUID()
   if (fs.existsSync(state + '.mutate')) env.KEEP = 'drift'
   const pid = (apps[0]?.pid ?? 100) + 1
   fs.writeFileSync(state, JSON.stringify([{ name: 'metasheet-backend', pid, pm_id: 0,
@@ -112,7 +114,8 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
     String(server.address().port), '-StagingRoot', path.join(base, 'stage'), '-MigrationPlan', path.join(base, plan), ...extra)
   const writeback = 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED'
   const reconcile = 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED'
-  const otherSettings = () => Object.fromEntries(Object.entries(runtime()).filter(([key]) => !YIDA_PUSH_FLAGS.includes(key)))
+  const otherSettings = () => Object.fromEntries(Object.entries(runtime()).filter(([key]) =>
+    key !== 'unique_id' && !YIDA_PUSH_FLAGS.includes(key)))
   const verify = value => {
     const config = parseEnvText(fs.readFileSync(file, 'utf8'))
     const running = runtime()
@@ -147,6 +150,15 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
   const enabled = fs.readFileSync(file, 'utf8')
   assert.ok(enabled.startsWith(original))
   const bound = fs.readFileSync(state, 'utf8')
+  const conflict = JSON.parse(bound)
+  conflict[0].pm2_env.KEEP = 'inconsistent'
+  const conflictingState = JSON.stringify(conflict)
+  fs.writeFileSync(state, conflictingState)
+  for (const args of [['-DryRun'], []]) {
+    await assert.rejects(undo(...args), /PACKAGE_PM2_CONFIG_MISMATCH/)
+    assert.equal(fs.readFileSync(file, 'utf8'), enabled)
+    assert.equal(fs.readFileSync(state, 'utf8'), conflictingState)
+  }
   const drift = JSON.parse(bound)
   drift[0].pm2_env.env.METASHEET_ONPREM_ENV_FILE = other
   drift[0].pm2_env.METASHEET_ONPREM_ENV_FILE = other
@@ -158,13 +170,23 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
   fs.writeFileSync(state, bound)
   await undo('-DryRun')
   assert.equal(fs.readFileSync(file, 'utf8'), enabled)
+  const initialId = runtime().unique_id
   await undo()
+  assert.equal(runtime().unique_id, initialId)
   assert.deepEqual(otherSettings(), baseline)
   assert.equal(fs.readFileSync(file, 'utf8'), original)
   for (const key of YIDA_PUSH_FLAGS) assert.equal(runtime()[key], 'false')
+  // PM2 generates a fresh unique_id only when the old definition is retired.
+  const legacy = JSON.parse(fs.readFileSync(state))
+  for (const view of [legacy[0].pm2_env, legacy[0].pm2_env.env]) {
+    view.METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED = 'false'
+  }
+  fs.writeFileSync(state, JSON.stringify(legacy))
   await deploy('second', '-PlanMigrations')
   assert.equal(fs.readFileSync(file, 'utf8'), original)
   await deploy('second')
+  assert.notEqual(runtime().unique_id, initialId)
+  assert.equal(runtime().METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED, undefined)
   assert.deepEqual(otherSettings(), baseline)
   verify('true')
   // A previously enabled independent switch must also survive an explicit off.

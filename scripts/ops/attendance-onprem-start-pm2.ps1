@@ -450,7 +450,7 @@ function Get-VerifiedPm2Target {
 # PM2 merges the entire CLI environment on --update-env. Only the running
 # application's own settings may be used as the base for a YiDa activation.
 function Get-Pm2PreservedSettings {
-  param([object]$App)
+  param([object]$App, [switch]$Recreate)
 
   $application = $App.pm2_env.env
   if ($null -eq $application -or [string]::IsNullOrWhiteSpace($application.PM2_HOME) -or
@@ -469,6 +469,12 @@ function Get-Pm2PreservedSettings {
     $top = $App.pm2_env.PSObject.Properties[$name]
     if ($null -ne $top -and ($top.Value -isnot [string] -or $top.Value -cne $property.Value)) {
       throw "PACKAGE_PM2_CONFIG_MISMATCH: PM2 views disagree on $name"
+    }
+    # PM2 God.prepare generates a new UUID when delete/start replaces the
+    # definition. Never replay that ID. Ordinary restarts still compare it.
+    if ($Recreate -and $name -ceq 'unique_id' -and
+        $property.Value -cmatch '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') {
+      continue
     }
     $settings[$name] = $property.Value
   }
@@ -523,7 +529,7 @@ function Invoke-YidaActivation {
 }
 
 function Assert-Pm2UpgradeConfiguration {
-  param([switch]$RequireOnline, [switch]$BeforeActivation, [hashtable]$Preserved)
+  param([switch]$RequireOnline, [switch]$BeforeActivation, [hashtable]$Preserved, [switch]$Recreate)
 
   $app = Get-VerifiedPm2Target
   if ($BeforeActivation -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
@@ -571,8 +577,13 @@ function Assert-Pm2UpgradeConfiguration {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
   }
   if ($BeforeActivation) { return $app }
+  # Rollback preview and apply share this read-only check. Reject conflicting
+  # PM2 views before restoring the file, while the switches still match it.
+  if ($VerifyUpgradeConfig -and $RequireOnline) {
+    $null = Get-Pm2PreservedSettings -App $app
+  }
   if ($null -ne $Preserved) {
-    $actual = Get-Pm2PreservedSettings -App $app
+    $actual = Get-Pm2PreservedSettings -App $app -Recreate:$Recreate
     if ($actual.Count -ne $Preserved.Count) {
       throw 'PACKAGE_PM2_CONFIG_MISMATCH: the set of application settings changed during activation'
     }
@@ -680,9 +691,10 @@ $existingApp = if ($YidaActivation) {
 }
 
 $preservedSettings = $null
+$retire = $false
 if ($YidaActivation -and $null -ne $existingApp) {
-  $preservedSettings = Get-Pm2PreservedSettings -App $existingApp
   $retire = Test-Pm2AppHasRetiredSensitiveEnvKey -App $existingApp -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys
+  $preservedSettings = Get-Pm2PreservedSettings -App $existingApp -Recreate:$retire
   Invoke-YidaActivation -Preserved $preservedSettings -Recreate:$retire
 }
 elseif ($null -ne $existingApp) {
@@ -736,7 +748,9 @@ else {
   }
 }
 
-if ($VerifyStartedConfig -or $YidaActivation) { Assert-Pm2UpgradeConfiguration -RequireOnline -Preserved $preservedSettings }
+if ($VerifyStartedConfig -or $YidaActivation) {
+  Assert-Pm2UpgradeConfiguration -RequireOnline -Preserved $preservedSettings -Recreate:$retire
+}
 if ($ExpectedEnvHash -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
   throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during PM2 verification'
 }
