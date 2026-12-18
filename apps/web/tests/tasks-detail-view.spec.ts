@@ -13,8 +13,10 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
  */
 
 const h_ = vi.hoisted(() => ({
+  isZh: { value: true },
   loadTasksContext: vi.fn(),
   getTask: vi.fn(),
+  listTaskActivity: vi.fn(),
   listTasks: vi.fn(),
   createTask: vi.fn(),
   completeTask: vi.fn(),
@@ -72,6 +74,10 @@ vi.mock('../src/tasks/tasksApi', () => ({
   listUserGroupItems: h_.listUserGroupItems,
 }))
 
+vi.mock('../src/tasks/taskActivityApi', () => ({
+  listTaskActivity: h_.listTaskActivity,
+}))
+
 vi.mock('../src/tasks/tasksBadgeBus', () => ({
   notifyTasksChanged: h_.notifyTasksChanged,
 }))
@@ -90,7 +96,7 @@ vi.mock('../src/composables/useAuth', () => ({
 vi.mock('../src/composables/useLocale', () => ({
   useLocale: () => ({
     locale: ref('zh-CN'),
-    isZh: ref(true),
+    isZh: h_.isZh,
     setLocale: vi.fn(),
   }),
 }))
@@ -195,8 +201,11 @@ function pinViewerTimeZone(timeZone: string) {
 }
 
 beforeEach(() => {
+  h_.isZh.value = true
+  window.localStorage.removeItem('auth_token')
   h_.loadTasksContext.mockReset().mockResolvedValue({ state: 'ready', orgId: 'org1' })
   h_.getTask.mockReset().mockResolvedValue({ kind: 'ok', task: taskDetail() })
+  h_.listTaskActivity.mockReset().mockResolvedValue({ kind: 'ok', items: [], nextCursor: null })
   h_.listTasks.mockReset().mockResolvedValue({ kind: 'ok', items: [] })
   h_.createTask.mockReset()
   h_.completeTask.mockReset()
@@ -227,6 +236,7 @@ afterEach(() => {
   app = null
   container = null
   router = null
+  window.localStorage.removeItem('auth_token')
 })
 
 describe('TasksView detail — render states', () => {
@@ -1344,5 +1354,177 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeNull()
     expect(shown(el, 'tasks-detail-reopen-all-button')).toBeTruthy()
     expect(h_.reopenTask).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('TasksView detail — on-demand activity (C6)', () => {
+  const created = { eventType: 'created' as const, occurredAt: '2026-12-18T00:00:00.123456Z', actorName: '备料员' }
+  const commented = { eventType: 'commented' as const, occurredAt: '2026-12-18T00:00:00.123455Z', actorName: null }
+
+  function toggle(el: HTMLElement): HTMLButtonElement {
+    return shown(el, 'tasks-detail-activity-toggle') as HTMLButtonElement
+  }
+
+  function rows(el: HTMLElement): NodeListOf<HTMLElement> {
+    return el.querySelectorAll('[data-testid="tasks-detail-activity-event"]')
+  }
+
+  it('loads on first expansion with accessible state, shows empty, clears on collapse and reloads on reopen', async () => {
+    const pending = deferred<unknown>()
+    h_.listTaskActivity.mockReturnValue(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    expect(h_.listTaskActivity).not.toHaveBeenCalled()
+    expect(toggle(el).getAttribute('aria-expanded')).toBe('false')
+    expect(toggle(el).getAttribute('aria-controls')).toBe('tasks-detail-activity-panel')
+
+    toggle(el).click()
+    await flush()
+    expect(toggle(el).getAttribute('aria-expanded')).toBe('true')
+    expect(shown(el, 'tasks-detail-activity-loading')?.getAttribute('role')).toBe('status')
+    expect(shown(el, 'tasks-detail-activity-panel')?.getAttribute('aria-busy')).toBe('true')
+    expect(h_.listTaskActivity).toHaveBeenCalledWith('t1', { limit: 20 })
+
+    pending.resolve({ kind: 'ok', items: [], nextCursor: null })
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-empty')).toBeTruthy()
+    expect(shown(el, 'tasks-detail-activity-panel')?.getAttribute('aria-busy')).toBe('false')
+
+    toggle(el).click()
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-panel')).toBeNull()
+    toggle(el).click()
+    await flush()
+    expect(h_.listTaskActivity).toHaveBeenCalledTimes(2)
+    expect(shown(el, 'tasks-detail-activity-empty')).toBeTruthy()
+  })
+
+  it('offers first-page error retry and renders safe actor, type and timestamp content', async () => {
+    h_.listTaskActivity.mockResolvedValueOnce({ kind: 'error', status: 500 })
+      .mockResolvedValueOnce({ kind: 'ok', items: [created], nextCursor: null })
+    const el = await mountAt('/tasks/t1')
+    toggle(el).click()
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-error')?.getAttribute('role')).toBe('alert')
+
+    ;(shown(el, 'tasks-detail-activity-retry') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(el)).toHaveLength(1)
+    expect(shown(el, 'tasks-detail-activity-event-actor')?.textContent).toBe('备料员')
+    expect(shown(el, 'tasks-detail-activity-event-type')?.textContent).toBe('创建了任务')
+    expect(shown(el, 'tasks-detail-activity-event-time')?.getAttribute('datetime')).toBe(created.occurredAt)
+    expect(shown(el, 'tasks-detail-activity-more')).toBeNull()
+  })
+
+  it('keeps loaded rows on transient next-page failure and retries the same cursor', async () => {
+    const second = deferred<unknown>()
+    h_.listTaskActivity.mockResolvedValueOnce({ kind: 'ok', items: [created], nextCursor: 'cursor-1' })
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce({ kind: 'ok', items: [commented], nextCursor: null })
+    const el = await mountAt('/tasks/t1')
+    toggle(el).click()
+    await flush()
+    const more = shown(el, 'tasks-detail-activity-more') as HTMLButtonElement
+    more.click()
+    await flush()
+    expect(more.disabled).toBe(true)
+    expect(h_.listTaskActivity).toHaveBeenNthCalledWith(2, 't1', { limit: 20, cursor: 'cursor-1' })
+
+    second.resolve({ kind: 'error', status: 0 })
+    await flush()
+    expect(rows(el)).toHaveLength(1)
+    expect(shown(el, 'tasks-detail-activity-more-error')).toBeTruthy()
+    expect((shown(el, 'tasks-detail-activity-more') as HTMLButtonElement).disabled).toBe(false)
+
+    ;(shown(el, 'tasks-detail-activity-more') as HTMLButtonElement).click()
+    await flush()
+    expect(h_.listTaskActivity).toHaveBeenNthCalledWith(3, 't1', { limit: 20, cursor: 'cursor-1' })
+    expect(rows(el)).toHaveLength(2)
+    expect(shown(el, 'tasks-detail-activity-more-error')).toBeNull()
+    expect(shown(el, 'tasks-detail-activity-more')).toBeNull()
+    expect(el.querySelectorAll('[data-testid="tasks-detail-activity-event-actor"]')[1].textContent).toBe('未知成员')
+  })
+
+  it('clears already loaded rows on next-page denial', async () => {
+    h_.listTaskActivity.mockResolvedValueOnce({ kind: 'ok', items: [created], nextCursor: 'cursor-1' })
+      .mockResolvedValueOnce({ kind: 'denied' })
+    const el = await mountAt('/tasks/t1')
+    toggle(el).click()
+    await flush()
+    ;(shown(el, 'tasks-detail-activity-more') as HTMLButtonElement).click()
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-denied')).toBeTruthy()
+    expect(rows(el)).toHaveLength(0)
+    expect(shown(el, 'tasks-detail-activity-more')).toBeNull()
+  })
+
+  it('ignores a response from a collapsed panel and from the previous task id', async () => {
+    const first = deferred<unknown>()
+    h_.getTask.mockImplementation(async (id: string) => ({ kind: 'ok', task: taskDetail({ id }) }))
+    h_.listTaskActivity.mockReturnValueOnce(first.promise)
+    const el = await mountAt('/tasks/t1')
+    toggle(el).click()
+    await flush()
+
+    toggle(el).click()
+    await flush()
+    first.resolve({ kind: 'ok', items: [created], nextCursor: null })
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-panel')).toBeNull()
+
+    const second = deferred<unknown>()
+    h_.listTaskActivity.mockReturnValueOnce(second.promise)
+    toggle(el).click()
+    await flush()
+    await router!.push('/tasks/t2')
+    await flush()
+    second.resolve({ kind: 'ok', items: [created], nextCursor: null })
+    await flush()
+    expect(toggle(el).getAttribute('aria-expanded')).toBe('false')
+    expect(rows(el)).toHaveLength(0)
+
+    h_.listTaskActivity.mockResolvedValueOnce({ kind: 'ok', items: [commented], nextCursor: null })
+    toggle(el).click()
+    await flush()
+    expect(h_.listTaskActivity).toHaveBeenLastCalledWith('t2', { limit: 20 })
+    expect(rows(el)).toHaveLength(1)
+    expect(shown(el, 'tasks-detail-activity-event-type')?.textContent).toBe('发表了评论')
+  })
+
+  it('clears on organization/session change and ignores late responses after unmount', async () => {
+    const token = (orgId: string) => {
+      const payload = Buffer.from(JSON.stringify({ sub: 'viewer', userId: 'viewer', tenantId: orgId })).toString('base64url')
+      return `e30.${payload}.signature`
+    }
+    window.localStorage.setItem('auth_token', token('org1'))
+    const pending = deferred<unknown>()
+    h_.listTaskActivity.mockResolvedValueOnce({ kind: 'ok', items: [created], nextCursor: null })
+      .mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    toggle(el).click()
+    await flush()
+    expect(rows(el)).toHaveLength(1)
+
+    window.localStorage.setItem('auth_token', token('org2'))
+    window.dispatchEvent(new Event('storage'))
+    await flush()
+    expect(toggle(el).getAttribute('aria-expanded')).toBe('false')
+    expect(rows(el)).toHaveLength(0)
+
+    toggle(el).click()
+    await flush()
+    app?.unmount()
+    pending.resolve({ kind: 'ok', items: [created], nextCursor: null })
+    await flush()
+    expect(h_.listTaskActivity).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the local English activity translations', async () => {
+    h_.isZh.value = false
+    const el = await mountAt('/tasks/t1')
+    expect(toggle(el).textContent).toBe('View task activity')
+    toggle(el).click()
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-empty')?.textContent).toBe('No task activity yet.')
   })
 })

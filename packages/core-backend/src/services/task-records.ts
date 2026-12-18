@@ -92,7 +92,7 @@ const taskReadLogger = new Logger('TaskReadSnapshot')
 
 /** Keep the rows and total of a task page on one database snapshot. */
 export function withTaskReadSnapshot<T>(
-  operation: TaskListPageOperation | 'tasks.page',
+  operation: TaskListPageOperation | 'tasks.page' | 'tasks.events',
   read: (db: Db) => Promise<T>,
 ): Promise<T> {
   return transaction(async (db) => {
