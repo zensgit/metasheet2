@@ -1487,6 +1487,63 @@ async function openGroups() {
   expect(root.querySelector('dialog input[type=tel]')).toBeNull()
 }
 
+it('keeps the selected scope identity readable for duplicate names after swaps and row removal', async () => {
+  const second = groupSettings.departments[1].id
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({
+    ...groupSettings,
+    roles: groupSettings.roles.map(role => ({ ...role, name: '质检员' })),
+    groups: [{
+      owner: { kind: 'department', id: deptId },
+      viewers: [{ kind: 'department', id: second, level: 'hidden' }, { kind: 'role', id: 'lead', members: ['a'], level: 'full' }],
+      other: 'hidden',
+    }],
+  }))
+  await openGroups()
+  function descriptions() {
+    return Array.from(root.querySelectorAll('.scope select[aria-describedby]')).map(el => {
+      const id = el.getAttribute('aria-describedby')
+      const nodes = root.querySelectorAll(`[id="${id}"]`)
+      expect(nodes).toHaveLength(1)
+      expect(nodes[0].closest('.scope')).toBe(el.closest('.scope'))
+      return nodes[0].textContent?.trim()
+    })
+  }
+  expect(descriptions()).toEqual([`制造部（${deptId}）`, `制造部（${second}）`, '质检员（lead）'])
+  await select('名片部门', second)
+  await select('查看部门', deptId)
+  expect(descriptions()).toEqual([`制造部（${second}）`, `制造部（${deptId}）`, '质检员（lead）'])
+  button('移除此范围').click()
+  await nextTick()
+  await select('查看角色', 'quality')
+  expect(descriptions()).toEqual([`制造部（${second}）`, '质检员（quality）'])
+  await select('查看范围', 'manager')
+  expect(descriptions()).toEqual([`制造部（${second}）`])
+  expect(root.querySelector('dialog')?.textContent).not.toContain('质检员（quality）')
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('omits scope identity for missing or unique selections and describes unnamed departments', async () => {
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({
+    ...groupSettings,
+    departments: [{ id: deptId, name: null }],
+    groups: [{
+      owner: { kind: 'department', id: 'gone' },
+      viewers: [{ kind: 'role', id: 'lead', members: ['a'], level: 'full' }],
+      other: 'hidden',
+    }],
+  }))
+  await openGroups()
+  expect(button('预览影响').disabled).toBe(true)
+  expect(root.querySelector('.scope [aria-describedby]')).toBeNull()
+  await select('名片部门', deptId)
+  expect(root.querySelector('.scope-identity')?.textContent?.trim()).toBe(`未填写名称（${deptId}）`)
+  expect(button('预览影响').disabled).toBe(false)
+  await select('名片范围', 'role')
+  expect(root.querySelector('.scope-identity')).toBeNull()
+  expect(root.querySelector('.scope [aria-describedby]')).toBeNull()
+  expect(button('预览影响').disabled).toBe(true)
+})
+
 it('requires explicit role members, previews conflicts and only saves the previewed group rules', async () => {
   request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(groupSettings))
     .mockResolvedValueOnce(reply(groupImpact)).mockResolvedValueOnce(reply(groupImpact))

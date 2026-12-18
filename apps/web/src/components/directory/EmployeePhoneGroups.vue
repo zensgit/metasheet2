@@ -27,11 +27,16 @@
             <option v-if="i" value="sameDepartment">同一主部门</option>
             <option v-if="i" value="manager">直属主管</option>
           </select>
-          <select v-if="scope.kind === 'department'" v-model="scope.id" :aria-label="i ? '查看部门' : '名片部门'">
+          <select
+            v-if="scope.kind === 'department'" v-model="scope.id" :aria-label="i ? '查看部门' : '名片部门'"
+            :aria-describedby="identity(scope) ? `phone-scope-${index}-${i}` : undefined">
             <option disabled value="">请选择部门</option>
             <option v-for="dept in catalog.departments" :key="dept.id" :value="dept.id">{{ labels.get(dept) }}</option>
           </select>
-          <select v-if="scope.kind === 'role'" :aria-label="i ? '查看角色' : '名片角色'" :value="scope.id" @change="changeRole(scope, $event)">
+          <select
+            v-if="scope.kind === 'role'" :aria-label="i ? '查看角色' : '名片角色'"
+            :aria-describedby="identity(scope) ? `phone-scope-${index}-${i}` : undefined"
+            :value="scope.id" @change="changeRole(scope, $event)">
             <option disabled value="">请选择角色</option>
             <option v-for="role in catalog.roles" :key="role.id" :value="role.id">{{ labels.get(role) }}</option>
           </select>
@@ -39,6 +44,7 @@
             <option v-for="(name, level) in levels" :key="level" :value="level">{{ name }}</option>
           </select>
         </div>
+        <p v-if="identity(scope)" :id="`phone-scope-${index}-${i}`" class="scope-identity">{{ identity(scope) }}</p>
         <template v-if="scope.kind === 'role' && scope.members && scope.id">
           <p>请逐人勾选本组织内的角色成员。已选 {{ scope.members.length }} / 100</p>
           <button v-if="staleMembers(scope)" @click="clearMembers(scope)">重新勾选</button>
@@ -106,6 +112,15 @@ const labels = computed(() => {
   return result
 })
 
+function identity(scope: Scope) {
+  if (!scope.id || (scope.kind !== 'department' && scope.kind !== 'role')) return ''
+  const options = scope.kind === 'department' ? props.catalog.departments : props.catalog.roles
+  const item = options.find(option => option.id === scope.id)
+  if (!item) return ''
+  const label = labels.value.get(item)
+  return label === item.name ? '' : label
+}
+
 function changeKind(group: Group, i: number, event: Event) {
   const kind = (event.target as HTMLSelectElement).value as Scope['kind']
   const next: Scope = { kind }
@@ -170,6 +185,7 @@ strong { color: #205298; }
 .options { flex-wrap: wrap; }
 .options > select { flex: 1 1 7rem; }
 .scope { padding-block: 8px 12px; border-top: 1px solid #e2eaf3; }
+.scope-identity { overflow-wrap: anywhere; color: #205298; }
 .actions { justify-content: space-between; }
 .checks { max-height: 10rem; overflow: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .checks label { min-height: 36px; overflow-wrap: anywhere; cursor: pointer; }
