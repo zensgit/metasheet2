@@ -122,6 +122,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/views/ElearningPortalHero.vue',
   'apps/web/src/views/ElearningPracticeAdminSection.vue',
   'apps/web/src/views/ElearningPracticeLearnerSection.vue',
+  'apps/web/src/views/elearningHeartbeatPacer.ts',
   'apps/web/src/views/elearningLabels.ts',
   'apps/web/src/router/appRoutes.ts',
   'apps/web/src/router/types.ts',
