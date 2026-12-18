@@ -1551,10 +1551,13 @@ export function createElearningPilotRouter(
     asyncHandler(async (req: Request, res: Response) => {
       const ctx = recheck(req, res, 'content')
       if (!ctx) return
+      const gradedScore = readQueryValue(req.query, 'includeGradedScore')
+      if (gradedScore !== undefined && gradedScore !== 'true' && gradedScore !== 'false') return invalid(res)
       try {
         const result = await listLearnerCourses(deps.db, {
           orgId: ctx.orgId,
           userId: ctx.actorId,
+          ...(gradedScore === 'true' ? { includeGradedScore: true } : {}),
         })
         res.status(200).json({ courses: result })
       } catch (error) {

@@ -583,6 +583,19 @@ function makeApp(
 }
 
 describe('elearning routes (independent content/assignment/watch/exam gates)', () => {
+  test('returns final learner scores only on explicit opt-in with server-derived user and organization', async () => {
+    const app = makeApp({ env: FLAG_EXAM_ON })
+    const path = '/api/elearning/me/courses'
+    expect((await serve(app.app).get(`${path}?includeGradedScore=true&orgId=other&userId=other`)).status).toBe(200)
+    expect((await serve(app.app).get(`${path}?includeGradedScore=false`)).status).toBe(200)
+    for (const suffix of ['yes', 'true&includeGradedScore=false']) {
+      const invalid = await serve(app.app).get(`${path}?includeGradedScore=${suffix}`)
+      expect(invalid.status).toBe(400)
+      expect(invalid.body).toEqual({ error: 'invalid_input' })
+    }
+    expect(app.learnerCalls).toEqual([{ orgId: ORG, userId: ACTOR, includeGradedScore: true }, { orgId: ORG, userId: ACTOR }])
+  })
+
   test('flag OFF / lookalikes → factory returns null (nothing registered)', () => {
     expect(isElearningWatchSurfaceEnabled({} as NodeJS.ProcessEnv)).toBe(false)
     const noopGuard: express.RequestHandler = (_req, _res, next) => next()

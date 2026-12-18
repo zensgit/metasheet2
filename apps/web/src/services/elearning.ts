@@ -205,6 +205,7 @@ export interface ElearningLearnerLatestAttempt {
   attemptId: string
   attemptNo: number
   status: ElearningLearnerAttemptStatus
+  earnedScore?: number
   autoScore: number | null
   totalScore: number | null
   passed: boolean | null
@@ -754,7 +755,8 @@ function requireNullableCanonicalIsoInstant(value: unknown, status: number): str
 
 function parseLatestAttempt(value: unknown, status: number): ElearningLearnerLatestAttempt | null {
   if (value === null) return null
-  if (!isPlainObject(value) || !exactKeys(value, [
+  if (!isPlainObject(value)) failShape(status)
+  const keys = [
     'attemptId',
     'attemptNo',
     'status',
@@ -764,16 +766,23 @@ function parseLatestAttempt(value: unknown, status: number): ElearningLearnerLat
     'startedAt',
     'submittedAt',
     'gradedAt',
-  ])) {
-    failShape(status)
-  }
+  ]
+  if (value.status === 'graded' && 'earnedScore' in value) keys.push('earnedScore')
+  if (!exactKeys(value, keys)) failShape(status)
   if (!isLearnerAttemptStatus(value.status)) failShape(status)
+  const autoScore = requireNullableFinite(value.autoScore, status)
+  const totalScore = requireNullableFinite(value.totalScore, status)
+  const earnedScore = 'earnedScore' in value ? requireFiniteNumber(value.earnedScore, status) : undefined
+  if (earnedScore !== undefined && (
+    autoScore === null || totalScore === null || autoScore < 0 || earnedScore < autoScore || earnedScore > totalScore
+  )) failShape(status)
   return {
     attemptId: requireUuid(value.attemptId, status),
     attemptNo: requireSafeInt(value.attemptNo, status, 1),
     status: value.status,
-    autoScore: requireNullableFinite(value.autoScore, status),
-    totalScore: requireNullableFinite(value.totalScore, status),
+    autoScore,
+    totalScore,
+    ...(earnedScore !== undefined ? { earnedScore } : {}),
     passed: requireNullableBoolean(value.passed, status),
     startedAt: requireCanonicalIsoInstant(value.startedAt, status),
     submittedAt: requireNullableCanonicalIsoInstant(value.submittedAt, status),
@@ -1193,7 +1202,7 @@ export async function setElearningCourseScope(
 }
 
 export async function listMyElearningCourses(send: typeof apiFetch = apiFetch): Promise<ElearningLearnerCourseList> {
-  const payload = await requestJson('/api/elearning/me/courses', 200, { method: 'GET' }, send)
+  const payload = await requestJson('/api/elearning/me/courses?includeGradedScore=true', 200, { method: 'GET' }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['courses']) || !Array.isArray(payload.courses)) {
     failShape(200)
   }

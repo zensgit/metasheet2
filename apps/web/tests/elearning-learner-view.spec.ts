@@ -221,6 +221,24 @@ function completedVideoCourse(over: Record<string, unknown> = {}) {
   })
 }
 
+function gradedCourse(attempt: Record<string, unknown>) {
+  return completedVideoCourse({
+    exam: {
+      itemId: EXAM_ITEM,
+      latestAttempt: {
+        attemptId: ATTEMPT,
+        attemptNo: 1,
+        status: 'graded',
+        passed: true,
+        startedAt: '2026-01-04T05:06:07.000Z',
+        submittedAt: '2026-01-04T05:10:00.000Z',
+        gradedAt: '2026-01-04T05:10:00.000Z',
+        ...attempt,
+      },
+    },
+  })
+}
+
 function selectOption(root: HTMLElement, value: string, checked = true): void {
   const option = root.querySelector(`input[value="${value}"]`) as HTMLInputElement
   option.checked = checked
@@ -1100,8 +1118,14 @@ describe('ElearningLearnerView', () => {
     expect(root.querySelector('[data-testid="elearning-exam-result"]')?.textContent).toContain('通过')
   })
 
-  it('edits a mixed-paper short answer and shows awaiting-manual after submit', async () => {
+  it.each([null, ATTEMPT, 'abababab-abab-4bab-8bab-abababababab'])('reconciles a mixed submission with graded attempt %s', async (gradedAttemptId) => {
     h.list.mockResolvedValue({ courses: [completedVideoCourse()] })
+    if (gradedAttemptId) {
+      h.list.mockResolvedValueOnce({ courses: [completedVideoCourse()] })
+        .mockResolvedValueOnce({ courses: [gradedCourse({
+          attemptId: gradedAttemptId, autoScore: 10, totalScore: 20, earnedScore: 20,
+        })] })
+    }
     h.startExam.mockResolvedValue({
       attemptId: ATTEMPT,
       attemptNo: 1,
@@ -1171,8 +1195,25 @@ describe('ElearningLearnerView', () => {
       [Q2]: 'manual answer',
     }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-exam-form"]')).toBeNull()
-    expect(root.querySelector('[data-testid="elearning-exam-result"]')?.textContent)
-      .toContain('等待人工阅卷')
+    expect(h.list).toHaveBeenCalledTimes(2)
+    const receipt = courseQuery(root, COURSE, 'elearning-exam-result')
+    if (gradedAttemptId === ATTEMPT) expect(receipt).toBeNull()
+    else expect(receipt.textContent).toBe('已提交，等待人工阅卷。')
+    if (gradedAttemptId) {
+      expect(courseQuery(root, COURSE, 'elearning-latest-attempt').textContent).toBe('最近成绩：20 / 20 · 通过')
+    }
+  })
+
+  it.each([
+    { autoScore: 2, earnedScore: 8, passed: true, label: '最近成绩：8 / 10 · 通过' },
+    { autoScore: 0, earnedScore: 0, passed: false, label: '最近成绩：0 / 10 · 未通过' },
+    { autoScore: 2, passed: true, label: '最近考试：通过' },
+    { autoScore: 2, passed: false, label: '最近考试：未通过' },
+  ])('shows the released final grade when a learner reopens a course ($label)', async ({ label, ...attempt }) => {
+    h.list.mockResolvedValue({ courses: [gradedCourse({ totalScore: 10, ...attempt })] })
+    const root = mountView()
+    await flushUi()
+    expect(courseQuery(root, COURSE, 'elearning-latest-attempt').textContent).toBe(label)
   })
 
   it('keeps awaiting-manual visible and disables retakes after refresh', async () => {

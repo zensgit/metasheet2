@@ -408,15 +408,35 @@ describe('elearning client transport', () => {
     assertNoIdentityOverrides(lastJson())
   })
 
-  it('lists learner courses from GET /api/elearning/me/courses with the exact DTO', async () => {
+  it('requests final grades and accepts legacy learner course responses', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse()] }))
     const result = await listMyElearningCourses()
-    expect(lastCall().path).toBe('/api/elearning/me/courses')
+    expect(lastCall().path).toBe('/api/elearning/me/courses?includeGradedScore=true')
     expect(lastCall().options.method).toBe('GET')
     expect(lastCall().options.body).toBeUndefined()
     expect(result.courses).toHaveLength(1)
     expect(result.courses[0]?.courseId).toBe(COURSE)
     expect(JSON.stringify(result)).not.toMatch(/answerKey|explanation|storageKey|storage_key|"correct"/)
+  })
+
+  it.each([0, 5.5, 10])('parses a final earned score of %s on a graded attempt', async (earnedScore) => {
+    const exam = { itemId: EXAM_ITEM, latestAttempt: latestAttempt({ autoScore: 0, earnedScore }) }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse({ exam })] }))
+    await expect(listMyElearningCourses()).resolves.toMatchObject({ courses: [{ exam }] })
+  })
+
+  it.each([
+    { status: 'started', earnedScore: 4 },
+    { status: 'awaiting_manual', earnedScore: 4 },
+    { status: 'expired', earnedScore: 4 },
+    { status: 'submitted', earnedScore: 4 },
+    { autoScore: 5, earnedScore: 4 },
+    { earnedScore: null }, { earnedScore: '4' }, { earnedScore: -1 }, { earnedScore: 11 },
+    { earnedScore: 4, manualScore: 2 },
+  ])('rejects an invalid or unreleased final grade %j', async (over) => {
+    const exam = { itemId: EXAM_ITEM, latestAttempt: latestAttempt({ autoScore: 0, ...over }) }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse({ exam })] }))
+    await expect(listMyElearningCourses()).rejects.toMatchObject({ code: 'invalid_response', status: 200 })
   })
 
   it('accepts visible self-study without fabricating an assignment', async () => {

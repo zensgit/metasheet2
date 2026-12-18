@@ -177,7 +177,7 @@
       >
         {{ course.exam.latestAttempt.status === 'awaiting_manual'
           ? elearningLabel('learner.awaitingManual', isZh)
-          : elearningLatestAttempt(course.exam.latestAttempt.autoScore, course.exam.latestAttempt.totalScore, course.exam.latestAttempt.passed, isZh) }}
+          : elearningLatestAttempt(course.exam.latestAttempt, isZh) }}
       </p>
 
       <form
@@ -917,10 +917,21 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
   if (assessmentToStart) await startWatch(assessmentToStart)
 }
 
+let courseReadEpoch = 0
+
 async function refreshCourses(): Promise<void> {
   if (!ready.value || !draftSession.isCurrent()) return
+  const epoch = ++courseReadEpoch
   const result = await listMyElearningCourses(draftSession.fetch)
-  if (!draftSession.isCurrent()) return
+  if (!draftSession.isCurrent() || epoch !== courseReadEpoch) return
+  for (const course of result.courses) {
+    if (!isElearningAssessmentCourse(course)) continue
+    const latest = course.exam.latestAttempt
+    if (latest?.status === 'graded' && latest.attemptId === examResult.value?.attemptId
+      && (examResult.value.status === 'awaiting_manual' || latest.earnedScore !== undefined)) {
+      examResult.value = null
+    }
+  }
   courses.value = assessmentReady.value
     ? result.courses
     : result.courses.filter((course) => !isElearningAssessmentCourse(course))

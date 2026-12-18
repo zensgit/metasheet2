@@ -27263,6 +27263,8 @@ export interface components {
             attemptNo: number;
             /** @enum {string} */
             status: "started" | "submitted" | "awaiting_manual" | "graded" | "expired";
+            /** @description Final points earned across objective and manually graded questions. Returned only for a graded attempt when includeGradedScore is true. */
+            earnedScore?: number;
             /** @description Objective-question score once auto-grading has run; null before submission. */
             autoScore: number | null;
             /** @description Maximum score available on the frozen paper; null until final grading completes. */
@@ -32142,7 +32144,10 @@ export interface operations {
     };
     listMyElearningCourses: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include final earnedScore on the current learner's latest attempt when grading is complete. */
+                includeGradedScore?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

@@ -9348,6 +9348,10 @@ components:
         status:
           type: string
           enum: [started, submitted, awaiting_manual, graded, expired]
+        earnedScore:
+          type: number
+          minimum: 0
+          description: Final points earned across objective and manually graded questions. Returned only for a graded attempt when includeGradedScore is true.
         autoScore:
           type: number
           nullable: true

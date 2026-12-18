@@ -446,6 +446,20 @@ describe('elearning V0.1 OpenAPI paths', () => {
     >().toEqualTypeOf<AnalyticsExportResult>()
   })
 
+  it('offers the released learner grade only as an optional read field', () => {
+    const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
+    const route = doc.paths['/api/elearning/me/courses'].get
+    expect(route.parameters).toContainEqual({
+      name: 'includeGradedScore', in: 'query', required: false,
+      description: expect.any(String), schema: { type: 'boolean', default: false },
+    })
+    const attempt = doc.components.schemas.ElearningLearnerExamAttempt
+    expect(attempt.required).not.toContain('earnedScore')
+    expect(attempt.properties.earnedScore).toEqual({ type: 'number', minimum: 0, description: expect.any(String) })
+    expect(attempt.properties).not.toHaveProperty('manualScore')
+    expectTypeOf<components['schemas']['ElearningLearnerExamAttempt']['earnedScore']>().toEqualTypeOf<number | undefined>()
+  })
+
   it('limits gradebook rows to submitted scores and keeps XLSX separate from aggregates', () => {
     const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
     const schemas = doc.components.schemas

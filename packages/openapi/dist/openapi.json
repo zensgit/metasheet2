@@ -16888,6 +16888,11 @@
               "expired"
             ]
           },
+          "earnedScore": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Final points earned across objective and manually graded questions. Returned only for a graded attempt when includeGradedScore is true."
+          },
           "autoScore": {
             "type": "number",
             "nullable": true,
@@ -42646,6 +42651,18 @@
         "security": [
           {
             "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "includeGradedScore",
+            "in": "query",
+            "required": false,
+            "description": "Include final earnedScore on the current learner's latest attempt when grading is complete.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "responses": {
