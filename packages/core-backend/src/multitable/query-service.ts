@@ -81,21 +81,36 @@ export type CursorQueryInput = {
   filter?: Record<string, MultitableRecordFilterValue>
 }
 
-export function encodeRecordCursor(id: string, sortValue: string): string {
+export function encodeRecordCursor(id: string, sortValue: string | null): string {
   return Buffer.from(JSON.stringify({ id, sv: sortValue })).toString('base64url')
 }
 
-export function decodeRecordCursor(cursor: string): { id: string; sortValue: string } {
+function encodeSortedRecordCursor(id: string, sortValue: string | null): string {
+  return Buffer.from(JSON.stringify({ id, sv: sortValue, v: 2 })).toString('base64url')
+}
+
+function decodeRecordCursorDetails(
+  cursor: string,
+): { id: string; sortValue: string | null; version: 1 | 2 } {
   try {
     const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
-    if (typeof parsed.id !== 'string' || typeof parsed.sv !== 'string') {
+    if (
+      !parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      typeof parsed.id !== 'string' || (typeof parsed.sv !== 'string' && parsed.sv !== null) ||
+      (parsed.v !== undefined && parsed.v !== 2)
+    ) {
       throw new MultitableRecordValidationError('Invalid cursor format')
     }
-    return { id: parsed.id, sortValue: parsed.sv }
+    return { id: parsed.id, sortValue: parsed.sv, version: parsed.v === 2 ? 2 : 1 }
   } catch (err) {
     if (err instanceof MultitableRecordValidationError) throw err
     throw new MultitableRecordValidationError('Invalid cursor format')
   }
+}
+
+export function decodeRecordCursor(cursor: string): { id: string; sortValue: string | null } {
+  const { id, sortValue } = decodeRecordCursorDetails(cursor)
+  return { id, sortValue }
 }
 
 /**
@@ -383,7 +398,7 @@ export async function queryRecords(
 /**
  * Cursor-based pagination query.
  *
- * Uses keyset pagination: `WHERE (sort_column, id) > ($cursorSort, $cursorId)`.
+ * Uses keyset pagination with an ascending id tie-break and explicit null boundaries.
  * Fetches `limit + 1` rows to detect `hasMore` without a separate COUNT query.
  */
 export async function queryRecordsWithCursor(
@@ -416,13 +431,39 @@ export async function queryRecordsWithCursor(
   }
 
   if (input.cursor) {
-    const decoded = decodeRecordCursor(input.cursor)
+    const decoded = decodeRecordCursorDetails(input.cursor)
     const op = direction === 'DESC' ? '<' : '>'
     if (orderBy.fieldId) {
-      params.push(decoded.sortValue, decoded.id)
-      where.push(
-        `(${sortExpr}, id) ${op} ($${params.length - 1}, $${params.length})`,
-      )
+      let cursorSortValue = decoded.sortValue
+      if (decoded.version === 1 && typeof decoded.sortValue === 'string') {
+        const anchorRes = await query(
+          `SELECT ${sortExpr} AS cursor_sort_value, data -> $${params.length} AS cursor_raw_value FROM meta_records WHERE ${where.join(' AND ')} AND id = $${params.length + 1} LIMIT 1`,
+          [...params, decoded.id],
+        )
+        const anchor = anchorRes.rows[0] as { cursor_sort_value: string | null; cursor_raw_value: unknown } | undefined
+        const rawValue = anchor?.cursor_raw_value
+        if (cursorSortValue === '' && anchor?.cursor_sort_value === null) {
+          cursorSortValue = null
+        } else if (rawValue !== null && typeof rawValue === 'object' && typeof anchor?.cursor_sort_value === 'string') {
+          // Legacy writers used JS coercion, which can be lossy or throw for an own toString property.
+          try {
+            if (String(rawValue) === cursorSortValue) cursorSortValue = anchor.cursor_sort_value
+          } catch {
+            cursorSortValue = decoded.sortValue
+          }
+        }
+      }
+      if (cursorSortValue === null) {
+        params.push(decoded.id)
+        where.push(`(${sortExpr} IS NULL AND id > $${params.length})`)
+      } else {
+        params.push(cursorSortValue, decoded.id)
+        const sortValueIndex = params.length - 1
+        const idIndex = params.length
+        where.push(
+          `(${sortExpr} ${op} $${sortValueIndex} OR (${sortExpr} = $${sortValueIndex} AND id > $${idIndex}) OR ${sortExpr} IS NULL)`,
+        )
+      }
     } else {
       params.push(decoded.id)
       where.push(`id ${op} $${params.length}`)
@@ -436,15 +477,17 @@ export async function queryRecordsWithCursor(
     ? `ORDER BY ${sortExpr} ${direction} NULLS LAST, id ASC`
     : `ORDER BY id ${direction}`
 
+  const cursorSortProjection = orderBy.fieldId ? `, ${sortExpr} AS cursor_sort_value` : ''
   const sql = [
-    'SELECT id, sheet_id, version, data, created_at, updated_at, created_by, modified_by, locked, locked_by, locked_at FROM meta_records',
+    `SELECT id, sheet_id, version, data, created_at, updated_at, created_by, modified_by, locked, locked_by, locked_at${cursorSortProjection} FROM meta_records`,
     `WHERE ${where.join(' AND ')}`,
     orderSql,
     `LIMIT $${fetchLimitIndex}`,
   ].join(' ')
 
   const recordRes = await query(sql, params)
-  const rows = (recordRes.rows as any[]).map((row) => mapRecordRow(row, fields))
+  const rawRows = recordRes.rows as any[]
+  const rows = rawRows.map((row) => mapRecordRow(row, fields))
 
   const hasMore = rows.length > limit
   const items = hasMore ? rows.slice(0, limit) : rows
@@ -452,10 +495,14 @@ export async function queryRecordsWithCursor(
   let nextCursor: string | null = null
   if (hasMore && items.length > 0) {
     const last = items[items.length - 1]
-    const sortValue = orderBy.fieldId
-      ? String((last.data as Record<string, unknown>)[orderBy.fieldId] ?? '')
-      : last.id
-    nextCursor = encodeRecordCursor(last.id, sortValue)
+    let sortValue: string | null = last.id
+    if (orderBy.fieldId) {
+      const fieldValue = rawRows[items.length - 1].cursor_sort_value
+      sortValue = fieldValue == null ? null : String(fieldValue)
+    }
+    nextCursor = orderBy.fieldId
+      ? encodeSortedRecordCursor(last.id, sortValue)
+      : encodeRecordCursor(last.id, sortValue)
   }
 
   return { items, nextCursor, hasMore }

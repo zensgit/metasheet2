@@ -270,6 +270,7 @@ import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
 import { useElearningSessionOrg } from '../composables/useElearningSessionOrg'
 import ElearningSessionOrgStaleBanner from './ElearningSessionOrgStaleBanner.vue'
 import { randomUuid } from '../utils/uuid'
+import { createHeartbeatPacer, queueHeartbeat } from './elearningHeartbeatPacer'
 import {
   ELEARNING_WATCH_HEARTBEAT_INTERVAL_MS,
   ELEARNING_SHORT_ANSWER_MAX_CHARS,
@@ -391,6 +392,8 @@ const examCountdownLabel = computed(() => (
 ))
 
 interface PendingBeat {
+  periodic: boolean
+  sampledAt: number
   playing: boolean
   positionMs: number
   sessionId: string
@@ -413,6 +416,7 @@ let sendingHeartbeat = false
 let watchStopped = false
 let watchEpoch = 0
 let videoNode: HTMLVideoElement | null = null
+const heartbeatPacer = createHeartbeatPacer()
 let pendingBeats: PendingBeat[] = []
 let resumePositionMs: number | null = null
 let applyingResumeSeek = false
@@ -431,6 +435,7 @@ let examCountdownTimer: number | null = null
 let challengeAckIdentity: { key: string; requestId: string } | null = null
 let enrollmentRequestIdentity: { courseId: string; requestId: string } | null = null
 let resumePlaybackAfterChallenge = false
+let soughtDuringChallenge = false
 let challengeResumeAttempt: ChallengeResumeAttempt | null = null
 
 function formatError(error: unknown): string {
@@ -519,7 +524,7 @@ function clearTicketRenewalTimer(): void {
 function startHeartbeatTimer(): void {
   if (heartbeatTimer != null || watchStopped || !sessionId || activeChallenge.value) return
   heartbeatTimer = window.setInterval(() => {
-    enqueueBeat(true)
+    if (!videoNode?.seeking) enqueueBeat('tick')
   }, ELEARNING_WATCH_HEARTBEAT_INTERVAL_MS)
 }
 
@@ -529,6 +534,7 @@ function stopWatchSession(): void {
   clearHeartbeatTimer()
   clearTicketRenewalTimer()
   pendingBeats = []
+  heartbeatPacer.reset()
   resumePositionMs = null
   applyingResumeSeek = false
   applyingTicketRenewal = false
@@ -539,6 +545,7 @@ function stopWatchSession(): void {
   challengeAckPending.value = false
   challengeAckIdentity = null
   resumePlaybackAfterChallenge = false
+  soughtDuringChallenge = false
 }
 
 function applyWatchChallenge(challenge: ElearningWatchChallenge | null | undefined): void {
@@ -546,6 +553,7 @@ function applyWatchChallenge(challenge: ElearningWatchChallenge | null | undefin
   if (!challenge) return
   clearHeartbeatTimer()
   pendingBeats = []
+  heartbeatPacer.reset()
   if (videoNode && !videoNode.paused) {
     resumePlaybackAfterChallenge = true
     videoNode.pause()
@@ -597,7 +605,7 @@ async function resumePlaybackAfterWatchChallenge(
     challengeResumeAttempt = null
     if (video.paused) return 'manual'
     startHeartbeatTimer()
-    enqueueBeat(true)
+    enqueueBeat('play')
     return 'resumed'
   } catch {
     const stale = (
@@ -640,6 +648,10 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       stopWatchSession()
       await refreshCourses()
     } else {
+      if (!activeChallenge.value && soughtDuringChallenge) {
+        soughtDuringChallenge = false
+        enqueueBeat('stop')
+      }
       const resumeStatus = await resumePlaybackAfterWatchChallenge(
         shouldResume && result.challenge === null,
         epoch,
@@ -946,10 +958,12 @@ async function onContentCompleted(): Promise<void> {
   }
 }
 
-function enqueueBeat(playing: boolean): void {
-  if (watchStopped || !sessionId || applyingTicketRenewal) return
-  pendingBeats.push({
-    playing,
+function enqueueBeat(event: 'play' | 'tick' | 'stop'): void {
+  if (watchStopped || !sessionId || applyingTicketRenewal || activeChallenge.value) return
+  queueHeartbeat(pendingBeats, {
+    periodic: event === 'tick',
+    sampledAt: performance.now(),
+    playing: event !== 'stop',
     positionMs: positionMs(),
     sessionId,
     epoch: watchEpoch,
@@ -963,11 +977,14 @@ async function flushHeartbeatQueue(): Promise<void> {
   const drainEpoch = watchEpoch
   try {
     while (pendingBeats.length > 0) {
-      const beat = pendingBeats.shift()
+      const beat = pendingBeats[0]
       if (!beat) break
       if (watchStopped || !sessionId || beat.sessionId !== sessionId || beat.epoch !== watchEpoch) {
+        pendingBeats.shift()
         continue
       }
+      if (heartbeatPacer.defer(beat, flushHeartbeatQueue)) return
+      pendingBeats.shift()
       const epoch = watchEpoch
       const currentSession = sessionId
       const result = await sendElearningHeartbeat(currentSession, {
@@ -980,6 +997,7 @@ async function flushHeartbeatQueue(): Promise<void> {
         break
       }
       lastSequence = result.lastSequence
+      heartbeatPacer.confirm(beat.sampledAt, result.lastClientPositionMs)
       if (activeCourseVersionId.value) {
         applyServerWatchProgress(activeCourseVersionId.value, result)
       }
@@ -1021,7 +1039,7 @@ function onPlay(event: Event): void {
   releaseResumeSeek()
   if (!sessionId || watchStopped) return
   startHeartbeatTimer()
-  enqueueBeat(true)
+  enqueueBeat('play')
 }
 
 function onPause(event: Event): void {
@@ -1031,23 +1049,26 @@ function onPause(event: Event): void {
   if (!sessionId || watchStopped) return
   if (activeChallenge.value) return
   if (isNaturalVideoEnd(video)) return
-  enqueueBeat(false)
+  enqueueBeat('stop')
 }
 
 function onEnded(event: Event): void {
   bindVideo(event)
   if (applyingTicketRenewal || applyingResumeSeek) return
   clearHeartbeatTimer()
-  enqueueBeat(true)
+  enqueueBeat('play')
 }
 
 function onSeeking(event: Event): void {
-  const video = bindVideo(event)
+  bindVideo(event)
   if (applyingTicketRenewal || applyingResumeSeek) return
   clearHeartbeatTimer()
   if (!sessionId || watchStopped) return
-  if (video?.ended) return
-  enqueueBeat(false)
+  if (activeChallenge.value) {
+    soughtDuringChallenge = true
+    return
+  }
+  enqueueBeat('stop')
 }
 
 function onSeeked(event: Event): void {
