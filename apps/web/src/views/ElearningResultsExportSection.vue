@@ -15,7 +15,7 @@
         </option>
       </select>
     </label>
-    <p v-else-if="!busy && !error">{{ tr('No eligible assignment batches.', '没有可导出的指派批次。') }}</p>
+    <p v-else-if="!busy && !error && !nextCursor">{{ tr('No eligible assignment batches.', '没有可导出的指派批次。') }}</p>
     <div class="results-export__actions">
       <button v-if="nextCursor" type="button" :disabled="busy" @click="loadCohorts(nextCursor)">
         {{ tr('Load more batches', '加载更多批次') }}

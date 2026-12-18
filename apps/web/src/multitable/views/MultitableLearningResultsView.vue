@@ -10,6 +10,12 @@
           · {{ tr('Assigned', '指派时间') }} {{ formatLearningResultsAssignmentTime(result.assignedAt, isZh) }}
           · {{ tr(`${result.total} learners`, `${result.total} 名学员`) }}
         </p>
+        <p v-if="result">
+          {{ tr(
+            'This snapshot shows the last export. For current results, select the same assignment batch in Cloud Classroom and click “Create or refresh analysis table”.',
+            '这里显示的是上次导出的快照。要查看最新结果，请在「云课堂管理」中选择同一指派批次，点击「创建或刷新分析表」。',
+          ) }}
+        </p>
         <p v-if="error" role="alert">{{ error }}</p>
         <p v-if="loading" role="status">{{ tr('Loading learning results…', '正在加载学习结果…') }}</p>
       </header>

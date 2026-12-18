@@ -157,6 +157,20 @@ describe('learning results export', () => {
     expect(root.textContent).not.toContain('完整指派名单')
   })
 
+  it('does not announce an empty list when eligible batches may be on the next page', async () => {
+    mockApi({
+      '/api/elearning/capabilities': () => capabilityResponse(true),
+      [listPath]: () => response({ cohorts: [], nextCursor: 'more' }),
+      [listPath + '?cursor=more']: () => response({ cohorts: [cohortB], nextCursor: null }),
+    })
+    await mount()
+    expect(root.textContent).not.toContain('没有可导出的指派批次。')
+    click('加载更多批次')
+    await settle()
+    expect(root.querySelector('[data-testid=elearning-results-export] select')?.textContent).toContain('课程乙')
+    expect(root.textContent).not.toContain('加载更多批次')
+  })
+
   it('loads additional batches and exports the confirmed full roster into the read-only analysis route', async () => {
     const businessTimezone = 'America/Los_Angeles'
     const displayedAssignmentTime = '2026-12-10 03:00'
@@ -205,6 +219,15 @@ describe('learning results export', () => {
     expect(root.querySelector('.meta-grid')).toBeNull()
     expect(root.querySelector('[data-testid=elearning-session-org-stale]')).toBeTruthy()
     expect(root.textContent).not.toContain('张甲')
+  })
+
+  it('identifies a bookmarked snapshot and directs teachers to refresh the same batch', async () => {
+    mockApi({ [getPath]: () => response(analysis) })
+    await mount('/multitable/learning-results/synthetic-sheet')
+    const header = root.querySelector('.learning-results__header')
+    expect(header?.textContent).toContain('上次导出的快照')
+    expect(header?.textContent).toContain('在「云课堂管理」中选择同一指派批次，点击「创建或刷新分析表」')
+    expect(header?.querySelector('a')?.getAttribute('href')).toBe('/admin/elearning')
   })
 
   it('uses the configured timezone for a cold analysis bookmark', async () => {
