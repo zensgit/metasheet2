@@ -962,7 +962,7 @@ describe('listTaskLists', () => {
     const result = await listTaskLists({ includeArchived: false, offset: 0 })
     const [path, options] = lastCall()
     expect(path).toBe('/api/task-lists?includeArchived=false&limit=100&offset=0')
-    expect(options).toBeUndefined()
+    expect(options).toStrictEqual({ assertSession: expect.any(Function) })
     expect(result).toStrictEqual({ kind: 'ok', items: [listBody], total: 1 })
     await listTaskLists({ includeArchived: true, offset: 100 })
     expect(lastCall()[0]).toBe('/api/task-lists?includeArchived=true&limit=100&offset=100')
@@ -1055,12 +1055,12 @@ describe('createTaskList', () => {
 })
 
 describe('getTaskList', () => {
-  it('GETs /api/task-lists/:id with no options and resolves ok with the list', async () => {
+  it('GETs /api/task-lists/:id with only the session guard and resolves ok with the list', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, listBody))
     const result = await getTaskList('tlst_1')
     const [path, options] = lastCall()
     expect(path).toBe('/api/task-lists/tlst_1')
-    expect(options).toBeUndefined()
+    expect(options).toStrictEqual({ assertSession: expect.any(Function) })
     expect(result).toStrictEqual({ kind: 'ok', list: listBody })
   })
 
