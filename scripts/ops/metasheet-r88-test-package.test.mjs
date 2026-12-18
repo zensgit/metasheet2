@@ -1285,9 +1285,10 @@ for (const external of [false, true]) {
     }
     assert.equal(ctx.restarts.length, 1)
     assert.equal(fs.readFileSync(selected, 'utf8'), written)
-    const preview = await ctx.go('rollback', { yidaPush: false, dryRun: true })
-    assert.equal(preview.appEnv, selected)
-    await ctx.go('rollback', { yidaPush: false })
+    const envFile = external && process.platform === 'win32' ? selected.toUpperCase() : selected
+    const preview = await ctx.go('rollback', { yidaPush: false, dryRun: true, envFile })
+    assert.equal(preview.appEnv, envFile)
+    await ctx.go('rollback', { yidaPush: false, envFile })
     assert.equal(fs.readFileSync(selected, 'utf8'), original)
     assert.equal(fs.readFileSync(other, 'utf8'), original)
     assert.equal(ctx.appEnv(), original)
@@ -1359,3 +1360,65 @@ test('Windows health probes require one exact established server-side socket wit
     row.replace('4242', '4242abc'), row + ' 8', row + '\n' + row.replace('4242', '9876'),
   ]) assert.equal(lookup(invalid), null)
 })
+
+for (const phase of ['before config write', 'before switch restart']) {
+  test('PM2 rebind ' + phase + ' leaves the replacement environment untouched', async t => {
+    const ctx = yidaFixture(t)
+    const before = ctx.appEnv()
+    const other = path.join(ctx.root, 'app.env')
+    ctx.write(ctx.root, 'app.env', before)
+    const replacement = { ...ctx.running(), METASHEET_ONPREM_ENV_FILE: other, OTHER_SWITCH: 'changed' }
+    let rebound = false
+    const pm2 = () => {
+      // Trigger on the live file state, independent of the number of PM2 checks.
+      if (!rebound && ctx.read(backendEntry) === 'new-' + backendEntry &&
+          (phase === 'before config write' || ctx.appEnv() !== before)) {
+        rebound = true
+        ctx.setRunning({ ...replacement })
+      }
+      return JSON.stringify([ctx.instance({ appEnv: ctx.running() })])
+    }
+    await assert.rejects(ctx.go('install', { pm2 }), /--env-file|binding|configuration changed/i)
+    assert.equal(rebound, true)
+    assert.ok(ctx.restarts.every(env => env === null), 'must not send --update-env to the replacement')
+    assert.deepEqual(ctx.running(), replacement)
+    assert.equal(ctx.appEnv(), before)
+    assert.equal(fs.readFileSync(other, 'utf8'), before)
+    assert.equal(ctx.read(backendEntry), 'old-' + backendEntry)
+    assert.equal(ctx.read(index), html('old-11111111.js'))
+  })
+}
+
+for (const change of ['config', 'process', 'environment']) {
+  test('last PM2 inspection blocks a change to the ' + change + ' before restart', async t => {
+    const ctx = yidaFixture(t)
+    const original = ctx.appEnv()
+    const other = path.join(ctx.root, 'app.env')
+    ctx.write(ctx.root, 'app.env', original)
+    const replacement = { ...ctx.running() }
+    if (change === 'config') replacement.METASHEET_ONPREM_ENV_FILE = other
+    if (change === 'environment') replacement.OTHER_SWITCH = 'changed'
+    let changed = false
+    const commands = []
+    const pm2 = verb => {
+      if (verb !== 'jlist') { commands.push(verb); throw new Error('unexpected PM2 command') }
+      const identity = changed && change === 'process' ? { pid: 5151, restarts: 2 } : {}
+      return JSON.stringify([ctx.instance({ appEnv: ctx.running(), ...identity })])
+    }
+    const prepareRestart = (root, port, options) => preparePm2Restart(root, port, {
+      ...options,
+      pm2(verb) {
+        if (ctx.appEnv() !== original) {
+          changed = true
+          ctx.setRunning(replacement)
+        }
+        return pm2(verb)
+      },
+    })
+    await assert.rejects(ctx.go('install', { pm2, prepareRestart }), /--env-file|binding|changed during/i)
+    assert.equal(changed, true)
+    assert.deepEqual(commands, [])
+    assert.equal(ctx.appEnv(), original)
+    assert.deepEqual(ctx.running(), replacement)
+  })
+}

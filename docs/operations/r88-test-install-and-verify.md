@@ -419,18 +419,26 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
    - 多于一条：停下，报 Harold。
 5. 结果不是 `acknowledged`（发送中或结果未知）时，这一行不再创建：先到宜搭核对，再按 `runbook-yida-first-send-20261104.md` S3 处理。
 
-### 9.6 下一版（R89 起）：安装器 `--enable-yida-push` 一并打开（R88 v11 包不含）
+### 9.6 R89 配套安装器的宜搭开关
 
-owner 2026-12-11 14:59 决定：安装时自动打开这 7 个开关，修好第 10 轮复审的两项 P2 后放进 R88 之后的下一版，不挡 R88。R88 仍按 9.2 手动开。下一版起，经 Harold 批准，可以在第五节的 `check` / `install` 后面加 `--enable-yida-push`，由安装器代替 9.2 的第 1–4 步：
+R88 继续按 9.2 操作，R88 离线升级包不支持 `--enable-yida-push`。以下步骤仅适用于与 R89 全量部署配套、支持 `--env-file` 的宜搭工具。先确认后端在线，使用全量部署时的安装根目录、后端端口和 `-EnvFile` 对应的配置文件。示例端口为 8900。
+
+在工具目录中先检查和预演。两步都不会修改现场文件或重启后端。
 
 ```powershell
-node .\metasheet-r88-test-package.mjs check   <安装根目录> 8900 --enable-yida-push
-node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yida-push
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Read-Host '输入安装根目录')).ProviderPath
+$envFile = (Resolve-Path -LiteralPath (Read-Host '输入全量部署时选用的配置文件路径')).ProviderPath
+$port = 8900
+node .\metasheet-r88-test-package.mjs check $root $port --env-file $envFile --enable-yida-push
+if ($LASTEXITCODE) { throw '宜搭配置检查失败' }
+node .\metasheet-r88-test-package.mjs install $root $port --env-file $envFile --enable-yida-push --dry-run
+if ($LASTEXITCODE) { throw '宜搭开关预演失败' }
 ```
 
-安装器的做法：
+核对 `yidaPush.appEnv`、`willSet` 和 `runningNow`，获得本次开关授权后，才可去掉 `install` 末尾的 `--dry-run` 执行。执行后核对退出码、`verifiedInBackendProcess` 和服务健康状态。
 
-- **改的是现场真正生效的那份配置。** 与现场启动脚本 `attendance-onprem-start-pm2.ps1` 和 R88 开关工具 `r88-yida-switches.cjs` 同一规则：安装根目录下有 `app.env` 就用它，没有才用 `docker\app.env`。备份、写入、回退都只针对这一份，另一份一个字节都不动。`check` 和 `install` 的输出里 `appEnvFile` 写明是哪一份。备份记录里记着当时是哪一份；之后生效的文件变了（例如后来新建了根目录 `app.env`），再装或回退都在动手前拒绝。
+- **按启动配置选择文件。** `--env-file` 必须是绝对路径，并与 PM2 记录的启动配置一致。根目录和 `docker` 下的两份 `app.env` 可以并存，也可以使用外置配置。工具只处理选定的文件。没有绑定或绑定不符时，先核对全量部署记录，停止本轮操作。安装期间避免并行修改或重启服务。
 - **配置文件先检查键名。** Windows 启动脚本按行读取配置，后面的同名键会覆盖前面的值。若这 7 个键有小写或混合大小写的有效配置行，`check` 和 `install` 会在写入前停止并列出键名。先核对并统一为标准大写写法。注释行不受影响。
 - **Windows 回退保留运行实例的原值。** 安装器核对 PM2 的应用环境和进程环境。以标准大写键为准，只有其他写法时保留它们共同的值。没有标准键且多个写法取值冲突，或 PM2 对同一键给出矛盾记录时，安装器在写入前停止。安装和回退可能需要额外重启，以便逐一校正 PM2 中不同写法的值。早期备份若未记录原值，安装器无法从空值还原，回退前应先核对原始运行记录。
 - **只改这 7 个键。** 生效配置里只改写或补上这 7 行（字面值 `true`），其余每一行、每个字节（含注释、其它开关和换行符）都不动；再装一次不改任何东西。重启后端时，带给 PM2 的只有运行实例自己原有的环境加这 7 个键：操作员终端里的变量、配置文件里其它键（包括数据库连接）都不会进入后端。重启后核对：除这 7 个键外运行环境与装前完全一致，这 7 个键在后端进程里都是 `true`，否则自动回退。
@@ -438,7 +446,14 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yi
 - **自动回退保留本轮开始时的版本。** 重装失败后，安装器恢复本轮改过的程序文件，保留上一次可用的前端入口，并恢复本轮开始时的后端开关。只有本轮写入过且内容仍与写入时一致的配置文件才会恢复。若程序或配置在写入后被其他人修改，安装器保留这些修改并报告回退未完成。
 - **`rollback` 回到第一次安装之前。** 配置文件逐字节恢复为装前文件，7 个键恢复为运行实例装前的值；装前就没有的键，PM2 删不掉，会被设为 `false`（等于关闭）。装后若有人手改过配置文件，回退在动手前拒绝。
 - **回退后核验文件和运行环境。** 重启后，安装器核对程序文件、7 个开关及其余运行环境。看到 `Rollback incomplete` 或 `rollback needs attention` 时，先保留日志、备份和仍在的临时程序副本。根据提示检查文件和键名，确认版本、配置和运行状态一致后再恢复使用。
-- **回退时后端起不来**（停机、反复崩溃，安装器报 rollback needs attention）：按 9.3 处理——先确认生效配置文件里这 7 个键是 `false`（`rollback` 已恢复装前文件时通常就是），再用随包的 R88 开关工具 `node r88-yida-switches.cjs apply off <安装根目录>` 只把这 7 个键关掉并拉起同一个后端；`show` 可只读查看当前状态。
-- `check` 只报告将改哪份文件（`appEnvFile`）、哪些键（`willSet`）和这 7 个键现在的运行值（`runningNow`），不写任何东西。PM2 读不到运行实例的环境时，安装器在动手前拒绝。
+
+如需撤销这次开关安装，使用同一个包和同一份配置预演回退。核对 `appEnv` 与备份，获准回退后去掉 `--dry-run`，执行并检查退出码和后端健康状态。
+
+```powershell
+node .\metasheet-r88-test-package.mjs rollback $root $port --env-file $envFile --dry-run
+if ($LASTEXITCODE) { throw '宜搭回退预演失败' }
+```
+
+如后端无法启动或报告配置变更，请保留日志和备份，核对 PM2 实例、启动路径和配置文件后再恢复。R88 的 `apply off` 按默认位置选文件，无法确认 R89 绑定的目标，不能用于此处的恢复。
 
 开关打开以后照旧：安装器不往宜搭发送任何记录；三张正式表单按 9.4 绑定；每张表的第一条真推按 9.5，先请 Harold 当次确认。

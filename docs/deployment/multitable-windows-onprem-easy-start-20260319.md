@@ -33,6 +33,11 @@ directory, create its `docker` folder, and copy only the reference template
 configuration (section 4). For an upgrade keep the existing backend online
 and use the original configuration. Stop business writes and verify backups.
 
+For a fresh install, check that the selected PM2 home has no existing
+`metasheet-backend`. Planning can start the PM2 daemon to inspect its app list.
+If verification reports a conflicting app, check the PM2 home and installation
+directory before retrying. Leave the other installation running.
+
 From the release directory set `$boot` and `$zip` to the matching PS1 sidecar
 and original ZIP, `$root` to the target, `$envFile` to the selected configuration,
 `$port` to its local backend port, and `$plan` to a new file outside the target.

@@ -292,6 +292,7 @@ async function boundHealth(port, expectedPid) {
 export function preparePm2Restart(root, port, {
   pm2 = runPm2,
   health = boundHealth,
+  verifyBinding,
   wait = () => new Promise(resolve => setTimeout(resolve, 2000)),
 } = {}) {
   const { id } = readPm2Instance(root, pm2)
@@ -300,8 +301,9 @@ export function preparePm2Restart(root, port, {
     if (app.id !== id) throw new Error('PM2 backend instance changed during the update')
     return app
   }
-  return async ({ env } = {}) => {
+  return async ({ env, expected } = {}) => {
     const previous = current()
+    verifyBinding?.(previous, expected)
     if (env) pm2('restart', String(id), '--update-env', { env })
     else pm2('restart', String(id))
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -589,7 +591,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
   }
   // A backup made for one config file never restores or vouches for another.
   function sameConfigFile(record) {
-    if (record.file !== appEnvRel) {
+    if (!appEnvRel || comparable(record.file) !== comparable(appEnvRel)) {
       throw new Error('The effective config file is now ' + (appEnvRel ?? 'missing') + ' but the installer backed up ' + record.file +
         ' (' + path.relative(root, appEnvBackup) + '); nothing changed')
     }
@@ -680,7 +682,25 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     const locked = readPm2Instance(root, pm2)
     if (locked.id !== instance.id) throw new Error('PM2 backend instance changed during the update')
     if (mode === 'install' && !locked.online) throw new Error(offline)
-    const restart = prepareRestart(root, port)
+    // The install lock does not serialize PM2 changes made by another operator.
+    // Check the binding again on the very snapshot used to issue each restart.
+    let restartAttempted = false
+    let targetChanged = false
+    function verifyBinding(live, expected) {
+      if (targetChanged || live.id !== locked.id || configName(live) !== appEnvRel ||
+          (expected && (live.pid !== expected.pid || live.restarts !== expected.restarts ||
+            live.online !== expected.online || differingKeys(live.appEnv, expected.appEnv).length))) {
+        // Never replay an old environment on a replacement during recovery.
+        targetChanged = true
+        throw new Error('PM2 startup configuration or process changed during the update')
+      }
+    }
+    function switchInstance() {
+      const live = readPm2Instance(root, pm2)
+      verifyBinding(live, restartAttempted ? undefined : locked)
+      return live
+    }
+    const restart = prepareRestart(root, port, needsConfig ? { verifyBinding } : undefined)
 
     // Restarts the instance so that PM2's record and the new process hold the seven as wanted (null =
     // absent or false) and every other key as `others` says, then, on Windows, gives each other letter
@@ -688,22 +708,23 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     // carries that spelling and not the exact name (PM2 merges and cannot drop a key; this way that
     // spelling is the one that arrives). The exact names keep their value through the merge.
     async function applySwitches(wanted, others = {}) {
-      const live = readPm2Instance(root, pm2)
+      const live = switchInstance()
       const current = switchEnv(live, {}, caseInsensitive)
       const values = { ...others }
       for (const key of YIDA_PUSH_FLAGS) if (!switchAs(current[key], wanted[key])) values[key] = wanted[key] ?? 'false'
       const stale = staleVariants(live, wanted, caseInsensitive)
-      if (Object.keys(values).length || stale.length) await restart({ env: switchEnv(live, values, caseInsensitive) })
-      else await restart()
+      const env = Object.keys(values).length || stale.length ? switchEnv(live, values, caseInsensitive) : undefined
+      restartAttempted = true
+      await restart({ env, expected: live })
       // One spelling per name per round (a name could have been left in more than one other case).
       for (let round = 0; round < 4; round++) {
-        const now = readPm2Instance(root, pm2)
+        const now = switchInstance()
         const left = staleVariants(now, wanted, caseInsensitive).filter(key => Object.hasOwn(now.appEnv ?? {}, key))
         if (!left.length) break
         const pick = {}
         for (const key of left) pick[key.toUpperCase()] ??= key
         const env = Object.fromEntries(Object.entries(switchEnv(now, {}, caseInsensitive)).filter(([key]) => !isSwitchKey(key, caseInsensitive)))
-        await restart({ env: { ...env, ...Object.fromEntries(Object.values(pick).map(key => [key, variantTarget(key, wanted)])) } })
+        await restart({ expected: now, env: { ...env, ...Object.fromEntries(Object.values(pick).map(key => [key, variantTarget(key, wanted)])) } })
       }
       return { before: live.appEnv, values }
     }
@@ -753,17 +774,23 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
           incomplete.push(appEnvRel + ' changed after the installer wrote it and was left as it is')
         }
       }
+      // Do not replay an earlier environment over changes made before our
+      // first restart. The restored program files only need a plain restart.
+      if (failed && !restartAttempted) {
+        await restart({ expected: switchInstance() })
+        return verifyRestored()
+      }
       const wanted = failed ? failed.switches.runningNow : record.runningBefore
       // After a failed install every other key also goes back to the value this run found.
       const others = {}
       if (failed) {
-        const current = switchEnv(readPm2Instance(root, pm2), {}, caseInsensitive)
+        const current = switchEnv(switchInstance(), {}, caseInsensitive)
         for (const [key, value] of Object.entries(failed.switches.baseline)) {
           if (!isSwitchKey(key, caseInsensitive) && current[key] !== value) others[key] = value
         }
       }
       await applySwitches(wanted, others)
-      const after = readPm2Instance(root, pm2)
+      const after = switchInstance()
       if (!after.appEnv) incomplete.push('PM2 does not report the backend application environment after the restart')
       else {
         const started = after.processEnv
@@ -874,7 +901,8 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
         installFile(rel)
       }
       if (switches) {
-        if (configName(readPm2Instance(root, pm2)) !== appEnvRel || hashFile(appEnv) !== sha256(switches.raw)) throw new Error(appEnvRel + ' changed during the install')
+        switchInstance()
+        if (hashFile(appEnv) !== sha256(switches.raw)) throw new Error(appEnvRel + ' changed during the install')
         if (switches.text !== switches.before) {
           writeDurable(appEnv, switches.text, { mode: switches.fileMode })
           thisRun.wrote = switches.record.after
@@ -884,7 +912,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
         // left in PM2's record set to the same value), then check exactly that in the new process.
         const values = Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, 'true']))
         const applied = await applySwitches(values)
-        expectSwitchEnv(applied.before, readPm2Instance(root, pm2), values, caseInsensitive)
+        expectSwitchEnv(applied.before, switchInstance(), values, caseInsensitive)
       } else {
         await restart()
       }

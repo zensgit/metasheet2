@@ -288,25 +288,37 @@ function Invoke-Pm2Inspection {
 }
 
 function ConvertFrom-Pm2List {
-  param([string]$Json)
+  param([string]$Json, [string[]]$SwitchKeys = @())
 
   try {
     $parsed = $Json | ConvertFrom-Json -ErrorAction Stop
   } catch {
     # PM2 7 puts its own username beside Windows USERNAME. PowerShell 5.1
     # rejects that object before it can inspect any of the service fields.
-    # Remove only this redundant metadata field, never normalize config keys.
+    # During verification, Windows can also retain an old spelling of a YiDa
+    # switch after --update-env. Only coalesce identical strings in each view.
     $normalize = @'
 const apps = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'))
 for (const app of apps) {
   const env = app.pm2_env
   if (env && Object.hasOwn(env, 'USERNAME')) delete env.username
+  for (const view of [env, env?.env]) {
+    if (!view) continue
+    for (const key of process.argv.slice(1)) {
+      const names = Object.keys(view).filter(name => name.toUpperCase() === key)
+      if (names.length < 2) continue
+      const value = view[names[0]]
+      if (typeof value !== 'string' || names.some(name => view[name] !== value)) process.exit(1)
+      for (const name of names) delete view[name]
+      view[key] = value
+    }
+  }
 }
 process.stdout.write(Buffer.from(JSON.stringify(apps)).toString('base64'))
 '@
     # Keep the jlist (including process settings) off the command line and logs.
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
-    $normalized = $encoded | & node -e $normalize 2>$null
+    $normalized = $encoded | & node -e $normalize @SwitchKeys 2>$null
     if ($LASTEXITCODE -ne 0 -or !$normalized) { throw 'Unable to parse PM2 list' }
     $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($normalized))
     $parsed = $text | ConvertFrom-Json -ErrorAction Stop
@@ -410,42 +422,57 @@ function Start-Pm2App {
   }
 }
 
-function Assert-Pm2UpgradeConfiguration {
-  param([switch]$RequireOnline)
-
-  $inspection = Invoke-Pm2Inspection -Pm2Command $pm2Command -Arguments @('jlist')
+function Get-VerifiedPm2Target {
   try {
+    # Suppress PM2's first-run banner so stdout remains a single JSON array.
+    $inspection = Invoke-Pm2Inspection -Pm2Command $pm2Command -Arguments @('jlist', '--silent')
     $json = ($inspection.Output | Out-String).Trim()
     if ($inspection.ExitCode -ne 0 -or !$json.StartsWith('[')) { throw 'invalid jlist' }
-    $apps = @(ConvertFrom-Pm2List -Json $json | Where-Object { $_.name -ceq $Pm2AppName })
+    $apps = @(ConvertFrom-Pm2List -Json $json -SwitchKeys $YidaSwitchKeys | Where-Object { $_.name -eq $Pm2AppName })
   }
   catch {
     throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: unable to inspect the PM2 app'
   }
-  if (!$RequireOnline -and !$apps.Count -and !(Test-Path -LiteralPath $expectedScriptPath)) { return }
-  if ($apps.Count -ne 1 -or !(Test-Pm2AppMatchesTarget -App $apps[0] -ExpectedScriptPath $expectedScriptPath -ExpectedCwd $resolvedRoot) -or
-      $apps[0].pm2_env.status -cne 'online') {
+  if (!$apps.Count) { return }
+  if ($apps.Count -ne 1 -or $apps[0].name -cne $Pm2AppName -or
+      !(Test-Pm2AppMatchesTarget -App $apps[0] -ExpectedScriptPath $expectedScriptPath -ExpectedCwd $resolvedRoot)) {
+    throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 app is not uniquely bound to the install root'
+  }
+  return $apps[0]
+}
+
+function Assert-Pm2UpgradeConfiguration {
+  param([switch]$RequireOnline)
+
+  $app = Get-VerifiedPm2Target
+  if (!$RequireOnline -and !$ReadUpgradeBackendPid -and !(Test-Path -LiteralPath $expectedScriptPath -PathType Leaf)) {
+    if ($null -ne $app) { throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 app already exists for a fresh installation' }
+    return
+  }
+  if ($null -eq $app -or $app.pm2_env.status -cne 'online') {
     throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: expected one online backend bound to the install root'
   }
 
   foreach ($key in $UpgradeConfigKeys) {
     $fileValue = [Environment]::GetEnvironmentVariable($key, 'Process')
-    $properties = @($apps[0].pm2_env.PSObject.Properties[$key])
-    if ($null -ne $apps[0].pm2_env.env) { $properties += $apps[0].pm2_env.env.PSObject.Properties[$key] }
+    $properties = @($app.pm2_env.PSObject.Properties[$key])
+    if ($null -ne $app.pm2_env.env) { $properties += $app.pm2_env.env.PSObject.Properties[$key] }
     $values = @($properties | Where-Object { $null -ne $_ })
     # PM2 merges --update-env. Rollback can only reset an originally absent switch
     # to the literal string 'false'. Check BOTH PM2 views, never relax database keys.
-    if ($YidaSwitchKeys -contains $key -and !$envFileKeys.ContainsKey($key) -and $null -eq $fileValue) {
-      if (!@($values | Where-Object { $_.Value -isnot [string] -or $_.Value -cne 'false' }).Count) { continue }
-      throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend"
+    $isSwitch = $YidaSwitchKeys -contains $key
+    if ($isSwitch -and !$envFileKeys.ContainsKey($key) -and $null -eq $fileValue -and $values.Count) {
+      $fileValue = 'false'
     }
-    if ((!$values.Count -and $null -ne $fileValue) -or @($values | Where-Object { $_.Value -cne $fileValue }).Count) {
+    if ((!$values.Count -and $null -ne $fileValue) -or @($values | Where-Object {
+      ($isSwitch -and $_.Value -isnot [string]) -or $_.Value -cne $fileValue
+    }).Count) {
       throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend"
     }
   }
   # An older backend may have no binding yet. Every verified new start must publish it.
-  $bound = $apps[0].pm2_env.env.METASHEET_ONPREM_ENV_FILE
-  $top = $apps[0].pm2_env.METASHEET_ONPREM_ENV_FILE
+  $bound = $app.pm2_env.env.METASHEET_ONPREM_ENV_FILE
+  $top = $app.pm2_env.METASHEET_ONPREM_ENV_FILE
   if (($RequireOnline -or $null -ne $bound -or $null -ne $top) -and
       ($bound -ine $envFile -or ($null -ne $top -and $top -ine $envFile))) {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
@@ -453,7 +480,7 @@ function Assert-Pm2UpgradeConfiguration {
   Write-Host '[attendance-onprem-start-pm2] verified database configuration and seven YiDa settings against PM2'
   if ($ReadUpgradeBackendPid) {
     $backendPid = 0
-    if (![int]::TryParse([string]$apps[0].pid, [ref]$backendPid) -or $backendPid -le 0) {
+    if (![int]::TryParse([string]$app.pid, [ref]$backendPid) -or $backendPid -le 0) {
       throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 backend PID is missing'
     }
     return $backendPid
@@ -493,8 +520,10 @@ Initialize-WindowsSystemProfileEnv
 $ecosystemConfig = Join-Path $resolvedRoot 'ecosystem.config.cjs'
 if ($VerifyUpgradeConfig) {
   $expectedScriptPath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js'
-  if (!(Test-Path -LiteralPath $expectedScriptPath -PathType Leaf)) { return }
   $pm2Command = Resolve-Pm2Command -BaseDir $resolvedRoot
+  # Before the first dependency install, PM2 itself may not be available.
+  if (!$ReadUpgradeBackendPid -and !(Test-Path -LiteralPath $expectedScriptPath -PathType Leaf) -and
+      !(Get-Command -Name $pm2Command -ErrorAction SilentlyContinue)) { return }
   Assert-Pm2UpgradeConfiguration
   return
 }
@@ -508,7 +537,13 @@ New-Item -ItemType Directory -Force -Path (Join-Path $resolvedRoot 'output\logs'
 
 $pm2Command = Resolve-Pm2Command -BaseDir $resolvedRoot
 $expectedScriptPath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js'
-$existingApp = Get-Pm2AppProcess -Pm2Command $pm2Command -AppName $Pm2AppName
+# Check the binding again before any verified restart or deletion. Ordinary
+# startup retains its recovery path for stale or uninspectable definitions.
+$existingApp = if ($VerifyStartedConfig) {
+  Get-VerifiedPm2Target
+} else {
+  Get-Pm2AppProcess -Pm2Command $pm2Command -AppName $Pm2AppName
+}
 
 if ($null -ne $existingApp) {
   if (Test-Pm2AppHasRetiredSensitiveEnvKey -App $existingApp -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys) {
@@ -538,6 +573,9 @@ else {
   $inspection = Invoke-Pm2Inspection -Pm2Command $pm2Command -Arguments @('describe', $Pm2AppName)
   if ($inspection.ExitCode -ne 0) {
     Start-Pm2App -Pm2Command $pm2Command -ConfigPath $ecosystemConfig -AppName $Pm2AppName -EnvName $Pm2Env
+  }
+  elseif ($VerifyStartedConfig) {
+    throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 describe disagrees with the app list'
   }
   else {
     if (Test-RetiredSensitiveEnvKeyRetirementRequired -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys) {
