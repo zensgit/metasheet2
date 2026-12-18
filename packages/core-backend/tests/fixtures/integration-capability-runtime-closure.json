@@ -1025,7 +1025,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "8c3c80ad27b6b1668d9566ce27e42fcb745b8b22a4e1e5086ccd625c4cf63954",
+      "sourceHash": "4e066e31e96749e2460d7d25cfd4bad69cf881313d86bc3d940727704d9ad976",
       "review": "The offline builder still imports only metasheet-r88-test-package.mjs from the new trusted bundle directory to verify the compiled payload. The pinned template uses the R88 profile with installer-managed YiDa switches disabled and rechecks the v15 baseline under the install lock."
     },
     {

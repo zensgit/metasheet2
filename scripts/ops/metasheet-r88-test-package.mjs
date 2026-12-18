@@ -687,30 +687,39 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     let restartAttempted = false
     let targetChanged = false
     function verifyBinding(live, expected) {
-      if (targetChanged || live.id !== locked.id || configName(live) !== appEnvRel ||
+      // Latch a failed check, including a rejected or missing binding. Recovery
+      // must not send the previous database or switches to a replacement.
+      if (targetChanged) throw new Error('PM2 target changed during the update')
+      targetChanged = true
+      if (live.id !== instance.id || configName(live) !== appEnvRel ||
           (expected && (live.pid !== expected.pid || live.restarts !== expected.restarts ||
             live.online !== expected.online || differingKeys(live.appEnv, expected.appEnv).length))) {
-        // Never replay an old environment on a replacement during recovery.
-        targetChanged = true
         throw new Error('PM2 startup configuration or process changed during the update')
       }
+      const changed = differingKeys(otherKeysOf(instance.appEnv, caseInsensitive), otherKeysOf(live.appEnv, caseInsensitive))
+      for (const key of ['DATABASE_URL', 'SECRET_PROVIDER', 'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGOPTIONS']) {
+        if (live.processEnv[key] !== instance.processEnv[key] && !changed.includes(key)) changed.push(key)
+      }
+      if (changed.length) throw new Error('PM2 configuration changed during the update: ' + changed.join(', '))
+      targetChanged = false
     }
+    if (needsConfig) verifyBinding(locked, instance)
     function switchInstance() {
       const live = readPm2Instance(root, pm2)
       verifyBinding(live, restartAttempted ? undefined : locked)
       return live
     }
-    const restart = prepareRestart(root, port, needsConfig ? { verifyBinding } : undefined)
+    const restart = prepareRestart(root, port, needsConfig ? { verifyBinding, pm2 } : undefined)
 
     // Restarts the instance so that PM2's record and the new process hold the seven as wanted (null =
-    // absent or false) and every other key as `others` says, then, on Windows, gives each other letter
+    // absent or false). On Windows give each other letter
     // case of a switch left in PM2's record the same value by one more restart whose CLI environment
     // carries that spelling and not the exact name (PM2 merges and cannot drop a key; this way that
     // spelling is the one that arrives). The exact names keep their value through the merge.
-    async function applySwitches(wanted, others = {}) {
+    async function applySwitches(wanted) {
       const live = switchInstance()
       const current = switchEnv(live, {}, caseInsensitive)
-      const values = { ...others }
+      const values = {}
       for (const key of YIDA_PUSH_FLAGS) if (!switchAs(current[key], wanted[key])) values[key] = wanted[key] ?? 'false'
       const stale = staleVariants(live, wanted, caseInsensitive)
       const env = Object.keys(values).length || stale.length ? switchEnv(live, values, caseInsensitive) : undefined
@@ -765,6 +774,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
         return verifyRestored()
       }
       if (!failed) {
+        appEnvUnchangedSinceInstall(record, switchInstance())
         if (hashFile(appEnv) !== record.before) publish(appEnvCopy, appEnv, record.before)
       } else if (failed.wrote) {
         if (fs.existsSync(appEnv) && hashFile(appEnv) === failed.wrote) {
@@ -781,15 +791,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
         return verifyRestored()
       }
       const wanted = failed ? failed.switches.runningNow : record.runningBefore
-      // After a failed install every other key also goes back to the value this run found.
-      const others = {}
-      if (failed) {
-        const current = switchEnv(switchInstance(), {}, caseInsensitive)
-        for (const [key, value] of Object.entries(failed.switches.baseline)) {
-          if (!isSwitchKey(key, caseInsensitive) && current[key] !== value) others[key] = value
-        }
-      }
-      await applySwitches(wanted, others)
+      await applySwitches(wanted)
       const after = switchInstance()
       if (!after.appEnv) incomplete.push('PM2 does not report the backend application environment after the restart')
       else {
@@ -808,7 +810,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       unchangedSinceInstall(readBackup(backup))
       const record = readAppEnvBackup()
       if (JSON.stringify(record) !== JSON.stringify(rollbackConfig)) throw new Error('Config backup changed before rollback')
-      if (record) appEnvUnchangedSinceInstall(record, locked)
+      if (record) appEnvUnchangedSinceInstall(record, switchInstance())
       await restore()
       return { mode, backup, ...(record ? { appEnvRestored: record.file, yidaSwitchesRestored: true, otherSettingsAsBeforeInstall: true } : {}) }
     }

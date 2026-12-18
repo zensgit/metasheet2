@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, YIDA_PUSH_FLAGS, applyPackage, migrations, parseEnvText, parseRunnerReceipt, runMigrationRunner, setEnvFlags, preparePm2Restart, verifyPackage, windowsHealthPeerPid } from './metasheet-r88-test-package.mjs'
 import { buildBundle } from './metasheet-r88-test-build.mjs'
+import { buildWindowsCompanion } from './r89-windows-yida-build.mjs'
 
 const index = 'apps/web/dist/index.html'
 const assets = 'apps/web/dist/assets/'
@@ -137,6 +138,16 @@ test('refuses a PM2 backend started from another directory or entry script', asy
 test('rollback without a backup is refused', async t => {
   const { run } = fixture(t)
   await assert.rejects(run('rollback'), /Missing backup for rollback/)
+})
+
+test('the R89 companion has one installer and excludes the legacy R88 switch tool', t => {
+  const { root, bundle } = fixture(t)
+  const out = path.join(path.dirname(root), 'R89-YiDa')
+  const frozen = 'a'.repeat(40)
+  buildWindowsCompanion(path.join(bundle, 'payload'), out, frozen, ['fixture_migration'])
+  assert.equal(fs.existsSync(path.join(out, 'r88-yida-switches.cjs')), false)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'))).frozenCommit, frozen)
+  assert.throws(() => buildWindowsCompanion(root, out, frozen, []), /EEXIST/)
 })
 
 test('verify checks the package offline, before an installation is named', async t => {
@@ -751,7 +762,6 @@ test('a running value the instance had for a key is what rollback puts back, not
 test('a backend whose environment differs from the approved change after the restart restores files, app.env and the keys', async t => {
   // The first restart (the install) misbehaves; the restore's restart is a normal PM2 merge.
   for (const [label, first] of [['ignores --update-env', () => {}],
-    ['also changed other keys', (ctx, env) => ctx.setRunning({ ...ctx.running(), ...env, OTHER_SWITCH: 'false', DATABASE_URL: 'postgres://elsewhere@db.invalid/x' })],
     ['dies before /health', () => { throw new Error('Could not confirm /health from the restarted PM2 backend') }]]) {
     const ctx = yidaFixture(t)
     const original = ctx.appEnv()
@@ -867,33 +877,49 @@ test('the push switches are refused before any write without app.env, a readable
 
 // Review on 2c9b0826e, finding 1: a rollback is checked against the environment from before the
 // install, and anything it cannot put back is reported as incomplete, never as restored.
-test('a failed install whose restore cannot put the environment back reports the rollback as incomplete', async t => {
-  for (const [label, second, names] of [
-    // PM2 keeps a key the faulty restart added: --update-env cannot remove it.
-    ['a key PM2 cannot remove', null, /1 other setting\(s\) of the running backend differ from before the install: ADDED_BY_RESTART/],
-    // The restore's own restart changes the database connection again.
-    ['the restore restart changes another key', ctx => ctx.setRunning({ ...ctx.running(), DATABASE_URL: 'postgres://elsewhere@db.invalid/x' }), /2 other setting\(s\) of the running backend differ from before the install: ADDED_BY_RESTART, DATABASE_URL/],
-  ]) {
+test('a different PM2 configuration after restart is preserved even when automatic recovery runs', async t => {
+  for (const rebind of [true, false]) {
     const ctx = yidaFixture(t)
     const original = ctx.appEnv()
-    let calls = 0
+    const other = path.join(ctx.root, 'app.env')
+    fs.writeFileSync(other, 'DATABASE_URL=other\\n')
+    const replacement = { ...ctx.original, DATABASE_URL: 'new-database', ADDED_BY_RESTART: 'x' }
+    if (rebind) replacement.METASHEET_ONPREM_ENV_FILE = other
     const restart = async ({ env } = {}) => {
-      ctx.restarts.push(env ?? null)
-      if (env) ctx.setRunning({ ...ctx.running(), ...env })
-      if (++calls === 1) ctx.setRunning({ ...ctx.running(), ADDED_BY_RESTART: 'x', DATABASE_URL: 'postgres://elsewhere@db.invalid/x' })
-      else second?.(ctx)
+      ctx.restarts.push(env)
+      if (ctx.restarts.length === 1) ctx.setRunning({ ...replacement })
+      else ctx.setRunning({ ...ctx.running(), ...env })
     }
     const failed = ctx.go('install', { restart })
-    await assert.rejects(failed, names, label)
-    await failed.catch(error => {
-      assert.match(error.message, /rollback needs attention: Rollback incomplete: program files are restored/, label)
-      assert.doesNotMatch(error.message, /restored the previous release/, label)
-      assert.doesNotMatch(error.message, /running@db|elsewhere@db/, label) // key names only
+    await assert.rejects(failed, error => {
+      assert.match(error.message, /rollback needs attention: .*PM2/)
+      assert.doesNotMatch(error.message, /restored the previous release|new-database|running@db/)
+      return true
     })
-    assert.equal(ctx.appEnv(), original, label)
-    assert.equal(ctx.read(index), html('old-11111111.js'), label)
-    for (const key of YIDA_PUSH_FLAGS) assert.notEqual(ctx.running()[key], 'true', label + ' ' + key)
+    assert.equal(ctx.restarts.length, 1)
+    assert.deepEqual(ctx.running(), replacement)
+    assert.equal(ctx.appEnv(), original)
+    assert.equal(fs.readFileSync(other, 'utf8'), 'DATABASE_URL=other\\n')
+    assert.equal(ctx.read(index), html('old-11111111.js'))
   }
+})
+
+test('PM2 rebinding after the selected file was published stops before updating any process', async t => {
+  const ctx = yidaFixture(t)
+  const original = ctx.appEnv()
+  const other = path.join(ctx.root, 'app.env')
+  fs.writeFileSync(other, original)
+  const replacement = { ...ctx.original, METASHEET_ONPREM_ENV_FILE: other, DATABASE_URL: 'replacement' }
+  const rename = fs.renameSync
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to)
+    if (to === ctx.original.METASHEET_ONPREM_ENV_FILE) ctx.setRunning({ ...replacement })
+  })
+  await assert.rejects(ctx.go('install'), /Cannot confirm --env-file/)
+  assert.deepEqual(ctx.restarts, [])
+  assert.deepEqual(ctx.running(), replacement)
+  assert.equal(ctx.appEnv(), original)
+  assert.equal(fs.readFileSync(other, 'utf8'), original)
 })
 
 test('rollback checks every other key against the environment recorded before the install', async t => {
