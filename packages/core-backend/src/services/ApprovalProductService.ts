@@ -199,6 +199,12 @@ import {
   isCancelRoundInstance,
   APPROVAL_CANCEL_ROUND_WORKFLOW_KEY,
 } from '../attendance/w4c3b-central-approval-hooks'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
+import {
+  CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE,
+  CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE,
+  isCancelRoundEntryPortDispatchV1,
+} from '../approvals/approval-cancel-round-central-decision-gate'
 // Lock §3 C-1 — the PORT the cancel-round redemption reaches 完整业务取消 through. Approval takes
 // no runtime dependency on the attendance PLUGIN; the plugin binds its boundary here at activate.
 // (`AttendanceW4TransactionClientV1`, the entry's client contract, is already imported below.)
@@ -5027,6 +5033,48 @@ function assertCancelRoundRequesterNotDeciding(
   const requester = toNullableRecord(instance.requester_snapshot)
   if (typeof requester?.id === 'string' && requester.id === actorId) {
     throw new ServiceError('Approval assignment not found for actor', 403, 'APPROVAL_ASSIGNMENT_REQUIRED')
+  }
+}
+
+/**
+ * AOI-12 (attendance org isolation, decision D15 (a)). With session-org enforcement on, approve,
+ * reject and revoke on a cancel round whose original document is an attendance request are decided
+ * only through the cancel-round entry port: the attendance routes behind it resolve the row in the
+ * caller's session org first. Every other door into the dispatch reads no session org and is refused
+ * here with one answer, whoever the caller is.
+ *
+ * Nothing is read unless all four hold: a cancel round, one of the three verbs, enforcement on, and a
+ * request the entry port did not register. The identification is then its own read of the round's
+ * original document: no row lock of its own (the caller holds the round's instance row), no filter on
+ * how the round ended and no count of rounds, so a finished round and an original whose request row is
+ * missing are refused alike. The lock requirement the dispatch resolved earlier is neither consulted
+ * nor changed.
+ */
+async function assertCancelRoundCentralDecisionAllowed(
+  client: Pick<ApprovalDbClient, 'query'>,
+  instance: { id: string; workflow_key?: string | null },
+  request: ApprovalActionRequest,
+): Promise<void> {
+  if (!isCancelRoundInstance(instance)) return
+  if (request.action !== 'approve' && request.action !== 'reject' && request.action !== 'revoke') return
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return
+  if (isCancelRoundEntryPortDispatchV1(request, instance.id)) return
+  const originals = await client.query<{ id: string; workflow_key: string | null; business_key: string | null }>(
+    `SELECT o.id, o.workflow_key, o.business_key
+       FROM approval_rounds r
+       JOIN approval_instances o ON o.id = r.document_id
+      WHERE r.engine_instance_id = $1`,
+    [instance.id],
+  )
+  for (const original of originals.rows) {
+    const classification = await classifyAttendanceRequestForInstanceV1(client, original, { lock: 'none' })
+    if (classification.kind === 'attendance') {
+      throw new ServiceError(
+        CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE,
+        409,
+        CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE,
+      )
+    }
   }
 }
 
@@ -12201,6 +12249,11 @@ export class ApprovalProductService {
       // judgment call site for a cancel-round instance: `{approve,reject,revoke,comment}` pass,
       // everything else (`handle`/`return`/`transfer`/`add_sign`/`reduce_sign`) is rejected here.
       assertCancelRoundActionAllowed(instance, request.action)
+      // AOI-12: under session-org enforcement a cancel round over an attendance request is decided
+      // through the attendance routes only. Placed after the version precondition and the verb gate
+      // above and before the requester and seat answers below, so a caller without the entry port's
+      // request is told the same thing whether or not they hold a seat.
+      await assertCancelRoundCentralDecisionAllowed(client, instance, request)
       assertCancelRoundRequesterNotDeciding(instance, request.action, actor.userId)
       if (!instance.published_definition_id) {
         throw new ServiceError('Approval is not managed by the template runtime', 409, 'APPROVAL_RUNTIME_UNSUPPORTED')
