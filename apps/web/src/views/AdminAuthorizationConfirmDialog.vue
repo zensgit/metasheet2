@@ -308,6 +308,7 @@ onUnmounted(() => {
   width: min(560px, 100%);
   max-height: min(80vh, 720px);
   overflow: auto;
+  overflow-wrap: anywhere;
   box-sizing: border-box;
   background: #fff;
   border-radius: 14px;

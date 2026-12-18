@@ -28,6 +28,14 @@ function flush(): Promise<void> {
 }
 
 describe('admin authorization confirmation', () => {
+  it('wraps long names and IDs inside the scrollable confirmation panel', async () => {
+    const source = (await import('../src/views/AdminAuthorizationConfirmDialog.vue?raw')).default
+    const style = source.slice(source.indexOf('<style scoped>')).replace(/\/\*[\s\S]*?\*\//g, '')
+    const panel = style.match(/\.admin-authorization\s*\{([^}]*)\}/)?.[1]
+    expect(panel).toContain('overflow: auto;')
+    expect(panel).toContain('overflow-wrap: anywhere;')
+  })
+
   it('accepts explicit namespace admission only when the flag is exactly true', () => {
     expect(readExplicitNamespaceAdmissionCapability({ capabilities: { explicitNamespaceAdmission: true } })).toBe(true)
     expect(readExplicitNamespaceAdmissionCapability({ data: { capabilities: { explicitNamespaceAdmission: true } } })).toBe(true)
