@@ -10903,7 +10903,9 @@ export interface paths {
          * @description Admin composite publish. RBAC `elearning:admin`. Requires watch gate plus
          *     ASSESSMENT. JSON limit 1 MiB (just over is values-free 413 payload_too_large).
          *     Actor/org are injected from JWT, never from the body. Unknown top-level
-         *     keys are invalid_input. Learner responses never echo answer keys.
+         *     keys are invalid_input. Select a published fixed-paper exam from the current
+         *     organization using existingExamId, or provide inline questions and scoring rules.
+         *     A linked exam retains its published settings. Learner responses never echo answer keys.
          */
         post: operations["publishElearningCourse"];
         delete?: never;
@@ -11040,7 +11042,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Find published fixed-paper exams available to link to a video course
+         * @description Requires elearning:admin in the current organization. Results contain exam metadata only.
+         */
+        get: operations["listElearningPublishedExams"];
         put?: never;
         /**
          * Publish exam rules bound to an immutable paper
@@ -26997,7 +27003,25 @@ export interface components {
             status: "published";
             totalPoints: number;
         };
-        ElearningCoursePublishRequest: {
+        ElearningCoursePublishRequest: components["schemas"]["ElearningInlineCoursePublishRequest"] | components["schemas"]["ElearningExistingExamCoursePublishRequest"];
+        ElearningExistingExamCoursePublishRequest: {
+            requestId: components["schemas"]["ElearningUuid"];
+            title: string;
+            mediaId: components["schemas"]["ElearningUuid"];
+            existingExamId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningPublishedExamList: {
+            items: {
+                examId: components["schemas"]["ElearningUuid"];
+                title: string;
+                questionCount: number;
+                totalScore: number;
+            }[];
+            page: number;
+            pageSize: number;
+            total: number;
+        };
+        ElearningInlineCoursePublishRequest: {
             requestId: components["schemas"]["ElearningUuid"];
             title: string;
             mediaId: components["schemas"]["ElearningUuid"];
@@ -31079,7 +31103,7 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Exam/publish surface flags off */
             404: components["responses"]["ElearningError"];
-            /** @description media_unavailable or conflict */
+            /** @description media_unavailable, exam_unavailable or conflict */
             409: components["responses"]["ElearningError"];
             /** @description JSON body exceeds 1 MiB */
             413: {
@@ -31366,6 +31390,36 @@ export interface operations {
             /** @description internal_error */
             500: components["responses"]["ElearningError"];
             /** @description unavailable */
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningPublishedExams: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive literal substring of the exam title. */
+                q?: string;
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching published exams. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPublishedExamList"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
         };
     };

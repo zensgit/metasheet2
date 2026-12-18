@@ -8734,6 +8734,42 @@ components:
           type: integer
           minimum: 1
     ElearningCoursePublishRequest:
+      oneOf:
+        - $ref: '#/components/schemas/ElearningInlineCoursePublishRequest'
+        - $ref: '#/components/schemas/ElearningExistingExamCoursePublishRequest'
+    ElearningExistingExamCoursePublishRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId, title, mediaId, existingExamId]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/ElearningUuid'
+        title: { type: string, minLength: 1, maxLength: 200 }
+        mediaId:
+          $ref: '#/components/schemas/ElearningUuid'
+        existingExamId:
+          $ref: '#/components/schemas/ElearningUuid'
+    ElearningPublishedExamList:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [examId, title, questionCount, totalScore]
+            properties:
+              examId:
+                $ref: '#/components/schemas/ElearningUuid'
+              title: { type: string, minLength: 1, maxLength: 200 }
+              questionCount: { type: integer, minimum: 1 }
+              totalScore: { type: integer, minimum: 1 }
+        page: { type: integer, minimum: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+    ElearningInlineCoursePublishRequest:
       type: object
       additionalProperties: false
       required: [requestId, title, mediaId, passScore, maxAttempts, questions]

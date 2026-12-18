@@ -154,6 +154,7 @@ const HEARTBEAT_KEYS = new Set(['sequence', 'positionMs', 'playing'])
 const WATCH_CHALLENGE_ACK_KEYS = new Set(['requestId', 'selections'])
 const SUBMIT_KEYS = new Set(['answers'])
 const PUBLISH_KEYS = new Set([
+  'existingExamId',
   'requestId',
   'title',
   'mediaId',
@@ -236,6 +237,7 @@ const EXAM_STATUS: Record<ElearningExamErrorCode, number> = {
 const PUBLISH_STATUS: Record<ElearningCoursePublishErrorCode, number> = {
   invalid_input: 400,
   media_unavailable: 409,
+  exam_unavailable: 409,
   conflict: 409,
   unavailable: 503,
 }
@@ -369,6 +371,7 @@ export interface ElearningPilotRouteDeps {
   createElearningQuestionBank?: Parameters<
     typeof createElearningAssessmentAdminRouter
   >[0]['createElearningQuestionBank']
+  listElearningReusableExams?: Parameters<typeof createElearningAssessmentAdminRouter>[0]['listElearningReusableExams']
   listElearningQuestionBanks?: Parameters<
     typeof createElearningAssessmentAdminRouter
   >[0]['listElearningQuestionBanks']
@@ -549,6 +552,7 @@ export function createElearningPilotRouter(
     viewerId: deps.viewerId,
     orgId: deps.orgId,
     listElearningQuestionBanks: deps.listElearningQuestionBanks,
+    listElearningReusableExams: deps.listElearningReusableExams,
     listElearningBankQuestions: deps.listElearningBankQuestions,
     createElearningQuestionBank: deps.createElearningQuestionBank,
     createElearningBankQuestion: deps.createElearningBankQuestion,
@@ -1517,7 +1521,9 @@ export function createElearningPilotRouter(
       const ctx = recheck(req, res, 'exam')
       if (!ctx) return
       const body = readObject(req.body)
-      if (!body || rejectUnknownKeys(body, PUBLISH_KEYS)) {
+      if (!body || rejectUnknownKeys(body, PUBLISH_KEYS) || (
+        'existingExamId' in body && ['passScore', 'maxAttempts', 'questions'].some(key => key in body)
+      )) {
         invalid(res)
         return
       }
@@ -1528,9 +1534,9 @@ export function createElearningPilotRouter(
           requestId: body.requestId,
           title: body.title,
           mediaId: body.mediaId,
-          passScore: body.passScore,
-          maxAttempts: body.maxAttempts,
-          questions: body.questions,
+          ...('existingExamId' in body ? { existingExamId: body.existingExamId } : {
+            passScore: body.passScore, maxAttempts: body.maxAttempts, questions: body.questions,
+          }),
         } as PublishElearningCourseInput, {
           watchChallengeEnabled: isElearningWatchChallengeSurfaceEnabled(envOf(deps)),
         })

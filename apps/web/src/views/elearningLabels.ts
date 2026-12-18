@@ -491,8 +491,8 @@ const ELEARNING_LABELS: Record<ElearningLabelKey, { en: string; zh: string }> = 
   'assessment.disclosureWrongItems': { en: 'Wrong items after submission', zh: '交卷后显示错题' },
   'assessment.publishExam': { en: 'Publish independent exam', zh: '发布独立考试' },
   'assessment.unbound': {
-    en: 'This exam template is published but is not assigned to learners or bound to a course yet.',
-    zh: '该考试模板已发布，但尚未指派给学员，也尚未绑定课程。',
+    en: 'Exam published. In the video course form, choose an existing exam and select it by name.',
+    zh: '考试已发布。回到视频发课表单，选择「选择已发布考试」，按名称找到这场考试即可关联课程。',
   },
   'assessment.startAnother': { en: 'Create another paper', zh: '继续创建新试卷' },
 

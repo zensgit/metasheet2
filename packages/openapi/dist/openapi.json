@@ -15817,6 +15817,98 @@
         }
       },
       "ElearningCoursePublishRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ElearningInlineCoursePublishRequest"
+          },
+          {
+            "$ref": "#/components/schemas/ElearningExistingExamCoursePublishRequest"
+          }
+        ]
+      },
+      "ElearningExistingExamCoursePublishRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requestId",
+          "title",
+          "mediaId",
+          "existingExamId"
+        ],
+        "properties": {
+          "requestId": {
+            "$ref": "#/components/schemas/ElearningUuid"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "mediaId": {
+            "$ref": "#/components/schemas/ElearningUuid"
+          },
+          "existingExamId": {
+            "$ref": "#/components/schemas/ElearningUuid"
+          }
+        }
+      },
+      "ElearningPublishedExamList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "page",
+          "pageSize",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "examId",
+                "title",
+                "questionCount",
+                "totalScore"
+              ],
+              "properties": {
+                "examId": {
+                  "$ref": "#/components/schemas/ElearningUuid"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "questionCount": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "totalScore": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ElearningInlineCoursePublishRequest": {
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -40527,7 +40619,7 @@
       "post": {
         "operationId": "publishElearningCourse",
         "summary": "Publish a one-video plus one-exam course",
-        "description": "Admin composite publish. RBAC `elearning:admin`. Requires watch gate plus\nASSESSMENT. JSON limit 1 MiB (just over is values-free 413 payload_too_large).\nActor/org are injected from JWT, never from the body. Unknown top-level\nkeys are invalid_input. Learner responses never echo answer keys.\n",
+        "description": "Admin composite publish. RBAC `elearning:admin`. Requires watch gate plus\nASSESSMENT. JSON limit 1 MiB (just over is values-free 413 payload_too_large).\nActor/org are injected from JWT, never from the body. Unknown top-level\nkeys are invalid_input. Select a published fixed-paper exam from the current\norganization using existingExamId, or provide inline questions and scoring rules.\nA linked exam retains its published settings. Learner responses never echo answer keys.\n",
         "security": [
           {
             "bearerAuth": []
@@ -40571,7 +40663,7 @@
             "$ref": "#/components/responses/ElearningError"
           },
           "409": {
-            "description": "media_unavailable or conflict",
+            "description": "media_unavailable, exam_unavailable or conflict",
             "$ref": "#/components/responses/ElearningError"
           },
           "413": {
@@ -41100,6 +41192,74 @@
       }
     },
     "/api/elearning/assessment/exams": {
+      "get": {
+        "operationId": "listElearningPublishedExams",
+        "summary": "Find published fixed-paper exams available to link to a video course",
+        "description": "Requires elearning:admin in the current organization. Results contain exam metadata only.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "description": "Case-insensitive literal substring of the exam title.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000,
+              "default": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching published exams.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElearningPublishedExamList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ElearningError"
+          },
+          "401": {
+            "$ref": "#/components/responses/ElearningAuthError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ElearningError"
+          },
+          "404": {
+            "$ref": "#/components/responses/ElearningError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ElearningError"
+          }
+        }
+      },
       "post": {
         "operationId": "publishElearningPaperExam",
         "summary": "Publish exam rules bound to an immutable paper",

@@ -11,6 +11,8 @@ import {
   EXAMS_STATE_TRIGGER,
   EXAM_QUESTIONS_DRAFT_TRIGGER,
 } from '../../src/db/migrations/zzzz20260824120000_create_elearning_v01_content_assessment'
+import { publishElearningCourse } from '../../src/services/elearning-course-publish'
+import { listElearningReusableExams } from '../../src/services/elearning-assessment-catalog-read'
 import { EXAMS_PUBLISH_POINTS_TRIGGER } from '../../src/db/migrations/zzzz20260826120000_harden_elearning_v01_ledger'
 import {
   ELEARNING_EXAM_AFTER_WINDOW_CHECK,
@@ -657,6 +659,77 @@ describe('e-learning L3 paper-bound exam rules', () => {
         name: 'ElearningPaperExamError',
         code: 'not_found',
         message: 'not_found',
+      })
+    })
+  })
+
+  it('publishes a video with a selected mixed fixed-paper exam and replays without altering the exam', async () => {
+    await withRolledBackDb(async (client, db) => {
+      const orgId = org('course-existing')
+      const paper = await seedPublishedMixedPaper(db, orgId, 'course-existing')
+      const title = 'Literal 20%_Mixed'
+      const selected = await publishElearningPaperExam(db, paperExamInput(orgId, paper.paperId, { title }))
+      const otherPaper = await seedPublishedPaper(db, orgId, 'course-other')
+      const other = await publishElearningPaperExam(
+        db, paperExamInput(orgId, otherPaper.paperId, { title: 'Literal 20XXMixed' }),
+      )
+      const foreignOrg = org('course-foreign')
+      const foreignPaper = await seedPublishedPaper(db, foreignOrg, 'course-foreign')
+      const foreign = await publishElearningPaperExam(db, paperExamInput(foreignOrg, foreignPaper.paperId, { title }))
+
+      const visible = { examId: selected.examId, title, questionCount: 2, totalScore: 20 }
+      const paging = { orgId, page: 1, pageSize: 1 }
+      expect(await listElearningReusableExams(db, { ...paging, q: '  %_mIxEd ' })).toEqual({
+        page: 1, pageSize: 1, total: 1, items: [visible],
+      })
+      expect(await listElearningReusableExams(db, { ...paging, page: 3 })).toEqual({
+        page: 3, pageSize: 1, total: 2, items: [],
+      })
+      const first = await listElearningReusableExams(db, paging)
+      const second = await listElearningReusableExams(db, { ...paging, page: 2 })
+      expect(new Set([...first.items, ...second.items].map(exam => exam.examId))).toEqual(
+        new Set([selected.examId, other.examId]),
+      )
+
+      const readExam = () => client.query('SELECT * FROM elearning_exams WHERE id = $1', [selected.examId])
+      const original = await readExam()
+      const mediaId = randomUUID()
+      const actorId = actor('course-existing')
+      await client.query(
+        `INSERT INTO elearning_media
+           (id, org_id, storage_key, mime_type, magic_mime_type, size_bytes, sha256, duration_ms, status, created_by)
+         VALUES ($1, $2, $3, 'video/mp4', 'video/mp4', 1024, $4, 60000, 'ready', $5)`,
+        [mediaId, orgId, `${orgId}/${mediaId}`, 'd'.repeat(64), actorId],
+      )
+      const input = {
+        orgId, actorId, title: 'One video, one mixed exam', requestId: randomUUID(), mediaId,
+        existingExamId: selected.examId,
+      }
+      await expect(publishElearningCourse(db, { ...input, existingExamId: foreign.examId }))
+        .rejects.toMatchObject({ code: 'exam_unavailable' })
+      expect((await client.query('SELECT id FROM elearning_courses WHERE org_id = $1', [orgId])).rows).toEqual([])
+
+      const receipt = await publishElearningCourse(db, input)
+      expect(receipt).toMatchObject({ status: 'published', examId: selected.examId, questionCount: 2, totalScore: 20 })
+      const attachments = await client.query(
+        `SELECT item_type, media_id, exam_id FROM elearning_course_version_items
+          WHERE course_version_id = $1 ORDER BY position`,
+        [receipt.courseVersionId],
+      )
+      expect(attachments.rows).toEqual([
+        { item_type: 'video', media_id: mediaId, exam_id: null },
+        { item_type: 'exam', media_id: null, exam_id: selected.examId },
+      ])
+      expect((await readExam()).rows).toEqual(original.rows)
+      await expect(publishElearningCourse(db, { ...input, existingExamId: other.examId }))
+        .rejects.toMatchObject({ code: 'conflict' })
+
+      await client.query("UPDATE elearning_exams SET status='retired' WHERE id=$1", [selected.examId])
+      expect(await publishElearningCourse(db, input)).toEqual(receipt)
+      await expect(publishElearningCourse(db, { ...input, requestId: randomUUID() }))
+        .rejects.toMatchObject({ code: 'exam_unavailable' })
+      expect(await listElearningReusableExams(db, { ...paging, q: '%_mixed' })).toEqual({
+        page: 1, pageSize: 1, total: 0, items: [],
       })
     })
   })

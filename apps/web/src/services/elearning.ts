@@ -108,13 +108,27 @@ export interface ElearningPublishQuestion {
   points: number
 }
 
-export interface ElearningCoursePublishRequest {
+export type ElearningCoursePublishRequest = {
   requestId: string
   title: string
   mediaId: string
-  passScore: number
-  maxAttempts: number
-  questions: ElearningPublishQuestion[]
+} & (
+  | { existingExamId: string; questions?: never; passScore?: never; maxAttempts?: never }
+  | { existingExamId?: never; questions: ElearningPublishQuestion[]; passScore: number; maxAttempts: number }
+)
+
+export interface ElearningPublishedExam {
+  examId: string
+  title: string
+  questionCount: number
+  totalScore: number
+}
+
+export interface ElearningPublishedExamPage {
+  items: ElearningPublishedExam[]
+  page: number
+  pageSize: number
+  total: number
 }
 
 export interface ElearningCoursePublishResult {
@@ -1034,6 +1048,29 @@ export async function uploadElearningMedia(
   return wire
 }
 
+export async function listElearningPublishedExams(
+  q: string,
+  page: number,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningPublishedExamPage> {
+  const pageSize = 20
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  if (q.trim()) params.set('q', q.trim())
+  const payload = await requestJson(`/api/elearning/assessment/exams?${params}`, 200, { method: 'GET' }, send)
+  if (!isPlainObject(payload) || !exactKeys(payload, ['items', 'page', 'pageSize', 'total'])
+    || !Array.isArray(payload.items) || payload.page !== page || payload.pageSize !== pageSize) failShape(200)
+  const items = payload.items.map((item) => {
+    if (!isPlainObject(item) || !exactKeys(item, ['examId', 'title', 'questionCount', 'totalScore'])) failShape(200)
+    return {
+      examId: requireUuid(item.examId, 200),
+      title: requireNonEmptyString(item.title, 200),
+      questionCount: requireSafeInt(item.questionCount, 200, 1),
+      totalScore: requireSafeInt(item.totalScore, 200, 1),
+    }
+  })
+  return { items, page, pageSize, total: requireSafeInt(payload.total, 200) }
+}
+
 export async function publishElearningCourse(
   input: ElearningCoursePublishRequest,
   send: typeof apiFetch = apiFetch,
@@ -1042,9 +1079,9 @@ export async function publishElearningCourse(
     requestId: input.requestId,
     title: input.title,
     mediaId: input.mediaId,
-    passScore: input.passScore,
-    maxAttempts: input.maxAttempts,
-    questions: input.questions,
+    ...(input.existingExamId !== undefined
+      ? { existingExamId: input.existingExamId }
+      : { passScore: input.passScore, maxAttempts: input.maxAttempts, questions: input.questions }),
   }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'courseId',

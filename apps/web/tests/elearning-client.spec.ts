@@ -19,6 +19,7 @@ import {
   listMyElearningCourses,
   listElearningScopeCourses,
   searchElearningScopeOptions,
+  listElearningPublishedExams,
   publishElearningCourse,
   sendElearningHeartbeat,
   setElearningCourseScope,
@@ -29,6 +30,7 @@ import {
   uploadElearningMedia,
 } from '../src/services/elearning'
 import {
+  createElearningBankQuestion,
   createElearningQuestionBank,
   ELEARNING_ASSESSMENT_XLSX_MIME,
   importElearningQuestionBankXlsx,
@@ -384,6 +386,31 @@ describe('elearning client transport', () => {
   ])('rejects a persisted scope rule that cannot safely be edited: %j', async (rule) => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courseId: COURSE, revision: 3, rules: [rule] }))
     await expect(getElearningCourseScope(COURSE)).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it('sends only the existing exam reference when attaching a published exam', async () => {
+    const result = {
+      courseId: COURSE, courseVersionId: VERSION, videoItemId: VIDEO, examItemId: EXAM_ITEM,
+      examId: EXAM, status: 'published', questionCount: 2, totalScore: 20,
+    }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(201, result))
+    const body = { requestId: REQUEST, title: '已有考试的课程', mediaId: MEDIA, existingExamId: EXAM }
+    await expect(publishElearningCourse(body)).resolves.toEqual(result)
+    expect(lastJson()).toEqual(body)
+  })
+
+  it('queries a page of the published exam catalog by title, with a closed response', async () => {
+    const item = { examId: EXAM, title: '混合考核', questionCount: 2, totalScore: 20 }
+    const page = { items: [item], page: 2, pageSize: 20, total: 21 }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, page))
+    await expect(listElearningPublishedExams('混合 &', 2)).resolves.toEqual(page)
+    const url = new URL(lastCall().path, 'https://example.test')
+    expect(url.pathname).toBe('/api/elearning/assessment/exams')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ q: '混合 &', page: '2', pageSize: '20' })
+    for (const unexpected of [{ answerKey: {} }, { unexpected: true }]) {
+      apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { ...page, items: [{ ...item, ...unexpected }] }))
+      await expect(listElearningPublishedExams('混合 &', 2)).rejects.toMatchObject({ code: 'invalid_response' })
+    }
   })
 
   it('assigns with optional deadline only and no identity overrides', async () => {
@@ -852,6 +879,36 @@ describe('elearning client transport', () => {
     expect(elearningPlaybackSourceUrl('tok+en/1')).toBe(
       '/api/elearning/media/playback?token=tok%2Ben%2F1',
     )
+  })
+
+  it('keeps question creation and published exam search on the supplied session', async () => {
+    const question = {
+      questionType: 'short_answer' as const, prompt: 'Describe the video', points: 8,
+      options: [], correctOptionIds: [],
+    }
+    const send = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(201, { questionId: COURSE, questionRevisionId: Q1, revision: 1 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }))
+    await createElearningBankQuestion(BANK, question, send)
+    await listElearningPublishedExams('', 1, send)
+    expect(send.mock.calls).toEqual([
+      [`/api/elearning/assessment/question-banks/${BANK}/questions`, { method: 'POST', body: JSON.stringify({ question }) }],
+      ['/api/elearning/assessment/exams?page=1&pageSize=20', { method: 'GET' }],
+    ])
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reads a short answer from a mixed bank and rejects answer keys on it', async () => {
+    const question = {
+      questionId: COURSE, questionRevisionId: Q1, revision: 1, questionType: 'short_answer',
+      prompt: 'Describe the video', options: [], correctOptionIds: [], points: 8,
+      explanation: null, createdAt: CREATED_AT,
+    }
+    const result = { bank: { bankId: BANK, title: 'Mixed' }, items: [question], page: 1, pageSize: 100, total: 1 }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, result))
+    await expect(listElearningBankQuestions(BANK)).resolves.toEqual(result)
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { ...result, items: [{ ...question, correctOptionIds: ['a'] }] }))
+    await expect(listElearningBankQuestions(BANK)).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
   it('lists assessment banks and accepts closed admin-only answer material', async () => {

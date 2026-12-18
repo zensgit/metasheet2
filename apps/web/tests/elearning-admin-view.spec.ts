@@ -5,6 +5,7 @@ import { useLocale } from '../src/composables/useLocale'
 const h = vi.hoisted(() => ({
   capabilities: vi.fn(),
   upload: vi.fn(),
+  listPublishedExams: vi.fn(),
   publish: vi.fn(),
   assign: vi.fn(),
   listScopeCourses: vi.fn(),
@@ -14,6 +15,7 @@ const h = vi.hoisted(() => ({
   listBanks: vi.fn(),
   listQuestions: vi.fn(),
   importQuestions: vi.fn(),
+  createQuestion: vi.fn(),
   publishPaper: vi.fn(),
   publishExam: vi.fn(),
   createPractice: vi.fn(),
@@ -29,6 +31,7 @@ vi.mock('../src/services/elearning', async () => {
     getElearningCapabilities: h.capabilities,
     uploadElearningMedia: h.upload,
     publishElearningCourse: h.publish,
+    listElearningPublishedExams: h.listPublishedExams,
     assignElearningDirect: h.assign,
     listElearningScopeCourses: h.listScopeCourses,
     getElearningCourseScope: h.getScope,
@@ -47,6 +50,7 @@ vi.mock('../src/services/elearningAssessmentAdmin', async () => {
     listElearningQuestionBanks: h.listBanks,
     listElearningBankQuestions: h.listQuestions,
     importElearningQuestionBankXlsx: h.importQuestions,
+    createElearningBankQuestion: h.createQuestion,
     publishElearningFixedPaper: h.publishPaper,
     publishElearningPaperExam: h.publishExam,
   }
@@ -175,6 +179,8 @@ describe('ElearningAdminView', () => {
     useLocale().setLocale('zh-CN')
     h.capabilities.mockReset()
     h.upload.mockReset()
+    h.listPublishedExams.mockReset()
+    h.createQuestion.mockReset()
     h.publish.mockReset()
     h.assign.mockReset()
     h.listScopeCourses.mockReset().mockResolvedValue([{ courseId: COURSE, title: '示范课' }])
@@ -601,6 +607,127 @@ describe('ElearningAdminView', () => {
     expect(h.assign).not.toHaveBeenCalled()
   })
 
+  it('searches the published exams across pages and assigns the video course using only the selected exam', async () => {
+    const first = { examId: PAPER, title: '工艺基础', questionCount: 2, totalScore: 10 }
+    const mixed = { examId: EXAM, title: '混合考核', questionCount: 2, totalScore: 20 }
+    h.listPublishedExams.mockResolvedValueOnce({ items: [first], page: 1, pageSize: 20, total: 21 })
+      .mockResolvedValueOnce({ items: [mixed], page: 2, pageSize: 20, total: 21 })
+      .mockResolvedValueOnce({ items: [mixed], page: 1, pageSize: 20, total: 1 })
+    const root = mountView()
+    await fillMinimum(root)
+    const get = <T extends HTMLElement>(id: string) => root.querySelector<T>(`[data-testid="${id}"]`)!
+    expect(h.listPublishedExams).not.toHaveBeenCalled()
+    fillInput(get<HTMLSelectElement>('elearning-admin-exam-source'), 'existing')
+    await flushUi()
+    expect(get('elearning-admin-prompt-0')).toBeNull()
+    expect(get('elearning-admin-pass-score')).toBeNull()
+    expect(get('elearning-admin-max-attempts')).toBeNull()
+    expect(get<HTMLButtonElement>('elearning-admin-publish').disabled).toBe(true)
+    get<HTMLButtonElement>('elearning-exam-picker-next').click()
+    await flushUi()
+    expect(h.listPublishedExams.mock.calls.slice(0, 2)).toEqual([['', 1, expect.any(Function)], ['', 2, expect.any(Function)]])
+    fillInput(get<HTMLInputElement>('elearning-exam-picker-query'), '混合')
+    get<HTMLButtonElement>('elearning-exam-picker-search').click()
+    await flushUi()
+    expect(h.listPublishedExams).toHaveBeenLastCalledWith('混合', 1, expect.any(Function))
+    const select = get<HTMLSelectElement>('elearning-exam-picker-select')
+    expect(select.selectedIndex).toBe(0)
+    expect(select.options[1]?.textContent).toContain('混合考核')
+    fillInput(select, EXAM)
+    await flushUi()
+    get<HTMLButtonElement>('elearning-admin-publish').click()
+    await flushUi()
+    expect(h.publish.mock.calls).toEqual([[{ requestId: REQUEST, title: '示范课', mediaId: MEDIA, existingExamId: EXAM }, expect.any(Function)]])
+    expect(h.assign).toHaveBeenCalledTimes(1)
+    expect(get<HTMLSelectElement>('elearning-admin-exam-source').disabled).toBe(true)
+  })
+
+  it('prompts the teacher to reselect an exam that is no longer available', async () => {
+    h.listPublishedExams.mockResolvedValue({
+      items: [{ examId: EXAM, title: '质量管理', questionCount: 2, totalScore: 10 }],
+      page: 1, pageSize: 20, total: 1,
+    })
+    h.publish.mockRejectedValueOnce(new ElearningApiError('exam_unavailable', 409))
+    const root = mountView()
+    await fillMinimum(root)
+    fillInput(root.querySelector('[data-testid="elearning-admin-exam-source"]') as HTMLSelectElement, 'existing')
+    await flushUi()
+    fillInput(root.querySelector('[data-testid="elearning-exam-picker-select"]') as HTMLSelectElement, EXAM)
+    await flushUi()
+    const publish = root.querySelector('[data-testid="elearning-admin-publish"]') as HTMLButtonElement
+    publish.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="elearning-admin-status"]')?.textContent)
+      .toBe('该考试已不可用，请重新搜索并选择已发布的考试。')
+    expect(publish.disabled).toBe(true)
+    expect(h.assign).not.toHaveBeenCalled()
+  })
+
+  it('keeps unique exam titles readable and disambiguates identical choices without entering an ID', async () => {
+    const twin = { title: '年度考核', questionCount: 2, totalScore: 20 }
+    const firstId = '12345678-2abc-4abc-8abc-aaaaaaaaaaaa'
+    const secondId = '12345678-3abc-4abc-8abc-aaaaaaaaaaaa'
+    h.listPublishedExams.mockResolvedValue({ items: [
+      { examId: EXAM, ...twin, title: '公开课考试' },
+      { examId: firstId, ...twin },
+      { examId: secondId, ...twin },
+    ], page: 1, pageSize: 20, total: 3 })
+    const root = mountView()
+    await flushUi()
+    fillInput(root.querySelector('[data-testid="elearning-admin-exam-source"]') as HTMLSelectElement, 'existing')
+    await flushUi()
+    const select = root.querySelector('[data-testid="elearning-exam-picker-select"]') as HTMLSelectElement
+    const labels = [...select.options].slice(1).map((option) => option.textContent?.trim())
+    expect(labels[0]).toBe('公开课考试 · 2 题 · 20 分')
+    expect(labels[1]).not.toBe(labels[2])
+    expect(labels[1]).not.toContain(firstId)
+    expect(labels[2]).not.toContain(secondId)
+    expect([...select.options].slice(1).map((option) => option.value)).toEqual([EXAM, firstId, secondId])
+  })
+
+  it('invalidates a previous exam selection and ignores late search results when the title changes', async () => {
+    const oldExam = { examId: PAPER, title: '旧卷', questionCount: 1, totalScore: 10 }
+    const oldPage = { items: [oldExam], page: 1, pageSize: 20, total: 1 }
+    const late = deferred<typeof oldPage>()
+    h.listPublishedExams.mockResolvedValueOnce(oldPage).mockReturnValueOnce(late.promise)
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ ...oldPage, items: [{ ...oldExam, examId: EXAM, title: '新卷' }] })
+    const root = mountView()
+    await fillMinimum(root)
+    const get = <T extends HTMLElement>(id: string) => root.querySelector<T>(`[data-testid="${id}"]`)!
+    const source = get<HTMLSelectElement>('elearning-admin-exam-source')
+    fillInput(source, 'existing')
+    await flushUi()
+    fillInput(get<HTMLSelectElement>('elearning-exam-picker-select'), PAPER)
+    await flushUi()
+    const publish = get<HTMLButtonElement>('elearning-admin-publish')
+    expect(publish.disabled).toBe(false)
+    const query = get<HTMLInputElement>('elearning-exam-picker-query')
+    const search = get<HTMLButtonElement>('elearning-exam-picker-search')
+    fillInput(query, '旧')
+    await flushUi()
+    expect(publish.disabled).toBe(true)
+    search.click()
+    fillInput(query, '新')
+    search.click()
+    await flushUi()
+    expect(root.textContent).toContain('无法加载考试')
+    search.click()
+    await flushUi()
+    late.resolve(oldPage)
+    await flushUi()
+    const choices = get<HTMLSelectElement>('elearning-exam-picker-select')
+    expect([...choices.options].map((o) => o.value)).toEqual(['', EXAM])
+    expect(publish.disabled).toBe(true)
+    fillInput(choices, EXAM)
+    fillInput(source, 'inline')
+    await flushUi()
+    publish.click()
+    await flushUi()
+    expect(h.publish.mock.calls[0]?.[0]).not.toHaveProperty('existingExamId')
+    expect(h.publish.mock.calls[0]?.[0]).toHaveProperty('questions.0.prompt', '选择正确项')
+  })
+
   it('publishes then direct-assigns with retained UUID request and source keys', async () => {
     const root = mountView()
     await fillMinimum(root)
@@ -647,6 +774,31 @@ describe('ElearningAdminView', () => {
     expect(element, id).toBeTruthy()
     return element!
   }
+
+  it('links a published exam for self-enrollment without requiring or assigning a learner', async () => {
+    enableSelfEnrollment(true)
+    h.listPublishedExams.mockResolvedValue({
+      items: [{ examId: EXAM, title: '混合考核', questionCount: 2, totalScore: 10 }],
+      page: 1, pageSize: 20, total: 1,
+    })
+    const root = mountView()
+    await flushUi()
+    fillInput(control<HTMLSelectElement>(root, 'elearning-admin-access-mode'), 'enrollment')
+    await flushUi()
+    await fillMinimum(root, null)
+    fillInput(control<HTMLSelectElement>(root, 'elearning-admin-exam-source'), 'existing')
+    await flushUi()
+    fillInput(control<HTMLSelectElement>(root, 'elearning-exam-picker-select'), EXAM)
+    await flushUi()
+    control<HTMLButtonElement>(root, 'elearning-admin-publish').click()
+    await flushUi()
+    expect(h.publish.mock.calls).toEqual([[{
+      requestId: REQUEST, title: '示范课', mediaId: MEDIA, existingExamId: EXAM,
+    }, expect.any(Function)]])
+    expect(h.assign).not.toHaveBeenCalled()
+    expect(h.getScope).toHaveBeenCalledWith(COURSE, expect.any(Function))
+    expect(h.setScope).not.toHaveBeenCalled()
+  })
 
   it.each([true, false])('opens a video course for self-enrollment with direct assignment %s', async (assignment) => {
     enableSelfEnrollment(assignment)
@@ -1414,6 +1566,38 @@ describe('ElearningAdminView', () => {
       .toBe('当前账号没有唯一的有效组织：没有组织请联系管理员加入组织；属于多个组织请先在上方选择组织。')
   })
 
+  it('creates single choice and short answer questions from the selected bank form', async () => {
+    h.createQuestion.mockResolvedValue(undefined)
+    const root = mountView()
+    await flushUi()
+    ;(root.querySelector('[data-testid="elearning-assessment-toggle"]') as HTMLButtonElement).click()
+    await flushUi(12)
+    const field = (id: string) => root.querySelector(`[data-testid="elearning-bank-question-${id}"]`) as HTMLInputElement
+    fillInput(field('prompt'), 'Which movement?')
+    fillInput(field('options'), 'Rotating\nStatic')
+    await flushUi()
+    fillInput(field('correct'), '1')
+    fillInput(field('points'), '2')
+    await flushUi()
+    field('save').click()
+    await flushUi(12)
+    expect(h.createQuestion).toHaveBeenLastCalledWith(BANK, {
+      questionType: 'single_choice', prompt: 'Which movement?', points: 2,
+      options: [{ id: '1', text: 'Rotating' }, { id: '2', text: 'Static' }], correctOptionIds: ['1'],
+    }, expect.any(Function))
+    expect(field('prompt').value).toBe('')
+    fillInput(field('type'), 'short_answer')
+    fillInput(field('prompt'), 'Describe the pattern')
+    fillInput(field('points'), '8')
+    await flushUi()
+    expect(field('options')).toBeNull()
+    field('save').click()
+    await flushUi(12)
+    expect(h.createQuestion).toHaveBeenLastCalledWith(BANK, {
+      questionType: 'short_answer', prompt: 'Describe the pattern', points: 8, options: [], correctOptionIds: [],
+    }, expect.any(Function))
+  })
+
   it('lazily opens the assessment resource section and creates a bank', async () => {
     const root = mountView()
     await flushUi()
@@ -1526,7 +1710,7 @@ describe('ElearningAdminView', () => {
       disclosurePolicy: 'wrong_items_after_submit',
     }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-assessment-unbound"]')?.textContent).toContain(
-      '尚未指派给学员，也尚未绑定课程',
+      '按名称找到这场考试即可关联课程',
     )
   })
 
@@ -2048,6 +2232,45 @@ describe('ElearningAdminView', () => {
     save.form!.dispatchEvent(new Event('submit', { cancelable: true }))
     await flushUi()
     expect(h.setScope).not.toHaveBeenCalled()
+  })
+
+  it('keeps the question draft and skips refreshing its bank after a session change', async () => {
+    localStorage.setItem('auth_token', OPAQUE_SESSION_A)
+    const pending = deferred<void>()
+    h.createQuestion.mockReturnValueOnce(pending.promise)
+    const root = mountView()
+    await flushUi()
+    ;(root.querySelector('[data-testid="elearning-assessment-toggle"]') as HTMLButtonElement).click()
+    await flushUi(12)
+    const field = (id: string) => root.querySelector(`[data-testid="elearning-bank-question-${id}"]`) as HTMLInputElement
+    fillInput(field('type'), 'short_answer')
+    fillInput(field('prompt'), 'Describe the pattern')
+    await flushUi()
+    field('save').click()
+    await flushUi()
+    expect(h.createQuestion).toHaveBeenCalledTimes(1)
+    localStorage.setItem('auth_token', OPAQUE_SESSION_B)
+    pending.resolve()
+    await flushUi(12)
+    expect(h.listQuestions).toHaveBeenCalledTimes(1)
+    expect(field('prompt').value).toBe('Describe the pattern')
+  })
+
+  it('discards a published exam page received after a session change', async () => {
+    localStorage.setItem('auth_token', OPAQUE_SESSION_A)
+    const page = { items: [{ examId: EXAM, title: '旧考试', questionCount: 2, totalScore: 10 }], page: 1, pageSize: 20, total: 1 }
+    const delayed = deferred<typeof page>()
+    h.listPublishedExams.mockReturnValueOnce(delayed.promise)
+    const root = mountView()
+    await fillMinimum(root)
+    fillInput(root.querySelector('[data-testid="elearning-admin-exam-source"]') as HTMLSelectElement, 'existing')
+    await flushUi()
+    expect(h.listPublishedExams).toHaveBeenCalledTimes(1)
+    localStorage.setItem('auth_token', OPAQUE_SESSION_B)
+    delayed.resolve(page)
+    await flushUi()
+    expect(root.querySelector('[data-testid="elearning-exam-picker-select"]')).toBeNull()
+    expect(root.textContent).not.toContain('旧考试')
   })
 
   it('does not publish or assign a delayed upload after another tab changes the session', async () => {

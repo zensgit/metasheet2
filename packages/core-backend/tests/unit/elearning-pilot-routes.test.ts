@@ -204,6 +204,7 @@ const EXAM_ERRORS: Array<[ElearningExamErrorCode, number]> = [
 const PUBLISH_ERRORS: Array<[ElearningCoursePublishErrorCode, number]> = [
   ['invalid_input', 400],
   ['media_unavailable', 409],
+  ['exam_unavailable', 409],
   ['conflict', 409],
   ['unavailable', 503],
 ]
@@ -1598,6 +1599,22 @@ describe('elearning routes (independent content/assignment/watch/exam gates)', (
       assertValuesFree(res.body)
       expect(extraPublish.publishCalls).toHaveLength(0)
     }
+  })
+
+  test('publishes a referenced exam using trusted identity and mutually exclusive inputs', async () => {
+    const teacher = makeApp({ env: FLAG_EXAM_ON })
+    const path = '/api/elearning/courses/publish'
+    const body = { requestId: REQUEST_ID, title: 'Course', mediaId: MEDIA, existingExamId: PUBLISHED_EXAM_ID }
+    const published = await serve(teacher.app).post(path).send(body)
+    expect(published.status).toBe(201)
+    expect(published.body).toEqual(PUBLISH_RESULT)
+    expect(teacher.publishCalls).toEqual([{ orgId: ORG, actorId: ACTOR, ...body }])
+    for (const extra of [{ questions: [] }, { maxAttempts: 1 }, { passScore: 0 }, { orgId: 'other' }]) {
+      const invalid = await serve(teacher.app).post(path).send({ ...body, ...extra })
+      expect(invalid.status).toBe(400)
+      expect(invalid.body).toEqual({ error: 'invalid_input' })
+    }
+    expect(teacher.publishCalls).toHaveLength(1)
   })
 
   test('service-domain errors map to stable values-free status/body pairs', async () => {

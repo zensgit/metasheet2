@@ -79,7 +79,17 @@
         >
       </label>
 
-      <fieldset class="elearning-questions">
+      <label class="elearning-field">
+        <span>{{ isZh ? '课程考试' : 'Course exam' }}</span>
+        <select v-model="examSource" data-testid="elearning-admin-exam-source"
+          :disabled="busy || published !== null" @change="existingExamId = ''">
+          <option value="inline">{{ isZh ? '在此录入客观题' : 'Enter objective questions here' }}</option>
+          <option value="existing">{{ isZh ? '选择已发布考试' : 'Choose a published exam' }}</option>
+        </select>
+      </label>
+      <ElearningPublishedExamPicker v-if="examSource === 'existing'" v-model="existingExamId"
+        :is-zh="isZh" :disabled="busy || published !== null" />
+      <fieldset v-else class="elearning-questions">
         <legend>{{ elearningLabel('admin.questions', isZh) }}</legend>
         <article
           v-for="(question, qIndex) in questions"
@@ -189,7 +199,7 @@
       </fieldset>
 
       <div class="elearning-admin__grid">
-        <label class="elearning-field">
+        <label v-if="examSource === 'inline'" class="elearning-field">
           <span>{{ elearningLabel('admin.passScore', isZh) }}</span>
           <input
             v-model.number="passScore"
@@ -201,7 +211,7 @@
             :disabled="busy || published !== null"
           >
         </label>
-        <label class="elearning-field">
+        <label v-if="examSource === 'inline'" class="elearning-field">
           <span>{{ elearningLabel('admin.maxAttempts', isZh) }}</span>
           <input
             v-model.number="maxAttempts"
@@ -246,7 +256,7 @@
           class="elearning-btn elearning-btn--primary"
           type="submit"
           data-testid="elearning-admin-publish"
-          :disabled="busy || published !== null || !ready"
+          :disabled="busy || published !== null || !ready || (examSource === 'existing' && !existingExamId)"
         >
           {{ publishButtonLabel }}
         </button>
@@ -352,6 +362,7 @@ import ElearningAnalyticsPeriodSection from './ElearningAnalyticsPeriodSection.v
 import ElearningCourseScopeSection from './ElearningCourseScopeSection.vue'
 import ElearningContentAdminSection from './ElearningContentAdminSection.vue'
 import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
+import ElearningPublishedExamPicker from './ElearningPublishedExamPicker.vue'
 import ElearningPortalAdminSection from './ElearningPortalAdminSection.vue'
 import ElearningCreditAdminSection from './ElearningCreditAdminSection.vue'
 import ElearningPracticeAdminSection from './ElearningPracticeAdminSection.vue'
@@ -406,6 +417,8 @@ interface QuestionDraft {
 
 const title = ref('')
 const file = ref<File | null>(null)
+const examSource = ref<'inline' | 'existing'>('inline')
+const existingExamId = ref('')
 const passScore = ref(1)
 const maxAttempts = ref(1)
 const targetUserId = ref('')
@@ -594,9 +607,12 @@ function validateForm(): string | null {
   const zh = isZh.value
   if (!file.value) return elearningLabel('validation.mp4Required', zh)
   if (title.value.trim() === '') return elearningLabel('validation.titleRequired', zh)
+  if (accessMode.value === 'assignment' && targetUserId.value.trim() === '') return elearningLabel('validation.targetRequired', zh)
+  if (examSource.value === 'existing') {
+    return existingExamId.value ? null : (zh ? '请选择已发布考试。' : 'Choose a published exam.')
+  }
   if (!Number.isSafeInteger(passScore.value) || passScore.value < 0) return elearningLabel('validation.passScoreInteger', zh)
   if (!Number.isSafeInteger(maxAttempts.value) || maxAttempts.value < 1) return elearningLabel('validation.maxAttemptsInteger', zh)
-  if (accessMode.value === 'assignment' && targetUserId.value.trim() === '') return elearningLabel('validation.targetRequired', zh)
   if (questions.value.length < 1) return elearningLabel('validation.questionRequired', zh)
   let total = 0
   for (const question of questions.value) {
@@ -698,10 +714,7 @@ async function submitPublishAndAssign(): Promise<void> {
     const media = await uploadElearningMedia(selected, draftSession.fetch)
     if (!draftSession.isCurrent()) return
     operationStage.value = 'publishing'
-    const result = await publishElearningCourse({
-      requestId: requestId.value,
-      title: title.value.trim(),
-      mediaId: media.id,
+    const exam = examSource.value === 'existing' ? { existingExamId: existingExamId.value } : {
       passScore: passScore.value,
       maxAttempts: maxAttempts.value,
       questions: questions.value.map((question) => ({
@@ -711,6 +724,12 @@ async function submitPublishAndAssign(): Promise<void> {
         correctOptionIds: [...question.correctOptionIds],
         points: question.points,
       })),
+    }
+    const result = await publishElearningCourse({
+      requestId: requestId.value,
+      title: title.value.trim(),
+      mediaId: media.id,
+      ...exam,
     }, draftSession.fetch)
     if (!draftSession.isCurrent()) return
     published.value = result
@@ -726,6 +745,13 @@ async function submitPublishAndAssign(): Promise<void> {
   } catch (error) {
     if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
+    if (error instanceof ElearningApiError && error.status === 409 && error.code === 'exam_unavailable') {
+      existingExamId.value = ''
+      status.value = isZh.value
+        ? '该考试已不可用，请重新搜索并选择已发布的考试。'
+        : 'This exam is no longer available. Search again and select a published exam.'
+      return
+    }
     status.value = formatError(error)
   } finally {
     operationStage.value = null

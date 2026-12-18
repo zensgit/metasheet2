@@ -446,6 +446,31 @@ describe('elearning V0.1 OpenAPI paths', () => {
     >().toEqualTypeOf<AnalyticsExportResult>()
   })
 
+  it('separates linked exams from inline publication and returns only selection metadata', () => {
+    const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
+    const schemas = doc.components.schemas
+    expect(schemas.ElearningCoursePublishRequest.oneOf).toEqual([
+      { $ref: '#/components/schemas/ElearningInlineCoursePublishRequest' },
+      { $ref: '#/components/schemas/ElearningExistingExamCoursePublishRequest' },
+    ])
+    const linked = schemas.ElearningExistingExamCoursePublishRequest
+    expect(linked.additionalProperties).toBe(false)
+    expect(linked.required).toEqual(['requestId', 'title', 'mediaId', 'existingExamId'])
+    expect(Object.keys(linked.properties)).toEqual(linked.required)
+    expectTypeOf<Extract<PublishRequest, { existingExamId: string }>>().toEqualTypeOf<{
+      requestId: string; title: string; mediaId: string; existingExamId: string
+    }>()
+    expectTypeOf<
+      paths['/api/elearning/assessment/exams']['get']['responses']['200']['content']['application/json']
+    >().toEqualTypeOf<{
+      items: Array<{ examId: string; title: string; questionCount: number; totalScore: number }>
+      page: number; pageSize: number; total: number
+    }>()
+    const list = schemas.ElearningPublishedExamList
+    expect(Object.keys(list.properties.items.items.properties)).toEqual(['examId', 'title', 'questionCount', 'totalScore'])
+    expect(list.properties.items.items.additionalProperties).toBe(false)
+  })
+
   it('offers the released learner grade only as an optional read field', () => {
     const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8'))
     const route = doc.paths['/api/elearning/me/courses'].get
@@ -2025,7 +2050,7 @@ describe('elearning V0.1 OpenAPI paths', () => {
     expect(leaks).toEqual([])
 
     // Admin publish request may contain correctOptionIds; it is not a learner-output deny root.
-    expectTypeOf<PublishRequest['questions'][number]>().toMatchTypeOf<{
+    expectTypeOf<Extract<PublishRequest, { questions: unknown[] }>['questions'][number]>().toMatchTypeOf<{
       correctOptionIds: string[]
     }>()
     expect(collectForbiddenKeys(schemas, schemas.ElearningCoursePublishRequest)).toEqual(
