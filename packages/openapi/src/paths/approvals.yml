@@ -483,6 +483,80 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/approvals/{id}/inbox-decision:
+    get:
+      operationId: previewApprovalInboxDecision
+      tags: [Approvals]
+      summary: Review a simple personal approval from My to-dos
+      description: Requires current approval read and act rights in the session organization. Open the detail page if a preview is unavailable.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Current decision and its exact binding
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [title, commentRequired, expected]
+                properties:
+                  title: { type: string }
+                  commentRequired: { type: string, enum: [never, reject_only, always] }
+                  expected: { $ref: '#/components/schemas/ApprovalInboxBinding' }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: No eligible personal approval }
+        '500': { description: Preview unavailable }
+        '503': { description: Authentication service unavailable }
+    post:
+      operationId: submitApprovalInboxDecision
+      tags: [Approvals]
+      summary: Confirm a previously reviewed personal decision
+      description: Send the unchanged binding from the preview. A rejection ends the application. Check details before retrying after an uncertain result.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, expected]
+              properties:
+                action: { type: string, enum: [approve, reject] }
+                comment: { type: string, description: Required according to the preview policy. }
+                expected: { $ref: '#/components/schemas/ApprovalInboxBinding' }
+      responses:
+        '200':
+          description: Decision completed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+        '400': { description: Invalid input or missing comment }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: No eligible personal approval }
+        '409': { description: The reviewed decision has changed }
+        '422': { description: The current approval cannot be completed }
+        '500': { description: Outcome uncertain }
+        '503': { description: Authentication service unavailable }
   /api/approvals/{id}/actions:
     post:
       operationId: dispatchApprovalAction

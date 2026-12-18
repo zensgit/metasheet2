@@ -87,7 +87,7 @@
 
 <script setup lang="ts">
 import { computed, defineComponent, h, reactive, ref, watch, type PropType, type VNode } from 'vue'
-import type { MetaField, MetaHierarchyViewConfig, MetaRecord, MultitableCommentPresenceSummary } from '../types'
+import type { MetaField, MetaHierarchyViewConfig, MetaRecord, MultitableCommentPresenceSummary, PersonSummary } from '../types'
 import { formatFieldDisplay } from '../utils/field-display'
 import { isSingleValueLinkField, resolveHierarchyViewConfig } from '../utils/view-config'
 import { useLocale } from '../../composables/useLocale'
@@ -124,6 +124,7 @@ const props = defineProps<{
   canEdit?: boolean
   canComment?: boolean
   viewConfig?: Record<string, unknown> | null
+  personSummaries?: Record<string, Record<string, PersonSummary[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
 }>()
 
@@ -244,7 +245,14 @@ function onPickOrphanMode(event: Event) {
 
 function titleForRow(row: MetaRecord): string {
   if (!titleField.value) return row.id
-  const display = formatFieldDisplay({ field: titleField.value, value: row.data[titleField.value.id], isZh: isZh.value })
+  const display = formatFieldDisplay({
+    field: titleField.value,
+    value: row.data[titleField.value.id],
+    personSummaries: titleField.value.type === 'createdBy' || titleField.value.type === 'modifiedBy'
+      ? props.personSummaries?.[row.id]?.[titleField.value.id]
+      : undefined,
+    isZh: isZh.value,
+  })
   return display === '-' || display === '—' ? row.id : display
 }
 

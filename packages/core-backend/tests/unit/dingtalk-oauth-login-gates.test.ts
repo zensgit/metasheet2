@@ -48,15 +48,20 @@ import {
   exchangeCodeForUser,
   exchangeEnterpriseAuthCodeForUser,
   getDingTalkRuntimeStatus,
+  listMissingDingTalkLoginEnv,
 } from '../../src/auth/dingtalk-oauth'
+import { strictLoginUninstalledRows } from '../utils/strict-login-uninstalled-fixture'
+import { deriveUserAccessLockKey } from '../../src/auth/user-access-lock'
 
 const defaultTransactionStatements: string[] = []
 
-function createDefaultTransactionQuery() {
+function createDefaultTransactionQuery(options: { grant?: boolean | null; identity?: Record<string, unknown> } = {}) {
   const aliasOwners = new Map<string, string>()
   return vi.fn(async (sql: string, params: unknown[] = []) => {
     const statement = String(sql)
     defaultTransactionStatements.push(statement)
+    const uninstalled = strictLoginUninstalledRows(statement)
+    if (uninstalled !== undefined) return { rows: uninstalled }
     if (/INSERT INTO users/i.test(statement)) {
       return {
         rows: [{
@@ -90,6 +95,15 @@ function createDefaultTransactionQuery() {
           access_generation: 0,
         }],
       }
+    }
+    if (/SELECT COALESCE\(role[\s\S]*FROM users/i.test(statement)) {
+      return { rows: [{ role: 'user', is_active: true, activation_status: 'activated' }] }
+    }
+    if (/SELECT enabled[\s\S]*FROM user_external_auth_grants/i.test(statement)) {
+      return { rows: options.grant === null ? [] : [{ enabled: options.grant ?? true }] }
+    }
+    if (/SELECT id,[\s\S]*FROM user_external_identities/i.test(statement)) {
+      return { rows: options.identity ? [options.identity] : [] }
     }
     if (/INSERT INTO user_external_identities/i.test(statement)) {
       return { rows: [{ id: 'identity-new' }] }
@@ -158,6 +172,64 @@ describe('dingtalk oauth login gates', () => {
     await __resetDingTalkOAuthStateStoreForTests()
   })
 
+  it.each(['deleted_at', 'purged_at'])('rejects an identity-linked account marked %s before identity writes', async (marker) => {
+    pgMocks.query.mockResolvedValueOnce({ rows: [{
+      id: 'user-recycled', email: 'synthetic@example.test', name: 'Synthetic', role: 'user',
+      is_active: true, activation_status: 'activated', [marker]: '2026-10-01T00:00:00Z',
+    }] })
+    await expect(exchangeCodeForUser('synthetic-code')).rejects.toMatchObject({ statusCode: 403, code: 'local_user_disabled' })
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(defaultTransactionStatements.filter(sql => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql))).toEqual([])
+    expect(String(pgMocks.query.mock.calls[0][0])).toContain(marker)
+  })
+
+  it('uses only existing identities for a directory-selected app even with legacy auto-link and JIT enabled', async () => {
+    vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
+    vi.stubEnv('DINGTALK_AUTH_AUTO_PROVISION', '1')
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(exchangeCodeForUser('code', {
+      appKey: 'app', corpId: 'corp', configuredCorp: 'corp', orgId: 'org', connectionId: 'dir',
+      strict: false, explicit: false, webLoginRevision: 'r1',
+    }, { clientId: 'app', clientSecret: 'synthetic', corpId: 'corp', redirectUri: 'https://staff.example.org/login/dingtalk/callback' }))
+      .rejects.toMatchObject({ statusCode: 403, code: 'unlinked_local_user' })
+    expect(pgMocks.query).toHaveBeenCalledTimes(1)
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'directory selection, no grant', selected: true, initial: null, locked: null, allowed: false },
+    { name: 'directory selection, revoked grant', selected: true, initial: false, locked: false, allowed: false },
+    { name: 'directory selection, grant removed during login', selected: true, initial: true, locked: null, allowed: false },
+    { name: 'directory selection, enabled grant', selected: true, initial: true, locked: true, allowed: true },
+    { name: 'environment source, no grant', selected: false, initial: null, locked: null, allowed: true },
+  ])('$name for an existing identity with legacy grant mode off', async ({ selected, initial, locked, allowed }) => {
+    vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', 'false')
+    const connectionId = 'a1000000-0000-4000-8000-000000000001'
+    const source = { appKey: 'dt-client', corpId: 'ding-corp', configuredCorp: 'ding-corp',
+      orgId: 'default', connectionId, strict: false, explicit: false, ...(selected ? { webLoginRevision: 'r1' } : {}) }
+    const user = { id: 'learner', email: 'learner@example.test', name: 'Learner', role: 'user', is_active: true, activation_status: 'activated' }
+    pgMocks.query.mockResolvedValueOnce({ rows: [user] })
+      .mockResolvedValueOnce({ rows: initial === null ? [] : [{ enabled: initial }] })
+    const fallback = createDefaultTransactionQuery({ grant: locked, identity: {
+      id: 'identity-1', external_key: 'ding-corp:open-1', provider_union_id: 'union-1', provider_open_id: 'open-1', corp_id: 'ding-corp',
+    } })
+    pgMocks.transaction.mockImplementation(async callback => callback({
+      query: async (sql: string, params: unknown[]) => {
+        if (sql.includes('SELECT singleton FROM directory_web_login')) return { rows: [{ singleton: true }] }
+        if (sql.includes('SELECT id FROM directory_integrations WHERE id = $1::uuid')
+          || sql.includes('SELECT id::text FROM directory_integrations WHERE provider = $1 AND corp_id = $2 LIMIT 2')) {
+          return { rows: [{ id: connectionId }] }
+        }
+        if (sql.includes('JOIN users u ON u.id = identity.local_user_id')) return { rows: [user] }
+        return fallback(sql, params)
+      },
+    }))
+    const login = exchangeCodeForUser('directory-code', source)
+    if (allowed) await expect(login).resolves.toMatchObject({ localUserId: 'learner', localUserRole: 'user', isNewUser: false })
+    else await expect(login).rejects.toMatchObject({ statusCode: 403, code: 'grant_required' })
+    expect(defaultTransactionStatements.some(sql => /INSERT INTO user_external_auth_grants/i.test(sql))).toBe(false)
+  })
+
   it('rejects email-linked login when strict grant mode is enabled and no grant exists', async () => {
     vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
     vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
@@ -187,7 +259,10 @@ describe('dingtalk oauth login gates', () => {
     vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
     const txCalls: Array<{ sql: string; params: unknown[] }> = []
     pgMocks.transaction.mockImplementation(async (callback: (client: { query: typeof pgMocks.query }) => Promise<unknown>) => {
-      const fallback = createDefaultTransactionQuery()
+      const fallback = createDefaultTransactionQuery({ identity: {
+        id: 'identity-1', external_key: 'ding-corp:union-1',
+        provider_union_id: 'union-1', provider_open_id: null, corp_id: 'ding-corp',
+      } })
       const txQuery = vi.fn(async (sql: string, params: unknown[]) => {
         txCalls.push({ sql: String(sql), params })
         if (String(sql).includes('SELECT local_user_id')) return { rows: [] }
@@ -231,11 +306,81 @@ describe('dingtalk oauth login gates', () => {
     ])
   })
 
+  describe('an account that is busy', () => {
+    // The key of the account is not granted within the wait of the declaration.
+    function busyTransactions(code = '55P03'): Array<{ sql: string; params: unknown[] }> {
+      const issued: Array<{ sql: string; params: unknown[] }> = []
+      pgMocks.transaction.mockImplementation(async (callback: (client: { query: typeof pgMocks.query }) => Promise<unknown>) => {
+        const fallback = createDefaultTransactionQuery()
+        const txQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
+          issued.push({ sql: String(sql), params })
+          if (String(sql).includes('pg_advisory_xact_lock($1::int4, $2::int4)') && params[1] === deriveUserAccessLockKey('user-1')) {
+            throw Object.assign(new Error('canceling statement due to lock timeout'), { code })
+          }
+          return fallback(sql, params)
+        })
+        return callback({ query: txQuery as unknown as typeof pgMocks.query })
+      })
+      return issued
+    }
+    const USER = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, activation_status: 'activated' }
+    const wrote = (issued: Array<{ sql: string }>) => issued.filter(({ sql }) => /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sql) || /FOR UPDATE|FOR SHARE/.test(sql))
+
+    it('a sign-in that would write the identity is answered 409 and told to start again; nothing is locked or written', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
+      const issued = busyTransactions()
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [USER] })
+        .mockResolvedValueOnce({ rows: [{ enabled: true }] })
+
+      await expect(exchangeCodeForUser('code-busy')).rejects.toMatchObject({
+        name: 'DingTalkLoginPolicyError',
+        statusCode: 409,
+        code: 'user_access_busy',
+        message: 'The account is busy; start the sign-in again.',
+      })
+      expect(issued.some(({ sql }) => sql.includes('pg_advisory_xact_lock($1::int4, $2::int4)'))).toBe(true)
+      expect(wrote(issued)).toEqual([])
+    })
+
+    it('a sign-in that is refused stays refused: the identifier is not added this time and the refusal is answered, not the wait', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      const issued = busyTransactions()
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [USER] })
+        .mockResolvedValueOnce({ rows: [] })
+
+      await expect(exchangeCodeForUser('code-busy-refused')).rejects.toMatchObject({
+        name: 'DingTalkLoginPolicyError',
+        statusCode: 403,
+        code: 'grant_required',
+      })
+      expect(issued.some(({ sql }) => sql.includes('pg_advisory_xact_lock($1::int4, $2::int4)'))).toBe(true)
+      expect(wrote(issued)).toEqual([])
+    })
+
+    it('a failure of the enrichment that is not a busy account is not swallowed', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      // The same statement fails, with a code that is not a wait that ran out.
+      busyTransactions('42P01')
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [USER] })
+        .mockResolvedValueOnce({ rows: [] })
+
+      await expect(exchangeCodeForUser('code-enrich-fails')).rejects.toMatchObject({ code: '42P01' })
+    })
+  })
+
   it('does not bootstrap openId when the OAuth identity already belongs to another local user', async () => {
     vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
     const txCalls: Array<{ sql: string; params: unknown[] }> = []
     pgMocks.transaction.mockImplementation(async (callback: (client: { query: typeof pgMocks.query }) => Promise<unknown>) => {
-      const fallback = createDefaultTransactionQuery()
+      const fallback = createDefaultTransactionQuery({ identity: {
+        id: 'identity-1', external_key: 'ding-corp:union-1',
+        provider_union_id: 'union-1', provider_open_id: null, corp_id: 'ding-corp',
+      } })
       const txQuery = vi.fn(async (sql: string, params: unknown[]) => {
         txCalls.push({ sql: String(sql), params })
         if (String(sql).includes('SELECT local_user_id')) {
@@ -318,9 +463,12 @@ describe('dingtalk oauth login gates', () => {
       }) // findUserByEmail
       .mockResolvedValueOnce({ rows: [] }) // grant read → ABSENT (must NOT be treated as denial)
 
+    pgMocks.transaction.mockImplementation(async callback => callback({
+      query: createDefaultTransactionQuery({ grant: null }),
+    }))
     const result = await exchangeCodeForUser('code-grant-absent')
     expect(result).toMatchObject({ localUserId: 'user-1', isNewUser: false })
-    // Absent under non-strict mode auto-grants (ensureGrant runs in the transaction).
+    // Absent under non-strict mode creates the grant in the identity transaction.
     expect(defaultTransactionStatements.some((sql) =>
       /INSERT INTO user_external_auth_grants/i.test(sql))).toBe(true)
   })
@@ -368,7 +516,7 @@ describe('dingtalk oauth login gates', () => {
     // No-op transaction client so the rejected-login openId enrichment is harmless here.
     pgMocks.transaction.mockImplementation(
       async (callback: (client: { query: typeof pgMocks.query }) => Promise<unknown>) =>
-        callback({ query: (async () => ({ rows: [] })) as unknown as typeof pgMocks.query }),
+        callback({ query: (async (sql: string) => ({ rows: strictLoginUninstalledRows(sql) ?? [] })) as unknown as typeof pgMocks.query }),
     )
     pgMocks.query
       .mockResolvedValueOnce({ rows: [IDENTITY_USER] }) // findIdentityUser: HIT
@@ -459,7 +607,7 @@ describe('dingtalk oauth login gates', () => {
       name: 'DingTalkLoginPolicyError',
       statusCode: 403,
       code: 'unlinked_enabled_local_user',
-      message: 'DingTalk account beta@example.com is not linked to an enabled local user',
+      message: 'DingTalk account is not linked to an enabled local user',
     })
   })
 
@@ -475,8 +623,34 @@ describe('dingtalk oauth login gates', () => {
       name: 'DingTalkLoginPolicyError',
       statusCode: 403,
       code: 'unlinked_local_user',
-      message: 'DingTalk account alpha@example.com is not linked to a local user',
+      message: 'DingTalk account is not linked to a local user',
     })
+    expect(pgMocks.query.mock.calls.some((call) => String(call[0]).includes('INSERT INTO users'))).toBe(false)
+  })
+
+  it.each([
+    ['strict grant mode', { DINGTALK_AUTH_REQUIRE_GRANT: '1', DINGTALK_AUTH_AUTO_LINK_EMAIL: '1' }, 'unlinked_enabled_local_user', 'DingTalk account is not linked to an enabled local user'],
+    ['auto-provision off', {}, 'unlinked_local_user', 'DingTalk account is not linked to a local user'],
+    ['auto-provision without an allowlist', { DINGTALK_AUTH_AUTO_PROVISION: '1' }, 'unlinked_local_user', 'DingTalk account is not linked to a local user'],
+  ])('an unlinked scan (%s) is refused with a message that carries no profile value', async (_label, env, code, message) => {
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value)
+    const syntheticEmail = 'marker-unlinked@example.test'
+    clientMocks.fetchDingTalkCurrentUser.mockResolvedValue({
+      openId: 'open-unlinked',
+      unionId: 'union-unlinked',
+      nick: 'Synthetic Unlinked',
+      email: syntheticEmail,
+      mobile: '13900000077',
+      avatarUrl: '',
+    })
+    pgMocks.query.mockResolvedValue({ rows: [] })
+
+    const refusal = await exchangeCodeForUser('code-unlinked').catch((caught: unknown) => caught)
+    expect(refusal).toMatchObject({ name: 'DingTalkLoginPolicyError', statusCode: 403, code, message })
+    const text = String((refusal as Error).message)
+    for (const value of [syntheticEmail, '13900000077', 'union-unlinked', 'open-unlinked', 'Synthetic Unlinked']) {
+      expect(text).not.toContain(value)
+    }
     expect(pgMocks.query.mock.calls.some((call) => String(call[0]).includes('INSERT INTO users'))).toBe(false)
   })
 
@@ -623,6 +797,7 @@ describe('dingtalk oauth login gates', () => {
       autoLinkEmail: false,
       autoProvision: false,
       unavailableReason: null,
+      missingEnv: [],
     })
   })
 
@@ -639,6 +814,69 @@ describe('dingtalk oauth login gates', () => {
       corpId: 'ding-corp-blocked',
       allowedCorpIds: ['ding-corp-allowed'],
       unavailableReason: 'corp_not_allowed',
+      missingEnv: [],
+    })
+  })
+
+  describe('#6467 missingEnv lists every missing login env NAME, never a value', () => {
+    const CLIENT_ID = 'DINGTALK_CLIENT_ID|DINGTALK_APP_KEY'
+    const CLIENT_SECRET = 'DINGTALK_CLIENT_SECRET|DINGTALK_APP_SECRET'
+    const REDIRECT_URI = 'DINGTALK_REDIRECT_URI'
+    const VALUES = {
+      clientId: 'value-client-id-6467',
+      clientSecret: 'value-client-secret-6467',
+      redirectUri: 'https://value-host-6467.example.com/login/dingtalk/callback',
+    }
+
+    function stubLoginEnv(present: { clientId: boolean; clientSecret: boolean; redirectUri: boolean }) {
+      // Blank counts as unset (readStringEnv trims); stub every name so the host env cannot leak in.
+      for (const key of [
+        'DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY',
+        'DINGTALK_CLIENT_SECRET', 'DINGTALK_APP_SECRET',
+        'DINGTALK_REDIRECT_URI', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS',
+      ]) vi.stubEnv(key, '')
+      if (present.clientId) vi.stubEnv('DINGTALK_CLIENT_ID', VALUES.clientId)
+      if (present.clientSecret) vi.stubEnv('DINGTALK_CLIENT_SECRET', VALUES.clientSecret)
+      if (present.redirectUri) vi.stubEnv('DINGTALK_REDIRECT_URI', VALUES.redirectUri)
+    }
+
+    it.each([
+      [{ clientId: false, clientSecret: false, redirectUri: false }, 'missing_client_id', [CLIENT_ID, CLIENT_SECRET, REDIRECT_URI]],
+      [{ clientId: false, clientSecret: true, redirectUri: true }, 'missing_client_id', [CLIENT_ID]],
+      [{ clientId: true, clientSecret: false, redirectUri: true }, 'missing_client_secret', [CLIENT_SECRET]],
+      [{ clientId: true, clientSecret: true, redirectUri: false }, 'missing_redirect_uri', [REDIRECT_URI]],
+      [{ clientId: false, clientSecret: false, redirectUri: true }, 'missing_client_id', [CLIENT_ID, CLIENT_SECRET]],
+      [{ clientId: false, clientSecret: true, redirectUri: false }, 'missing_client_id', [CLIENT_ID, REDIRECT_URI]],
+      [{ clientId: true, clientSecret: false, redirectUri: false }, 'missing_client_secret', [CLIENT_SECRET, REDIRECT_URI]],
+      [{ clientId: true, clientSecret: true, redirectUri: true }, null, []],
+    ] as const)('present=%j -> reason %s, missingEnv %j', (present, reason, missingEnv) => {
+      stubLoginEnv(present)
+      const status = getDingTalkRuntimeStatus()
+      expect(status.unavailableReason).toBe(reason)
+      expect(status.missingEnv).toEqual(missingEnv)
+      expect(status.configured).toBe(missingEnv.length === 0)
+      expect(listMissingDingTalkLoginEnv(present)).toEqual(missingEnv)
+      const serialized = JSON.stringify(status.missingEnv)
+      for (const value of Object.values(VALUES)) expect(serialized).not.toContain(value)
+    })
+
+    it('accepts the alias names and treats whitespace-only values as missing', () => {
+      stubLoginEnv({ clientId: false, clientSecret: false, redirectUri: false })
+      vi.stubEnv('DINGTALK_APP_KEY', 'value-alias-key-6467')
+      vi.stubEnv('DINGTALK_APP_SECRET', 'value-alias-secret-6467')
+      vi.stubEnv('DINGTALK_REDIRECT_URI', '   ')
+      const status = getDingTalkRuntimeStatus()
+      expect(status.unavailableReason).toBe('missing_redirect_uri')
+      expect(status.missingEnv).toEqual([REDIRECT_URI])
+    })
+
+    it('corp_not_allowed reports an empty missingEnv (all three names are set)', () => {
+      stubLoginEnv({ clientId: true, clientSecret: true, redirectUri: true })
+      vi.stubEnv('DINGTALK_CORP_ID', 'value-corp-blocked-6467')
+      vi.stubEnv('DINGTALK_ALLOWED_CORP_IDS', 'value-corp-allowed-6467')
+      const status = getDingTalkRuntimeStatus()
+      expect(status.unavailableReason).toBe('corp_not_allowed')
+      expect(status.missingEnv).toEqual([])
     })
   })
 
@@ -673,6 +911,32 @@ describe('dingtalk oauth login gates', () => {
       })
       expect(result.dingtalkUser.unionId).toBe('union-1')
       expect(result.dingtalkUser.openId).toBeUndefined()
+    })
+
+    it('a container sign-in whose account is busy is answered 409 and told to start again', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
+      // The key of the account is not granted within the wait of the declaration.
+      pgMocks.transaction.mockImplementation(async (callback: (client: { query: typeof pgMocks.query }) => Promise<unknown>) => {
+        const fallback = createDefaultTransactionQuery()
+        const txQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (String(sql).includes('pg_advisory_xact_lock($1::int4, $2::int4)') && params[1] === deriveUserAccessLockKey('user-1')) {
+            throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+          }
+          return fallback(sql, params)
+        })
+        return callback({ query: txQuery as unknown as typeof pgMocks.query })
+      })
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, activation_status: 'activated' }] })
+        .mockResolvedValueOnce({ rows: [{ enabled: true }] })
+
+      await expect(exchangeEnterpriseAuthCodeForUser('auth-code-busy')).rejects.toMatchObject({
+        name: 'DingTalkLoginPolicyError',
+        statusCode: 409,
+        code: 'user_access_busy',
+      })
     })
 
     it('upsert is non-destructive for the container surface (hasOpenId=false, openId param null)', async () => {
@@ -724,7 +988,7 @@ describe('dingtalk oauth login gates', () => {
       expect(update!.params[7]).toBe(false)
     })
 
-    it('supersedes evidence when a container login fills a previously missing corp scope', async () => {
+    it('keeps a missing identity corp and its existing evidence and generation on a same-person container login', async () => {
       vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
       vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
       const txCalls: Array<{ sql: string; params: unknown[] }> = []
@@ -765,16 +1029,20 @@ describe('dingtalk oauth login gates', () => {
         })
         .mockResolvedValueOnce({ rows: [{ enabled: true }] })
 
-      await exchangeEnterpriseAuthCodeForUser('auth-code-corp-fill')
+      const result = await exchangeEnterpriseAuthCodeForUser('auth-code-existing-person')
+      expect(result.localUserId).toBe('user-1')
+      const identity = txCalls.find(call => call.sql.includes('UPDATE user_external_identities'))
+      expect(identity?.params[2]).toBe('ding-corp:union-1')
+      expect(identity?.params[5]).toBeNull()
 
       expect(
         txCalls.some((call) =>
           call.sql.includes('UPDATE directory_deprovision_events')),
-      ).toBe(true)
+      ).toBe(false)
       expect(
         txCalls.some((call) =>
           /UPDATE users[\s\S]*access_generation/.test(call.sql)),
-      ).toBe(true)
+      ).toBe(false)
     })
 
     it('proceeds on user/get failure when getuserinfo already carried unionid', async () => {
@@ -794,6 +1062,12 @@ describe('dingtalk oauth login gates', () => {
         })
         .mockResolvedValueOnce({ rows: [{ enabled: true }] })
 
+      pgMocks.transaction.mockImplementation(async callback => callback({
+        query: createDefaultTransactionQuery({ identity: {
+          id: 'identity-9', external_key: 'ding-corp:union-9',
+          provider_union_id: 'union-9', provider_open_id: null, corp_id: 'ding-corp',
+        } }),
+      }))
       const result = await exchangeEnterpriseAuthCodeForUser('auth-code-3')
       expect(result.dingtalkUser.unionId).toBe('union-9')
       expect(result.dingtalkUser.nick).toBe('dingtalk-emp-2')

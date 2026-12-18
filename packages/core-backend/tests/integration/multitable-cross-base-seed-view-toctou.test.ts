@@ -86,6 +86,7 @@ describeIfDatabase('②a wall — GET /view?seed=true sheet-create TOCTOU close 
   })
 
   afterAll(async () => {
+    await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [FUTURE_CLEAN])
     await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [[SHEET_A, FUTURE_CLEAN]]).catch(() => {})
     await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [[SHEET_A, FUTURE_CROSS, FUTURE_CLEAN]]).catch(() => {})
     await q('DELETE FROM meta_views WHERE sheet_id = ANY($1::text[])', [[SHEET_A, FUTURE_CROSS, FUTURE_CLEAN]]).catch(() => {})
@@ -120,5 +121,16 @@ describeIfDatabase('②a wall — GET /view?seed=true sheet-create TOCTOU close 
     expect(res.body.ok).toBe(true)
     // Created at the legacy base (createSeededSheet's ensureLegacyBase) — present, not undefined.
     expect(await sheetBaseId(FUTURE_CLEAN)).toBe('base_legacy')
+    const dependencies = await q(
+      `SELECT f.name AS formula, input.name AS source, d.depends_on_sheet_id
+         FROM formula_dependencies d
+         LEFT JOIN meta_fields f ON f.sheet_id = d.sheet_id AND f.id = d.field_id
+         LEFT JOIN meta_fields input ON input.sheet_id = d.sheet_id AND input.id = d.depends_on_field_id
+        WHERE d.sheet_id = $1 ORDER BY input."order"`, [FUTURE_CLEAN],
+    )
+    expect(dependencies.rows).toEqual([
+      { formula: '总价', source: '数量', depends_on_sheet_id: null },
+      { formula: '总价', source: '单价', depends_on_sheet_id: null },
+    ])
   })
 })

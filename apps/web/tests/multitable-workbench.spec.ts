@@ -37,6 +37,25 @@ describe('workbench context request ownership', () => {
     return { wb, client, context, fieldData, contexts, fields }
   }
 
+  // 备料分批拉取第一期 step 3 (review round 1, fix 3): capabilitiesSheetId names the sheet the capabilities were
+  // resolved for. selectSheet switches the active sheet at once but leaves the capabilities (and their owner) as
+  // they were until the new sheet's context is applied — that gap is what the grid-export closure gate checks.
+  it('capabilitiesSheetId follows the applied context, not selectSheet', async () => {
+    const { wb } = fixture()
+    expect(wb.capabilitiesSheetId.value).toBeNull()
+    // (The fixture's own initial load may supersede this call, so only the applied state is asserted.)
+    await wb.loadSheetMeta('sheet_a')
+    await Promise.resolve()
+    expect(wb.activeSheetId.value).toBe('sheet_a')
+    expect(wb.capabilitiesSheetId.value).toBe('sheet_a')
+    wb.selectSheet('sheet_b')
+    expect(wb.activeSheetId.value).toBe('sheet_b')
+    expect(wb.capabilitiesSheetId.value).toBe('sheet_a') // still the previous sheet's: stale until the context lands
+    await wb.loadSheetMeta('sheet_b')
+    expect(wb.activeSheetId.value).toBe('sheet_b')
+    expect(wb.capabilitiesSheetId.value).toBe('sheet_b')
+  })
+
   it('does not let an older poll overwrite a newer restore refresh on the same sheet', async () => {
     const { wb, fields, fieldData } = fixture()
     const late = deferred<ReturnType<typeof fieldData>>()
@@ -62,6 +81,39 @@ describe('workbench context request ownership', () => {
     expect([wb.activeBaseId.value, wb.activeSheetId.value, wb.activeViewId.value])
       .toEqual(['base_b', 'sheet_b', 'view_b'])
     expect(wb.fields.value).toEqual(fieldData('sheet_b').fields)
+  })
+
+  it('keeps the current base when it is reselected during a pending switch', async () => {
+    const { wb, contexts, fields, fieldData } = fixture()
+    expect(await wb.loadBaseContext('base_a')).toBe(true)
+    const late = deferred<ReturnType<typeof fieldData>>()
+    fields.mockImplementationOnce(() => late.promise)
+    const pendingSwitch = wb.switchBase('base_b')
+    await vi.waitFor(() => expect(fields).toHaveBeenCalledWith('sheet_b'))
+    expect(wb.activeBaseId.value).toBe('base_a')
+
+    expect(await wb.switchBase('base_a')).toBe(true)
+    expect(wb.loading.value).toBe(false)
+    expect(contexts).toHaveBeenCalledTimes(2)
+    late.resolve(fieldData('stale fields'))
+    expect(await pendingSwitch).toBe(false)
+    expect([wb.activeBaseId.value, wb.activeSheetId.value, wb.activeViewId.value])
+      .toEqual(['base_a', 'sheet_a', 'view_a'])
+    expect(wb.fields.value).toEqual(fieldData('sheet_a').fields)
+    expect(wb.error.value).toBeNull()
+    expect(wb.loading.value).toBe(false)
+  })
+
+  it('keeps a current-sheet refresh running when the current base is reselected', async () => {
+    const { wb, fields, fieldData } = fixture()
+    const late = deferred<ReturnType<typeof fieldData>>()
+    fields.mockImplementationOnce(() => late.promise)
+    const refresh = wb.loadSheetMeta('sheet_a')
+
+    expect(await wb.switchBase('base_a')).toBe(true)
+    late.resolve(fieldData('refreshed A fields'))
+    expect(await refresh).toBe(true)
+    expect(wb.fields.value).toEqual(fieldData('refreshed A fields').fields)
   })
 
   it('does not roll back a newer successful switch when an older context returns', async () => {

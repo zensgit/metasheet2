@@ -6,6 +6,10 @@ import type {
 } from '../types/plugin'
 import { validateStockPreparationPersistUnitOfWorkInput } from './stock-preparation-persist-unit-of-work'
 import {
+  assertStockPreparationReplacementFence,
+  readPluginWriteCondition, refusePluginWriteConditionOnSurface, refusePluginWriteFenceOnUnfencedSurface, resolvePluginWriteFence,
+} from './plugin-write-fence'
+import {
   StockPreparationProjectSheetGrantError,
   isStockPreparationProjectSheetObjectId,
   normalizeStockPreparationGrantRoleIds,
@@ -332,6 +336,48 @@ export async function assertPluginOwnsObject(
 const STOCK_PREPARATION_PROJECT_SHEET_GRANT_PORT_PLUGIN = 'plugin-integration-core'
 
 /**
+ * 备料分批拉取第一期 step 3 (PR A): the shared gate of the two grid-export-closure ports (close + read). The
+ * same five checks, in the same order, as `grantSheetRoleWrite` (role list aside — these ports carry none);
+ * each refuses before the next does any IO. The caller has already read every value ONCE.
+ */
+async function assertGridExportClosurePortTarget(
+  multitable: MultitableAPI,
+  pluginName: string,
+  hooks: MultitableScopeHooks,
+  target: { projectId: string; sheetId: string; objectId: string },
+): Promise<void> {
+  const { projectId, sheetId, objectId } = target
+  assertProjectIdAllowedForPlugin(pluginName, projectId)
+  if (!isStockPreparationProjectSheetObjectId(objectId)) {
+    throw new StockPreparationProjectSheetGrantError(
+      422,
+      'MULTITABLE_GRID_EXPORT_CLOSURE_OBJECT_NOT_PROJECT_SHEET',
+      'a grid-export closure may target only a per-project stock-preparation sheet',
+      { field: 'objectId' },
+    )
+  }
+  if (typeof sheetId !== 'string' || sheetId.trim().length === 0
+    || multitable.provisioning.getObjectSheetId(projectId, objectId) !== sheetId) {
+    throw new StockPreparationProjectSheetGrantError(
+      422,
+      'MULTITABLE_GRID_EXPORT_CLOSURE_SHEET_MISMATCH',
+      'the sheet is not the one derived for this project and objectId',
+      { field: 'sheetId' },
+    )
+  }
+  if (!hooks.assertSheetOwnedByPlugin) {
+    throw new MultitableSheetScopeError(pluginName, sheetId, 'unverifiable')
+  }
+  await hooks.assertSheetOwnedByPlugin({ pluginName, sheetId })
+  const ownedByProject = hooks.isSheetOwnedByProject
+    ? await hooks.isSheetOwnedByProject({ sheetId, projectId })
+    : await multitable.provisioning.isSheetOwnedByProject(sheetId, projectId)
+  if (ownedByProject !== true) {
+    throw new MultitableSheetScopeError(pluginName, sheetId, 'other_project')
+  }
+}
+
+/**
  * S3 follow-ups, fix round 1 (read-once): a plain copy of `source`'s own enumerable values EXCEPT the `excluded` keys
  * — each value read once, the excluded ones never read. The caller reads the excluded (checked) keys itself, once,
  * and forwards the copy + those values. Not native object rest: V8 reads an excluded getter during `{ a, ...rest }`.
@@ -500,9 +546,11 @@ export function createPluginScopedMultitableApi(
       // counts), so a plugin can fail closed BEFORE any write on a host that would create an ordinary,
       // writable sheet where a read-only one was meant.
       ...(multitable.provisioning?.supportsSystemKindStamp === true ? { supportsSystemKindStamp: true } : {}),
+      // S3 follow-ups 2, fix round 1 (read-once): projectId is read ONCE; the checked value is the forwarded value.
       findObjectSheet: async (input) => {
-        assertProjectIdAllowedForPlugin(pluginName, input.projectId)
-        return multitable.provisioning.findObjectSheet(input)
+        const projectId = input.projectId
+        assertProjectIdAllowedForPlugin(pluginName, projectId)
+        return multitable.provisioning.findObjectSheet({ ...copyInputValuesExcept(input, ['projectId']), projectId } as typeof input)
       },
       // Asks the registry whether a sheet belongs to a project. The namespace guard runs on the
       // ARGUMENT, before any query, exactly as it does for getObjectSheetId/getObjectViewId — the
@@ -517,29 +565,41 @@ export function createPluginScopedMultitableApi(
         }
         return multitable.provisioning.isSheetOwnedByProject(sheetId, projectId)
       },
+      // Fix round 1 (read-once): the checked projectId is the forwarded projectId.
       resolveFieldIds: async (input) => {
-        assertProjectIdAllowedForPlugin(pluginName, input.projectId)
-        return multitable.provisioning.resolveFieldIds(input)
+        const projectId = input.projectId
+        assertProjectIdAllowedForPlugin(pluginName, projectId)
+        return multitable.provisioning.resolveFieldIds({ ...copyInputValuesExcept(input, ['projectId']), projectId } as typeof input)
       },
       // W2: DB-backed existence read, scoped to the plugin's own object.
+      // S3 follow-ups 2 (item 3, read-once): like the writes below, projectId / objectId are read ONCE and THAT
+      // snapshot is what the namespace check, the scope hook and the host see — a getter cannot pass the checks with
+      // the plugin's own object and have the host read another one.
       resolveExistingObjectFieldIds: async (input) => {
-        assertProjectIdAllowedForPlugin(pluginName, input.projectId)
+        const projectId = input.projectId
+        const objectId = input.objectId
+        const rest = copyInputValuesExcept(input, ['projectId', 'objectId'])
+        assertProjectIdAllowedForPlugin(pluginName, projectId)
         await hooks.assertObjectScope?.({
           pluginName,
-          projectId: input.projectId,
-          objectId: input.objectId,
+          projectId,
+          objectId,
         })
-        return multitable.provisioning.resolveExistingObjectFieldIds(input)
+        return multitable.provisioning.resolveExistingObjectFieldIds({ ...rest, projectId, objectId } as typeof input)
       },
       // W2: DB-backed field CONTENT read, scoped to the plugin's own object.
+      // Follow-ups 2 (item 3, read-once): the checked values are the forwarded values.
       readObjectFieldsContent: async (input) => {
-        assertProjectIdAllowedForPlugin(pluginName, input.projectId)
+        const projectId = input.projectId
+        const objectId = input.objectId
+        const rest = copyInputValuesExcept(input, ['projectId', 'objectId'])
+        assertProjectIdAllowedForPlugin(pluginName, projectId)
         await hooks.assertObjectScope?.({
           pluginName,
-          projectId: input.projectId,
-          objectId: input.objectId,
+          projectId,
+          objectId,
         })
-        return multitable.provisioning.readObjectFieldsContent(input)
+        return multitable.provisioning.readObjectFieldsContent({ ...rest, projectId, objectId } as typeof input)
       },
       // W2: additive-only field write — a WRITE capability, so it must pass the same
       // object-scope check as ensureObject/patchObjectFieldProperty (never bare-forward).
@@ -589,19 +649,28 @@ export function createPluginScopedMultitableApi(
       runObjectFieldsRepairTransaction: async (fn) => {
         return multitable.provisioning.runObjectFieldsRepairTransaction(async (surface) => {
           const scoped: MultitableRepairTransactionSurface = {
+            // Fix round 1 (read-once): the checked projectId is the forwarded projectId, inside the tx too.
             findObjectSheet: async (input) => {
-              assertProjectIdAllowedForPlugin(pluginName, input.projectId)
-              return surface.findObjectSheet(input)
+              const projectId = input.projectId
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              return surface.findObjectSheet({ ...copyInputValuesExcept(input, ['projectId']), projectId } as typeof input)
             },
+            // Follow-ups 2 (item 3, read-once): the checked values are the forwarded values, inside the tx too.
             resolveExistingObjectFieldIds: async (input) => {
-              assertProjectIdAllowedForPlugin(pluginName, input.projectId)
-              await hooks.assertObjectScope?.({ pluginName, projectId: input.projectId, objectId: input.objectId })
-              return surface.resolveExistingObjectFieldIds(input)
+              const projectId = input.projectId
+              const objectId = input.objectId
+              const rest = copyInputValuesExcept(input, ['projectId', 'objectId'])
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+              return surface.resolveExistingObjectFieldIds({ ...rest, projectId, objectId } as typeof input)
             },
             readObjectFieldsContent: async (input) => {
-              assertProjectIdAllowedForPlugin(pluginName, input.projectId)
-              await hooks.assertObjectScope?.({ pluginName, projectId: input.projectId, objectId: input.objectId })
-              return surface.readObjectFieldsContent(input)
+              const projectId = input.projectId
+              const objectId = input.objectId
+              const rest = copyInputValuesExcept(input, ['projectId', 'objectId'])
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+              return surface.readObjectFieldsContent({ ...rest, projectId, objectId } as typeof input)
             },
             ensureMissingObjectFields: async (input) => {
               // Fix round 1 (read-once): the checked values are the forwarded values.
@@ -614,6 +683,19 @@ export function createPluginScopedMultitableApi(
               await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
               return surface.ensureMissingObjectFields({ ...rest, projectId, objectId } as typeof input)
             },
+            // Y7 review MEDIUM-2: the max field order read — exposed iff the host's surface has it (the optional-
+            // capability idiom), and object-scoped like every other read inside the tx (read-once values).
+            ...(typeof surface.readObjectMaxFieldOrder === 'function'
+              ? {
+                  readObjectMaxFieldOrder: async (input: Parameters<NonNullable<MultitableRepairTransactionSurface['readObjectMaxFieldOrder']>>[0]) => {
+                    const projectId = input.projectId
+                    const objectId = input.objectId
+                    assertProjectIdAllowedForPlugin(pluginName, projectId)
+                    await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+                    return surface.readObjectMaxFieldOrder!({ projectId, objectId })
+                  },
+                }
+              : {}),
           }
           return fn(scoped)
         })
@@ -788,6 +870,53 @@ export function createPluginScopedMultitableApi(
             },
           }
         : {}),
+      // 备料分批拉取第一期 step 3 (PR A): the GRID-EXPORT CLOSURE stamp of one project sheet. The stamp can only take
+      // export away, but it is a host-owned fact about a sheet, so the port takes EXACTLY the gate shape of
+      // `grantSheetRoleWrite` above — plugin-integration-core only (every other plugin gets no port, `undefined`),
+      // then, each refusing before the next does any IO: project namespace (pure); the objectId has the
+      // project-sheet shape (pure); the sheet id IS the one derived for (projectId, objectId) (pure); the strict
+      // hook attributes the sheet to THIS plugin (no hook → refused, never guessed); the registry attributes it to
+      // THIS project. Values are read ONCE and the checked values are what the host receives. The read port below
+      // takes the same gates. There is deliberately NO reopen / unset port.
+      ...(typeof multitable.provisioning?.closeSheetGridExport === 'function'
+        && pluginName === STOCK_PREPARATION_PROJECT_SHEET_GRANT_PORT_PLUGIN
+        ? {
+            closeSheetGridExport: async (input: {
+              projectId: string
+              sheetId: string
+              objectId: string
+              actorId?: string | null
+            }) => {
+              const projectId = input.projectId
+              const sheetId = input.sheetId
+              const objectId = input.objectId
+              const actorId = input.actorId
+              await assertGridExportClosurePortTarget(multitable, pluginName, hooks, { projectId, sheetId, objectId })
+              return multitable.provisioning.closeSheetGridExport!({
+                projectId,
+                sheetId,
+                objectId,
+                actorId: typeof actorId === 'string' && actorId.trim() ? actorId.trim() : null,
+              })
+            },
+          }
+        : {}),
+      ...(typeof multitable.provisioning?.getSheetGridExportClosure === 'function'
+        && pluginName === STOCK_PREPARATION_PROJECT_SHEET_GRANT_PORT_PLUGIN
+        ? {
+            getSheetGridExportClosure: async (input: {
+              projectId: string
+              sheetId: string
+              objectId: string
+            }) => {
+              const projectId = input.projectId
+              const sheetId = input.sheetId
+              const objectId = input.objectId
+              await assertGridExportClosurePortTarget(multitable, pluginName, hooks, { projectId, sheetId, objectId })
+              return multitable.provisioning.getSheetGridExportClosure!({ projectId, sheetId, objectId })
+            },
+          }
+        : {}),
       // S3 (ADR adr-stock-prep-project-sheets-20261008 §5, Q5): `systemKind` is a HOST-OWNED stamp — the
       // server-owned `meta_sheets.system_kind` that makes a sheet a system sheet (undeletable, clamped to
       // read/export for every person). A plugin may ask for it in exactly one case, checked here BEFORE any
@@ -873,16 +1002,62 @@ export function createPluginScopedMultitableApi(
       // write above — same derived id, no mutation — so it widens no plugin's reach. A host
       // that does not implement it answers null rather than throwing, which is the degrade the
       // optional declaration on the API promises.
+      // Follow-ups 2 (item 3, read-once): the checked values are the forwarded values.
       findObjectView: async (input) => {
-        assertProjectIdAllowedForPlugin(pluginName, input.projectId)
+        const projectId = input.projectId
+        const objectId = input.objectId
+        const rest = copyInputValuesExcept(input, ['projectId', 'objectId'])
+        assertProjectIdAllowedForPlugin(pluginName, projectId)
         await hooks.assertObjectScope?.({
           pluginName,
-          projectId: input.projectId,
-          objectId: input.objectId,
+          projectId,
+          objectId,
         })
         if (typeof multitable.provisioning.findObjectView !== 'function') return null
-        return multitable.provisioning.findObjectView(input)
+        return multitable.provisioning.findObjectView({ ...rest, projectId, objectId } as typeof input)
       },
+      // 批次标识 BI-5: the landing promotion (a WRITE of one view's created_at) and the values-free layout read. Both
+      // are exposed iff the host exposes them (the optional-capability idiom of `ensureSystemBase` above) and take
+      // exactly the gates of `findObjectView` / the object-keyed writes: project namespace (pure), the overview object
+      // refused (pure, before any IO — its views and layout are the overview module's), then object scope; values are
+      // read ONCE and the checked values are what the host receives. Not plugin-name gated: they act only on an
+      // object the scope hook attributes to the caller.
+      ...(typeof multitable.provisioning?.promoteObjectViewToFirst === 'function'
+        ? {
+            promoteObjectViewToFirst: async (
+              input: Parameters<NonNullable<MultitableAPI['provisioning']['promoteObjectViewToFirst']>>[0],
+            ) => {
+              const projectId = input.projectId
+              const objectId = input.objectId
+              const viewLogicalId = input.viewLogicalId
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              refuseOverviewObjectStructureWrite(objectId)
+              await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+              return multitable.provisioning.promoteObjectViewToFirst!({ projectId, objectId, viewLogicalId })
+            },
+          }
+        : {}),
+      ...(typeof multitable.provisioning?.describeObjectSheetLayout === 'function'
+        ? {
+            describeObjectSheetLayout: async (
+              input: Parameters<NonNullable<MultitableAPI['provisioning']['describeObjectSheetLayout']>>[0],
+            ) => {
+              const projectId = input.projectId
+              const objectId = input.objectId
+              const candidateViewLogicalIds = input.candidateViewLogicalIds
+              const leftInsertCount = input.leftInsertCount
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              refuseOverviewObjectStructureWrite(objectId)
+              await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+              return multitable.provisioning.describeObjectSheetLayout!({
+                projectId,
+                objectId,
+                candidateViewLogicalIds: Array.isArray(candidateViewLogicalIds) ? [...candidateViewLogicalIds] : candidateViewLogicalIds,
+                leftInsertCount,
+              })
+            },
+          }
+        : {}),
       patchObjectFieldProperty: async (input) => {
         // Fix round 1 (read-once): the checked values are the forwarded values (see ensureMissingObjectFields).
         const projectId = input.projectId
@@ -899,14 +1074,18 @@ export function createPluginScopedMultitableApi(
         return multitable.provisioning.patchObjectFieldProperty({ ...rest, projectId, objectId } as typeof input)
       },
       getObjectField: async (input) => {
-        // Read-only, but same project/object scope enforcement as the patch path.
-        assertProjectIdAllowedForPlugin(pluginName, input.projectId)
+        // Read-only, but same project/object scope enforcement as the patch path — and (follow-ups 2, item 3) the
+        // same read-once: the checked values are the forwarded values.
+        const projectId = input.projectId
+        const objectId = input.objectId
+        const rest = copyInputValuesExcept(input, ['projectId', 'objectId'])
+        assertProjectIdAllowedForPlugin(pluginName, projectId)
         await hooks.assertObjectScope?.({
           pluginName,
-          projectId: input.projectId,
-          objectId: input.objectId,
+          projectId,
+          objectId,
         })
-        return multitable.provisioning.getObjectField(input)
+        return multitable.provisioning.getObjectField({ ...rest, projectId, objectId } as typeof input)
       },
     },
     records: {
@@ -942,34 +1121,74 @@ export function createPluginScopedMultitableApi(
       ...(multitable.records?.supportsFilterValueLists === true
         ? { supportsFilterValueLists: true }
         : {}),
+      // PR #6501: forward the host's fenced-write declaration; never assert it (same rule as above).
+      ...(multitable.records?.supportsWriteFence === true
+        ? { supportsWriteFence: true }
+        : {}),
+      // S3 follow-ups 2, fix round 1 (read-once): the generic READS read `sheetId` ONCE, like the writes below — the
+      // sheet whose scope was asserted is the sheet the host reads (a getter cannot pass the check with an own sheet
+      // and have the host read another).
       listRecords: async (input) => {
-        await assertSheetScopeOnce(input.sheetId)
-        return multitable.records.listRecords(input)
+        const sheetId = input.sheetId
+        await assertSheetScopeOnce(sheetId)
+        return multitable.records.listRecords({ ...copyInputValuesExcept(input, ['sheetId']), sheetId } as typeof input)
       },
       queryRecords: async (input) => {
-        await assertSheetScopeOnce(input.sheetId)
-        return multitable.records.queryRecords(input)
+        const sheetId = input.sheetId
+        await assertSheetScopeOnce(sheetId)
+        return multitable.records.queryRecords({ ...copyInputValuesExcept(input, ['sheetId']), sheetId } as typeof input)
       },
       // S3 fix round 2 (F3): the three generic WRITES read `sheetId` ONCE, assert scope on it, refuse the
       // stock-preparation overview on it, and forward exactly that value (a getter cannot show the checks one
       // sheet and the host another).
+      // PR #6501: a `writeFence` is resolved HERE, for THIS plugin, against the host allow-list (refused
+      // otherwise, before any scope work) and forwarded only in its host-resolved form — the core write path
+      // honours nothing else. Absent -> the write is exactly what it was.
       createRecord: async (input) => {
+        // #6812 review P2: only patchRecord takes a write condition; here it is refused, never dropped.
+        refusePluginWriteConditionOnSurface(input, 'records.createRecord')
+        const writeFence = resolvePluginWriteFence(pluginName, (input as { writeFence?: unknown }).writeFence)
         const sheetId = input.sheetId
         await assertSheetScopeOnce(sheetId)
         await refuseGenericOverviewRecordWrite(sheetId)
-        return multitable.records.createRecord({ ...input, sheetId })
+        return multitable.records.createRecord({ ...copyInputValuesExcept(input, ['sheetId', 'writeFence']), sheetId, ...(writeFence ? { writeFence } : {}) } as unknown as typeof input)
       },
+      ...(pluginName === 'plugin-integration-core' && typeof multitable.records?.replaceStockPreparationRecord === 'function'
+        ? {
+            replaceStockPreparationRecord: async (input: Parameters<NonNullable<MultitableAPI['records']['replaceStockPreparationRecord']>>[0]) => {
+              const { sheetId, predecessorId, expectedVersion, predecessorChanges, data } = input
+              const writeFence = resolvePluginWriteFence(pluginName, input.writeFence)
+              assertStockPreparationReplacementFence(sheetId, writeFence)
+              await assertSheetScopeOnce(sheetId)
+              await refuseGenericOverviewRecordWrite(sheetId)
+              return multitable.records.replaceStockPreparationRecord!({
+                sheetId, predecessorId, expectedVersion, predecessorChanges, data, writeFence,
+              })
+            },
+          }
+        : {}),
       getRecord: async (input) => {
-        await assertSheetScopeOnce(input.sheetId)
-        return multitable.records.getRecord(input)
+        const sheetId = input.sheetId
+        await assertSheetScopeOnce(sheetId)
+        return multitable.records.getRecord({ ...copyInputValuesExcept(input, ['sheetId']), sheetId } as typeof input)
       },
       patchRecord: async (input) => {
+        const writeFence = resolvePluginWriteFence(pluginName, (input as { writeFence?: unknown }).writeFence)
+        // #6812 review P2: the host-minted write condition, read once, listed plugins only; the core re-decides it inside
+        // the write transaction and refuses anything the host did not mint.
+        const writeCondition = readPluginWriteCondition(pluginName, input)
         const sheetId = input.sheetId
         await assertSheetScopeOnce(sheetId)
         await refuseGenericOverviewRecordWrite(sheetId)
-        return multitable.records.patchRecord({ ...input, sheetId })
+        return multitable.records.patchRecord({
+          ...copyInputValuesExcept(input, ['sheetId', 'writeFence', 'writeCondition']), sheetId,
+          ...(writeFence ? { writeFence } : {}), ...(writeCondition !== undefined ? { writeCondition } : {}),
+        } as unknown as typeof input)
       },
       deleteRecord: async (input) => {
+        // PR #6501 round 6 (S2): delete implements no fence — a `writeFence` here is refused, never dropped.
+        refusePluginWriteFenceOnUnfencedSurface(input, 'records.deleteRecord')
+        refusePluginWriteConditionOnSurface(input, 'records.deleteRecord')
         const sheetId = input.sheetId
         await assertSheetScopeOnce(sheetId)
         await refuseGenericOverviewRecordWrite(sheetId)
@@ -989,12 +1208,18 @@ export function createPluginScopedMultitableApi(
       // sheet is derived and re-checked (ownership + stamp) on every write by `resolveOverviewRecordsSheet`.
       ...(pluginName === STOCK_PREPARATION_OVERVIEW_PORT_PLUGIN
         ? {
+            // PR #6501 round 6 (S2): the overview port implements no fence — a `writeFence` on any of its
+            // three writes is refused before the sheet is even derived, never dropped.
             stockPreparationOverview: {
               createRecord: async (input: { projectId: string; data: Record<string, unknown> }) => {
+                refusePluginWriteFenceOnUnfencedSurface(input, 'records.stockPreparationOverview.createRecord')
+                refusePluginWriteConditionOnSurface(input, 'records.stockPreparationOverview.createRecord')
                 const sheetId = await resolveOverviewRecordsSheet(input?.projectId)
                 return multitable.records.createRecord({ sheetId, data: input.data })
               },
               patchRecord: async (input: { projectId: string; recordId: string; changes: Record<string, unknown>; expectedVersion?: number }) => {
+                refusePluginWriteFenceOnUnfencedSurface(input, 'records.stockPreparationOverview.patchRecord')
+                refusePluginWriteConditionOnSurface(input, 'records.stockPreparationOverview.patchRecord')
                 const sheetId = await resolveOverviewRecordsSheet(input?.projectId)
                 return multitable.records.patchRecord({
                   sheetId,
@@ -1004,6 +1229,8 @@ export function createPluginScopedMultitableApi(
                 })
               },
               deleteRecord: async (input: { projectId: string; recordId: string }) => {
+                refusePluginWriteFenceOnUnfencedSurface(input, 'records.stockPreparationOverview.deleteRecord')
+                refusePluginWriteConditionOnSurface(input, 'records.stockPreparationOverview.deleteRecord')
                 const sheetId = await resolveOverviewRecordsSheet(input?.projectId)
                 return multitable.records.deleteRecord({ sheetId, recordId: input.recordId })
               },
@@ -1034,18 +1261,27 @@ export function createPluginScopedMultitableApi(
             const assertAllowed = (sheetId: string) => {
               if (!allowedSheetIds.has(sheetId)) throw new MultitableUnitOfWorkScopeError()
             }
+            // S3 follow-ups 2, fix round 1 (read-once): each call reads `sheetId` ONCE — the sheet checked against the
+            // locked, ownership-checked set (and refused as the overview above) is the sheet the host writes.
             const scopedRecords: MultitableRecordsWriteUnitOfWorkAPI = {
               queryRecords: async (recordInput) => {
-                assertAllowed(recordInput.sheetId)
-                return records.queryRecords(recordInput)
+                const sheetId = recordInput.sheetId
+                assertAllowed(sheetId)
+                return records.queryRecords({ ...copyInputValuesExcept(recordInput, ['sheetId']), sheetId } as typeof recordInput)
               },
+              // PR #6501 round 6 (S2): the unit of work's writes implement no fence (one host transaction
+              // for the whole unit) — a `writeFence` is refused before the sheet check, never dropped.
               createRecord: async (recordInput) => {
-                assertAllowed(recordInput.sheetId)
-                return records.createRecord(recordInput)
+                refusePluginWriteFenceOnUnfencedSurface(recordInput, 'runStockPreparationPersistUnitOfWork.createRecord')
+                const sheetId = recordInput.sheetId
+                assertAllowed(sheetId)
+                return records.createRecord({ ...copyInputValuesExcept(recordInput, ['sheetId']), sheetId } as typeof recordInput)
               },
               patchRecord: async (recordInput) => {
-                assertAllowed(recordInput.sheetId)
-                return records.patchRecord(recordInput)
+                refusePluginWriteFenceOnUnfencedSurface(recordInput, 'runStockPreparationPersistUnitOfWork.patchRecord')
+                const sheetId = recordInput.sheetId
+                assertAllowed(sheetId)
+                return records.patchRecord({ ...copyInputValuesExcept(recordInput, ['sheetId']), sheetId } as typeof recordInput)
               },
             }
             return operation(scopedRecords)

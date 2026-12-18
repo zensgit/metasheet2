@@ -7,6 +7,9 @@
 
 export const CARD_ZH = {
   loginRequired: '需要登录后处理该审批待办。',
+  sessionExpired: '登录已过期，请重新登录后处理该审批待办。',
+  identityUnavailable: '暂时无法确认登录状态，请重试。',
+  sessionChanged: '登录会话已更换，请重新读取这张审批卡片。',
   loginWithDingTalk: '使用钉钉登录',
   titleFallback: '审批待办',
   requestNo: '编号：',
@@ -26,11 +29,17 @@ export const CARD_ZH = {
   invalidLink: '链接无效：缺少必要参数。',
   linkExpired: '链接无效或已失效。',
   loadFailed: '加载失败，请稍后重试。',
+  retry: '重试',
   submitFailed: '提交失败，请重试。',
+  decisionOutcomeUnconfirmed: '处理结果尚未确认。',
+  decisionOutcomePending: '重新查询后，该待办仍待处理。请核对后再办理。',
 }
 
 export const CARD_EN: Record<keyof typeof CARD_ZH, string> = {
   loginRequired: 'Sign in to handle this approval task.',
+  sessionExpired: 'Your session has expired. Sign in again to handle this approval task.',
+  identityUnavailable: 'Could not check your sign-in. Please try again.',
+  sessionChanged: 'Your sign-in has changed. Reload this approval card.',
   loginWithDingTalk: 'Sign in with DingTalk',
   titleFallback: 'Approval task',
   requestNo: 'Request no.: ',
@@ -50,8 +59,11 @@ export const CARD_EN: Record<keyof typeof CARD_ZH, string> = {
   invalidLink: 'Invalid link: required parameters are missing.',
   linkExpired: 'The link is invalid or has expired.',
   loadFailed: 'Loading failed. Please try again later.',
+  retry: 'Retry',
   submitFailed: 'Submitting failed. Please try again.',
+  decisionOutcomeUnconfirmed: 'The decision outcome has not been confirmed yet.',
+  decisionOutcomePending: 'This task is still pending. Review it before submitting again.',
 }
 
 /** Keys of the page's own error copy (kept as keys so a later locale switch re-renders them). */
-export type CardOwnErrorKey = 'invalidLink' | 'linkExpired' | 'loadFailed' | 'submitFailed'
+export type CardOwnErrorKey = 'invalidLink' | 'linkExpired' | 'loadFailed' | 'submitFailed' | 'sessionChanged' | 'identityUnavailable'

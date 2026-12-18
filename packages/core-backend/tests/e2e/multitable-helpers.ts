@@ -21,7 +21,7 @@
  * compose slightly different setups; flat primitives keep call sites
  * explicit and avoid a leaky god-helper.
  */
-import { test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 
 function envBaseUrl(name: string, fallback: string): string {
   const value = process.env[name]?.trim()
@@ -213,4 +213,128 @@ export async function createRecord(
 ): Promise<CreatedRecord> {
   const env = await client.post<{ record: CreatedRecord }>('/api/multitable/records', { sheetId, data })
   return requireValue(env.data?.record, 'record')
+}
+
+export async function resolveSecondE2EAuthToken(request: APIRequestContext): Promise<string> {
+  const provided = envToken('SECOND_AUTH_TOKEN')
+  if (provided) return provided
+  const response = await request.get(`${API_BASE_URL}/api/auth/dev-token`, {
+    params: { userId: uniqueLabel('editing-user') },
+  }).catch(() => null)
+  const body = response?.ok() ? await response.json().catch(() => null) : null
+  if (typeof body?.token === 'string' && body.token.trim()) return body.token.trim()
+  test.skip(true, 'A second development identity is unavailable')
+  throw new Error('Second identity required')
+}
+
+type StoredRecord = CreatedRecord & { version: number }
+
+export async function getRecord(client: AuthClient, sheetId: string, recordId: string): Promise<StoredRecord> {
+  const path = `/api/multitable/records/${encodeURIComponent(recordId)}?sheetId=${encodeURIComponent(sheetId)}`
+  const { data } = await client.get<{ record: StoredRecord }>(path)
+  return requireValue(data?.record, 'stored record')
+}
+
+export async function patchRecord(
+  client: AuthClient, sheetId: string, recordId: string, fieldId: string, value: unknown, expectedVersion: number,
+): Promise<void> {
+  await client.post('/api/multitable/patch', {
+    sheetId,
+    changes: [{ recordId, fieldId, value, expectedVersion }],
+  })
+}
+
+export async function trackRequests(page: Page, path: string, method: string) {
+  let count = 0
+  let onHold: (() => void) | undefined
+  let release: (() => void) | undefined
+  await page.route(url => url.pathname === path || url.pathname === `${path}/`, async (route) => {
+    if (route.request().method() === method) {
+      count++
+      if (onHold) {
+        const arrived = onHold
+        onHold = undefined
+        await new Promise<void>((resume) => {
+          release = resume
+          arrived()
+        })
+      }
+    }
+    await route.continue()
+  })
+  return {
+    count: () => count,
+    holdNext: () => new Promise<void>((resolve) => { onHold = resolve }),
+    release: () => release?.(),
+  }
+}
+
+export async function captureEditingCells(cells: Locator) {
+  const path = test.info().outputPath('editing-cells.png')
+  await cells.screenshot({ path, animations: 'disabled' })
+  await test.info().attach('editing-cells', { path, contentType: 'image/png' })
+}
+
+export async function pinEditingLocale(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem('metasheet_locale', 'en'))
+}
+
+export async function createEditingClient(request: APIRequestContext) {
+  for (const base of [FE_BASE_URL, API_BASE_URL]) {
+    const url = new URL(base)
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.origin !== base) {
+      throw new Error('Editing tests require a local origin')
+    }
+  }
+  await ensureServersReachable(request)
+  const token = await resolveE2EAuthToken(request)
+  const client = makeAuthClient(request, token)
+  return { token, client }
+}
+
+export async function seedEditingGrid(page: Page, request: APIRequestContext, browserRole: 'seed' | 'editor' = 'seed') {
+  const { token, client } = await createEditingClient(request)
+  const label = uniqueLabel('editing')
+  const base = await createBase(client, label)
+  const { id: sheetId } = await createSheet(client, base.id, label)
+  const { id: text } = await createField(client, sheetId, 'Title', 'string')
+  const { id: number } = await createField(client, sheetId, 'Amount', 'number')
+  const { id: date } = await createField(client, sheetId, 'Date', 'date')
+  const { id: attachment } = await createField(client, sheetId, 'Files', 'attachment')
+  // A stable cell identifies the row even when its title is being edited.
+  const key = await createField(client, sheetId, 'Reference', 'string')
+  const view = await createView(client, sheetId, label, 'grid')
+  const { id: a } = await createRecord(client, sheetId, {
+    [text]: 'Alpha', [number]: 1, [date]: '2026-01-01', [key.id]: 'Row A',
+  })
+  const { id: b } = await createRecord(client, sheetId, {
+    [text]: 'Beta', [number]: 2, [date]: '2026-01-02', [key.id]: 'Row B',
+  })
+  const references = { [a]: 'Row A', [b]: 'Row B' }
+  const fields = { [text]: 'Title', [number]: 'Amount', [date]: 'Date', [attachment]: 'Files' }
+  const row = (id: string) => page.locator('.meta-grid__row').filter({
+    has: page.getByRole('gridcell', { name: 'Reference' }).filter({ hasText: references[id] }),
+  })
+  const cell = (id: string, field: string) => row(id).getByRole('gridcell', { name: fields[field], exact: true })
+
+  // Only the fixture owner can change the sheet's read rules. Keep that token out of the editor page.
+  let browserToken = token
+  if (browserRole === 'editor') {
+    const userId = uniqueLabel('editing-user')
+    const perms = ['multitable:read', 'multitable:write']
+    const response = await request.get(`${API_BASE_URL}/api/auth/dev-token`, {
+      params: { userId, roles: 'user', perms: perms.join(',') }, maxRedirects: 0,
+    })
+    expect(response.status()).toBe(200)
+    const body = await response.json()
+    expect(body.payload.roles).toEqual(['user'])
+    expect(body.payload.perms).toEqual(perms)
+    expect(body.payload.id === userId && typeof body.token === 'string' && !!body.token.trim()).toBe(true)
+    browserToken = body.token
+  }
+  await pinEditingLocale(page)
+  await injectTokenAndGo(page, browserToken, `/multitable/${sheetId}/${view.id}`)
+  await expect(cell(a, text)).toHaveText('Alpha', { timeout: 15_000 })
+  await expect(cell(b, text)).toHaveText('Beta')
+  return { client, sheetId, viewId: view.id, a, b, text, number, date, attachment, token, row, cell }
 }

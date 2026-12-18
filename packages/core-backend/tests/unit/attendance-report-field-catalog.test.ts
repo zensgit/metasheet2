@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 const require = createRequire(import.meta.url)
 const attendancePlugin = require('../../../../plugins/plugin-attendance/index.cjs')
 const helpers = attendancePlugin.__attendanceReportFieldCatalogForTests
+const { withTimezoneExportColumns } = require('../../../../plugins/plugin-attendance/lib/attendance-timezone-export-columns.cjs')
 
 describe('attendance report field catalog multitable foundation', () => {
   it('keeps the descriptor stable and covers DingTalk report field categories', () => {
@@ -839,18 +840,12 @@ describe('attendance report field catalog multitable foundation', () => {
         calls.push(sql)
         if (/FROM attendance_leave_types/.test(sql)) return [{ id: 'lt-1', code: 'annual', name: '年假', is_active: true }]
         if (/FROM attendance_overtime_rules/.test(sql)) return [{ id: 'ot-1', name: '工作日加班', is_active: true }]
-        if (/GROUP BY work_date, request_type, subtype_key/.test(sql)) {
-          return [
-            { work_date: '2026-05-13', request_type: 'leave', subtype_key: 'annual', total_minutes: 240 },
-            { work_date: '2026-05-13', request_type: 'leave', subtype_key: null, total_minutes: 60 },
-            { work_date: '2026-05-13', request_type: 'overtime', subtype_key: 'ot-1', total_minutes: 120 },
-          ]
-        }
-        // base aggregate query
-        return [
-          { work_date: '2026-05-13', request_type: 'leave', total_minutes: 300 },
-          { work_date: '2026-05-13', request_type: 'overtime', total_minutes: 120 },
+        if (/FROM attendance_requests/.test(sql)) return [
+          { work_date: '2026-05-13', request_type: 'leave', subtype_key: 'annual', total_minutes: 240 },
+          { work_date: '2026-05-13', request_type: 'leave', subtype_key: null, total_minutes: 60 },
+          { work_date: '2026-05-13', request_type: 'overtime', subtype_key: 'ot-1', total_minutes: 120 },
         ]
+        return []
       },
     }
     const map = await helpers.loadApprovedMinutesRange(db, 'default', 'user-1', '2026-05-01', '2026-05-31')
@@ -866,6 +861,26 @@ describe('attendance report field catalog multitable foundation', () => {
       .filter(([k]) => k.startsWith('leave_type_'))
       .reduce((acc, [, v]) => acc + (v as number), 0)
     expect(entry.leaveMinutes).toBeGreaterThanOrEqual(leaveSubtypeSum)
+  })
+
+  it('keeps legacy/unsplittable overtime on the request date, never as carry-in', async () => {
+    const date = '2026-06-30'
+    const legacySnapshot = {
+      version: 1, engine: 'attendance_overtime_segmentation_v1', workDate: date,
+      segments: { restdayMinutes: 30 }, totalMinutes: 30, compTimeGrantMinutes: 30,
+    }
+    const db = { query: async (sql: string) => {
+      if (!sql.includes('FROM attendance_requests')) return []
+      // Includes a legacy request with no snapshot and a historic one with
+      // aggregate buckets but no trustworthy per-date evidence.
+      return [null, legacySnapshot].map(segmentation => ({
+        work_date: date, request_type: 'overtime', total_minutes: 30, segmentation,
+      }))
+    } }
+    const current = await helpers.loadApprovedMinutesRange(db, 'org', 'member', date, date, { occurrenceDates: true })
+    expect(current.get(date)).toMatchObject({ overtimeMinutes: 60, restdayOvertimeMinutes: 30, compTimeGrantMinutes: 30 })
+    const july = await helpers.loadApprovedMinutesRange(db, 'org', 'member', '2026-07-01', '2026-07-31', { occurrenceDates: true })
+    expect(july.size).toBe(0)
   })
 
   it('attendance_report_records: stable descriptor + idempotent ensure + degraded fallback', async () => {
@@ -1143,6 +1158,26 @@ describe('attendance report field catalog multitable foundation', () => {
     )
     const exportRow = { work_date: '2026-05-13', status: 'normal', is_workday: true, meta: {}, work_minutes: 480 }
     expect(() => helpers.buildAttendanceRecordReportExportItem(exportRow, exportFields)).not.toThrow()
+    const forcedFields = withTimezoneExportColumns(exportFields)
+    const utcItem = helpers.buildAttendanceRecordReportExportItem({
+      work_date: '2026-05-13',
+      timezone: 'UTC',
+      first_in_at: '2026-05-13T09:00:00.000Z',
+      last_out_at: '2026-05-13T18:00:00.000Z',
+      status: 'normal',
+      is_workday: true,
+      meta: {},
+      work_minutes: 480,
+    }, forcedFields)
+    expect(utcItem.attendance_timezone).toBe('+00:00')
+    expect(utcItem.punch_in_1).toBe('2026-05-13T09:00:00+00:00')
+    expect(utcItem.punch_out_1).toBe('2026-05-13T18:00:00+00:00')
+    expect(utcItem.punch_times).toBe('2026-05-13T09:00:00+00:00 / 2026-05-13T18:00:00+00:00')
+    expect(forcedFields.filter((field: { code: string, exportKey?: string }) => (field.exportKey || field.code) === 'punch_in_1')).toHaveLength(1)
+    expect(utcItem).not.toHaveProperty('first_in_at')
+    expect(utcItem).not.toHaveProperty('last_out_at')
+    expect(utcItem).not.toHaveProperty('timezone')
+    expect(utcItem).not.toHaveProperty('timezone_source')
 
     // store-backed records mock (Map by physical row_key value) for upsert/skip/duplicate
     const store: Array<{ id: string; version: number; data: Record<string, unknown> }> = []
@@ -1751,14 +1786,8 @@ describe('attendance report field catalog multitable foundation', () => {
             off_days: 0,
           }]
         }
-        if (/SELECT request_type,\s+COALESCE\(SUM/.test(sql) && /GROUP BY request_type/.test(sql)) {
-          return [{ request_type: 'leave', total_minutes: 240 }]
-        }
-        if (/metadata->'leaveType'->>'code'/.test(sql)) {
+        if (/FROM attendance_requests/.test(sql)) {
           return [{ work_date: '2026-05-02', request_type: 'leave', subtype_key: 'annual', total_minutes: 240 }]
-        }
-        if (/SELECT work_date,\s+request_type/.test(sql) && /GROUP BY work_date, request_type/.test(sql)) {
-          return [{ work_date: '2026-05-02', request_type: 'leave', total_minutes: 240 }]
         }
         if (/FROM users u/.test(sql)) {
           return [{
@@ -2272,6 +2301,7 @@ describe('attendance report field catalog multitable foundation', () => {
 
     const first = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T01:00:00.000Z'),
     })
     expect(first).toMatchObject({
@@ -2285,6 +2315,7 @@ describe('attendance report field catalog multitable foundation', () => {
 
     const second = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T01:01:00.000Z'),
     })
     expect(second).toMatchObject({
@@ -2351,6 +2382,7 @@ describe('attendance report field catalog multitable foundation', () => {
     const result = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       resolvePeriod,
       periodWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T02:00:00.000Z'),
     })
 
@@ -2380,6 +2412,7 @@ describe('attendance report field catalog multitable foundation', () => {
 
     const result = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T03:00:00.000Z'),
     })
 
@@ -2408,6 +2441,7 @@ describe('attendance report field catalog multitable foundation', () => {
     )).toBe(true)
     const locked = await helpers.runAttendanceReportSyncJobNextPage({}, lockedDb, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter: vi.fn(),
+      requireActiveMembers: false,
       now: new Date('2026-05-19T04:01:00.000Z'),
     })
     expect(locked).toMatchObject({ ok: false, status: 409, code: 'JOB_LOCKED' })
@@ -2417,6 +2451,7 @@ describe('attendance report field catalog multitable foundation', () => {
     ])
     const completed = await helpers.runAttendanceReportSyncJobNextPage({}, completedDb, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter: vi.fn(),
+      requireActiveMembers: false,
       now: new Date('2026-05-19T04:01:00.000Z'),
     })
     expect(completed).toMatchObject({ ok: false, status: 409, code: 'JOB_TERMINAL' })

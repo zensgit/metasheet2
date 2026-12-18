@@ -1,0 +1,232 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick, ref, type App } from 'vue'
+import { useLocale } from '../src/composables/useLocale'
+import { MultitableApiClient } from '../src/multitable/api/client'
+import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
+import { useMultitableGrid } from '../src/multitable/composables/useMultitableGrid'
+import type { MetaRecord } from '../src/multitable/types'
+
+const TITLE = { id: 'title', name: 'Title', type: 'string' }
+const PARENT = { id: 'parent', name: 'Parent', type: 'string' }
+const GROUP = { id: 'group', name: 'Group', type: 'string' }
+const plmRows = [1, 2, 3].map((n) => ({ id: `plm-${n}`, version: 1, data: { title: `PLM ${n}`, parent: 'Assembly A' } }))
+const manualRows = [1, 2, 3].map((n) => ({ id: `manual-${n}`, version: 1, data: { title: `Manual ${n}`, parent: 'Assembly A' } }))
+
+let app: App<Element> | undefined
+let root: HTMLDivElement | undefined
+afterEach(() => {
+  app?.unmount()
+  app = undefined
+  root?.remove()
+  root = undefined
+  useLocale().setLocale('en')
+})
+
+function makeServer(options: { manual?: MetaRecord[]; grouped?: boolean; failFiltered?: boolean } = {}) {
+  const requests: { url: URL; method: string }[] = []
+  let holdNextRead: Promise<void> | undefined
+  function pauseNextRead() {
+    let release!: () => void
+    holdNextRead = new Promise<void>((resolve) => { release = resolve })
+    return release
+  }
+  const client = new MultitableApiClient({
+    fetchFn: vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, 'http://metasheet.local')
+      requests.push({ url, method: init?.method ?? 'GET' })
+      if (url.pathname.endsWith('view-aggregate')) {
+        return new Response(JSON.stringify({ ok: true, data: { aggregates: {} } }))
+      }
+      const paused = holdNextRead
+      holdNextRead = undefined
+      if (paused) await paused
+      const offset = Number(url.searchParams.get('offset') ?? 0)
+      const limit = Number(url.searchParams.get('limit') ?? 2)
+      const isFiltered = url.searchParams.get('manualRowsOnly') === 'true'
+      if (isFiltered && options.failFiltered) {
+        return new Response(JSON.stringify({ ok: false, error: { code: 'FAILED', message: 'failed' } }), { status: 500 })
+      }
+      const eligibleManualRows = options.manual ?? manualRows
+      const rows = isFiltered ? eligibleManualRows : [...plmRows, ...eligibleManualRows]
+      return new Response(JSON.stringify({
+        ok: true,
+        data: {
+          fields: [TITLE, PARENT, GROUP],
+          rows: rows.slice(offset, offset + limit),
+          view: { id: url.searchParams.get('viewId'), name: 'Grid', type: 'grid', groupInfo: options.grouped ? { fieldIds: [GROUP.id] } : {} },
+          page: { offset, limit, total: rows.length, hasMore: offset + limit < rows.length },
+        },
+      }))
+    }),
+  })
+  return { client, requests, pauseNextRead }
+}
+
+async function mountGrid(server: ReturnType<typeof makeServer>, options: { writable?: boolean; available?: boolean } = {}) {
+  root = document.createElement('div')
+  document.body.appendChild(root)
+  const sheetId = ref('sheet_stock_prep')
+  const viewId = ref('view_grid')
+  let grid!: ReturnType<typeof useMultitableGrid>
+  const add = vi.fn()
+  app = createApp({
+    setup() {
+      grid = useMultitableGrid({ sheetId, viewId, client: server.client, pageSize: 2 })
+      return () => h(MetaGridTable, {
+        rows: grid.rows.value,
+        visibleFields: grid.visibleFields.value,
+        sortRules: grid.sortRules.value,
+        loading: grid.loading.value,
+        currentPage: grid.currentPage.value,
+        totalPages: grid.totalPages.value,
+        totalRows: grid.page.value.total,
+        startIndex: grid.page.value.offset,
+        groupFields: grid.groupFields.value,
+        canEdit: options.writable ?? false,
+        manualRowCreate: options.writable ?? false,
+        manualRowFilterAvailable: options.available ?? true,
+        manualRowsOnly: grid.manualRowsOnly.value,
+        manualRowFilterError: grid.manualRowsOnly.value && Boolean(grid.error.value),
+        searchText: grid.searchQuery.value,
+        rowDensity: 'normal',
+        onGoToPage: grid.goToPage,
+        onToggleManualRowFilter: () => grid.setManualRowsOnly(!grid.manualRowsOnly.value),
+        onCreateManualRow: add,
+      })
+    },
+  })
+  app.mount(root)
+  await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+  return { grid, sheetId, viewId, add, root }
+}
+
+const toggle = (container: HTMLElement) => container.querySelector<HTMLButtonElement>('[data-testid="grid-manual-row-filter"]')!
+const rowIds = (grid: ReturnType<typeof useMultitableGrid>) => grid.rows.value.map(({ id }) => id)
+
+describe('Manual supplementary row grid filter', () => {
+  it('queries the full authorized scope before paging and restores PLM rows on exit', async () => {
+    useLocale().setLocale('zh-CN')
+    const server = makeServer()
+    const { grid, root } = await mountGrid(server)
+    expect(rowIds(grid)).toEqual(['plm-1', 'plm-2'])
+    expect(toggle(root).textContent?.trim()).toBe('只看人工补充行')
+    expect(root.querySelector('[data-testid="grid-footer-add-manual-row"]')).toBeNull()
+
+    toggle(root).click()
+    await vi.waitFor(() => expect(rowIds(grid)).toEqual(['manual-1', 'manual-2']))
+    expect(toggle(root).textContent?.trim()).toBe('显示全部')
+    expect(grid.page.value.total).toBe(3)
+    expect(grid.totalPages.value).toBe(2)
+    expect(root.textContent).toContain('Assembly A')
+    expect(root.textContent).not.toContain('PLM 1')
+    const next = [...root.querySelectorAll<HTMLButtonElement>('.meta-grid__pagination button')].find((button) => button.textContent?.includes('下一页'))!
+    next.click()
+    await vi.waitFor(() => expect(rowIds(grid)).toEqual(['manual-3']))
+
+    toggle(root).click()
+    await vi.waitFor(() => expect(rowIds(grid)).toEqual(['plm-1', 'plm-2']))
+    expect(server.requests.map(({ url, method }) => [method, url.searchParams.get('manualRowsOnly'), url.searchParams.get('offset')])).toEqual([
+      ['GET', null, '0'],
+      ['GET', 'true', '0'],
+      ['GET', 'true', '2'],
+      ['GET', null, '0'],
+    ])
+  })
+
+  it.each([false, true])('keeps the writer add action and the exit on an empty result (grouped=%s)', async (grouped) => {
+    const { grid, root, add } = await mountGrid(makeServer({ manual: [], grouped }), { writable: true })
+    const addButton = root.querySelector<HTMLButtonElement>('[data-testid="grid-footer-add-manual-row"]')!
+    expect(toggle(root).previousElementSibling).toBe(addButton)
+    toggle(root).click()
+    await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+    expect(root.querySelector('[data-testid="grid-manual-rows-empty"]')?.textContent).toContain('No manual supplementary rows')
+    expect(toggle(root).textContent?.trim()).toBe('Show all')
+    expect(grid.page.value.total).toBe(0)
+    addButton.click()
+    expect(add).toHaveBeenCalledOnce()
+  })
+
+  it('distinguishes a failed read from zero results and can exit the failed scope', async () => {
+    const { grid, root } = await mountGrid(makeServer({ failFiltered: true }))
+    toggle(root).click()
+    await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+    expect(root.querySelector('[data-testid="grid-manual-rows-empty"]')?.textContent).toContain('Could not load')
+    toggle(root).click()
+    await vi.waitFor(() => expect(rowIds(grid)).toEqual(['plm-1', 'plm-2']))
+  })
+
+  it('lets a reader exit zero results with no write action', async () => {
+    const { grid, root } = await mountGrid(makeServer({ manual: [] }))
+    toggle(root).click()
+    await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+    expect(root.querySelector('[data-testid="grid-footer-add-manual-row"]')).toBeNull()
+    expect(toggle(root).textContent?.trim()).toBe('Show all')
+    toggle(root).click()
+    await vi.waitFor(() => expect(rowIds(grid)).toEqual(['plm-1', 'plm-2']))
+  })
+
+  it('hides the filter if the stock-prep read capability is absent', async () => {
+    const { root } = await mountGrid(makeServer(), { available: false })
+    expect(toggle(root)).toBeNull()
+  })
+
+  it('combines search and the viewer filter without persisting draft view filters', async () => {
+    const server = makeServer()
+    const { grid } = await mountGrid(server)
+    grid.setSearchQuery('Assembly')
+    await grid.setViewerFilter({ label: 'Assembly A', conditions: [{ fieldId: PARENT.id, operator: 'is', value: 'Assembly A' }] })
+    grid.addFilterRule({ fieldId: TITLE.id, operator: 'contains', value: 'draft' })
+    await grid.setManualRowsOnly(true)
+    const { url } = server.requests.at(-1)!
+    expect(url.searchParams.get('manualRowsOnly')).toBe('true')
+    expect(url.searchParams.get('search')).toBe('Assembly')
+    expect(url.searchParams.get('viewerFilter')).toBe(grid.viewerFilterParam.value)
+    expect(grid.filterRules.value).toEqual([])
+    expect(server.requests.every(({ method }) => method === 'GET')).toBe(true)
+  })
+
+  it('ignores a late old append and a late filtered result after clearing or switching views', async () => {
+    const server = makeServer()
+    const { grid, viewId } = await mountGrid(server)
+    const releaseAppend = server.pauseNextRead()
+    const append = grid.loadMore()
+    await grid.setManualRowsOnly(true)
+    releaseAppend()
+    await append
+    expect(rowIds(grid)).toEqual(['manual-1', 'manual-2'])
+
+    await grid.setManualRowsOnly(false)
+    const releaseClearedRead = server.pauseNextRead()
+    const clearedRead = grid.setManualRowsOnly(true)
+    await grid.setManualRowsOnly(false)
+    releaseClearedRead()
+    await clearedRead
+    expect(rowIds(grid)).toEqual(['plm-1', 'plm-2'])
+
+    const releaseFilteredRead = server.pauseNextRead()
+    const filteredRead = grid.setManualRowsOnly(true)
+    viewId.value = 'view_other'
+    await nextTick()
+    await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+    releaseFilteredRead()
+    await filteredRead
+    expect(grid.manualRowsOnly.value).toBe(false)
+    expect(rowIds(grid)).toEqual(['plm-1', 'plm-2'])
+    expect(server.requests.at(-1)?.url.searchParams.get('manualRowsOnly')).toBeNull()
+
+    await grid.setManualRowsOnly(true)
+    viewId.value = 'view_grid'
+    viewId.value = 'view_other'
+    await vi.waitFor(() => expect(rowIds(grid)).toEqual(['plm-1', 'plm-2']))
+  })
+
+  it('serializes the same selection in aggregate requests and omits it for all rows', async () => {
+    const server = makeServer()
+    await server.client.aggregateView({ sheetId: 'sheet_stock_prep', manualRowsOnly: true, statsFields: ['quantity'] })
+    await server.client.aggregateView({ sheetId: 'sheet_stock_prep' })
+    const [filtered, all] = server.requests
+    expect(filtered.url.searchParams.get('manualRowsOnly')).toBe('true')
+    expect(filtered.url.searchParams.get('statsFields')).toBe('quantity')
+    expect(all.url.searchParams.get('manualRowsOnly')).toBeNull()
+  })
+})

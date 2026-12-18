@@ -1,0 +1,581 @@
+paths:
+  /api/task-lists:
+    get:
+      summary: Get a page of task lists.
+      operationId: listTaskLists
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+        - { in: query, name: includeArchived, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: Task list page or an empty page without an organization
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskListPage'
+                  - $ref: '#/components/schemas/TaskListDegradedPage'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': &taskForbidden
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '422': &taskInvalid
+          description: Invalid request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500': &taskInternal
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
+    post:
+      summary: Create a task list.
+      operationId: createTaskList
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskListNameInput' }
+      responses:
+        '200':
+          description: Created task list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': &taskNotFound
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}:
+    get:
+      summary: Get a task list.
+      operationId: getTaskList
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Task list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '500': *taskInternal
+    patch:
+      summary: Rename a task list.
+      operationId: renameTaskList
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskListNameInput' }
+      responses:
+        '200':
+          description: Updated task list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/events:
+    get:
+      summary: List events for a task list.
+      operationId: listTaskListEvents
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+      responses:
+        '200':
+          description: Task list event page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListEventPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/archive:
+    post:
+      summary: Archive a task list.
+      operationId: archiveTaskList
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Archived task list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/unarchive:
+    post:
+      summary: Unarchive a task list.
+      operationId: unarchiveTaskList
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Active task list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/members:
+    get:
+      summary: List the members of a task list.
+      operationId: listTaskListMembers
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+      responses:
+        '200':
+          description: Task list member page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListMemberPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+    post:
+      summary: Add a member to a task list.
+      operationId: addTaskListMember
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskListMemberInput' }
+      responses:
+        '200':
+          description: Updated member roster
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListRoster' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/members/{userId}:
+    patch:
+      summary: Change a task list member's role.
+      operationId: changeTaskListMemberRole
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: userId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskListRoleInput' }
+      responses:
+        '200':
+          description: Updated member roster
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListRoster' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+    delete:
+      summary: Remove a member from a task list.
+      operationId: removeTaskListMember
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: userId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Updated member roster
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListRoster' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/transfer-owner:
+    post:
+      summary: Transfer ownership of a task list.
+      operationId: transferTaskListOwner
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskListOwnerInput' }
+      responses:
+        '200':
+          description: Updated member roster
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListRoster' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/items:
+    get:
+      summary: List the tasks in a task list.
+      operationId: listTaskListItems
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+        - { in: query, name: cursor, schema: { type: string, minLength: 1, maxLength: 512 } }
+      responses:
+        '200':
+          description: Task page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+    post:
+      summary: Add a task to a task list.
+      operationId: addTaskToList
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskListItemInput' }
+      responses:
+        '200':
+          description: List and task identifiers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListItem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/items/{taskId}:
+    delete:
+      summary: Remove a task from a task list.
+      operationId: removeTaskFromList
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: taskId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: List and task identifiers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListItem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/groups:
+    get:
+      summary: List the groups in a task list.
+      operationId: listTaskListGroups
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+      responses:
+        '200':
+          description: Task list group page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListGroupPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+    post:
+      summary: Create a group in a task list.
+      operationId: createTaskListGroup
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupNameInput' }
+      responses:
+        '200':
+          description: Created group
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListGroup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/groups/{groupId}:
+    patch:
+      summary: Rename a group in a task list.
+      operationId: renameTaskListGroup
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: groupId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupNameInput' }
+      responses:
+        '200':
+          description: Updated group
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListGroup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+    delete:
+      summary: Delete a group from a task list.
+      operationId: deleteTaskListGroup
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: groupId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deleted group and reassignment target
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroupDeletion' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/group-items:
+    get:
+      summary: List task placements in the groups of a task list.
+      operationId: listTaskListGroupItems
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+      responses:
+        '200':
+          description: Task placement page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroupPlacementPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-lists/{id}/group-items/{taskId}:
+    put:
+      summary: Set a task's group and position in a task list.
+      operationId: placeTaskInListGroup
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: taskId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupPlacementInput' }
+      responses:
+        '200':
+          description: Task placement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroupPlacement' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-groups:
+    get:
+      summary: List personal task groups.
+      operationId: listUserTaskGroups
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+      responses:
+        '200':
+          description: Personal task group page or an empty page without an organization
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskGroupPage'
+                  - $ref: '#/components/schemas/TaskListDegradedPage'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '422': *taskInvalid
+        '500': *taskInternal
+    post:
+      summary: Create a personal task group.
+      operationId: createUserTaskGroup
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupNameInput' }
+      responses:
+        '200':
+          description: Created group
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-groups/items:
+    get:
+      summary: List task placements in personal groups.
+      operationId: listUserTaskGroupItems
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
+      responses:
+        '200':
+          description: Task placement page or an empty page without an organization
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskGroupPlacementPage'
+                  - $ref: '#/components/schemas/TaskListDegradedPage'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-groups/items/{taskId}:
+    put:
+      summary: Set a task's personal group and position.
+      operationId: placeTaskInUserGroup
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: taskId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupPlacementInput' }
+      responses:
+        '200':
+          description: Task placement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroupPlacement' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-groups/{groupId}:
+    patch:
+      summary: Rename a personal task group.
+      operationId: renameUserTaskGroup
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: groupId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupNameInput' }
+      responses:
+        '200':
+          description: Updated group
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal
+    delete:
+      summary: Delete a personal task group.
+      operationId: deleteUserTaskGroup
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: groupId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deleted group and reassignment target
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroupDeletion' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '422': *taskInvalid
+        '500': *taskInternal

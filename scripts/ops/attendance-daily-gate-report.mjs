@@ -1209,13 +1209,15 @@ function renderMarkdown({
       } else {
         lines.push('- Branch Protection: open the run Step Summary and check `Failure reason`.')
       }
-      lines.push('- Branch Protection: keep required checks `contracts (strict)` + `contracts (dashboard)` on `main` and rerun the branch-policy-drift workflow.')
+      lines.push('- Branch Protection: check `main` against `scripts/ops/attendance-main-required-checks.txt` and rerun the branch-policy-drift workflow.')
       if (reason === 'BRANCH_NOT_PROTECTED') {
-        lines.push('- Branch Protection: `main` is unprotected. Enable branch protection immediately (required status checks + strict) and rerun.')
+        lines.push('- Branch Protection: `main` is unprotected. Restore the reviewed branch protection policy and rerun.')
       } else if (reason === 'REQUIRED_CHECKS_MISSING') {
         lines.push('- Branch Protection: one or more required checks are missing. Restore required contexts and rerun.')
       } else if (reason === 'STRICT_NOT_ENABLED') {
         lines.push('- Branch Protection: `required_status_checks.strict` is disabled. Re-enable strict mode and rerun.')
+      } else if (reason === 'STRICT_UNEXPECTED' || reason === 'STRICT_UNREADABLE') {
+        lines.push('- Branch Protection: verify the strict setting and the expected policy before rerunning.')
       } else if (reason === 'ENFORCE_ADMINS_DISABLED') {
         lines.push('- Branch Protection: `enforce_admins.enabled` is disabled. Enable enforce-admins and rerun to prevent bypass pushes.')
       } else if (reason === 'PR_REVIEWS_NOT_ENABLED') {

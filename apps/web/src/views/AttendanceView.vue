@@ -3,7 +3,7 @@
     <p>{{ tr('Your session changed. This page belongs to the previous session; actions are disabled and unsaved drafts remain here until you reload.', '会话已变化。本页面属于原会话，操作已停用；未保存草稿保留在此，直到您重新加载。') }}</p>
     <button type="button" @click="reloadAttendanceSession">{{ tr('Discard unsaved drafts and reload', '放弃未保存草稿并重新加载') }}</button>
   </section>
-  <div class="attendance" :class="{ 'attendance--overview': showOverview }" :inert="attendanceSessionStale || undefined" :aria-hidden="attendanceSessionStale || undefined">
+      <div class="attendance" :class="{ 'attendance--overview': showOverview, 'attendance--reports': showReports }" :inert="attendanceSessionStale || undefined" :aria-hidden="attendanceSessionStale || undefined">
     <div v-if="pluginLoading" class="attendance__card attendance__card--empty">
       <h3>{{ tr('Checking attendance module...', '正在检查考勤模块...') }}</h3>
       <p class="attendance__empty">{{ tr('Loading plugin status.', '正在加载插件状态。') }}</p>
@@ -23,7 +23,7 @@
           <p class="attendance__subtitle">
             {{
               showReports
-                ? tr('Review records, exports, and request totals in one place.', '集中查看记录、导出与申请汇总。')
+                ? tr('Filter a date range, scan the records table, and export.', '选定区间后查看记录表并导出。')
                 : tr('Track punches, summaries, and adjustments.', '跟踪打卡、汇总和补卡调整。')
             }}
           </p>
@@ -44,17 +44,6 @@
             @change="switchSessionOrg"
           />
         </div>
-        <div v-if="showReports" class="attendance__chip-list attendance__chip-list--header">
-          <span class="attendance__status-chip">
-            {{ tr('Records', '记录') }} {{ recordsTotal }}
-          </span>
-          <span class="attendance__status-chip">
-            {{ tr('Requests', '申请') }} {{ requestReportTotal }}
-          </span>
-          <span class="attendance__status-chip">
-            {{ tr('Minutes', '分钟') }} {{ requestReportMinutesTotal }}
-          </span>
-        </div>
       </header>
 
       <!-- Reports mode keeps its existing filter-row position/behavior
@@ -65,52 +54,115 @@
       <section class="attendance__filters" v-if="showReports">
         <label class="attendance__field" for="attendance-from-date">
           <span>{{ tr('From', '开始') }}</span>
-          <input
+          <AttendanceLocaleDateInput
             id="attendance-from-date"
             name="fromDate"
             v-model="fromDate"
-            type="date"
+            @update:model-value="reportRangeCalendarBasis = 'manual'"
             :class="{ 'attendance__input--invalid': reportDateRangeInvalid }"
             :aria-invalid="reportDateRangeInvalid ? 'true' : 'false'"
           />
         </label>
         <label class="attendance__field" for="attendance-to-date">
           <span>{{ tr('To', '结束') }}</span>
-          <input
+          <AttendanceLocaleDateInput
             id="attendance-to-date"
             name="toDate"
             v-model="toDate"
-            type="date"
+            @update:model-value="reportRangeCalendarBasis = 'manual'"
             :class="{ 'attendance__input--invalid': reportDateRangeInvalid }"
             :aria-invalid="reportDateRangeInvalid ? 'true' : 'false'"
           />
         </label>
-        <label class="attendance__field" for="attendance-org-id">
-          <span>{{ tr('Org ID', '组织 ID') }}</span>
-          <input id="attendance-org-id" name="orgId" v-model="orgId" type="text" :placeholder="tr('default', '默认')" />
-        </label>
-        <!-- A6 (A-class batch 2, 2026-08-22): considered swapping for AttendanceUserPickerField
-             (as done at the annual-leave-balance site) but did NOT — this filter renders on the
-             Reports tab, which `AttendanceExperienceView.vue` never gates by role ("'overview'/
-             'reports' are never gated"), while the picker's `useAttendanceAdminUsers` composable
-             defaults to `/api/admin/users` (`ensurePlatformAdmin`-gated) and fires on mount. Every
-             non-platform-admin visiting Reports would get a background 403 the moment the tab
-             loads. The other 8 existing picker usages are all admin-tab-only, so this reachability
-             gap is new here, not a pre-existing pattern. Left as the original text input; the
-             empty/"current user" semantics are unchanged. -->
-        <label class="attendance__field" for="attendance-user-id">
-          <span>{{ tr('User ID (optional)', '用户 ID（可选）') }}</span>
-          <input
-            id="attendance-user-id"
-            name="targetUserId"
-            v-model="targetUserId"
-            type="text"
-            :placeholder="tr('Current user', '当前用户')"
-          />
-        </label>
+        <div class="attendance__filter-pills attendance__filter-pills--range" data-report-filter-group="range-preset">
+          <button
+            v-for="preset in reportRangePresetOptions"
+            :key="preset.id"
+            class="attendance__filter-pill"
+            :class="{ 'attendance__filter-pill--active': activeReportRangePreset === preset.id }"
+            type="button"
+            :data-report-filter-value="preset.id"
+            :disabled="reportRangePresetDisabled"
+            @click="applyReportRangePreset(preset.id)"
+          >
+            {{ preset.label }}
+          </button>
+        </div>
+        <small class="attendance__field-hint" data-report-period-label>{{ reportRangeLabel }}</small>
+        <small class="attendance__field-hint" data-report-calendar-basis>{{ reportRangeCalendarBasisLabel }}</small>
+        <small v-if="!resolvedAttendanceTimezone" class="attendance__field-hint" data-report-calendar-unavailable>
+          {{ tr('Choose dates manually. Shortcuts require one valid timezone across the loaded records.', '请手动选择日期。快捷区间需要已加载记录具有唯一有效时区。') }}
+        </small>
         <button class="attendance__btn" :disabled="loading || reportLoading" @click="refreshVisibleSurfaceWithStatus">
           {{ tr('Reload report', '重载报表') }}
         </button>
+        <div class="attendance__reports-toolbar">
+          <details class="attendance__report-tech attendance__records-columns" data-record-column-picker>
+            <summary>{{ tr('Columns', '显示字段') }}</summary>
+            <div class="attendance__records-column-actions">
+              <button class="attendance__btn attendance__btn--inline" type="button" @click="recordReportColumnPrefs = showAllRecordReportColumns()">
+                {{ tr('Show all', '全部显示') }}
+              </button>
+              <button class="attendance__btn attendance__btn--inline" type="button" @click="recordReportColumnPrefs = resetRecordReportColumns()">
+                {{ tr('Restore default', '恢复默认') }}
+              </button>
+            </div>
+            <div v-for="group in recordReportColumnGroups" :key="group.id" class="attendance__records-column-group">
+              <strong>{{ group.label }}</strong>
+              <label v-for="column in group.columns" :key="column.code">
+                <input
+                  type="checkbox"
+                  :data-record-column-code="column.code"
+                  :checked="visibleRecordReportCodeSet.has(column.code)"
+                  :disabled="recordReportColumnPinned(column.code)"
+                  @change="onToggleRecordReportColumn(column.code, $event)"
+                />
+                {{ column.label }}
+              </label>
+            </div>
+          </details>
+          <button class="attendance__btn" type="button" :disabled="exporting || loading || reportsExportBlocked" @click="exportCsv">
+            {{ exporting ? tr('Exporting...', '导出中...') : tr('Export CSV', '导出 CSV') }}
+          </button>
+          <button class="attendance__btn" type="button" data-testid="attendance-export-xlsx" :disabled="exportingXlsx || loading || reportsExportBlocked" @click="exportXlsx">
+            {{ exportingXlsx ? tr('Exporting...', '导出中...') : tr('Export Excel', '导出 Excel') }}
+          </button>
+        </div>
+        <details class="attendance__filters-more">
+          <summary>{{ tr('More filters', '更多筛选') }}</summary>
+          <label v-if="showOrgIdField" class="attendance__field" for="attendance-org-id">
+            <span>{{ tr('Org ID', '组织 ID') }}</span>
+            <input id="attendance-org-id" name="orgId" v-model="orgId" type="text" :placeholder="tr('default', '默认')" />
+          </label>
+          <!-- A6 (A-class batch 2, 2026-08-22): considered swapping for AttendanceUserPickerField
+               (as done at the annual-leave-balance site) but did NOT — this filter renders on the
+               Reports tab, which `AttendanceExperienceView.vue` never gates by role ("'overview'/
+               'reports' are never gated"), while the picker's `useAttendanceAdminUsers` composable
+               defaults to `/api/admin/users` (`ensurePlatformAdmin`-gated) and fires on mount. Every
+               non-platform-admin visiting Reports would get a background 403 the moment the tab
+               loads. The other 8 existing picker usages are all admin-tab-only, so this reachability
+               gap is new here, not a pre-existing pattern. Left as the original text input; the
+               empty/"current user" semantics are unchanged. -->
+          <label class="attendance__field" for="attendance-user-id">
+            <span>{{ tr('User ID (optional)', '用户 ID（可选）') }}</span>
+            <input
+              id="attendance-user-id"
+              name="targetUserId"
+              v-model="targetUserId"
+              type="text"
+              :placeholder="tr('Current user', '当前用户')"
+            />
+            <small class="attendance__field-hint">{{ tr('Enter the account ID (usually a UUID). Leave blank for your own records.', '请输入账号 ID（通常为 UUID），留空查看本人记录。') }}</small>
+          </label>
+          <p class="attendance__field-hint">
+            {{
+              tr(
+                'Exports follow the active date range, org/user filters, and the server-side dataset. Local pills only refine what is visible on this page.',
+                '导出遵循当前日期区间、组织/用户筛选和服务端数据集；本地筛选只影响当前页面可见内容。',
+              )
+            }}
+          </p>
+        </details>
         <div v-if="statusMessage" class="attendance__status-block">
           <span class="attendance__status" :class="{ 'attendance__status--error': statusKind === 'error' }">
             {{ statusMessage }}
@@ -138,13 +190,16 @@
         :tr="tr"
         :hero-clock-time="heroClockTime"
         :hero-clock-date="heroClockDate"
+        :hero-clock-timezone="heroClockTimezone"
         :punching="punching"
         :refreshing-after-punch="refreshingAfterPunch"
         :hero-timeline="heroTodayTimeline"
+        :today-state-hint="todayStateHint"
         :punch-outdoor-note-required="punchOutdoorNoteRequired"
         :punch-outdoor-note-draft="punchOutdoorNoteDraft"
         :workbench-status-description="activeWorkbenchStatusDescription"
         :workbench-record-status="workbenchRecordStatus"
+        :workbench-adjustment-label="todayAttendanceRecord ? recordAdjustmentLabel(todayAttendanceRecord) : ''"
         :workbench-focus-date-label="workbenchFocusDateLabel"
         :workbench-work-minutes="workbenchWorkMinutes"
         :workbench-late-early-label="activeWorkbenchLateEarlyLabel"
@@ -202,6 +257,7 @@
         @self-service-action="runSelfServiceAction"
         @change-balance-leave-type="handleChangeSelfBalanceLeaveType"
         @open-balance-trace="handleOpenSelfBalanceTrace"
+        @retry-self-rules="retrySelfAttendanceRules"
       >
         <template #afterCommon>
           <AttendanceEmployeeLeaveRequestCard
@@ -211,10 +267,26 @@
             :leave-types="leaveTypes"
             :can-quick-fill="canQuickFillLeave"
             :submitting="requestSubmitting"
+            :can-submit="requestTimezone.ready.value"
+            :resolve-times="requestTimezone.times"
             @cancel="closeDedicatedLeaveRequestCard"
             @submit="submitDedicatedLeaveRequestCard"
             @quick-fill="applyLeaveQuickFill"
-          />
+          >
+            <template #timezone>
+              <AttendanceRequestTimezoneFields
+                :tr="tr"
+                :target="requestTimezone.target.value"
+                :loading="requestTimezone.loading.value"
+                :failed="requestTimezone.failed.value"
+                :error-code="requestTimezone.errorCode.value"
+                :selected="requestTimezone.selected"
+                :resolved="requestTimezone.resolved.value"
+                @refresh="requestTimezone.refresh"
+                @select="(key, value) => { requestTimezone.selected[key] = value }"
+              />
+            </template>
+          </AttendanceEmployeeLeaveRequestCard>
           <AttendanceEmployeeMakeupRequestCard
             v-if="makeupRequestCardOpen"
             :tr="tr"
@@ -222,18 +294,48 @@
             :anomalies="eligibleMakeupAnomalies"
             :today-work-date="todayWorkDateKey"
             :submitting="requestSubmitting"
+            :can-submit="requestTimezone.ready.value"
             @cancel="closeDedicatedMakeupRequestCard"
             @submit="submitDedicatedMakeupRequestCard"
-          />
+          >
+            <template #timezone>
+              <AttendanceRequestTimezoneFields
+                :tr="tr"
+                :target="requestTimezone.target.value"
+                :loading="requestTimezone.loading.value"
+                :failed="requestTimezone.failed.value"
+                :error-code="requestTimezone.errorCode.value"
+                :selected="requestTimezone.selected"
+                :resolved="requestTimezone.resolved.value"
+                @refresh="requestTimezone.refresh"
+                @select="(key, value) => { requestTimezone.selected[key] = value }"
+              />
+            </template>
+          </AttendanceEmployeeMakeupRequestCard>
           <AttendanceEmployeeOvertimeRequestCard
             v-if="overtimeRequestCardOpen"
             :tr="tr"
             :request-form="requestForm"
             :overtime-rules="overtimeRules"
             :submitting="requestSubmitting"
+            :can-submit="requestTimezone.ready.value"
             @cancel="closeDedicatedOvertimeRequestCard"
             @submit="submitDedicatedOvertimeRequestCard"
-          />
+          >
+            <template #timezone>
+              <AttendanceRequestTimezoneFields
+                :tr="tr"
+                :target="requestTimezone.target.value"
+                :loading="requestTimezone.loading.value"
+                :failed="requestTimezone.failed.value"
+                :error-code="requestTimezone.errorCode.value"
+                :selected="requestTimezone.selected"
+                :resolved="requestTimezone.resolved.value"
+                @refresh="requestTimezone.refresh"
+                @select="(key, value) => { requestTimezone.selected[key] = value }"
+              />
+            </template>
+          </AttendanceEmployeeOvertimeRequestCard>
           <AttendanceEmployeeShiftSwapRequestCard
             v-if="shiftSwapRequestCardOpen"
             :tr="tr"
@@ -249,13 +351,19 @@
         <template #historyFilters>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-from-date">
             <span>{{ tr('From', '开始') }}</span>
-            <input id="attendance-from-date" name="fromDate" v-model="fromDate" type="date" />
+            <AttendanceLocaleDateInput
+              id="attendance-from-date" name="fromDate" v-model="fromDate"
+              @update:model-value="overviewCalendarUsesHistoryRange = true"
+            />
           </label>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-to-date">
             <span>{{ tr('To', '结束') }}</span>
-            <input id="attendance-to-date" name="toDate" v-model="toDate" type="date" />
+            <AttendanceLocaleDateInput
+              id="attendance-to-date" name="toDate" v-model="toDate"
+              @update:model-value="overviewCalendarUsesHistoryRange = true"
+            />
           </label>
-          <label class="attendance__field attendance-ew__history-filter-control" for="attendance-org-id">
+          <label v-if="showOrgIdField" class="attendance__field attendance-ew__history-filter-control" for="attendance-org-id">
             <span>{{ tr('Org ID', '组织 ID') }}</span>
             <input id="attendance-org-id" name="orgId" v-model="orgId" type="text" :placeholder="tr('default', '默认')" />
           </label>
@@ -296,234 +404,80 @@
         collapsed-by-default details — not an equal-weight sibling of the
         calendar. Quick actions and approval-center deep links open it.
       -->
-      <section v-if="showReports" class="attendance__card attendance__card--report-toolbar">
-        <div class="attendance__requests-header">
-          <h3>{{ tr('Report Period', '报表区间') }}</h3>
-          <small class="attendance__field-hint" data-report-period-label>
-            {{ reportRangeLabel }}
-          </small>
+      <section v-if="showReports" class="attendance__reports-brief" data-reports-layout="table-first">
+        <div
+          v-if="reportsUnavailable"
+          class="attendance__empty"
+          data-reports-state="unavailable"
+        >
+          {{ tr('Report data is unavailable for the current filters.', '当前筛选条件下报表数据不可用。') }}
         </div>
-        <div class="attendance__filter-pills attendance__filter-pills--range" data-report-filter-group="range-preset">
+        <p
+          v-else-if="reportsDataStale"
+          class="attendance__field-hint attendance__field-hint--strong"
+          data-reports-state="stale"
+        >
+          {{ tr('Filters changed. Reload the report before exporting.', '筛选条件已变化，请先重载报表再导出。') }}
+        </p>
+        <div
+          v-if="!reportsUnavailable"
+          class="attendance__kpi-strip"
+          data-reports-insight="snapshot"
+        >
           <button
-            v-for="preset in reportRangePresetOptions"
-            :key="preset.id"
-            class="attendance__filter-pill"
-            :class="{ 'attendance__filter-pill--active': activeReportRangePreset === preset.id }"
+            class="attendance__kpi"
+            :class="{ 'attendance__kpi--active': recordStatusFilter === 'all' }"
             type="button"
-            :data-report-filter-value="preset.id"
-            @click="applyReportRangePreset(preset.id)"
+            data-report-kpi="records"
+            :aria-pressed="recordStatusFilter === 'all'"
+            @click="applyReportRecordKpi('all')"
           >
-            {{ preset.label }}
+            <span>{{ tr('Records', '记录') }}</span>
+            <strong>{{ records.length }}</strong>
+          </button>
+          <button
+            class="attendance__kpi"
+            :class="{ 'attendance__kpi--active': recordStatusFilter === 'flagged' }"
+            type="button"
+            data-report-kpi="flagged"
+            :title="tr('Counts records on this page whose status is neither normal nor off, including adjusted records.', '统计本页除正常和休息外的记录，包含已调整记录。')"
+            :aria-pressed="recordStatusFilter === 'flagged'"
+            @click="applyReportRecordKpi('flagged')"
+          >
+            <span>{{ tr('Flagged', '异常') }}</span>
+            <strong>{{ reportPageFlaggedCount }}</strong>
+          </button>
+          <button
+            class="attendance__kpi"
+            :class="{ 'attendance__kpi--active': recordStatusFilter === 'early_leave' }"
+            type="button"
+            data-report-kpi="early-leave"
+            :title="tr('Counts records on this page with a final status of early leave.', '仅统计本页最终状态为早退的记录。')"
+            :aria-pressed="recordStatusFilter === 'early_leave'"
+            @click="applyReportRecordKpi('early_leave')"
+          >
+            <span>{{ tr('Early leave', '早退') }}</span>
+            <strong>{{ reportPageEarlyLeaveCount }}</strong>
+          </button>
+          <button
+            v-if="reportsFiltersActive"
+            class="attendance__btn attendance__btn--inline"
+            type="button"
+            @click="clearReportsFilters"
+          >
+            {{ tr('Clear filters', '清除筛选') }}
           </button>
         </div>
-        <p class="attendance__field-hint attendance__field-hint--strong">
-          {{
-            tr(
-              'Exports follow the active date range, org/user filters, and the server-side dataset. Local pills only refine what is visible on this page.',
-              '导出遵循当前日期区间、组织/用户筛选和服务端数据集；本地筛选只影响当前页面可见内容。',
-            )
-          }}
-        </p>
-      </section>
-
-      <section v-if="showReports" class="attendance__grid attendance__grid--reports-insights">
-        <div class="attendance__card" data-reports-insight="snapshot">
-          <div class="attendance__requests-header">
-            <h3>{{ tr('Report Snapshot', '报表快照') }}</h3>
-            <button
-              v-if="reportsFiltersActive"
-              class="attendance__btn attendance__btn--inline"
-              type="button"
-              @click="clearReportsFilters"
-            >
-              {{ tr('Clear filters', '清除筛选') }}
-            </button>
-          </div>
-          <small class="attendance__field-hint">
-            {{ tr('Snapshot combines filtered request totals with the current records page.', '快照结合了筛选后的申请汇总与当前记录页。') }}
-          </small>
-          <p class="attendance__field-hint attendance__field-hint--strong">
-            {{ reportRangeLabel }}
+        <details class="attendance__reports-caliber" data-reports-insight="caliber-guide" data-attendance-caliber-guide>
+          <summary>{{ tr('Caliber guide', '口径说明') }}</summary>
+          <p class="attendance__field-hint">
+            {{
+              tr(
+                'Plain-language definitions for the headline attendance numbers above.',
+                '对上方考勤关键数字做一句话口径说明。',
+              )
+            }}
           </p>
-          <div
-            v-if="reportsUnavailable"
-            class="attendance__empty"
-            data-reports-state="unavailable"
-          >
-            {{ tr('Report data is unavailable for the current filters.', '当前筛选条件下报表数据不可用。') }}
-          </div>
-          <p
-            v-else-if="reportsDataStale"
-            class="attendance__field-hint attendance__field-hint--strong"
-            data-reports-state="stale"
-          >
-            {{ tr('Filters changed. Reload the report before exporting.', '筛选条件已变化，请先重载报表再导出。') }}
-          </p>
-          <div class="attendance__summary attendance__summary--reports">
-            <div class="attendance__summary-item">
-              <span>{{ tr('Visible requests', '筛选后申请') }}</span>
-              <strong>{{ filteredRequestReportTotal }}</strong>
-            </div>
-            <div class="attendance__summary-item">
-              <span>{{ tr('Visible minutes', '筛选后分钟') }}</span>
-              <strong>{{ filteredRequestReportMinutesTotal }}</strong>
-            </div>
-            <div class="attendance__summary-item">
-              <span>{{ tr('Visible groups', '筛选后分组') }}</span>
-              <strong>{{ filteredRequestReport.length }}</strong>
-            </div>
-            <div class="attendance__summary-item">
-              <span>{{ tr('Visible records', '筛选后记录') }}</span>
-              <strong>{{ filteredRecords.length }}</strong>
-            </div>
-            <div class="attendance__summary-item">
-              <span>{{ tr('Flagged records', '异常记录') }}</span>
-              <strong>{{ filteredFlaggedRecordsCount }}</strong>
-            </div>
-            <div class="attendance__summary-item">
-              <span>{{ tr('Work minutes', '工时分钟') }}</span>
-              <strong>{{ filteredRecordsWorkMinutes }}</strong>
-            </div>
-          </div>
-        </div>
-
-        <div class="attendance__card" data-reports-insight="trend">
-          <div class="attendance__requests-header">
-            <h3>{{ tr('Attendance Trend', '考勤趋势') }}</h3>
-            <small class="attendance__field-hint">
-              {{ tr('Range totals from the attendance summary API.', '来自汇总接口的区间总量。') }}
-            </small>
-          </div>
-          <div class="attendance__summary attendance__summary--reports">
-            <div v-for="item in reportTrendItems" :key="item.key" class="attendance__summary-item">
-              <span>{{ item.label }}</span>
-              <strong>{{ item.count }}</strong>
-            </div>
-          </div>
-        </div>
-
-        <div class="attendance__card" data-reports-insight="metrics">
-          <div class="attendance__requests-header">
-            <h3>{{ tr('Management Metrics', '管理统计') }}</h3>
-            <small class="attendance__field-hint">
-              {{ tr('Range-level attendance totals for quick manager review.', '用于经理快速查看的区间级考勤总量。') }}
-            </small>
-          </div>
-          <div class="attendance__summary attendance__summary--reports">
-            <div v-for="item in reportMetricItems" :key="item.key" class="attendance__summary-item">
-              <span>{{ item.label }}</span>
-              <strong>{{ item.value }}</strong>
-            </div>
-          </div>
-        </div>
-
-        <div class="attendance__card" data-reports-insight="request-status">
-          <div class="attendance__requests-header">
-            <h3>{{ tr('Request Status Mix', '申请状态分布') }}</h3>
-            <small class="attendance__field-hint">
-              {{ tr('Filter the request report table locally.', '本地筛选申请报表表格。') }}
-            </small>
-          </div>
-          <div class="attendance__filter-pills" data-report-filter-group="request-status">
-            <button
-              class="attendance__filter-pill"
-              :class="{ 'attendance__filter-pill--active': requestReportStatusFilter === 'all' }"
-              type="button"
-              data-report-filter-value="all"
-              @click="requestReportStatusFilter = 'all'"
-            >
-              {{ tr('All', '全部') }} · {{ requestReportTotal }}
-            </button>
-            <button
-              v-for="item in requestReportStatusBreakdown"
-              :key="item.key"
-              class="attendance__filter-pill"
-              :class="{ 'attendance__filter-pill--active': requestReportStatusFilter === item.key }"
-              type="button"
-              :data-report-filter-value="item.key"
-              @click="requestReportStatusFilter = item.key"
-            >
-              {{ item.label }} · {{ item.count }}
-            </button>
-          </div>
-        </div>
-
-        <div class="attendance__card" data-reports-insight="request-type">
-          <div class="attendance__requests-header">
-            <h3>{{ tr('Request Type Mix', '申请类型分布') }}</h3>
-            <small class="attendance__field-hint">
-              {{ tr('Use this to focus on leave, overtime, or corrections.', '用它聚焦请假、加班或补卡类型。') }}
-            </small>
-          </div>
-          <div class="attendance__filter-pills" data-report-filter-group="request-type">
-            <button
-              class="attendance__filter-pill"
-              :class="{ 'attendance__filter-pill--active': requestReportTypeFilter === 'all' }"
-              type="button"
-              data-report-filter-value="all"
-              @click="requestReportTypeFilter = 'all'"
-            >
-              {{ tr('All', '全部') }} · {{ requestReportTotal }}
-            </button>
-            <button
-              v-for="item in requestReportTypeBreakdown"
-              :key="item.key"
-              class="attendance__filter-pill"
-              :class="{ 'attendance__filter-pill--active': requestReportTypeFilter === item.key }"
-              type="button"
-              :data-report-filter-value="item.key"
-              @click="requestReportTypeFilter = item.key"
-            >
-              {{ item.label }} · {{ item.count }}
-            </button>
-          </div>
-        </div>
-
-        <div class="attendance__card" data-reports-insight="record-status">
-          <div class="attendance__requests-header">
-            <h3>{{ tr('Record Status Mix', '记录状态分布') }}</h3>
-            <small class="attendance__field-hint">
-              {{ tr('Current page only, so filters stay lightweight.', '仅针对当前页，保持筛选轻量。') }}
-            </small>
-          </div>
-          <div class="attendance__filter-pills" data-report-filter-group="record-status">
-            <button
-              class="attendance__filter-pill"
-              :class="{ 'attendance__filter-pill--active': recordStatusFilter === 'all' }"
-              type="button"
-              data-report-filter-value="all"
-              @click="recordStatusFilter = 'all'"
-            >
-              {{ tr('All', '全部') }} · {{ records.length }}
-            </button>
-            <button
-              v-for="item in recordStatusBreakdown"
-              :key="item.key"
-              class="attendance__filter-pill"
-              :class="{ 'attendance__filter-pill--active': recordStatusFilter === item.key }"
-              type="button"
-              :data-report-filter-value="item.key"
-              @click="recordStatusFilter = item.key"
-            >
-              {{ item.label }} · {{ item.count }}
-            </button>
-          </div>
-        </div>
-
-        <div class="attendance__card" data-reports-insight="caliber-guide" data-attendance-caliber-guide>
-          <div class="attendance__requests-header">
-            <div>
-              <h3>{{ tr('Caliber guide', '口径说明') }}</h3>
-              <small class="attendance__field-hint">
-                {{
-                  tr(
-                    'Plain-language definitions for the headline attendance numbers above.',
-                    '对上方考勤关键数字做一句话口径说明。',
-                  )
-                }}
-              </small>
-            </div>
-          </div>
           <ul class="attendance__status-guide">
             <li
               v-for="item in attendanceCaliberGuideItems"
@@ -533,19 +487,18 @@
             >
               <div class="attendance__status-guide-header">
                 <strong>{{ item.label }}</strong>
-                <span class="attendance__field-hint">{{ item.code }}</span>
               </div>
               <p>{{ item.description }}</p>
             </li>
           </ul>
-        </div>
+        </details>
       </section>
 
       <section
         class="attendance__grid"
         :class="{ 'attendance__grid--overview-history': showOverview }"
         :data-attendance-overview-history="showOverview ? 'true' : undefined"
-        v-if="showOverview || showReports"
+        v-if="showOverview"
       >
         <div v-if="showOverview" class="attendance__card" v-bind="overviewSectionBinding(ATTENDANCE_OVERVIEW_SECTION_IDS.requests)">
           <h3>{{ tr('Summary', '汇总') }}</h3>
@@ -631,6 +584,7 @@
             </div>
           </div>
           <small class="attendance__field-hint">{{ calendarTimezoneContextHint }}</small>
+          <p v-if="calendarTimezoneError" role="status" data-calendar-timezone-error>{{ calendarTimezoneError }}</p>
           <div class="attendance__calendar-weekdays">
             <span v-for="day in weekDays" :key="day">{{ day }}</span>
           </div>
@@ -673,16 +627,34 @@
           </div>
         </div>
 
-        <!-- 请假撤销 —— 考勤侧「待我审批的撤销」列表: its own card, never inside the collapsed request tools. -->
+        <details v-if="showOverview && !centerEnabled" class="attendance__card" @toggle="onDispatchListToggle">
+          <summary>{{ tr('Dispatches in my scope', '我的调度范围') }}</summary>
+          <p v-if="scheduleDispatchLoading">{{ tr('Loading…', '加载中…') }}</p>
+          <template v-else>
+            <p v-if="!scheduleDispatchRequests.length">{{ tr('No pending dispatches.', '没有待审调度单。') }}</p>
+            <ul v-else><li v-for="dispatch in scheduleDispatchRequests" :key="dispatch.requestId">
+              {{ dispatch.userId }} · {{ scheduleDispatchDateRangeLabel(dispatch) }} · {{ scheduleDispatchShiftLabel(dispatch) }}
+              <button class="attendance__btn" @click="withdrawDispatch(dispatch.requestId)">{{ tr('Withdraw dispatch', '撤回调度单') }}</button>
+            </li></ul>
+          </template>
+          <button v-if="dispatchPage > 1" :disabled="scheduleDispatchLoading" @click="changeDispatchPage(-1)">{{ tr('Previous', '上一页') }}</button>
+          <button v-if="dispatchPage * 20 < scheduleDispatchRequestsTotal" :disabled="scheduleDispatchLoading" @click="changeDispatchPage(1)">{{ tr('Next', '下一页') }}</button>
+        </details>
         <AttendanceCancelRoundApproverPanel
-          v-if="showOverview"
+          v-if="showOverview && !centerEnabled"
           class="attendance__card"
           :can-decide="cancelRoundApproverVisible"
+          :org-id="normalizedOrgId()"
           :focus-request-id="focusedAttendanceRequestId"
           :format-date-time="formatDateTime"
           :format-request-type="formatRequestType"
           @focused-row-shown="cancelRoundApproverLandedFor = $event"
         />
+
+        <div v-if="showOverview && centerEnabled" class="attendance__card">
+          <router-link :to="{ name: 'approval-attendance', query: { tab: 'pending' } }">{{ tr('Attendance approvals', '考勤审批') }}</router-link>
+          · <router-link :to="{ name: 'approval-attendance', query: { tab: 'mine' } }">{{ tr('My attendance records', '我的考勤单') }}</router-link>
+        </div>
 
         <details
           v-if="showOverview"
@@ -708,14 +680,25 @@
             context-id="self-request-center"
             @evidence-link-click="handleAttendanceContextHelpEvidenceLink"
           />
+          <AttendanceBusinessTripRequestCard :tr="tr" :refresh-requests="loadRequests" />
           <div class="attendance__request-form">
+          <AttendanceRequestTimezoneFields v-if="!isShiftSwapRequest"
+            :tr="tr"
+            :target="requestTimezone.target.value"
+            :loading="requestTimezone.loading.value"
+            :failed="requestTimezone.failed.value"
+            :error-code="requestTimezone.errorCode.value"
+            :selected="requestTimezone.selected"
+            :resolved="requestTimezone.resolved.value"
+            @refresh="requestTimezone.refresh"
+            @select="(key, value) => { requestTimezone.selected[key] = value }"
+          />
             <label class="attendance__field" for="attendance-request-work-date">
               <span>{{ tr('Work date', '工作日期') }}</span>
-              <input
+              <AttendanceLocaleDateInput
                 id="attendance-request-work-date"
                 name="requestWorkDate"
                 v-model="requestForm.workDate"
-                type="date"
               />
             </label>
             <label class="attendance__field" for="attendance-request-type">
@@ -843,7 +826,11 @@
                 name="requestedInAt"
                 v-model="requestForm.requestedInAt"
                 type="datetime-local"
+                :step="recordRequestPrefill ? 0.001 : 60"
               />
+              <small v-if="recordRequestPrefill" class="attendance__field-hint" data-record-request-timezone>
+                {{ requestTimezoneInLabel }}
+              </small>
             </label>
             <label v-if="!isShiftSwapRequest" class="attendance__field" for="attendance-request-out">
               <span>{{ isLeaveOrOvertimeRequest ? tr('End', '结束') : tr('Requested out', '申请打卡出') }}</span>
@@ -852,8 +839,15 @@
                 name="requestedOutAt"
                 v-model="requestForm.requestedOutAt"
                 type="datetime-local"
+                :step="recordRequestPrefill ? 0.001 : 60"
               />
+              <small v-if="recordRequestPrefill" class="attendance__field-hint" data-record-request-timezone>
+                {{ requestTimezoneOutLabel }}
+              </small>
             </label>
+            <p v-if="recordRequestPrefill" class="attendance__field-hint attendance__field--full" data-record-request-time-policy>
+              {{ tr('Times use the frozen attendance timezone. Unchanged times retain the original instant; edited repeated times require an offset choice.', '时间按冻结的考勤时区显示。未修改的时间保留原始时刻；修改后的重复时间需要选择偏移。') }}
+            </p>
             <label v-if="isLeaveOrOvertimeRequest" class="attendance__field" for="attendance-request-minutes">
               <span>{{ tr('Duration (min)', '时长（分钟）') }}</span>
               <input
@@ -891,7 +885,7 @@
                 :placeholder="tr('Optional', '可选')"
               />
             </label>
-            <button class="attendance__btn attendance__btn--primary" :disabled="requestSubmitting" @click="submitRequest">
+            <button class="attendance__btn attendance__btn--primary" :disabled="requestSubmitting || (!isShiftSwapRequest && !requestTimezone.ready.value)" @click="submitRequest">
               {{ requestSubmitting ? tr('Submitting...', '提交中...') : tr('Submit request', '提交申请') }}
             </button>
           </div>
@@ -932,25 +926,39 @@
                   <span>{{ requestDecisionCommentLabel(item) }}: {{ requestDecisionCommentText(item) }}</span>
                 </div>
                 <div class="attendance__request-meta">
-                  <span>{{ tr('In', '入') }}: {{ formatDateTime(item.requested_in_at) }}</span>
-                  <span>{{ tr('Out', '出') }}: {{ formatDateTime(item.requested_out_at) }}</span>
+                  <span data-attendance-request-in>{{ tr('In', '入') }}: {{ formatRequestInstant(item.requested_in_at) }}</span>
+                  <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
                 </div>
-                <div class="attendance__request-actions" v-if="item.status === 'pending'">
-                  <button v-if="!isFocusedAttendanceRequest(item)" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
+                <div
+                  v-if="attendanceRequestDecisionTimes(item).length"
+                  class="attendance__request-meta"
+                  data-attendance-request-decision-times
+                >
+                  <span
+                    v-for="decision in attendanceRequestDecisionTimes(item)"
+                    :key="decision.kind"
+                    :data-attendance-request-decision="decision.kind"
+                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestInstant(decision.at) }}</span>
+                </div>
+                <div class="attendance__request-actions" v-if="!centerEnabled && item.status === 'pending'">
+                  <button v-if="!isFocusedAttendanceRequest(item) && item.request_type !== 'schedule_dispatch'" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
                   <template v-if="canReviewAttendanceRequest(item)">
                     <button class="attendance__btn" @click="resolveRequest(item.id, 'approve')">{{ tr('Approve', '批准') }}</button>
                     <button class="attendance__btn attendance__btn--danger" @click="resolveRequest(item.id, 'reject')">
                       {{ tr('Reject', '驳回') }}
                     </button>
                   </template>
+                  <span v-else-if="attendanceDeciderVisible && currentUserId && item.user_id === currentUserId">{{ tr('You cannot review attendance requests that involve you.', '不能办理与本人有关的考勤单') }}</span>
                 </div>
                 <!-- 请假撤销入口(撤销锁 P-1):only on LEAVE rows of this list — never the shift-swap list below. -->
                 <AttendanceCancelRoundPanel
-                  v-if="item.request_type === 'leave'"
+                  v-if="!centerEnabled && (item.request_type === 'leave' || item.request_type === 'business_trip')"
                   :request="item"
+                  :org-id="orgId"
                   :current-user-id="currentUserId"
                   :format-date-time="formatDateTime"
                 />
+                <router-link v-if="centerEnabled" :to="{ name: 'approval-attendance', query: { requestId: item.id } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
               </li>
             </ul>
           </div>
@@ -996,9 +1004,10 @@
                   <button v-if="canRejectShiftSwap(item)" class="attendance__btn attendance__btn--danger" @click="respondShiftSwap(item.requestId, 'reject')">
                     {{ tr('Reject swap', '拒绝换班') }}
                   </button>
-                  <button v-if="canCancelShiftSwap(item)" class="attendance__btn" @click="cancelShiftSwapRequest(item.requestId)">
+                  <button v-if="!centerEnabled && canCancelShiftSwap(item)" class="attendance__btn" @click="cancelShiftSwapRequest(item.requestId)">
                     {{ tr('Cancel', '取消') }}
                   </button>
+                  <router-link v-if="centerEnabled && canCancelShiftSwap(item)" :to="{ name: 'approval-attendance', query: { tab: 'mine', requestId: item.requestId } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
                 </div>
               </li>
             </ul>
@@ -1181,54 +1190,6 @@
             </table>
           </div>
         </div>
-
-        <div
-          v-if="showReports"
-          class="attendance__card"
-          v-bind="overviewSectionBinding(ATTENDANCE_OVERVIEW_SECTION_IDS.requestReport)"
-          data-reports-surface="reports"
-          data-report-card="request-report"
-        >
-          <div class="attendance__requests-header">
-            <h3>{{ tr('Request Report', '申请报表') }}</h3>
-            <button class="attendance__btn" :disabled="reportLoading" @click="reloadRequestReportWithStatus">
-              {{ reportLoading ? tr('Loading...', '加载中...') : tr('Reload report', '重载报表') }}
-            </button>
-          </div>
-          <small class="attendance__field-hint">{{ requestReportTimezoneContextHint }}</small>
-          <p class="attendance__field-hint attendance__field-hint--strong">
-            {{
-              tr(
-                `Showing ${filteredRequestReport.length} groups / ${filteredRequestReportTotal} requests / ${filteredRequestReportMinutesTotal} minutes.`,
-                `当前显示 ${filteredRequestReport.length} 个分组 / ${filteredRequestReportTotal} 条申请 / ${filteredRequestReportMinutesTotal} 分钟。`,
-              )
-            }}
-          </p>
-          <div v-if="requestReport.length === 0" class="attendance__empty">{{ tr('No report data.', '暂无报表数据。') }}</div>
-          <div v-else-if="filteredRequestReport.length === 0" class="attendance__empty">
-            {{ tr('No report rows match the current filters.', '当前筛选条件下没有匹配的报表行。') }}
-          </div>
-          <div v-else class="attendance__table-wrapper">
-            <table class="attendance__table">
-              <thead>
-                <tr>
-                  <th>{{ tr('Type', '类型') }}</th>
-                  <th>{{ tr('Status', '状态') }}</th>
-                  <th>{{ tr('Total', '总数') }}</th>
-                  <th>{{ tr('Minutes', '分钟') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in filteredRequestReport" :key="`${row.requestType}-${row.status}`">
-                  <td>{{ formatRequestType(row.requestType) }}</td>
-                  <td>{{ formatStatus(row.status) }}</td>
-                  <td>{{ row.total }}</td>
-                  <td>{{ row.minutes }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
       </section>
 
       <section v-if="showOverview" class="attendance__card attendance__card--selfservice" data-selfservice-card="guide">
@@ -1290,7 +1251,7 @@
           </label>
           <label v-if="selfTraceTargetKind === 'workDate'" class="attendance__field" for="attendance-decision-trace-self-date">
             <span>{{ tr('Work date', '工作日期') }}</span>
-            <input id="attendance-decision-trace-self-date" v-model="selfTraceWorkDate" type="date" data-decision-trace-self-date />
+            <AttendanceLocaleDateInput id="attendance-decision-trace-self-date" v-model="selfTraceWorkDate" data-decision-trace-self-date />
           </label>
           <label v-if="selfTraceTargetKind === 'requestId'" class="attendance__field" for="attendance-decision-trace-self-request">
             <span>{{ tr('Overtime request ID', '加班申请 ID') }}</span>
@@ -1335,37 +1296,36 @@
         data-report-card="records"
       >
         <div class="attendance__records-header">
-          <h3>{{ tr('Records', '记录') }}</h3>
-          <div class="attendance__records-actions">
-            <button class="attendance__btn" :disabled="loading" @click="reloadRecordsWithStatus">{{ tr('Reload', '重载') }}</button>
-            <label class="attendance__field attendance__field--compact" for="attendance-record-export-header">
-              <span>{{ tr('CSV header', 'CSV 表头') }}</span>
-              <select
-                id="attendance-record-export-header"
-                name="recordExportHeader"
-                v-model="exportCsvHeaderMode"
-              >
-                <option value="label">{{ tr('Field names', '字段名称') }}</option>
-                <option value="code">{{ tr('Field codes', '字段编码') }}</option>
-              </select>
-            </label>
-            <button class="attendance__btn" :disabled="exporting || loading || reportsExportBlocked" @click="exportCsv">
-              {{ exporting ? tr('Exporting...', '导出中...') : tr('Export CSV', '导出 CSV') }}
-            </button>
-            <button class="attendance__btn" data-testid="attendance-export-xlsx" :disabled="exportingXlsx || loading || reportsExportBlocked" @click="exportXlsx">
-              {{ exportingXlsx ? tr('Exporting...', '导出中...') : tr('Export Excel', '导出 Excel') }}
-            </button>
+          <div class="attendance__records-heading">
+            <h3>{{ tr('Records', '记录') }}</h3>
+            <p class="attendance__records-summary attendance__reports-quiet">
+              {{ recordsTimezoneContextHint }}
+              ·
+              {{
+                tr(
+                  `${filteredRecords.length} of ${records.length} on this page`,
+                  `本页 ${filteredRecords.length} / ${records.length} 条`,
+                )
+              }}
+            </p>
           </div>
         </div>
-        <small class="attendance__field-hint">{{ recordsTimezoneContextHint }}</small>
-        <p class="attendance__field-hint attendance__field-hint--strong">
-          {{
-            tr(
-              `Showing ${filteredRecords.length} of ${records.length} loaded records on this page.`,
-              `当前页已加载 ${records.length} 条记录，当前显示 ${filteredRecords.length} 条。`,
-            )
-          }}
-        </p>
+        <details
+          class="attendance__report-tech"
+          data-record-report-tech
+        >
+          <summary>{{ tr('Technical details', '技术信息') }}</summary>
+          <label class="attendance__records-header-mode" for="attendance-record-export-header">
+            <span>{{ tr('CSV header', 'CSV 表头') }}</span>
+            <select
+              id="attendance-record-export-header"
+              name="recordExportHeader"
+              v-model="exportCsvHeaderMode"
+            >
+              <option value="label">{{ tr('Field names', '字段名称') }}</option>
+              <option value="code">{{ tr('Field codes', '字段编码') }}</option>
+            </select>
+          </label>
         <div
           v-if="recordReportConfigDetails.length > 0"
           class="attendance__report-config"
@@ -1398,7 +1358,13 @@
             <span v-else>{{ detail.value }}</span>
           </span>
         </div>
-        <div v-if="records.length === 0" class="attendance__empty">{{ tr('No records.', '暂无记录。') }}</div>
+        </details>
+        <div v-if="records.length === 0" class="attendance__empty">
+          {{ tr('No records.', '暂无记录。') }}
+          <span v-if="targetUserId.trim() && !reportsUnavailable && !reportsDataStale && !loading && !reportLoading">
+            {{ tr('Check the date range and enter the account ID in the user filter. Display names are not searched.', '请核对日期范围和用户筛选中的账号 ID。此筛选不按显示名搜索。') }}
+          </span>
+        </div>
         <div v-else-if="filteredRecords.length === 0" class="attendance__empty">
           {{ tr('No records match the current filters on this page.', '当前页筛选条件下没有匹配的记录。') }}
         </div>
@@ -1407,8 +1373,9 @@
             <thead>
               <tr>
                 <th
-                  v-for="column in recordReportColumns"
+                  v-for="column in visibleRecordReportColumns"
                   :key="column.code"
+                  :class="recordReportColumnClass(column)"
                   :title="column.description || undefined"
                 >
                   {{ column.label }}
@@ -1417,13 +1384,23 @@
               </tr>
             </thead>
             <tbody>
-              <template v-for="record in filteredRecords" :key="record.id">
+              <template v-for="record in filteredRecords" :key="record.id ?? record.work_date">
                 <tr>
-                  <td v-for="column in recordReportColumns" :key="`${record.id}-${column.code}`">
-                    {{ formatRecordReportCell(record, column) }}
+                  <td
+                    v-for="column in visibleRecordReportColumns"
+                    :key="`${record.id}-${column.code}`"
+                    :class="recordReportColumnClass(column)"
+                    :title="recordReportCellTitle(record, column)"
+                  >
+                    {{ recordReportCellText(record, column) }}
+                    <small
+                      v-if="column.code === 'attendance_result' && !column.formulaEnabled && recordAdjustmentLabel(record)"
+                      class="attendance__field-hint attendance__record-adjustment"
+                    >{{ recordAdjustmentLabel(record) }}</small>
                   </td>
                   <td class="attendance__table-actions">
                     <button
+                      v-if="record.id"
                       class="attendance__btn"
                       type="button"
                       :aria-expanded="expandedRecordId === record.id ? 'true' : 'false'"
@@ -1438,10 +1415,36 @@
                             : tr('Details', '详情')
                       }}
                     </button>
+                    <span v-else-if="record.overtime_only">{{ tr('Approved overtime only', '仅批准加班') }}</span>
                   </td>
                 </tr>
-                <tr v-if="expandedRecordId === record.id" class="attendance__table-row--meta">
+                <tr v-if="record.id && expandedRecordId === record.id" class="attendance__table-row--meta">
                   <td :colspan="recordsTableColumnCount">
+                    <div v-if="recordAdjustmentLabel(record)" class="attendance__record-adjustments">
+                      <strong>{{ tr('Effective punches', '当前有效打卡') }}</strong>
+                      <div>
+                        {{ tr('Check-in', '上班') }} {{ formatDateTime(record.first_in_at, attendanceRecordTimezone(record)) }}
+                        · {{ tr('Check-out', '下班') }} {{ formatDateTime(record.last_out_at, attendanceRecordTimezone(record)) }}
+                      </div>
+                      <p v-if="latestManualEditId(record)">
+                        {{ tr('Latest administrator result edit', '最近一次管理员更正') }} · {{ latestManualEditId(record) }}
+                      </p>
+                      <template v-if="record.approvedPunchCorrections?.length">
+                        <strong>{{ tr('Approved punch requests', '已批准的补卡申请') }}</strong>
+                        <ul>
+                          <li v-for="correction in record.approvedPunchCorrections" :key="correction.requestId">
+                            {{ formatRequestType(correction.requestType) }} · {{ correction.requestId }}
+                            <span v-if="correction.requestedInAt">
+                              · {{ tr('Requested check-in', '申请上班时间') }} {{ formatDateTime(correction.requestedInAt, attendanceRecordTimezone(record)) }}
+                            </span>
+                            <span v-if="correction.requestedOutAt">
+                              · {{ tr('Requested check-out', '申请下班时间') }} {{ formatDateTime(correction.requestedOutAt, attendanceRecordTimezone(record)) }}
+                            </span>
+                          </li>
+                        </ul>
+                      </template>
+                      <strong>{{ tr('Raw punch events', '原始打卡事件') }}</strong>
+                    </div>
                     <div v-if="recordTimelineLoadingId === record.id" class="attendance__empty">
                       {{ tr('Loading raw punch timeline...', '正在加载原始打卡时间线...') }}
                     </div>
@@ -1463,7 +1466,10 @@
                         </small>
                       </li>
                     </ul>
-                    <template v-if="recordTimelineItems(record.id).length > 0">
+                    <p v-if="recordTimelineItems(record.id).length && hasApprovedTimelineRequest(record)" class="attendance__field-hint">
+                      {{ tr('This request type is already approved for this day. Compare the effective punches above with the raw events.', '当天已有同类型的已批准申请。可对照上方有效打卡与原始事件。') }}
+                    </p>
+                    <template v-else-if="recordTimelineItems(record.id).length > 0">
                       <p class="attendance__field-hint attendance__field-hint--strong">
                         {{ tr('Suggested request', '建议申请') }}: {{ formatRequestType(suggestedRequestTypeForRecord(record)) }}
                       </p>
@@ -1490,14 +1496,273 @@
         </div>
       </section>
 
+      <details
+        v-if="showReports"
+        class="attendance__reports-more"
+        data-reports-insight="more-stats"
+      >
+        <summary>{{ tr('Breakdown / more stats', '分布 / 更多统计') }}</summary>
+
+        <section data-reports-insight="trend">
+          <h3>{{ tr('Attendance Trend', '考勤趋势') }}</h3>
+          <p v-if="visibleReportTrendItems.length === 0" class="attendance__empty" data-reports-empty="trend">
+            {{ tr('None yet', '暂无') }}
+          </p>
+          <div v-else class="attendance__summary attendance__summary--reports">
+            <div v-for="item in visibleReportTrendItems" :key="item.key" class="attendance__summary-item">
+              <span>{{ item.label }}</span>
+              <strong>{{ item.count }}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section data-reports-insight="metrics">
+          <h3>{{ tr('Management Metrics', '管理统计') }}</h3>
+          <p v-if="visibleReportMetricItems.length === 0" class="attendance__empty" data-reports-empty="metrics">
+            {{ tr('None yet', '暂无') }}
+          </p>
+          <div v-else class="attendance__summary attendance__summary--reports">
+            <div v-for="item in visibleReportMetricItems" :key="item.key" class="attendance__summary-item">
+              <span>{{ item.label }}</span>
+              <strong>{{ item.value }}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section data-reports-insight="request-status">
+          <h3>{{ tr('Request Status Mix', '申请状态分布') }}</h3>
+          <p v-if="requestReportTotal === 0" class="attendance__empty" data-reports-empty="request-status">
+            {{ tr('None yet', '暂无') }}
+          </p>
+          <div v-else class="attendance__filter-pills" data-report-filter-group="request-status">
+            <button
+              class="attendance__filter-pill"
+              :class="{ 'attendance__filter-pill--active': requestReportStatusFilter === 'all' }"
+              type="button"
+              data-report-filter-value="all"
+              @click="requestReportStatusFilter = 'all'"
+            >
+              {{ tr('All', '全部') }} · {{ requestReportTotal }}
+            </button>
+            <button
+              v-for="item in requestReportStatusBreakdown"
+              :key="item.key"
+              class="attendance__filter-pill"
+              :class="{ 'attendance__filter-pill--active': requestReportStatusFilter === item.key }"
+              type="button"
+              :data-report-filter-value="item.key"
+              @click="requestReportStatusFilter = item.key"
+            >
+              {{ item.label }} · {{ item.count }}
+            </button>
+          </div>
+        </section>
+
+        <section data-reports-insight="request-type">
+          <h3>{{ tr('Request Type Mix', '申请类型分布') }}</h3>
+          <p v-if="requestReportTotal === 0" class="attendance__empty" data-reports-empty="request-type">
+            {{ tr('None yet', '暂无') }}
+          </p>
+          <div v-else class="attendance__filter-pills" data-report-filter-group="request-type">
+            <button
+              class="attendance__filter-pill"
+              :class="{ 'attendance__filter-pill--active': requestReportTypeFilter === 'all' }"
+              type="button"
+              data-report-filter-value="all"
+              @click="requestReportTypeFilter = 'all'"
+            >
+              {{ tr('All', '全部') }} · {{ requestReportTotal }}
+            </button>
+            <button
+              v-for="item in requestReportTypeBreakdown"
+              :key="item.key"
+              class="attendance__filter-pill"
+              :class="{ 'attendance__filter-pill--active': requestReportTypeFilter === item.key }"
+              type="button"
+              :data-report-filter-value="item.key"
+              @click="requestReportTypeFilter = item.key"
+            >
+              {{ item.label }} · {{ item.count }}
+            </button>
+          </div>
+        </section>
+
+        <section data-reports-insight="record-status">
+          <h3>{{ tr('Record Status Mix', '记录状态分布') }}</h3>
+          <p v-if="records.length === 0" class="attendance__empty" data-reports-empty="record-status">
+            {{ tr('None yet', '暂无') }}
+          </p>
+          <div v-else class="attendance__filter-pills" data-report-filter-group="record-status">
+            <button
+              class="attendance__filter-pill"
+              :class="{ 'attendance__filter-pill--active': recordStatusFilter === 'all' }"
+              type="button"
+              data-report-filter-value="all"
+              @click="recordStatusFilter = 'all'"
+            >
+              {{ tr('All', '全部') }} · {{ records.length }}
+            </button>
+            <button
+              v-for="item in recordStatusBreakdown"
+              :key="item.key"
+              class="attendance__filter-pill"
+              :class="{ 'attendance__filter-pill--active': recordStatusFilter === item.key }"
+              type="button"
+              :data-report-filter-value="item.key"
+              @click="recordStatusFilter = item.key"
+            >
+              {{ item.label }} · {{ item.count }}
+            </button>
+          </div>
+        </section>
+
+        <div
+          class="attendance__card"
+          v-bind="overviewSectionBinding(ATTENDANCE_OVERVIEW_SECTION_IDS.requestReport)"
+          data-reports-surface="reports"
+          data-report-card="request-report"
+        >
+          <div class="attendance__requests-header">
+            <h3>{{ tr('Request Report', '申请报表') }}</h3>
+            <button class="attendance__btn" :disabled="reportLoading" @click="reloadRequestReportWithStatus">
+              {{ reportLoading ? tr('Loading...', '加载中...') : tr('Reload report', '重载报表') }}
+            </button>
+          </div>
+          <small class="attendance__field-hint attendance__reports-quiet">{{ requestReportTimezoneContextHint }}</small>
+          <p class="attendance__field-hint">
+            {{
+              tr(
+                `Showing ${filteredRequestReport.length} groups / ${filteredRequestReportTotal} requests / ${filteredRequestReportMinutesTotal} minutes.`,
+                `当前显示 ${filteredRequestReport.length} 个分组 / ${filteredRequestReportTotal} 条申请 / ${filteredRequestReportMinutesTotal} 分钟。`,
+              )
+            }}
+          </p>
+          <div v-if="requestReport.length === 0" class="attendance__empty">{{ tr('No report data.', '暂无报表数据。') }}</div>
+          <div v-else-if="filteredRequestReport.length === 0" class="attendance__empty">
+            {{ tr('No report rows match the current filters.', '当前筛选条件下没有匹配的报表行。') }}
+          </div>
+          <div v-else class="attendance__table-wrapper">
+            <table class="attendance__table">
+              <thead>
+                <tr>
+                  <th>{{ tr('Type', '类型') }}</th>
+                  <th>{{ tr('Status', '状态') }}</th>
+                  <th>{{ tr('Total', '总数') }}</th>
+                  <th>{{ tr('Minutes', '分钟') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in filteredRequestReport" :key="`${row.requestType}-${row.status}`">
+                  <td>{{ formatRequestType(row.requestType) }}</td>
+                  <td>{{ formatStatus(row.status) }}</td>
+                  <td>{{ row.total }}</td>
+                  <td>{{ row.minutes }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+
       <section class="attendance__grid" v-if="showAdmin">
-        <div class="attendance__card attendance__card--admin">
-          <div class="attendance__admin-header">
+        <div ref="adminConsoleRef" class="attendance__card attendance__card--admin">
+          <div v-if="adminTaskHomeOpen" class="attendance__admin-header">
             <h3>{{ tr('Admin Console', '管理控制台') }}</h3>
-            <div class="attendance__admin-actions">
-              <button class="attendance__btn" :disabled="settingsLoading || ruleLoading" @click="loadAdminData">
-                {{ settingsLoading || ruleLoading ? tr('Loading...', '加载中...') : tr('Reload admin', '重载管理数据') }}
-              </button>
+            <div class="attendance__admin-header-tools">
+              <div class="attendance__admin-actions">
+                <div class="attendance__admin-page-search" data-admin-page-search="true">
+                  <button
+                    v-if="!adminPageSearchOpen"
+                    class="attendance__btn"
+                    type="button"
+                    data-admin-page-search-toggle="true"
+                    @click="openAdminPageSearch"
+                  >
+                    {{ tr('Search this page', '搜索本页') }}
+                  </button>
+                  <div v-else class="attendance__admin-page-search-field" role="search">
+                    <div
+                      class="attendance__admin-page-search-scope"
+                      role="group"
+                      :aria-label="tr('Search scope', '搜索范围')"
+                    >
+                      <button
+                        class="attendance__admin-page-search-scope-btn"
+                        :class="{ 'attendance__admin-page-search-scope-btn--active': adminPageSearchScope === 'page' }"
+                        type="button"
+                        data-admin-page-search-scope="page"
+                        :aria-pressed="adminPageSearchScope === 'page'"
+                        @click="setAdminPageSearchScope('page')"
+                      >
+                        {{ tr('This page', '本页') }}
+                      </button>
+                      <button
+                        class="attendance__admin-page-search-scope-btn"
+                        :class="{ 'attendance__admin-page-search-scope-btn--active': adminPageSearchScope === 'workbench' }"
+                        type="button"
+                        data-admin-page-search-scope="workbench"
+                        :aria-pressed="adminPageSearchScope === 'workbench'"
+                        @click="setAdminPageSearchScope('workbench')"
+                      >
+                        {{ tr('All workbench', '全部工作台') }}
+                      </button>
+                    </div>
+                    <div class="attendance__admin-page-search-combo">
+                      <input
+                        ref="adminPageSearchInputRef"
+                        v-model="adminPageSearchQuery"
+                        class="attendance__admin-page-search-input"
+                        type="search"
+                        data-admin-page-search-input="true"
+                        :placeholder="adminPageSearchPlaceholder"
+                        :aria-label="adminPageSearchAriaLabel"
+                        @keydown="onAdminPageSearchKeydown"
+                      />
+                      <ul
+                        v-if="adminPageSearchScope === 'workbench' && adminPageSearchQuery.trim()"
+                        class="attendance__admin-page-search-results"
+                        data-admin-page-search-results
+                        role="listbox"
+                      >
+                        <li v-for="item in adminWorkbenchSearchHits" :key="item.id" role="presentation">
+                          <button
+                            class="attendance__admin-page-search-result"
+                            type="button"
+                            role="option"
+                            :data-admin-page-search-result="item.id"
+                            @click="openAdminWorkbenchSearchHit(item.id)"
+                          >
+                            {{ item.contextLabel }}
+                          </button>
+                        </li>
+                        <li v-if="adminPageSearchEmpty" class="attendance__admin-page-search-empty" data-attendance-search-empty>
+                          {{ tr('No matches', '搜索不到') }}
+                        </li>
+                      </ul>
+                    </div>
+                    <button
+                      class="attendance__btn attendance__btn--inline"
+                      type="button"
+                      data-admin-page-search-clear="true"
+                      @click="clearAdminPageSearchQuery"
+                    >
+                      {{ tr('Clear', '清除') }}
+                    </button>
+                    <span
+                      v-if="adminPageSearchStatusText"
+                      class="attendance__admin-page-search-status"
+                      data-admin-page-search-status
+                      :data-attendance-search-empty="adminPageSearchEmpty ? '' : undefined"
+                    >
+                      {{ adminPageSearchStatusText }}
+                    </span>
+                  </div>
+                </div>
+                <button class="attendance__btn" type="button" data-admin-reload="true" :disabled="settingsLoading || ruleLoading" @click="loadAdminData">
+                  {{ settingsLoading || ruleLoading ? tr('Loading...', '加载中...') : tr('Reload admin', '重载管理数据') }}
+                </button>
+              </div>
+              <AttendanceAdminGuide :tr="tr" @select-section="selectAdminSection" />
             </div>
           </div>
           <div v-if="statusMessage" class="attendance__status-block attendance__status-block--admin">
@@ -1573,9 +1838,11 @@
               :active-admin-section-context-label="activeAdminSectionContextLabel"
               :is-compact-admin-nav="isCompactAdminNav"
               :admin-compact-nav-open="adminCompactNavOpen"
+              :admin-section-filter="adminSectionFilter"
               :visible-admin-section-nav-groups="visibleAdminSectionNavGroups"
               :admin-active-section-id="adminActiveSectionId"
               @update:compact-nav-open="adminCompactNavOpen = $event"
+              @update:section-filter="adminSectionFilter = $event"
               @toggle-group="toggleAdminSectionGroup"
               @select-section="selectAdminSection"
             />
@@ -1588,71 +1855,106 @@
               class="attendance__admin-current-section"
               data-admin-current-section="true"
             >
-              <div class="attendance__admin-current-section-copy">
-                <button
-                  class="attendance__btn attendance__btn--inline attendance__admin-home-action"
-                  type="button"
-                  data-admin-task-home-return="true"
-                  @click="showAdminTaskHome"
-                >
-                  <ArrowLeft class="attendance__admin-home-action-icon" aria-hidden="true" />
-                  <span>{{ tr('Management home', '管理首页') }}</span>
-                </button>
-                <span class="attendance__admin-current-section-eyebrow">
-                  {{ tr('Current section', '当前区块') }}
-                </span>
-                <strong>{{ activeAdminSectionContextLabel }}</strong>
-              </div>
-              <div class="attendance__admin-current-section-actions">
-                <button
-                  class="attendance__btn attendance__btn--inline attendance__admin-current-section-nav"
-                  :class="{ 'attendance__admin-current-section-nav--disabled': !previousAdminSectionNavItem }"
-                  type="button"
-                  data-admin-prev-section
-                  :data-admin-prev-section-id="previousAdminSectionNavItem?.id || ''"
-                  :disabled="!previousAdminSectionNavItem"
-                  :title="previousAdminSectionNavItem?.contextLabel || ''"
-                  @click="previousAdminSectionNavItem && selectAdminSection(previousAdminSectionNavItem.id)"
-                >
-                  <span class="attendance__admin-current-section-nav-direction">{{ tr('Prev', '上一个') }}</span>
-                  <strong>{{ previousAdminSectionNavItem?.label || tr('Start', '起点') }}</strong>
-                </button>
-                <label class="attendance__admin-current-section-jump">
-                  <span>{{ tr('Quick jump', '快速跳转') }}</span>
-                  <select
-                    class="attendance__admin-current-section-select"
-                    :value="resolvedAdminSectionId()"
-                    data-admin-quick-jump="true"
-                    @change="handleAdminQuickJumpChange"
-                  >
-                    <optgroup
-                      v-for="group in adminQuickJumpGroups"
-                      :key="group.label"
-                      :label="group.label"
+              <strong class="attendance__admin-current-section-title">{{ activeAdminSectionContextLabel }}</strong>
+              <div v-if="!adminTaskHomeOpen" class="attendance__admin-current-section-tools">
+                <div class="attendance__admin-actions">
+                  <div class="attendance__admin-page-search" data-admin-page-search="true">
+                    <button
+                      v-if="!adminPageSearchOpen"
+                      class="attendance__btn"
+                      type="button"
+                      data-admin-page-search-toggle="true"
+                      @click="openAdminPageSearch"
                     >
-                      <option
-                        v-for="item in group.items"
-                        :key="item.id"
-                        :value="item.id"
+                      {{ tr('Search this page', '搜索本页') }}
+                    </button>
+                    <div v-else class="attendance__admin-page-search-field" role="search">
+                      <div
+                        class="attendance__admin-page-search-scope"
+                        role="group"
+                        :aria-label="tr('Search scope', '搜索范围')"
                       >
-                        {{ item.label }}
-                      </option>
-                    </optgroup>
-                  </select>
-                </label>
-                <button
-                  class="attendance__btn attendance__btn--inline attendance__admin-current-section-nav"
-                  :class="{ 'attendance__admin-current-section-nav--disabled': !nextAdminSectionNavItem }"
-                  type="button"
-                  data-admin-next-section
-                  :data-admin-next-section-id="nextAdminSectionNavItem?.id || ''"
-                  :disabled="!nextAdminSectionNavItem"
-                  :title="nextAdminSectionNavItem?.contextLabel || ''"
-                  @click="nextAdminSectionNavItem && selectAdminSection(nextAdminSectionNavItem.id)"
-                >
-                  <span class="attendance__admin-current-section-nav-direction">{{ tr('Next', '下一个') }}</span>
-                  <strong>{{ nextAdminSectionNavItem?.label || tr('End', '终点') }}</strong>
-                </button>
+                        <button
+                          class="attendance__admin-page-search-scope-btn"
+                          :class="{ 'attendance__admin-page-search-scope-btn--active': adminPageSearchScope === 'page' }"
+                          type="button"
+                          data-admin-page-search-scope="page"
+                          :aria-pressed="adminPageSearchScope === 'page'"
+                          @click="setAdminPageSearchScope('page')"
+                        >
+                          {{ tr('This page', '本页') }}
+                        </button>
+                        <button
+                          class="attendance__admin-page-search-scope-btn"
+                          :class="{ 'attendance__admin-page-search-scope-btn--active': adminPageSearchScope === 'workbench' }"
+                          type="button"
+                          data-admin-page-search-scope="workbench"
+                          :aria-pressed="adminPageSearchScope === 'workbench'"
+                          @click="setAdminPageSearchScope('workbench')"
+                        >
+                          {{ tr('All workbench', '全部工作台') }}
+                        </button>
+                      </div>
+                      <div class="attendance__admin-page-search-combo">
+                        <input
+                          ref="adminPageSearchInputRef"
+                          v-model="adminPageSearchQuery"
+                          class="attendance__admin-page-search-input"
+                          type="search"
+                          data-admin-page-search-input="true"
+                          :placeholder="adminPageSearchPlaceholder"
+                          :aria-label="adminPageSearchAriaLabel"
+                          @keydown="onAdminPageSearchKeydown"
+                        />
+                        <ul
+                          v-if="adminPageSearchScope === 'workbench' && adminPageSearchQuery.trim()"
+                          class="attendance__admin-page-search-results"
+                          data-admin-page-search-results
+                          role="listbox"
+                        >
+                          <li v-for="item in adminWorkbenchSearchHits" :key="item.id" role="presentation">
+                            <button
+                              class="attendance__admin-page-search-result"
+                              type="button"
+                              role="option"
+                              :data-admin-page-search-result="item.id"
+                              @click="openAdminWorkbenchSearchHit(item.id)"
+                            >
+                              {{ item.contextLabel }}
+                            </button>
+                          </li>
+                          <li v-if="adminPageSearchEmpty" class="attendance__admin-page-search-empty" data-attendance-search-empty>
+                            {{ tr('No matches', '搜索不到') }}
+                          </li>
+                        </ul>
+                      </div>
+                      <button
+                        class="attendance__btn attendance__btn--inline"
+                        type="button"
+                        data-admin-page-search-clear="true"
+                        @click="clearAdminPageSearchQuery"
+                      >
+                        {{ tr('Clear', '清除') }}
+                      </button>
+                      <span
+                        v-if="adminPageSearchStatusText"
+                        class="attendance__admin-page-search-status"
+                        data-admin-page-search-status
+                        :data-attendance-search-empty="adminPageSearchEmpty ? '' : undefined"
+                      >
+                        {{ adminPageSearchStatusText }}
+                      </span>
+                    </div>
+                  </div>
+                  <button class="attendance__btn" type="button" data-admin-reload="true" :disabled="settingsLoading || ruleLoading" @click="loadAdminData">
+                    {{ settingsLoading || ruleLoading ? tr('Loading...', '加载中...') : tr('Reload admin', '重载管理数据') }}
+                  </button>
+                </div>
+                <AttendanceAdminGuide
+                  :tr="tr"
+                  :active-section-id="adminActiveSectionId"
+                  @select-section="selectAdminSection"
+                />
               </div>
             </div>
             <div
@@ -1688,7 +1990,7 @@
                 :shift-editing-id="shiftEditingId"
                 :org-timezone="setupTemplateDialog.orgTimezone"
                 :timezone="setupTemplateDialog.timezoneChoice"
-                :timezone-options="timezoneOptions"
+                :timezone-options="setupTemplateTimezoneOptions"
                 :shift-preset-key="setupTemplateDialog.shiftPresetKey"
                 @update:timezone="setupTemplateDialog.timezoneChoice = $event"
                 @update:shift-preset-key="setupTemplateDialog.shiftPresetKey = $event"
@@ -1734,7 +2036,7 @@
                 </label>
                 <label v-if="adminTraceTargetKind === 'workDate'" class="attendance__field" for="attendance-decision-trace-admin-date">
                   <span>{{ tr('Work date', '工作日期') }}</span>
-                  <input id="attendance-decision-trace-admin-date" v-model="adminTraceWorkDate" type="date" data-decision-trace-admin-date />
+                  <AttendanceLocaleDateInput id="attendance-decision-trace-admin-date" v-model="adminTraceWorkDate" data-decision-trace-admin-date />
                 </label>
                 <label v-if="adminTraceTargetKind === 'requestId'" class="attendance__field" for="attendance-decision-trace-admin-request">
                   <span>{{ tr('Overtime request ID', '加班申请 ID') }}</span>
@@ -2085,11 +2387,11 @@
                 <div class="attendance__missed-reminder-toolbar" data-missed-punch-reminder-toolbar>
                   <label class="attendance__field" for="attendance-missed-reminder-from">
                     <span>{{ tr('From', '开始日期') }}</span>
-                    <input id="attendance-missed-reminder-from" v-model="missedPunchReminderForm.from" type="date" data-missed-punch-reminder-from />
+                    <AttendanceLocaleDateInput id="attendance-missed-reminder-from" v-model="missedPunchReminderForm.from" data-missed-punch-reminder-from />
                   </label>
                   <label class="attendance__field" for="attendance-missed-reminder-to">
                     <span>{{ tr('To', '结束日期') }}</span>
-                    <input id="attendance-missed-reminder-to" v-model="missedPunchReminderForm.to" type="date" data-missed-punch-reminder-to />
+                    <AttendanceLocaleDateInput id="attendance-missed-reminder-to" v-model="missedPunchReminderForm.to" data-missed-punch-reminder-to />
                   </label>
                   <label class="attendance__field" for="attendance-missed-reminder-user">
                     <span>{{ tr('User ID (optional)', '用户 ID（可选）') }}</span>
@@ -2297,11 +2599,10 @@
                 </label>
                 <label class="attendance__field" for="attendance-report-digest-timezone">
                   <span>{{ tr('Timezone', '时区') }}</span>
-                  <input
+                  <AttendanceTimezoneSelect
                     id="attendance-report-digest-timezone"
-                    v-model.trim="reportDigestPolicyForm.timezone"
-                    type="text"
-                    placeholder="Asia/Shanghai"
+                    v-model="reportDigestPolicyForm.timezone"
+                    :options="reportDigestTimezoneOptions"
                     data-report-digest="timezone"
                   />
                 </label>
@@ -2326,7 +2627,7 @@
                   </label>
                   <label class="attendance__field" for="attendance-report-digest-daily-send-at">
                     <span>{{ tr('Send at', '发送时间') }}</span>
-                    <input id="attendance-report-digest-daily-send-at" v-model="reportDigestPolicyForm.cadences.daily.sendAt" type="time" data-report-digest-daily="send-at" />
+                    <AttendanceLocaleTimeInput id="attendance-report-digest-daily-send-at" v-model="reportDigestPolicyForm.cadences.daily.sendAt" data-report-digest-daily="send-at" />
                   </label>
                   <fieldset class="attendance__field">
                     <legend>{{ tr('Recipients', '收件人') }}</legend>
@@ -2358,7 +2659,7 @@
                   </label>
                   <label class="attendance__field" for="attendance-report-digest-weekly-send-at">
                     <span>{{ tr('Send at', '发送时间') }}</span>
-                    <input id="attendance-report-digest-weekly-send-at" v-model="reportDigestPolicyForm.cadences.weekly.sendAt" type="time" data-report-digest-weekly="send-at" />
+                    <AttendanceLocaleTimeInput id="attendance-report-digest-weekly-send-at" v-model="reportDigestPolicyForm.cadences.weekly.sendAt" data-report-digest-weekly="send-at" />
                   </label>
                   <fieldset class="attendance__field">
                     <legend>{{ tr('Recipients', '收件人') }}</legend>
@@ -2390,7 +2691,7 @@
                   </label>
                   <label class="attendance__field" for="attendance-report-digest-monthly-send-at">
                     <span>{{ tr('Send at', '发送时间') }}</span>
-                    <input id="attendance-report-digest-monthly-send-at" v-model="reportDigestPolicyForm.cadences.monthly.sendAt" type="time" data-report-digest-monthly="send-at" />
+                    <AttendanceLocaleTimeInput id="attendance-report-digest-monthly-send-at" v-model="reportDigestPolicyForm.cadences.monthly.sendAt" data-report-digest-monthly="send-at" />
                   </label>
                   <fieldset class="attendance__field">
                     <legend>{{ tr('Recipients', '收件人') }}</legend>
@@ -2442,11 +2743,10 @@
                 </label>
                 <label class="attendance__field" for="attendance-makeup-punch-timezone">
                   <span>{{ tr('Policy timezone', '规则时区') }}</span>
-                  <input
+                  <AttendanceTimezoneSelect
                     id="attendance-makeup-punch-timezone"
-                    v-model.trim="makeupPunchPolicyForm.timezone"
-                    type="text"
-                    placeholder="Asia/Shanghai"
+                    v-model="makeupPunchPolicyForm.timezone"
+                    :options="makeupPunchTimezoneOptions"
                     data-makeup-punch="timezone"
                   />
                 </label>
@@ -2595,6 +2895,9 @@
               <h4>{{ tr('Settings', '设置') }}</h4>
               <div class="attendance__form-stack">
               <section class="attendance__form-card">
+                <AttendanceTimezonePolicyPanel :tr="tr" @saved="onAttendanceTimezonePolicySaved" />
+              </section>
+              <section class="attendance__form-card">
                 <h5>{{ tr('Auto absence', '自动缺勤') }}</h5>
                 <div class="attendance__admin-grid attendance__admin-grid--thirds">
                 <label class="attendance__field attendance__field--checkbox" for="attendance-auto-absence-enabled">
@@ -2606,24 +2909,27 @@
                     type="checkbox"
                   />
                 </label>
-                <label class="attendance__field" for="attendance-auto-absence-run-at">
+                <label class="attendance__field attendance__field--compact-control" for="attendance-auto-absence-run-at">
                   <span>{{ tr('Run at', '执行时间') }}</span>
-                  <input
+                  <AttendanceLocaleTimeInput
                     id="attendance-auto-absence-run-at"
                     name="autoAbsenceRunAt"
                     v-model="settingsForm.autoAbsenceRunAt"
-                    type="time"
                   />
+                  <small>{{ tr('Runs in each organization’s default attendance timezone.', '按各组织默认考勤时区执行。') }}</small>
                 </label>
-                <label class="attendance__field" for="attendance-auto-absence-lookback">
+                <label class="attendance__field attendance__field--compact-control" for="attendance-auto-absence-lookback">
                   <span>{{ tr('Lookback days', '回溯天数') }}</span>
-                  <input
-                    id="attendance-auto-absence-lookback"
-                    name="autoAbsenceLookbackDays"
-                    v-model.number="settingsForm.autoAbsenceLookbackDays"
-                    type="number"
-                    min="1"
-                  />
+                  <span class="attendance__control-with-unit">
+                    <input
+                      id="attendance-auto-absence-lookback"
+                      name="autoAbsenceLookbackDays"
+                      v-model.number="settingsForm.autoAbsenceLookbackDays"
+                      type="number"
+                      min="1"
+                    />
+                    <span class="attendance__control-unit">{{ tr('days', '天') }}</span>
+                  </span>
                 </label>
                 </div>
               </section>
@@ -2639,16 +2945,19 @@
                     type="checkbox"
                   />
                 </label>
-                <label class="attendance__field" for="attendance-holiday-first-day-hours">
+                <label class="attendance__field attendance__field--compact-control" for="attendance-holiday-first-day-hours">
                   <span>{{ tr('First-day base hours', '首日基准工时') }}</span>
-                  <input
-                    id="attendance-holiday-first-day-hours"
-                    name="holidayFirstDayBaseHours"
-                    v-model.number="settingsForm.holidayFirstDayBaseHours"
-                    type="number"
-                    min="0"
-                    step="0.5"
-                  />
+                  <span class="attendance__control-with-unit">
+                    <input
+                      id="attendance-holiday-first-day-hours"
+                      name="holidayFirstDayBaseHours"
+                      v-model.number="settingsForm.holidayFirstDayBaseHours"
+                      type="number"
+                      min="0"
+                      step="0.5"
+                    />
+                    <span class="attendance__control-unit">{{ tr('hours', '小时') }}</span>
+                  </span>
                 </label>
                 <label class="attendance__field attendance__field--checkbox" for="attendance-holiday-overtime-adds">
                   <span>{{ tr('Overtime adds on holiday', '节假日计入加班') }}</span>
@@ -2659,7 +2968,7 @@
                     type="checkbox"
                   />
                 </label>
-                <label class="attendance__field" for="attendance-holiday-overtime-source">
+                <label class="attendance__field attendance__field--compact-control" for="attendance-holiday-overtime-source">
                   <span>{{ tr('Overtime source', '加班来源') }}</span>
                   <select
                     id="attendance-holiday-overtime-source"
@@ -2674,12 +2983,15 @@
                 </div>
               </section>
               <section class="attendance__form-card">
-                  <div class="attendance__admin-subsection">
+                    <div class="attendance__admin-subsection">
                     <div class="attendance__admin-subsection-header">
                       <h5>{{ tr('Holiday overrides', '节假日覆盖规则') }}</h5>
-                      <button class="attendance__btn" type="button" @click="addHolidayOverride">
-                        {{ tr('Add override', '新增覆盖') }}
-                      </button>
+                      <div class="attendance__override-header-tools">
+                        <AttendanceHolidayIndexHelp :tr="tr" />
+                        <button class="attendance__btn" type="button" @click="addHolidayOverride">
+                          {{ tr('Add override', '新增覆盖') }}
+                        </button>
+                      </div>
                     </div>
                     <div v-if="settingsForm.holidayOverrides.length === 0" class="attendance__empty">
                       {{ tr('No overrides configured.', '暂无覆盖规则。') }}
@@ -2743,51 +3055,13 @@
                             </tr>
                             <tr class="attendance__table-row--meta">
                               <td colspan="7">
-                                <div class="attendance__override-filters">
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Attendance groups', '考勤组') }}</span>
-                                    <input v-model="override.attendanceGroups" type="text" placeholder="单休办公,白班" />
-                                    <small v-if="attendanceGroupOptions.length" class="attendance__field-hint">
-                                      {{ tr('Known groups', '已知分组') }}: {{ attendanceGroupOptions.join(', ') }}
-                                    </small>
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Roles', '角色') }}</span>
-                                    <input v-model="override.roles" type="text" placeholder="司机,工段长" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Role tags', '角色标签') }}</span>
-                                    <input v-model="override.roleTags" type="text" placeholder="车间,仓储" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('User IDs', '用户ID') }}</span>
-                                    <input v-model="override.userIds" type="text" placeholder="uuid1,uuid2" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('User names', '用户名') }}</span>
-                                    <input v-model="override.userNames" type="text" placeholder="张三,李四" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Exclude user IDs', '排除用户ID') }}</span>
-                                    <input v-model="override.excludeUserIds" type="text" placeholder="uuid3" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Exclude user names', '排除用户名') }}</span>
-                                    <input v-model="override.excludeUserNames" type="text" placeholder="王五" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Day index start', '节假日序号起始') }}</span>
-                                    <input v-model.number="override.dayIndexStart" type="number" min="1" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Day index end', '节假日序号结束') }}</span>
-                                    <input v-model.number="override.dayIndexEnd" type="number" min="1" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Day index list', '节假日序号列表') }}</span>
-                                    <input v-model="override.dayIndexList" type="text" placeholder="1,2,3" />
-                                  </label>
-                                </div>
+                                <AttendanceOverrideAudienceFields
+                                  :override="override"
+                                  :group-options="attendanceGroupOptions"
+                                  :role-options="audienceRoleOptions"
+                                  :tr="tr"
+                                  :search-user-names="searchAudienceUserNames"
+                                />
                               </td>
                             </tr>
                           </template>
@@ -3281,19 +3555,17 @@
                 <div class="attendance__admin-grid">
                   <label class="attendance__field" for="attendance-auto-shift-from">
                     <span>{{ tr('From', '开始日期') }}</span>
-                    <input
+                    <AttendanceLocaleDateInput
                       id="attendance-auto-shift-from"
                       v-model="autoShiftPreviewForm.from"
-                      type="date"
                       data-auto-shift="from"
                     />
                   </label>
                   <label class="attendance__field" for="attendance-auto-shift-to">
                     <span>{{ tr('To', '结束日期') }}</span>
-                    <input
+                    <AttendanceLocaleDateInput
                       id="attendance-auto-shift-to"
                       v-model="autoShiftPreviewForm.to"
-                      type="date"
                       data-auto-shift="to"
                     />
                   </label>
@@ -3640,9 +3912,11 @@
                     name="provisionRole"
                     v-model="provisionForm.role"
                   >
-                    <option value="employee">{{ tr('employee', '员工') }}</option>
-                    <option value="approver">{{ tr('approver', '审批人') }}</option>
-                    <option value="admin">{{ tr('admin', '管理员') }}</option>
+                    <option
+                      v-for="role in attendanceProvisionRoles"
+                      :key="role"
+                      :value="role"
+                    >{{ provisionRoleOptionLabel(role) }}</option>
                   </select>
                 </label>
               </div>
@@ -3722,9 +3996,11 @@
                     name="provisionBatchRole"
                     v-model="provisionBatchRole"
                   >
-                    <option value="employee">{{ tr('employee', '员工') }}</option>
-                    <option value="approver">{{ tr('approver', '审批人') }}</option>
-                    <option value="admin">{{ tr('admin', '管理员') }}</option>
+                    <option
+                      v-for="role in attendanceProvisionRoles"
+                      :key="role"
+                      :value="role"
+                    >{{ provisionRoleOptionLabel(role) }}</option>
                   </select>
                 </label>
               </div>
@@ -4007,24 +4283,20 @@
                 </label>
                 <label class="attendance__field" for="attendance-holiday-sync-auto-run">
                   <span>{{ tr('Auto sync time', '自动同步时间') }}</span>
-                  <input
+                  <AttendanceLocaleTimeInput
                     id="attendance-holiday-sync-auto-run"
                     name="holidaySyncAutoRunAt"
                     v-model="settingsForm.holidaySyncAutoRunAt"
-                    type="time"
                   />
                 </label>
                 <label class="attendance__field" for="attendance-holiday-sync-auto-tz">
                   <span>{{ tr('Auto sync timezone', '自动同步时区') }}</span>
-                  <select
+                  <AttendanceTimezoneSelect
                     id="attendance-holiday-sync-auto-tz"
                     name="holidaySyncAutoTimezone"
                     v-model="settingsForm.holidaySyncAutoTimezone"
-                  >
-                    <option v-for="option in timezoneOptions" :key="`holiday-sync-${option.value}`" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
+                    :options="holidaySyncTimezoneOptions"
+                  />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ holidaySyncAutoTimezoneLabel }}</small>
                 </label>
                 <label class="attendance__field attendance__field--checkbox" for="attendance-holiday-sync-index">
@@ -4113,33 +4385,32 @@
                 </label>
                 <label class="attendance__field" for="attendance-rule-timezone">
                   <span>{{ tr('Timezone', '时区') }}</span>
-                  <select
+                  <AttendanceTimezoneSelect
                     id="attendance-rule-timezone"
                     name="ruleTimezone"
                     v-model="ruleForm.timezone"
-                  >
-                    <option v-for="option in timezoneOptions" :key="`rule-${option.value}`" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
-                  <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ ruleTimezoneLabel }}</small>
+                    :options="defaultRuleTimezoneOptions"
+                  />
+                  <small
+                    class="attendance__field-hint"
+                    data-attendance-default-rule-source
+                    :data-source="ruleSavedState?.source ?? (ruleLoadFailed ? 'load-failed' : 'unread')"
+                  >{{ ruleTimezoneStatus }}</small>
                 </label>
                 <label class="attendance__field" for="attendance-rule-start">
                   <span>{{ tr('Work start', '上班时间') }}</span>
-                  <input
+                  <AttendanceLocaleTimeInput
                     id="attendance-rule-start"
                     name="ruleWorkStartTime"
                     v-model="ruleForm.workStartTime"
-                    type="time"
                   />
                 </label>
                 <label class="attendance__field" for="attendance-rule-end">
                   <span>{{ tr('Work end', '下班时间') }}</span>
-                  <input
+                  <AttendanceLocaleTimeInput
                     id="attendance-rule-end"
                     name="ruleWorkEndTime"
                     v-model="ruleForm.workEndTime"
-                    type="time"
                   />
                 </label>
                 <label class="attendance__field" for="attendance-rule-late-grace">
@@ -4172,20 +4443,25 @@
                     min="0"
                   />
                 </label>
-                <label class="attendance__field attendance__field--full" for="attendance-rule-working-days">
-                  <span>{{ tr('Working days (0-6)', '工作日（0-6）') }}</span>
-                  <input
+                <label class="attendance__field" for="attendance-rule-working-days">
+                  <span>{{ tr('Working days', '工作日') }}</span>
+                  <AttendanceWeekdayChipField
                     id="attendance-rule-working-days"
                     name="ruleWorkingDays"
                     v-model="ruleForm.workingDays"
-                    type="text"
-                    placeholder="1,2,3,4,5"
                   />
                 </label>
               </div>
               <button class="attendance__btn attendance__btn--primary" :disabled="ruleLoading" @click="saveRule">
-                {{ ruleLoading ? tr('Saving...', '保存中...') : tr('Save rule', '保存规则') }}
+                {{ defaultRulePreflightChecking ? tr('Checking...', '检查中...') : (ruleLoading ? tr('Saving...', '保存中...') : tr('Save rule', '保存规则')) }}
               </button>
+              <AttendanceDefaultRulePreflightNotice
+                v-if="defaultRulePreflightNotice"
+                :tr="tr"
+                :counts="defaultRulePreflightNotice"
+                @recheck="recheckDefaultRulePreflight"
+                @dismiss="dismissDefaultRulePreflight"
+              />
             </div>
 
             <div
@@ -4289,19 +4565,19 @@
                     </label>
                     <label class="attendance__field" for="attendance-rule-builder-timezone">
                       <span>{{ tr('Timezone', '时区') }}</span>
-                      <select id="attendance-rule-builder-timezone" v-model="ruleBuilderTimezone">
-                        <option v-for="option in timezoneOptions" :key="`rule-builder-${option.value}`" :value="option.value">
-                          {{ option.label }}
-                        </option>
-                      </select>
+                      <AttendanceTimezoneSelect
+                        id="attendance-rule-builder-timezone"
+                        v-model="ruleBuilderTimezone"
+                        :options="ruleBuilderTimezoneOptions"
+                      />
                     </label>
                     <label class="attendance__field" for="attendance-rule-builder-start">
                       <span>{{ tr('Work start time', '上班时间') }}</span>
-                      <input id="attendance-rule-builder-start" v-model="ruleBuilderWorkStartTime" type="time" />
+                      <AttendanceLocaleTimeInput id="attendance-rule-builder-start" v-model="ruleBuilderWorkStartTime" />
                     </label>
                     <label class="attendance__field" for="attendance-rule-builder-end">
                       <span>{{ tr('Work end time', '下班时间') }}</span>
-                      <input id="attendance-rule-builder-end" v-model="ruleBuilderWorkEndTime" type="time" />
+                      <AttendanceLocaleTimeInput id="attendance-rule-builder-end" v-model="ruleBuilderWorkEndTime" />
                     </label>
                     <label class="attendance__field" for="attendance-rule-builder-late-grace">
                       <span>{{ tr('Late grace minutes', '迟到宽限分钟') }}</span>
@@ -4412,7 +4688,7 @@
                                 <input v-model="event.occurredAt" type="datetime-local" />
                               </td>
                               <td>
-                                <input v-model="event.workDate" type="date" />
+                                <AttendanceLocaleDateInput v-model="event.workDate" />
                               </td>
                               <td>
                                 <input v-model="event.userId" type="text" :placeholder="tr('user-1', 'user-1')" />
@@ -4909,7 +5185,7 @@
                       <button class="attendance__group-list-main" type="button" @click="selectAttendanceGroup(item)">
                         <span class="attendance__group-list-name">
                           <strong>{{ item.name }}</strong>
-                          <small>{{ item.code || item.id }}</small>
+                          <small class="attendance__id-clip">{{ item.code || item.id }}</small>
                         </span>
                         <span class="attendance__group-list-meta">
                           <span data-attendance-group-list-member-count>{{ attendanceGroupListMemberCountLabel(item) }}</span>
@@ -4958,7 +5234,10 @@
                     </div>
                     <div v-if="attendanceGroupEditingId" class="attendance__group-detail-actions">
                       <div class="attendance__admin-meta">
-                        <span>{{ tr('Code', '编码') }}: {{ attendanceGroupForm.code || '-' }}</span>
+                        <details class="attendance__tech-details">
+                          <summary>{{ tr('Technical info', '技术信息') }}</summary>
+                          <span>{{ tr('Code', '编码') }}: {{ attendanceGroupForm.code || '-' }}</span>
+                        </details>
                         <span>{{ tr('People', '考勤人员') }}: {{ attendanceGroupListMemberCountLabel(selectedAttendanceGroup) }}</span>
                         <span>{{ tr('Type', '类型') }}: {{ attendanceGroupTypeLabel(attendanceGroupForm.attendanceType) }}</span>
                         <span>{{ tr('Timezone', '时区') }}: {{ displayTimezone(attendanceGroupForm.timezone) }}</span>
@@ -5056,21 +5335,23 @@
                            also the flagged-off W7 group-effective-facts resolver, which explicitly
                            treats group timezone as new policy the legacy per-user path never had).
                            The prior copy claimed the opposite and would have taught an admin fixing a
-                           mistyped timezone that they were about to corrupt historical calculations. -->
+                           mistyped timezone that they were about to corrupt historical calculations.
+                           #7072: superseded. The timezone runtime now resolves one effective zone per
+                           day (attendance-timezone-policy.cjs resolveAttendanceTimezone: multi-timezone
+                           off -> system default; on -> trip > employee override > group zone, if set >
+                           system default) and replaces the shift's own zone with it
+                           (attendance-timezone-runtime.cjs). The hint below states that precedence. -->
                       <label class="attendance__field" for="attendance-group-timezone">
                         <span>{{ tr('Timezone', '时区') }}</span>
-                        <select
+                        <AttendanceTimezoneSelect
                           id="attendance-group-timezone"
                           v-model="attendanceGroupForm.timezone"
+                          :options="attendanceGroupTimezoneOptions"
                           data-attendance-group-timezone
-                        >
-                          <option v-for="option in timezoneOptions" :key="`group-${option.value}`" :value="option.value">
-                            {{ option.label }}
-                          </option>
-                        </select>
+                        />
                         <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ attendanceGroupTimezoneLabel }}</small>
                         <small v-if="attendanceGroupEditingId" class="attendance__field-hint" data-attendance-group-timezone-change-warning>
-                          {{ tr('This is stored as group policy. Shift and punch calculations use each shift\'s own timezone (or the default rule\'s), not this value — changing it here does not retime existing shifts.', '此项仅作为考勤组策略保存。打卡与工时计算使用各班次（或默认规则）自身的时区，不使用此值——在此修改不会重新计算已有排班的工时。') }}
+                          {{ tr('With multiple timezones off, attendance uses the system default timezone and this value is not used. With them on, employees whose calculation-group membership that day is this group are calculated in this timezone unless an approved business trip or the employee\'s own timezone takes precedence; employees without such a membership, or a group with no timezone, use the system default. The effective timezone replaces each shift\'s own timezone. Days already recorded keep the timezone they saved.', '未启用多时区时，考勤使用系统默认时区，不使用此值。启用后，当天核算组成员关系归属本组的员工按此时区计算，已批准出差或员工时区配置优先；没有核算组成员关系的员工，或考勤组未设时区时，用系统默认时区。生效的考勤时区会替换班次自身的时区。已记录的日期保留当时保存的时区。') }}
                         </small>
                       </label>
                       <label class="attendance__field" for="attendance-group-rule-set">
@@ -5147,25 +5428,30 @@
                         <AttendanceUserPickerField
                           v-model="attendanceGroupMemberSelectedUserId"
                           :tr="tr"
+                          typeahead
                           :label="tr('User picker', '用户选择器')"
                           name="attendanceGroupMemberUserPicker"
-                          :help-text="tr('Pick one user and add them directly, or stage several users / paste multiple IDs for bulk changes.', '选择一个用户可直接添加；也可以暂存多个用户或粘贴多个 ID 批量处理。')"
-                          :search-placeholder="tr('Search users to append', '搜索要追加的用户')"
+                          :help-text="tr('Search by name and add that person. Paste ids only when you already have them.', '按姓名搜索后添加。已有 ID 时再粘贴。')"
+                          :search-placeholder="tr('Search by name or email', '按姓名或邮箱搜索')"
                           input-id="attendance-group-member-user-picker"
                           endpoint="/api/attendance-admin/users/search"
                           :org-id="orgId"
                           :global-scope="attendanceAdminGlobalUserScope"
+                          @update:display-name="rememberAttendanceGroupMemberPickerLabel"
                         />
-                        <label class="attendance__field attendance__field--full" for="attendance-group-member-user-ids">
-                          <span>{{ tr('User IDs (bulk)', '用户 ID（批量）') }}</span>
-                          <textarea
-                            id="attendance-group-member-user-ids"
-                            v-model="attendanceGroupMemberUserIds"
-                            rows="2"
-                            :placeholder="tr('userId1, userId2', 'userId1, userId2')"
-                          ></textarea>
-                          <small class="attendance__field-hint">{{ tr('Separate multiple IDs with commas, spaces, or new lines. They will be staged with the chips before submit.', '多个 ID 请用逗号、空格或换行分隔。提交前会与标签一起暂存。') }}</small>
-                        </label>
+                        <details class="attendance__tech-details attendance__field attendance__field--full">
+                          <summary>{{ tr('Paste user IDs', '粘贴用户 ID') }}</summary>
+                          <label class="attendance__field attendance__field--full" for="attendance-group-member-user-ids">
+                            <span>{{ tr('User IDs (bulk)', '用户 ID（批量）') }}</span>
+                            <textarea
+                              id="attendance-group-member-user-ids"
+                              v-model="attendanceGroupMemberUserIds"
+                              rows="2"
+                              :placeholder="tr('userId1, userId2', 'userId1, userId2')"
+                            ></textarea>
+                            <small class="attendance__field-hint">{{ tr('Separate multiple IDs with commas, spaces, or new lines. They will be staged with the chips before submit.', '多个 ID 请用逗号、空格或换行分隔。提交前会与标签一起暂存。') }}</small>
+                          </label>
+                        </details>
                       </div>
                       <div
                         v-if="attendanceGroupPendingMemberIds.length > 0"
@@ -5179,10 +5465,11 @@
                           class="attendance__group-pending-member"
                           data-attendance-group-pending-member
                         >
-                          <span>{{ userId }}</span>
+                          <span>{{ attendanceGroupPendingMemberLabel(userId) }}</span>
+                          <span v-if="attendanceGroupPendingMemberLabel(userId) !== userId" class="attendance__id-clip">{{ userId }}</span>
                           <button
                             type="button"
-                            :aria-label="tr(`Remove ${userId}`, `移除 ${userId}`)"
+                            :aria-label="tr(`Remove ${attendanceGroupPendingMemberLabel(userId)}`, `移除 ${attendanceGroupPendingMemberLabel(userId)}`)"
                             data-attendance-group-pending-remove
                             @click="removeAttendanceGroupPendingMember(userId)"
                           >
@@ -5235,7 +5522,10 @@
                                   >
                                     {{ attendanceGroupMemberPrimaryLabel(member.userId) }}
                                   </strong>
-                                  <span data-attendance-group-member-user-id>{{ member.userId }}</span>
+                                  <span
+                                    data-attendance-group-member-user-id
+                                    :class="{ 'attendance__id-clip': Boolean(attendanceGroupMemberPrimaryLabel(member.userId)) }"
+                                  >{{ member.userId }}</span>
                                   <small
                                     v-if="attendanceGroupMemberSecondaryLabel(member.userId)"
                                     class="attendance__field-hint"
@@ -5293,10 +5583,11 @@
                         <AttendanceUserPickerField
                           v-model="attendanceGroupManagerSelectedUserId"
                           :tr="tr"
+                          typeahead
                           :label="tr('Owner user', '负责人用户')"
                           name="attendanceGroupManagerUserPicker"
-                          :help-text="tr('Pick a user to maintain the owner roster. This does not change group membership.', '选择用户维护负责人名单；不会改变考勤人员名单。')"
-                          :search-placeholder="tr('Search users to add as owner', '搜索要添加为负责人的用户')"
+                          :help-text="tr('Search by name. This does not change group membership.', '按姓名搜索。不会改变考勤人员名单。')"
+                          :search-placeholder="tr('Search by name or email', '按姓名或邮箱搜索')"
                           input-id="attendance-group-manager-user-picker"
                           endpoint="/api/attendance-admin/users/search"
                           :org-id="orgId"
@@ -5355,7 +5646,10 @@
                                   >
                                     {{ attendanceGroupManagerPrimaryLabel(manager.userId) }}
                                   </strong>
-                                  <span data-attendance-group-manager-user-id>{{ manager.userId }}</span>
+                                  <span
+                                    data-attendance-group-manager-user-id
+                                    :class="{ 'attendance__id-clip': Boolean(attendanceGroupManagerPrimaryLabel(manager.userId)) }"
+                                  >{{ manager.userId }}</span>
                                   <small
                                     v-if="attendanceGroupManagerSecondaryLabel(manager.userId)"
                                     class="attendance__field-hint"
@@ -5736,36 +6030,52 @@
                         <select
                           id="attendance-group-fixed-schedule-shift"
                           v-model="attendanceGroupFixedSchedulePreviewForm.shiftId"
-                          :disabled="shifts.length === 0 || attendanceGroupFixedScheduleFormBusy"
+                          :disabled="attendanceGroupFixedScheduleShifts.length === 0 || attendanceGroupFixedScheduleFormBusy"
                           data-attendance-group-fixed-schedule-shift
                         >
                           <option value="">{{ tr('Select shift', '选择班次') }}</option>
-                          <option v-for="shift in shifts" :key="shift.id" :value="shift.id">
-                            {{ shift.name }}
+                          <option v-if="attendanceGroupFixedSchedulePreviewForm.shiftId && !attendanceGroupFixedScheduleSelectedShift" :value="attendanceGroupFixedSchedulePreviewForm.shiftId">
+                            {{ tr('Saved shift unavailable', '已保存班次不可用') }}
+                          </option>
+                          <option v-for="shift in attendanceGroupFixedScheduleShifts" :key="shift.id" :value="shift.id">
+                            {{ shift.name }} · {{ formatAttendanceShiftSegments(shift, tr) }}
                           </option>
                         </select>
                       </label>
                       <label class="attendance__field" for="attendance-group-fixed-schedule-start">
                         <span>{{ tr('Start date', '开始日期') }}</span>
-                        <input
+                        <AttendanceLocaleDateInput
                           id="attendance-group-fixed-schedule-start"
                           v-model="attendanceGroupFixedSchedulePreviewForm.startDate"
-                          type="date"
                           :disabled="attendanceGroupFixedScheduleFormBusy"
                           data-attendance-group-fixed-schedule-start
                         />
                       </label>
                       <label class="attendance__field" for="attendance-group-fixed-schedule-end">
                         <span>{{ tr('End date', '结束日期') }}</span>
-                        <input
+                        <AttendanceLocaleDateInput
                           id="attendance-group-fixed-schedule-end"
                           v-model="attendanceGroupFixedSchedulePreviewForm.endDate"
-                          type="date"
                           :disabled="attendanceGroupFixedScheduleFormBusy"
                           data-attendance-group-fixed-schedule-end
                         />
                       </label>
                     </div>
+                    <AttendanceGroupFixedScheduleConfig
+                      :editor="attendanceGroupFixedSchedule.editor.value"
+                      :load-state="attendanceGroupFixedSchedule.loadState.value"
+                      :error-message="attendanceGroupFixedSchedule.errorMessage.value"
+                      :eligibility-hint="attendanceGroupFixedSchedule.eligibilityHint.value"
+                      :save-available="attendanceGroupFixedSchedule.saveAvailable.value"
+                      :busy="attendanceGroupFixedScheduleFormBusy"
+                      :saving="attendanceGroupFixedSchedule.operation.value === 'save'"
+                      :managed-key="attendanceGroupFixedSchedule.selectedManagedKey.value"
+                      :managed-key-for="attendanceGroupFixedSchedule.managedKey"
+                      :shift-label-for="id => attendanceGroupFixedScheduleShifts.find(shift => shift.id === id)?.name ?? tr('Unavailable shift', '班次不可用')"
+                      @reload="attendanceGroupFixedSchedule.load()"
+                      @save="attendanceGroupFixedSchedule.save()"
+                      @select-managed="attendanceGroupFixedSchedule.selectedManagedKey.value = $event"
+                    />
                     <div
                       class="attendance__fixed-schedule-week-matrix"
                       data-attendance-group-fixed-schedule-week-matrix
@@ -6288,15 +6598,12 @@
                 </label>
                 <label class="attendance__field" for="attendance-import-group-timezone">
                   <span>{{ tr('Group timezone (optional)', '分组时区（可选）') }}</span>
-                  <select
+                  <AttendanceTimezoneSelect
                     id="attendance-import-group-timezone"
                     v-model="importGroupTimezone"
-                  >
-                    <option value="">{{ tr('Use import timezone', '使用导入时区') }}</option>
-                    <option v-for="option in timezoneOptions" :key="`import-group-${option.value}`" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
+                    :options="importGroupTimezoneOptions"
+                    :empty-label="tr('Use import timezone', '使用导入时区')"
+                  />
                   <small class="attendance__field-hint">{{ tr('Current effective timezone', '当前生效时区') }}: {{ importGroupTimezoneLabel }}</small>
                 </label>
                 <label class="attendance__field" for="attendance-import-user">
@@ -6311,15 +6618,12 @@
                 </label>
                 <label class="attendance__field" for="attendance-import-timezone">
                   <span>{{ tr('Timezone', '时区') }}</span>
-                  <select
+                  <AttendanceTimezoneSelect
                     id="attendance-import-timezone"
                     name="importTimezone"
                     v-model="importForm.timezone"
-                  >
-                    <option v-for="option in timezoneOptions" :key="`import-${option.value}`" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
+                    :options="importTimezoneOptions"
+                  />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ importTimezoneLabel }}</small>
                 </label>
                 <label class="attendance__field attendance__field--full" for="attendance-import-payload">
@@ -6460,7 +6764,7 @@
                   {{ tr('Preview rows', '预览行数') }}: {{ importAsyncJob.preview?.total ?? 0 }} / {{ importAsyncJob.preview?.rowCount }}
                 </div>
                 <div class="attendance__field-hint">{{ importPreviewTimezoneHint }}</div>
-                <div v-if="importAsyncJob.error">{{ tr('Error', '错误') }}: {{ importAsyncJob.error }}</div>
+                <div v-if="importAsyncJob.error">{{ tr('Error', '错误') }}: {{ importAsyncJobErrorText }}</div>
               </div>
               <div v-if="importCsvWarnings.length" class="attendance__status attendance__status--error">
                 <div>{{ tr('CSV warnings', 'CSV 警告') }}: {{ importCsvWarnings.join('; ') }}</div>
@@ -6564,7 +6868,7 @@
 
             <div
               v-show="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.importBatches)"
-              class="attendance__admin-section"
+              class="attendance__admin-section attendance__form-sheet"
               v-bind="adminSectionBinding(ATTENDANCE_ADMIN_SECTION_IDS.importBatches)"
             >
               <AttendanceImportBatchesSection
@@ -6580,10 +6884,10 @@
 
             <div
               v-show="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.teamAvailability)"
-              class="attendance__admin-section"
+              class="attendance__admin-section attendance__form-sheet"
               v-bind="adminSectionBinding(ATTENDANCE_ADMIN_SECTION_IDS.teamAvailability)"
             >
-              <AttendanceTeamAvailabilitySection :tr="tr" />
+              <AttendanceTeamAvailabilitySection :tr="tr" :user-scope="attendanceTeamAvailabilityUserScope" />
             </div>
 
             <div
@@ -6604,9 +6908,12 @@
             >
               <div class="attendance__admin-section-header">
                 <h4>{{ tr('Payroll Templates', '计薪模板') }}</h4>
-                <button class="attendance__btn" :disabled="payrollTemplateLoading" @click="loadPayrollTemplates">
-                  {{ payrollTemplateLoading ? tr('Loading...', '加载中...') : tr('Reload templates', '重载模板') }}
-                </button>
+                <div class="attendance__override-header-tools">
+                  <AttendancePayrollTemplateHelp :tr="tr" />
+                  <button class="attendance__btn" :disabled="payrollTemplateLoading" @click="loadPayrollTemplates">
+                    {{ payrollTemplateLoading ? tr('Loading...', '加载中...') : tr('Reload templates', '重载模板') }}
+                  </button>
+                </div>
               </div>
               <div class="attendance__admin-grid">
                 <label class="attendance__field" for="attendance-payroll-template-name">
@@ -6620,15 +6927,12 @@
                 </label>
                 <label class="attendance__field" for="attendance-payroll-template-timezone">
                   <span>{{ tr('Timezone', '时区') }}</span>
-                  <select
+                  <AttendanceTimezoneSelect
                     id="attendance-payroll-template-timezone"
                     name="payrollTemplateTimezone"
                     v-model="payrollTemplateForm.timezone"
-                  >
-                    <option v-for="option in timezoneOptions" :key="`payroll-template-${option.value}`" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
+                    :options="payrollTemplateTimezoneOptions"
+                  />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ payrollTemplateTimezoneLabel }}</small>
                 </label>
                 <label class="attendance__field" for="attendance-payroll-template-start">
@@ -6664,24 +6968,26 @@
                     <option :value="1">{{ tr('Next month', '次月') }}</option>
                   </select>
                 </label>
-                <label class="attendance__field attendance__field--checkbox" for="attendance-payroll-template-auto">
-                  <span>{{ tr('Auto generate', '自动生成') }}</span>
-                  <input
-                    id="attendance-payroll-template-auto"
-                    name="payrollTemplateAuto"
-                    v-model="payrollTemplateForm.autoGenerate"
-                    type="checkbox"
-                  />
-                </label>
-                <label class="attendance__field attendance__field--checkbox" for="attendance-payroll-template-default">
-                  <span>{{ tr('Default', '默认') }}</span>
-                  <input
-                    id="attendance-payroll-template-default"
-                    name="payrollTemplateDefault"
-                    v-model="payrollTemplateForm.isDefault"
-                    type="checkbox"
-                  />
-                </label>
+                <div class="attendance__payroll-flags">
+                  <label class="attendance__field attendance__field--checkbox" for="attendance-payroll-template-auto">
+                    <input
+                      id="attendance-payroll-template-auto"
+                      name="payrollTemplateAuto"
+                      v-model="payrollTemplateForm.autoGenerate"
+                      type="checkbox"
+                    />
+                    <span>{{ tr('Auto generate', '自动生成') }}</span>
+                  </label>
+                  <label class="attendance__field attendance__field--checkbox" for="attendance-payroll-template-default">
+                    <input
+                      id="attendance-payroll-template-default"
+                      name="payrollTemplateDefault"
+                      v-model="payrollTemplateForm.isDefault"
+                      type="checkbox"
+                    />
+                    <span>{{ tr('Default', '默认') }}</span>
+                  </label>
+                </div>
                 <label class="attendance__field attendance__field--full" for="attendance-payroll-template-config">
                   <span>{{ tr('Config (JSON)', '配置（JSON）') }}</span>
                   <textarea
@@ -6826,9 +7132,12 @@
             >
               <div class="attendance__admin-section-header">
                 <h4>{{ tr('Payroll Cycles', '计薪周期') }}</h4>
-                <button class="attendance__btn" :disabled="payrollCycleLoading" @click="loadPayrollCycles">
-                  {{ payrollCycleLoading ? tr('Loading...', '加载中...') : tr('Reload cycles', '重载周期') }}
-                </button>
+                <div class="attendance__override-header-tools">
+                  <AttendancePayrollCycleHelp :tr="tr" />
+                  <button class="attendance__btn" :disabled="payrollCycleLoading" @click="loadPayrollCycles">
+                    {{ payrollCycleLoading ? tr('Loading...', '加载中...') : tr('Reload cycles', '重载周期') }}
+                  </button>
+                </div>
               </div>
               <div class="attendance__admin-grid">
                 <label class="attendance__field" for="attendance-payroll-cycle-template">
@@ -6857,31 +7166,28 @@
                 </label>
                 <label class="attendance__field" for="attendance-payroll-cycle-anchor">
                   <span>{{ tr('Anchor date', '锚点日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-payroll-cycle-anchor"
                     name="payrollCycleAnchor"
                     v-model="payrollCycleForm.anchorDate"
-                    type="date"
                   />
                 </label>
                 <label class="attendance__field" for="attendance-payroll-cycle-start">
                   <span>{{ tr('Start date', '开始日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-payroll-cycle-start"
                     name="payrollCycleStartDate"
                     v-model="payrollCycleForm.startDate"
-                    type="date"
                     :class="{ 'attendance__input--invalid': payrollCycleManualPeriodRequired && !payrollCycleForm.startDate }"
                     :aria-invalid="payrollCycleManualPeriodRequired && !payrollCycleForm.startDate ? 'true' : 'false'"
                   />
                 </label>
                 <label class="attendance__field" for="attendance-payroll-cycle-end">
                   <span>{{ tr('End date', '结束日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-payroll-cycle-end"
                     name="payrollCycleEndDate"
                     v-model="payrollCycleForm.endDate"
-                    type="date"
                     :class="{ 'attendance__input--invalid': payrollCycleManualPeriodRequired && !payrollCycleForm.endDate }"
                     :aria-invalid="payrollCycleManualPeriodRequired && !payrollCycleForm.endDate ? 'true' : 'false'"
                   />
@@ -6952,11 +7258,10 @@
                   </label>
                   <label class="attendance__field" for="attendance-payroll-cycle-gen-anchor">
                     <span>{{ tr('Anchor date', '锚点日期') }}</span>
-                    <input
+                    <AttendanceLocaleDateInput
                       id="attendance-payroll-cycle-gen-anchor"
                       name="payrollCycleGenAnchor"
                       v-model="payrollCycleGenerateForm.anchorDate"
-                      type="date"
                     />
                   </label>
                   <label class="attendance__field" for="attendance-payroll-cycle-gen-count">
@@ -7234,6 +7539,7 @@
                      fixed here. -->
                 <AttendanceUserPickerField
                   v-model="annualBalanceUserId"
+                  v-model:display-name="annualBalanceUserDisplayName"
                   :tr="tr"
                   :label="tr('User ID', '用户 ID')"
                   name="annualBalanceUserId"
@@ -7262,7 +7568,7 @@
                 </button>
               </div>
               <div v-if="annualBalanceData" class="attendance__annual-balance">
-                <h5>{{ tr('Balance for', '余额 ·') }} {{ annualBalanceData.userId }}</h5>
+                <h5 data-annual-balance-subject>{{ tr('Balance for', '余额 ·') }} {{ annualBalanceSubjectLabel }}</h5>
                 <div class="attendance__annual-balance-summary">
                   <span>{{ tr('Granted', '已发放') }}: {{ annualBalanceData.summary.grantedMinutes }} {{ tr('min', '分钟') }}</span>
                   <span>{{ tr('Remaining', '剩余') }}: {{ annualBalanceData.summary.remainingMinutes }} {{ tr('min', '分钟') }}</span>
@@ -7325,14 +7631,17 @@
             >
               <div class="attendance__admin-section-header">
                 <h4>{{ tr('Annual leave policy', '年假策略') }}</h4>
-                <button class="attendance__btn" :disabled="annualPolicyLoading" @click="() => loadAnnualPolicy()">
-                  {{ annualPolicyLoading ? tr('Loading...', '加载中...') : tr('Reload policy', '重载策略') }}
-                </button>
+                <div class="attendance__override-header-tools">
+                  <AttendanceAnnualPolicyHelp :tr="tr" />
+                  <button class="attendance__btn" :disabled="annualPolicyLoading" @click="() => loadAnnualPolicy()">
+                    {{ annualPolicyLoading ? tr('Loading...', '加载中...') : tr('Reload policy', '重载策略') }}
+                  </button>
+                </div>
               </div>
               <div class="attendance__admin-grid">
-                <label class="attendance__field">
+                <label class="attendance__field attendance__field--checkbox" for="attendance-annual-policy-enabled">
                   <span>{{ tr('Enabled', '启用') }}</span>
-                  <input type="checkbox" v-model="annualPolicyForm.enabled" />
+                  <input id="attendance-annual-policy-enabled" type="checkbox" v-model="annualPolicyForm.enabled" />
                 </label>
                 <label class="attendance__field" for="attendance-annual-policy-tenure">
                   <span>{{ tr('Tenure mode', '工龄口径') }}</span>
@@ -7347,11 +7656,25 @@
                 </label>
                 <label class="attendance__field" for="attendance-annual-policy-tz">
                   <span>{{ tr('Timezone (IANA)', '时区 (IANA)') }}</span>
-                  <input id="attendance-annual-policy-tz" type="text" v-model="annualPolicyForm.timezone" placeholder="Asia/Shanghai" />
+                  <AttendanceTimezoneSelect
+                    id="attendance-annual-policy-tz"
+                    v-model="annualPolicyForm.timezone"
+                    :options="annualPolicyTimezoneOptions"
+                    :empty-label="tr('Select timezone', '选择时区')"
+                  />
+                  <small class="attendance__field-hint">
+                    {{
+                      tr(
+                        'Saved as an IANA id. It sets annual-leave expiry and the scheduler calendar, not shift time.',
+                        '保存的是 IANA 标识。只用于年假到期和自动发放日历，不改变班次时间。',
+                      )
+                    }}
+                    <template v-if="annualPolicyForm.timezone"> {{ tr('Current', '当前') }}: {{ displayTimezone(annualPolicyForm.timezone) }}</template>
+                  </small>
                 </label>
-                <label class="attendance__field">
+                <label class="attendance__field attendance__field--checkbox" for="attendance-annual-policy-carryover">
                   <span>{{ tr('Carryover', '跨年结转') }}</span>
-                  <input type="checkbox" v-model="annualPolicyForm.carryoverEnabled" />
+                  <input id="attendance-annual-policy-carryover" type="checkbox" v-model="annualPolicyForm.carryoverEnabled" />
                 </label>
               </div>
               <div class="attendance__admin-subsection" data-admin-card="annual-leave-scheduled-trigger">
@@ -7374,7 +7697,7 @@
                   />
                 </label>
               </div>
-              <h5>{{ tr('Tier ladder (cumulative years → days)', '工龄阶梯 (累计工龄 → 天数)') }}</h5>
+              <h5>{{ tr('Tier ladder (years → days)', '工龄阶梯（年数 → 天数）') }}</h5>
               <div class="attendance__table-wrapper">
                 <table class="attendance__table">
                   <thead>
@@ -7406,11 +7729,12 @@
 
             <div
               v-show="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.annualLeaveOperations)"
-              class="attendance__admin-section"
+              class="attendance__admin-section attendance__form-sheet"
               v-bind="adminSectionBinding(ATTENDANCE_ADMIN_SECTION_IDS.annualLeaveOperations)"
             >
               <div class="attendance__admin-section-header">
                 <h4>{{ tr('Annual leave operations', '年假操作') }}</h4>
+                <AttendanceAnnualOpsHelp :tr="tr" />
               </div>
               <p v-if="!annualOpsPolicyEnabled" class="attendance__hint" data-annual-ops-policy-off>
                 {{ tr('The annual leave engine is disabled — accrual is blocked until you enable it in', '年假引擎未启用——发放将被拦截，请先在') }}
@@ -7420,9 +7744,39 @@
               <div class="attendance__admin-subsection" data-annual-ops-card="adjust">
                 <h5>{{ tr('Manual adjustment', '手工调整') }}</h5>
                 <div class="attendance__admin-grid">
-                  <label class="attendance__field"><span>{{ tr('User ID', '用户 ID') }}</span><input v-model="annualAdjustForm.userId" type="text" /></label>
+                  <label class="attendance__field attendance__person-field">
+                    <span>{{ tr('Person', '人员') }}</span>
+                    <input
+                      :value="annualAdjustPersonText"
+                      type="search"
+                      autocomplete="off"
+                      :placeholder="tr('Name or email', '姓名或邮箱')"
+                      data-annual-ops-adjust-person
+                      @input="onAnnualAdjustPersonInput"
+                    />
+                    <ul
+                      v-if="annualAdjustPersonHits.length > 0 || annualAdjustPersonSearchEmpty"
+                      class="attendance__typeahead-menu"
+                      data-annual-ops-adjust-person-menu
+                    >
+                      <li v-for="person in annualAdjustPersonHits" :key="person.id">
+                        <button type="button" @click="chooseAnnualAdjustPerson(person)">
+                          {{ annualAdjustPersonLabel(person) }}
+                        </button>
+                      </li>
+                      <li v-if="annualAdjustPersonSearchEmpty" class="attendance__typeahead-empty" data-attendance-search-empty>
+                        {{ tr('No matches', '搜索不到') }}
+                      </li>
+                    </ul>
+                  </label>
                   <label class="attendance__field"><span>{{ tr('Delta (minutes, ±)', '变动(分钟,±)') }}</span><input v-model.number="annualAdjustForm.deltaMinutes" type="number" /></label>
-                  <label class="attendance__field"><span>{{ tr('Reason', '原因') }}</span><input v-model="annualAdjustForm.reason" type="text" maxlength="500" /></label>
+                  <label class="attendance__field">
+                    <span>{{ tr('Reason', '原因') }}</span>
+                    <input v-model="annualAdjustForm.reason" type="text" maxlength="500" list="annual-adjust-reason-presets" />
+                    <datalist id="annual-adjust-reason-presets">
+                      <option v-for="preset in annualAdjustReasonPresets" :key="preset" :value="preset" />
+                    </datalist>
+                  </label>
                 </div>
                 <div class="attendance__admin-actions">
                   <button class="attendance__btn" @click="() => previewAnnualAdjust()">{{ tr('Preview', '预览') }}</button>
@@ -7450,15 +7804,17 @@
                   <AttendanceUserPickerField
                     v-model="annualBulkAdjustUserPickerValue"
                     :tr="tr"
+                    typeahead
                     :label="tr('Add user', '添加用户')"
                     name="annualBulkAdjustUserPicker"
-                    :help-text="tr('Search and pick a user, then click Add.', '搜索并选择用户，然后点击添加。')"
-                    :search-placeholder="tr('Search users for bulk adjustment', '搜索批量调整用户')"
+                    :help-text="tr('Search by name, then add. The chip shows the name; the request still sends the user id.', '按姓名搜索后添加。标签显示姓名，请求仍提交用户 ID。')"
+                    :search-placeholder="tr('Search by name or email', '按姓名或邮箱搜索')"
                     :full-width="false"
                     input-id="attendance-annual-bulk-adjust-user-picker"
                     endpoint="/api/attendance-admin/users/search"
                     :org-id="orgId"
                     :global-scope="attendanceAdminGlobalUserScope"
+                    @update:display-name="rememberAnnualBulkAdjustLabel"
                   />
                   <div class="attendance__field">
                     <span>&nbsp;</span>
@@ -7472,7 +7828,13 @@
                     </button>
                   </div>
                   <label class="attendance__field"><span>{{ tr('Delta (minutes, ±, shared)', '变动(分钟,±,共享)') }}</span><input v-model.number="annualBulkAdjustForm.deltaMinutes" type="number" data-attendance-annual-bulk-adjust-delta /></label>
-                  <label class="attendance__field"><span>{{ tr('Reason (shared)', '原因(共享)') }}</span><input v-model="annualBulkAdjustForm.reason" type="text" maxlength="500" data-attendance-annual-bulk-adjust-reason /></label>
+                  <label class="attendance__field">
+                    <span>{{ tr('Reason (shared)', '原因(共享)') }}</span>
+                    <input v-model="annualBulkAdjustForm.reason" type="text" maxlength="500" list="annual-bulk-adjust-reason-presets" data-attendance-annual-bulk-adjust-reason />
+                    <datalist id="annual-bulk-adjust-reason-presets">
+                      <option v-for="preset in annualAdjustReasonPresets" :key="preset" :value="preset" />
+                    </datalist>
+                  </label>
                 </div>
                 <div
                   v-if="annualBulkAdjustUserIds.length > 0"
@@ -7485,7 +7847,8 @@
                     class="attendance__scheduler-scope-chip"
                     data-attendance-annual-bulk-adjust-user-chip
                   >
-                    {{ userId }}
+                    <span>{{ annualBulkAdjustUserLabel(userId) }}</span>
+                    <span v-if="annualBulkAdjustUserLabel(userId) !== userId" class="attendance__id-clip">{{ userId }}</span>
                     <button
                       class="attendance__btn attendance__btn--inline"
                       type="button"
@@ -7587,7 +7950,7 @@
                 <h5>{{ tr('Accrual run', '发放') }}</h5>
                 <div class="attendance__admin-grid">
                   <label class="attendance__field"><span>{{ tr('Period (year)', '年度') }}</span><input v-model.number="annualAccrualForm.period" type="number" /></label>
-                  <label class="attendance__field"><span>{{ tr('As-of (optional)', 'as-of(可选)') }}</span><input v-model="annualAccrualForm.asOf" type="date" /></label>
+                  <label class="attendance__field"><span>{{ tr('As-of (optional)', 'as-of(可选)') }}</span><AttendanceLocaleDateInput v-model="annualAccrualForm.asOf" /></label>
                 </div>
                 <p v-if="annualAccrualOffYear" class="attendance__hint" data-annual-ops-accrual-offyear>⚠ {{ tr('Period is not the current or next year — committing requires an extra confirmation.', '年度非当前或次年——提交需要额外确认。') }}</p>
                 <div class="attendance__admin-actions">
@@ -7765,6 +8128,12 @@
                   {{ approvalFlowLoading ? tr('Loading...', '加载中...') : tr('Reload flows', '重载流程') }}
                 </button>
               </div>
+              <p class="attendance__field-hint">
+                {{ tr(
+                  'Before enabling a makeup approval flow, check its organization, request type and approver. Employees in other attendance groups in the same organization can also match it.',
+                  '启用补卡审批流前，请核对组织、申请类型和审批人。同一组织中其他考勤组的同类申请也可能进入该流程。',
+                ) }}
+              </p>
               <div class="attendance__admin-grid">
                 <label class="attendance__field" for="attendance-approval-name">
                   <span>{{ tr('Name', '名称') }}</span>
@@ -8083,11 +8452,11 @@
                     </label>
                     <label class="attendance__field" for="attendance-small-org-member-from">
                       <span>{{ tr('Effective from', '生效开始') }}</span>
-                      <input id="attendance-small-org-member-from" v-model="scheduleGroupMemberForm.effectiveFrom" type="date" />
+                      <AttendanceLocaleDateInput id="attendance-small-org-member-from" v-model="scheduleGroupMemberForm.effectiveFrom" />
                     </label>
                     <label class="attendance__field" for="attendance-small-org-member-to">
                       <span>{{ tr('Effective to', '生效结束') }}</span>
-                      <input id="attendance-small-org-member-to" v-model="scheduleGroupMemberForm.effectiveTo" type="date" />
+                      <AttendanceLocaleDateInput id="attendance-small-org-member-to" v-model="scheduleGroupMemberForm.effectiveTo" />
                     </label>
                   </div>
                   <div class="attendance__admin-actions">
@@ -8170,11 +8539,11 @@
                   </label>
                   <label class="attendance__field" for="attendance-schedule-dispatch-start">
                     <span>{{ tr('Start date', '开始日期') }}</span>
-                    <input id="attendance-schedule-dispatch-start" v-model="scheduleDispatchForm.startDate" type="date" data-attendance-schedule-dispatch-start />
+                    <AttendanceLocaleDateInput id="attendance-schedule-dispatch-start" v-model="scheduleDispatchForm.startDate" data-attendance-schedule-dispatch-start />
                   </label>
                   <label class="attendance__field" for="attendance-schedule-dispatch-end">
                     <span>{{ tr('End date', '结束日期') }}</span>
-                    <input id="attendance-schedule-dispatch-end" v-model="scheduleDispatchForm.endDate" type="date" data-attendance-schedule-dispatch-end />
+                    <AttendanceLocaleDateInput id="attendance-schedule-dispatch-end" v-model="scheduleDispatchForm.endDate" data-attendance-schedule-dispatch-end />
                   </label>
                   <label v-if="multiShiftDayForm.enabled" class="attendance__field" for="attendance-schedule-dispatch-slot">
                     <span>{{ tr('Slot index', '槽位') }}</span>
@@ -8246,6 +8615,10 @@
                             {{ formatStatus(item.requestStatus || 'pending') }}
                           </span>
                           <div class="attendance__field-hint">{{ scheduleDispatchPublishStatusLabel(item.publishStatus) }}</div>
+                          <template v-if="item.requestStatus === 'pending'">
+                            <router-link v-if="centerEnabled" :to="{ name: 'approval-attendance', query: { tab: 'dispatch', requestId: item.requestId } }">{{ tr('Review or withdraw', '查看或撤回调度单') }}</router-link>
+                            <button v-else class="attendance__btn" @click="withdrawDispatch(item.requestId)">{{ tr('Withdraw dispatch', '撤回调度单') }}</button>
+                          </template>
                         </td>
                         <td>{{ scheduleDispatchAssignmentSummary(item) }}</td>
                       </tr>
@@ -8288,7 +8661,7 @@
 
             <div
               v-show="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.comprehensiveHoursPreview)"
-              class="attendance__admin-section"
+              class="attendance__admin-section attendance__form-sheet attendance__ch-preview"
               v-bind="adminSectionBinding(ATTENDANCE_ADMIN_SECTION_IDS.comprehensiveHoursPreview)"
               data-attendance-comprehensive-hours-preview
             >
@@ -8296,29 +8669,15 @@
                 <div>
                   <h4>{{ tr('Comprehensive hours preview', '综合工时预览') }}</h4>
                   <small class="attendance__field-hint">
-                    {{ tr('Read-only cap comparison for explicit users. It does not save policies or block schedule changes.', '面向指定员工的只读工时上限对比，不保存策略，也不会阻断排班变更。') }}
+                    {{ tr(
+                      'Select employees and a period, then run the read-only preview. To enforce daily, weekly or monthly limits when saving a schedule, set the limits in minutes under Shift compliance, select Block on save, then click Save shift compliance.',
+                      '选择员工和统计周期后运行只读预览。要在保存排班时执行日、周或月上限，请在「排班合规」填写对应的分钟数，选择「保存时阻断」，再点击「保存排班合规」。',
+                    ) }}
                   </small>
                 </div>
-                <button
-                  class="attendance__btn"
-                  :disabled="comprehensiveHoursPreviewLoading || !comprehensiveHoursCanPreview"
-                  @click="previewComprehensiveHours"
-                  data-attendance-comprehensive-hours-preview-run
-                >
-                  {{ comprehensiveHoursPreviewLoading ? tr('Previewing...', '预览中...') : tr('Preview comprehensive hours', '预览综合工时') }}
-                </button>
               </div>
 
-              <div class="attendance__admin-meta">
-                <span class="attendance__status-chip" data-attendance-comprehensive-hours-readonly>
-                  {{ comprehensiveHoursPreviewReadOnlyLabel }}
-                </span>
-                <span class="attendance__status-chip">
-                  {{ comprehensiveHoursPreviewPeriodLabel }}
-                </span>
-              </div>
-
-              <div class="attendance__admin-grid">
+              <div class="attendance__admin-grid attendance__admin-grid--thirds">
                 <label class="attendance__field" for="attendance-comprehensive-hours-user-mode">
                   <span>{{ tr('Scope', '范围') }}</span>
                   <select
@@ -8327,41 +8686,39 @@
                     data-attendance-comprehensive-hours-user-mode
                   >
                     <option value="single">{{ tr('Single user', '单个员工') }}</option>
-                    <option value="multiple">{{ tr('User IDs', '多个员工 ID') }}</option>
+                    <option value="multiple">{{ tr('Several employees', '多名员工') }}</option>
                   </select>
-                  <small class="attendance__field-hint">
-                    {{ tr('Preview v1 intentionally requires explicit users; all-users batch remains out of scope.', '预览 v1 必须显式指定员工；全员批量仍不在本次范围。') }}
-                  </small>
                 </label>
-                <label
+                <AttendanceUserPickerField
                   v-if="comprehensiveHoursPreviewForm.userMode === 'single'"
-                  class="attendance__field"
-                  for="attendance-comprehensive-hours-user-id"
-                >
-                  <span>{{ tr('User ID', '员工 ID') }}</span>
-                  <input
-                    id="attendance-comprehensive-hours-user-id"
-                    v-model="comprehensiveHoursPreviewForm.userId"
-                    type="text"
-                    placeholder="user-1"
-                    data-attendance-comprehensive-hours-user-id
-                  />
-                </label>
+                  v-model="comprehensiveHoursPreviewForm.userId"
+                  :tr="tr"
+                  typeahead
+                  :label="tr('Employee name', '员工姓名')"
+                  name="comprehensiveHoursUserId"
+                  input-id="attendance-comprehensive-hours-user-id"
+                  endpoint="/api/attendance-admin/users/search"
+                  :org-id="orgId"
+                  :global-scope="attendanceAdminGlobalUserScope"
+                  :search-placeholder="tr('Type a name', '输入姓名')"
+                  :help-text="tr('Type a name. Matches appear as you type.', '输入姓名，输入时自动匹配。')"
+                  @update:display-name="comprehensiveHoursPreviewUserLabel = $event"
+                />
                 <label
                   v-else
                   class="attendance__field"
                   for="attendance-comprehensive-hours-user-ids"
                 >
-                  <span>{{ tr('User IDs', '员工 ID 列表') }}</span>
+                  <span>{{ tr('Employees', '员工') }}</span>
                   <textarea
                     id="attendance-comprehensive-hours-user-ids"
                     v-model="comprehensiveHoursPreviewForm.userIds"
-                    rows="3"
-                    placeholder="user-1, user-2"
+                    rows="2"
+                    :placeholder="tr('Separate with commas', '用逗号分隔')"
                     data-attendance-comprehensive-hours-user-ids
                   />
                   <small class="attendance__field-hint">
-                    {{ tr('Comma, space, or newline separated. The backend caps preview scope at 100 users.', '可用逗号、空格或换行分隔；后端最多预览 100 人。') }}
+                    {{ tr('Comma or newline. Up to 100.', '逗号或换行，最多 100 人。') }}
                   </small>
                 </label>
                 <label class="attendance__field" for="attendance-comprehensive-hours-metric">
@@ -8374,6 +8731,12 @@
                     <option value="planned">{{ tr('Planned minutes', '计划工时') }}</option>
                     <option value="actual">{{ tr('Actual minutes', '实际工时') }}</option>
                   </select>
+                  <small class="attendance__field-hint">
+                    {{ tr(
+                      'Use planned hours to check the effective schedule. Use actual hours to check the work time recorded in attendance reports.',
+                      '核对生效排班时选「计划工时」，核对考勤报表已记录的工作时间时选「实际工时」。',
+                    ) }}
+                  </small>
                 </label>
                 <label class="attendance__field" for="attendance-comprehensive-hours-cap-hours">
                   <span>{{ tr('Cap hours', '上限小时') }}</span>
@@ -8385,6 +8748,12 @@
                     step="0.5"
                     data-attendance-comprehensive-hours-cap-hours
                   />
+                  <small class="attendance__field-hint">
+                    {{ tr(
+                      'Compare each employee’s total with the cap in minutes shown in the results table. A total that exactly matches that number of minutes is within the cap.',
+                      '以结果表中的分钟上限逐人比较。工时恰好等于该分钟数时为正常。',
+                    ) }}
+                  </small>
                 </label>
                 <label class="attendance__field" for="attendance-comprehensive-hours-enforcement">
                   <span>{{ tr('Policy mode', '策略模式') }}</span>
@@ -8396,29 +8765,6 @@
                     <option value="warn">{{ tr('Warn preview', '预警预览') }}</option>
                     <option value="block">{{ tr('Strict preview', '严格预览') }}</option>
                   </select>
-                  <small class="attendance__field-hint">
-                    {{ tr(
-                      'Mode only changes preview status. It is not persisted. See \'Save-time strong control\' below to enable save blocking.',
-                      '模式只影响预览状态，不会持久化。如需保存时拦截，请使用下方“保存时强管控”。'
-                    ) }}
-                  </small>
-                </label>
-                <label
-                  class="attendance__field attendance__field--checkbox"
-                  data-attendance-comprehensive-hours-save-block-mode
-                >
-                  <input
-                    type="checkbox"
-                    id="attendance-comprehensive-hours-save-block-mode"
-                    v-model="comprehensiveHoursSaveBlockMode"
-                  />
-                  <span>{{ tr('Save-time strong control', '保存时强管控') }}</span>
-                  <small class="attendance__field-hint">
-                    {{ tr(
-                      'When enabled, shift and rotation assignment saves are blocked if the comprehensive-hours preview returns a violation. Preview errors and degraded data never block saves.',
-                      '启用后，若综合工时预览返回违规，将拦截班次和轮班分配保存；预览失败或降级数据不会拦截保存。'
-                    ) }}
-                  </small>
                 </label>
                 <label class="attendance__field" for="attendance-comprehensive-hours-period-type">
                   <span>{{ tr('Period', '周期') }}</span>
@@ -8487,10 +8833,9 @@
                   for="attendance-comprehensive-hours-from"
                 >
                   <span>{{ tr('From', '开始日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-comprehensive-hours-from"
                     v-model="comprehensiveHoursPreviewForm.from"
-                    type="date"
                     data-attendance-comprehensive-hours-from
                   />
                 </label>
@@ -8500,10 +8845,9 @@
                   for="attendance-comprehensive-hours-to"
                 >
                   <span>{{ tr('To', '结束日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-comprehensive-hours-to"
                     v-model="comprehensiveHoursPreviewForm.to"
-                    type="date"
                     data-attendance-comprehensive-hours-to
                   />
                 </label>
@@ -8523,6 +8867,32 @@
                 </label>
               </div>
 
+              <div class="attendance__ch-save-row" data-attendance-comprehensive-hours-save-block-mode>
+                <label class="attendance__field attendance__field--checkbox" for="attendance-comprehensive-hours-save-block-mode">
+                  <input
+                    type="checkbox"
+                    id="attendance-comprehensive-hours-save-block-mode"
+                    v-model="comprehensiveHoursSaveBlockMode"
+                  />
+                  <span>{{ tr('Save-time strong control', '保存时强管控') }}</span>
+                </label>
+                <small class="attendance__field-hint">
+                  {{ tr('Blocks shift and rotation saves on a violation. A failed preview does not block.', '违规时拦截班次和轮班保存。预览失败不拦截。') }}
+                </small>
+              </div>
+
+              <div class="attendance__form-actions">
+                <button
+                  class="attendance__btn attendance__btn--primary"
+                  type="button"
+                  :disabled="comprehensiveHoursPreviewLoading || !comprehensiveHoursCanPreview"
+                  data-attendance-comprehensive-hours-preview-run
+                  @click="previewComprehensiveHours"
+                >
+                  {{ comprehensiveHoursPreviewLoading ? tr('Previewing...', '预览中...') : tr('Preview comprehensive hours', '预览综合工时') }}
+                </button>
+              </div>
+
               <p
                 v-if="comprehensiveHoursPreviewStatus.message"
                 class="attendance__status"
@@ -8532,22 +8902,39 @@
                 {{ comprehensiveHoursPreviewStatus.message }}
               </p>
 
-              <div class="attendance__summary attendance__summary--workbench" data-attendance-comprehensive-hours-aggregate>
-                <div
-                  v-for="item in comprehensiveHoursPreviewAggregateItems"
+              <p
+                v-if="!comprehensiveHoursPreview"
+                class="attendance__ch-empty"
+                data-attendance-comprehensive-hours-empty
+              >
+                {{ tr('Not previewed yet', '尚未预览') }}
+              </p>
+              <div
+                v-else
+                class="attendance__kpi-strip attendance__ch-results"
+                data-attendance-comprehensive-hours-aggregate
+              >
+                <span class="attendance__status-chip" data-attendance-comprehensive-hours-readonly>
+                  {{ comprehensiveHoursPreviewReadOnlyLabel }}
+                </span>
+                <span class="attendance__status-chip">
+                  {{ comprehensiveHoursPreviewPeriodLabel }}
+                </span>
+                <span
+                  v-for="item in comprehensiveHoursPreviewVisibleAggregateItems"
                   :key="item.key"
-                  class="attendance__summary-item"
+                  class="attendance__kpi attendance__kpi--static"
                   :data-attendance-comprehensive-hours-aggregate-item="item.key"
                 >
                   <span>{{ item.label }}</span>
                   <strong>{{ item.value }}</strong>
-                </div>
+                </span>
               </div>
 
-              <div v-if="comprehensiveHoursPreviewRows.length === 0" class="attendance__empty" data-attendance-comprehensive-hours-empty>
-                {{ tr('Run a read-only preview to compare comprehensive-hours caps.', '运行只读预览以对比综合工时上限。') }}
+              <div v-if="comprehensiveHoursPreview && comprehensiveHoursPreviewRows.length === 0" class="attendance__empty">
+                {{ tr('No employee rows in this preview.', '这次预览没有员工结果。') }}
               </div>
-              <div v-else class="attendance__table-wrapper">
+              <div v-else-if="comprehensiveHoursPreviewRows.length > 0" class="attendance__table-wrapper">
                 <table class="attendance__table" data-attendance-comprehensive-hours-rows>
                   <thead>
                     <tr>
@@ -8563,7 +8950,8 @@
                   <tbody>
                     <tr v-for="row in comprehensiveHoursPreviewRows" :key="row.userId">
                       <td>
-                        <strong>{{ row.userId }}</strong>
+                        <strong>{{ comprehensiveHoursRowPrimaryLabel(row.userId) || tr('Employee', '员工') }}</strong>
+                        <span class="attendance__id-clip">{{ row.userId }}</span>
                         <div v-if="row.days !== undefined" class="attendance__field-hint">
                           {{ tr(`${row.workingDays ?? 0}/${row.days ?? 0} working days`, `${row.workingDays ?? 0}/${row.days ?? 0} 个工作日`) }}
                         </div>
@@ -8607,15 +8995,12 @@
                 </label>
                 <label class="attendance__field" for="attendance-rotation-timezone">
                   <span>{{ tr('Timezone', '时区') }}</span>
-                  <select
+                  <AttendanceTimezoneSelect
                     id="attendance-rotation-timezone"
                     name="rotationTimezone"
                     v-model="rotationRuleForm.timezone"
-                  >
-                    <option v-for="option in timezoneOptions" :key="`rotation-${option.value}`" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
+                    :options="rotationRuleTimezoneOptions"
+                  />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ rotationRuleTimezoneLabel }}</small>
                 </label>
                 <label class="attendance__field attendance__field--full" for="attendance-rotation-sequence">
@@ -8834,10 +9219,11 @@
                 <AttendanceUserPickerField
                   v-model="rotationAssignmentForm.userId"
                   :tr="tr"
+                  typeahead
                   :label="tr('User', '用户')"
                   name="rotationUserId"
-                  :help-text="tr('Search by email, name, or user ID, then pick a user for this rotation.', '按邮箱、姓名或用户 ID 搜索，然后为该轮班选择用户。')"
-                  :search-placeholder="tr('Search users for rotation assignment', '搜索轮班分配用户')"
+                  :help-text="tr('Type a name or email. Matches appear as you type.', '输入姓名或邮箱，输入时自动匹配。')"
+                  :search-placeholder="tr('Name or email', '姓名或邮箱')"
                   input-id="attendance-rotation-user"
                   endpoint="/api/attendance-admin/users/search"
                   :org-id="orgId"
@@ -8859,20 +9245,18 @@
                 </label>
                 <label class="attendance__field" for="attendance-rotation-start">
                   <span>{{ tr('Start date', '开始日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-rotation-start"
                     name="rotationStartDate"
                     v-model="rotationAssignmentForm.startDate"
-                    type="date"
                   />
                 </label>
                 <label class="attendance__field" for="attendance-rotation-end">
                   <span>{{ tr('End date', '结束日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-rotation-end"
                     name="rotationEndDate"
                     v-model="rotationAssignmentForm.endDate"
-                    type="date"
                   />
                 </label>
                 <label class="attendance__field attendance__field--checkbox" for="attendance-rotation-active">
@@ -9043,15 +9427,12 @@
                 </label>
                 <label class="attendance__field" for="attendance-shift-timezone">
                   <span>{{ tr('Timezone', '时区') }}</span>
-                  <select
+                  <AttendanceTimezoneSelect
                     id="attendance-shift-timezone"
                     name="shiftTimezone"
                     v-model="shiftForm.timezone"
-                  >
-                    <option v-for="option in timezoneOptions" :key="`shift-${option.value}`" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
+                    :options="shiftTimezoneOptions"
+                  />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ shiftTimezoneLabel }}</small>
                 </label>
                 <AttendanceShiftSegmentsEditor
@@ -9094,14 +9475,12 @@
                     min="0"
                   />
                 </label>
-                <label class="attendance__field attendance__field--full" for="attendance-shift-working-days">
-                  <span>{{ tr('Working days (0-6)', '工作日（0-6）') }}</span>
-                  <input
+                <label class="attendance__field" for="attendance-shift-working-days">
+                  <span>{{ tr('Working days', '工作日') }}</span>
+                  <AttendanceWeekdayChipField
                     id="attendance-shift-working-days"
                     name="shiftWorkingDays"
                     v-model="shiftForm.workingDays"
-                    type="text"
-                    :placeholder="tr('1,2,3,4,5', '1,2,3,4,5')"
                   />
                 </label>
               </div>
@@ -9172,7 +9551,7 @@
                       id="attendance-assignment-publish-status-filter"
                       name="assignmentPublishStatusFilter"
                       v-model="assignmentPublishStatusFilter"
-                      @change="loadAssignments"
+                      @change="loadAssignments()"
                     >
                       <option value="all">{{ tr('All', '全部') }}</option>
                       <option value="draft">{{ tr('Draft', '草稿') }}</option>
@@ -9180,7 +9559,7 @@
                       <option value="published">{{ tr('Published', '已发布') }}</option>
                     </select>
                   </label>
-                  <button class="attendance__btn" :disabled="assignmentLoading" @click="loadAssignments">
+                  <button class="attendance__btn" :disabled="assignmentLoading" @click="loadAssignments()">
                     {{ assignmentLoading ? tr('Loading...', '加载中...') : tr('Reload assignments', '重载分配') }}
                   </button>
                 </div>
@@ -9240,6 +9619,14 @@
                     >
                       {{ item.calendar.label || (item.calendar.isWorkingDay === false ? tr('Rest day', '休息日') : tr('Working day', '工作日')) }}
                     </span>
+                    <small
+                      v-if="shiftAssignmentTimezoneLine(item.date)"
+                      class="attendance__field-hint attendance__shift-assignment-timezone"
+                      data-shift-assignment-timezone
+                      :data-shift-assignment-timezone-state="shiftAssignmentTimezoneLine(item.date)?.state"
+                    >
+                      {{ shiftAssignmentTimezoneLine(item.date)?.label }}
+                    </small>
                   </li>
                 </ol>
                 <small
@@ -9283,20 +9670,18 @@
                 </label>
                 <label class="attendance__field" for="attendance-assignment-start-date">
                   <span>{{ tr('Start date', '开始日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-assignment-start-date"
                     name="assignmentStartDate"
                     v-model="assignmentForm.startDate"
-                    type="date"
                   />
                 </label>
                 <label class="attendance__field" for="attendance-assignment-end-date">
                   <span>{{ tr('End date', '结束日期') }}</span>
-                  <input
+                  <AttendanceLocaleDateInput
                     id="attendance-assignment-end-date"
                     name="assignmentEndDate"
                     v-model="assignmentForm.endDate"
-                    type="date"
                   />
                 </label>
                 <label class="attendance__field attendance__field--checkbox" for="attendance-assignment-active">
@@ -9402,10 +9787,9 @@
                   </label>
                   <label class="attendance__field" for="attendance-temporary-shift-work-date">
                     <span>{{ tr('Work date', '工作日期') }}</span>
-                    <input
+                    <AttendanceLocaleDateInput
                       id="attendance-temporary-shift-work-date"
                       v-model="temporaryAssignmentForm.workDate"
-                      type="date"
                       :min="selectedTemporaryReplacementAssignment?.assignment.startDate"
                       :max="selectedTemporaryReplacementAssignment?.assignment.endDate || undefined"
                     />
@@ -9478,21 +9862,19 @@
                   </label>
                   <label class="attendance__field" for="attendance-bulk-apply-start-date">
                     <span>{{ tr('Start date', '开始日期') }}</span>
-                    <input
+                    <AttendanceLocaleDateInput
                       id="attendance-bulk-apply-start-date"
                       v-model="bulkApplyForm.startDate"
                       name="bulkApplyStartDate"
-                      type="date"
                       data-attendance-bulk-apply-start-date
                     />
                   </label>
                   <label class="attendance__field" for="attendance-bulk-apply-end-date">
                     <span>{{ tr('End date', '结束日期') }}</span>
-                    <input
+                    <AttendanceLocaleDateInput
                       id="attendance-bulk-apply-end-date"
                       v-model="bulkApplyForm.endDate"
                       name="bulkApplyEndDate"
-                      type="date"
                       data-attendance-bulk-apply-end-date
                     />
                   </label>
@@ -9731,6 +10113,7 @@
                     <div class="attendance__admin-subsection-header">
                       <div>
                         <h5>{{ tr('Effective calendar overrides', '有效日历覆盖规则') }}</h5>
+                        <AttendanceHolidayIndexHelp :tr="tr" />
                         <p class="attendance__field-hint">
                           {{ tr('These overrides drive the effective-calendar API and attendance calculation chain. Rest-to-work changes can create auto-absence rows after the auto-absence job runs.', '这些规则会影响有效日历 API 与考勤计算链。休息日改为工作日后，自动缺勤任务运行时可能生成缺勤记录。') }}
                         </p>
@@ -9791,9 +10174,9 @@
                             <tr>
                               <td>
                                 <div class="attendance__inline-fields">
-                                  <input v-model="override.date" class="attendance__table-input" type="date" :aria-label="tr('Single date', '单日')" data-calendar-policy-override-date />
-                                  <input v-model="override.from" class="attendance__table-input" type="date" :aria-label="tr('From date', '开始日期')" data-calendar-policy-override-from />
-                                  <input v-model="override.to" class="attendance__table-input" type="date" :aria-label="tr('To date', '结束日期')" data-calendar-policy-override-to />
+                                  <AttendanceLocaleDateInput v-model="override.date" class="attendance__table-input" :aria-label="tr('Single date', '单日')" data-calendar-policy-override-date />
+                                  <AttendanceLocaleDateInput v-model="override.from" class="attendance__table-input" :aria-label="tr('From date', '开始日期')" data-calendar-policy-override-from />
+                                  <AttendanceLocaleDateInput v-model="override.to" class="attendance__table-input" :aria-label="tr('To date', '结束日期')" data-calendar-policy-override-to />
                                 </div>
                               </td>
                               <td>
@@ -9827,51 +10210,14 @@
                             </tr>
                             <tr class="attendance__table-row--meta">
                               <td colspan="6">
-                                <div class="attendance__override-filters">
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Attendance groups', '考勤组') }}</span>
-                                    <input v-model="override.attendanceGroups" type="text" placeholder="单休办公,白班" data-calendar-policy-override-attendance-groups />
-                                    <small v-if="attendanceGroupOptions.length" class="attendance__field-hint">
-                                      {{ tr('Known groups', '已知分组') }}: {{ attendanceGroupOptions.join(', ') }}
-                                    </small>
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Roles', '角色') }}</span>
-                                    <input v-model="override.roles" type="text" placeholder="attendance_admin,班组长" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Role tags', '角色标签') }}</span>
-                                    <input v-model="override.roleTags" type="text" placeholder="attendance_admin,班组长" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('User IDs', '用户ID') }}</span>
-                                    <input v-model="override.userIds" type="text" placeholder="uuid1,uuid2" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('User names', '用户名') }}</span>
-                                    <input v-model="override.userNames" type="text" placeholder="张三,李四" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Exclude user IDs', '排除用户ID') }}</span>
-                                    <input v-model="override.excludeUserIds" type="text" placeholder="uuid3" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Exclude user names', '排除用户名') }}</span>
-                                    <input v-model="override.excludeUserNames" type="text" placeholder="王五" />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Day index start', '节假日序号起始') }}</span>
-                                    <input v-model.number="override.dayIndexStart" type="number" min="1" data-calendar-policy-override-day-index-start />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Day index end', '节假日序号结束') }}</span>
-                                    <input v-model.number="override.dayIndexEnd" type="number" min="1" data-calendar-policy-override-day-index-end />
-                                  </label>
-                                  <label class="attendance__override-field">
-                                    <span>{{ tr('Day index list', '节假日序号列表') }}</span>
-                                    <input v-model="override.dayIndexList" type="text" placeholder="1,2,3" />
-                                  </label>
-                                </div>
+                                <AttendanceOverrideAudienceFields
+                                  :override="override"
+                                  :group-options="attendanceGroupOptions"
+                                  :role-options="audienceRoleOptions"
+                                  :tr="tr"
+                                  :search-user-names="searchAudienceUserNames"
+                                  mark-calendar-policy
+                                />
                               </td>
                             </tr>
                           </template>
@@ -10227,11 +10573,27 @@
 </template>
 
 <script setup lang="ts">
-import { ArrowLeft } from '@element-plus/icons-vue'
+import { copyText } from '../utils/clipboard'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { getAuthPrincipalKey } from '../composables/authPrincipal'
+import { useFeatureFlags } from '../stores/featureFlags'
+import AttendanceCancelRoundPanel from './attendance/AttendanceCancelRoundPanel.vue'
+import AttendanceCancelRoundApproverPanel from './attendance/AttendanceCancelRoundApproverPanel.vue'
+import { canDecideCancelRoundWith } from '../approvals/cancelRound'
+import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
+import { parseWithdrawalSnapshot } from './approval/attendanceRequestWithdrawal'
+import { createAttendanceOperationSender } from './attendance/attendanceOperation'
+import { createAttendanceSchedulingOperations } from './attendance/attendanceSchedulingOperations'
+import { randomUuid } from '../utils/uuid'
+import {
+  ATTENDANCE_RECORD_REQUEST_PREFILL_KEY,
+  formatRecordRequestTime,
+  readAttendanceRecordRequestPrefill,
+  type AttendanceRecordRequestPrefill,
+} from './attendance/attendanceRecordRequestPrefill'
 import { formatCalendarDate } from './attendance/dateOnlyFormat'
-import { isAttendanceReportDateRangeValid } from './attendance/attendanceReportDateRange'
+import { attendanceReportDateRangeError, isAttendanceReportDateRangeValid } from './attendance/attendanceReportDateRange'
 import AttendanceAdminRail from './attendance/AttendanceAdminRail.vue'
 import AttendanceAdminTaskHome from './attendance/AttendanceAdminTaskHome.vue'
 import { isAttendanceAdminEndpointUnavailable } from './attendance/attendanceAdminEndpointCompatibility'
@@ -10240,9 +10602,6 @@ import AttendanceShiftFlexPolicyEditor from './attendance/AttendanceShiftFlexPol
 import AttendanceSetupReadiness from './attendance/AttendanceSetupReadiness.vue'
 // W5-1 (Wave 5 explainability design-lock, RATIFIED §6/§9 W5-1): dual-face decision-trace wiring.
 import AttendanceDecisionTrace from './attendance/AttendanceDecisionTrace.vue'
-import AttendanceCancelRoundPanel from './attendance/AttendanceCancelRoundPanel.vue'
-import AttendanceCancelRoundApproverPanel from './attendance/AttendanceCancelRoundApproverPanel.vue'
-import { canDecideCancelRoundWith } from '../approvals/cancelRound'
 import {
   ATTENDANCE_DECISION_TRACE_CATEGORIES,
   attendanceTraceCategoryLabel,
@@ -10261,6 +10620,13 @@ import AttendanceSetupTemplatePrefillDialog from './attendance/AttendanceSetupTe
 // A1 「提示与实际状态」: honest status for options that are stored but not enforced / org switches that also need
 // an ops env gate. Pure modules + one display component; no behaviour change (see the module headers).
 import AttendanceScheduledFeatureStatus from './attendance/AttendanceScheduledFeatureStatus.vue'
+import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicyPanel.vue'
+import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
+import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
+import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
+import AttendanceBusinessTripRequestCard from './attendance/AttendanceBusinessTripRequestCard.vue'
+import AttendanceRequestTimezoneFields from './attendance/AttendanceRequestTimezoneFields.vue'
+import { useAttendanceRequestTimezone } from './attendance/useAttendanceRequestTimezone'
 import {
   attendanceApprovalOptionCopy,
   withApprovalOptionSaveNotice,
@@ -10290,6 +10656,8 @@ import {
   type AttendanceShiftSegmentCapabilities,
   type AttendanceShiftSegmentDraft,
 } from './attendance/attendanceShiftSegments'
+import { useAttendanceGroupFixedSchedule } from './attendance/useAttendanceGroupFixedSchedule'
+import AttendanceGroupFixedScheduleConfig from './attendance/AttendanceGroupFixedScheduleConfig.vue'
 import { attendanceSetupPrefillPending } from './attendance/attendanceSetupPrefillLeaveGuard'
 import {
   buildAttendanceSetupTemplatePrefillPlan,
@@ -10324,11 +10692,28 @@ import AttendanceEmployeeShiftSwapRequestCard from './attendance/AttendanceEmplo
 import AttendanceEmployeeQuickActionIconsField from './attendance/AttendanceEmployeeQuickActionIconsField.vue'
 import { resolveMakeupCardPrefill } from './attendance/makeupRequestCardPrefill'
 import {
+  alignDefaultHistoryRangeToRuleToday,
+  buildHeroTodayTimeline,
+  resolveDedicatedRequestWorkDate,
+  selectTodayAttendanceRecord,
+  canReuseAttendanceHistoryForToday,
+  type AttendanceHistoryScope,
+} from './attendance/attendanceTodayWorkbench'
+import {
   DEFAULT_EMPLOYEE_QUICK_ACTION_ICONS,
   resolveEmployeeQuickActionIcons,
   type EmployeeQuickActionIcons,
 } from './attendance/attendanceEmployeeWorkspaceCommonIcons'
 import { useAttendanceAdminConfig } from './attendance/useAttendanceAdminConfig'
+import {
+  attendanceDefaultRuleTimezoneStatus,
+  classifyAttendanceDefaultRule,
+  isAttendanceDefaultRulePlaceholderTimezone,
+  resolveAttendanceDefaultRuleTimezonePrefill,
+  type AttendanceDefaultRuleState,
+} from './attendance/attendanceDefaultRuleSource'
+import { formatTimezoneOffsetLabel, formatTimezoneOptionLabel, isAttendanceInternalTimezone } from './attendance/attendanceTimezones'
+import { resolveTargetRequestInstant } from './attendance/attendanceTimezoneTarget'
 import { resolveAttendanceOverviewAttention } from './attendance/attendanceOverviewPriority'
 import {
   buildCalendarPolicyOverrideDiagnostics,
@@ -10363,6 +10748,7 @@ import {
 import {
   IMPORT_TEMPLATE_DEFAULT_SELECTED_KEYS,
   allSelectableImportFieldKeys,
+  buildCanonicalAttendanceImportTemplateCsv,
   buildImportColumnFormatRows,
   buildTemplateExampleRow,
   buildTemplateHeaderFromSelection,
@@ -10465,6 +10851,29 @@ import { useLocale } from '../composables/useLocale'
 import { useAuth } from '../composables/useAuth'
 import { useSessionOrg } from '../composables/useSessionOrg'
 import AttendanceSessionOrgSwitcher from './attendance/AttendanceSessionOrgSwitcher.vue'
+import AttendanceLocaleTimeInput from './attendance/AttendanceLocaleTimeInput.vue'
+import AttendanceLocaleDateInput from './attendance/AttendanceLocaleDateInput.vue'
+import AttendanceTimezoneSelect from './attendance/AttendanceTimezoneSelect.vue'
+import {
+  RECORD_REPORT_PINNED_COLUMN_CODES,
+  loadRecordReportColumnPrefs,
+  resetRecordReportColumns,
+  resolveVisibleRecordReportCodes,
+  saveRecordReportColumnPrefs,
+  showAllRecordReportColumns,
+  toggleRecordReportColumn,
+  type RecordReportColumnPrefs,
+} from './attendance/recordReportColumnVisibility'
+import AttendanceWeekdayChipField from './attendance/AttendanceWeekdayChipField.vue'
+import { readAttendanceWorkingDays } from './attendance/attendanceWorkingDays'
+import AttendanceHolidayIndexHelp from './attendance/AttendanceHolidayIndexHelp.vue'
+import AttendanceAnnualPolicyHelp from './attendance/AttendanceAnnualPolicyHelp.vue'
+import AttendancePayrollTemplateHelp from './attendance/AttendancePayrollTemplateHelp.vue'
+import AttendancePayrollCycleHelp from './attendance/AttendancePayrollCycleHelp.vue'
+import AttendanceAnnualOpsHelp from './attendance/AttendanceAnnualOpsHelp.vue'
+import AttendanceAdminGuide from './attendance/AttendanceAdminGuide.vue'
+import AttendanceOverrideAudienceFields from './attendance/AttendanceOverrideAudienceFields.vue'
+import { formatAnnualBalanceSubject } from './attendance/annualBalanceSubject'
 
 import { getCalendarVisibleRange } from '../composables/useCalendarDays'
 import {
@@ -10503,13 +10912,24 @@ import {
   type AttendanceLeaveQuickFillShiftWindow,
 } from './attendance/halfDayLeaveHelper'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './attendance/rulesMeContract'
-import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
+import {
+  attendanceRequestDecisionTimes,
+  formatAttendanceDecisionInstant,
+  type AttendanceRequestDecisionKind,
+} from './attendance/attendanceRequestDecisionTime'
 import { shouldRevealOverviewRequestTools } from './attendance/attendanceOverviewRequestReveal'
 import { usePlugins } from '../composables/usePlugins'
 import { apiFetch as sendApiFetch } from '../utils/api'
+import { permissionUserPayloadUnavailable } from './adminPermissionGrantDisplay'
+import { readAttendanceLegacyPermissionPayload } from './attendance/readAttendanceLegacyPermissionPayload'
+import {
+  ATTENDANCE_PROVISION_ROLES,
+  ATTENDANCE_PROVISION_ROLE_PERMISSIONS,
+  type AttendanceProvisionRole,
+} from './attendance/attendanceProvisionRolePermissions'
 import { provideAttendanceSessionGuard } from '../composables/useAttendanceSessionGuard'
 import { readErrorMessage } from '../utils/error'
-import { buildTimezoneOptions, formatTimezoneLabel } from '../utils/timezones'
+import { buildTimezoneOptions } from '../utils/timezones'
 import {
   formatAttendanceClockTime,
   formatAttendanceDateKey,
@@ -10517,10 +10937,26 @@ import {
   formatAttendanceWeekday,
   normalizeAttendanceTimeZone,
 } from './attendance/attendanceDateTimePresentation'
+import { buildAttendanceReportCalendarRange, type AttendanceReportRangePreset } from './attendance/attendanceReportCalendar'
+import {
+  applyAdminPageContentSearch,
+  clearAdminPageContentSearch,
+} from './attendance/adminPageContentSearch'
+import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
+import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
+import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
+import {
+  attendanceDayTimezoneLabel,
+  attendanceShiftVsDayTimezoneLabel,
+  formatAttendanceEndpointZoneLabel,
+  formatAttendanceZoneLabel,
+  parseAttendanceDayTimeContext,
+  sameAttendanceTimezone,
+  type AttendanceDayTimeContext,
+} from './attendance/attendanceDayTimeContext'
 
 type AttendancePageMode = 'overview' | 'reports' | 'admin'
-type ProvisionRole = 'employee' | 'approver' | 'admin'
-type AttendanceReportRangePreset = 'this-week' | 'this-month' | 'last-month' | 'this-quarter'
+type ProvisionRole = AttendanceProvisionRole
 const ATTENDANCE_OVERVIEW_SECTION_IDS = {
   requests: 'attendance-overview-requests',
   anomalies: 'attendance-overview-anomalies',
@@ -10676,7 +11112,8 @@ interface AttendanceSummary {
 }
 
 interface AttendanceRecord {
-  id: string
+  id: string | null
+  overtime_only?: boolean
   work_date: string
   user_id?: string
   user_name?: string | null
@@ -10693,7 +11130,14 @@ interface AttendanceRecord {
   late_minutes: number
   early_leave_minutes: number
   status: string
-  is_workday?: boolean
+  is_workday?: boolean | null
+  latestManualResultEditId?: string | null
+  approvedPunchCorrections?: Array<{
+    requestId: string
+    requestType: 'missed_check_in' | 'missed_check_out' | 'time_correction'
+    requestedInAt: string | null
+    requestedOutAt: string | null
+  }>
   meta?: Record<string, any>
   report_values?: Record<string, unknown>
   reportValues?: Record<string, unknown>
@@ -10863,6 +11307,10 @@ interface AttendanceRequest {
   reason?: string | null
   status: string
   metadata?: Record<string, any>
+  // Raw row column (the list API spreads the row): the last terminal transition's instant. The
+  // decision time shown in the list comes from attendanceRequestDecisionTimes(), which prefers
+  // metadata.resolution.resolvedAt because cancelling overwrites this column.
+  resolved_at?: string | null
   // Navigability audit fix 2: the backend's `mapAttendanceRequestRow` spreads the raw
   // `attendance_requests` row (`{ ...row }`) before shaping the response, so `user_id` has always
   // been present on the wire — just not previously declared here. Used to decide row-level
@@ -10967,6 +11415,7 @@ type AttendanceSelfServiceActionKey =
   | 'request-report'
 
 interface AttendanceSelfServiceRequestFollowup {
+  requestId?: string
   title: string
   detail: string
   status: string | null
@@ -11308,6 +11757,8 @@ interface AttendanceRule {
   roundingMinutes: number
   workingDays: number[]
   isDefault?: boolean
+  severeLateThresholdMinutes?: number
+  absenceLateThresholdMinutes?: number
 }
 
 interface AttendanceRuleSet {
@@ -12079,23 +12530,88 @@ const refreshingAfterPunch = computed(() => refreshingAfterPunchCount.value > 0)
 
 // UI-P0′ hero punch card (attendance-ui-p0-hero-punch design-lock): live
 // clock, display-only — punch handlers/copy/classes above are untouched.
-const heroClockNow = ref(new Date())
+const serverClock = createAttendanceServerClock()
+const heroClockNow = ref<Date | null>(null)
 let heroClockTimer: ReturnType<typeof setInterval> | null = null
+let serverClockTimer: ReturnType<typeof setInterval> | null = null
+function updateHeroClock(): void {
+  heroClockNow.value = attendanceSessionGuard.isCurrent() && !document.hidden
+    ? serverClock.now(performance.now()) : null
+  const boundary = currentTimeContext.value?.nextEffectiveBoundary
+  if (boundary && heroClockNow.value && heroClockNow.value.getTime() >= Date.parse(boundary)
+    && !selfRulesLoading.value && showOverview.value && attendancePluginActive.value
+    && attendanceSessionGuard.isCurrent()) void loadSelfAttendanceRules(true)
+}
+function recoverServerClock(): void {
+  invalidateServerClock()
+  if (showOverview.value && attendancePluginActive.value && !document.hidden
+    && attendanceSessionGuard.isCurrent()) void loadSelfAttendanceRules()
+}
+function onClockVisibility(): void {
+  if (document.hidden) invalidateServerClock()
+  else recoverServerClock()
+}
+function onClockPageShow(event: PageTransitionEvent): void {
+  if (event.persisted) recoverServerClock()
+}
 onMounted(() => {
-  heroClockTimer = setInterval(() => { heroClockNow.value = new Date() }, 1000)
+  heroClockTimer = setInterval(updateHeroClock, 1000)
+  serverClockTimer = setInterval(() => {
+    if (showOverview.value && attendancePluginActive.value && !document.hidden
+      && attendanceSessionGuard.isCurrent()) void loadSelfAttendanceRules(true)
+  }, ATTENDANCE_CLOCK_RESAMPLE_MS)
+  document.addEventListener('visibilitychange', onClockVisibility)
+  window.addEventListener('pageshow', onClockPageShow)
 })
 onUnmounted(() => {
   if (heroClockTimer) clearInterval(heroClockTimer)
+  if (serverClockTimer) clearInterval(serverClockTimer)
+  document.removeEventListener('visibilitychange', onClockVisibility)
+  window.removeEventListener('pageshow', onClockPageShow)
+  invalidateServerClock()
+})
+// Issue #7080: a foreground rules/me read clears the snapshot and clock before
+// it starts, and the corrective asOf leg clears it between legs. While such a
+// read is in flight with nothing published yet, the overview shows a loading
+// state instead of the 「不可用」 copy. Background resamples keep their snapshot,
+// so an expired value during a background read still reads as unavailable, and
+// a failed read (selfRulesLoading released) falls back to the unavailable copy
+// plus the readable reason in the rules card. After a failure, background
+// resamples keep that unavailable state (a persistent 422 such as #6395 must not
+// flip back to loading every minute) until a foreground read starts again.
+const heroClockLoading = computed(() =>
+  selfRulesLoading.value && !selfRulesSnapshot.value && !selfRulesFailedSinceForeground.value)
+const heroClockLoadingText = computed(() => tr('Loading attendance info…', '正在加载考勤信息…'))
+const heroClockTimezone = computed(() => {
+  const zone = resolvedAttendanceTimezone.value
+  const context = currentTimeContext.value
+  if (!zone || !context) {
+    return heroClockLoading.value ? heroClockLoadingText.value : tr('Attendance timezone unavailable', '考勤时区不可用')
+  }
+  const sources = {
+    system_default: tr('System default', '系统默认'),
+    trip: tr('Approved business trip', '已批准出差'),
+    employee_override: tr('Employee configuration', '员工配置'),
+    calculation_group: tr('Attendance group', '考勤组'),
+  }
+  const shown = heroClockNow.value
+  const at = shown && Number.isFinite(shown.getTime()) ? shown : new Date()
+  const zoneLabel = formatTimezoneOptionLabel(zone, at, isZh.value ? 'zh' : 'en')
+  const label = tr(`Attendance timezone: ${zoneLabel}`, `考勤时区：${zoneLabel}`) + ' · ' + sources[context.timezoneSource]
+  const boundary = context.nextEffectiveBoundary ? formatAttendanceDateTime(context.nextEffectiveBoundary, isZh.value ? 'zh-CN' : 'en-US', zone) : null
+  return boundary ? label + ' · ' + tr(`Refresh at ${boundary}`, `生效边界：${boundary}`) : label
 })
 const heroClockTime = computed(() => {
-  return formatAttendanceClockTime(heroClockNow.value, resolvedAttendanceTimezone.value, true) ?? '--:--:--'
+  return formatAttendanceClockTime(heroClockNow.value, resolvedAttendanceTimezone.value, true)
+    ?? (heroClockLoading.value ? '--:--:--' : tr('Server time unavailable', '服务器时间不可用'))
 })
 const heroClockDate = computed(() => {
   const now = heroClockNow.value
   const weekdayLocale = isZh.value ? 'zh-CN' : 'en-US'
   const dateKey = formatAttendanceDateKey(now, resolvedAttendanceTimezone.value)
   const weekday = formatAttendanceWeekday(now, weekdayLocale, resolvedAttendanceTimezone.value)
-  return dateKey && weekday ? `${dateKey} · ${weekday}` : '--'
+  if (dateKey && weekday) return `${dateKey} · ${weekday}`
+  return heroClockLoading.value ? heroClockLoadingText.value : tr('Server date unavailable', '服务器日期不可用')
 })
 // Punch outcome clarity (frontend-only, 2026-07-05 design-lock, G2): inline
 // outdoor-punch note retry state. See
@@ -12186,6 +12702,7 @@ const statusMeta = ref<AttendanceStatusMeta | null>(null)
 const statusSource = ref<'punch' | null>(null)
 const punchFailureActive = computed(() => statusKind.value === 'error' && statusSource.value === 'punch')
 const calendarMonth = ref(new Date())
+const overviewCalendarUsesHistoryRange = ref(false)
 const pluginsLoaded = ref(false)
 const exporting = ref(false)
 const exportingXlsx = ref(false)
@@ -12266,6 +12783,7 @@ const ruleLoading = ref(false)
 const shiftLoading = ref(false)
 const shiftSaving = ref(false)
 const assignmentLoading = ref(false)
+let assignmentLoadGeneration = 0
 const assignmentSaving = ref(false)
 const temporaryAssignmentSaving = ref(false)
 const holidayLoading = ref(false)
@@ -12291,10 +12809,6 @@ let attendanceGroupLoadGeneration = 0
 const attendanceGroupSaving = ref(false)
 const attendanceGroupMemberLoading = ref(false)
 const attendanceGroupMemberSaving = ref(false)
-const attendanceGroupFixedSchedulePreviewLoading = ref(false)
-const attendanceGroupFixedScheduleApplyLoading = ref(false)
-const attendanceGroupFixedScheduleRebuildLoading = ref(false)
-const attendanceGroupFixedScheduleClearLoading = ref(false)
 const payrollTemplateLoading = ref(false)
 const payrollTemplateSaving = ref(false)
 const payrollSummaryFieldOptionsLoading = ref(false)
@@ -12370,17 +12884,69 @@ watch(() => schedulerScopeForm.subjectType, () => {
   if (schedulerScopeFormHydrating) return
   schedulerScopeForm.subjectRef = ''
 })
-const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-const timezoneOptions = computed(() =>
-  buildTimezoneOptions([defaultTimezone, 'UTC', 'Asia/Shanghai', 'America/Los_Angeles', 'America/New_York'])
-)
+function resolveBrowserTimezone(): string {
+  try {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim() || ''
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format()
+    return timezone
+  } catch {
+    return 'UTC'
+  }
+}
+const defaultTimezone = resolveBrowserTimezone()
+const browserPlaceTimezone = isAttendanceDefaultRulePlaceholderTimezone(defaultTimezone) ? '' : defaultTimezone
+function attendanceTimezoneOptions(savedValue?: string | null) {
+  const normalizedSaved = savedValue?.trim() ?? ''
+  let preferredSaved = ''
+  if (isAttendanceInternalTimezone(normalizedSaved)) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: normalizedSaved }).format()
+      preferredSaved = normalizedSaved
+    } catch {
+      // Invalid model text remains untouched instead of being formatted as an option.
+    }
+  }
+  return buildTimezoneOptions(
+    [preferredSaved, defaultTimezone, 'UTC', 'Asia/Shanghai', 'America/Los_Angeles', 'America/New_York'],
+    new Date(),
+    isZh.value ? 'zh' : 'en',
+  ).filter((option) => !isAttendanceInternalTimezone(option.value) || option.value === normalizedSaved)
+    .map((option) => ({
+      ...option,
+      label: formatTimezoneOptionLabel(option.value, new Date(), isZh.value ? 'zh' : 'en'),
+    }))
+}
+const setupTemplateTimezoneOptions = computed(() => attendanceTimezoneOptions(setupTemplateDialog.value?.timezoneChoice))
+const reportDigestTimezoneOptions = computed(() => attendanceTimezoneOptions(reportDigestPolicyForm.timezone))
+const makeupPunchTimezoneOptions = computed(() => attendanceTimezoneOptions(makeupPunchPolicyForm.timezone))
+const holidaySyncTimezoneOptions = computed(() => attendanceTimezoneOptions(settingsForm.holidaySyncAutoTimezone))
+const ruleBuilderTimezoneOptions = computed(() => attendanceTimezoneOptions(ruleBuilderTimezone.value))
+const importTimezoneOptions = computed(() => attendanceTimezoneOptions(importForm.timezone))
+const importGroupTimezoneOptions = computed(() => attendanceTimezoneOptions(importGroupTimezone.value))
+const annualPolicyTimezoneOptions = computed(() => attendanceTimezoneOptions(annualPolicyForm.timezone))
+const defaultRuleTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  ruleSavedState.value?.source === 'stored' ? ruleSavedState.value.timezone : null,
+))
+const rotationRuleTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  rotationRules.value.find((rule) => rule.id === rotationRuleEditingId.value)?.timezone,
+))
+const shiftTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  shifts.value.find((shift) => shift.id === shiftEditingId.value)?.timezone,
+))
+const attendanceGroupTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  attendanceGroups.value.find((group) => group.id === attendanceGroupEditingId.value)?.timezone,
+))
+const payrollTemplateTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  payrollTemplates.value.find((template) => template.id === payrollTemplateEditingId.value)?.timezone,
+))
 function selfServiceRuleTimezone(): string | null {
-  return normalizeAttendanceTimeZone(
-    String(selfRulesData.value?.runtimeRule?.timezone ?? '').trim(),
-  )
+  const instant = heroClockNow.value ? serverClock.now(performance.now()) : null
+  return !document.hidden && attendanceSessionGuard.isCurrent()
+    ? currentAttendanceTimezone(currentTimeContext.value, instant) : null
 }
 const reportRecordTimezoneValues = computed(() => Array.from(new Set(
   records.value
+    .filter(record => !record.overtime_only)
     .map(record => String(record.workday_context?.timezone ?? '').trim()),
 )))
 const reportRecordTimezones = computed(() => Array.from(new Set(
@@ -12412,7 +12978,9 @@ const overviewTimezoneLabel = computed(() => {
     ? displayTimezone(resolvedAttendanceTimezone.value)
     : showReports.value
       ? tr('Report record timezone unavailable', '报告记录时区不可用')
-      : tr('Rule timezone unavailable', '规则时区不可用')
+      : heroClockLoading.value
+        ? heroClockLoadingText.value
+        : tr('Rule timezone unavailable', '规则时区不可用')
 })
 const overviewRefreshTimezoneContextHint = computed(() =>
   `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -12420,8 +12988,12 @@ const overviewRefreshTimezoneContextHint = computed(() =>
 const calendarTimezoneContextHint = computed(() =>
   `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
+const requestTimezoneFieldLabel = computed(() => {
+  const target = requestTimezone.target.value
+  return target ? formatAttendanceZoneLabel(target.timezone, target.workDate, isZh.value) : ''
+})
 const requestTimezoneContextHint = computed(() =>
-  `${tr('Request timezone context', '申请时区上下文')}: ${overviewTimezoneLabel.value}`
+  `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezoneFieldLabel.value || tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
 const summaryTimezoneContextHint = computed(() =>
   `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -12451,7 +13023,17 @@ const recordsTimezoneContextHint = computed(() =>
   `${tr('Records timezone context', '记录时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const holidaySyncAutoTimezoneLabel = computed(() => displayTimezone(settingsForm.holidaySyncAutoTimezone))
-const ruleTimezoneLabel = computed(() => displayTimezone(ruleForm.timezone))
+// What the server holds for the default rule, not the zone currently picked in the form.
+const ruleSavedState = ref<AttendanceDefaultRuleState | null>(null)
+const rulePrefillTimezone = ref('')
+const ruleLoadFailed = ref(false)
+const ruleTimezoneStatus = computed(() => attendanceDefaultRuleTimezoneStatus(
+  ruleSavedState.value,
+  ruleLoadFailed.value,
+  displayTimezone,
+  tr,
+  rulePrefillTimezone.value,
+))
 const attendanceGroupTimezoneLabel = computed(() => displayTimezone(attendanceGroupForm.timezone))
 const importTimezoneLabel = computed(() => displayTimezone(importForm.timezone))
 const importGroupTimezoneLabel = computed(() =>
@@ -12510,10 +13092,20 @@ const payrollCycleValidationHint = computed(() => {
 const rotationRuleTimezoneLabel = computed(() => displayTimezone(rotationRuleForm.timezone))
 const shiftTimezoneLabel = computed(() => displayTimezone(shiftForm.timezone))
 
-const provisionRolePermissions: Record<ProvisionRole, string[]> = {
-  employee: ['attendance:read', 'attendance:write'],
-  approver: ['attendance:read', 'attendance:approve'],
-  admin: ['attendance:read', 'attendance:write', 'attendance:approve', 'attendance:admin'],
+const attendanceProvisionRoles = ATTENDANCE_PROVISION_ROLES
+const provisionRolePermissions = ATTENDANCE_PROVISION_ROLE_PERMISSIONS
+
+function provisionRoleOptionLabel(role: ProvisionRole): string {
+  switch (role) {
+    case 'employee':
+      return tr('employee', '员工')
+    case 'approver':
+      return tr('approver', '审批人')
+    case 'importer':
+      return tr('importer', '导入员')
+    case 'admin':
+      return tr('admin', '管理员')
+  }
 }
 
 const shifts = ref<AttendanceShift[]>([])
@@ -12526,6 +13118,7 @@ const holidays = ref<AttendanceHoliday[]>([])
 // expose source + layer chain + overlays without polluting the admin CRUD
 // payload. Mixing them would break edit/delete (admin edits raw rows by id).
 const calendarEffectiveChips = ref<CalendarEffectiveChip[]>([])
+const calendarDayTimeContexts = ref(new Map<string, AttendanceDayTimeContext | null>())
 const currentUserId = ref<string | null>(null)
 // PR2 review fix (Codex Blocking #1): `committedCalendarUserId` is the userId
 // the overview is currently rendered against. It is set ONLY by refreshAll()
@@ -12542,24 +13135,29 @@ let calendarEffectiveCacheKey: string | null = null
 // counter advanced (rapid month/user switches) so older responses can never
 // overwrite newer chip data.
 let calendarEffectiveLoadVersion = 0
+const calendarTimezoneError = ref<string | null>(null)
 const auth = useAuth()
 const attendanceSessionGuard = provideAttendanceSessionGuard(
   String(typeof auth.buildAuthHeaders === 'function' ? auth.buildAuthHeaders()['x-tenant-id'] || '' : ''),
 )
 const attendanceSessionStale = attendanceSessionGuard.stale
 const apiFetch = attendanceSessionGuard.wrapFetch(sendApiFetch)
+const { hasFeature } = useFeatureFlags()
+const centerEnabled = computed(() => hasFeature('attendanceApprovalCenter'))
+const cancelRoundApproverVisible = computed(() => (
+  typeof auth.getAccessSnapshot === 'function' && canDecideCancelRoundWith(auth.getAccessSnapshot())
+))
+// Only viewers who can decide attendance requests are told why their own pending request has no
+// approve/reject actions.
+const attendanceDeciderVisible = cancelRoundApproverVisible
+// The deep-linked request id whose row the approver list brought into view (P-11 (a): a cancel round's todo
+// item links here). That row is where this viewer decides, so the deep-link section scroll leaves it in view.
+const cancelRoundApproverLandedFor = ref('')
+const schedulingOperations = createAttendanceSchedulingOperations(apiFetch)
 function reloadAttendanceSession() { window.location.reload() }
 const attendanceAdminGlobalUserScope = computed(() => (
   typeof auth.getAccessSnapshot === 'function' && auth.getAccessSnapshot().isAdmin
 ))
-// 请假撤销 —— 考勤侧「待我审批的撤销」列表(owner 2026-09-29 16:5x 「Attendance-side list」): shown to the
-// holders of the grant its route checks, through the same display predicate the approval surfaces use.
-const cancelRoundApproverVisible = computed(() => (
-  typeof auth.getAccessSnapshot === 'function' && canDecideCancelRoundWith(auth.getAccessSnapshot())
-))
-// The deep-linked request id whose row the approver list brought into view (P-11 (a): a cancel round's todo
-// item links here). That row is where this viewer decides, so the deep-link section scroll leaves it in view.
-const cancelRoundApproverLandedFor = ref('')
 // Navigability audit fix 4: `useRouter()` resolves via Vue's provide/inject up to the app root
 // regardless of whether THIS component is the routed match — always available when the real app
 // mounts AttendanceView anywhere under its router-installed tree. Only `undefined` in isolated
@@ -12579,6 +13177,30 @@ const requestReportTypeFilter = ref('all')
 const recordStatusFilter = ref('all')
 const reportsUnavailable = ref(false)
 const loadedReportsQueryKey = ref('')
+const reportsPartialDataStale = ref(false)
+let reportsInputVersion = 0
+let reportsBatchVersion = 0
+let reportsLocalVersion = 0
+let summaryLoadVersion = 0
+let requestReportLoadVersion = 0
+type ReportsBatch = { version: number; localVersion: number; queryKey: string }
+
+function isCurrentReportsBatch(batch: ReportsBatch): boolean {
+  return batch.version === reportsBatchVersion && batch.localVersion === reportsLocalVersion
+}
+
+function isCurrentReportLoad(batch: ReportsBatch | undefined, queryKey: string, inputVersion: number): boolean {
+  // Whole batches retain #6493's explicit stale snapshot while dates are edited. Local reads do not.
+  return batch ? isCurrentReportsBatch(batch)
+    : inputVersion === reportsInputVersion && queryKey === currentReportsQueryKey.value
+}
+
+function invalidateCrossRangePartialReport(): void {
+  reportsLocalVersion += 1
+  if (showReports.value && loadedReportsQueryKey.value !== currentReportsQueryKey.value) {
+    reportsPartialDataStale.value = true
+  }
+}
 const currentReportsQueryKey = computed(() =>
   buildQuery({
     from: fromDate.value,
@@ -12588,72 +13210,36 @@ const currentReportsQueryKey = computed(() =>
   }).toString()
 )
 const reportsDataStale = computed(() =>
-  loadedReportsQueryKey.value.length > 0 && loadedReportsQueryKey.value !== currentReportsQueryKey.value
+  reportsPartialDataStale.value || loadedReportsQueryKey.value !== currentReportsQueryKey.value
 )
 const reportsExportBlocked = computed(() =>
-  reportsUnavailable.value || reportsDataStale.value
+  reportsUnavailable.value || !loadedReportsQueryKey.value || reportsDataStale.value
 )
 
-function startOfWeek(date: Date): Date {
-  const next = new Date(date)
-  const day = next.getDay()
-  const delta = day === 0 ? -6 : 1 - day
-  next.setDate(next.getDate() + delta)
-  next.setHours(0, 0, 0, 0)
-  return next
-}
-
-function endOfWeek(date: Date): Date {
-  const next = startOfWeek(date)
-  next.setDate(next.getDate() + 6)
-  next.setHours(23, 59, 59, 999)
-  return next
-}
-
-function firstDayOfQuarter(date: Date): Date {
-  const month = Math.floor(date.getMonth() / 3) * 3
-  return new Date(date.getFullYear(), month, 1)
-}
-
-function lastDayOfQuarter(date: Date): Date {
-  const start = firstDayOfQuarter(date)
-  return new Date(start.getFullYear(), start.getMonth() + 3, 0)
-}
-
-function buildReportRangePreset(preset: AttendanceReportRangePreset): { from: string; to: string } {
-  if (preset === 'this-week') {
-    const now = new Date()
-    return {
-      from: toDateInput(startOfWeek(now)),
-      to: toDateInput(endOfWeek(now)),
-    }
+const reportRangeCalendarBasis = ref('browser')
+const reportRangeCalendarBasisLabel = computed(() => {
+  if (reportRangeCalendarBasis.value === 'browser') {
+    return tr('Initial range uses the browser calendar until a record timezone is available.', '初始区间暂按浏览器日历，获得记录时区后对齐。')
   }
-  if (preset === 'this-month') {
-    const now = new Date()
-    return {
-      from: toDateInput(firstDayOfMonth(now)),
-      to: toDateInput(lastDayOfMonth(now)),
-    }
-  }
-  if (preset === 'last-month') {
-    const now = new Date()
-    const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-    return {
-      from: toDateInput(firstDayOfMonth(previousMonth)),
-      to: toDateInput(lastDayOfMonth(previousMonth)),
-    }
-  }
-  const now = new Date()
-  return {
-    from: toDateInput(firstDayOfQuarter(now)),
-    to: toDateInput(lastDayOfQuarter(now)),
-  }
+  if (reportRangeCalendarBasis.value === 'manual') return tr('Manually selected dates', '手动选择的日期')
+  return reportRangeRecordZoneLabel()
+})
+const reportsRecordTargetStale = computed(() => {
+  const loaded = new URLSearchParams(loadedReportsQueryKey.value)
+  const current = new URLSearchParams(currentReportsQueryKey.value)
+  return ['orgId', 'userId'].some(key => loaded.get(key) !== current.get(key))
+})
+const reportRangePresetDisabled = computed(() => loading.value || reportLoading.value
+  || reportsUnavailable.value || reportsRecordTargetStale.value || !resolvedAttendanceTimezone.value)
+function buildReportRangePreset(preset: AttendanceReportRangePreset) {
+  return buildAttendanceReportCalendarRange(preset, new Date(), resolvedAttendanceTimezone.value)
 }
 
 function formatShortDate(value: string): string {
-  const date = new Date(`${value}T00:00:00`)
+  const date = new Date(`${value}T00:00:00Z`)
   if (Number.isNaN(date.getTime())) return value
   return new Intl.DateTimeFormat(locale.value, {
+    timeZone: 'UTC',
     month: 'short',
     day: 'numeric',
   }).format(date)
@@ -12669,7 +13255,7 @@ const reportRangePresetOptions = computed<Array<{ id: AttendanceReportRangePrese
 const activeReportRangePreset = computed<AttendanceReportRangePreset | ''>(() => {
   for (const preset of reportRangePresetOptions.value) {
     const range = buildReportRangePreset(preset.id)
-    if (range.from === fromDate.value && range.to === toDate.value) {
+    if (range && range.from === fromDate.value && range.to === toDate.value) {
       return preset.id
     }
   }
@@ -12940,7 +13526,7 @@ const advancedSchedulingWorkbenchTruncationWarning = computed(() => {
 })
 
 const reportRangeLabel = computed(() => {
-  if (!fromDate.value || !toDate.value) return tr('Range not set', '区间未设置')
+  if (!isAttendanceReportDateRangeValid(fromDate.value, toDate.value)) return tr('Range not set', '区间未设置')
   return tr(
     `Range: ${formatShortDate(fromDate.value)} - ${formatShortDate(toDate.value)}`,
     `区间：${formatShortDate(fromDate.value)} - ${formatShortDate(toDate.value)}`,
@@ -13048,6 +13634,70 @@ const recordReportColumns = computed(() => {
       return left.code.localeCompare(right.code)
     })
 })
+
+const recordReportColumnPrefs = ref<RecordReportColumnPrefs>(
+  loadRecordReportColumnPrefs(typeof localStorage === 'undefined' ? null : localStorage),
+)
+
+watch(recordReportColumnPrefs, (prefs) => {
+  saveRecordReportColumnPrefs(typeof localStorage === 'undefined' ? null : localStorage, prefs)
+}, { deep: true })
+
+const visibleRecordReportCodeSet = computed(() => new Set(
+  resolveVisibleRecordReportCodes(
+    recordReportColumns.value.map(column => column.code),
+    recordReportColumnPrefs.value,
+  ),
+))
+
+const visibleRecordReportColumns = computed(() =>
+  recordReportColumns.value.filter(column => visibleRecordReportCodeSet.value.has(column.code)),
+)
+
+function recordReportCategoryLabel(category: string): string {
+  switch (category) {
+    case 'fixed': return tr('Fixed fields', '固定字段')
+    case 'basic': return tr('People', '人员')
+    case 'attendance': return tr('Attendance', '出勤')
+    case 'anomaly': return tr('Exceptions', '异常')
+    case 'leave': return tr('Leave', '请假')
+    case 'overtime': return tr('Overtime', '加班')
+    default: return tr('Other', '其他')
+  }
+}
+
+const recordReportColumnGroups = computed(() => {
+  const order = ['fixed', 'basic', 'attendance', 'anomaly', 'leave', 'overtime']
+  const groups = new Map<string, typeof recordReportColumns.value>()
+  for (const column of recordReportColumns.value) {
+    const id = column.category || 'other'
+    const list = groups.get(id) ?? []
+    list.push(column)
+    groups.set(id, list)
+  }
+  const ids = [
+    ...order.filter(id => groups.has(id)),
+    ...Array.from(groups.keys()).filter(id => !order.includes(id)),
+  ]
+  return ids.map(id => ({
+    id,
+    label: recordReportCategoryLabel(id),
+    columns: groups.get(id) ?? [],
+  }))
+})
+
+function recordReportColumnPinned(code: string): boolean {
+  return (RECORD_REPORT_PINNED_COLUMN_CODES as readonly string[]).includes(code)
+}
+
+function onToggleRecordReportColumn(code: string, event: Event): void {
+  recordReportColumnPrefs.value = toggleRecordReportColumn(
+    recordReportColumns.value.map(column => column.code),
+    recordReportColumnPrefs.value,
+    code,
+    (event.target as HTMLInputElement).checked,
+  )
+}
 
 const recordReportConfigDetails = computed<AttendanceRecordReportConfigDetail[]>(() => {
   const config = recordReportFieldConfig.value
@@ -13309,10 +13959,15 @@ const lastRecordCsvExportDetails = computed<AttendanceRecordReportConfigDetail[]
   return rows
 })
 
-const recordsTableColumnCount = computed(() => Math.max(1, recordReportColumns.value.length) + 1)
+const recordsTableColumnCount = computed(() => Math.max(1, visibleRecordReportColumns.value.length) + 1)
+
+function isFlaggedAttendanceRecord(record: AttendanceRecord): boolean {
+  return !record.overtime_only && !['normal', 'off'].includes(String(record.status || ''))
+}
 
 const filteredRecords = computed(() =>
   records.value.filter((record) => {
+    if (recordStatusFilter.value === 'flagged') return isFlaggedAttendanceRecord(record)
     if (recordStatusFilter.value !== 'all' && record.status !== recordStatusFilter.value) {
       return false
     }
@@ -13320,12 +13975,12 @@ const filteredRecords = computed(() =>
   })
 )
 
-const filteredFlaggedRecordsCount = computed(() =>
-  filteredRecords.value.filter(record => !['normal', 'off'].includes(record.status)).length
+const reportPageFlaggedCount = computed(() =>
+  records.value.filter(record => isFlaggedAttendanceRecord(record)).length
 )
 
-const filteredRecordsWorkMinutes = computed(() =>
-  filteredRecords.value.reduce((sum, record) => sum + (Number(record.work_minutes) || 0), 0)
+const reportPageEarlyLeaveCount = computed(() =>
+  records.value.filter(record => record.status === 'early_leave').length
 )
 
 const reportTrendItems = computed(() => {
@@ -13351,6 +14006,14 @@ const reportMetricItems = computed(() => {
     { key: 'off-days', label: tr('Off days', '休息日'), value: current?.off_days ?? 0 },
   ]
 })
+
+const visibleReportTrendItems = computed(() =>
+  reportTrendItems.value.filter(item => Number(item.count) > 0)
+)
+
+const visibleReportMetricItems = computed(() =>
+  reportMetricItems.value.filter(item => Number(item.value) > 0)
+)
 
 // #3575 caliber-transparency lock (G3): one-sentence definitions for the headline attendance
 // numbers, reusing the same field codes + labels as the record-report column catalog
@@ -13424,59 +14087,72 @@ const attendanceCaliberGuideItems = computed<AttendanceCaliberGuideItem[]>(() =>
   }))
 })
 
-const todayWorkDateKey = computed(() => formatAttendanceDateKey(new Date(), resolvedAttendanceTimezone.value) ?? '')
+const todayWorkDateKey = computed(() => formatAttendanceDateKey(heroClockNow.value, resolvedAttendanceTimezone.value) ?? '')
 
-const latestAttendanceRecord = computed<AttendanceRecord | null>(() => {
-  if (records.value.length === 0) return null
-  return [...records.value].sort((left, right) => right.work_date.localeCompare(left.work_date))[0] ?? null
+// Today's self state has its own date/session scope; history filters never own it.
+const todayRecord = ref<AttendanceRecord | null>(null)
+const loadedTodayDate = ref('')
+const todayRecordState = ref<'loading' | 'ready' | 'error'>('loading')
+let todayRecordLoadVersion = 0
+let loadedHistoryScope: AttendanceHistoryScope | null = null
+let historyRecordsLoadVersion = 0
+const todayStateHint = computed(() => {
+  if (attendanceSessionStale.value) return tr('Reload to load today’s status.', '请重新加载页面以获取今日状态。')
+  if (!todayWorkDateKey.value) {
+    // Issue #7080: keep the hint non-empty while loading; it gates today's record and punch emphasis.
+    return heroClockLoading.value
+      ? tr('Loading today’s status…', '正在加载今日状态…')
+      : tr('Today’s status unavailable: rule timezone unavailable.', '今日状态不可用：规则时区不可用。')
+  }
+  if (todayRecordState.value === 'error') return tr('Unable to load today’s status. Refresh to retry.', '无法加载今日状态，请刷新重试。')
+  if (todayRecordState.value !== 'ready' || loadedTodayDate.value !== todayWorkDateKey.value) {
+    return tr('Loading today’s status…', '正在加载今日状态…')
+  }
+  return ''
 })
+const todayAttendanceRecord = computed(() => todayStateHint.value ? null : todayRecord.value)
 
-const activeWorkbenchRecord = computed<AttendanceRecord | null>(() =>
-  records.value.find(record => record.work_date === todayWorkDateKey.value) ?? latestAttendanceRecord.value
-)
-
-// UI-P1 (ui-p1-remainder design-lock D1): two-node punch timeline for the
-// workbench record. When there is no row for today the workbench intentionally
-// falls back to the latest row, so preserve both event polarities from that row
-// instead of collapsing its checkout into an untyped "latest punch" label.
 const heroTodayTimeline = computed(() => {
-  const record = activeWorkbenchRecord.value
+  const record = todayAttendanceRecord.value
   if (!record) return null
-  const timeOf = (value: string | null | undefined) => {
-    return formatAttendanceClockTime(
-      value,
-      attendanceRecordTimezone(record),
-    )
-  }
-  return {
-    checkIn: timeOf(record.first_in_at),
-    checkOut: timeOf(record.last_out_at),
-  }
+  return buildHeroTodayTimeline(record, value => formatAttendanceClockTime(
+    value,
+    attendanceRecordTimezone(record),
+  ))
 })
 
-const activeWorkbenchStatusDescription = computed(() =>
-  selfServiceNeedsSetupHint.value
-    ? tr(
+const activeWorkbenchStatusDescription = computed(() => {
+  if (todayStateHint.value) return todayStateHint.value
+  if (selfServiceNeedsSetupHint.value) {
+    return tr(
       'No attendance data is available in this range yet.',
       '当前区间内还没有考勤数据。',
     )
-    : describeAttendanceStatus(activeWorkbenchRecord.value?.status)
-)
+  }
+  const record = todayAttendanceRecord.value
+  if (!record) {
+    return tr(
+      'No attendance record for today yet.',
+      '今天还没有考勤记录。',
+    )
+  }
+  return describeAttendanceStatus(record.status)
+})
 
 const activeWorkbenchHasLateEarly = computed(() => {
-  const record = activeWorkbenchRecord.value
+  const record = todayAttendanceRecord.value
   return Boolean(record && ((record.late_minutes ?? 0) > 0 || (record.early_leave_minutes ?? 0) > 0))
 })
 
 const activeWorkbenchLateEarlyLabel = computed(() => {
-  const record = activeWorkbenchRecord.value
+  const record = todayAttendanceRecord.value
   if (!record) return '--'
   return `${record.late_minutes ?? 0} / ${record.early_leave_minutes ?? 0}`
 })
 
 const activeWorkbenchAttentionCount = computed(() => {
   if (anomalies.value.length === 0) return 0
-  const focusDate = activeWorkbenchRecord.value?.work_date
+  const focusDate = todayAttendanceRecord.value?.work_date
   if (!focusDate) return anomalies.value.length
   return anomalies.value.filter(item => item.workDate === focusDate).length
 })
@@ -13502,6 +14178,7 @@ function attendanceSummaryHasSignal(value: AttendanceSummary | null): boolean {
 }
 
 const selfServiceNeedsSetupHint = computed(() => {
+  if (todayStateHint.value || todayAttendanceRecord.value) return false
   if (!summary.value) return false
   if (records.value.length > 0 || requests.value.length > 0 || anomalies.value.length > 0) {
     return false
@@ -13577,8 +14254,9 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       title: tr('Pending follow-up', '待跟进申请'),
       detail: describeRequestStatus('pending', pending),
       status: 'pending',
+      requestId: pending.id,
       action: 'request-report',
-      actionLabel: tr('Open request report', '打开申请报表'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Open request report', '打开申请报表'),
     }
   }
 
@@ -13588,8 +14266,9 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       title: tr('Needs attention', '需要关注'),
       detail: describeRequestStatus('rejected', rejected),
       status: 'rejected',
+      requestId: rejected.id,
       action: 'request-report',
-      actionLabel: tr('Review request history', '查看申请历史'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Review request history', '查看申请历史'),
     }
   }
 
@@ -13599,8 +14278,9 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       title: tr('Latest approval', '最近已批准'),
       detail: describeRequestStatus('approved', approved),
       status: 'approved',
+      requestId: approved.id,
       action: 'request-report',
-      actionLabel: tr('Open request report', '打开申请报表'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Open request report', '打开申请报表'),
     }
   }
 
@@ -13658,14 +14338,15 @@ const attendanceStatusGuideItems = computed<AttendanceSelfServiceStatusGuideItem
 // Employee-overview task-first design-lock (RATIFIED 2026-07-21) §4.2: ONE
 // canonical "Needs attention" item, built from the same facts the retired
 // selfServiceFocusItems/selfServicePrimaryAction computeds used to derive
-// (activeWorkbenchRecord, anomalies, requests, the setup gate) plus the
+// (today's attendance row, anomalies, requests, the setup gate) plus the
 // shared status banner. See attendanceOverviewPriority.ts for the pure,
-// independently-tested first-match table.
-const workbenchRecordStatus = computed<string | null>(() => activeWorkbenchRecord.value?.status ?? null)
+// independently-tested first-match table. Historical rows do not supply
+// today's status (#5986).
+const workbenchRecordStatus = computed<string | null>(() => todayAttendanceRecord.value?.status ?? null)
 const workbenchFocusDateLabel = computed<string | null>(() =>
-  activeWorkbenchRecord.value ? formatDate(activeWorkbenchRecord.value.work_date) : null
+  todayAttendanceRecord.value ? formatDate(todayAttendanceRecord.value.work_date) : null
 )
-const workbenchWorkMinutes = computed(() => activeWorkbenchRecord.value?.work_minutes ?? 0)
+const workbenchWorkMinutes = computed(() => todayAttendanceRecord.value?.work_minutes ?? 0)
 
 const attendanceOverviewAttentionItem = computed(() => resolveAttendanceOverviewAttention(
   {
@@ -13717,6 +14398,10 @@ function clearReportsFilters(): void {
   recordStatusFilter.value = 'all'
 }
 
+function applyReportRecordKpi(filter: 'all' | 'flagged' | 'early_leave'): void {
+  recordStatusFilter.value = filter === 'all' || recordStatusFilter.value === filter ? 'all' : filter
+}
+
 function clearReportsDataset(): void {
   summary.value = null
   records.value = []
@@ -13729,13 +14414,15 @@ function clearReportsDataset(): void {
 }
 
 function beginReportsDatasetRefresh(): void {
+  loadedReportsQueryKey.value = ''
   reportsUnavailable.value = false
   clearReportsDataset()
 }
 
-function markReportsDatasetLoaded(): void {
+function markReportsDatasetLoaded(queryKey: string): void {
+  reportsPartialDataStale.value = false
   reportsUnavailable.value = false
-  loadedReportsQueryKey.value = currentReportsQueryKey.value
+  loadedReportsQueryKey.value = queryKey
 }
 
 function markReportsDatasetUnavailable(): void {
@@ -13745,7 +14432,10 @@ function markReportsDatasetUnavailable(): void {
 }
 
 async function applyReportRangePreset(preset: AttendanceReportRangePreset): Promise<void> {
+  if (reportRangePresetDisabled.value) return
   const range = buildReportRangePreset(preset)
+  if (!range) return
+  reportRangeCalendarBasis.value = resolvedAttendanceTimezone.value!
   fromDate.value = range.from
   toDate.value = range.to
   recordsPage.value = 1
@@ -13843,6 +14533,29 @@ const importAsyncJobTelemetryText = computed(() => {
   return parts.join(' · ')
 })
 
+// Preview jobs store `{code,message}` JSON. inferErrorCodeFromMessage matches the key
+// CODE first, so read a JSON code field and otherwise use that same scanner.
+function importJobErrorCode(message: string): string {
+  const text = String(message || '').trim()
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as { code?: unknown }
+      if (parsed && typeof parsed.code === 'string' && parsed.code.trim()) {
+        return normalizeErrorCode(parsed.code)
+      }
+    } catch {
+      // Not JSON; the scanner below is the parser nestedCode already uses.
+    }
+  }
+  return inferErrorCodeFromMessage(text)
+}
+
+const importAsyncJobErrorText = computed(() => {
+  const stored = String(importAsyncJob.value?.error || '')
+  if (!stored) return ''
+  return attendanceTimezoneErrorMessage(importJobErrorCode(stored), tr) ?? stored
+})
+
 const shiftEditingId = ref<string | null>(null)
 const assignmentEditingId = ref<string | null>(null)
 const assignmentEditingPublishStatus = ref<AttendanceSchedulePublishStatus | null>(null)
@@ -13900,6 +14613,8 @@ const attendanceGroupEditingId = ref<string | null>(null)
 const attendanceGroupActiveStage = ref<AttendanceGroupWorkflowStage>('basics')
 const attendanceGroupMemberGroupId = ref('')
 const attendanceGroupMemberSelectedUserId = ref('')
+const attendanceGroupMemberPickerLabel = ref('')
+const attendanceGroupPendingMemberLabels = ref<Record<string, string>>({})
 const attendanceGroupMemberUserIds = ref('')
 const attendanceGroupPendingMemberIds = ref<string[]>([])
 const attendanceGroupMemberDuplicateNotice = ref('')
@@ -13910,12 +14625,6 @@ const attendanceGroupManagerRole = ref<AttendanceGroupManagerRole>('owner')
 const attendanceGroupManagerResolvedUsers = ref<AttendanceGroupMemberResolvedUsers>({})
 const attendanceAssignmentResolvedUsers = ref<AttendanceGroupMemberResolvedUsers>({})
 let attendanceAssignmentResolveSeq = 0
-const attendanceGroupFixedSchedulePreviewForm = reactive({
-  shiftId: '',
-  startDate: toDateInput(new Date()),
-  endDate: toDateInput(new Date()),
-})
-const attendanceGroupFixedSchedulePreviewResult = ref<AttendanceGroupFixedSchedulePreviewResult | null>(null)
 const payrollTemplateEditingId = ref<string | null>(null)
 const payrollCycleEditingId = ref<string | null>(null)
 const payrollCycleSummary = ref<AttendanceSummary | null>(null)
@@ -14023,6 +14732,32 @@ const selectedImportProfileGuide = computed(() => buildImportProfileGuide(select
 const attendanceGroupOptions = computed(() =>
   attendanceGroups.value.map(group => group.name).filter(name => Boolean(name))
 )
+const audienceRoleOptions = computed(() => {
+  const values = provisionRoleTemplates.value.flatMap((template) => {
+    const roleId = typeof template.roleId === 'string' ? template.roleId.trim() : ''
+    const id = typeof template.id === 'string' ? template.id.trim() : ''
+    return [roleId, id].filter(Boolean)
+  })
+  return Array.from(new Set(values))
+})
+
+async function searchAudienceUserNames(query: string): Promise<string[]> {
+  const trimmed = query.trim()
+  if (!trimmed) return []
+  try {
+    const params = new URLSearchParams({ q: trimmed, page: '1', pageSize: '8' })
+    Object.entries(attendanceAdminUserScopePayload()).forEach(([key, value]) => params.set(key, value))
+    const response = await apiFetch(`/api/attendance-admin/users/search?${params.toString()}`)
+    if (!response.ok) return []
+    const data = await response.json().catch(() => null)
+    const items = Array.isArray(data?.data?.items) ? data.data.items : []
+    return items
+      .map((item: { name?: string | null }) => (typeof item?.name === 'string' ? item.name.trim() : ''))
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
 const scheduledAttendanceGroupOptions = computed(() =>
   attendanceGroups.value.filter(group => readAttendanceGroupType(group) === 'scheduled_shift')
 )
@@ -14122,6 +14857,16 @@ function attendanceGroupMemberResolverUserIds(members: AttendanceGroupMember[]):
     userIds.push(userId)
   }
   return userIds
+}
+
+function rememberAttendanceGroupMemberPickerLabel(name: string): void {
+  attendanceGroupMemberPickerLabel.value = name
+}
+
+function attendanceGroupPendingMemberLabel(userId: string): string {
+  return attendanceGroupPendingMemberLabels.value[userId]
+    || attendanceGroupMemberPrimaryLabel(userId)
+    || userId
 }
 
 function attendanceGroupMemberPrimaryLabel(userId: string): string {
@@ -14508,7 +15253,7 @@ const attendanceGroupMemberSubmitAvailable = computed(() =>
     || parseUserIdList(attendanceGroupMemberUserIds.value).length > 0
 )
 const attendanceGroupFixedScheduleSelectedShift = computed(() =>
-  shifts.value.find(shift => shift.id === attendanceGroupFixedSchedulePreviewForm.shiftId) ?? null
+  attendanceGroupFixedScheduleShifts.value.find(shift => shift.id === attendanceGroupFixedSchedulePreviewForm.shiftId) ?? null
 )
 const attendanceGroupFixedScheduleWeekMatrix = computed<AttendanceGroupFixedScheduleWeekDay[]>(() => {
   const shift = attendanceGroupFixedScheduleSelectedShift.value
@@ -14523,7 +15268,7 @@ const attendanceGroupFixedScheduleWeekMatrix = computed<AttendanceGroupFixedSche
         ? shift.name
         : tr('Rest', '休息'),
       timeLabel: isWorkingDay && shift
-        ? `${shift.workStartTime}-${shift.workEndTime}`
+        ? formatAttendanceShiftSegments(shift, tr)
         : tr('No shift', '无班次'),
     }
   })
@@ -14537,16 +15282,6 @@ const attendanceGroupFixedScheduleWeekMatrixHint = computed(() => {
     `${shift.name} 每周 ${workingDayCount} 个工作日。`,
   )
 })
-const attendanceGroupFixedSchedulePreviewAvailable = computed(() =>
-  Boolean(
-    attendanceGroupEditingId.value
-      && attendanceGroupFixedSchedulePreviewForm.shiftId
-      && attendanceGroupFixedSchedulePreviewForm.startDate
-      && attendanceGroupFixedSchedulePreviewForm.endDate
-      && !attendanceGroupFixedScheduleFormBusy.value,
-  )
-)
-
 function openAttendanceGroupRoute(
   step: AttendanceGroupRouteStep,
   surface: AttendanceGroupRouteSurface | null,
@@ -14639,32 +15374,6 @@ function setAttendanceGroupWorkTimeType(type: AttendanceGroupType) {
   if (attendanceGroupEditingId.value) return
   attendanceGroupForm.attendanceType = normalizeAttendanceGroupType(type)
 }
-const attendanceGroupFixedScheduleFormBusy = computed(() =>
-  attendanceGroupFixedSchedulePreviewLoading.value
-    || attendanceGroupFixedScheduleApplyLoading.value
-    || attendanceGroupFixedScheduleRebuildLoading.value
-    || attendanceGroupFixedScheduleClearLoading.value
-)
-const attendanceGroupFixedScheduleManagedActionAvailable = computed(() =>
-  Boolean(
-    attendanceGroupEditingId.value
-      && attendanceGroupFixedSchedulePreviewForm.shiftId
-      && attendanceGroupFixedSchedulePreviewForm.startDate
-      && attendanceGroupFixedSchedulePreviewForm.endDate
-      && !attendanceGroupFixedScheduleFormBusy.value,
-  )
-)
-const attendanceGroupFixedScheduleApplyAvailable = computed(() =>
-  Boolean(
-    attendanceGroupFixedSchedulePreviewResult.value
-      && attendanceGroupFixedSchedulePreviewResult.value.blockingConflicts.length === 0
-      && !attendanceGroupFixedSchedulePreviewResult.value.applied
-      && !attendanceGroupFixedSchedulePreviewResult.value.rebuilt
-      && !attendanceGroupFixedScheduleFormBusy.value,
-  )
-)
-const attendanceGroupFixedScheduleRebuildAvailable = computed(() => attendanceGroupFixedScheduleManagedActionAvailable.value)
-const attendanceGroupFixedScheduleClearAvailable = computed(() => attendanceGroupFixedScheduleManagedActionAvailable.value)
 const attendanceGroupFixedSchedulePreviewSummary = computed(() => {
   const result = attendanceGroupFixedSchedulePreviewResult.value
   if (!result) return ''
@@ -15053,8 +15762,17 @@ const orgId = ref(String(initialAuthHeaders['x-tenant-id'] || '').trim())
 const {
   loading: sessionOrgLoading, switching: sessionOrgSwitching,
   errorMessage: sessionOrgError, orgs: sessionOrgIds, currentOrgId: sessionOrgId,
-  loadSessionOrgs, switchSessionOrg,
+  orgsLoaded: sessionOrgsLoaded, loadSessionOrgs, switchSessionOrg,
 } = useSessionOrg()
+// AOI-6a: snapshot the Org ID value when the membership list arrives; a non-empty value that is not a
+// membership keeps the box visible so the user can see and clear it. Requests are unchanged either way.
+const orgIdAtMembershipLoad = ref<string | null>(null)
+watch(sessionOrgsLoaded, (loaded) => {
+  orgIdAtMembershipLoad.value = loaded ? orgId.value.trim() : null
+}, { flush: 'sync', immediate: true })
+const showOrgIdField = computed(() => !sessionOrgsLoaded.value
+  || sessionOrgIds.value.length > 1
+  || (Boolean(orgIdAtMembershipLoad.value) && !sessionOrgIds.value.includes(orgIdAtMembershipLoad.value as string)))
 const targetUserId = ref('')
 
 const {
@@ -15111,6 +15829,46 @@ const attendancePluginEntry = computed(() => {
   return plugins.value.find(plugin => attendancePluginNames.has(plugin.name)) ?? null
 })
 const attendancePluginActive = computed(() => attendancePluginEntry.value?.status === 'active')
+const attendanceGroupFixedScheduleHydratedShifts = ref<Record<string, AttendanceShift>>({})
+const attendanceGroupFixedScheduleShifts = computed(() => {
+  const scope = normalizedOrgId() ?? ''
+  const extras = Object.entries(attendanceGroupFixedScheduleHydratedShifts.value)
+    .filter(([key, shift]) => key === JSON.stringify([scope, shift.id]) && !shifts.value.some(item => item.id === shift.id))
+    .map(([, shift]) => shift)
+  return [...shifts.value.filter(shift => !scope || !shift.orgId || shift.orgId === scope), ...extras]
+})
+const attendanceGroupFixedSchedule = useAttendanceGroupFixedSchedule<AttendanceGroupFixedSchedulePreviewResult>({
+  groupId: attendanceGroupEditingId,
+  orgId: normalizedOrgId,
+  enabled: attendancePluginActive,
+  hasShift: id => attendanceGroupFixedScheduleShifts.value.some(shift => shift.id === id),
+  rememberShift: shift => {
+    const item = shift as AttendanceShift
+    attendanceGroupFixedScheduleHydratedShifts.value[JSON.stringify([normalizedOrgId() ?? '', item.id])] = item
+  },
+  apiFetch,
+  tr,
+  setStatus,
+  reloadAssignments: loadAssignments,
+  confirm: message => window.confirm(message),
+})
+const {
+  form: attendanceGroupFixedSchedulePreviewForm,
+  previewResult: attendanceGroupFixedSchedulePreviewResult,
+  busy: attendanceGroupFixedScheduleFormBusy,
+  previewAvailable: attendanceGroupFixedSchedulePreviewAvailable,
+  applyAvailable: attendanceGroupFixedScheduleApplyAvailable,
+  rebuildAvailable: attendanceGroupFixedScheduleRebuildAvailable,
+  clearAvailable: attendanceGroupFixedScheduleClearAvailable,
+  preview: previewAttendanceGroupFixedSchedule,
+  apply: applyAttendanceGroupFixedSchedulePreview,
+  rebuild: rebuildAttendanceGroupFixedScheduleManagedRows,
+  clear: clearAttendanceGroupFixedScheduleManagedRows,
+} = attendanceGroupFixedSchedule
+const attendanceGroupFixedSchedulePreviewLoading = computed(() => attendanceGroupFixedSchedule.operation.value === 'preview')
+const attendanceGroupFixedScheduleApplyLoading = computed(() => attendanceGroupFixedSchedule.operation.value === 'apply')
+const attendanceGroupFixedScheduleRebuildLoading = computed(() => attendanceGroupFixedSchedule.operation.value === 'rebuild')
+const attendanceGroupFixedScheduleClearLoading = computed(() => attendanceGroupFixedSchedule.operation.value === 'clear')
 const pluginFailed = computed(() => pluginsLoaded.value && attendancePluginEntry.value?.status === 'failed')
 const pluginLoading = computed(() => !pluginsLoaded.value || pluginsLoading.value)
 const pluginMissing = computed(() => pluginsLoaded.value && !attendancePluginActive.value)
@@ -15222,11 +15980,11 @@ const {
   isCompactAdminNav,
   isKnownAdminSectionId,
   nextAdminSectionNavItem,
-  orderedAdminSectionNavItems,
   previousAdminSectionNavItem,
   readLastAdminSection,
   collapseAllAdminSectionGroups,
   toggleAdminSectionGroup,
+  orderedAdminSectionNavItems,
   visibleAdminSectionNavGroups,
   visibleRecentAdminSectionNavItems,
 } = useAttendanceAdminRail({
@@ -15251,6 +16009,120 @@ function hasExplicitAdminSectionTarget(): boolean {
 
 const adminTaskHomeOpen = ref(!hasExplicitAdminSectionTarget())
 const showAdminSectionWorkspace = computed(() => showAdmin.value && !adminTaskHomeOpen.value)
+const adminConsoleRef = ref<HTMLElement | null>(null)
+const adminPageSearchOpen = ref(false)
+const adminPageSearchQuery = ref('')
+const adminPageSearchScope = ref<'page' | 'workbench'>('page')
+const adminPageSearchInputRef = ref<HTMLInputElement | null>(null)
+const adminPageSearchMatched = ref(0)
+const ADMIN_WORKBENCH_SEARCH_LIMIT = 8
+
+const adminWorkbenchSearchMatches = computed(() => {
+  const query = adminPageSearchQuery.value.trim().toLowerCase()
+  if (adminPageSearchScope.value !== 'workbench' || !query) return []
+  return orderedAdminSectionNavItems.value.filter(item =>
+    `${item.matchText ?? ''}\n${item.contextLabel}`.toLowerCase().includes(query),
+  )
+})
+const adminWorkbenchSearchHits = computed(() => adminWorkbenchSearchMatches.value.slice(0, ADMIN_WORKBENCH_SEARCH_LIMIT))
+const adminPageSearchEmpty = computed(() => {
+  if (!adminPageSearchQuery.value.trim()) return false
+  if (adminPageSearchScope.value === 'workbench') return adminWorkbenchSearchMatches.value.length === 0
+  return adminPageSearchMatched.value === 0
+})
+const adminPageSearchPlaceholder = computed(() => (
+  adminPageSearchScope.value === 'workbench'
+    ? tr('Search workbench sections', '搜索工作台区块')
+    : tr('Search titles, fields, and rows', '搜索标题、字段和列表')
+))
+const adminPageSearchAriaLabel = computed(() => (
+  adminPageSearchScope.value === 'workbench'
+    ? tr('Search all workbench sections', '搜索全部工作台')
+    : tr('Search this page', '搜索本页')
+))
+const adminPageSearchStatusText = computed(() => {
+  if (!adminPageSearchQuery.value.trim()) return ''
+  if (adminPageSearchScope.value === 'workbench') {
+    const count = adminWorkbenchSearchMatches.value.length
+    return count === 0
+      ? tr('No matches', '搜索不到')
+      : `${tr('Workbench matches', '工作台匹配')}: ${count}`
+  }
+  return adminPageSearchMatched.value === 0
+    ? tr('No matches', '搜索不到')
+    : `${tr('Matches on this page', '本页匹配')}: ${adminPageSearchMatched.value}`
+})
+
+function adminPageSearchRoot(): HTMLElement | null {
+  const host = adminConsoleRef.value
+  if (!host) return null
+  if (adminTaskHomeOpen.value) {
+    return host.querySelector<HTMLElement>('[data-admin-home-context="true"]')
+  }
+  return host.querySelector<HTMLElement>('[data-admin-content="true"]')
+}
+
+function syncAdminPageContentSearch(): void {
+  const host = adminConsoleRef.value
+  if (!host) return
+  clearAdminPageContentSearch(host)
+  const query = adminPageSearchQuery.value.trim()
+  if (!query || adminPageSearchScope.value !== 'page') {
+    adminPageSearchMatched.value = 0
+    return
+  }
+  const root = adminPageSearchRoot()
+  if (!root) {
+    adminPageSearchMatched.value = 0
+    return
+  }
+  adminPageSearchMatched.value = applyAdminPageContentSearch(root, query).matched
+}
+
+function openAdminPageSearch(): void {
+  adminPageSearchOpen.value = true
+  void nextTick(() => adminPageSearchInputRef.value?.focus())
+}
+
+function setAdminPageSearchScope(scope: 'page' | 'workbench'): void {
+  adminPageSearchScope.value = scope
+  void nextTick(() => adminPageSearchInputRef.value?.focus())
+}
+
+function clearAdminPageSearchQuery(): void {
+  adminPageSearchQuery.value = ''
+}
+
+function closeAdminPageSearch(): void {
+  adminPageSearchQuery.value = ''
+  adminPageSearchOpen.value = false
+}
+
+function openAdminWorkbenchSearchHit(id: string): void {
+  selectAdminSection(id)
+}
+
+function onAdminPageSearchKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeAdminPageSearch()
+    return
+  }
+  if (event.key !== 'Enter' || adminPageSearchScope.value !== 'workbench') return
+  const first = adminWorkbenchSearchHits.value[0]
+  if (!first) return
+  event.preventDefault()
+  openAdminWorkbenchSearchHit(first.id)
+}
+
+watch([adminPageSearchQuery, adminPageSearchScope], () => {
+  syncAdminPageContentSearch()
+}, { flush: 'post' })
+
+watch([adminActiveSectionId, adminTaskHomeOpen], () => {
+  if (!adminPageSearchQuery.value.trim()) return
+  syncAdminPageContentSearch()
+}, { flush: 'post' })
 const routeGroupContextActive = computed(() => Boolean(props.routeGroupContext))
 
 // W4-1 (Wave 4 onboarding design-lock §6/§9 W4-1): seven-step setup-readiness wizard shell.
@@ -15301,6 +16173,7 @@ watch(setupTaskHomeVisible, (open) => {
 }, { immediate: true })
 
 watch(orgId, () => {
+  clearRecordRequestPrefill()
   if (setupSectionActive.value || setupTaskHomeVisible.value) void loadSetupReadiness(normalizedOrgId())
 })
 
@@ -15670,20 +16543,6 @@ function resolvedAdminSectionId(): string {
     : ATTENDANCE_ADMIN_SECTION_IDS.settings
 }
 
-const adminQuickJumpGroups = computed(() => {
-  const groups = new Map<string, { label: string; items: typeof orderedAdminSectionNavItems.value }>()
-  for (const item of orderedAdminSectionNavItems.value) {
-    const groupLabel = item.groupLabel ?? tr('Sections', '区块')
-    const existing = groups.get(groupLabel)
-    if (existing) {
-      existing.items.push(item)
-      continue
-    }
-    groups.set(groupLabel, { label: groupLabel, items: [item] })
-  }
-  return Array.from(groups.values())
-})
-
 function buildAdminTaskHomeGroup(
   group: Omit<AttendanceAdminTaskHomeGroup, 'linkActions' | 'buttonActions'>,
 ): AttendanceAdminTaskHomeGroup {
@@ -15718,24 +16577,8 @@ const adminTaskHomeGroups = computed<AttendanceAdminTaskHomeGroup[]>(() => {
     actions: [
       {
         key: 'pending-attendance-approvals',
-        // Navigability audit fix 2: `tab=overview` made explicit (was implicit-via-absence) —
-        // Fix 3 gives Overview an explicit, linkable `?tab=overview`, and this link should not
-        // rely on "no tab param" happening to default there.
-        //
-        // Label corrected per independent review GATE-5086 (P2-1/P3-5): this link's destination
-        // (`loadRequests()`) sends `userId: normalizedUserId()`, which is empty by default — the
-        // server (GET /api/attendance/requests) then scopes to the REQUESTER's own rows, i.e.
-        // this admin's own attendance requests, not a queue of requests awaiting their review.
-        // The destination section already labels itself honestly ("Recent requests" /
-        // "最近申请", `:783`) — this task-home shortcut previously did not, calling itself
-        // "Pending approvals" and implying an org-wide review queue that no backend query
-        // provides (see attendanceRequestReviewEntitlement.ts's header comment). `key` is left
-        // unchanged (it is not user-facing) to avoid rippling into every test/data-attribute
-        // that targets this action by id. Building a real org-wide "requests awaiting my
-        // approval" queue is a backend/business-logic feature, out of scope for this
-        // navigation-only fix.
         label: tr('My requests', '我的申请'),
-        href: '/attendance?tab=overview&section=attendance-overview-requests',
+        href: centerEnabled.value ? '/approvals/attendance?tab=mine' : '/attendance?tab=overview&section=attendance-overview-requests',
         primary: true,
       },
       {
@@ -15915,24 +16758,6 @@ function openHolidayCalendarPolicyFromSettings(): void {
   })
 }
 
-function showAdminTaskHome(): void {
-  adminTaskHomeOpen.value = true
-  adminCompactNavOpen.value = false
-  if (typeof window !== 'undefined') {
-    const url = new URL(window.location.href)
-    const querySection = url.searchParams.get('section')
-    if (isKnownAdminSectionId(querySection)) {
-      url.searchParams.delete('section')
-    }
-    url.hash = ''
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}`)
-  }
-  emit('clear-section')
-  void nextTick(() => {
-    document.getElementById('attendance-admin-task-home-title')?.focus({ preventScroll: true })
-  })
-}
-
 async function focusInitialAttendanceSection(): Promise<void> {
   if (showAdmin.value && props.routeGroupContext) {
     hydrateAttendanceGroupFromRoute(props.routeGroupContext)
@@ -15955,6 +16780,10 @@ async function focusInitialAttendanceSection(): Promise<void> {
 
   if ((!showOverview.value && !showReports.value) || !isKnownOverviewSectionId(targetId) || typeof document === 'undefined') return
   await nextTick()
+  if (showReports.value && targetId === ATTENDANCE_OVERVIEW_SECTION_IDS.requestReport) {
+    const moreStats = document.querySelector('[data-reports-insight="more-stats"]')
+    if (moreStats instanceof HTMLDetailsElement) moreStats.open = true
+  }
   if (revealRequests) {
     revealOverviewRequestTools()
   }
@@ -15970,12 +16799,6 @@ async function focusInitialAttendanceSection(): Promise<void> {
       && cancelRoundApproverLandedFor.value === props.initialRequestId.trim()
     if (!approverRowShown) target.scrollIntoView({ behavior: 'auto', block: 'start' })
   }
-}
-
-function handleAdminQuickJumpChange(event: Event): void {
-  const value = event.target instanceof HTMLSelectElement ? event.target.value : ''
-  if (!isKnownAdminSectionId(value)) return
-  selectAdminSection(value)
 }
 
 const statusCode = computed(() => statusMeta.value?.code || '')
@@ -16027,6 +16850,13 @@ const statusActionBusy = computed(() => {
 const today = new Date()
 const fromDate = ref(toDateInput(new Date(Date.now() - 1000 * 60 * 60 * 24 * 30)))
 const toDate = ref(toDateInput(today))
+function reportRangeRecordZoneLabel(): string {
+  const zoneLabel = formatAttendanceZoneLabel(reportRangeCalendarBasis.value, fromDate.value || null, isZh.value)
+  return tr(`Range selected using record timezone: ${zoneLabel}`, `区间按记录时区选择：${zoneLabel}`)
+}
+const initialHistoryFromDate = fromDate.value
+const initialHistoryToDate = toDate.value
+let defaultHistoryRangeAligned = false
 const reportDateRangeInvalid = computed(() => !isAttendanceReportDateRangeValid(fromDate.value, toDate.value))
 
 const recordsPage = ref(1)
@@ -16053,7 +16883,7 @@ watch([showLunarLabel, showHolidayBadge], ([showLunar, showHoliday]) => {
 const recordMap = computed(() => {
   const map = new Map<string, AttendanceRecord>()
   records.value.forEach((record) => {
-    map.set(record.work_date, record)
+    if (!record.overtime_only) map.set(record.work_date, record)
   })
   return map
 })
@@ -16099,6 +16929,8 @@ async function loadEffectiveCalendarForOverview(
   if (!options?.force && calendarEffectiveCacheKey === cacheKey) return
   calendarEffectiveCacheKey = cacheKey
   const loadVersion = ++calendarEffectiveLoadVersion
+  calendarTimezoneError.value = null
+  calendarDayTimeContexts.value = new Map()
   try {
     const result = await fetchEffectiveCalendar({
       from,
@@ -16111,6 +16943,9 @@ async function loadEffectiveCalendarForOverview(
     // drop this result so the newer one wins.
     if (loadVersion !== calendarEffectiveLoadVersion || !attendanceSessionGuard.isCurrent()) return
     const items = Array.isArray(result?.items) ? result.items : []
+    calendarDayTimeContexts.value = new Map(items.map(item => [
+      item.date, parseAttendanceDayTimeContext(item.attendanceTimeContext, item.date),
+    ]))
     calendarEffectiveChips.value = items
       .filter(isCalendarEffectiveItemNoteworthy)
       .map(effectiveCalendarItemToChip)
@@ -16121,10 +16956,11 @@ async function loadEffectiveCalendarForOverview(
     if (!attendanceSessionGuard.isCurrent()) return
     if (loadVersion === calendarEffectiveLoadVersion) {
       calendarEffectiveChips.value = []
+      calendarDayTimeContexts.value = new Map()
       calendarEffectiveCacheKey = null
-    }
-    if (error instanceof EffectiveCalendarFetchError) {
-      console.debug('[AttendanceView] effective-calendar load failed', error.status, error.message)
+      calendarTimezoneError.value = attendanceTimezoneErrorMessage(
+        error instanceof EffectiveCalendarFetchError ? error.code : null, tr,
+      ) ?? tr('Attendance calendar unavailable. Refresh to try again.', '考勤日历不可用，请刷新重试。')
     }
   }
 }
@@ -16183,6 +17019,9 @@ async function loadEffectiveCalendarForShiftAssignment(
   if (shiftAssignmentEffectiveCalendarCacheKey === cacheKey) return
   shiftAssignmentEffectiveCalendarCacheKey = cacheKey
   const loadVersion = ++shiftAssignmentEffectiveCalendarLoadVersion
+  // A previous employee's per-day zones must never show under the newly picked one.
+  shiftAssignmentDayTimeContexts.value = new Map()
+  shiftAssignmentDayTimeContextStatus.value = 'loading'
   try {
     const result = await fetchEffectiveCalendar({
       from,
@@ -16195,10 +17034,16 @@ async function loadEffectiveCalendarForShiftAssignment(
     shiftAssignmentEffectiveCalendarChips.value = items
       .filter(isCalendarEffectiveItemNoteworthy)
       .map(effectiveCalendarItemToChip)
+    shiftAssignmentDayTimeContexts.value = new Map(items.map(item => [
+      item.date, parseAttendanceDayTimeContext(item.attendanceTimeContext, item.date),
+    ]))
+    shiftAssignmentDayTimeContextStatus.value = 'ready'
   } catch (error) {
     if (!attendanceSessionGuard.isCurrent()) return
     if (loadVersion === shiftAssignmentEffectiveCalendarLoadVersion) {
       shiftAssignmentEffectiveCalendarChips.value = []
+      shiftAssignmentDayTimeContexts.value = new Map()
+      shiftAssignmentDayTimeContextStatus.value = 'failed'
       shiftAssignmentEffectiveCalendarCacheKey = null
     }
     if (error instanceof EffectiveCalendarFetchError) {
@@ -16224,7 +17069,6 @@ const calendarDays = computed<CalendarDay[]>(() => {
   const weekStartsOn = 1
   const startOffset = (firstDay.getDay() - weekStartsOn + 7) % 7
   const totalCells = Math.ceil((lastDay.getDate() + startOffset) / 7) * 7
-  const now = new Date()
 
   return Array.from({ length: totalCells }, (_, index) => {
     const date = new Date(year, month, index - startOffset + 1)
@@ -16256,10 +17100,15 @@ const calendarDays = computed<CalendarDay[]>(() => {
     } else if (calendarDisplay?.tooltip) {
       tooltip = calendarDisplay.tooltip
     }
+    if (calendarDayTimeContexts.value.has(key)) {
+      tooltip += '\n' + attendanceDayTimezoneLabel(calendarDayTimeContexts.value.get(key) ?? null, isZh.value)
+    }
+    const adjustmentLabel = record && recordAdjustmentLabel(record)
+    if (adjustmentLabel) tooltip += '\n' + adjustmentLabel
     return {
       key,
       day: date.getDate(),
-      isToday: date.toDateString() === now.toDateString(),
+      isToday: Boolean(todayWorkDateKey.value && key === todayWorkDateKey.value),
       isCurrentMonth: date.getMonth() === month,
       status,
       statusLabel,
@@ -16283,6 +17132,62 @@ const requestForm = reactive({
   minutes: '',
   attachmentUrl: '',
 })
+
+const recordRequestPrefill = ref<AttendanceRecordRequestPrefill | null>(null)
+
+const requestTimezone = useAttendanceRequestTimezone({
+  workDate: () => requestForm.workDate,
+  userId: () => currentUserId.value ?? '',
+  enabled: () => showOverview.value && requestForm.requestType !== 'shift_swap',
+  inAt: () => requestForm.requestedInAt,
+  outAt: () => requestForm.requestedOutAt,
+  originals: () => readAttendanceRecordRequestPrefill(
+    recordRequestPrefill.value, getAuthPrincipalKey(), attendanceSessionGuard.orgId,
+  ),
+  guard: attendanceSessionGuard,
+  fetch: apiFetch,
+})
+
+function requestEndpointZoneLabel(field: 'inAt' | 'outAt', local: string): string {
+  const target = requestTimezone.target.value
+  if (!target) return ''
+  const fallback = formatAttendanceZoneLabel(target.timezone, target.workDate, isZh.value)
+  if (!local.trim()) return fallback
+  const result = requestTimezone.resolved.value[field]
+  let offset = ''
+  if (result.kind === 'unique') {
+    offset = result.choices[0]?.offsetLabel ?? ''
+  } else if (result.kind === 'fold' && result.choices.length > 0) {
+    const chosen = result.choices.find(choice => choice.instant === requestTimezone.selected[field])
+    if (chosen) {
+      offset = chosen.offsetLabel
+    } else {
+      const originals = readAttendanceRecordRequestPrefill(
+        recordRequestPrefill.value, getAuthPrincipalKey(), attendanceSessionGuard.orgId,
+      )
+      const original = field === 'inAt' ? originals?.requestedInAt : originals?.requestedOutAt
+      const kept = original
+        ? resolveTargetRequestInstant(local, target.timezone, undefined, original)
+        : null
+      const keptMs = kept ? Date.parse(kept) : Number.NaN
+      const keptChoice = Number.isFinite(keptMs)
+        ? result.choices.find(choice => Date.parse(choice.instant) === keptMs)
+        : undefined
+      if (keptChoice) {
+        offset = keptChoice.offsetLabel
+      } else if (Number.isFinite(keptMs)) {
+        offset = formatTimezoneOffsetLabel(target.timezone, new Date(keptMs))
+      } else {
+        const first = result.choices[0].offsetLabel
+        const last = result.choices[result.choices.length - 1].offsetLabel
+        offset = first === last ? first : `${first}→${last}`
+      }
+    }
+  }
+  return formatAttendanceEndpointZoneLabel(target.timezone, offset, isZh.value) || fallback
+}
+const requestTimezoneInLabel = computed(() => requestEndpointZoneLabel('inAt', requestForm.requestedInAt))
+const requestTimezoneOutLabel = computed(() => requestEndpointZoneLabel('outAt', requestForm.requestedOutAt))
 
 const scheduleDispatchForm = reactive({
   userId: '',
@@ -16609,6 +17514,11 @@ const ruleForm = reactive({
   roundingMinutes: 5,
   workingDays: '1,2,3,4,5',
 })
+// Not on ruleForm: the pre-save watch treats every ruleForm write as an edit.
+const defaultRuleLateThresholds = ref<{
+  severeLateThresholdMinutes?: number
+  absenceLateThresholdMinutes?: number
+}>({})
 
 const shiftForm = reactive({
   name: 'Standard Shift',
@@ -16654,6 +17564,19 @@ const temporaryAssignmentForm = reactive({
 const shiftAssignmentEffectiveCalendarChips = ref<CalendarEffectiveChip[]>([])
 let shiftAssignmentEffectiveCalendarCacheKey: string | null = null
 let shiftAssignmentEffectiveCalendarLoadVersion = 0
+// #7072: the zone that governs each previewed day, exactly as the effective calendar returns it.
+const shiftAssignmentDayTimeContexts = ref<Map<string, AttendanceDayTimeContext | null>>(new Map())
+const shiftAssignmentDayTimeContextStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+
+function shiftAssignmentTimezoneLine(date: string): { label: string; state: 'same' | 'different' | 'unavailable' } | null {
+  if (!assignmentForm.userId.trim()) return null
+  const status = shiftAssignmentDayTimeContextStatus.value
+  if (status !== 'ready' && status !== 'failed') return null
+  const shiftZone = shifts.value.find(shift => shift.id === assignmentForm.shiftId.trim())?.timezone ?? null
+  const context = status === 'ready' ? (shiftAssignmentDayTimeContexts.value.get(date) ?? null) : null
+  const state = !context ? 'unavailable' : sameAttendanceTimezone(shiftZone, context.effectiveTimezone) ? 'same' : 'different'
+  return { label: attendanceShiftVsDayTimezoneLabel(shiftZone, context, isZh.value, date), state }
+}
 
 const shiftAssignmentPreviewBase = computed(() => buildAttendanceShiftAssignmentPreview({
   shiftId: assignmentForm.shiftId,
@@ -16693,8 +17616,24 @@ const shiftAssignmentEffectiveCalendarRange = computed(() => {
   return { userId, from: first.date, to: last.date }
 })
 
+// A confirmed timezone-policy save can change every day's effective zone (e.g. multi-timezone on),
+// so each cached effective-calendar read is dropped and read again where it is on screen. Each
+// reload bumps its own load version, which retires a read that was still in flight at the save.
+function onAttendanceTimezonePolicySaved(): void {
+  shiftAssignmentEffectiveCalendarCacheKey = null
+  const range = shiftAssignmentEffectiveCalendarRange.value
+  if (range) void loadEffectiveCalendarForShiftAssignment(range)
+  rotationAssignmentEffectiveCalendarCacheKey = null
+  const rotationRange = rotationAssignmentEffectiveCalendarRange.value
+  if (rotationRange) void loadEffectiveCalendarForRotationAssignment(rotationRange)
+  // The overview calendar needs nothing here: the policy panel only mounts in admin mode, and the
+  // overview tab is a separate keyed instance that reads its calendar fresh when it mounts.
+}
+
 watch(shiftAssignmentEffectiveCalendarRange, (range) => {
   if (!range) {
+    // Retire any in-flight read so a late response cannot repaint a cleared preview.
+    shiftAssignmentEffectiveCalendarLoadVersion += 1
     shiftAssignmentEffectiveCalendarChips.value = []
     shiftAssignmentEffectiveCalendarCacheKey = null
     return
@@ -16823,6 +17762,8 @@ const rotationAssignmentEffectiveCalendarRange = computed(() => {
 
 watch(rotationAssignmentEffectiveCalendarRange, (range) => {
   if (!range) {
+    // Retire any in-flight read so a late response cannot repaint a cleared preview.
+    rotationAssignmentEffectiveCalendarLoadVersion += 1
     rotationAssignmentEffectiveCalendarChips.value = []
     rotationAssignmentEffectiveCalendarCacheKey = null
     return
@@ -16972,6 +17913,8 @@ const comprehensiveHoursPreviewForm = reactive({
   capHours: 160,
   enforcement: 'warn' as AttendanceComprehensiveHoursEnforcement,
 })
+const comprehensiveHoursPreviewUserLabel = ref('')
+const comprehensiveHoursPreviewNames = ref<Record<string, string>>({})
 
 function comprehensiveHoursUserIds(): string[] {
   if (comprehensiveHoursPreviewForm.userMode === 'multiple') {
@@ -17055,6 +17998,48 @@ const comprehensiveHoursPreviewAggregateItems = computed(() => {
   ]
 })
 
+const comprehensiveHoursPreviewVisibleAggregateItems = computed(() =>
+  comprehensiveHoursPreviewAggregateItems.value.filter(item => Number(item.value) !== 0),
+)
+
+function comprehensiveHoursRowPrimaryLabel(userId: string): string {
+  const picked = comprehensiveHoursPreviewUserLabel.value.trim()
+  const selectedId = comprehensiveHoursPreviewForm.userId.trim()
+  if (picked && selectedId && userId === selectedId && picked !== userId) return picked
+  const resolved = comprehensiveHoursPreviewNames.value[userId]?.trim() || ''
+  if (resolved && resolved !== userId) return resolved
+  return ''
+}
+
+async function resolveComprehensiveHoursPreviewNames(userIds: string[]): Promise<void> {
+  const ids = Array.from(new Set(userIds.map(id => id.trim()).filter(Boolean)))
+  const scope = attendanceTeamAvailabilityUserScope.value
+  if (!scope || ids.length === 0) return
+  try {
+    const response = await apiFetch('/api/attendance-admin/users/batch/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ userIds: ids, ...scope }),
+    })
+    if (!response.ok) return
+    const payload = await response.json().catch(() => null)
+    if (!payload?.ok) return
+    const items = Array.isArray(payload?.data?.items) ? payload.data.items : []
+    const next: Record<string, string> = { ...comprehensiveHoursPreviewNames.value }
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue
+      const id = String((raw as { id?: string }).id || '').trim()
+      if (!id) continue
+      const name = (raw as { name?: unknown }).name == null ? '' : String((raw as { name?: unknown }).name).trim()
+      const email = String((raw as { email?: unknown }).email || '').trim()
+      const label = name || (email && email !== id ? email : '')
+      if (label) next[id] = label
+    }
+    comprehensiveHoursPreviewNames.value = next
+  } catch {
+    // A failed lookup leaves the preview in place. The raw id stays out of the name cell.
+  }
+}
+
 function toDateKey(date: Date): string {
   const year = date.getFullYear()
   const month = String(date.getMonth() + 1).padStart(2, '0')
@@ -17092,7 +18077,7 @@ function formatDate(value: string | null | undefined): string {
 }
 
 function displayTimezone(value: string | null | undefined): string {
-  return formatTimezoneLabel(value)
+  return formatTimezoneOptionLabel(value, new Date(), isZh.value ? 'zh' : 'en')
 }
 
 function formatStatus(value: string): string {
@@ -17226,6 +18211,7 @@ function formatRequestType(value: string): string {
         missed_check_out: '漏打下班卡',
         time_correction: '时间更正',
         leave: '请假申请',
+        business_trip: '出差申请',
         overtime: '加班申请',
         outdoor_punch: '外勤打卡',
         shift_swap: '换班申请',
@@ -17236,12 +18222,28 @@ function formatRequestType(value: string): string {
         missed_check_out: 'Missed check-out',
         time_correction: 'Time correction',
         leave: 'Leave request',
+        business_trip: 'Business trip request',
         overtime: 'Overtime request',
         outdoor_punch: 'Outdoor punch',
         shift_swap: 'Shift-swap request',
         schedule_dispatch: 'Schedule dispatch',
       }
   return map[value] ?? value
+}
+
+function latestManualEditId(record: AttendanceRecord): string | undefined {
+  const id = record.latestManualResultEditId === undefined
+    ? record.meta?.manual_result_edit?.auditId
+    : record.latestManualResultEditId
+  return typeof id === 'string' && id.trim() ? id : undefined
+}
+
+function recordAdjustmentLabel(record: AttendanceRecord): string {
+  const types = [...new Set(record.approvedPunchCorrections?.map(item => formatRequestType(item.requestType)))]
+  const labels: string[] = []
+  if (types.length) labels.push(tr(`Approved requests (${types.join(', ')})`, `已批准申请（${types.join('、')}）`))
+  if (latestManualEditId(record)) labels.push(tr('Administrator edit history', '管理员更正记录'))
+  return labels.join(' · ')
 }
 
 function formatShiftSwapCounterpartyStatus(value: string | null | undefined): string {
@@ -17253,8 +18255,8 @@ function formatShiftSwapCounterpartyStatus(value: string | null | undefined): st
 
 function selfServiceRequestSubtitle(item: AttendanceRequest): string {
   const pieces = [
-    item.requested_in_at ? `${tr('In', '入')}: ${formatDateTime(item.requested_in_at)}` : '',
-    item.requested_out_at ? `${tr('Out', '出')}: ${formatDateTime(item.requested_out_at)}` : '',
+    item.requested_in_at ? `${tr('In', '入')}: ${formatRequestInstant(item.requested_in_at)}` : '',
+    item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
   if (pieces.length > 0) return pieces.join(' · ')
   return tr('No explicit time range', '没有显式时间段')
@@ -17281,6 +18283,27 @@ function requestDecisionCommentText(item: AttendanceRequest): string {
   )
 }
 
+function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
+  switch (kind) {
+    case 'approved': return tr('Approved at', '审批通过时间')
+    case 'rejected': return tr('Rejected at', '驳回时间')
+    case 'revoked': return tr('Revoked at', '撤销时间')
+    default: return tr('Cancelled at', '取消时间')
+  }
+}
+
+// Request instants (In/Out and decision times) carry the offset they are shown in, as on the
+// approval pages: inside a fall-back hour two instants an hour apart read the same wall time and
+// differ only by the offset. Same zone choice as formatDateTime: the attendance zone on the
+// overview/report surfaces, else the browser zone; no attendance zone there means no time, as
+// formatDateTime does.
+function formatRequestInstant(value: string | null | undefined): string {
+  if (!value) return '--'
+  if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
+  const zone = resolvedAttendanceTimezone.value
+  return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
+}
+
 function requestDecisionCommentLabel(item: AttendanceRequest): string {
   return String(item.status || '').toLowerCase() === 'rejected'
     ? tr('Rejection note', '驳回说明')
@@ -17291,15 +18314,6 @@ function isFocusedAttendanceRequest(item: AttendanceRequest): boolean {
   return Boolean(focusedAttendanceRequestId.value && item.id === focusedAttendanceRequestId.value)
 }
 
-// Navigability audit fix 2: previously gated ONLY on `isFocusedAttendanceRequest` — a viewer who
-// reached this list any other way (e.g. the task home's "My requests" entry — labeled "Pending
-// approvals" before GATE-5086's P3-5 relabel — which carries no `?requestId=`) never saw
-// approve/reject on any row. `canReviewAttendanceRequestRow` (pure,
-// unit-tested in attendanceRequestReviewEntitlement.spec.ts) keeps the deep-link-focus case
-// working unconditionally and additionally allows any OTHER pending row this list already proved
-// the viewer has read access to (owner id differs from the viewer's own id) — see that module's
-// header comment for the full entitlement-signal reasoning. The server's own W4 request-decision
-// authorization still runs on every approve/reject POST; this only controls button visibility.
 function canReviewAttendanceRequest(item: AttendanceRequest): boolean {
   return canReviewAttendanceRequestRow(item, currentUserId.value, isFocusedAttendanceRequest(item))
 }
@@ -17327,7 +18341,12 @@ function formatPunchEventType(value: string | null | undefined): string {
 }
 
 function formatPunchEventMeta(item: AttendancePunchEvent): string {
-  const parts = [item.source, item.timezone, item.location]
+  const zone = String(item.timezone || '').trim()
+  const at = item.occurredAt ? new Date(item.occurredAt) : new Date()
+  const zoneLabel = zone
+    ? formatTimezoneOptionLabel(zone, Number.isNaN(at.getTime()) ? new Date() : at, isZh.value ? 'zh' : 'en')
+    : ''
+  const parts = [item.source, zoneLabel, item.location]
     .map(value => String(value || '').trim())
     .filter(Boolean)
   return parts.join(' · ')
@@ -17380,8 +18399,8 @@ function resetRecordTimelineState(): void {
   recordTimelineSupported.value = null
 }
 
-function recordTimelineItems(recordId: string): AttendancePunchEvent[] {
-  return recordTimelineById.value[recordId] ?? []
+function recordTimelineItems(recordId: string | null): AttendancePunchEvent[] {
+  return recordId ? recordTimelineById.value[recordId] ?? [] : []
 }
 
 function recordTimelineInlineMessage(recordId: string): string {
@@ -17414,42 +18433,136 @@ function suggestedRequestTypeForRecord(record: AttendanceRecord): string {
   return inferRequestTypeFromRecordTimeline(recordTimelineItems(record.id))
 }
 
+function hasApprovedTimelineRequest(record: AttendanceRecord): boolean {
+  const type = suggestedRequestTypeForRecord(record)
+  return record.approvedPunchCorrections?.some(item => item.requestType === type) ?? false
+}
+
 function resolveRecordTimelineRequestDraft(record: AttendanceRecord): {
   requestType: string
   requestedInAt: string
   requestedOutAt: string
-} {
+  inTimeZone: string
+  outTimeZone: string
+} | null {
   const items = recordTimelineItems(record.id)
   const requestType = inferRequestTypeFromRecordTimeline(items)
   const checkIn = items.find(item => item.eventType === 'check_in')
   const checkOut = [...items].reverse().find(item => item.eventType === 'check_out')
+  const recordZone = attendanceRecordTimezone(record)
+  const inTimeZone = normalizeAttendanceTimeZone(checkIn?.timezone) ?? recordZone
+  const outTimeZone = normalizeAttendanceTimeZone(checkOut?.timezone) ?? recordZone
+  if (!inTimeZone || !outTimeZone) return null
   const requestedInAtSource = checkIn?.occurredAt
     ?? (requestType === 'missed_check_in' ? null : record.first_in_at)
     ?? null
   const requestedOutAtSource = checkOut?.occurredAt
     ?? (requestType === 'missed_check_out' ? null : record.last_out_at)
     ?? null
+  if ([requestedInAtSource, requestedOutAtSource].some(value => value && (
+    !/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) || Number.isNaN(new Date(value).getTime())
+  ))) return null
   return {
     requestType,
-    requestedInAt: requestedInAtSource ? formatDateTimeLocal(new Date(requestedInAtSource)) : '',
-    requestedOutAt: requestedOutAtSource ? formatDateTimeLocal(new Date(requestedOutAtSource)) : '',
+    requestedInAt: requestedInAtSource ?? '',
+    requestedOutAt: requestedOutAtSource ?? '',
+    inTimeZone,
+    outTimeZone,
   }
 }
 
-async function prefillRequestFromRecordTimeline(record: AttendanceRecord): Promise<void> {
-  const draft = resolveRecordTimelineRequestDraft(record)
-  requestForm.workDate = record.work_date
+function clearRecordRequestPrefill(): void {
+  if (!recordRequestPrefill.value) return
+  recordRequestPrefill.value = null
+  requestForm.requestedInAt = ''
+  requestForm.requestedOutAt = ''
+}
+
+async function applyRecordRequestPrefill(draft: AttendanceRecordRequestPrefill): Promise<void> {
+  clearRequestSubmitStatus()
+  requestForm.workDate = draft.workDate
   requestForm.requestType = draft.requestType
-  requestForm.requestedInAt = draft.requestedInAt
-  requestForm.requestedOutAt = draft.requestedOutAt
-  setStatus(
-    appendStatusContext(
-      tr('Request form updated from record timeline.', '已根据记录时间线填充补卡申请。'),
-      requestTimezoneContextHint.value,
-    ),
-  )
+  recordRequestPrefill.value = draft
+  const expectedPrefill = recordRequestPrefill.value
+  const beforeIn = requestForm.requestedInAt
+  const beforeOut = requestForm.requestedOutAt
+  await requestTimezone.refresh()
+  // An older prefill must not overwrite a newer draft or a manual time edit.
+  if (recordRequestPrefill.value !== expectedPrefill
+    || requestForm.workDate !== draft.workDate || requestForm.requestType !== draft.requestType
+    || requestForm.requestedInAt !== beforeIn || requestForm.requestedOutAt !== beforeOut) return
+  const target = requestTimezone.target.value
+  if (!target || target.workDate !== draft.workDate || !requestTimezone.ready.value
+    || !attendanceSessionGuard.isCurrent()) {
+    setStatus(tr('Attendance timezone could not be confirmed.', '无法确认考勤时区。'), 'error')
+    return
+  }
+  requestForm.requestedInAt = formatRecordRequestTime(draft.requestedInAt, target.timezone)
+  requestForm.requestedOutAt = formatRecordRequestTime(draft.requestedOutAt, target.timezone)
+  setStatus(tr('Request form updated from record timeline.', '已根据记录时间线填充补卡申请。'))
   await scrollToOverviewSection(ATTENDANCE_OVERVIEW_SECTION_IDS.anomalies, 'attendance-request-work-date')
 }
+
+function consumeRecordRequestPrefill(): void {
+  if (!showOverview.value || !router?.options?.history) return
+  const history = router.options.history
+  const value = history.state[ATTENDANCE_RECORD_REQUEST_PREFILL_KEY]
+  if (value == null) return
+  // Clear before validation/application: reload and back must not replay a draft.
+  history.replace(router.currentRoute.value.fullPath, {
+    ...history.state,
+    [ATTENDANCE_RECORD_REQUEST_PREFILL_KEY]: null,
+  })
+  const draft = readAttendanceRecordRequestPrefill(value, getAuthPrincipalKey(), attendanceSessionGuard.orgId)
+  if (draft && attendanceSessionGuard.isCurrent()) void applyRecordRequestPrefill(draft)
+}
+
+async function prefillRequestFromRecordTimeline(record: AttendanceRecord): Promise<void> {
+  if (!attendanceSessionGuard.isCurrent()) return
+  // Bind to the query that produced this row, never the editable filter draft.
+  const scope = loadedHistoryScope
+  const selfUserId = currentUserId.value
+  if (!scope || scope.orgId !== attendanceSessionGuard.orgId
+    || (scope.userId && scope.userId !== selfUserId)
+    || (record.user_id !== undefined && record.user_id !== selfUserId)
+    || recordTimelineItems(record.id).some(item => item.userId !== selfUserId)) {
+    setStatus(tr(
+      'Only your records in the current session organization can prefill a request.',
+      '仅可使用当前会话组织中您本人的记录预填申请。',
+    ), 'error')
+    return
+  }
+  const resolved = resolveRecordTimelineRequestDraft(record)
+  if (!resolved) {
+    setStatus(tr('Historical punch timezone or timestamp is unavailable.', '历史打卡时区或时间戳不可用。'), 'error')
+    return
+  }
+  const principalKey = getAuthPrincipalKey()
+  const draft = readAttendanceRecordRequestPrefill({
+    ...resolved,
+    workDate: record.work_date,
+    principalKey,
+    orgId: attendanceSessionGuard.orgId,
+  }, principalKey, attendanceSessionGuard.orgId)
+  if (!draft) return
+  if (showReports.value && router) {
+    await router.push({
+      path: '/attendance',
+      query: { section: ATTENDANCE_OVERVIEW_SECTION_IDS.anomalies },
+      state: { [ATTENDANCE_RECORD_REQUEST_PREFILL_KEY]: { ...draft } },
+    })
+    return
+  }
+  await applyRecordRequestPrefill(draft)
+}
+
+watch(
+  () => [requestForm.workDate, requestForm.requestType, attendanceSessionStale.value] as const,
+  ([date, type, stale]) => {
+    const source = recordRequestPrefill.value
+    if (source && (stale || source.workDate !== date || source.requestType !== type)) clearRecordRequestPrefill()
+  },
+)
 
 // MP-5 stale-error gate: a fresh prefill must not keep showing a prior
 // request-submit policy rejection (e.g. a previous date's MAKEUP_PUNCH_* banner),
@@ -17480,6 +18593,7 @@ watch(
 )
 
 async function prefillRequestFromAnomaly(item: AttendanceAnomaly): Promise<void> {
+  clearRecordRequestPrefill()
   clearRequestSubmitStatus()
   if (item.state === 'pending') {
     setStatus(
@@ -17531,7 +18645,7 @@ async function runSelfServiceAction(action: AttendanceSelfServiceActionKey): Pro
 }
 
 async function openDedicatedLeaveRequestCard(): Promise<void> {
-  prepareRequestDraft('leave', activeWorkbenchRecord.value?.work_date || todayWorkDateKey.value)
+  prepareRequestDraft('leave', resolveDedicatedRequestWorkDate(todayWorkDateKey.value))
   makeupRequestCardOpen.value = false
   overtimeRequestCardOpen.value = false
   shiftSwapRequestCardOpen.value = false
@@ -17564,6 +18678,7 @@ async function submitDedicatedLeaveRequestCard(): Promise<void> {
 }
 
 function prepareRequestDraft(requestType: AttendanceRequest['request_type'], workDate: string): void {
+  clearRecordRequestPrefill()
   const typeChanged = requestForm.requestType !== requestType
   const dateChanged = requestForm.workDate !== workDate
   requestForm.workDate = workDate
@@ -17584,7 +18699,7 @@ function prepareRequestDraft(requestType: AttendanceRequest['request_type'], wor
 
 async function openDedicatedMakeupRequestCard(): Promise<void> {
   clearRequestSubmitStatus()
-  const fallbackWorkDate = activeWorkbenchRecord.value?.work_date || todayWorkDateKey.value
+  const fallbackWorkDate = resolveDedicatedRequestWorkDate(todayWorkDateKey.value)
   const draft = resolveMakeupCardPrefill(anomalies.value, fallbackWorkDate)
   prepareRequestDraft(draft.requestType, draft.workDate)
   leaveRequestCardOpen.value = false
@@ -17622,7 +18737,7 @@ async function submitDedicatedMakeupRequestCard(): Promise<void> {
 }
 
 async function openDedicatedOvertimeRequestCard(): Promise<void> {
-  prepareRequestDraft('overtime', activeWorkbenchRecord.value?.work_date || todayWorkDateKey.value)
+  prepareRequestDraft('overtime', resolveDedicatedRequestWorkDate(todayWorkDateKey.value))
   leaveRequestCardOpen.value = false
   makeupRequestCardOpen.value = false
   shiftSwapRequestCardOpen.value = false
@@ -17655,7 +18770,7 @@ async function submitDedicatedOvertimeRequestCard(): Promise<void> {
 }
 
 async function openDedicatedShiftSwapRequestCard(): Promise<void> {
-  prepareRequestDraft('shift_swap', activeWorkbenchRecord.value?.work_date || todayWorkDateKey.value)
+  prepareRequestDraft('shift_swap', resolveDedicatedRequestWorkDate(todayWorkDateKey.value))
   leaveRequestCardOpen.value = false
   makeupRequestCardOpen.value = false
   overtimeRequestCardOpen.value = false
@@ -17712,6 +18827,12 @@ function attendanceAdminUserScopePayload(): { scope: 'global' } | { orgId: strin
     : { orgId: requiredAttendanceAdminOrgId() }
 }
 
+const attendanceTeamAvailabilityUserScope = computed<{ scope: 'global' } | { orgId: string } | null>(() => {
+  if (attendanceAdminGlobalUserScope.value) return { scope: 'global' }
+  const org = normalizedOrgId()
+  return org ? { orgId: org } : null
+})
+
 function attendanceAdminUserScopeQuery(): string {
   return new URLSearchParams(attendanceAdminUserScopePayload()).toString()
 }
@@ -17764,24 +18885,7 @@ async function ensureAttendanceResultEditCapability(): Promise<boolean> {
 }
 
 function attendanceResultEditIdempotencyKey(): string {
-  const cryptoApi = globalThis.crypto as {
-    randomUUID?: () => string
-    getRandomValues?: <T extends ArrayBufferView>(array: T) => T
-  } | undefined
-  if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID()
-
-  const bytes = new Uint8Array(16)
-  if (typeof cryptoApi?.getRandomValues === 'function') {
-    cryptoApi.getRandomValues(bytes)
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256)
-    }
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  return randomUuid()
 }
 
 function normalizeAttendanceResultStatus(value: unknown): string {
@@ -17842,6 +18946,8 @@ function attendanceResultEditErrorMessage(error: unknown, fallback = tr('Result 
   if (code === 'ATTENDANCE_RESULT_EDIT_IDEMPOTENCY_CONFLICT') return tr('This modal retry key was already used for a different edit. Close and reopen the modal.', '该弹窗重试键已用于另一笔更正，请关闭后重新打开。')
   if (code === 'DB_NOT_READY') return tr('Attendance tables are not ready; the edit was not applied.', '考勤表尚未就绪，更正未应用。')
   if (code === 'VALIDATION_ERROR') return (error as Error)?.message || tr('Check the required fields.', '请检查必填字段。')
+  const timezoneMessage = attendanceTimezoneErrorMessage(code, tr)
+  if (timezoneMessage) return timezoneMessage
   return (error as Error)?.message || fallback
 }
 
@@ -18169,14 +19275,6 @@ async function submitBatchAnomalyModal(): Promise<void> {
   }
 }
 
-function parseWorkingDaysInput(value: string): number[] {
-  const days = value
-    .split(',')
-    .map(item => Number(item.trim()))
-    .filter(item => Number.isFinite(item) && item >= 0 && item <= 6)
-  return days.length > 0 ? days : [1, 2, 3, 4, 5]
-}
-
 function parseShiftSequenceInput(value: string): string[] {
   return parseAttendanceRotationSequenceInput(value)
 }
@@ -18235,7 +19333,7 @@ function firstRecordValue(...values: unknown[]): string {
     const normalized = String(value ?? '').trim()
     if (normalized) return normalized
   }
-  return '--'
+  return ''
 }
 
 function recordMetaMinutes(record: AttendanceRecord, keys: string[]): number {
@@ -18246,12 +19344,12 @@ function recordMetaMinutes(record: AttendanceRecord, keys: string[]): number {
 
 function formatRecordMinutes(value: unknown): string {
   const parsed = Number(value)
-  if (!Number.isFinite(parsed) || parsed === 0) return '--'
+  if (!Number.isFinite(parsed) || parsed === 0) return ''
   return String(parsed)
 }
 
 function formatRecordReportValue(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '--'
+  if (value === null || value === undefined || value === '') return ''
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '--'
   if (typeof value === 'boolean') return value ? tr('Yes', '是') : tr('No', '否')
   return String(value)
@@ -18310,7 +19408,7 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
   if (typeof field !== 'string' && field.formulaEnabled) {
     return formatRecordReportValue(serverValue)
   }
-  const isWorkday = record.is_workday !== false
+  const isWorkday = !record.overtime_only && record.is_workday !== false
   const status = String(record.status || '')
   const leaveMinutes = recordMetaMinutes(record, ['leave_minutes', 'leaveMinutes'])
   const overtimeMinutes = recordMetaMinutes(record, ['overtime_minutes', 'overtimeMinutes'])
@@ -18345,11 +19443,14 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
       )
     case 'attendance_group':
       return firstRecordValue(recordMetaValue(record, ['attendanceGroup', 'attendance_group', '考勤组']))
-    case 'punch_times':
-      return [
-        formatDateTime(record.first_in_at, attendanceRecordTimezone(record)),
-        formatDateTime(record.last_out_at, attendanceRecordTimezone(record)),
-      ].filter(item => item !== '--').join(' / ') || '--'
+    case 'punch_times': {
+      const zone = attendanceRecordTimezone(record)
+      if (!zone) return '--'
+      const parts = [record.first_in_at, record.last_out_at]
+        .map(value => (value ? formatAttendanceClockTime(value, zone) : null))
+        .filter((item): item is string => Boolean(item))
+      return parts.join(' / ') || '--'
+    }
     case 'punch_result':
     case 'attendance_result':
       return formatStatus(status)
@@ -18364,9 +19465,9 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
     case 'attendance_days':
       return isWorkday && !['absent', 'off'].includes(status) ? '1' : '0'
     case 'rest_days':
-      return isWorkday ? '0' : '1'
+      return isWorkday || record.overtime_only ? '0' : '1'
     case 'work_duration':
-      return formatRecordMinutes(record.work_minutes)
+      return formatRecordWorkMinutes(record.work_minutes)
     case 'business_trip_duration':
       return formatRecordMinutes(recordMetaMinutes(record, ['business_trip_minutes', 'businessTripMinutes', 'businessTripDuration']))
     case 'outing_duration':
@@ -18403,9 +19504,32 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
       return formatRecordMinutes(!isWorkday ? overtimeMinutes : 0)
     case 'holiday_overtime_duration':
       return formatRecordMinutes(recordMetaMinutes(record, ['holiday_overtime_minutes', 'holidayOvertimeMinutes']))
-    default:
-      return serverValue !== undefined ? formatRecordReportValue(serverValue) : '--'
+    default: {
+      if (serverValue === undefined) return '--'
+      const text = formatRecordReportValue(serverValue)
+      if (!text) return ''
+      return presentRecordInstantClock(text, attendanceRecordTimezone(record)) ?? text
+    }
   }
+}
+
+function recordReportColumnClass(column: { code: string }): string {
+  if (column.code === 'work_date') return 'attendance__record-col attendance__record-col--date'
+  if (column.code === 'employee_name') return 'attendance__record-col attendance__record-col--name'
+  return 'attendance__record-col'
+}
+
+function recordReportCellPresentation(record: AttendanceRecord, column: AttendanceRecordReportField) {
+  return presentRecordReportCell(formatRecordReportCell(record, column), attendanceRecordTimezone(record))
+}
+
+function recordReportCellText(record: AttendanceRecord, column: AttendanceRecordReportField): string {
+  return recordReportCellPresentation(record, column).text
+}
+
+function recordReportCellTitle(record: AttendanceRecord, column: AttendanceRecordReportField): string | undefined {
+  const presented = recordReportCellPresentation(record, column)
+  return presented.title || column.description || undefined
 }
 
 function parseJsonConfig(value: string): Record<string, any> | null {
@@ -19832,52 +20956,63 @@ async function loadImportTemplate() {
   }
 }
 
-async function downloadImportTemplateCsv() {
-  // One-click (import-section-ux design-lock D2): auto-load the template first
-  // instead of erroring, so the download works from a cold panel. Guard: only
-  // when the payload is untouched — loadImportTemplate overwrites
-  // importForm.payload, and a hand-edited (or mid-edit, unparseable) payload
-  // must never be silently destroyed by a template download.
-  if (!importTemplateGuide.value) {
-    const rawPayload = String(importForm.payload ?? '').trim()
-    if (rawPayload && rawPayload !== '{}') {
-      setStatus(
-        tr(
-          'Payload JSON has content but no template columns — fix or clear it, or click "Load template" to replace it.',
-          '负载 JSON 已有内容但无法生成模板——请修正/清空后再试，或点「加载模板」覆盖当前负载。',
-        ),
-        'error',
-      )
-      return
-    }
-    await loadImportTemplate()
-  }
-  const guide = importTemplateGuide.value
-  if (!guide) {
-    setStatus(tr('Load the import template before downloading CSV guidance.', '请先加载导入模板，再下载 CSV 模板。'), 'error')
-    return
-  }
-  const columns = guide.columns.length > 0
-    ? guide.columns
-    : guide.sampleHeader.split(',').map(item => item.trim()).filter(Boolean)
-  if (columns.length === 0) {
-    setStatus(tr('The current template does not expose CSV header guidance yet.', '当前模板尚未提供 CSV 表头指导。'), 'error')
-    return
-  }
-  // Harmonized with the selected-fields download (#3793 review NIT-3): ship a
-  // concrete example row instead of an empty line.
-  const exampleRow = buildTemplateExampleRow(importColumnFormatRows.value, columns)
-  const csv = `${columns.map(escapeCsvCell).join(',')}\n${exampleRow.map(escapeCsvCell).join(',')}\n`
+function triggerAttendanceTemplateDownload(filename: string, csv: string) {
   const blob = new Blob([withCsvBom(csv)], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
-  const source = normalizeText(selectedImportProfile.value?.source ?? guide.source) || 'attendance'
   link.href = url
-  link.download = `${source}-attendance-template.csv`
+  link.download = filename
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
   URL.revokeObjectURL(url)
+}
+
+async function downloadImportTemplateCsv() {
+  // Prefer the CSV endpoint so the file matches the importer's mapped headers.
+  // A tunnel/origin failure (including HTTP 530) must still produce a file:
+  // fall back to the loaded guide, then to the built-in mapped template.
+  // Do not call loadImportTemplate here — that overwrites a hand-edited payload.
+  const profileId = importProfileId.value.trim()
+  const query = new URLSearchParams()
+  if (profileId) query.set('profileId', profileId)
+  const endpoint = query.size > 0
+    ? `/api/attendance/import/template.csv?${query.toString()}`
+    : '/api/attendance/import/template.csv'
+  try {
+    const response = await apiFetch(endpoint, { headers: { Accept: 'text/csv' } })
+    if (response.ok) {
+      const csvText = await response.text()
+      if (csvText.trim()) {
+        const source = normalizeText(selectedImportProfile.value?.source ?? 'dingtalk_csv') || 'dingtalk_csv'
+        triggerAttendanceTemplateDownload(`${source}-attendance-template.csv`, csvText)
+        setStatus(tr('CSV template downloaded.', 'CSV 模板已下载。'))
+        return
+      }
+    }
+  } catch {
+    // Fall through to a local file. The button must not stop at a network error.
+  }
+
+  const guide = importTemplateGuide.value
+  const columns = guide && guide.columns.length > 0
+    ? guide.columns
+    : guide
+      ? guide.sampleHeader.split(',').map(item => item.trim()).filter(Boolean)
+      : []
+  if (columns.length > 0 && guide) {
+    const exampleRow = buildTemplateExampleRow(importColumnFormatRows.value, columns)
+    const csv = `${columns.map(escapeCsvCell).join(',')}\n${exampleRow.map(escapeCsvCell).join(',')}\n`
+    const source = normalizeText(selectedImportProfile.value?.source ?? guide.source) || 'attendance'
+    triggerAttendanceTemplateDownload(`${source}-attendance-template.csv`, csv)
+    setStatus(tr('CSV template downloaded.', 'CSV 模板已下载。'))
+    return
+  }
+
+  triggerAttendanceTemplateDownload(
+    'dingtalk_csv-attendance-template.csv',
+    buildCanonicalAttendanceImportTemplateCsv(),
+  )
   setStatus(tr('CSV template downloaded.', 'CSV 模板已下载。'))
 }
 
@@ -19921,11 +21056,9 @@ async function copyImportTemplateHeader() {
     setStatus(tr('Load the import template to pick fields first.', '请先加载导入模板并勾选字段。'), 'error')
     return
   }
-  try {
-    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
-    await navigator.clipboard.writeText(headerLine)
+  if (await copyText(headerLine)) {
     setStatus(tr('Template header copied.', '模板表头已复制。'))
-  } catch {
+  } else {
     setStatus(tr('Copy failed — please copy the header preview manually.', '复制失败——请手动复制表头预览。'), 'error')
   }
 }
@@ -20318,10 +21451,10 @@ async function runChunkedImportPreview(payload: Record<string, any>, plan: Impor
     })
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
-      throw new Error(readErrorMessage(data, tr(
+      throw createApiError(response, data, tr(
         `Failed to preview chunk ${chunkIndex + 1}/${plan.chunkCount}`,
         `预览分片 ${chunkIndex + 1}/${plan.chunkCount} 失败`
-      )))
+      ))
     }
 
     const chunkItems = Array.isArray(data.data?.items) ? data.data.items as AttendanceImportPreviewItem[] : []
@@ -20583,10 +21716,15 @@ async function previewImport() {
     importCommitTokenExpiresAt.value = ''
   } catch (error) {
     if (importPreviewTask.value) {
+      const apiError = error as AttendanceApiError
+      const timezoneMessage = attendanceTimezoneErrorMessage(apiError?.code, tr)
+        ?? (apiError?.code === 'IMPORT_JOB_FAILED'
+          ? attendanceTimezoneErrorMessage(importJobErrorCode(apiError.message), tr)
+          : null)
       importPreviewTask.value = {
         ...importPreviewTask.value,
         status: 'failed',
-        message: readErrorMessage(error, tr('Preview failed', '预览失败')),
+        message: timezoneMessage ?? readErrorMessage(error, tr('Preview failed', '预览失败')),
       }
     }
     setStatusFromErrorWithContext(
@@ -21237,6 +22375,14 @@ function classifyStatusError(
     message = makeupCopy.message
     if (makeupCopy.hint) meta.hint = makeupCopy.hint
     if (makeupCopy.action) meta.action = makeupCopy.action
+  } else if (code === 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') {
+    message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
+  } else if (code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
+    message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
+    meta.hint = tr('Try again when no employee is on a scheduled shift, for example at night or at the weekend when nobody is scheduled.', '可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
+    meta.action = defaultAction
+  } else if (code === 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT') {
+    message = tr('This leave spans multiple attendance dates or shifts. Please split it into separate requests.', '该请假跨越多个考勤日期或班次，请拆分申请')
   } else if (code === 'COMMIT_TOKEN_INVALID' || code === 'COMMIT_TOKEN_REQUIRED') {
     message = tr('Import token expired before request completed.', '导入令牌已过期，请重试。')
     meta.hint = tr('Click retry to refresh commit token and submit again.', '点击重试以刷新导入令牌并重新提交。')
@@ -21311,9 +22457,13 @@ function classifyStatusError(
       meta.hint = tr('Split the CSV into smaller files, then retry import.', '请将 CSV 拆分为更小文件后重试导入。')
       meta.action = 'reload-import-csv'
     } else {
-      message = rawMessage
-      meta.hint = tr('Inspect job error details, then retry import.', '请先查看任务错误详情，再重试导入。')
-      meta.action = 'retry-run-import'
+      const jobCode = importJobErrorCode(originalMessage)
+      const timezoneMessage = attendanceTimezoneErrorMessage(jobCode, tr)
+      message = timezoneMessage ?? rawMessage
+      if (jobCode !== 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') {
+        meta.hint = tr('Inspect job error details, then retry import.', '请先查看任务错误详情，再重试导入。')
+        meta.action = 'retry-run-import'
+      }
     }
   } else if (code === 'IMPORT_JOB_CANCELED') {
     message = tr('Async import job was canceled before completion.', '异步导入任务在完成前被取消。')
@@ -21361,10 +22511,14 @@ function classifyStatusError(
         ? 'reload-reports'
         : 'reload-admin'
   } else if (status === 409 || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS') {
+    const requestContext = context === 'request-submit' || context === 'request-resolve' || context === 'request-cancel'
+    const requestListHint = requestContext || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS' || code === 'DUPLICATE_SCHEDULE_DISPATCH_REQUEST'
     message = context === 'request-submit'
       ? tr('A request for the same date and type already exists.', '同一天同类型的申请已存在。')
       : rawMessage
-    meta.hint = tr('Refresh the request list and continue from the existing item.', '请刷新申请列表，并基于已有申请继续处理。')
+    meta.hint = requestListHint
+      ? tr('Refresh the request list and continue from the existing item.', '请刷新申请列表，并基于已有申请继续处理。')
+      : tr('Refresh the data and try again.', '请刷新数据后重试。')
     meta.action = context === 'request-submit' ? 'reload-requests' : defaultAction
   } else if (status >= 500 || code === 'SERVICE_UNAVAILABLE' || code === 'DB_NOT_READY') {
     if (!message) message = fallbackMessage
@@ -21687,19 +22841,55 @@ function selectProvisionUser(user: AttendanceAdminUserSearchItem) {
   void loadProvisioningUser()
 }
 
+function clearProvisioningReadState(): void {
+  provisionPermissions.value = []
+  provisionRoles.value = []
+  provisionUserIsAdmin.value = false
+  provisionHasLoaded.value = false
+}
+
 async function fetchProvisioningUser(userId: string) {
   provisionRoles.value = []
-  const response = await apiFetch(`/api/permissions/user/${encodeURIComponent(userId)}`)
+  let response: Response
+  try {
+    response = await apiFetch(`/api/permissions/user/${encodeURIComponent(userId)}`)
+  } catch (error) {
+    clearProvisioningReadState()
+    throw error
+  }
   if (response.status === 403) {
     adminForbidden.value = true
+    clearProvisioningReadState()
     throw new Error(tr('Admin permissions required', '需要管理员权限'))
   }
-  const data: PermissionUserResponse = await response.json()
-  if (!response.ok) {
+  let data: PermissionUserResponse | null = null
+  try {
+    data = await response.json() as PermissionUserResponse
+  } catch {
+    clearProvisioningReadState()
+    throw new Error(tr('Failed to load permissions', '加载权限失败'))
+  }
+  if (!response.ok || !data) {
+    clearProvisioningReadState()
     throw new Error(readErrorMessage(data, tr('Failed to load permissions', '加载权限失败')))
   }
-  provisionPermissions.value = Array.isArray(data.permissions) ? data.permissions : []
-  provisionUserIsAdmin.value = Boolean(data.isAdmin)
+  if (permissionUserPayloadUnavailable(data)) {
+    clearProvisioningReadState()
+    throw new Error(tr(
+      'Permission source is unavailable; an empty list is not a loaded grant set.',
+      '权限来源暂时不可用，空列表不能当作已加载的权限。',
+    ))
+  }
+  const parsed = readAttendanceLegacyPermissionPayload(data, userId)
+  if (!parsed) {
+    clearProvisioningReadState()
+    throw new Error(tr(
+      'Permission payload does not match the requested user or is not a permission array.',
+      '权限回读与所请求用户不一致，或不是权限数组，不能当作已加载。',
+    ))
+  }
+  provisionPermissions.value = parsed.permissions
+  provisionUserIsAdmin.value = parsed.isAdmin
 }
 
 async function fetchProvisioningUserAccess(userId: string) {
@@ -21732,6 +22922,7 @@ async function loadProvisioningUser() {
     await fetchProvisioningUserAccess(userId)
     setProvisionStatus(tr(`Loaded ${provisionPermissions.value.length} permission(s).`, `已加载 ${provisionPermissions.value.length} 项权限。`))
   } catch (error: any) {
+    clearProvisioningReadState()
     setProvisionStatus(readErrorMessage(error, tr('Failed to load permissions', '加载权限失败')), 'error')
   } finally {
     provisionLoading.value = false
@@ -22360,31 +23551,43 @@ async function retryPunchWithOutdoorNote() {
   await punch(eventType, note)
 }
 
-async function loadSummary() {
-  const query = buildQuery({
-    from: fromDate.value,
-    to: toDate.value,
-    orgId: normalizedOrgId(),
-    userId: normalizedUserId(),
-  })
-  const response = await apiFetch(`/api/attendance/summary?${query.toString()}`)
-  const data = await response.json()
-  if (!response.ok || !data.ok) {
-    throw createApiError(response, data, tr('Failed to load summary', '加载汇总失败'))
+async function loadSummary(batch?: ReportsBatch): Promise<boolean> {
+  const version = ++summaryLoadVersion
+  const inputVersion = reportsInputVersion
+  const queryKey = batch?.queryKey ?? currentReportsQueryKey.value
+  const isCurrent = () => version === summaryLoadVersion
+    && (!showReports.value || isCurrentReportLoad(batch, queryKey, inputVersion))
+  try {
+    const response = await apiFetch(`/api/attendance/summary?${queryKey}`)
+    const data = await response.json()
+    if (!isCurrent()) return false
+    if (!response.ok || !data.ok) {
+      throw createApiError(response, data, tr('Failed to load summary', '加载汇总失败'))
+    }
+    summary.value = data.data
+    return true
+  } catch (error) {
+    if (!isCurrent()) return false
+    throw error
   }
-  summary.value = data.data
 }
 
 async function loadRecordTimeline(record: AttendanceRecord): Promise<void> {
+  const scope = loadedHistoryScope
+  if (!scope || !record.id) return
+  const version = historyRecordsLoadVersion
+  const isCurrentScope = () => scope === loadedHistoryScope && version === historyRecordsLoadVersion
   recordTimelineLoadingId.value = record.id
   try {
     const query = buildQuery({
       from: record.work_date,
       to: record.work_date,
-      userId: normalizedUserId(),
+      orgId: scope.orgId || undefined,
+      userId: scope.userId,
     })
     const response = await apiFetch(`/api/attendance/punch/events?${query.toString()}`)
     const data = await response.json().catch(() => null)
+    if (!isCurrentScope()) return
     if (response.status === 404 || response.status === 405) {
       recordTimelineSupported.value = false
       recordTimelineErrorById.value = {
@@ -22413,6 +23616,7 @@ async function loadRecordTimeline(record: AttendanceRecord): Promise<void> {
       recordTimelineErrorById.value = next
     }
   } catch (error: any) {
+    if (!isCurrentScope()) return
     recordTimelineErrorById.value = {
       ...recordTimelineErrorById.value,
       [record.id]: readErrorMessage(error, tr('Failed to load raw punch timeline', '加载原始打卡时间线失败')),
@@ -22424,28 +23628,90 @@ async function loadRecordTimeline(record: AttendanceRecord): Promise<void> {
   }
 }
 
-async function loadRecords() {
-  const query = buildQuery({
-    from: fromDate.value,
-    to: toDate.value,
-    page: String(recordsPage.value),
-    pageSize: String(recordsPageSize),
-    orgId: normalizedOrgId(),
-    userId: normalizedUserId(),
-  })
-  const response = await apiFetch(`/api/attendance/records?${query.toString()}`)
-  const data = await response.json()
-  if (!response.ok || !data.ok) {
-    throw createApiError(response, data, tr('Failed to load records', '加载记录失败'))
+async function loadRecords(batch?: ReportsBatch): Promise<boolean> {
+  const recordsStartedAt = heroClockNow.value
+  const version = ++historyRecordsLoadVersion
+  const inputVersion = reportsInputVersion
+  const queryKey = batch?.queryKey ?? currentReportsQueryKey.value
+  const params = new URLSearchParams(queryKey)
+  const isCurrent = () => version === historyRecordsLoadVersion
+    && (!showReports.value || isCurrentReportLoad(batch, queryKey, inputVersion))
+  if (!showReports.value) loadedHistoryScope = null
+  const scope = {
+    from: params.get('from') ?? '',
+    to: params.get('to') ?? '',
+    page: recordsPage.value,
+    orgId: params.get('orgId') ?? '',
+    userId: params.get('userId') ?? undefined,
   }
-  resetRecordTimelineState()
-  records.value = data.data.items
-  recordsTotal.value = data.data.total
-  recordReportFields.value = Array.isArray(data.data.reportFields) ? data.data.reportFields : []
-  recordReportFieldConfig.value = data.data.reportFieldConfig ?? null
+  const query = buildQuery({
+    ...scope,
+    page: String(scope.page),
+    pageSize: String(recordsPageSize),
+    orgId: scope.orgId || undefined,
+  })
+  try {
+    const response = await apiFetch(`/api/attendance/records?${query.toString()}`)
+    const data = await response.json()
+    if (!isCurrent()) return false
+    if (!response.ok || !data.ok) {
+      throw createApiError(response, data, tr('Failed to load records', '加载记录失败'))
+    }
+    resetRecordTimelineState()
+    records.value = data.data.items
+    recordsTotal.value = data.data.total
+    loadedHistoryScope = { ...scope, total: data.data.total }
+    recordReportFields.value = Array.isArray(data.data.reportFields) ? data.data.reportFields : []
+    recordReportFieldConfig.value = data.data.reportFieldConfig ?? null
+    if (showOverview.value && !loading.value) {
+      const reuseHistory = !recordsStartedAt || formatAttendanceDateKey(recordsStartedAt, resolvedAttendanceTimezone.value) === todayWorkDateKey.value
+      await loadTodayAttendanceRecord(reuseHistory)
+    }
+    return true
+  } catch (error) {
+    if (!isCurrent()) return false
+    throw error
+  }
+}
+
+async function loadTodayAttendanceRecord(reuseHistory = true): Promise<boolean> {
+  const version = ++todayRecordLoadVersion
+  const date = todayWorkDateKey.value
+  todayRecordState.value = 'loading'
+  todayRecord.value = null
+  loadedTodayDate.value = ''
+  if (!showOverview.value || !date || !attendanceSessionGuard.isCurrent()) return false
+  const isCurrent = () => version === todayRecordLoadVersion
+    && date === todayWorkDateKey.value && attendanceSessionGuard.isCurrent()
+  try {
+    const fromHistory = selectTodayAttendanceRecord(records.value, date)
+    let record = fromHistory
+    if (!reuseHistory || !canReuseAttendanceHistoryForToday(
+      loadedHistoryScope, date, attendanceSessionGuard.orgId, currentUserId.value,
+      records.value.length, Boolean(fromHistory),
+    )) {
+      const query = buildQuery({
+        from: date, to: date, page: '1', pageSize: '1',
+        orgId: attendanceSessionGuard.orgId || undefined,
+      })
+      const response = await apiFetch(`/api/attendance/records?${query.toString()}`)
+      const data = await response.json()
+      if (!response.ok || !data.ok) throw createApiError(response, data, 'TODAY_RECORD_UNAVAILABLE')
+      record = selectTodayAttendanceRecord(data.data.items, date)
+    }
+    if (!isCurrent()) return false
+    todayRecord.value = record
+    loadedTodayDate.value = date
+    todayRecordState.value = 'ready'
+    return true
+  } catch {
+    if (isCurrent()) todayRecordState.value = 'error'
+    return false
+  }
 }
 
 async function toggleRecordTimeline(record: AttendanceRecord): Promise<void> {
+  if (!record.id) return
   if (expandedRecordId.value === record.id) {
     expandedRecordId.value = ''
     return
@@ -22581,13 +23847,25 @@ function employeeScheduleDispatchSlot(item: AttendanceRequest): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0
 }
 
+const dispatchPage = ref(1)
+function onDispatchListToggle(event: Event) {
+  if ((event.target as HTMLDetailsElement).open) {
+    dispatchPage.value = 1
+    void loadScheduleDispatchRequests()
+  }
+}
+function changeDispatchPage(delta: number) {
+  dispatchPage.value += delta
+  void loadScheduleDispatchRequests()
+}
 async function loadScheduleDispatchRequests() {
   scheduleDispatchLoading.value = true
   try {
     const query = buildQuery({
       orgId: normalizedOrgId(),
-      page: '1',
-      pageSize: '200',
+      page: showOverview.value ? String(dispatchPage.value) : '1',
+      pageSize: showOverview.value ? '20' : '200',
+      status: showOverview.value ? 'pending' : undefined,
     })
     const response = await apiFetch(`/api/attendance/schedule-dispatch-requests?${query.toString()}`)
     if (response.status === 403 || response.status === 404) {
@@ -22696,9 +23974,14 @@ async function loadFocusedAttendanceRequest(): Promise<AttendanceRequest | null>
   const requestId = focusedAttendanceRequestId.value
   if (!requestId) return null
 
-  const response = await apiFetch(`/api/attendance/requests/${encodeURIComponent(requestId)}`)
+  const query = buildQuery({ orgId: normalizedOrgId() })
+  const response = await apiFetch(`/api/attendance/requests/${encodeURIComponent(requestId)}?${query.toString()}`)
   const data = await response.json()
   if (!response.ok || !data.ok) {
+    if (response.status === 403 && data.error?.message === 'Authenticated organization not found') {
+      throw new Error(tr('Select a session organization at the top of the workbench. If none is available, contact an administrator.',
+        '请在工作台顶部选择会话组织。若没有可选组织，请联系管理员添加组织成员资格。'))
+    }
     throw new Error(readErrorMessage(data, tr('Failed to load focused request', '加载待处理申请失败')))
   }
   return data.data?.request ?? null
@@ -22884,41 +24167,90 @@ async function setAnomalyFilter(filter: AttendanceAnomalyFilter): Promise<void> 
   }
 }
 
-async function loadRequestReport() {
+async function loadRequestReport(batch?: ReportsBatch): Promise<boolean> {
+  const version = ++requestReportLoadVersion
+  const inputVersion = reportsInputVersion
+  const queryKey = batch?.queryKey ?? currentReportsQueryKey.value
+  const isCurrent = () => version === requestReportLoadVersion
+    && (!showReports.value || isCurrentReportLoad(batch, queryKey, inputVersion))
   reportLoading.value = true
   try {
-    const query = buildQuery({
-      from: fromDate.value,
-      to: toDate.value,
-      orgId: normalizedOrgId(),
-      userId: normalizedUserId(),
-    })
-    const response = await apiFetch(`/api/attendance/reports/requests?${query.toString()}`)
+    const response = await apiFetch(`/api/attendance/reports/requests?${queryKey}`)
     const data = await response.json()
+    if (!isCurrent()) return false
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Failed to load request report', '加载申请报表失败'))
     }
     requestReport.value = data.data.items || []
+    return true
+  } catch (error) {
+    if (!isCurrent()) return false
+    throw error
   } finally {
-    reportLoading.value = false
+    if (version === requestReportLoadVersion) reportLoading.value = false
   }
 }
 
 function validateReportDateRange(): boolean {
-  if (isAttendanceReportDateRangeValid(fromDate.value, toDate.value)) return true
+  const error = attendanceReportDateRangeError(fromDate.value, toDate.value)
+  if (!error) return true
 
   setStatus(
-    tr('Start date must be on or before end date.', '开始日期不能晚于结束日期。'),
+    error === 'required'
+      ? tr('Choose both start and end dates.', '请填写开始日期和结束日期。')
+      : error === 'invalid'
+        ? tr('Use valid dates in YYYY-MM-DD format.', '请输入 YYYY-MM-DD 格式的真实日期。')
+        : tr('Start date must be on or before end date.', '开始日期不能晚于结束日期。'),
     'error',
   )
   return false
 }
 
+function consumeDefaultHistoryRangeAlignment(): boolean {
+  if (defaultHistoryRangeAligned) return false
+  if (showReports.value) {
+    const zone = resolvedAttendanceTimezone.value
+    const range = buildAttendanceReportCalendarRange('recent', new Date(), zone)
+    if (!range) return false
+    defaultHistoryRangeAligned = true
+    if (reportRangeCalendarBasis.value !== 'browser'
+      || fromDate.value !== initialHistoryFromDate || toDate.value !== initialHistoryToDate) return false
+    const changed = range.from !== fromDate.value || range.to !== toDate.value
+    fromDate.value = range.from
+    toDate.value = range.to
+    reportRangeCalendarBasis.value = zone!
+    return changed
+  }
+  const todayKey = todayWorkDateKey.value
+  if (!todayKey || overviewCalendarUsesHistoryRange.value) return false
+  defaultHistoryRangeAligned = true
+  const aligned = alignDefaultHistoryRangeToRuleToday({
+    fromDate: fromDate.value,
+    toDate: toDate.value,
+    todayKey,
+    initialFromDate: initialHistoryFromDate,
+    initialToDate: initialHistoryToDate,
+  })
+  if (!aligned.changed) return false
+  fromDate.value = aligned.fromDate
+  toDate.value = aligned.toDate
+  return true
+}
+
 async function refreshAll(): Promise<boolean> {
+  if (showReports.value && !validateReportDateRange()) return false
   if (!attendancePluginActive.value) return false
+  const refreshStartedAt = heroClockNow.value
+  let reportsQueryKey = currentReportsQueryKey.value
+  const batch = showReports.value ? { version: ++reportsBatchVersion, localVersion: reportsLocalVersion, queryKey: reportsQueryKey } : undefined
   loading.value = true
+  todayRecordLoadVersion += 1
+  todayRecordState.value = 'loading'
   recordsPage.value = 1
-  calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+  if (batch) beginReportsDatasetRefresh()
+  if (!showOverview.value || overviewCalendarUsesHistoryRange.value) {
+    calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+  }
   // PR2 review fix (Codex Blocking #1): commit the userId for the overview
   // calendar HERE — same moment summary/records/requests are refreshed —
   // instead of reacting to live targetUserId v-model edits. The watcher on
@@ -22928,7 +24260,7 @@ async function refreshAll(): Promise<boolean> {
   committedCalendarUserId.value = normalizedUserId() ?? currentUserId.value ?? null
   let success = true
   try {
-    const tasks = [loadSummary(), loadRecords(), loadRequests(), loadAnomalies(), loadRequestReport(), loadHolidays()]
+    const tasks = [loadSummary(batch), loadRecords(batch), loadRequests(), loadAnomalies(), loadRequestReport(batch), loadHolidays(batch)]
     if (showOverview.value) {
       tasks.push(loadSelfAttendanceRules())
     }
@@ -22941,22 +24273,41 @@ async function refreshAll(): Promise<boolean> {
       )
     }
     const results = await Promise.allSettled(tasks)
+    if (batch && (!isCurrentReportsBatch(batch) || results.some(result => result.status === 'fulfilled' && result.value === false))) return false
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
+    if ((!showReports.value || reportsQueryKey === currentReportsQueryKey.value) && consumeDefaultHistoryRangeAlignment()) {
+      reportsQueryKey = currentReportsQueryKey.value
+      if (batch) batch.queryKey = reportsQueryKey
+      if (!showOverview.value) calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+      const reloaded = await Promise.allSettled([
+        loadSummary(batch),
+        loadRecords(batch),
+        loadAnomalies(),
+        loadRequestReport(batch),
+        loadHolidays(batch),
+      ])
+      if (batch && (!isCurrentReportsBatch(batch) || reloaded.some(result => result.status === 'fulfilled' && result.value === false))) return false
+      const reloadFailed = reloaded.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (reloadFailed) throw reloadFailed.reason
+    }
     if (showReports.value) {
-      markReportsDatasetLoaded()
+      markReportsDatasetLoaded(reportsQueryKey)
     }
     if (lastCalendarEffectiveRange.value) {
       void loadEffectiveCalendarForOverview(lastCalendarEffectiveRange.value, { force: true })
     }
   } catch (error: any) {
+    if (batch && !isCurrentReportsBatch(batch)) return false
     success = false
     if (showReports.value) {
       markReportsDatasetUnavailable()
     }
     setStatusFromError(error, tr('Refresh failed', '刷新失败'), 'refresh')
   } finally {
-    loading.value = false
+    const reuseHistory = !refreshStartedAt || formatAttendanceDateKey(refreshStartedAt, resolvedAttendanceTimezone.value) === todayWorkDateKey.value
+    if (showOverview.value && !await loadTodayAttendanceRecord(reuseHistory)) success = false
+    if (!batch || batch.version === reportsBatchVersion) loading.value = false
   }
   return success
 }
@@ -22971,15 +24322,27 @@ async function refreshOverviewWithStatus() {
 
 async function reloadReportsWithStatus() {
   if (!validateReportDateRange()) return
+  let reportsQueryKey = currentReportsQueryKey.value
+  const batch: ReportsBatch = { version: ++reportsBatchVersion, localVersion: reportsLocalVersion, queryKey: reportsQueryKey }
 
   loading.value = true
   recordsPage.value = 1
   beginReportsDatasetRefresh()
   try {
-    const results = await Promise.allSettled([loadSummary(), loadRequestReport(), loadRecords()])
+    const results = await Promise.allSettled([loadSummary(batch), loadRequestReport(batch), loadRecords(batch)])
+    if (!isCurrentReportsBatch(batch) || results.some(result => result.status === 'fulfilled' && result.value === false)) return
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
-    markReportsDatasetLoaded()
+    if ((!showReports.value || reportsQueryKey === currentReportsQueryKey.value) && consumeDefaultHistoryRangeAlignment()) {
+      reportsQueryKey = currentReportsQueryKey.value
+      batch.queryKey = reportsQueryKey
+      const reloaded = await Promise.allSettled([loadSummary(batch), loadRequestReport(batch), loadRecords(batch)])
+      if (!isCurrentReportsBatch(batch) || reloaded.some(result => result.status === 'fulfilled' && result.value === false)) return
+      const reloadFailed = reloaded.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (reloadFailed) throw reloadFailed.reason
+    }
+    markReportsDatasetLoaded(reportsQueryKey)
+    if (reportsQueryKey !== currentReportsQueryKey.value) return
     setStatus(
       appendStatusContext(
         tr(
@@ -22990,6 +24353,7 @@ async function reloadReportsWithStatus() {
       ),
     )
   } catch (error: any) {
+    if (!isCurrentReportsBatch(batch)) return
     markReportsDatasetUnavailable()
     setStatusFromErrorWithContext(
       error,
@@ -22998,7 +24362,7 @@ async function reloadReportsWithStatus() {
       'report-refresh',
     )
   } finally {
-    loading.value = false
+    if (batch.version === reportsBatchVersion) loading.value = false
   }
 }
 
@@ -23035,8 +24399,13 @@ async function reloadAnomaliesWithStatus() {
 async function reloadRequestReportWithStatus() {
   if (!validateReportDateRange()) return
 
+  invalidateCrossRangePartialReport()
+  const inputVersion = reportsInputVersion
+  const queryKey = currentReportsQueryKey.value
+  const version = requestReportLoadVersion + 1
+  const isCurrent = () => version === requestReportLoadVersion && isCurrentReportLoad(undefined, queryKey, inputVersion)
   try {
-    await loadRequestReport()
+    if (!await loadRequestReport() || !isCurrent()) return
     setStatus(
       appendStatusContext(
         tr(`Report loaded (${requestReport.value.length}).`, `报表已加载（${requestReport.value.length} 条）。`),
@@ -23044,29 +24413,11 @@ async function reloadRequestReportWithStatus() {
       ),
     )
   } catch (error: any) {
+    if (!isCurrent()) return
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load request report', '加载申请报表失败'),
       requestReportTimezoneContextHint.value,
-      'refresh',
-    )
-  }
-}
-
-async function reloadRecordsWithStatus() {
-  try {
-    await loadRecords()
-    setStatus(
-      appendStatusContext(
-        tr(`Records loaded (${records.value.length}).`, `记录已加载（${records.value.length} 条）。`),
-        recordsTimezoneContextHint.value,
-      ),
-    )
-  } catch (error: any) {
-    setStatusFromErrorWithContext(
-      error,
-      tr('Failed to load records', '加载记录失败'),
-      recordsTimezoneContextHint.value,
       'refresh',
     )
   }
@@ -23092,6 +24443,7 @@ async function reloadRequestsWithStatus() {
 }
 
 async function shiftMonth(delta: number) {
+  overviewCalendarUsesHistoryRange.value = true
   const next = new Date(calendarMonth.value)
   next.setMonth(next.getMonth() + delta, 1)
   const from = new Date(next.getFullYear(), next.getMonth(), 1)
@@ -23115,9 +24467,11 @@ function validateRequestForm(): string | null {
   const hasIn = Boolean(requestForm.requestedInAt)
   const hasOut = Boolean(requestForm.requestedOutAt)
 
+  const times = recordRequestTimes()
+  if (!times) return tr('Confirm the attendance timezone and any repeated time offset; skipped local times are unavailable.', '请确认考勤时区及重复时间的偏移；不存在的当地时间不可用。')
   if (hasIn && hasOut) {
-    const inTime = new Date(requestForm.requestedInAt).getTime()
-    const outTime = new Date(requestForm.requestedOutAt).getTime()
+    const inTime = new Date(times.requestedInAt).getTime()
+    const outTime = new Date(times.requestedOutAt).getTime()
     if (Number.isFinite(inTime) && Number.isFinite(outTime) && outTime <= inTime) {
       return tr('End time must be after start time', '结束时间必须晚于开始时间')
     }
@@ -23164,6 +24518,15 @@ function validateRequestForm(): string | null {
   return null
 }
 
+function recordRequestTimes(): { requestedInAt: string; requestedOutAt: string; expectedTimezoneContextFingerprint?: string } | null {
+  if (requestForm.requestType === 'shift_swap') return { requestedInAt: '', requestedOutAt: '' }
+  const source = recordRequestPrefill.value
+  if (source && (!attendanceSessionGuard.isCurrent()
+    || !readAttendanceRecordRequestPrefill(source, getAuthPrincipalKey(), attendanceSessionGuard.orgId))) return null
+  return requestTimezone.times()
+}
+
+const submitAttendanceOperation = createAttendanceOperationSender()
 async function submitRequest() {
   if (requestSubmitting.value) return
   requestSubmitting.value = true
@@ -23181,10 +24544,7 @@ async function submitRequest() {
         reason: requestForm.reason || undefined,
         orgId: orgValue,
       }
-      const response = await apiFetch('/api/attendance/shift-swap-requests', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
+      const response = await schedulingOperations.createSwap(payload)
       const data = await response.json().catch(() => null)
       if (!response.ok || !data?.ok) {
         throw createApiError(response, data, tr('Shift-swap request failed', '换班申请失败'))
@@ -23196,11 +24556,14 @@ async function submitRequest() {
     }
     const minutesValue = String(requestForm.minutes ?? '').trim()
     const minutes = minutesValue.length > 0 ? Number(minutesValue) : undefined
+    const times = recordRequestTimes()
+    if (!times) return
     const payload = {
       workDate: requestForm.workDate,
       requestType: requestForm.requestType,
-      requestedInAt: requestForm.requestedInAt || undefined,
-      requestedOutAt: requestForm.requestedOutAt || undefined,
+      requestedInAt: times.requestedInAt || undefined,
+      requestedOutAt: times.requestedOutAt || undefined,
+      expectedTimezoneContextFingerprint: times.expectedTimezoneContextFingerprint,
       reason: requestForm.reason || undefined,
       leaveTypeId: requestForm.leaveTypeId || undefined,
       overtimeRuleId: requestForm.overtimeRuleId || undefined,
@@ -23208,10 +24571,7 @@ async function submitRequest() {
       attachmentUrl: requestForm.attachmentUrl || undefined,
       orgId: orgValue,
     }
-    const response = await apiFetch('/api/attendance/requests', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
+    const response = await submitAttendanceOperation(apiFetch, '/api/attendance/requests', payload)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request failed', '申请失败'))
@@ -23228,6 +24588,26 @@ async function submitRequest() {
   } finally {
     requestSubmitting.value = false
   }
+}
+
+// Organizations on the canonical write boundary require an operation id with the version they
+// last read. The request detail supplies that version: the approval cursor for a decision, the
+// request snapshot for a cancellation. Without a readable detail the request is sent as before.
+async function readAttendanceRequestDetail(id: string): Promise<Record<string, any> | null> {
+  try {
+    const suffix = '?' + buildQuery({ orgId: normalizedOrgId() }).toString()
+    const read = await apiFetch('/api/attendance/requests/' + encodeURIComponent(id) + suffix)
+    const detail = await read.json().catch(() => null)
+    return read.ok && detail?.ok && detail.data && typeof detail.data === 'object' ? detail.data : null
+  } catch {
+    return null
+  }
+}
+
+async function readCancellationPreconditions(id: string) {
+  const detail = await readAttendanceRequestDetail(id)
+  const snapshot = detail ? parseWithdrawalSnapshot(detail.requestSnapshot) : null
+  return snapshot ? { expectedSnapshotVersion: snapshot.version, expectedSnapshotFingerprint: snapshot.fingerprint } : null
 }
 
 async function resolveRequest(id: string, action: 'approve' | 'reject') {
@@ -23250,10 +24630,12 @@ async function resolveRequest(id: string, action: 'approve' | 'reject') {
   }
 
   try {
-    const response = await apiFetch(`/api/attendance/requests/${id}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
+    const detail = await readAttendanceRequestDetail(id)
+    const cursor = detail?.approvalCursor
+    const preconditions = cursor && Number.isSafeInteger(cursor.version) && typeof cursor.node === 'string'
+      ? { expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node }
+      : null
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/requests/${id}/${action}`, payload, preconditions)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request update failed', '申请处理失败'))
@@ -23293,10 +24675,7 @@ function canCancelShiftSwap(item: AttendanceShiftSwapRequest): boolean {
 
 async function respondShiftSwap(id: string, action: 'accept' | 'reject') {
   try {
-    const response = await apiFetch(`/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    const response = await schedulingOperations.respondSwap(id, action)
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
       throw createApiError(response, data, tr('Shift-swap update failed', '换班处理失败'))
@@ -23319,10 +24698,8 @@ async function respondShiftSwap(id: string, action: 'accept' | 'reject') {
 
 async function cancelShiftSwapRequest(id: string) {
   try {
-    const response = await apiFetch(`/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    const preconditions = await readCancellationPreconditions(id)
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/cancel`, {}, preconditions)
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
       throw createApiError(response, data, tr('Shift-swap cancel failed', '取消换班失败'))
@@ -23340,16 +24717,34 @@ async function cancelShiftSwapRequest(id: string) {
   }
 }
 
+async function withdrawDispatch(id: string) {
+  if (!window.confirm(tr('Withdraw this dispatch?', '确认撤回这张调度单？'))) return
+  const suffix = '?' + buildQuery({ orgId: normalizedOrgId() }).toString()
+  try {
+    const read = await apiFetch('/api/attendance/requests/' + encodeURIComponent(id) + suffix)
+    const detail = await read.json()
+    if (!read.ok || detail.data?.canWithdrawDispatch !== true) throw createForbiddenError()
+    const snapshot = parseWithdrawalSnapshot(detail.data.requestSnapshot)
+    if (!snapshot) throw new Error(tr('Reload the dispatch.', '请重新加载调度单。'))
+    const response = await submitAttendanceOperation(apiFetch, '/api/attendance/schedule-dispatch-requests/' + encodeURIComponent(id) + '/cancel' + suffix, {}, {
+      expectedSnapshotVersion: snapshot.version, expectedSnapshotFingerprint: snapshot.fingerprint,
+    })
+    const result = await response.json()
+    if (!response.ok || !result.ok) throw createApiError(response, result, tr('Withdrawal failed', '撤回失败'))
+    await loadScheduleDispatchRequests()
+  } catch (error) {
+    setStatusFromErrorWithContext(error, tr('Withdrawal failed', '撤回失败'), requestTimezoneContextHint.value, 'request-cancel')
+  }
+}
+
 async function cancelRequest(id: string, requestType = '') {
   if (requestType === 'shift_swap') {
     await cancelShiftSwapRequest(id)
     return
   }
   try {
-    const response = await apiFetch(`/api/attendance/requests/${id}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({})
-    })
+    const preconditions = await readCancellationPreconditions(id)
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/requests/${id}/cancel`, {}, preconditions)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request cancel failed', '申请取消失败'))
@@ -23367,11 +24762,30 @@ async function cancelRequest(id: string, requestType = '') {
 }
 
 async function changeRecordsPage(delta: number) {
+  if (showReports.value && !validateReportDateRange()) return
   const next = recordsPage.value + delta
   if (next < 1 || next > recordsTotalPages.value) return
+  const previousPage = recordsPage.value
+  const previousScope = loadedHistoryScope
+  invalidateCrossRangePartialReport()
+  const inputVersion = reportsInputVersion
+  const queryKey = currentReportsQueryKey.value
+  const version = historyRecordsLoadVersion + 1
+  const isCurrent = () => version === historyRecordsLoadVersion
+    && (!showReports.value || isCurrentReportLoad(undefined, queryKey, inputVersion))
+  const restoreDisplayedPage = () => {
+    if (showReports.value && version === historyRecordsLoadVersion) {
+      recordsPage.value = previousScope?.page ?? previousPage
+      loadedHistoryScope = previousScope
+    }
+  }
   recordsPage.value = next
   try {
-    await loadRecords()
+    if (!await loadRecords()) {
+      restoreDisplayedPage()
+      return
+    }
+    if (!isCurrent()) return
     setStatus(
       appendStatusContext(
         tr(`Records page ${recordsPage.value}/${recordsTotalPages.value} loaded.`, `记录页 ${recordsPage.value}/${recordsTotalPages.value} 已加载。`),
@@ -23379,6 +24793,8 @@ async function changeRecordsPage(delta: number) {
       ),
     )
   } catch (error: any) {
+    restoreDisplayedPage()
+    if (!isCurrent()) return
     setStatusFromErrorWithContext(
       error,
       tr('Failed to load records', '加载记录失败'),
@@ -23389,6 +24805,7 @@ async function changeRecordsPage(delta: number) {
 }
 
 async function exportCsv() {
+  if (!validateReportDateRange()) return
   if (reportsExportBlocked.value) {
     setStatus(
       appendStatusContext(
@@ -23474,6 +24891,7 @@ async function exportCsv() {
 // S5: same server report CSV (identical fields/filters/fingerprint) rendered to
 // a real .xlsx client-side — Excel opens it without the ANSI/GBK 乱码 guess.
 async function exportXlsx() {
+  if (!validateReportDateRange()) return
   if (reportsExportBlocked.value) {
     setStatus(
       appendStatusContext(
@@ -25064,52 +26482,190 @@ async function syncHolidaysForYears(years: number[]) {
 async function loadRule() {
   ruleLoading.value = true
   try {
-    const query = buildQuery({ orgId: normalizedOrgId() })
+    const requestedOrgId = normalizedOrgId()
+    const query = buildQuery({ orgId: requestedOrgId })
     const response = await apiFetchWithTimeout(`/api/attendance/rules/default?${query.toString()}`, {}, ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw new Error(readErrorMessage(data, tr('Failed to load rule', '加载规则失败')))
     }
     const rule: AttendanceRule = data.data
+    const savedState = classifyAttendanceDefaultRule(rule, requestedOrgId)
     ruleForm.name = rule.name || 'Default'
-    ruleForm.timezone = rule.timezone || defaultTimezone
+    ruleForm.timezone = savedState && savedState.source !== 'stored'
+      ? resolveAttendanceDefaultRuleTimezonePrefill(savedState, browserPlaceTimezone)
+      : rule.timezone || defaultTimezone
+    rulePrefillTimezone.value = savedState
+      && (savedState.source === 'builtin' || savedState.source === 'borrowed')
+      && isAttendanceDefaultRulePlaceholderTimezone(savedState.timezone)
+      ? ruleForm.timezone
+      : ''
     ruleForm.workStartTime = rule.workStartTime || '09:00'
     ruleForm.workEndTime = rule.workEndTime || '18:00'
     ruleForm.lateGraceMinutes = rule.lateGraceMinutes ?? 10
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? 10
     ruleForm.roundingMinutes = rule.roundingMinutes ?? 5
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : '1,2,3,4,5'
+    rememberDefaultRuleLateThresholds(rule)
+    ruleSavedState.value = savedState
+    ruleLoadFailed.value = false
   } catch (error: any) {
+    ruleSavedState.value = null
+    rulePrefillTimezone.value = ''
+    ruleLoadFailed.value = true
     setStatusFromError(error, tr('Failed to load rule', '加载规则失败'), 'admin')
   } finally {
     ruleLoading.value = false
   }
 }
 
-async function saveRule() {
+const {
+  checking: defaultRulePreflightChecking,
+  notice: defaultRulePreflightNotice,
+  check: checkDefaultRulePreflight,
+  dismiss: dismissDefaultRulePreflight,
+} = useAttendanceDefaultRulePreflight({
+  form: ruleForm,
+  timeoutMs: ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS,
+  request: (path, init) => apiFetch(path, init),
+})
+
+function wholeMinuteThreshold(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return undefined
+  return value
+}
+
+function rememberDefaultRuleLateThresholds(rule: AttendanceRule | null | undefined): void {
+  const severeLateThresholdMinutes = wholeMinuteThreshold(rule?.severeLateThresholdMinutes)
+  const absenceLateThresholdMinutes = wholeMinuteThreshold(rule?.absenceLateThresholdMinutes)
+  defaultRuleLateThresholds.value = {
+    ...(severeLateThresholdMinutes !== undefined ? { severeLateThresholdMinutes } : {}),
+    ...(absenceLateThresholdMinutes !== undefined ? { absenceLateThresholdMinutes } : {}),
+  }
+}
+
+function buildDefaultRuleSavePayload() {
+  const severeLateThresholdMinutes = defaultRuleLateThresholds.value.severeLateThresholdMinutes
+  const absenceLateThresholdMinutes = defaultRuleLateThresholds.value.absenceLateThresholdMinutes
+  return {
+    name: ruleForm.name,
+    timezone: ruleForm.timezone,
+    workStartTime: ruleForm.workStartTime,
+    workEndTime: ruleForm.workEndTime,
+    lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
+    earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
+    roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
+    workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
+    orgId: normalizedOrgId(),
+    ...(severeLateThresholdMinutes !== undefined ? { severeLateThresholdMinutes } : {}),
+    ...(absenceLateThresholdMinutes !== undefined ? { absenceLateThresholdMinutes } : {}),
+  }
+}
+
+function reportBlockedDefaultRuleSave(): void {
+  setStatus(tr(
+    'Pre-save check: cannot save now; see the notice below the rule.',
+    '保存前检查：暂不能保存，详情见规则下方提示。',
+  ))
+}
+
+function reportStaleDefaultRuleCheck(): void {
+  setStatus(tr(
+    'The rule changed during the check. Click Save again.',
+    '检查期间规则已被修改，请再次点击保存。',
+  ))
+}
+
+function defaultRuleNeedsTimezoneChoice(): boolean {
+  const timezone = ruleForm.timezone.trim()
+  if (!isAttendanceDefaultRulePlaceholderTimezone(timezone)) return false
+  const saved = ruleSavedState.value
+  return saved?.source !== 'stored' || saved.timezone !== timezone
+}
+
+function reportDefaultRuleTimezoneChoice(): void {
+  setStatus(tr(
+    "Please choose the organization's local timezone first.",
+    '请先选择组织所在地的时区。',
+  ), 'error')
+}
+
+async function recheckDefaultRulePreflight(): Promise<void> {
+  if (ruleLoading.value) return
+  if (defaultRuleNeedsTimezoneChoice()) {
+    reportDefaultRuleTimezoneChoice()
+    return
+  }
   ruleLoading.value = true
   try {
-    const payload = {
-      name: ruleForm.name,
-      timezone: ruleForm.timezone,
-      workStartTime: ruleForm.workStartTime,
-      workEndTime: ruleForm.workEndTime,
-      lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
-      earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
-      roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
-      workingDays: parseWorkingDaysInput(ruleForm.workingDays),
-      orgId: normalizedOrgId(),
+    const preflight = await checkDefaultRulePreflight(buildDefaultRuleSavePayload())
+    if (preflight.kind === 'stale') {
+      reportStaleDefaultRuleCheck()
+      return
     }
-    const response = await apiFetchWithTimeout('/api/attendance/rules/default', {
+    if (preflight.kind === 'blocked') {
+      reportBlockedDefaultRuleSave()
+      return
+    }
+    if (preflight.kind === 'unknown') {
+      setStatus(tr(
+        'The check could not finish. You can click Save; the server checks again.',
+        '无法完成检查。可以直接点击保存，服务器会再次校验。',
+      ))
+      return
+    }
+    // Replace the stale "cannot save" line once nobody blocks the save any more.
+    if (preflight.kind === 'clear') {
+      setStatus(tr('Pre-save check passed. You can save now.', '保存前检查通过，现在可以保存。'))
+    }
+  } catch (error: any) {
+    setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
+  } finally {
+    ruleLoading.value = false
+  }
+}
+
+async function saveRule() {
+  if (ruleLoading.value) return
+  if (defaultRuleNeedsTimezoneChoice()) {
+    reportDefaultRuleTimezoneChoice()
+    return
+  }
+  ruleLoading.value = true
+  try {
+    const payload = buildDefaultRuleSavePayload()
+    const startPut = () => apiFetchWithTimeout('/api/attendance/rules/default', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }, ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS)
+    let putStarted: Promise<Response> | null = null
+    const preflight = await checkDefaultRulePreflight(payload, () => {
+      putStarted = startPut()
+    })
+    if (preflight.kind === 'stale') {
+      reportStaleDefaultRuleCheck()
+      return
+    }
+    if (preflight.kind === 'blocked') {
+      reportBlockedDefaultRuleSave()
+      return
+    }
+    const response = await (putStarted ?? startPut())
     if (response.status === 403) {
       adminForbidden.value = true
       throw createForbiddenError()
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
+      // The line under the timezone field sends admins here to save a default rule; a known
+      // timezone refusal (e.g. upgrade prerequisites) says why instead of a bare "failed".
+      const timezoneRefusal = attendanceTimezoneErrorMessage(data?.error?.code, tr)
+      if (timezoneRefusal && data?.error?.code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
+        const error = createApiError(response, data, timezoneRefusal)
+        error.message = timezoneRefusal
+        throw error
+      }
+      if (timezoneRefusal) throw new Error(timezoneRefusal)
       throw createApiError(response, data, tr('Failed to save rule', '保存规则失败'))
     }
     const rule: AttendanceRule = data.data
@@ -25121,7 +26677,14 @@ async function saveRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? ruleForm.earlyGraceMinutes
     ruleForm.roundingMinutes = rule.roundingMinutes ?? ruleForm.roundingMinutes
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : ruleForm.workingDays
+    rememberDefaultRuleLateThresholds(rule)
+    // The PUT writes and returns this organization's own row, so it is the saved rule even when
+    // the page has no organization hint (where a GET answer would stay unconfirmed).
+    ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId ?? rule.orgId)
+    rulePrefillTimezone.value = ''
+    ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
+    dismissDefaultRulePreflight()
   } catch (error: any) {
     setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
   } finally {
@@ -25217,6 +26780,8 @@ interface AttendanceSelfRulesData {
   userId?: string
   orgId?: string
   resolvedForDate?: string
+  resolvedAt?: string
+  attendanceTimeContext?: unknown
   assignment?: {
     attendanceGroups?: AttendanceSelfRulesGroupSummary[]
     scheduleGroups?: AttendanceSelfRulesGroupSummary[]
@@ -25251,12 +26816,33 @@ interface AttendanceSelfRulesData {
 }
 
 const annualBalanceUserId = ref('')
+const annualBalanceUserDisplayName = ref('')
+const annualBalanceQueriedName = ref('')
 const annualBalanceLoading = ref(false)
 const annualBalanceData = ref<AnnualLeaveBalanceData | null>(null)
+const annualBalanceSubjectLabel = computed(() => formatAnnualBalanceSubject(
+  annualBalanceData.value?.userId,
+  annualBalanceQueriedName.value,
+))
 
-const selfRulesData = ref<AttendanceSelfRulesData | null>(null)
+const selfRulesSnapshot = ref<AttendanceSelfRulesData | null>(null)
+const currentTimeContext = computed(() => parseAttendanceCurrentTimeContext(selfRulesSnapshot.value?.attendanceTimeContext))
+const lastAlignedRuleZone = ref<string | null>(null)
+let selfRulesRoundVersion = 0
+const selfRulesData = computed(() => {
+  const snapshot = selfRulesSnapshot.value
+  const zone = currentAttendanceTimezone(currentTimeContext.value, heroClockNow.value)
+  const date = formatAttendanceDateKey(heroClockNow.value, zone)
+  return snapshot && date && date === snapshot.resolvedForDate ? snapshot : null
+})
 const selfRulesLoading = ref(false)
 const selfRulesError = ref<string | null>(null)
+// Issue #7080: display-only; see heroClockLoading.
+const selfRulesFailedSinceForeground = ref(false)
+let selfRulesRoundStartedAt = 0
+function selfRulesUnavailableMessage(): string {
+  return tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
+}
 const selfRulesHasData = computed(() => selfRulesData.value !== null)
 
 function summarizeSelfRulesGroups(groups: AttendanceSelfRulesGroupSummary[] | undefined, emptyLabel: string): string {
@@ -25276,12 +26862,15 @@ const selfRulesScheduleGroupSummary = computed(() =>
 )
 
 const selfRulesWorkWindowSummary = computed(() => {
-  const rule = selfRulesData.value?.runtimeRule
+  const data = selfRulesData.value
+  const rule = data?.runtimeRule
   const start = String(rule?.workStartTime || '').trim()
   const end = String(rule?.workEndTime || '').trim()
   const timezone = String(rule?.timezone || '').trim()
   const window = start && end ? `${start}-${end}` : tr('Default rule', '默认规则')
-  return timezone ? `${window} · ${timezone}` : window
+  if (!timezone) return window
+  const label = formatAttendanceZoneLabel(timezone, data?.resolvedForDate || null, isZh.value)
+  return label ? `${window} · ${label}` : window
 })
 
 const selfRulesPunchPolicySummary = computed(() => {
@@ -25374,8 +26963,9 @@ const selectedLeaveType = computed<AttendanceLeaveType | null>(
 )
 
 const leaveQuickFillShiftWindow = computed<AttendanceLeaveQuickFillShiftWindow | null>(() => {
-  const rule = selfRulesData.value?.runtimeRule
-  if (!rule) return null
+  const rule = requestTimezone.target.value?.rule
+  if (!requestTimezone.ready.value || !rule
+    || typeof rule.workStartTime !== 'string' || typeof rule.workEndTime !== 'string') return null
   return { workStartTime: rule.workStartTime, workEndTime: rule.workEndTime }
 })
 
@@ -25496,32 +27086,93 @@ async function loadEmployeeQuickActionIcons(): Promise<void> {
   }
 }
 
-async function loadSelfAttendanceRules(): Promise<void> {
-  selfRulesData.value = null
-  selfRulesLoading.value = true
+function invalidateServerClock(): void {
+  selfRulesRoundVersion += 1
+  serverClock.invalidate()
+  heroClockNow.value = null
+  selfRulesSnapshot.value = null
+  selfRulesLoading.value = false
   selfRulesError.value = null
-  try {
-    // SR-1 self-service contract: rules/me REJECTS subject-override headers (including
-    // the globally injected x-tenant-id) instead of ignoring them — subject and org come
-    // from the token alone. Human-tail finding 2026-08-19: real browsers with a tenant
-    // hint got a 400 banner here; synthetic traffic never sends the header.
-    const response = await apiFetch('/api/attendance/rules/me', {
-      // The COMPLETE server forbidden set, via the ONE shared contract mirror — the
-      // required-lane fixture-sync spec pins it against the server source (#5012).
-      omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS,
-    })
-    const data = await response.json().catch(() => null)
-    if (!response.ok || !data?.ok) {
-      throw createApiError(response, data, tr('Failed to load your attendance rules', '加载您的考勤规则失败'))
-    }
-    selfRulesData.value = data.data && typeof data.data === 'object'
-      ? data.data as AttendanceSelfRulesData
-      : null
-  } catch (error: any) {
-    selfRulesError.value = readErrorMessage(error, tr('Failed to load your attendance rules', '加载您的考勤规则失败'))
-  } finally {
-    selfRulesLoading.value = false
+  calendarTimezoneError.value = null
+}
+
+async function loadSelfAttendanceRules(background = false): Promise<void> {
+  const round = ++selfRulesRoundVersion
+  const current = () => round === selfRulesRoundVersion && !document.hidden
+    && attendanceSessionGuard.isCurrent()
+  if (!current()) return
+  const initialDate = formatAttendanceDateKey(serverClock.now(performance.now()), lastAlignedRuleZone.value)
+  if (!background) {
+    selfRulesSnapshot.value = null
+    serverClock.invalidate()
+    heroClockNow.value = null
+    selfRulesFailedSinceForeground.value = false
+    selfRulesError.value = null
+  } else if (heroClockLoading.value
+    && performance.now() - selfRulesRoundStartedAt >= ATTENDANCE_CLOCK_RESAMPLE_MS / 2) {
+    // Issue #7080: this resample supersedes a read that has published nothing for at
+    // least half an interval, so that read's eventual failure would be discarded. Stop
+    // calling it loading: show the unavailable copy and a reason until a read succeeds.
+    selfRulesFailedSinceForeground.value = true
+    selfRulesError.value = selfRulesUnavailableMessage()
   }
+  selfRulesRoundStartedAt = performance.now()
+  selfRulesLoading.value = true
+  let asOf = initialDate
+  let timezoneFailure: string | null = null
+  try {
+    for (let leg = 0; leg < 2; leg += 1) {
+      const sample = serverClock.beginSample()
+      const sent = performance.now()
+      const response = await apiFetch(`/api/attendance/rules/me${asOf ? `?asOf=${asOf}` : ''}`, {
+        // Self subject/org come from the token, including on the corrective read.
+        omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS,
+      })
+      const received = performance.now()
+      const data = await response.json().catch(() => null)
+      if (!current()) return
+      if (!response.ok || !data?.ok) {
+        timezoneFailure = attendanceTimezoneErrorMessage(data?.error?.code, tr)
+        serverClock.fail(sample)
+        throw new Error('ATTENDANCE_SERVER_CLOCK_UNAVAILABLE')
+      }
+      const snapshot = data.data as AttendanceSelfRulesData | null
+      const timeContext = parseAttendanceCurrentTimeContext(snapshot?.attendanceTimeContext)
+      if (!timeContext || timeContext.resolvedForInstant !== snapshot?.resolvedAt
+        || !serverClock.accept(sample, snapshot?.resolvedAt, sent, received)) {
+        throw new Error('ATTENDANCE_SERVER_CLOCK_UNAVAILABLE')
+      }
+      updateHeroClock()
+      const zone = currentAttendanceTimezone(timeContext, heroClockNow.value)
+      const target = formatAttendanceDateKey(heroClockNow.value, zone)
+      if (target && snapshot?.resolvedForDate === target) {
+        lastAlignedRuleZone.value = zone
+        selfRulesSnapshot.value = snapshot
+        selfRulesError.value = null
+        // Issue #7080: a success ends the failed state, so a later corrective read loads again.
+        selfRulesFailedSinceForeground.value = false
+        return
+      }
+      selfRulesSnapshot.value = null
+      if (!target || leg === 1) throw new Error('ATTENDANCE_RULES_DATE_UNAVAILABLE')
+      asOf = target
+    }
+  } catch (error) {
+    if (!current()) return
+    if (!(error instanceof Error) || error.message !== 'ATTENDANCE_RULES_DATE_UNAVAILABLE') serverClock.invalidate()
+    updateHeroClock()
+    selfRulesSnapshot.value = null
+    selfRulesFailedSinceForeground.value = true
+    selfRulesError.value = timezoneFailure ?? selfRulesUnavailableMessage()
+  } finally {
+    if (current()) selfRulesLoading.value = false
+  }
+}
+
+// Issue #7080: the rules-card retry next to the reason; a foreground read clears the
+// reason (and with it this button) before it starts.
+function retrySelfAttendanceRules(): void {
+  void loadSelfAttendanceRules()
 }
 
 // OD-W5-7 leaveTypeCode parameterization (see loadAnnualSelfBalance above) — default 'annual' is
@@ -25530,6 +27181,7 @@ async function loadAnnualLeaveBalance(leaveTypeCode: string = 'annual') {
   // clear any prior result up front so an empty ID / failed / 403 / errored query never leaves a stale balance
   // from a previously-queried user on screen (the view renders solely on v-if="annualBalanceData").
   annualBalanceData.value = null
+  annualBalanceQueriedName.value = ''
   const targetUser = annualBalanceUserId.value.trim()
   if (!targetUser) {
     setStatus(tr('Enter a user ID to view the annual leave balance', '请输入用户 ID 查询年假余额'), 'error')
@@ -25548,6 +27200,7 @@ async function loadAnnualLeaveBalance(leaveTypeCode: string = 'annual') {
       throw new Error(readErrorMessage(data, tr('Failed to load annual leave balance', '加载年假余额失败')))
     }
     adminForbidden.value = false
+    annualBalanceQueriedName.value = annualBalanceUserDisplayName.value.trim()
     annualBalanceData.value = data.data as AnnualLeaveBalanceData
   } catch (error: any) {
     setStatus(readErrorMessage(error, tr('Failed to load annual leave balance', '加载年假余额失败')), 'error')
@@ -25817,20 +27470,98 @@ async function annualOpsPost(path: string, body: Record<string, unknown>, fallba
   return data.data
 }
 function annualOpsIdempotencyKey(): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  } catch { /* fall through */ }
-  return `annual-adjust-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
+  return randomUuid()
 }
 
 // -- Card 1: manual adjustment (client preview; backend 422 final; returns {id,delta,applied,alreadyApplied}) --
+interface AnnualAdjustPersonHit { id: string; email: string; name: string | null }
 interface AnnualAdjustResult { id: string; delta: number; applied: boolean; alreadyApplied: boolean }
 const annualAdjustForm = reactive<{ userId: string; deltaMinutes: number; reason: string }>({ userId: '', deltaMinutes: 0, reason: '' })
+const annualAdjustPersonText = ref('')
+const annualAdjustPersonHits = ref<AnnualAdjustPersonHit[]>([])
+const annualAdjustPersonSearchPending = ref(false)
+const annualAdjustPersonSearchSettled = ref(false)
+let annualAdjustPersonSearchSeq = 0
+const annualAdjustPersonSearchEmpty = computed(() => (
+  annualAdjustPersonText.value.trim().length > 0
+  && annualAdjustPersonHits.value.length === 0
+  && annualAdjustPersonSearchSettled.value
+  && !annualAdjustPersonSearchPending.value
+))
+const annualAdjustReasonPresets = computed(() => [
+  tr('Grant', '补发'),
+  tr('Reversal', '冲正'),
+  tr('Manual correction', '手工更正'),
+])
 const annualAdjustSubmitting = ref(false)
 const annualAdjustResult = ref<AnnualAdjustResult | null>(null)
 const annualAdjustError = ref<string | null>(null)
 const annualAdjustPreview = ref<{ user: string; before: number; after: number } | null>(null)
 const annualAdjustIdemKey = ref('')
+
+function annualAdjustPersonLabel(person: AnnualAdjustPersonHit): string {
+  const name = person.name?.trim() || ''
+  const email = person.email.trim()
+  if (name && email && email !== name) return `${name}（${email}）`
+  return name || email || person.id
+}
+
+function onAnnualAdjustPersonInput(event: Event): void {
+  const value = (event.target as HTMLInputElement).value
+  annualAdjustPersonText.value = value
+  annualAdjustForm.userId = value.trim()
+  annualAdjustPersonHits.value = []
+  annualAdjustPersonSearchSettled.value = false
+  void searchAnnualAdjustPeople(value)
+}
+
+function chooseAnnualAdjustPerson(person: AnnualAdjustPersonHit): void {
+  annualAdjustForm.userId = person.id
+  annualAdjustPersonText.value = person.name?.trim() || person.email.trim() || person.id
+  annualAdjustPersonHits.value = []
+  annualAdjustPersonSearchPending.value = false
+  annualAdjustPersonSearchSettled.value = false
+}
+
+async function searchAnnualAdjustPeople(query: string): Promise<void> {
+  const q = query.trim()
+  const seq = ++annualAdjustPersonSearchSeq
+  if (!q) {
+    annualAdjustPersonHits.value = []
+    annualAdjustPersonSearchPending.value = false
+    annualAdjustPersonSearchSettled.value = false
+    return
+  }
+  annualAdjustPersonSearchPending.value = true
+  annualAdjustPersonSearchSettled.value = false
+  try {
+    const params = new URLSearchParams({ q, ...attendanceAdminUserScopePayload() })
+    const response = await apiFetch(`/api/attendance-admin/users/search?${params.toString()}`)
+    if (seq !== annualAdjustPersonSearchSeq) return
+    if (!response.ok) {
+      annualAdjustPersonHits.value = []
+      return
+    }
+    const data = await response.json()
+    if (seq !== annualAdjustPersonSearchSeq) return
+    const items = data?.data?.items
+    annualAdjustPersonHits.value = Array.isArray(items)
+      ? items.slice(0, 8).map((item: { id?: string; email?: string | null; name?: string | null }) => ({
+        id: String(item?.id || '').trim(),
+        email: typeof item?.email === 'string' ? item.email.trim() : '',
+        name: typeof item?.name === 'string' ? item.name : null,
+      })).filter((item: AnnualAdjustPersonHit) => item.id)
+      : []
+  } catch {
+    if (seq !== annualAdjustPersonSearchSeq) return
+    annualAdjustPersonHits.value = []
+  } finally {
+    if (seq === annualAdjustPersonSearchSeq) {
+      annualAdjustPersonSearchPending.value = false
+      annualAdjustPersonSearchSettled.value = Boolean(q)
+    }
+  }
+}
 
 // OD-W5-7 leaveTypeCode parameterization (see loadAnnualSelfBalance above) — default 'annual' is
 // byte identical to the prior hardcoded literal for every existing (arg-less) caller.
@@ -25839,7 +27570,7 @@ async function previewAnnualAdjust(leaveTypeCode: string = 'annual'): Promise<vo
   annualAdjustError.value = null
   annualAdjustPreview.value = null
   if (!userId) {
-    annualAdjustError.value = tr('Enter a user ID first', '请先输入用户 ID')
+    annualAdjustError.value = tr('Choose a person first', '请先选择人员')
     return
   }
   try {
@@ -25927,6 +27658,8 @@ async function submitAnnualAdjust(snapshot: { userId: string; deltaMinutes: numb
 // shape for the confirm step; the actual network loop only runs from onConfirm, mirroring
 // the bulk-apply-schedule / batch-anomaly two-step precedent.
 const annualBulkAdjustUserPickerValue = ref('')
+const annualBulkAdjustPendingLabel = ref('')
+const annualBulkAdjustUserLabels = ref<Record<string, string>>({})
 const annualBulkAdjustUserIds = ref<string[]>([])
 const annualBulkAdjustForm = reactive<{ deltaMinutes: number; reason: string }>({ deltaMinutes: 0, reason: '' })
 const annualBulkAdjustError = ref<string | null>(null)
@@ -25936,17 +27669,33 @@ const annualBulkAdjust = reactive<{
   results: Record<string, BulkBalanceAdjustRowResult>
 }>({ submitting: false, rows: [], results: {} })
 
+function rememberAnnualBulkAdjustLabel(name: string): void {
+  annualBulkAdjustPendingLabel.value = name
+}
+
+function annualBulkAdjustUserLabel(userId: string): string {
+  return annualBulkAdjustUserLabels.value[userId] || userId
+}
+
 function addAnnualBulkAdjustUser(): void {
   const userId = annualBulkAdjustUserPickerValue.value.trim()
   if (!userId) return
   if (!annualBulkAdjustUserIds.value.includes(userId)) {
     annualBulkAdjustUserIds.value = [...annualBulkAdjustUserIds.value, userId]
+    const label = annualBulkAdjustPendingLabel.value.trim()
+    if (label && label !== userId) {
+      annualBulkAdjustUserLabels.value = { ...annualBulkAdjustUserLabels.value, [userId]: label }
+    }
   }
   annualBulkAdjustUserPickerValue.value = ''
+  annualBulkAdjustPendingLabel.value = ''
 }
 
 function removeAnnualBulkAdjustUser(userId: string): void {
   annualBulkAdjustUserIds.value = annualBulkAdjustUserIds.value.filter(id => id !== userId)
+  const labels = { ...annualBulkAdjustUserLabels.value }
+  delete labels[userId]
+  annualBulkAdjustUserLabels.value = labels
 }
 
 const annualBulkAdjustSubmitDisabledReason = computed(() => {
@@ -26249,10 +27998,10 @@ async function saveLeaveType() {
       orgId: normalizedOrgId(),
     }
     const endpoint = isEditing
-      ? `/api/attendance/leave-types/${leaveTypeEditingId.value}`
+      ? `/api/attendance/leave-types/${leaveTypeEditingId.value}/update`
       : '/api/attendance/leave-types'
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -26362,10 +28111,10 @@ async function saveOvertimeRule() {
       orgId: normalizedOrgId(),
     }
     const endpoint = isEditing
-      ? `/api/attendance/overtime-rules/${overtimeRuleEditingId.value}`
+      ? `/api/attendance/overtime-rules/${overtimeRuleEditingId.value}/update`
       : '/api/attendance/overtime-rules'
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -26476,10 +28225,10 @@ async function saveApprovalFlow() {
       orgId: normalizedOrgId(),
     }
     const endpoint = isEditing
-      ? `/api/attendance/approval-flows/${approvalFlowEditingId.value}`
+      ? `/api/attendance/approval-flows/${approvalFlowEditingId.value}/update`
       : '/api/attendance/approval-flows'
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -26663,10 +28412,7 @@ async function createScheduleDispatchRequest() {
   try {
     const query = buildQuery({ orgId: normalizedOrgId() })
     const suffix = query.toString()
-    const response = await apiFetch(`/api/attendance/schedule-dispatch-requests${suffix ? `?${suffix}` : ''}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })
+    const response = await schedulingOperations.createDispatch(suffix, payload)
     if (response.status === 403) {
       adminForbidden.value = true
       throw createForbiddenError()
@@ -26713,10 +28459,10 @@ async function saveScheduleGroup() {
     const query = buildQuery({ orgId: normalizedOrgId() })
     const suffix = query.toString()
     const path = scheduleGroupEditingId.value
-      ? `/api/attendance/schedule-groups/${encodeURIComponent(scheduleGroupEditingId.value)}${suffix ? `?${suffix}` : ''}`
+      ? `/api/attendance/schedule-groups/${encodeURIComponent(scheduleGroupEditingId.value)}/update${suffix ? `?${suffix}` : ''}`
       : `/api/attendance/schedule-groups${suffix ? `?${suffix}` : ''}`
     const response = await apiFetch(path, {
-      method: scheduleGroupEditingId.value ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -26907,7 +28653,7 @@ async function previewComprehensiveHours() {
   if (userIds.length === 0) {
     comprehensiveHoursPreviewStatus.value = {
       kind: 'error',
-      message: tr('Enter at least one user ID before previewing.', '请先填写至少一个员工 ID。'),
+      message: tr('Choose an employee before previewing.', '请先选择员工。'),
     }
     return
   }
@@ -26941,6 +28687,9 @@ async function previewComprehensiveHours() {
     }
     adminForbidden.value = false
     comprehensiveHoursPreview.value = data.data ?? null
+    void resolveComprehensiveHoursPreviewNames(
+      (data.data?.rows ?? []).map((row: { userId?: string }) => String(row.userId || '')),
+    )
     comprehensiveHoursPreviewStatus.value = {
       kind: data.data?.degraded ? 'warn' : 'info',
       message: data.data?.degraded
@@ -27128,10 +28877,10 @@ async function saveRotationRule() {
       orgId: normalizedOrgId(),
     }
     const endpoint = isEditing
-      ? `/api/attendance/rotation-rules/${rotationRuleEditingId.value}`
+      ? `/api/attendance/rotation-rules/${rotationRuleEditingId.value}/update`
       : '/api/attendance/rotation-rules'
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -27255,13 +29004,13 @@ async function saveRotationAssignment(options: { asDraft?: boolean } = {}) {
     }
     const endpoint = saveAsDraft
       ? (isEditing
-          ? `/api/attendance/schedule-drafts/rotation-assignments/${rotationAssignmentEditingId.value}`
+          ? `/api/attendance/schedule-drafts/rotation-assignments/${rotationAssignmentEditingId.value}/update`
           : '/api/attendance/schedule-drafts/rotation-assignments')
       : (isEditing
-          ? `/api/attendance/rotation-assignments/${rotationAssignmentEditingId.value}`
+          ? `/api/attendance/rotation-assignments/${rotationAssignmentEditingId.value}/update`
           : '/api/attendance/rotation-assignments')
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -27426,14 +29175,19 @@ async function loadShifts() {
     if (!temporaryAssignmentForm.shiftId && shifts.value.length > 0) {
       temporaryAssignmentForm.shiftId = shifts.value[0].id
     }
-    if (!attendanceGroupFixedSchedulePreviewForm.shiftId && shifts.value.length > 0) {
-      attendanceGroupFixedSchedulePreviewForm.shiftId = shifts.value[0].id
-    }
   } catch (error: any) {
     setStatus(readErrorMessage(error, tr('Failed to load shifts', '加载班次失败')), 'error')
   } finally {
     shiftLoading.value = false
   }
+}
+
+// Shift and group writes keep the server's own reason, except for the started-shift refusal,
+// whose raw code would otherwise reach the banner. Other timezone codes keep their old text:
+// the default-rule wording (e.g. DEFAULT_MISSING) does not fit a shift or group edit.
+function startedShiftRefusalMessage(data: unknown): string | null {
+  const code = (data as { error?: { code?: unknown } } | null)?.error?.code
+  return code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT' ? attendanceTimezoneErrorMessage(code, tr) : null
 }
 
 async function saveShift() {
@@ -27468,14 +29222,14 @@ async function saveShift() {
       lateGraceMinutes: Number(shiftForm.lateGraceMinutes) || 0,
       earlyGraceMinutes: Number(shiftForm.earlyGraceMinutes) || 0,
       roundingMinutes: Number(shiftForm.roundingMinutes) || 0,
-      workingDays: parseWorkingDaysInput(shiftForm.workingDays),
+      workingDays: readAttendanceWorkingDays(shiftForm.workingDays, tr),
       orgId: normalizedOrgId(),
     }
     const endpoint = isEditing
-      ? `/api/attendance/shifts/${shiftEditingId.value}`
+      ? `/api/attendance/shifts/${shiftEditingId.value}/update`
       : '/api/attendance/shifts'
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -27484,7 +29238,7 @@ async function saveShift() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to save shift', '保存班次失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to save shift', '保存班次失败')))
     }
     adminForbidden.value = false
     await loadShifts()
@@ -27551,7 +29305,12 @@ function editAssignment(item: AttendanceAssignmentItem) {
   assignmentForm.slotIndex = assignmentSlotIndex(item.assignment)
 }
 
-async function loadAssignments() {
+async function loadAssignments(isCurrent = () => true) {
+  if (!isCurrent()) return
+  const generation = ++assignmentLoadGeneration
+  const scope = JSON.stringify([normalizedOrgId(), assignmentPublishStatusFilter.value])
+  const current = () => generation === assignmentLoadGeneration && isCurrent()
+    && scope === JSON.stringify([normalizedOrgId(), assignmentPublishStatusFilter.value])
   assignmentLoading.value = true
   try {
     const query = buildQuery({ orgId: normalizedOrgId() })
@@ -27559,11 +29318,13 @@ async function loadAssignments() {
       query.set('publishStatus', assignmentPublishStatusFilter.value)
     }
     const response = await apiFetch(`/api/attendance/assignments?${query.toString()}`)
+    if (!current()) return
     if (response.status === 403) {
       adminForbidden.value = true
       return
     }
     const data = await response.json()
+    if (!current()) return
     if (!response.ok || !data.ok) {
       throw new Error(readErrorMessage(data, tr('Failed to load assignments', '加载分配失败')))
     }
@@ -27572,9 +29333,10 @@ async function loadAssignments() {
     reconcileSelectedDraftAssignmentIds()
     void resolveAttendanceAssignmentUserLabels()
   } catch (error: any) {
+    if (!current()) return
     setStatus(readErrorMessage(error, tr('Failed to load assignments', '加载分配失败')), 'error')
   } finally {
-    assignmentLoading.value = false
+    if (generation === assignmentLoadGeneration) assignmentLoading.value = false
   }
 }
 
@@ -27613,13 +29375,13 @@ async function saveAssignment(options: { asDraft?: boolean } = {}) {
     }
     const endpoint = saveAsDraft
       ? (isEditing
-          ? `/api/attendance/schedule-drafts/assignments/${assignmentEditingId.value}`
+          ? `/api/attendance/schedule-drafts/assignments/${assignmentEditingId.value}/update`
           : '/api/attendance/schedule-drafts/assignments')
       : (isEditing
-          ? `/api/attendance/assignments/${assignmentEditingId.value}`
+          ? `/api/attendance/assignments/${assignmentEditingId.value}/update`
           : '/api/attendance/assignments')
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -27967,7 +29729,7 @@ function editHoliday(holiday: AttendanceHoliday) {
   holidayForm.isWorkingDay = holiday.isWorkingDay
 }
 
-async function loadHolidays() {
+async function loadHolidays(reportBatch?: ReportsBatch) {
   holidayLoading.value = true
   try {
     const range = showAdmin.value
@@ -27985,6 +29747,7 @@ async function loadHolidays() {
     }
     holidays.value = data.data.items || []
   } catch (error: any) {
+    if (reportBatch && !isCurrentReportsBatch(reportBatch)) return
     setStatus(readErrorMessage(error, tr('Failed to load holidays', '加载节假日失败')), 'error')
   } finally {
     holidayLoading.value = false
@@ -28005,10 +29768,10 @@ async function saveHoliday() {
       orgId: normalizedOrgId(),
     }
     const endpoint = isEditing
-      ? `/api/attendance/holidays/${holidayEditingId.value}`
+      ? `/api/attendance/holidays/${holidayEditingId.value}/update`
       : '/api/attendance/holidays'
     const response = await apiFetch(endpoint, {
-      method: isEditing ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify(payload),
     })
     if (response.status === 403) {
@@ -28122,9 +29885,9 @@ async function saveRuleSet() {
     }
 
     const response = await apiFetch(
-      ruleSetEditingId.value ? `/api/attendance/rule-sets/${ruleSetEditingId.value}` : '/api/attendance/rule-sets',
+      ruleSetEditingId.value ? `/api/attendance/rule-sets/${ruleSetEditingId.value}/update` : '/api/attendance/rule-sets',
       {
-        method: ruleSetEditingId.value ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       }
     )
@@ -28192,9 +29955,6 @@ function resetAttendanceGroupForm() {
 
 function resetAttendanceGroupFixedSchedulePreview() {
   attendanceGroupFixedSchedulePreviewResult.value = null
-  attendanceGroupFixedSchedulePreviewForm.startDate = toDateInput(today)
-  attendanceGroupFixedSchedulePreviewForm.endDate = toDateInput(today)
-  attendanceGroupFixedSchedulePreviewForm.shiftId = shifts.value[0]?.id ?? attendanceGroupFixedSchedulePreviewForm.shiftId
 }
 
 function editAttendanceGroup(item: AttendanceGroup, stage: AttendanceGroupWorkflowStage = 'basics') {
@@ -28331,7 +30091,7 @@ async function copyAttendanceGroup(item: AttendanceGroup) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to copy attendance group', '复制考勤组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to copy attendance group', '复制考勤组失败')))
     }
     adminForbidden.value = false
     const copiedGroup = data.data as AttendanceGroup | undefined
@@ -28419,10 +30179,10 @@ async function saveAttendanceGroup() {
     }
     const response = await apiFetch(
       attendanceGroupEditingId.value
-        ? `/api/attendance/groups/${attendanceGroupEditingId.value}`
+        ? `/api/attendance/groups/${attendanceGroupEditingId.value}/update`
         : '/api/attendance/groups',
       {
-        method: attendanceGroupEditingId.value ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       }
     )
@@ -28432,7 +30192,7 @@ async function saveAttendanceGroup() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to save attendance group', '保存考勤分组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to save attendance group', '保存考勤分组失败')))
     }
     adminForbidden.value = false
     // W4-2: a successful group save persists the (possibly template-prefilled) content — the
@@ -28537,167 +30297,6 @@ async function loadAttendanceGroupManagers() {
     setStatus(readErrorMessage(error, tr('Failed to load group owners', '加载考勤组负责人失败')), 'error')
   } finally {
     attendanceGroupManagerLoading.value = false
-  }
-}
-
-async function previewAttendanceGroupFixedSchedule() {
-  const groupId = attendanceGroupEditingId.value
-  if (!groupId) {
-    setStatus(tr('Save the group before previewing a fixed schedule.', '请先保存考勤组，再预览固定排班。'), 'error')
-    return
-  }
-  if (!attendanceGroupFixedSchedulePreviewForm.shiftId) {
-    setStatus(tr('Select a shift before previewing.', '请先选择班次再预览。'), 'error')
-    return
-  }
-  if (!attendanceGroupFixedSchedulePreviewForm.startDate || !attendanceGroupFixedSchedulePreviewForm.endDate) {
-    setStatus(tr('Select a start and end date before previewing.', '请先选择开始和结束日期再预览。'), 'error')
-    return
-  }
-  attendanceGroupFixedSchedulePreviewLoading.value = true
-  attendanceGroupFixedSchedulePreviewResult.value = null
-  try {
-    const response = await apiFetch(`/api/attendance/groups/${groupId}/fixed-schedule/preview`, {
-      method: 'POST',
-      body: JSON.stringify({
-        shiftId: attendanceGroupFixedSchedulePreviewForm.shiftId,
-        startDate: attendanceGroupFixedSchedulePreviewForm.startDate,
-        endDate: attendanceGroupFixedSchedulePreviewForm.endDate,
-        orgId: normalizedOrgId(),
-      }),
-    })
-    if (response.status === 403) {
-      adminForbidden.value = true
-      throw new Error(tr('Admin permissions required', '需要管理员权限'))
-    }
-    const data = await response.json()
-    if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to preview fixed schedule', '预览固定排班失败')))
-    }
-    adminForbidden.value = false
-    attendanceGroupFixedSchedulePreviewResult.value = data.data as AttendanceGroupFixedSchedulePreviewResult
-    setStatus(tr('Fixed schedule preview ready. No assignments were written.', '固定排班预览已生成，未写入任何排班。'))
-  } catch (error: any) {
-    setStatus(readErrorMessage(error, tr('Failed to preview fixed schedule', '预览固定排班失败')), 'error')
-  } finally {
-    attendanceGroupFixedSchedulePreviewLoading.value = false
-  }
-}
-
-function buildAttendanceGroupFixedScheduleRequestBody(): Record<string, string | undefined> {
-  return {
-    shiftId: attendanceGroupFixedSchedulePreviewForm.shiftId,
-    startDate: attendanceGroupFixedSchedulePreviewForm.startDate,
-    endDate: attendanceGroupFixedSchedulePreviewForm.endDate,
-    orgId: normalizedOrgId(),
-  }
-}
-
-async function applyAttendanceGroupFixedSchedulePreview() {
-  const groupId = attendanceGroupEditingId.value
-  const preview = attendanceGroupFixedSchedulePreviewResult.value
-  if (!groupId || !preview) {
-    setStatus(tr('Preview the fixed schedule before applying.', '请先预览固定排班再应用。'), 'error')
-    return
-  }
-  if (preview.blockingConflicts.length > 0) {
-    setStatus(tr('Resolve blocking conflicts before applying.', '请先解决阻断冲突再应用。'), 'error')
-    return
-  }
-  attendanceGroupFixedScheduleApplyLoading.value = true
-  try {
-    const response = await apiFetch(`/api/attendance/groups/${groupId}/fixed-schedule/apply`, {
-      method: 'POST',
-      body: JSON.stringify(buildAttendanceGroupFixedScheduleRequestBody()),
-    })
-    if (response.status === 403) {
-      adminForbidden.value = true
-      throw new Error(tr('Admin permissions required', '需要管理员权限'))
-    }
-    const data = await response.json()
-    if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to apply fixed schedule', '应用固定排班失败')))
-    }
-    adminForbidden.value = false
-    attendanceGroupFixedSchedulePreviewResult.value = data.data as AttendanceGroupFixedSchedulePreviewResult
-    await loadAssignments()
-    setStatus(tr('Fixed schedule applied.', '固定排班已应用。'))
-  } catch (error: any) {
-    setStatus(readErrorMessage(error, tr('Failed to apply fixed schedule', '应用固定排班失败')), 'error')
-  } finally {
-    attendanceGroupFixedScheduleApplyLoading.value = false
-  }
-}
-
-async function rebuildAttendanceGroupFixedScheduleManagedRows() {
-  const groupId = attendanceGroupEditingId.value
-  if (!groupId) {
-    setStatus(tr('Save the group before rebuilding managed fixed schedules.', '请先保存考勤组，再重建已管理固定排班。'), 'error')
-    return
-  }
-  if (!attendanceGroupFixedScheduleManagedActionAvailable.value) return
-  attendanceGroupFixedScheduleRebuildLoading.value = true
-  try {
-    const response = await apiFetch(`/api/attendance/groups/${groupId}/fixed-schedule/rebuild`, {
-      method: 'POST',
-      body: JSON.stringify(buildAttendanceGroupFixedScheduleRequestBody()),
-    })
-    if (response.status === 403) {
-      adminForbidden.value = true
-      throw new Error(tr('Admin permissions required', '需要管理员权限'))
-    }
-    const data = await response.json()
-    if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to rebuild managed fixed schedule rows', '重建已管理固定排班失败')))
-    }
-    adminForbidden.value = false
-    attendanceGroupFixedSchedulePreviewResult.value = data.data as AttendanceGroupFixedSchedulePreviewResult
-    await loadAssignments()
-    setStatus(tr('Managed fixed schedule rows rebuilt.', '已重建已管理固定排班。'))
-  } catch (error: any) {
-    setStatus(readErrorMessage(error, tr('Failed to rebuild managed fixed schedule rows', '重建已管理固定排班失败')), 'error')
-  } finally {
-    attendanceGroupFixedScheduleRebuildLoading.value = false
-  }
-}
-
-async function clearAttendanceGroupFixedScheduleManagedRows() {
-  const groupId = attendanceGroupEditingId.value
-  if (!groupId) {
-    setStatus(tr('Save the group before clearing managed fixed schedules.', '请先保存考勤组，再清除已管理固定排班。'), 'error')
-    return
-  }
-  if (!attendanceGroupFixedScheduleManagedActionAvailable.value) return
-  if (!window.confirm(tr(
-    'Clear managed fixed schedule rows for this shift and date window? Unmanaged/manual rows will not be touched.',
-    '确认清除此班次与日期窗口的已管理固定排班吗？未管理/手工排班不会被修改。',
-  ))) return
-  attendanceGroupFixedScheduleClearLoading.value = true
-  try {
-    const response = await apiFetch(`/api/attendance/groups/${groupId}/fixed-schedule/clear`, {
-      method: 'POST',
-      body: JSON.stringify(buildAttendanceGroupFixedScheduleRequestBody()),
-    })
-    if (response.status === 403) {
-      adminForbidden.value = true
-      throw new Error(tr('Admin permissions required', '需要管理员权限'))
-    }
-    const data = await response.json()
-    if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to clear managed fixed schedule rows', '清除已管理固定排班失败')))
-    }
-    adminForbidden.value = false
-    attendanceGroupFixedSchedulePreviewResult.value = null
-    await loadAssignments()
-    const count = Array.isArray(data.data?.deactivated) ? data.data.deactivated.length : 0
-    setStatus(tr(
-      `Cleared ${count} managed fixed schedule rows.`,
-      `已清除 ${count} 条已管理固定排班。`,
-    ))
-  } catch (error: any) {
-    setStatus(readErrorMessage(error, tr('Failed to clear managed fixed schedule rows', '清除已管理固定排班失败')), 'error')
-  } finally {
-    attendanceGroupFixedScheduleClearLoading.value = false
   }
 }
 
@@ -28834,6 +30433,7 @@ async function addAttendanceGroupMembers() {
     }
     adminForbidden.value = false
     attendanceGroupPendingMemberIds.value = []
+    attendanceGroupPendingMemberLabels.value = {}
     attendanceGroupMemberDuplicateNotice.value = ''
     await loadAttendanceGroupMembers()
     setStatus(tr('Group members added.', '分组成员已添加。'))
@@ -28847,14 +30447,24 @@ async function addAttendanceGroupMembers() {
 function appendAttendanceGroupMemberSelectedUser() {
   const userId = attendanceGroupMemberSelectedUserId.value.trim()
   if (!userId) return
+  const label = attendanceGroupMemberPickerLabel.value.trim()
+  if (label && label !== userId) {
+    attendanceGroupPendingMemberLabels.value = {
+      ...attendanceGroupPendingMemberLabels.value,
+      [userId]: label,
+    }
+  }
   stageAttendanceGroupMemberIds([userId])
   attendanceGroupMemberSelectedUserId.value = ''
+  attendanceGroupMemberPickerLabel.value = ''
 }
 
 function resetAttendanceGroupMemberDraft() {
   attendanceGroupMemberSelectedUserId.value = ''
+  attendanceGroupMemberPickerLabel.value = ''
   attendanceGroupMemberUserIds.value = ''
   attendanceGroupPendingMemberIds.value = []
+  attendanceGroupPendingMemberLabels.value = {}
   attendanceGroupMemberDuplicateNotice.value = ''
 }
 
@@ -28887,6 +30497,9 @@ function stageAttendanceGroupMemberIds(userIds: string[]) {
 
 function removeAttendanceGroupPendingMember(userId: string) {
   attendanceGroupPendingMemberIds.value = attendanceGroupPendingMemberIds.value.filter(item => item !== userId)
+  const labels = { ...attendanceGroupPendingMemberLabels.value }
+  delete labels[userId]
+  attendanceGroupPendingMemberLabels.value = labels
   attendanceGroupMemberDuplicateNotice.value = ''
 }
 
@@ -28993,7 +30606,7 @@ async function deleteAttendanceGroup(id: string) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
     }
     adminForbidden.value = false
     if (props.routeGroupContext?.group.id === id) {
@@ -29301,10 +30914,10 @@ async function savePayrollTemplate() {
 
     const response = await apiFetch(
       payrollTemplateEditingId.value
-        ? `/api/attendance/payroll-templates/${payrollTemplateEditingId.value}`
+        ? `/api/attendance/payroll-templates/${payrollTemplateEditingId.value}/update`
         : '/api/attendance/payroll-templates',
       {
-        method: payrollTemplateEditingId.value ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       }
     )
@@ -29482,10 +31095,10 @@ async function savePayrollCycle() {
 
     const response = await apiFetch(
       payrollCycleEditingId.value
-        ? `/api/attendance/payroll-cycles/${payrollCycleEditingId.value}`
+        ? `/api/attendance/payroll-cycles/${payrollCycleEditingId.value}/update`
         : '/api/attendance/payroll-cycles',
       {
-        method: payrollCycleEditingId.value ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       }
     )
@@ -29779,10 +31392,10 @@ async function submitSchedulerScope() {
     // .strict() schema exactly — an extra key (incl. orgId) is a 400.
     const query = buildQuery({ orgId: normalizedOrgId() })
     const url = editingId
-      ? `/api/attendance/scheduler-scopes/${encodeURIComponent(editingId)}?${query.toString()}`
+      ? `/api/attendance/scheduler-scopes/${encodeURIComponent(editingId)}/update?${query.toString()}`
       : `/api/attendance/scheduler-scopes?${query.toString()}`
     const response = await apiFetch(url, {
-      method: editingId ? 'PUT' : 'POST',
+      method: 'POST',
       body: JSON.stringify({
         subjectType: schedulerScopeForm.subjectType,
         subjectRef,
@@ -30023,7 +31636,7 @@ onMounted(() => {
   auth.getCurrentUserId().then((id) => {
     if (!attendanceSessionGuard.isCurrent() || !id) return
     currentUserId.value = id
-    if (showOverview.value) void loadSessionOrgs()
+    if (showOverview.value || showReports.value) void loadSessionOrgs()
     if (!committedCalendarUserId.value && !normalizedUserId()) {
       committedCalendarUserId.value = id
     }
@@ -30036,6 +31649,7 @@ onMounted(() => {
       if (!attendanceSessionGuard.isCurrent()) return
       pluginsLoaded.value = true
       if (attendancePluginActive.value) {
+        consumeRecordRequestPrefill()
         refreshAll()
         if (showAdmin.value) {
           loadAdminData()
@@ -30050,6 +31664,32 @@ onMounted(() => {
       pluginsLoaded.value = true
     })
 })
+
+watch(attendanceSessionStale, (stale) => { if (stale) invalidateServerClock() }, { flush: 'sync' })
+const serverCalendarDate = computed(() => formatAttendanceDateKey(heroClockNow.value, lastAlignedRuleZone.value))
+watch(serverCalendarDate, (date, previous) => {
+  if (date && previous && date !== previous && !selfRulesLoading.value
+    && showOverview.value && attendanceSessionGuard.isCurrent()) void loadSelfAttendanceRules(true)
+}, { flush: 'sync' })
+
+let lastAvailableTodayDate = ''
+watch([todayWorkDateKey, attendanceSessionStale, showOverview], ([date]) => {
+  const dayChanged = Boolean(date && lastAvailableTodayDate && date !== lastAvailableTodayDate)
+  if (date) lastAvailableTodayDate = date
+  if (date && showOverview.value && attendanceSessionGuard.isCurrent() && !overviewCalendarUsesHistoryRange.value) {
+    calendarMonth.value = new Date(`${date}T00:00:00`)
+  }
+  todayRecordLoadVersion += 1
+  todayRecordState.value = 'loading'
+  todayRecord.value = null
+  loadedTodayDate.value = ''
+  // Refresh already waits for rules and history. Midnight needs a fresh self read,
+  // even when an older history response happened to include the new date range.
+  if (showOverview.value && date && attendanceSessionGuard.isCurrent()
+    && (!loading.value || dayChanged)) {
+    void loadTodayAttendanceRecord(false)
+  }
+}, { flush: 'sync' })
 
 watch(orgId, () => {
   resetAttendanceResultEditCapability()
@@ -30066,6 +31706,10 @@ watch([fromDate, toDate, targetUserId], () => {
   clearAttendanceResultEditTransientState()
 })
 
+watch([fromDate, toDate, targetUserId, orgId], () => {
+  reportsInputVersion += 1
+}, { flush: 'sync' })
+
 watch(requestReportStatusBreakdown, (items) => {
   if (requestReportStatusFilter.value === 'all') return
   if (!items.some(item => item.key === requestReportStatusFilter.value)) {
@@ -30081,7 +31725,7 @@ watch(requestReportTypeBreakdown, (items) => {
 }, { immediate: true })
 
 watch(recordStatusBreakdown, (items) => {
-  if (recordStatusFilter.value === 'all') return
+  if (recordStatusFilter.value === 'all' || recordStatusFilter.value === 'flagged') return
   if (!items.some(item => item.key === recordStatusFilter.value)) {
     recordStatusFilter.value = 'all'
   }
@@ -30138,17 +31782,6 @@ watch([attendanceGroupMemberGroupId, attendancePluginActive], ([, pluginActive])
     loadAttendanceGroupManagers()
   }
 }, { immediate: true })
-
-watch(
-  () => [
-    attendanceGroupFixedSchedulePreviewForm.shiftId,
-    attendanceGroupFixedSchedulePreviewForm.startDate,
-    attendanceGroupFixedSchedulePreviewForm.endDate,
-  ],
-  () => {
-    attendanceGroupFixedSchedulePreviewResult.value = null
-  },
-)
 
 watch(importProfileId, () => {
   const profile = selectedImportProfile.value
@@ -30456,6 +32089,7 @@ defineExpose({
   gap: 6px;
   margin: 8px 0 0;
   padding-left: 18px;
+  container-type: inline-size;
 }
 
 .attendance__rotation-sequence-preview li {
@@ -30483,6 +32117,22 @@ defineExpose({
 
 .attendance__shift-assignment-preview li[data-shift-assignment-known="false"] {
   color: #92400e;
+}
+
+/* #7072: the per-day timezone line spans the whole row instead of widening the first column. */
+.attendance__shift-assignment-preview .attendance__shift-assignment-timezone {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+/* #7072: the five fixed-minimum columns need about 516 px. When the list is narrower than that
+   (a phone, or a tablet width where the admin side rail takes the room) the rows and the timezone
+   line spanning them ran past the preview box, so wrap them into two columns. Measured on the
+   list itself, not the viewport, because the rail changes the room independently of the screen. */
+@container (max-width: 519px) {
+  .attendance__shift-assignment-preview li {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .attendance__rotation-assignment-calendar-chip,
@@ -30754,6 +32404,132 @@ defineExpose({
 .attendance__summary-item strong {
   color: var(--ms-text-1);
   font-weight: var(--ms-font-weight-title);
+}
+
+.attendance__reports-brief {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.attendance__reports-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.attendance__kpi-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.attendance__kpi {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-bg-card);
+  color: var(--ms-text-2);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.attendance__kpi strong {
+  color: var(--ms-text-1);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--ms-font-weight-title);
+}
+
+.attendance__kpi--active {
+  border-color: var(--ms-color-primary);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+}
+
+.attendance--reports [data-report-card="records"] {
+  margin-top: 0;
+}
+
+.attendance__reports-more {
+  margin-top: 12px;
+  color: var(--ms-text-2, #475467);
+  font-size: 13px;
+}
+
+.attendance__reports-more > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.attendance__reports-more > section {
+  margin-top: 14px;
+}
+
+.attendance__reports-more h3 {
+  margin: 16px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.attendance__reports-more .attendance__card {
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  background: transparent;
+}
+
+.attendance__reports-quiet {
+  color: var(--ms-text-3, #667085);
+  font-size: 12px;
+}
+
+.attendance__reports-caliber {
+  color: var(--ms-text-2, #475467);
+  font-size: 13px;
+}
+
+.attendance__reports-caliber summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.attendance__filters-more {
+  flex: 1 1 100%;
+}
+
+.attendance__filters-more[open] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  align-items: flex-end;
+}
+
+.attendance__records-columns {
+  min-width: 16rem;
+}
+
+.attendance__records-column-actions,
+.attendance__records-column-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.attendance__records-column-group strong {
+  min-width: 4.5rem;
+  font-size: 12px;
 }
 
 .attendance__grid--reports-insights {
@@ -31209,7 +32985,62 @@ defineExpose({
 }
 
 .attendance__table--records {
-  min-width: 860px;
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.attendance__table--records th,
+.attendance__table--records td {
+  white-space: nowrap;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.attendance__record-adjustment {
+  display: block;
+}
+
+.attendance__record-adjustments {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.attendance__record-adjustments ul,
+.attendance__record-adjustments p {
+  margin: 0;
+}
+
+.attendance__table--records thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--ms-bg-card, #fff);
+}
+
+.attendance__table--records .attendance__record-col--date,
+.attendance__table--records .attendance__record-col--name {
+  position: sticky;
+  z-index: 1;
+  background: var(--ms-bg-card, #fff);
+}
+
+.attendance__table--records .attendance__record-col--date {
+  left: 0;
+  min-width: 92px;
+}
+
+.attendance__table--records .attendance__record-col--name {
+  left: 92px;
+}
+
+.attendance__table--records thead .attendance__record-col--date,
+.attendance__table--records thead .attendance__record-col--name {
+  z-index: 3;
 }
 
 .attendance__table-wrapper {
@@ -31327,6 +33158,25 @@ defineExpose({
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+}
+
+.attendance__records-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.attendance__records-heading h3 {
+  margin: 0;
+}
+
+.attendance__records-summary {
+  margin: 0;
+  color: var(--ms-text-3, #667085);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .attendance__records-actions {
@@ -31334,6 +33184,33 @@ defineExpose({
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.attendance__records-header-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  color: var(--ms-text-2, #475467);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.attendance__records-header-mode select {
+  width: auto;
+  min-width: 0;
+  max-width: 9rem;
+}
+
+.attendance__report-tech {
+  margin: 4px 0 8px;
+  color: var(--ms-text-3, #667085);
+  font-size: 12px;
+}
+
+.attendance__report-tech summary {
+  width: fit-content;
+  cursor: pointer;
 }
 
 .attendance__report-config {
@@ -31498,12 +33375,150 @@ defineExpose({
   margin-bottom: var(--ms-space-4);
 }
 
+.attendance__admin-header-tools,
+.attendance__admin-current-section-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.attendance__admin-header-tools .attendance__admin-actions,
+.attendance__admin-current-section-tools .attendance__admin-actions {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.attendance__admin-header-tools :deep(.admin-guide),
+.attendance__admin-current-section-tools :deep(.admin-guide) {
+  margin-left: 0;
+  flex: 0 0 auto;
+}
+
 .attendance__admin-header h3,
 .attendance__admin-section-header h4 {
   margin: 0;
   color: var(--ms-text-1);
   font-size: var(--ms-font-size-section-title);
   font-weight: var(--ms-font-weight-title);
+}
+
+.attendance__admin-page-search {
+  position: relative;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.attendance__admin-page-search-field {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.attendance__admin-page-search-scope {
+  display: inline-flex;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-card);
+}
+
+.attendance__admin-page-search-scope-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ms-text-2);
+  font-size: 12px;
+  line-height: 1;
+  min-height: 32px;
+  padding: 6px 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.attendance__admin-page-search-scope-btn + .attendance__admin-page-search-scope-btn {
+  border-left: 1px solid var(--ms-border);
+}
+
+.attendance__admin-page-search-scope-btn--active {
+  background: var(--el-color-primary-light-9);
+  color: var(--ms-color-primary);
+  font-weight: var(--ms-font-weight-title);
+}
+
+.attendance__admin-page-search-combo {
+  position: relative;
+  min-width: 0;
+}
+
+.attendance__admin-page-search-input {
+  width: 168px;
+  max-width: 32vw;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font-size: 13px;
+}
+
+.attendance__admin-page-search-results {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  width: max(240px, 100%);
+  max-height: 240px;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-card);
+  box-shadow: var(--ms-shadow-card);
+}
+
+.attendance__admin-page-search-result {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ms-text-1);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.attendance__admin-page-search-result:hover,
+.attendance__admin-page-search-result:focus {
+  background: var(--el-color-primary-light-9);
+  color: var(--ms-color-primary);
+}
+
+.attendance__admin-page-search-empty {
+  padding: 6px 8px;
+  color: var(--ms-text-3);
+  font-size: 12px;
+}
+
+.attendance__admin-page-search-status {
+  max-width: 148px;
+  overflow: hidden;
+  color: var(--ms-text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .attendance__admin-shell {
@@ -31594,98 +33609,24 @@ defineExpose({
   top: var(--ms-space-3);
   z-index: 6;
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--ms-space-4);
+  align-items: center;
+  gap: 12px;
   margin-bottom: var(--ms-space-4);
-  padding: var(--ms-space-4);
+  padding: var(--ms-space-2) var(--ms-space-4);
   border: 1px solid var(--ms-border-light);
   border-radius: var(--ms-radius-lg);
   background: var(--ms-bg-card);
   box-shadow: var(--ms-shadow-card);
 }
 
-.attendance__admin-current-section-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.attendance__admin-current-section-title {
   min-width: 0;
-}
-
-.attendance__admin-current-section-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ms-text-1);
   font-size: var(--ms-font-size-section-title);
   font-weight: var(--ms-font-weight-title);
-}
-
-.attendance__admin-current-section-eyebrow {
-  color: var(--ms-text-3);
-  font-size: 12px;
-  font-weight: var(--ms-font-weight-title);
-}
-
-.attendance__admin-home-action {
-  display: inline-flex;
-  width: fit-content;
-  align-items: center;
-  gap: 6px;
-}
-
-.attendance__admin-home-action-icon {
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-}
-
-.attendance__admin-current-section-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.attendance__admin-current-section-jump {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ms-space-1);
-  min-width: 164px;
-  color: var(--ms-text-3);
-  font-size: 12px;
-  font-weight: var(--ms-font-weight-title);
-}
-
-.attendance__admin-current-section-select {
-  min-width: 164px;
-  padding: 7px 10px;
-  border: 1px solid var(--ms-border);
-  border-radius: var(--ms-radius-md);
-  background: var(--ms-bg-card);
-  color: var(--ms-text-1);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.attendance__admin-current-section-nav {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 112px;
-}
-
-.attendance__admin-current-section-nav strong {
-  font-size: 12px;
-}
-
-.attendance__admin-current-section-nav-direction {
-  color: var(--ms-text-3);
-  font-size: 12px;
-  font-weight: var(--ms-font-weight-title);
-}
-
-.attendance__admin-current-section-nav--disabled {
-  opacity: 0.62;
 }
 
 .attendance__admin-content--focused .attendance__admin-current-section {
@@ -32422,6 +34363,59 @@ defineExpose({
   font-size: 13px;
 }
 
+.attendance__id-clip {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.attendance__tech-details {
+  font-size: 12px;
+  color: #667085;
+}
+
+.attendance__tech-details summary {
+  cursor: pointer;
+  color: #475569;
+}
+
+.attendance__person-field {
+  position: relative;
+}
+
+.attendance__typeahead-menu {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px;
+  border: 1px solid var(--ms-border-light);
+  border-radius: 8px;
+  background: #fff;
+  display: grid;
+  gap: 2px;
+}
+
+.attendance__typeahead-menu button {
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.attendance__typeahead-empty {
+  padding: 4px 8px;
+  color: #667085;
+  font-size: 12px;
+}
+
 .attendance__group-role-badge {
   display: inline-flex;
   align-items: center;
@@ -32755,21 +34749,22 @@ defineExpose({
 
   .attendance__admin-current-section {
     top: 8px;
-    flex-direction: column;
-    align-items: stretch;
+    align-items: flex-start;
+    flex-wrap: wrap;
   }
 
-  .attendance__admin-current-section-actions {
-    width: 100%;
+  .attendance__admin-header,
+  .attendance__admin-header-tools,
+  .attendance__admin-current-section-tools,
+  .attendance__admin-header-tools .attendance__admin-actions,
+  .attendance__admin-current-section-tools .attendance__admin-actions,
+  .attendance__admin-page-search-field {
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
 
-  .attendance__admin-home-action {
-    width: fit-content;
-  }
-
-  .attendance__admin-current-section-jump,
-  .attendance__admin-current-section-select {
-    min-width: 100%;
+  .attendance__admin-page-search-input {
+    width: min(168px, 70vw);
   }
 
   .attendance__missed-reminder-toolbar {
@@ -33440,6 +35435,7 @@ defineExpose({
 .attendance__form-sheet :deep(.attendance__admin-grid),
 .attendance__form-sheet :deep(.attendance__calendar-preview-controls),
 .attendance__form-sheet .attendance__override-filters {
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
   gap: var(--ms-space-3) var(--ms-space-4);
@@ -33453,6 +35449,32 @@ defineExpose({
    on the two-column rhythm. Full-width rows still span the grid. */
 #attendance-admin-payroll-templates.attendance__form-sheet > .attendance__admin-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+#attendance-admin-payroll-templates.attendance__form-sheet .attendance__payroll-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-self: start;
+  width: max-content;
+  max-width: 100%;
+  gap: 8px;
+}
+
+#attendance-admin-payroll-templates.attendance__form-sheet .attendance__payroll-flags .attendance__field--checkbox {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  width: max-content;
+  max-width: 100%;
+  gap: 8px;
+}
+
+#attendance-admin-payroll-cycles.attendance__form-sheet .attendance-locale-date__input,
+#attendance-admin-payroll-templates.attendance__form-sheet .attendance-locale-date__input {
+  min-width: 0;
 }
 
 .attendance__form-sheet .attendance__field,
@@ -33519,14 +35541,40 @@ defineExpose({
 }
 
 .attendance__form-sheet .attendance__field--checkbox,
-.attendance__form-sheet :deep(.attendance__field--checkbox),
+.attendance__form-sheet :deep(.attendance__field--checkbox) {
+  box-sizing: border-box;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  justify-self: start;
+  align-self: center;
+  width: fit-content;
+  max-width: 100%;
+  gap: 8px;
+  min-height: var(--ms-control-height);
+  margin: 0;
+  padding: var(--ms-space-1) var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-page);
+  color: var(--ms-text-1);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.attendance__form-sheet .attendance__field--checkbox > span,
+.attendance__form-sheet .attendance__field--checkbox > input,
+.attendance__form-sheet :deep(.attendance__field--checkbox > span),
+.attendance__form-sheet :deep(.attendance__field--checkbox > input) {
+  flex: 0 0 auto;
+}
+
 .attendance__form-sheet .attendance__field--inline,
 .attendance__form-sheet :deep(.attendance__field--inline) {
   box-sizing: border-box;
   flex-direction: row;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--ms-space-3);
+  gap: var(--ms-space-2);
   min-height: var(--ms-control-height);
   margin: 0;
   padding: var(--ms-space-1) var(--ms-space-3);
@@ -33626,6 +35674,49 @@ defineExpose({
   justify-content: flex-end;
 }
 
+.attendance__ch-save-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.attendance__form-sheet .attendance__ch-save-row label.attendance__field--checkbox {
+  flex: 0 0 auto;
+  width: max-content;
+  min-width: max-content;
+  max-width: none;
+  white-space: nowrap;
+}
+
+.attendance__form-sheet .attendance__ch-save-row label.attendance__field--checkbox > span {
+  white-space: nowrap;
+}
+
+.attendance__ch-save-row .attendance__field-hint {
+  margin: 0;
+  flex: 1 1 220px;
+}
+
+.attendance__ch-preview .attendance__form-actions {
+  margin-top: 8px;
+}
+
+.attendance__ch-empty {
+  margin: 12px 0 0;
+  color: var(--ms-text-3);
+  font-size: 13px;
+}
+
+.attendance__ch-results {
+  margin-top: 12px;
+}
+
+.attendance__kpi--static {
+  cursor: default;
+}
+
 .attendance__form-sheet .attendance__btn,
 .attendance__form-sheet :deep(.attendance__btn) {
   align-self: flex-start;
@@ -33644,6 +35735,21 @@ defineExpose({
   border-color: var(--ms-color-primary);
   background: var(--ms-color-primary);
   color: var(--ms-bg-card);
+}
+
+.attendance__form-sheet :deep(.attendance__user-picker--typeahead select),
+.attendance__form-sheet :deep(.attendance__user-picker--typeahead .attendance__user-picker-controls button) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+  white-space: nowrap;
 }
 
 .attendance__form-sheet .attendance__btn--danger,
@@ -33727,7 +35833,13 @@ defineExpose({
 #attendance-admin-holidays.attendance__form-sheet :deep(.attendance__field--checkbox),
 #attendance-admin-settings.attendance__form-sheet :deep(.attendance__field--checkbox) {
   box-sizing: border-box;
-  gap: var(--ms-space-3);
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  justify-self: start;
+  width: fit-content;
+  max-width: 100%;
+  gap: 8px;
   min-height: var(--ms-control-height);
   padding: var(--ms-space-1) var(--ms-space-3);
 }
@@ -33792,8 +35904,12 @@ defineExpose({
   box-sizing: border-box;
   flex-direction: row;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--ms-space-3);
+  justify-content: flex-start;
+  justify-self: start;
+  align-self: center;
+  width: fit-content;
+  max-width: 100%;
+  gap: 8px;
   min-height: var(--ms-control-height);
   margin: 0;
   padding: var(--ms-space-1) var(--ms-space-3);
@@ -33803,6 +35919,84 @@ defineExpose({
   color: var(--ms-text-1);
   font-size: 13px;
   font-weight: 500;
+}
+
+.attendance__form-sheet .attendance__field :deep(input.attendance-locale-time__value) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  max-width: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  box-shadow: none;
+}
+
+.attendance__form-sheet label.attendance__field:has(> input[type="checkbox"]) > span,
+.attendance__form-sheet label.attendance__field:has(> input[type="checkbox"]) > input {
+  flex: 0 0 auto;
+}
+
+.attendance__form-sheet .attendance__field--compact-control,
+#attendance-admin-settings.attendance__form-sheet .attendance__field--compact-control,
+#attendance-admin-holidays.attendance__form-sheet .attendance__field--compact-control {
+  justify-self: start;
+  align-self: start;
+  width: fit-content;
+  max-width: 100%;
+  gap: 4px;
+}
+
+#attendance-admin-settings.attendance__form-sheet .attendance__field--compact-control input:not([type="checkbox"]),
+#attendance-admin-settings.attendance__form-sheet .attendance__field--compact-control select,
+#attendance-admin-holidays.attendance__form-sheet .attendance__field--compact-control input:not([type="checkbox"]),
+#attendance-admin-holidays.attendance__form-sheet .attendance__field--compact-control select,
+.attendance__form-sheet .attendance__field--compact-control input:not([type="checkbox"]),
+.attendance__form-sheet .attendance__field--compact-control select {
+  width: auto;
+  max-width: 9.5rem;
+  min-width: 0;
+}
+
+.attendance__form-sheet .attendance__field--compact-control :deep(.attendance-locale-time__hint),
+#attendance-admin-settings.attendance__form-sheet .attendance__field--compact-control :deep(.attendance-locale-time__hint) {
+  width: auto;
+  max-width: 3rem;
+  color: var(--ms-text-3);
+  font-size: 12px;
+}
+
+.attendance__control-with-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.attendance__form-sheet .attendance__field--compact-control .attendance__control-with-unit input,
+#attendance-admin-settings.attendance__form-sheet .attendance__field--compact-control .attendance__control-with-unit input,
+#attendance-admin-holidays.attendance__form-sheet .attendance__field--compact-control .attendance__control-with-unit input {
+  width: 5.5rem;
+  max-width: 5.5rem;
+}
+
+.attendance__control-unit {
+  color: var(--ms-text-2, #475467);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.attendance__override-header-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .attendance__form-sheet label.attendance__field:has(> input[type="checkbox"]) > input {

@@ -1,4 +1,5 @@
 import { apiFetch } from '../utils/api'
+import { randomUuid } from '../utils/uuid'
 import { ElearningApiError } from './elearning'
 
 const UUID_RE =
@@ -238,10 +239,10 @@ function readErrorCode(payload: unknown): string {
   return STABLE_ERROR_CODE_RE.test(code) ? code : 'request_failed'
 }
 
-async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
+async function requestJson(path: string, init?: RequestInit, send: typeof apiFetch = apiFetch): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -255,9 +256,9 @@ async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
   return payload
 }
 
-export async function getElearningPortalSettings(): Promise<ElearningPortalSettings> {
+export async function getElearningPortalSettings(send: typeof apiFetch = apiFetch): Promise<ElearningPortalSettings> {
   return parseSettings(
-    await requestJson('/api/elearning/portal'),
+    await requestJson('/api/elearning/portal', undefined, send),
     200,
     false,
   ) as ElearningPortalSettings
@@ -265,6 +266,7 @@ export async function getElearningPortalSettings(): Promise<ElearningPortalSetti
 
 export async function publishElearningPortalSettings(
   input: ElearningPortalPublishInput,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningPortalPublishResult> {
   if (!isPlainObject(input) || !exactKeys(input, [
     'requestId', 'siteName', 'tagline', 'bannerUrl', 'navigation',
@@ -281,17 +283,14 @@ export async function publishElearningPortalSettings(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ requestId, ...normalized }),
-    }),
+    }, send),
     200,
     true,
   ) as ElearningPortalPublishResult
 }
 
 function defaultRequestId(): string {
-  if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
-    fail('request_failed', 0)
-  }
-  return crypto.randomUUID()
+  return randomUuid()
 }
 
 export function createElearningPortalRequestIdTracker(

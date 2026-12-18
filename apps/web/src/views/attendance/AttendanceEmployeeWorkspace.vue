@@ -59,7 +59,12 @@
       <div class="attendance__hero-punch" data-testid="attendance-hero-punch">
         <div class="attendance-ew__hero-top">
           <div class="attendance__hero-clock">
-            <span class="attendance__hero-time" data-testid="attendance-hero-time">{{ heroClockTime }}</span>
+            <p class="attendance-ew__hero-timezone" data-attendance-hero-timezone>{{ heroClockTimezone }}</p>
+            <span
+              class="attendance__hero-time"
+              :class="{ 'attendance__hero-time--unavailable': !/^\d{2}:\d{2}:\d{2}$/.test(heroClockTime) }"
+              data-testid="attendance-hero-time"
+            >{{ heroClockTime }}</span>
             <p class="attendance-ew__clock-status" :data-attendance-clock-state="punchEmphasis">
               <span
                 class="attendance-ew__clock-dot"
@@ -162,6 +167,9 @@
           >
             {{ formatStatus(workbenchRecordStatus) }}
           </span>
+          <small v-if="workbenchAdjustmentLabel" class="attendance__field-hint" data-attendance-adjustment>
+            {{ workbenchAdjustmentLabel }}
+          </small>
           <small
             v-if="refreshingAfterPunch"
             class="attendance__field-hint"
@@ -259,7 +267,7 @@
 
       <div class="attendance-ew__request-footer" data-selfservice-card="requests">
         <div class="attendance-ew__request-footer-row">
-          <h3>{{ tr('My applications', '我的申请') }}</h3>
+          <h3><router-link v-if="centerEnabled" :to="{ name: 'approval-attendance', query: { tab: 'mine' } }">{{ tr('My attendance records', '我的考勤单') }}</router-link><template v-else>{{ tr('My applications', '我的申请') }}</template></h3>
           <strong
             v-if="hasRequestBody"
             class="attendance-ew__request-count"
@@ -297,7 +305,13 @@
               </div>
               <p>{{ selfServiceRequestFollowup.detail }}</p>
             </div>
-            <button
+            <router-link
+              v-if="centerEnabled && selfServiceRequestFollowup.requestId"
+              class="attendance__btn attendance__btn--inline"
+              data-selfservice-action="request-followup"
+              :to="{ name: 'approval-attendance', query: { tab: 'mine', requestId: selfServiceRequestFollowup.requestId } }"
+            >{{ selfServiceRequestFollowup.actionLabel }}</router-link>
+            <button v-else
               class="attendance__btn attendance__btn--inline"
               type="button"
               data-selfservice-action="request-followup"
@@ -431,8 +445,18 @@
             <small class="attendance__field-hint">{{ tr('Read-only summary of the rules currently used for you.', '当前适用于您的考勤规则只读摘要。') }}</small>
           </div>
         </div>
-        <p v-if="selfRulesLoading" class="attendance__field-hint">{{ tr('Loading...', '加载中...') }}</p>
-        <p v-else-if="selfRulesError" class="attendance__error" data-selfservice-rules-error>{{ selfRulesError }}</p>
+        <p v-if="selfRulesLoading && !selfRulesError" class="attendance__field-hint">{{ tr('Loading...', '加载中...') }}</p>
+        <div v-else-if="selfRulesError" class="attendance-ew__rules-error">
+          <p class="attendance__error" data-selfservice-rules-error>{{ selfRulesError }}</p>
+          <button
+            class="attendance__btn attendance__btn--inline"
+            type="button"
+            data-selfservice-rules-retry
+            @click="$emit('retrySelfRules')"
+          >
+            {{ tr('Retry', '重试') }}
+          </button>
+        </div>
         <div v-else-if="selfRulesHasData" class="attendance__selfrules" data-selfservice-rules>
           <div class="attendance__summary attendance__summary--workbench">
             <div class="attendance__summary-item">
@@ -498,6 +522,7 @@
 </template>
 
 <script setup lang="ts">
+import { useFeatureFlags } from '../../stores/featureFlags'
 import { computed } from 'vue'
 import AttendanceEmployeeCommonIcon from './AttendanceEmployeeCommonIcon.vue'
 import type { AttendanceOverviewAttentionItem } from './attendanceOverviewPriority'
@@ -547,7 +572,11 @@ interface RequestStatusItem {
   count: number
 }
 
+const { hasFeature } = useFeatureFlags()
+const centerEnabled = computed(() => hasFeature('attendanceApprovalCenter'))
+
 interface RequestFollowup {
+  requestId?: string
   title: string
   detail: string
   status: string | null
@@ -567,6 +596,7 @@ const props = defineProps<{
   // Today band
   heroClockTime: string
   heroClockDate: string
+  heroClockTimezone?: string
   punching: boolean
   // Punch button release (fix/attendance-punch-button-release, 2026-08-21):
   // display-only — never used to disable anything. `punching` alone still
@@ -575,10 +605,12 @@ const props = defineProps<{
   // (refreshAll() / loadRequests()) runs in the background.
   refreshingAfterPunch: boolean
   heroTimeline: { checkIn: string | null; checkOut: string | null } | null
+  todayStateHint?: string
   punchOutdoorNoteRequired: boolean
   punchOutdoorNoteDraft: string
   workbenchStatusDescription: string
   workbenchRecordStatus: string | null
+  workbenchAdjustmentLabel?: string
   workbenchFocusDateLabel: string | null
   workbenchWorkMinutes: number
   workbenchLateEarlyLabel: string
@@ -652,6 +684,8 @@ defineEmits<{
   // the「查看依据」in-page entry into the self decision-trace section.
   changeBalanceLeaveType: [code: 'annual' | 'comp_time']
   openBalanceTrace: []
+  // Issue #7080: foreground re-read of the self rules / server clock after a failure.
+  retrySelfRules: []
 }>()
 
 const resolvedQuickIcons = computed(() => resolveEmployeeQuickActionIcons(props.employeeQuickActionIcons))
@@ -715,7 +749,7 @@ const clockedIn = computed(() => isClockedIn(props.heroTimeline))
 
 const clockedOut = computed(() => Boolean(props.heroTimeline?.checkOut))
 
-const punchEmphasis = computed(() => resolveHeroPunchEmphasis(props.heroTimeline))
+const punchEmphasis = computed(() => props.todayStateHint ? 'unknown' : resolveHeroPunchEmphasis(props.heroTimeline))
 
 const todoMark = computed(() => resolveTodoMark(props.attentionItem.key))
 
@@ -732,6 +766,7 @@ const workbenchHoursLabel = computed(() => props.workbenchFocusDateLabel
   : props.tr('Hours', '工时'))
 
 const clockStatusLine = computed(() => {
+  if (props.todayStateHint) return props.todayStateHint
   if (clockedOut.value) return props.tr('Clocked out', '已下班')
   if (!clockedIn.value) return props.tr('Not clocked in yet', '尚未上班')
   const suggestAt = offDutySuggest.value
@@ -744,7 +779,7 @@ const clockStatusLine = computed(() => {
   return props.tr('Clocked in', '已上班')
 })
 
-const workDurationLabel = computed(() => formatWorkDurationMinutes(props.workbenchWorkMinutes, props.tr))
+const workDurationLabel = computed(() => props.todayStateHint ? '—' : formatWorkDurationMinutes(props.workbenchWorkMinutes, props.tr))
 
 const remainingBalanceLabel = computed(() =>
   formatLeaveBalanceMinutes(props.annualSelfBalanceSummary?.remainingMinutes, props.tr),
@@ -834,6 +869,7 @@ const hasRequestBody = computed(() =>
   min-width: 0;
 }
 
+.attendance-ew__hero-timezone,
 .attendance-ew__clock-status {
   display: inline-flex;
   align-items: center;
@@ -1529,6 +1565,12 @@ const hasRequestBody = computed(() =>
   color: var(--ms-text-1);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
+}
+
+.attendance__hero-time.attendance__hero-time--unavailable {
+  font-size: 20px;
+  line-height: 1.4;
+  letter-spacing: normal;
 }
 
 .attendance__hero-actions {

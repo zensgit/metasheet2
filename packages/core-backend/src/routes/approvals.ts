@@ -12,12 +12,16 @@ import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
 import { pool, query, transaction } from '../db/pg'
+import { readOnlyAuthorizationJwtAuth } from '../auth/jwt-middleware'
+import { assertInboxAccess, readInboxDecision } from '../services/approval-inbox-decision'
+import { parseInboxDecision } from '../services/inbox-decision-input'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard, rbacGuardAny } from '../rbac/rbac'
 // Lock-1 §K1 fix-round P1 — the curated bind/unbind path is gated STRICTER than the rest of this
 // picker seam (see the route's own doc comment). Reuses the SAME `ensurePlatformAdmin` the
 // mirrored `scope-templates/:templateId/member-groups/:action` route uses.
 import { ensurePlatformAdmin } from './admin-users'
+import { readHandlerVersion } from '../services/approval-handler-version'
 import { REFUND_WORKFLOW_KEY, type AfterSalesApprovalBridgeService } from '../services/AfterSalesApprovalBridgeService'
 import {
   APPROVAL_LIST_SCOPE_NO_MATCH,
@@ -28,6 +32,7 @@ import {
   rejectIfCancelRound,
 } from '../services/ApprovalBridgeService'
 import {
+  ATTENDANCE_APPROVAL_WORKFLOW_KEY,
   assertAttendanceCentralMutationFailClosed,
   attendanceCentralApprovalErrorToServiceFields,
   isCancelRoundInstance,
@@ -36,26 +41,43 @@ import {
   executeApprovalActionFromCardDelivery,
   getApprovalCardDeliverySummary,
 } from '../services/ApprovalCardDeliveryAction'
+import { applyDingTalkApprovalCardWebTerminalUpdate } from '../integrations/dingtalk/interactive-card-update'
 import {
   ApprovalProductService,
   applyTemplateVisibilityFilter,
   resolveApprovalListPaging,
+  routingPolicyRequiredLogLine,
+  routingPolicyServiceError,
   type ApprovalTemplateVisibilityActor,
 } from '../services/ApprovalProductService'
 import { isApprovalAdministrator } from '../services/approval-admin-capability'
 import { listApprovalRecordLinkOptions } from '../services/approval-record-link-options'
 import {
+  APPROVAL_REMIND_NOTIFICATION_RECORD_ID,
+  APPROVAL_REMIND_NOTIFICATION_SHEET_ID,
+  buildApprovalRemindNotificationMessage,
+} from '../services/approval-remind-notification'
+import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
+import {
   canReadApprovalInstance,
+  canAccessBoundHandoffOrg,
   isOrgPinEnabled,
   viewerActiveOrgIds,
   viewerRolesFailClosed,
 } from '../services/approval-instance-readability'
-import { resolveApprovalActorRoles } from '../services/approval-actor-roles'
+import {
+  isApprovalTemplateManager,
+  resolveApprovalActorRoleClaims,
+  resolveApprovalActorRoles,
+  resolveApprovalPushRecipientRoles,
+} from '../services/approval-actor-roles'
 import {
   isApprovalCcUnreadBadgeEnabled,
   isApprovalMineOutcomeBadgeEnabled,
 } from '../services/approval-notify-badge-flags'
 import { countApprovalPendingForViewer } from '../services/approval-pending-query'
+import { loadAttendanceApprovalRequestIds } from '../services/attendance-approval-request-links'
+import { APPROVAL_PENDING_SOURCE_NAME } from '../services/approval-pending-source'
 import {
   assignmentMatchesActor,
   decidableNodeKeysForInstance,
@@ -92,7 +114,7 @@ import {
   resolveDirectoryUsersByIds,
   listApprovalDepartments,
 } from '../services/approval-directory'
-import { resolveApprovalRequesterOrgRelations } from '../services/ApprovalDirectoryOrg'
+import { ApprovalRoutingPolicyError, resolveApprovalRequesterOrgRelations } from '../services/ApprovalDirectoryOrg'
 import {
   archiveApprovalTemplateGroup,
   beginApprovalTemplateGroupTxn,
@@ -508,6 +530,14 @@ function resolveApprovalActorName(req: Request, fallbackId: string): string {
   return normalized.length > 0 ? normalized : fallbackId
 }
 
+/** The actor's display name for user-facing text: the name claim only — never the email or the id. */
+function resolveApprovalActorDisplayName(req: Request, actorId: string): string | null {
+  const candidate = req.user?.name
+  if (typeof candidate !== 'string') return null
+  const normalized = candidate.trim()
+  return normalized.length > 0 && normalized !== actorId ? normalized : null
+}
+
 // Exported for the same reason as `resolveApprovalActorId` above (`routes/todo.ts` consumer).
 export function resolveApprovalActorPermissions(req: Request): string[] {
   const permissions = Array.isArray(req.user?.permissions)
@@ -641,10 +671,14 @@ function resolveApprovalTemplateGroupOrgId(req: Request, res: Response): string 
 // Exported for the approval-attachment upload route (§4.1 template-access gate): the attachment
 // runtime evaluates the SAME request-derived visibility actor this router feeds into
 // applyTemplateVisibilityFilter — one actor derivation, no drift between create and upload.
-export function resolveApprovalTemplateVisibilityActor(req: Request): ApprovalTemplateVisibilityActor | undefined {
+//
+// `roles` (the role-scoped 「按角色可见」 arm) is the shared approval role set, so a role granted via
+// `user_roles` makes a role-scoped template visible. `isTemplateManager` deliberately keeps reading
+// the request's role CLAIMS only: manager status is not a role-seat question and is unchanged here.
+export async function resolveApprovalTemplateVisibilityActor(req: Request): Promise<ApprovalTemplateVisibilityActor | undefined> {
   const userId = resolveApprovalActorId(req)
   if (!userId) return undefined
-  const roles = resolveApprovalActorRoles(req)
+  const roles = await resolveApprovalActorRoles(req)
   const permissions = resolveApprovalActorPermissions(req)
   return {
     userId,
@@ -652,11 +686,7 @@ export function resolveApprovalTemplateVisibilityActor(req: Request): ApprovalTe
     roles,
     permissions,
     isTemplateManager: req.user?.role === 'admin'
-      || roles.includes('admin')
-      || permissions.includes('*:*')
-      || permissions.includes('approvals:*')
-      || permissions.includes('approvals:admin-templates')
-      || permissions.includes('approval-templates:manage'),
+      || isApprovalTemplateManager(resolveApprovalActorRoleClaims(req), permissions),
   }
 }
 
@@ -1384,17 +1414,37 @@ export async function publishApprovalCountsForUsers(
   users: Array<{ userId: string; roles?: string[]; permissions?: string[] }>,
   reason: string,
 ): Promise<void> {
-  const uniqueUsers = new Map<string, { roles: string[]; permissions?: string[] }>()
+  const uniqueUsers = new Map<string, { roles?: string[]; permissions?: string[] }>()
   for (const user of users) {
     const userId = user.userId.trim()
     if (!userId || uniqueUsers.has(userId)) continue
     uniqueUsers.set(userId, {
-      roles: user.roles ?? [],
+      ...(Array.isArray(user.roles) ? { roles: user.roles } : {}),
       ...(Array.isArray(user.permissions) ? { permissions: user.permissions } : {}),
     })
   }
 
-  await Promise.all([...uniqueUsers.entries()].map(([userId, { roles, permissions }]) => Promise.all([
+  // A recipient handed over WITHOUT a role set (every other user an action touches — the next
+  // handlers, the requester, reminded assignees) gets the role set their own count read resolves
+  // (`resolveApprovalPushRecipientRoles`: `users.role` ∪ `user_roles` role ids), so a pending item
+  // seated on any of their roles is counted in the push as it is in GET. If that read fails, THAT
+  // recipient's push is skipped and logged — never sent with a narrower number.
+  const resolved = (await Promise.all([...uniqueUsers.entries()].map(
+    async ([userId, entry]): Promise<[string, { roles: string[]; permissions?: string[] }] | null> => {
+      if (entry.roles) return [userId, { ...entry, roles: entry.roles }]
+      try {
+        return [userId, { ...entry, roles: await resolveApprovalPushRecipientRoles(userId) }]
+      } catch (error) {
+        logger.error(
+          `Approval count push skipped for one recipient (${reason}): role read failed`,
+          error instanceof Error ? error : undefined,
+        )
+        return null
+      }
+    },
+  ))).filter((entry): entry is [string, { roles: string[]; permissions?: string[] }] => entry !== null)
+
+  await Promise.all(resolved.map(([userId, { roles, permissions }]) => Promise.all([
     publishApprovalCountsUpdate({
       injector: options?.injector,
       logger,
@@ -1403,11 +1453,7 @@ export async function publishApprovalCountsForUsers(
       ...(permissions ? { permissions } : {}),
       reason,
     }),
-    // todo-center-design-lock v2.14 §3/§4: reuses `pendingSourceRegistry.countPendingForUser` — the
-    // SAME query `GET /api/todo/count` reads — never a second copy of the pending predicate. See
-    // `services/todo-realtime.ts`'s docblock for why this is NOT the P1-1 mistake B-1's fix-round
-    // removed (that version was wired onto `approval-realtime.ts`'s divergent
-    // `computeApprovalPendingCounts` instead).
+    // Use the same pending source registry as GET /api/todo/count.
     publishTodoCountsUpdate({
       injector: options?.injector,
       logger,
@@ -1415,6 +1461,8 @@ export async function publishApprovalCountsForUsers(
       roles,
       ...(permissions ? { permissions } : {}),
       reason,
+      // An approval action can only change the approval source's number.
+      sources: [APPROVAL_PENDING_SOURCE_NAME],
     }),
   ])))
 }
@@ -1538,7 +1586,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
   r.get('/api/approval-templates', authenticate, rbacGuard('approvals:read'), async (req: Request, res: Response) => {
     try {
-      const actor = resolveApprovalTemplateVisibilityActor(req)
+      const actor = await resolveApprovalTemplateVisibilityActor(req)
       if (!actor) {
         return res.status(401).json(
           approvalErrorResponse('APPROVAL_USER_REQUIRED', 'User ID not found in token'),
@@ -1631,7 +1679,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   // Express's matcher does not mistake `categories` for a template id.
   r.get('/api/approval-templates/categories', authenticate, rbacGuard('approvals:read'), async (req: Request, res: Response) => {
     try {
-      const actor = resolveApprovalTemplateVisibilityActor(req)
+      const actor = await resolveApprovalTemplateVisibilityActor(req)
       if (!actor) {
         return res.status(401).json(
           approvalErrorResponse('APPROVAL_USER_REQUIRED', 'User ID not found in token'),
@@ -1880,7 +1928,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           tenantId: resolveApprovalTenantId(req),
           department: typeof req.user?.department === 'string' ? req.user.department : undefined,
           departmentIds: resolveApprovalActorDepartmentIds(req),
-          roles: resolveApprovalActorRoles(req),
+          roles: await resolveApprovalActorRoles(req),
+          // Template-manager status stays on the request's role claims (see isApprovalTemplateManager).
+          adminRoleClaims: resolveApprovalActorRoleClaims(req),
           permissions: resolveApprovalActorPermissions(req),
         },
         // The sample requester is identified by id only; org relations / directory roles / dept /
@@ -1926,7 +1976,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
   r.get('/api/approval-templates/:id', authenticate, rbacGuard('approvals:read'), async (req: Request, res: Response) => {
     try {
-      const actor = resolveApprovalTemplateVisibilityActor(req)
+      const actor = await resolveApprovalTemplateVisibilityActor(req)
       if (!actor) {
         return res.status(401).json(
           approvalErrorResponse('APPROVAL_USER_REQUIRED', 'User ID not found in token'),
@@ -1952,6 +2002,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   r.patch('/api/approval-templates/:id', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
       const template = await productService.updateTemplate(req.params.id, {
+        expectedRevision: req.body?.expectedRevision,
         key: req.body?.key,
         name: req.body?.name,
         description: req.body?.description,
@@ -1998,6 +2049,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     try {
       const actorUserId = resolveApprovalActorId(req)
       const version = await productService.publishTemplate(req.params.id, {
+        expectedRevision: req.body?.expectedRevision,
         policy: req.body?.policy,
         // B3-09 — optional publish note; the service normalizes (trim, empty->null, length cap).
         note: req.body?.note,
@@ -2237,7 +2289,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       }
       // §2 "挂接时按原谓词校验可见" (ratified) — zero rows written if the caller cannot see the
       // template under the ordinary visibility predicate (see isApprovalTemplateVisibleForGroupLink).
-      const visibilityActor = resolveApprovalTemplateVisibilityActor(req)
+      const visibilityActor = await resolveApprovalTemplateVisibilityActor(req)
       if (!(await isApprovalTemplateVisibleForGroupLink(req.params.id, visibilityActor))) {
         return res.status(404).json(approvalErrorResponse('APPROVAL_TEMPLATE_NOT_FOUND', 'Approval template not found'))
       }
@@ -2278,7 +2330,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     try {
       const orgId = resolveApprovalTemplateGroupOrgId(req, res)
       if (!orgId) return
-      const actor = resolveApprovalTemplateVisibilityActor(req)
+      const actor = await resolveApprovalTemplateVisibilityActor(req)
       const preview = await previewApprovalTemplateGroupBackfill(orgId, actor)
       res.json(preview)
     } catch (error) {
@@ -2303,7 +2355,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       if (!actorId) {
         return res.status(401).json(approvalErrorResponse('APPROVAL_ACTOR_REQUIRED', 'Authenticated actor is required'))
       }
-      const actor = resolveApprovalTemplateVisibilityActor(req)
+      const actor = await resolveApprovalTemplateVisibilityActor(req)
       const result = await executeApprovalTemplateGroupBackfill(orgId, actor, actorId)
       res.status(result.batchId ? 201 : 200).json(result)
     } catch (error) {
@@ -2439,9 +2491,21 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const rawLimit = req.query.limit
       const limit = rawLimit === undefined ? 20 : Number.parseInt(rawLimit as string, 10)
       const actorId = resolveApprovalActorId(req)
-      const relations = await resolveApprovalRequesterOrgRelations(actorId, query, {
-        includeDepartmentFieldContext: true,
-      })
+      let relations: Awaited<ReturnType<typeof resolveApprovalRequesterOrgRelations>>
+      try {
+        relations = await resolveApprovalRequesterOrgRelations(actorId, query, {
+          includeDepartmentFieldContext: true,
+        })
+      } catch (error) {
+        // Only the missing-policy refusal gets its own answer here: 422 with the fixed sentence,
+        // so the selector tells the user what the create call would. Every other failure of the
+        // read, the two policy faults included, keeps the route's existing response.
+        if (error instanceof ApprovalRoutingPolicyError && error.reason === 'policy_required') {
+          logger.warn(routingPolicyRequiredLogLine(error))
+          throw routingPolicyServiceError(error, 'department_field')
+        }
+        throw error
+      }
       if (!relations.canonicalIntegrationId) {
         throw new ServiceError(
           'Approval department directory is unavailable',
@@ -2747,7 +2811,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               offset: parsePaging(req.query.offset, 0, Number.MAX_SAFE_INTEGER),
             })
       const actorId = resolveApprovalActorId(req)
-      const actorRoles = resolveApprovalActorRoles(req)
+      const actorRoles = await resolveApprovalActorRoles(req)
 
       if (sourceSystem === 'plm' && assignee) {
         return res.status(400).json({
@@ -2791,7 +2855,13 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // (`resolveApprovalListSourceOptions` is that mapping, shared with the tab badge counts.)
       const effectiveSource = resolveApprovalListSourceOptions(rawSourceSystem, tabProvided)
 
+      const attendanceOrgId = workflowKey === 'attendance.request' ? req.authenticatedTenantId?.trim() : undefined
+      if (workflowKey === 'attendance.request' && !attendanceOrgId) {
+        res.status(403).json(approvalErrorResponse('SESSION_ORG_REQUIRED', 'Authenticated organization not found'))
+        return
+      }
       const result = await bridgeService.listApprovals({
+        attendanceOrgId,
         sourceSystem: effectiveSource.sourceSystem,
         status,
         workflowKey,
@@ -3026,7 +3096,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           tenantId: resolveApprovalTenantId(req),
           department: typeof req.user?.department === 'string' ? req.user.department : undefined,
           departmentIds: resolveApprovalActorDepartmentIds(req),
-          roles: resolveApprovalActorRoles(req),
+          roles: await resolveApprovalActorRoles(req),
+          // Template-manager status stays on the request's role claims (see isApprovalTemplateManager).
+          adminRoleClaims: resolveApprovalActorRoleClaims(req),
           permissions: resolveApprovalActorPermissions(req),
         },
       )
@@ -3079,7 +3151,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           tenantId: resolveApprovalTenantId(req),
           department: typeof req.user?.department === 'string' ? req.user.department : undefined,
           departmentIds: resolveApprovalActorDepartmentIds(req),
-          roles: resolveApprovalActorRoles(req),
+          roles: await resolveApprovalActorRoles(req),
+          // Template-manager status stays on the request's role claims (see isApprovalTemplateManager).
+          adminRoleClaims: resolveApprovalActorRoleClaims(req),
           permissions: resolveApprovalActorPermissions(req),
         },
       )
@@ -3386,7 +3460,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         pool,
         {
           actorId: userId,
-          roles: resolveApprovalActorRoles(req),
+          roles: await resolveApprovalActorRoles(req),
           permissions: resolveApprovalActorPermissions(req),
         },
         sourceSystem,
@@ -3448,7 +3522,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         sourceSystem: source.sourceSystem,
         includeExternalTabSources: source.includeExternalTabSources,
         actorId: userId,
-        actorRoles: resolveApprovalActorRoles(req),
+        actorRoles: await resolveApprovalActorRoles(req),
         actorPermissions: resolveApprovalActorPermissions(req),
       })
       res.json({ count })
@@ -3505,7 +3579,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         sourceSystem: source.sourceSystem,
         includeExternalTabSources: source.includeExternalTabSources,
         actorId: userId,
-        actorRoles: resolveApprovalActorRoles(req),
+        actorRoles: await resolveApprovalActorRoles(req),
         actorPermissions: resolveApprovalActorPermissions(req),
       })
       res.json({ count })
@@ -3549,6 +3623,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       }
 
       const { id } = req.params
+      // Resolved before the write so a failed role read answers 500 without a half-reported mark.
+      const actorRoles = await resolveApprovalActorRoles(req)
 
       const markReadResult = await pool.query<{ instance_id: string }>(
         `INSERT INTO approval_reads (user_id, instance_id, read_at)
@@ -3568,7 +3644,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
       await publishApprovalCountsForUsers(
         options,
-        [{ userId, roles: resolveApprovalActorRoles(req) }],
+        [{ userId, roles: actorRoles }],
         'mark-read',
       )
       res.json({ ok: true })
@@ -3618,7 +3694,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const sourceSystem = rawSourceSystem === 'all' || rawSourceSystem === ''
         ? null
         : (rawSourceSystem as 'platform' | 'plm')
-      const actorRoles = resolveApprovalActorRoles(req)
+      const actorRoles = await resolveApprovalActorRoles(req)
       const actorRolesParam = actorRoles.length > 0 ? actorRoles : ['__none__']
       const actorPermissions = resolveApprovalActorPermissions(req)
       const actorPermissionsParam = actorPermissions.length > 0 ? actorPermissions : ['__none__']
@@ -3659,7 +3735,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
       await publishApprovalCountsForUsers(
         options,
-        [{ userId, roles: resolveApprovalActorRoles(req) }],
+        [{ userId, roles: await resolveApprovalActorRoles(req) }],
         'mark-all-read',
       )
       res.json({ markedCount: result.rows.length })
@@ -3674,10 +3750,15 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   })
 
   // Wave 2 WP3 slice 1: 催办 (remind / nudge). Records a `remind` row on
-  // approval_records so the timeline preserves the nudge event; the task
-  // boundary explicitly defers external notification channels (IM/email/push)
-  // to Phase 3 Notification Hub. PLM-sourced approvals are recorded locally
-  // but not forwarded upstream (bridged=false in the response).
+  // approval_records so the timeline preserves the nudge event. PLM-sourced
+  // approvals are recorded locally but not forwarded upstream (bridged=false in
+  // the response).
+  //
+  // 催办 → 站内通知：同一事务里给当前节点的用户席位（不含催办人自己）各写一条站内通知
+  // （`notification.sent`，带催办人、审批标题、审批编号和审批详情路径），与催办记录同成同败。
+  // 角色席位本轮不展开成员、不发通知，只在响应里报数量。外部通道（钉钉等）不在这里发。
+  //
+  // 访问校验与详情 / 历史接口保持一致。
   //
   // Permission model: a dedicated endpoint rather than bolting onto
   // `/actions` so that the requester — who may not hold `approvals:act` —
@@ -3703,9 +3784,24 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       }
 
       const { id } = req.params
+      // 与详情 / 历史接口的访问校验保持一致。
+      if (!isPlmApprovalId(id)) {
+        const readable = await canReadApprovalInstance(pool, userId, id)
+        if (!readable) {
+          return res.status(404).json(
+            approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
+          )
+        }
+      }
+
       const userName = resolveApprovalActorName(req, userId)
       let remindedDirectAssigneeIds: string[] = []
+      let notifiedUserCount = 0
+      let skippedRoleSeatCount = 0
 
+      // Resolved BEFORE the transaction opens (used by the count push after COMMIT): a failed role read
+      // then answers 500 before anything is written, never after the remind has committed.
+      const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
       try {
         await client.query('BEGIN')
@@ -3715,8 +3811,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           status: string
           source_system: string | null
           requester_snapshot: { id?: string | null } | null
+          title: string | null
+          request_no: string | null
         }>(
-          `SELECT id, status, source_system, requester_snapshot
+          `SELECT id, status, source_system, requester_snapshot, title, request_no
            FROM approval_instances
            WHERE id = $1
            FOR UPDATE`,
@@ -3739,8 +3837,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           ? ((req.user as { perms: unknown }).perms as unknown[]).filter((p): p is string => typeof p === 'string')
           : []
         const combinedPerms = [...actorPerms, ...actorPermsFromToken]
-        const actorRoles = resolveApprovalActorRoles(req)
-        const isAdminUser = actorRoles.includes('admin') || req.user?.role === 'admin'
+        // Admin status stays on the request's role claims (unchanged by the shared role-set widening).
+        const isAdminUser = resolveApprovalActorRoleClaims(req).includes('admin') || req.user?.role === 'admin'
         const hasActPerm = isAdminUser
           || combinedPerms.includes('*:*')
           || combinedPerms.includes('approvals:*')
@@ -3819,17 +3917,44 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           ],
         )
 
-        const directAssigneesResult = await client.query<{ assignee_id: string }>(
-          `SELECT DISTINCT assignee_id
+        const activeSeatsResult = await client.query<{ assignment_type: string; assignee_id: string }>(
+          `SELECT DISTINCT assignment_type, assignee_id
            FROM approval_assignments
            WHERE instance_id = $1
              AND is_active = TRUE
-             AND assignment_type = 'user'`,
+             AND assignment_type IN ('user', 'role')`,
           [id],
         )
-        remindedDirectAssigneeIds = directAssigneesResult.rows
-          .map((row) => row.assignee_id)
-          .filter((assigneeId) => assigneeId && assigneeId !== userId)
+        remindedDirectAssigneeIds = Array.from(new Set(
+          activeSeatsResult.rows
+            .filter((row) => row.assignment_type === 'user')
+            .map((row) => row.assignee_id)
+            .filter((assigneeId) => assigneeId && assigneeId !== userId),
+        ))
+        skippedRoleSeatCount = activeSeatsResult.rows
+          .filter((row) => row.assignment_type === 'role' && row.assignee_id)
+          .length
+
+        if (remindedDirectAssigneeIds.length > 0) {
+          const inserted = await insertRecordSubscriptionNotifications(
+            (sql, params) => client.query(sql, params),
+            {
+              userIds: remindedDirectAssigneeIds,
+              sheetId: APPROVAL_REMIND_NOTIFICATION_SHEET_ID,
+              recordId: APPROVAL_REMIND_NOTIFICATION_RECORD_ID,
+              eventType: 'notification.sent',
+              message: buildApprovalRemindNotificationMessage({
+                instanceId: id,
+                title: instance.title,
+                requestNo: instance.request_no,
+                // 只用姓名；没有姓名时不退回邮箱或内部 id。
+                actorName: resolveApprovalActorDisplayName(req, userId) ?? (isRequester ? '发起人' : null),
+              }),
+              actorId: userId,
+            },
+          )
+          notifiedUserCount = inserted.inserted
+        }
 
         if (remindedDirectAssigneeIds.length > 0) {
           await client.query(
@@ -3846,7 +3971,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         await publishApprovalCountsForUsers(
           options,
           [
-            { userId, roles: resolveApprovalActorRoles(req) },
+            { userId, roles: actorRoles },
             ...remindedDirectAssigneeIds.map((assigneeId) => ({ userId: assigneeId })),
           ],
           'remind',
@@ -3859,6 +3984,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
             remindedAt: metadata.remindedAt,
             bridged,
             sourceSystem: metadata.sourceSystem,
+            notifiedUserCount,
+            skippedRoleSeatCount,
           },
         })
       } catch (innerError) {
@@ -3914,7 +4041,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const actor = {
         userId,
         userName: resolveApprovalActorName(req, userId),
-        roles: resolveApprovalActorRoles(req),
+        roles: await resolveApprovalActorRoles(req),
         permissions: resolveApprovalActorPermissions(req),
         tenantId: resolveApprovalTenantId(req),
         ip: req.ip || null,
@@ -4034,7 +4161,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const actor = {
         userId,
         userName: resolveApprovalActorName(req, userId),
-        roles: resolveApprovalActorRoles(req),
+        roles: await resolveApprovalActorRoles(req),
         permissions: resolveApprovalActorPermissions(req),
         tenantId: resolveApprovalTenantId(req),
         ip: req.ip || null,
@@ -4120,12 +4247,16 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           actor: {
             userId,
             userName: resolveApprovalActorName(req, userId),
-            roles: resolveApprovalActorRoles(req),
+            roles: await resolveApprovalActorRoles(req),
             ip: req.ip || null,
             userAgent: req.get('user-agent') || null,
           },
         },
       )
+      // The approval action and delivery-ledger claim have already committed inside the wrapper.
+      // This presentation follow-up is failure-isolated and idempotent; DingTalk failure must not
+      // change the HTTP decision result or roll back the approval.
+      await applyDingTalkApprovalCardWebTerminalUpdate(outcome)
       if (outcome.status === 'not_found') {
         return res.status(404).json(approvalErrorResponse('APPROVAL_CARD_DELIVERY_NOT_FOUND', 'Card delivery not found'))
       }
@@ -4146,6 +4277,37 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       handleApprovalsError(res, error, 'APPROVAL_CARD_ACTION_FAILED', 'Failed to submit card decision')
     }
   })
+
+  async function inboxDecision(req: Request, res: Response) {
+    res.set('Cache-Control', 'no-store')
+    const userId = resolveApprovalActorId(req)
+    const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
+    const orgId = req.authenticatedTenantId?.trim()
+    if (!userId || !token || !orgId) return res.status(403).json({ error: { code: 'APPROVAL_FORBIDDEN' } })
+    const id = req.params.id
+    const session = { orgId, token }
+    try {
+      if (req.method !== 'POST') return res.json(await readInboxDecision(pool, id, userId, session))
+      const input = parseInboxDecision(req.body)
+      if (!input) return res.status(400).json({ error: { code: 'VALIDATION_ERROR' } })
+      // Before even looking up the id. Dispatch repeats the check under the instance lock.
+      await assertInboxAccess(pool, userId, session)
+      await productService.dispatchAction(
+        id, { action: input.action, comment: input.comment },
+        {
+          userId, userName: resolveApprovalActorName(req, userId), ip: req.ip, userAgent: req.get('user-agent'),
+          inboxDecision: { ...session, expected: input.expected },
+        },
+      )
+      return res.json({ ok: true })
+    } catch (error) {
+      const status = error instanceof ServiceError && [400, 403, 404, 409, 422].includes(error.statusCode)
+        ? error.statusCode : 500
+      return res.status(status).json({ error: { code: 'APPROVAL_DECISION_UNAVAILABLE' } })
+    }
+  }
+  r.get('/api/approvals/:id/inbox-decision', readOnlyAuthorizationJwtAuth, rbacGuard('approvals:read'), inboxDecision)
+  r.post('/api/approvals/:id/inbox-decision', readOnlyAuthorizationJwtAuth, rbacGuard('approvals:act'), inboxDecision)
 
   r.post('/api/approvals/:id/actions', authenticate, rbacGuard('approvals', 'act'), async (req: Request, res: Response) => {
     try {
@@ -4177,6 +4339,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // so the service applies the masked write on a `handle` (or rejects a malformed payload / a
       // non-handle action) by key PRESENCE (`'fieldWrites' in request`). Absent ⇒ never forwarded.
       const hasFieldWrites = req.body != null && Object.prototype.hasOwnProperty.call(req.body, 'fieldWrites')
+      const handlerVersion = action === 'handle' ? readHandlerVersion(req.body) : undefined
       // Lock-9 §5.5 — forward `attachmentIds` by key PRESENCE ONLY, unconditionally (no flag check
       // here): the route never inspects the flag, it only forwards what the client sent. The
       // service's misplaced-rider guard (dispatchAction, `request.action !== 'comment'`) is ITSELF
@@ -4231,7 +4394,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const actor = {
         userId,
         userName: resolveApprovalActorName(req, userId),
-        roles: resolveApprovalActorRoles(req),
+        roles: await resolveApprovalActorRoles(req),
         ip: req.ip || null,
         userAgent: req.get('user-agent') || null,
       }
@@ -4287,6 +4450,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               // Lock-3 §3 / Lock-7 L7-C: present ONLY when the client sent the key, so the service
               // applies the masked write (or refuses a malformed payload) by key presence.
               ...(hasFieldWrites ? { fieldWrites: req.body.fieldWrites } : {}),
+              ...(handlerVersion !== undefined ? { handlerVersion } : {}),
               // Lock-9 §5.5: present ONLY when the client sent the key; the service validates shape
               // and ignores it entirely while the attachments flag is OFF (G-12(b)).
               ...(hasAttachmentIds ? { attachmentIds: req.body.attachmentIds } : {}),
@@ -4368,6 +4532,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         })
       }
 
+      // Resolved BEFORE the transaction opens so the role read never runs on a second connection
+      // while this one holds the instance row lock; a failed read lands in the outer catch (500).
+      const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
       // Set by the settlement-parity branch below, which hands the connection back BEFORE the
       // shared settlement path takes its own one. Guards the inner catch and the `finally` against
@@ -4391,6 +4558,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         }
 
         const instance = instanceResult.rows[0]
+        if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
+          await client.query('ROLLBACK')
+          return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
+        }
         if (instance.version !== requestedVersion) {
           await client.query('ROLLBACK')
           return res.status(409).json(approvalVersionConflictResponse(instance.version))
@@ -4428,7 +4599,6 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // SEAT / ROUND / STATUS — the decision door's own predicate, BEFORE any DML in this
         // transaction (the two statements above it are SELECT-only), so a refusal leaves zero rows
         // rather than a rolled-back write. See `resolveLegacyDecisionSeat`.
-        const actorRoles = resolveApprovalActorRoles(req)
         const seat = await resolveLegacyDecisionSeat(client, instance, userId, actorRoles)
         if (!seat.allowed) {
           await client.query('ROLLBACK')
@@ -4607,7 +4777,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         await publishApprovalCountsForUsers(
           options,
           [
-            { userId, roles: resolveApprovalActorRoles(req) },
+            { userId, roles: await resolveApprovalActorRoles(req) },
             ...activeDirectAssignees.map((assigneeId) => ({ userId: assigneeId })),
           ],
           'legacy-approve',
@@ -4693,6 +4863,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
       }
 
+      // Resolved BEFORE the transaction opens so the role read never runs on a second connection
+      // while this one holds the instance row lock; a failed read lands in the outer catch (500).
+      const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
       // Set by the settlement-parity branch below, which hands the connection back BEFORE the
       // shared settlement path takes its own one. Guards the inner catch and the `finally` against
@@ -4716,6 +4889,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         }
 
         const instance = instanceResult.rows[0]
+        if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
+          await client.query('ROLLBACK')
+          return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
+        }
         if (instance.version !== requestedVersion) {
           await client.query('ROLLBACK')
           return res.status(409).json(approvalVersionConflictResponse(instance.version))
@@ -4753,7 +4930,6 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // SEAT / ROUND / STATUS — the decision door's own predicate, BEFORE any DML in this
         // transaction (the two statements above it are SELECT-only), so a refusal leaves zero rows
         // rather than a rolled-back write. See `resolveLegacyDecisionSeat`.
-        const actorRoles = resolveApprovalActorRoles(req)
         const seat = await resolveLegacyDecisionSeat(client, instance, userId, actorRoles)
         if (!seat.allowed) {
           await client.query('ROLLBACK')
@@ -4937,7 +5113,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         await publishApprovalCountsForUsers(
           options,
           [
-            { userId, roles: resolveApprovalActorRoles(req) },
+            { userId, roles: await resolveApprovalActorRoles(req) },
             ...activeDirectAssignees.map((assigneeId) => ({ userId: assigneeId })),
           ],
           'legacy-reject',
@@ -5015,7 +5191,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const approval = await bridgeService.getApproval(
         req.params.id,
         resolveApprovalActorId(req),
-        resolveApprovalActorRoles(req),
+        await resolveApprovalActorRoles(req),
       )
       if (!approval) {
         return res.status(404).json(
@@ -5023,6 +5199,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
       }
 
+      if (approval.workflowKey === ATTENDANCE_APPROVAL_WORKFLOW_KEY && pool) {
+        const requestIds = await loadAttendanceApprovalRequestIds(pool, [approval])
+        return res.json({ ...approval, attendanceRequestId: requestIds.get(approval.id) ?? null })
+      }
       res.json(approval)
     } catch (error) {
       handleApprovalsError(

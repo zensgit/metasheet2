@@ -40,7 +40,7 @@ const ElCheckbox = defineComponent({
 })
 const ElInput = defineComponent({
   name: 'ElInput', props: { modelValue: [String, Number], disabled: Boolean }, emits: ['update:modelValue'],
-  render() { return h('input', { value: this.modelValue ?? '', disabled: this.disabled, 'data-testid': (this.$attrs as any)?.['data-testid'], onInput: (e: Event) => this.$emit('update:modelValue', (e.target as HTMLInputElement).value) }) },
+  render() { return h('input', { value: this.modelValue ?? '', disabled: this.disabled, 'data-testid': (this.$attrs as any)?.['data-testid'], onInput: (e: Event) => { const text = (e.target as HTMLInputElement).value; if (text !== String(this.modelValue ?? '')) this.$emit('update:modelValue', text) } /* EP 2.11.8 fidelity: no update when unchanged */ }) },
 })
 const ElInputNumber = defineComponent({
   name: 'ElInputNumber', props: { modelValue: Number, disabled: Boolean, min: Number, max: Number, step: Number }, emits: ['update:modelValue'],
@@ -131,8 +131,12 @@ function createStubConfigApi(seed: Record<string, Partial<Edit>>): ApprovalNodeC
     setApprovalNodeMode: () => {},
     approvalNodeEmptyPolicy: () => 'error',
     setApprovalNodeEmptyPolicy: () => {},
-    approvalNodeMergeWithRequester: () => false,
-    setApprovalNodeMergeWithRequester: () => {},
+    // W1-1a (Lock-4 F4-C / F4-B): the four-value same-person writer + the 'designated' fallback
+    // pickers' writer replace the shipped merge-with-requester checkbox pair. Inert here: the
+    // editor DERIVES the displayed state from approvalNodeEditFor(); writes are pinned by the
+    // full TemplateAuthoringView mounts.
+    setApprovalNodeSamePersonPolicy: () => {},
+    setApprovalNodeEmptyAssigneeFallbackIds: () => {},
     handlerNodeMode: (k: string) => edits[k]?.handlerMode ?? 'all',
     setHandlerNodeMode: (k: string, mode: any) => { const e = edits[k]; if (e) e.handlerMode = mode },
     handlerNodeOpinionRequired: (k: string) => Boolean(edits[k]?.opinionRequired),
@@ -228,6 +232,10 @@ describe('Lock-3 handler config surface + inspector tabs', () => {
     expect(section.querySelectorAll('[data-testid="approval-node-operation-policy-row"]')).toHaveLength(1)
     expect(section.querySelector('[data-testid="approval-node-operation-policy-add_reduce_sign"]')).toBeNull()
     expect(section.querySelector('[data-testid="approval-node-operation-policy-return"]')).toBeNull()
+    // Lock-5 §1.3 — no 审批意见 select on a handler: it completes by 办理 (not approve / reject), and
+    // its own comment rule is the 办理意见 checkbox in the handler section.
+    expect(section.querySelector('[data-testid="approval-node-comment-required"]')).toBeNull()
+    expect(section.querySelector('[data-testid="approval-node-comment-required-row"]')).toBeNull()
   })
 
   it('renders the handler roster (exactly HANDLER_ASSIGNEE_SOURCE_KINDS); the mode picker (会签/或签) and 办理意见 opt-in; NO approval-only controls (M7)', () => {
@@ -252,7 +260,11 @@ describe('Lock-3 handler config surface + inspector tabs', () => {
     // approval-only controls ABSENT (M7 — no inert theater).
     expect(c.querySelector('[data-testid="approval-node-mode"]')).toBeNull()
     expect(c.querySelector('[data-testid="approval-node-empty-policy"]')).toBeNull()
-    expect(c.querySelector('[data-testid="approval-node-merge-with-requester"]')).toBeNull()
+    // W1-1a: the 自审合并 checkbox became the four-value same-person select, and the empty-assignee
+    // 'designated' fallback pickers joined the same approval-only grid — none may render on a handler.
+    expect(c.querySelector('[data-testid="approval-node-same-person-policy"]')).toBeNull()
+    expect(c.querySelector('[data-testid="approval-node-empty-fallback-user-picker"]')).toBeNull()
+    expect(c.querySelector('[data-testid="approval-node-empty-fallback-role-picker"]')).toBeNull()
   })
 
   it('Lock-7 G-13: a handler field set to readonly renders NO readonly honesty hint (readonly is enforced server-side, not disclosed-as-pending)', () => {
@@ -262,6 +274,16 @@ describe('Lock-3 handler config surface + inspector tabs', () => {
     expect(c.querySelector('[data-testid="approval-node-field-permissions"]')).toBeTruthy()
     // ...but the retired "只读将在后续版本…" not-yet-enforced hint no longer appears (G-13).
     expect(c.querySelector('[data-testid="approval-node-field-readonly-hint"]')).toBeNull()
+  })
+
+  it('explains separate answers and locks all submissions on an independent node', () => {
+    const api = createStubConfigApi({ handler_h: { nodeType: 'handler', assigneeSources: [{ kind: 'static_user', userIds: ['a', 'b'] }], handlerMode: 'all' } })
+    api.approvalNodeEditFor('handler_h')!.handlerWorkMode = 'independent'
+    const c = mountEditorFlat(handlerNode(), DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api)
+    expect(c.textContent).toContain('独立并行办理')
+    const select = c.querySelector('[data-testid="handler-node-mode"]') as HTMLSelectElement
+    expect(select.value).toBe('all')
+    expect(select.disabled).toBe(true)
   })
 
   it('the mode picker writes the handler edit model (会签→或签)', async () => {

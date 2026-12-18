@@ -10,8 +10,12 @@ import { AsyncLocalStorage } from 'async_hooks'
 
 export interface RequestContext {
   correlationId: string
+  /** Server-selected log privacy only; never an authority or capability. */
+  readonly privateObservationSurface?: 'yida-owner-http'
   userId?: string
   tenantId?: string
+  /** Epoch milliseconds at which the request reached the first middleware. */
+  readonly receivedAt?: number
 }
 
 const storage = new AsyncLocalStorage<RequestContext>()
@@ -24,7 +28,7 @@ export function getRequestContext(): RequestContext | undefined {
   return storage.getStore()
 }
 
-export function enrichRequestContext(patch: Partial<Omit<RequestContext, 'correlationId'>>): RequestContext | undefined {
+export function enrichRequestContext(patch: Partial<Pick<RequestContext, 'userId' | 'tenantId'>>): RequestContext | undefined {
   const current = storage.getStore()
   if (!current) return undefined
   if (typeof patch.userId === 'string' && patch.userId.trim().length > 0) {
@@ -34,6 +38,12 @@ export function enrichRequestContext(patch: Partial<Omit<RequestContext, 'correl
     current.tenantId = patch.tenantId.trim()
   }
   return current
+}
+
+/** When the request this code runs for arrived; undefined outside a request. */
+export function getRequestReceivedAt(): number | undefined {
+  const receivedAt = storage.getStore()?.receivedAt
+  return typeof receivedAt === 'number' && Number.isFinite(receivedAt) ? receivedAt : undefined
 }
 
 export function getCorrelationId(): string | undefined {

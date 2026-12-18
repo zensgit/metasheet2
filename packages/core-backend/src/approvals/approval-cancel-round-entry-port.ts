@@ -81,7 +81,9 @@ import {
 } from '../core/attendance-cancellation-execution-port'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { Logger } from '../core/logger'
-import { isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
+import { listUserPermissions } from '../rbac/service'
+import { resolveApprovalPushRecipientRoles } from '../services/approval-actor-roles'
+import { grantCancelRoundEntryPortDispatchV1 } from './approval-cancel-round-central-decision-gate'
 
 const logger = new Logger('ApprovalCancelRoundEntryPort')
 
@@ -166,30 +168,23 @@ async function resolveAffectedUserPermissions(userId: string): Promise<string[]>
 }
 
 /**
- * The role claim of the same touched-but-not-acting user. Their own `GET /api/todo/count` reads the
- * one role the authentication layer puts on `req.user.role` when token claims are not trusted (the
- * production setting): `AuthService.resolveRbacProfile` takes the `users.role` column and upgrades it
- * to `'admin'` when `user_roles` holds `admin` (`isAdmin`, the same lookup). The same two reads here
- * give the push that role, so a pending item seated on that role arm is counted in the push as it is
- * in the read. A failed admin lookup keeps the column value (as `resolveRbacProfile` does); a failed
- * column read gives no role claims (the count the approval side pushes); neither fails the push.
+ * The role set of the same touched-but-not-acting user, as their own `GET /api/todo/count` resolves
+ * it — the SAME shared helper the approval-side push uses for every recipient it is handed without
+ * roles (`resolveApprovalPushRecipientRoles`: `users.role` ∪ `user_roles` role ids). Returns `null`
+ * when that read fails: the caller then skips THAT recipient (logged as an error) rather than
+ * pushing them a narrower number.
  */
-async function resolveAffectedUserRoles(userId: string): Promise<string[]> {
-  let role = ''
+async function resolveAffectedUserRoles(userId: string): Promise<string[] | null> {
   try {
-    if (!pool) return []
-    const result = await pool.query('SELECT role FROM users WHERE id = $1', [userId])
-    const stored = (result.rows[0] as { role?: unknown } | undefined)?.role
-    role = typeof stored === 'string' ? stored.trim() : ''
-  } catch {
-    return []
+    return await resolveApprovalPushRecipientRoles(userId)
+  } catch (error) {
+    try {
+      logger.error('cancel-round todo count push skipped for one recipient: role read failed', error instanceof Error ? error : undefined)
+    } catch {
+      // logging is diagnostic only
+    }
+    return null
   }
-  try {
-    if (await isRbacAdmin(userId)) role = 'admin'
-  } catch {
-    // keep the column value, as the authentication layer does
-  }
-  return role ? [role] : []
 }
 
 /**
@@ -218,18 +213,19 @@ async function publishCancelRoundCounts(
     const others = [
       ...new Set(otherUserIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)),
     ].filter((id) => id !== actorId)
-    const otherEntries = await Promise.all(
-      others.map(async (userId) => ({
-        userId,
-        roles: await resolveAffectedUserRoles(userId),
-        permissions: await resolveAffectedUserPermissions(userId),
-      })),
-    )
+    const otherEntries = (await Promise.all(
+      others.map(async (userId) => {
+        const roles = await resolveAffectedUserRoles(userId)
+        return roles === null ? null : { userId, roles, permissions: await resolveAffectedUserPermissions(userId) }
+      }),
+    )).filter((entry): entry is { userId: string; roles: string[]; permissions: string[] } => entry !== null)
+    // The actor's claims ∪ their stored role ids — the same set their own count read resolves.
+    const actorStoredRoles = actorId ? await resolveAffectedUserRoles(actorId) : null
     const users: Array<{ userId: string; roles?: string[]; permissions?: string[] }> = [
-      ...(actorId
+      ...(actorId && actorStoredRoles !== null
         ? [{
             userId: actorId,
-            roles: normalizeActorRoleClaims(actor.roles),
+            roles: [...new Set([...normalizeActorRoleClaims(actor.roles), ...actorStoredRoles])],
             permissions: normalizeActorPermissionClaims(actor.permissions),
           }]
         : []),
@@ -253,6 +249,7 @@ export type CancelRoundOutcomeV1 = 'pending' | 'applied' | 'rejected' | 'withdra
 export type CancelRoundSummaryStatusV1 =
   | 'cancellation_pending_approval' // V1: round pending
   | 'leave_cancelled' // V2: round applied ⇒ the leave itself is cancelled
+  | 'business_trip_cancelled' // D3: trip arrangement cancelled; no leave entitlement is implied
   | 'cancellation_rejected' // V3: an approver rejected the cancellation (leave still valid)
   | 'cancellation_withdrawn' // V4: the requester withdrew the cancellation (leave still valid)
   | 'cancellation_window_closed' // V5: system close, `round_expired` (leave still valid)
@@ -555,6 +552,7 @@ export interface ApprovalCancelRoundEntryPort {
 
 type RoundRow = {
   round_id: string
+  document_request_type?: string
   engine_instance_id: string | null
   outcome: string
   started_at: Date | string
@@ -576,12 +574,12 @@ function toIso(value: Date | string | null | undefined): string | null {
   return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toISOString()
 }
 
-function statusTokenFor(outcome: CancelRoundOutcomeV1): CancelRoundSummaryStatusV1 {
+function statusTokenFor(outcome: CancelRoundOutcomeV1, documentRequestType?: string): CancelRoundSummaryStatusV1 {
   switch (outcome) {
     case 'pending':
       return 'cancellation_pending_approval'
     case 'applied':
-      return 'leave_cancelled'
+      return documentRequestType === 'business_trip' ? 'business_trip_cancelled' : 'leave_cancelled'
     case 'rejected':
       return 'cancellation_rejected'
     case 'withdrawn':
@@ -727,6 +725,9 @@ export async function readCancelRoundSummaryForDocumentV1(
 async function selectLatestCancelRoundRow(query: Queryable, documentInstanceId: string): Promise<RoundRow | undefined> {
   const result = await query.query(
     `SELECT r.id AS round_id,
+            (SELECT ar.request_type FROM attendance_requests ar
+              JOIN approval_instances original ON original.id=r.document_id AND original.org_id=ar.org_id
+              WHERE ar.approval_instance_id=r.document_id AND ar.request_type='business_trip') AS document_request_type,
             r.engine_instance_id,
             r.outcome,
             r.started_at,
@@ -775,7 +776,7 @@ async function summarizeRoundRow(
       roundId: row.round_id,
       engineInstanceId: row.engine_instance_id,
       outcome: row.outcome,
-      status: statusTokenFor(row.outcome),
+      status: statusTokenFor(row.outcome,row.document_request_type),
       startedAt: toIso(row.started_at) ?? '',
       endedAt: toIso(row.ended_at),
       closeReason,
@@ -880,9 +881,14 @@ export async function dispatchOnLatestCancelRound(
     : []
   try {
     const service = new ApprovalProductService()
+    // AOI-12: this very object, for this round's own instance, is what the service's cancel-round
+    // gate recognises as coming from the entry port. Registered here and nowhere else; the object
+    // carries no mark of it, so a copy of it (or a request built by any other door) is not recognised.
+    const dispatchRequest = { action, ...(typeof comment === 'string' ? { comment } : {}) }
+    grantCancelRoundEntryPortDispatchV1(dispatchRequest, row.engine_instance_id)
     await service.dispatchAction(
       row.engine_instance_id,
-      { action, ...(typeof comment === 'string' ? { comment } : {}) },
+      dispatchRequest,
       {
         userId: actor.userId,
         userName: actor.userName || actor.userId,
@@ -897,7 +903,7 @@ export async function dispatchOnLatestCancelRound(
     }
     throw error
   }
-  const round = await readActedRoundOutcome(query, row.round_id)
+  const round = await readActedRoundOutcome(query, row.round_id,row.document_request_type)
   if (publishCounts) {
     const seatsAfter = await listActiveUserSeatIds(query, row.engine_instance_id).catch(() => [] as string[])
     await publishCancelRoundCounts(publishCounts, actor, [...seatsBefore, ...seatsAfter], `cancel-round:${action}`)
@@ -910,13 +916,13 @@ export async function dispatchOnLatestCancelRound(
  * 「latest」 pick, which a relaunch racing in could move), its outcome and the P-2 status token. An
  * outcome outside the ratified six fails loudly, exactly as the summary reader does.
  */
-async function readActedRoundOutcome(query: Queryable, roundId: string): Promise<CancelRoundActionOutcomeV1> {
+async function readActedRoundOutcome(query: Queryable, roundId: string, documentRequestType?: string): Promise<CancelRoundActionOutcomeV1> {
   const result = await query.query('SELECT outcome FROM approval_rounds WHERE id = $1', [roundId])
   const outcome = result.rows[0]?.outcome
   if (!isRoundOutcome(outcome)) {
     throw new Error(`cancel-round entry: unrecognised round outcome ${JSON.stringify(outcome)} on round ${roundId}`)
   }
-  return { roundId, outcome, status: statusTokenFor(outcome) }
+  return { roundId, outcome, status: statusTokenFor(outcome,documentRequestType) }
 }
 
 /** C2 — one round the viewer could decide now, keyed back to its ORIGINAL document. */

@@ -255,10 +255,10 @@ function readErrorCode(payload: unknown): string {
   return STABLE_ERROR_CODE_RE.test(code) ? code : 'request_failed'
 }
 
-async function requestJson(path: string, init: RequestInit): Promise<unknown> {
+async function requestJson(path: string, init: RequestInit, send: typeof apiFetch = apiFetch): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -414,8 +414,8 @@ function parseWallet(value: unknown, status: number): ElearningCreditWallet {
   }
 }
 
-export async function listElearningCreditRules(): Promise<ElearningCreditRule[]> {
-  const payload = await requestJson('/api/elearning/admin/credit-rules', { method: 'GET' })
+export async function listElearningCreditRules(send: typeof apiFetch = apiFetch): Promise<ElearningCreditRule[]> {
+  const payload = await requestJson('/api/elearning/admin/credit-rules', { method: 'GET' }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['items']) || !Array.isArray(payload.items)) {
     failShape(200)
   }
@@ -424,6 +424,7 @@ export async function listElearningCreditRules(): Promise<ElearningCreditRule[]>
 
 export async function publishElearningCreditRule(
   input: ElearningCreditRulePublishInput,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCreditRule> {
   const body = {
     requestId: requireInputUuid(input.requestId),
@@ -435,18 +436,20 @@ export async function publishElearningCreditRule(
   return parseRule(await requestJson('/api/elearning/admin/credit-rules', {
     method: 'POST',
     body: JSON.stringify(body),
-  }), 200)
+  }, send), 200)
 }
 
-export async function getElearningTitleSnapshot(): Promise<ElearningTitleSnapshot> {
+export async function getElearningTitleSnapshot(send: typeof apiFetch = apiFetch): Promise<ElearningTitleSnapshot> {
   return parseTitleSnapshot(await requestJson(
     '/api/elearning/admin/credit-titles',
     { method: 'GET' },
+    send,
   ), 200)
 }
 
 export async function publishElearningTitleSnapshot(
   input: ElearningTitlePublishInput,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningTitleSnapshot> {
   const body = {
     requestId: requireInputUuid(input.requestId),
@@ -458,11 +461,13 @@ export async function publishElearningTitleSnapshot(
       method: 'POST',
       body: JSON.stringify(body),
     },
+    send,
   ), 200)
 }
 
 export async function adjustElearningCredit(
   input: ElearningCreditAdjustmentInput,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCreditAdjustmentResult> {
   const body = {
     requestId: requireInputUuid(input.requestId),
@@ -473,7 +478,7 @@ export async function adjustElearningCredit(
   return parseAdjustment(await requestJson('/api/elearning/admin/credits/adjustments', {
     method: 'POST',
     body: JSON.stringify(body),
-  }), 200)
+  }, send), 200)
 }
 
 function walletQuery(cursor: string | null, limit: number): URLSearchParams {
@@ -492,11 +497,13 @@ function walletQuery(cursor: string | null, limit: number): URLSearchParams {
 export async function getMyElearningCreditWallet(
   cursor: string | null = null,
   limit: number = ELEARNING_CREDIT_WALLET_PAGE_DEFAULT,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCreditWallet> {
   const query = walletQuery(cursor, limit)
   return parseWallet(await requestJson(
     `/api/elearning/credits/wallet?${query.toString()}`,
     { method: 'GET' },
+    send,
   ), 200)
 }
 
@@ -504,6 +511,7 @@ export async function getAdminElearningCreditWallet(
   userId: string,
   cursor: string | null = null,
   limit: number = ELEARNING_CREDIT_WALLET_PAGE_DEFAULT,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCreditWallet> {
   const target = userId.trim()
   if (target === '' || target.length > 512) fail('invalid_input', 400)
@@ -512,5 +520,6 @@ export async function getAdminElearningCreditWallet(
   return parseWallet(await requestJson(
     `/api/elearning/admin/credits/wallet?${query.toString()}`,
     { method: 'GET' },
+    send,
   ), 200)
 }

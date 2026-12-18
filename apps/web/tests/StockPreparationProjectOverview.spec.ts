@@ -433,6 +433,10 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
     // Fix round 1 (R6): the cooldown answer — nothing was done; strict on its two numbers.
     expect(clampStockPrepProjectOverviewRefresh({ fresh: false, cooldownSeconds: 60, retryAfterSeconds: 42 })).toEqual({ fresh: false, cooldownSeconds: 60, retryAfterSeconds: 42 })
     expect(clampStockPrepProjectOverviewRefresh({ fresh: false, cooldownSeconds: 60 })).toBeNull()
+    // S3 follow-ups 2 (item 1): the after-INCOMPLETE cooldown keeps its flag — only the literal true.
+    expect(clampStockPrepProjectOverviewRefresh({ fresh: false, cooldownSeconds: 15, retryAfterSeconds: 9, incomplete: true })).toStrictEqual({ fresh: false, cooldownSeconds: 15, retryAfterSeconds: 9, incomplete: true })
+    expect(clampStockPrepProjectOverviewRefresh({ fresh: false, cooldownSeconds: 15, retryAfterSeconds: 9, incomplete: 'yes' })).toStrictEqual({ fresh: false, cooldownSeconds: 15, retryAfterSeconds: 9 })
+    expect(clampStockPrepProjectOverviewRefresh({ fresh: false, cooldownSeconds: 60, retryAfterSeconds: 42 })).toStrictEqual({ fresh: false, cooldownSeconds: 60, retryAfterSeconds: 42 })
     h.apiFetch.mockImplementation(async () => ok({}))
     const malformed = await api.refreshOverview!().catch((caught) => caught)
     expect((malformed as StockPreparationProjectTargetCallError).malformed).toBe(true)
@@ -541,10 +545,28 @@ describe('PO-COPY — the refresh result line', () => {
     expect(stockPrepProjectOverviewRefreshText({ projectCount: 7, unreadableCount: 0, truncated: false, countsAt: COUNTS_AT }))
       .toEqual({ zh: `已刷新 7 个项目（截至 ${clock}）。`, en: `Refreshed 7 project(s) (as of ${clock}).` })
     const both = stockPrepProjectOverviewRefreshText({ projectCount: 200, unreadableCount: 2, truncated: true, countsAt: COUNTS_AT })
-    expect(both.zh).toContain('其中 2 个项目的表这次没读到')
-    expect(both.zh).toContain(STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_truncated.zh)
-    expect(both.en).toContain(STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_truncated.en)
-    expect(stockPrepProjectOverviewRefreshText({ projectCount: 1, unreadableCount: null, truncated: false, countsAt: 'not a time' }).zh).toBe('已刷新 1 个项目。')
+    expect(both).toEqual({
+      zh: `已刷新 200 个项目（截至 ${clock}）;本次计数读取有 2 次未成功,请查看各项目的「截至」时间。${STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_truncated.zh}`,
+      en: `Refreshed 200 project(s) (as of ${clock}); 2 count read attempt(s) failed; check each project's "as of" time. ${STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_truncated.en}`,
+    })
+    expect(stockPrepProjectOverviewRefreshText({ projectCount: 1, unreadableCount: null, truncated: false, countsAt: 'not a time' }))
+      .toEqual({ zh: '已刷新 1 个项目。', en: 'Refreshed 1 project(s).' })
+  })
+
+  it('one project with two unreadable recounts reports two failed attempts, preserving the registered project count', () => {
+    const clock = stockPrepClockText(COUNTS_AT)
+    expect(stockPrepProjectOverviewRefreshText({ projectCount: 1, unreadableCount: 2, truncated: false, countsAt: COUNTS_AT })).toEqual({
+      zh: `已刷新 1 个项目（截至 ${clock}）;本次计数读取有 2 次未成功,请查看各项目的「截至」时间。`,
+      en: `Refreshed 1 project(s) (as of ${clock}); 2 count read attempt(s) failed; check each project's "as of" time.`,
+    })
+  })
+
+  it('one failed count read attempt may have healed later and does not assert that the final numbers stayed stale', () => {
+    const clock = stockPrepClockText(COUNTS_AT)
+    expect(stockPrepProjectOverviewRefreshText({ projectCount: 1, unreadableCount: 1, truncated: false, countsAt: COUNTS_AT })).toEqual({
+      zh: `已刷新 1 个项目（截至 ${clock}）;本次计数读取有 1 次未成功,请查看各项目的「截至」时间。`,
+      en: `Refreshed 1 project(s) (as of ${clock}); 1 count read attempt(s) failed; check each project's "as of" time.`,
+    })
   })
 })
 
@@ -570,6 +592,24 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
     {},
     { archived: false, pendingDecisionCount: 0, missingComponentsCount: 0, pulledRowCount: 0 },
     { archived: false },
+    // Batch-refresh step 4 PR-5 (design §11, plan §5.3 U01): the refresh-state branch, every token, both sides.
+    { pulledRowCount: 4, refreshStatus: 'not_governed' },
+    { pulledRowCount: 4, refreshStatus: 'complete', refreshSettled: true },
+    { pulledRowCount: 4, refreshStatus: 'complete' },
+    { pulledRowCount: 4, refreshStatus: 'complete', refreshSettled: false },
+    { pulledRowCount: 4, refreshStatus: 'pending_confirmation', refreshPendingConfirmCount: 3 },
+    { pulledRowCount: 4, refreshStatus: 'pending_confirmation' },
+    { pulledRowCount: 4, refreshStatus: 'confirmed_pending_execution' },
+    { pulledRowCount: 4, refreshStatus: 'executing' },
+    { pulledRowCount: 4, refreshStatus: 'failed_pending_recovery' },
+    { pulledRowCount: 4, refreshStatus: 'executed_pending_settlement' },
+    { pulledRowCount: 4, refreshStatus: 'change_pending_review' },
+    { pulledRowCount: 4, refreshStatus: 'unreadable' },
+    { pulledRowCount: 4, refreshStatus: 'some_future_token' },
+    { pulledRowCount: 0, refreshStatus: 'pending_confirmation', refreshPendingConfirmCount: 1 },
+    { archived: true, pulledRowCount: 4, refreshStatus: 'failed_pending_recovery' },
+    { pendingDecisionCount: 2, pulledRowCount: 4, refreshStatus: 'failed_pending_recovery' },
+    { missingComponentsCount: 1, pulledRowCount: 4, refreshStatus: 'executing' },
   ]
 
   it('drives both with the same inputs and asserts key / zh / en / tone equal', () => {
@@ -582,8 +622,28 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
       expect(pick(web), JSON.stringify(input)).toEqual(pick(server))
       keys.add(web.key)
     }
-    // Anti-vacuity: the matrix reaches all five overview states.
-    expect([...keys].sort()).toEqual(['archived', 'blocked', 'not_pulled', 'pending_decision', 'ready'])
+    // Anti-vacuity: the matrix reaches all six overview states (PR-5 adds the blocked refresh state).
+    expect([...keys].sort()).toEqual(['archived', 'blocked', 'blocked_pull_state', 'not_pulled', 'pending_decision', 'ready'])
+  })
+
+  it('PR-5 (U01 / C04): no unfinished or unreadable refresh state is ever 「可以导出」 on either side, whatever the pulled count; only not_governed and a SETTLED complete are', () => {
+    const blocked = ['pending_confirmation', 'confirmed_pending_execution', 'executing', 'failed_pending_recovery', 'executed_pending_settlement', 'change_pending_review', 'unreadable', 'some_future_token']
+    for (const refreshStatus of blocked) {
+      for (const pulledRowCount of [0, 1, 1200]) {
+        const input = { pulledRowCount, refreshStatus, refreshSettled: true }
+        expect(stockPrepPosture(input).key, JSON.stringify(input)).toBe('blocked_pull_state')
+        expect(backendOverview.projectOverviewPosture(input).key, JSON.stringify(input)).toBe('blocked_pull_state')
+      }
+    }
+    // `complete` without a settlement is 「待核对」, never 「可以导出」 — on both sides, with the same words.
+    expect(stockPrepPosture({ pulledRowCount: 9, refreshStatus: 'complete' })).toEqual({ key: 'blocked_pull_state', zh: '待核对', en: 'Awaiting check', tone: 'warning' })
+    expect(backendOverview.projectOverviewPosture({ pulledRowCount: 9, refreshStatus: 'complete' })).toEqual({ key: 'blocked_pull_state', zh: '待核对', en: 'Awaiting check', tone: 'warning' })
+    expect(stockPrepPosture({ pulledRowCount: 9, refreshStatus: 'complete', refreshSettled: true }).key).toBe('ready')
+    expect(stockPrepPosture({ pulledRowCount: 9, refreshStatus: 'not_governed' }).key).toBe('ready')
+    // The words name the state: 「待确认 N 件」 carries the count, the others their fixed wording.
+    expect(stockPrepPosture({ pulledRowCount: 9, refreshStatus: 'pending_confirmation', refreshPendingConfirmCount: 2 }).zh).toBe('待确认 2 件')
+    expect(stockPrepPosture({ pulledRowCount: 9, refreshStatus: 'unreadable' }).zh).toBe('状态读取失败')
+    expect(stockPrepPosture({ pulledRowCount: 9, refreshStatus: 'change_pending_review' }).zh).toBe('变更待复核')
   })
 
   it('「已归档」 comes FIRST — even over a pending decision, on both sides', () => {
@@ -717,6 +777,41 @@ describe('PO-HOME — 今天要处理: the archived section, real postures, 刷�
     expect(result?.dataset.result).toBe('cooled')
     expect(result?.textContent).toContain(STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_cooled.zh)
     expect(onOverviewRefreshed).not.toHaveBeenCalled()
+  })
+
+  it('S3 follow-ups 2 (item 1): the cooldown after an INCOMPLETE refresh says the overview is NOT current — never 「数字已经是最新的」', async () => {
+    const refreshOverview = vi.fn(async () => ({ fresh: false as const, cooldownSeconds: 15, retryAfterSeconds: 9, incomplete: true as const }))
+    const onOverviewRefreshed = vi.fn()
+    const root = mount(StockPreparationOperatorHome as Component, {
+      scope: SCOPE, directory: legacyDirectory(), directoryLoaded: true, projectTargets: registryList(READY_OVERVIEW),
+      canRefreshOverview: true, targetApi: { refreshOverview } as unknown as StockPreparationProjectTargetApi, onOverviewRefreshed,
+    })
+    await flush()
+    await press(root, 'stock-prep-project-overview-refresh')
+    const result = testid(root, 'stock-prep-project-overview-result')
+    expect(result?.dataset.result).toBe('cooled')
+    expect(result?.textContent).toContain(STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_cooled_incomplete.zh)
+    expect(result?.textContent).not.toContain(STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_cooled.zh)
+    expect(result?.textContent).not.toContain('数字已经是最新的')
+    expect(STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_cooled_incomplete.zh).toContain('还不是最新的')
+    expect(STOCK_PREP_PROJECT_OVERVIEW_PLAIN.overview_cooled_incomplete.en).toContain('not current')
+    expect(onOverviewRefreshed).not.toHaveBeenCalled()
+  })
+
+  it('S3 follow-ups 2 (item 2): the INCOMPLETE next step promises only what survives a server restart — a later refresh redoes every project; nothing is said to be "remembered"', () => {
+    const entry = STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_OVERVIEW_REFRESH_INCOMPLETE
+    expect(entry.zhNext).toContain('有项目没写进去,稍后再点「刷新项目总览」会重做全部项目')
+    expect(entry.zhNext).not.toMatch(/记下|记住|记着/)
+    expect(entry.enNext).toContain('redoes every project')
+    expect(String(entry.enNext).toLowerCase()).not.toMatch(/remember/)
+  })
+
+  it('S3 follow-ups 2 fix round 2: the BUSY next step never promises the overview will be current — the running update can itself end INCOMPLETE', () => {
+    const entry = STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_OVERVIEW_BUSY
+    expect(entry.zhNext).toContain('稍等一会儿再点「刷新项目总览」')
+    expect(entry.zhNext).not.toContain('最新')
+    expect(entry.enNext).toContain('Refresh the project overview')
+    expect(String(entry.enNext).toLowerCase()).not.toContain('current')
   })
 
   it('「打开项目总览」 is offered ONLY when the host says this caller can read the overview (fix round 1, R1); never for a non-ready handle', async () => {

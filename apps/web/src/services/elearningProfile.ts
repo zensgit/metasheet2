@@ -201,6 +201,7 @@ function parseProfile(value: unknown, status: number): ElearningLearningProfile 
 export async function getMyElearningLearningProfile(
   cursor: string | null = null,
   limit = 20,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningLearningProfile> {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     fail('invalid_input', 400)
@@ -214,7 +215,7 @@ export async function getMyElearningLearningProfile(
   }
   let response: Response
   try {
-    response = await apiFetch(`/api/elearning/profile?${query.toString()}`, {
+    response = await send(`/api/elearning/profile?${query.toString()}`, {
       method: 'GET',
     })
   } catch {

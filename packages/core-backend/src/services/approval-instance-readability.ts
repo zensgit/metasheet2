@@ -198,6 +198,33 @@ export async function viewerActiveOrgIds(db: Queryable, viewerId: string): Promi
     .filter((orgId): orgId is string => typeof orgId === 'string' && orgId.trim().length > 0)
 }
 
+/** A stock-preparation instance belongs to a registered project. Its tenant is always pinned,
+ * including on installations where the optional pin for ordinary approvals is disabled.
+ * JSON extraction keeps the existing pre-org_id legacy read path parseable. */
+export function handoffApprovalOrgCondition(alias: 'i' | 'approval_instances', actorParam: number): string {
+  return `(NOT COALESCE(${alias}.metadata ? 'stockPreparationFlowId', FALSE) OR EXISTS (
+    SELECT 1 FROM user_orgs handoff_org JOIN users handoff_user ON handoff_user.id=handoff_org.user_id
+    WHERE handoff_org.user_id=$${actorParam} AND handoff_org.is_active AND handoff_user.is_active
+      AND handoff_org.org_id=to_jsonb(${alias})->>'org_id'
+  ))`
+}
+
+export async function canAccessBoundHandoffOrg(
+  db: Queryable,
+  instance: { id: string; metadata?: Record<string, unknown> | null },
+  viewer: string | null | undefined,
+  lock = false,
+): Promise<boolean> {
+  if (!instance.metadata?.stockPreparationFlowId) return true
+  if (!viewer) return false
+  const rows = await db.query(
+    `SELECT 1 FROM approval_instances i JOIN user_orgs o ON o.org_id=i.org_id AND o.user_id=$2 AND o.is_active
+      JOIN users u ON u.id=o.user_id AND u.is_active WHERE i.id=$1${lock ? ' FOR SHARE OF o,u' : ''}`,
+    [instance.id,viewer],
+  )
+  return rows.rows.length > 0
+}
+
 /**
  * S1 — the unified per-instance readability admission predicate (OD-S1-1). Every consumer this
  * slice touches (attachment download/refs — C-1 retirement, metrics — C-2 replacement, detail,
@@ -259,6 +286,7 @@ export async function canReadApprovalInstance(
               SELECT 1 FROM users u WHERE u.id = $2 AND u.is_active = TRUE AND (u.is_admin = TRUE OR u.role = 'admin')
             )
           )${orgClause}
+          AND ${handoffApprovalOrgCondition('i', 2)}
         LIMIT 1`,
       params,
     )

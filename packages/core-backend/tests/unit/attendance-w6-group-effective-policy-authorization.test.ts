@@ -567,7 +567,7 @@ describe('org-identity derivation: each source (leg) is independently DB-free un
  *  - Beyond `setupMiddleware`: nothing can call an instance method on
  *    `MetaSheetServer` before its constructor has returned, and the
  *    constructor calls `setupMiddleware()` — unconditionally, as its own
- *    12th (of 15) statement — before doing anything else that could reach
+ *    18th (of 20) statement — before doing anything else that could reach
  *    `this.app` (asserted below: zero `this.app.<verb>` sites anywhere in
  *    the constructor). So every OTHER place `this.app` is ever registered
  *    on (`installGlobalErrorHandler`, `start`, and the plugin runtime's
@@ -656,7 +656,7 @@ describe('the real app assembly (index.ts) registers this route behind the globa
   it('A4 — app-object census: every OTHER read of this.app (assignment, computed dispatch, or escape) is exactly this frozen 6-entry list', () => {
     expect(model.escapes.map((e) => ({ kind: e.kind, enclosingMethod: e.enclosingMethod, signature: e.signature }))).toEqual([
       { kind: 'ASSIGN', enclosingMethod: 'constructor', signature: '= express()' },
-      { kind: 'ESCAPE', enclosingMethod: 'constructor', signature: 'createServer(...) arg0' },
+      { kind: 'ESCAPE', enclosingMethod: 'constructor', signature: 'withApiJsonNotFound(...) arg0' },
       { kind: 'COMPUTED_REGISTRATION', enclosingMethod: 'createCoreAPI', signature: '[methodLower](...)' },
       { kind: 'COMPUTED_REGISTRATION', enclosingMethod: 'registerPluginRoute', signature: "[methodLower as 'get' | 'post' | 'put' | 'delete' | 'patch'](...)" },
       { kind: 'ESCAPE', enclosingMethod: 'setupMiddleware', signature: 'installMetrics(...) arg0' },
@@ -664,12 +664,13 @@ describe('the real app assembly (index.ts) registers this route behind the globa
     ])
   })
 
-  it('A5 — pre-gate prefix: the 16 sites that run before the gate, inside setupMiddleware, are exactly this frozen list (the pre-authentication surface)', () => {
+  it('A5 — pre-gate prefix: the 18 sites that run before the gate, inside setupMiddleware, are exactly this frozen list (the pre-authentication surface)', () => {
     const gateOrdinal = inSetup.findIndex((s) => s.start === subjectState(model, 'jwtAuthMiddleware').sites[0].start)
     const prefix = inSetup.slice(0, gateOrdinal).map((s) => ({ verb: s.verb, unconditional: s.unconditional, args: s.argProjection }))
     expect(prefix).toEqual([
       { verb: 'use', unconditional: true, args: ['correlationIdMiddleware'] },
       { verb: 'use', unconditional: true, args: ['cors()'] },
+      { verb: 'use', unconditional: true, args: ['<inline>'] },
       { verb: 'use', unconditional: true, args: ['"/api"', '<inline>'] },
       { verb: 'use', unconditional: true, args: ['<inline>'] },
       { verb: 'use', unconditional: true, args: ['"/api/attendance/import"', '<inline>'] },
@@ -680,11 +681,26 @@ describe('the real app assembly (index.ts) registers this route behind the globa
       { verb: 'use', unconditional: true, args: ['createElearningAppInstallationRouter()'] },
       { verb: 'use', unconditional: false, args: ['"/api/elearning"', 'authenticateElearningApp', 'requireElearningAppInstallation()'] },
       { verb: 'use', unconditional: false, args: ['elearningPilotRuntime.router'] },
+      { verb: 'use', unconditional: true, args: ['YIDA_OWNER_HTTP_PREFIX', 'yidaOwnerNoStoreMiddleware', 'yidaOwnerJsonOnlyMiddleware', 'express.json()'] },
+      { verb: 'use', unconditional: true, args: ['ORG_PROFILE_HTTP_PREFIXES', 'orgProfileNoStoreMiddleware'] },
       { verb: 'use', unconditional: true, args: ['express.json()'] },
       { verb: 'use', unconditional: true, args: ['express.urlencoded()'] },
       { verb: 'use', unconditional: true, args: ['requestMetricsMiddleware'] },
       { verb: 'use', unconditional: true, args: ['<inline>'] },
     ])
+  })
+
+  it('A6 — the YiDa pre-gate site only supplies response/parser middleware; the owner runtime router stays behind the global JWT gate', () => {
+    const owner = subjectState(model, 'createIntegrationYidaOwnerRouter')
+    expect(owner.state).toBe('UNCONDITIONAL_SITE')
+    expect(owner.sites).toHaveLength(1)
+    expect(owner.sites[0].enclosingMethod).toBe('setupMiddleware')
+    const ownerOrdinal = inSetup.findIndex((site) => site.start === owner.sites[0].start)
+    const gateOrdinal = inSetup.findIndex((site) => site.start === subjectState(model, 'jwtAuthMiddleware').sites[0].start)
+    const parserOrdinal = inSetup.findIndex((site) => site.argProjection.includes('yidaOwnerJsonOnlyMiddleware'))
+    expect(parserOrdinal).toBeGreaterThanOrEqual(0)
+    expect(parserOrdinal).toBeLessThan(gateOrdinal)
+    expect(ownerOrdinal).toBeGreaterThan(gateOrdinal)
   })
 
   it('positive control (real code, no mutation): the approval-attachments pre-gate parser is the live CONDITIONAL witness — its own IfStatement guard is isApprovalAttachmentsEnabled(), proving the CONDITIONAL_SITE branch of the classifier actually discriminates on production source, not merely on a synthetic fixture', () => {
@@ -1098,8 +1114,8 @@ describe('the real app assembly (index.ts) registers this route behind the globa
  */
 describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', () => {
   const SCOPE = new Set(['setupMiddleware', 'constructor'])
-  const FROZEN_SAFE_COUNT = 50
-  const FROZEN_SAFE_HASH = '2e19c278e588cca8fe10af0595e4656e56526008e1a4a0aa3d617c14950696ff'
+  const FROZEN_SAFE_COUNT = 63
+  const FROZEN_SAFE_HASH = 'a0cce797706b05bc0439e84b164e39667260b41d08daf0ebdb43b5f97d306696'
   // Frozen census as a LITERAL (owner + gate P2): deriving it live from the
   // same source it partitions makes UNKNOWN-empty vacuous (a novel this-use is
   // auto-added to SAFE). With the literal, a novel this-use lands in UNKNOWN.
@@ -1107,6 +1123,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>AwaitExpression>CallExpression>PropertyAccessExpression//.handleAfterSalesApprovalDecisionCallback//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>AwaitExpression>CallExpression>PropertyAccessExpression//.handleAfterSalesApprovalDecisionCallback//#1",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.afterSalesApprovalBridgeService//#0",
+      "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.clientConnectionShutdown//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.eventBus//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.host//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.httpServer//#0",
@@ -1127,6 +1144,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>Block>TryStatement>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>BinaryExpression>CallExpression>PropertyAccessExpression>ParenthesizedExpression>AsExpression>AsExpression>PropertyAccessExpression//.pluginLoader//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>Block>TryStatement>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>CallExpression>ArrowFunction>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.pluginStatus//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>Block>TryStatement>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>CallExpression>PropertyAccessExpression>CallExpression>CallExpression>PropertyAccessExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.pluginLoader//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.clientConnectionShutdown//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>ArrowFunction>PropertyAccessExpression//.automationService//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>ParenthesizedExpression>ObjectLiteralExpression>PropertyAssignment>BinaryExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yjsBridgeMetricsSource//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>ParenthesizedExpression>ObjectLiteralExpression>PropertyAssignment>BinaryExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yjsSocketMetricsSource//#0",
@@ -1149,6 +1167,19 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.injector//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.injector//#1",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.injector//#2",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaConnectionTestRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaReconciliationRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaSavedConnectionRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaSetupDraftRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaInitializationRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaOwnerRuntime//#0",
+      // #7251 target settings inject three runtime checks and one saved-connection resolver.
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yidaConnectionTestRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yidaInitializationRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yidaOwnerRuntime//#0",
+      // The history projection receives the decryption service, never the app or the server.
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression//.pluginRuntimeSecurityService//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression//.yidaSavedConnectionResolver//#0",
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ArrowFunction>Block>TryStatement>Block>ExpressionStatement>CallExpression>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.pluginLoader//#0",
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ArrowFunction>Block>TryStatement>Block>TryStatement>Block>ExpressionStatement>BinaryExpression>CallExpression>PropertyAccessExpression>ParenthesizedExpression>AsExpression>AsExpression>PropertyAccessExpression//.pluginLoader//#0",
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>PropertyAccessExpression>PropertyAccessExpression//.recoveryArchiveApplication//#0",
@@ -1198,7 +1229,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       assertValidPartition(part, independentThisStarts(source, SCOPE))
     })
 
-    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 50, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
+    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 63, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
       expect(part.safe.length).toBe(FROZEN_SAFE_COUNT)
       for (const o of part.safe) expect(FROZEN_SAFE_KEYS.has(o.key)).toBe(true)
       const hash = createHash('sha256').update(part.safe.map((o) => o.key).sort().join('\n')).digest('hex')
@@ -1220,6 +1251,20 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       expect(mpart.unknown.length).toBeGreaterThan(0)
       expect(mpart.unknown.some((o) => o.shape === 'bare')).toBe(true)
     })
+
+    it.each(['yidaOwnerRuntime', 'yidaInitializationRuntime', 'yidaConnectionTestRuntime', 'yidaReconciliationRuntime',
+      'yidaSavedConnectionRuntime', 'yidaSetupDraftRuntime', 'yidaSavedConnectionResolver', 'pluginRuntimeSecurityService'])(
+      'a new use of the registered %s still lands in UNKNOWN rather than inheriting a property-name exemption',
+      (property) => {
+        const marker = 'private setupMiddleware(): void {'
+        expect(indexText).toContain(marker)
+        const mutated = indexText.replace(marker, marker + `\n    void this.${property};`)
+        const msrc = ts.createSourceFile('mut.ts', mutated, ts.ScriptTarget.ES2022, true)
+        const mpart = buildThisPartition(msrc, FROZEN_SAFE_KEYS, SCOPE)
+        expect(mpart.total).toBe(independentThisStarts(source, SCOPE).length + 1)
+        expect(mpart.unknown.some((occurrence) => occurrence.shape === `.${property}`)).toBe(true)
+      },
+    )
 
     it('P2-a LOAD-BEARING: a `this` inside an ordinary nested function ENTERS T (not pruned) and reds UNKNOWN — the reference set is not narrowed', () => {
       // Owner counterexample: pre-fix `inScope` EXCLUDED this `this` from T, so
@@ -1251,7 +1296,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       expect(indexText).toContain(marker)
       const mutated = indexText.replace(marker, marker + '\n    const __p2bUnrelated = 1; void __p2bUnrelated;')
       const msrc = ts.createSourceFile('mut.ts', mutated, ts.ScriptTarget.ES2022, true)
-      // the safe-eligible census is unchanged (same 50 keys)
+      // the safe-eligible census is unchanged (same 63 keys)
       expect(new Set(deriveSafeCensus(msrc, SCOPE))).toEqual(FROZEN_SAFE_KEYS)
       const mpart = buildThisPartition(msrc, FROZEN_SAFE_KEYS, SCOPE)
       expect(mpart.safe.length).toBe(FROZEN_SAFE_COUNT)

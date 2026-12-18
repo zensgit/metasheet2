@@ -1,13 +1,6 @@
 /**
- * Task feature — list-endpoint pagination: `limit`/`offset` parsing and the stable sort key every
- * M4 list endpoint must share. PURE, no I/O.
- *
- * Design: docs/development/task-d-m4-pure-functions-design-20260930.md §2 `task-pagination.ts`
- * Lock:   task-feature-design-lock-20260917.md §13-29 `:797` (suggested: limit/offset, upper bound
- *         100, return total, cursor deferred to P1)
- *
- * Each `ASSUMPTION(task-d)` comment below names the ruling item it implements. The owner ruled the
- * R and N items on 2026-10-07 (values and R12's narrowed form: PR-3a design §11).
+ * Task list pagination shares strict limit, offset and cursor parsing and a stable sort key.
+ * These helpers are pure so routes and services apply the same paging rules.
  */
 
 // ASSUMPTION(task-d): [R15] `limit` is `1..100`, DEFAULT 100, not 50: a default of 50 would
@@ -32,17 +25,19 @@ export const TASK_PAGE_OFFSET_DEFAULT = 0
 /** See the ASSUMPTION note immediately above. */
 export const TASK_PAGE_SORT_KEY = 'tasks.updated_at DESC, tasks.id DESC' as const
 
-export type TaskPageParamsReason = 'invalid_limit' | 'invalid_offset'
+export type TaskPageParamsReason = 'invalid_limit' | 'invalid_offset' | 'invalid_cursor'
 
 export interface TaskPageParamsInput {
   /** Raw query-string value OR an already-parsed number; `undefined`/`null` ⇒ the default. */
   limit?: unknown
   offset?: unknown
+  cursor?: unknown
 }
 
 export interface TaskPageParams {
   limit: number
   offset: number
+  cursor?: TaskCursor
 }
 
 export type ParsePageParamsResult = { ok: true; params: TaskPageParams } | { ok: false; reason: TaskPageParamsReason }
@@ -82,6 +77,12 @@ export function parsePageParams(input: TaskPageParamsInput): ParsePageParamsResu
     limit = parsed
   }
 
+  if (input.cursor !== undefined) {
+    const cursor = decodeTaskCursor(input.cursor)
+    if (input.offset !== undefined || cursor === null) return { ok: false, reason: 'invalid_cursor' }
+    return { ok: true, params: { limit, offset: 0, cursor } }
+  }
+
   let offset = TASK_PAGE_OFFSET_DEFAULT
   if (input.offset !== undefined && input.offset !== null) {
     const parsed = toStrictNonNegativeInteger(input.offset)
@@ -92,4 +93,65 @@ export function parsePageParams(input: TaskPageParamsInput): ParsePageParamsResu
   }
 
   return { ok: true, params: { limit, offset } }
+}
+
+export interface TaskCursor {
+  updatedAt: string
+  id: string
+}
+
+/** SQL emits UTC text so microseconds never pass through a JavaScript Date. */
+export const TASK_CURSOR_COLUMN = `to_char(tasks.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at`
+
+function isCursorTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/.exec(value)
+  if (!match) return false
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number)
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]
+    && hour < 24 && minute < 60 && second < 60
+}
+
+export function encodeTaskCursor(cursor: TaskCursor): string {
+  return Buffer.from(JSON.stringify([cursor.updatedAt, cursor.id]), 'utf8').toString('base64url')
+}
+
+export function decodeTaskCursor(value: unknown): TaskCursor | null {
+  if (typeof value !== 'string' || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) return null
+  try {
+    const bytes = Buffer.from(value, 'base64url')
+    if (bytes.toString('base64url') !== value) return null
+    const text = bytes.toString('utf8')
+    if (!Buffer.from(text, 'utf8').equals(bytes)) return null
+    const parsed: unknown = JSON.parse(text)
+    if (!Array.isArray(parsed) || parsed.length !== 2 || !isCursorTimestamp(parsed[0])
+      || typeof parsed[1] !== 'string' || parsed[1].trim() === '' || /[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(parsed[1])) return null
+    return { updatedAt: parsed[0], id: parsed[1] }
+  } catch {
+    return null
+  }
+}
+
+/** The extra row establishes continuation under the same visibility predicate and snapshot. */
+export function taskCursorPageClause(params: unknown[], page: TaskPageParams): { sql: string; params: unknown[] } {
+  const n = params.length + 1
+  if (page.cursor) {
+    return {
+      sql: `AND (tasks.updated_at, tasks.id) < ($${n}::timestamptz, $${n + 1}::text) ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n + 2}`,
+      params: [...params, page.cursor.updatedAt, page.cursor.id, page.limit + 1],
+    }
+  }
+  return {
+    sql: `ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
+    params: [...params, page.limit + 1, page.offset],
+  }
+}
+
+export function taskCursorPage<T extends Record<string, unknown>>(rows: T[], limit: number): { items: Omit<T, 'cursor_updated_at'>[]; nextCursor: string | null } {
+  const last = rows[Math.min(rows.length, limit) - 1]
+  const nextCursor = rows.length > limit && last
+    ? encodeTaskCursor({ updatedAt: String(last.cursor_updated_at), id: String(last.id) }) : null
+  return { items: rows.slice(0, limit).map(({ cursor_updated_at: _cursor, ...row }) => row), nextCursor }
 }

@@ -1,32 +1,18 @@
 import { computed, ref } from 'vue'
+// The decision itself (explicit choice, else the browser's language preferences, any Chinese tag
+// meaning zh-CN) lives in `utils/localePreference.ts` so that the two non-reactive readers of the
+// same answer (`utils/networkErrors.ts`, the router guard in `main.ts`) cannot drift from this one.
+import {
+  LOCALE_STORAGE_KEY,
+  normalizeLocale,
+  resolvePreferredLocale,
+  type AppLocale,
+} from '../utils/localePreference'
 
-export type AppLocale = 'en' | 'zh-CN'
+export type { AppLocale }
 
-const LOCALE_STORAGE_KEY = 'metasheet_locale'
-
-const localeState = ref<AppLocale>(resolveInitialLocale())
+const localeState = ref<AppLocale>(resolvePreferredLocale())
 let storageListenerBound = false
-
-function normalizeLocale(value: unknown): AppLocale {
-  if (typeof value !== 'string') return 'en'
-  const normalized = value.trim().toLowerCase()
-  if (normalized === 'zh' || normalized === 'zh-cn' || normalized === 'zh-hans') {
-    return 'zh-CN'
-  }
-  return 'en'
-}
-
-function resolveInitialLocale(): AppLocale {
-  if (typeof window === 'undefined') return 'en'
-  const fromStorage = typeof window.localStorage?.getItem === 'function'
-    ? window.localStorage.getItem(LOCALE_STORAGE_KEY)
-    : null
-  if (fromStorage) return normalizeLocale(fromStorage)
-  if (typeof navigator !== 'undefined') {
-    return normalizeLocale(navigator.language)
-  }
-  return 'en'
-}
 
 function setDocumentLang(locale: AppLocale): void {
   if (typeof document === 'undefined') return
@@ -43,7 +29,9 @@ function ensureStorageListener(): void {
   if (storageListenerBound || typeof window === 'undefined') return
   window.addEventListener('storage', (event) => {
     if (event.key !== LOCALE_STORAGE_KEY) return
-    const next = normalizeLocale(event.newValue)
+    // Another tab changed (or removed) the explicit choice. A removed choice goes back to what the
+    // browser asks for, the same answer a fresh page load would give.
+    const next = event.newValue ? normalizeLocale(event.newValue) : resolvePreferredLocale()
     localeState.value = next
     setDocumentLang(next)
   })

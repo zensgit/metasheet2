@@ -7,7 +7,6 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, provide, reactive, ref, type App as VueApp } from 'vue'
 import TemplateAuthoringView from '../src/views/approval/TemplateAuthoringView.vue'
@@ -26,6 +25,7 @@ import {
   type ApprovalCapabilityRegistry,
 } from '../src/approvals/approvalCapabilityRegistry'
 import { FIELD_PERMISSION_ROUTING_HINT } from '../src/approvals/fieldPermissionHonestyCopy'
+import { COMMENT_REQUIRED_DEFAULT } from '../src/approvals/nodeOperationPolicyEdit'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CHILD_EDITOR_SOURCE = readFileSync(
@@ -139,7 +139,13 @@ const ElInput = defineComponent({
       value: this.modelValue ?? '',
       disabled: this.disabled,
       'data-testid': (this.$attrs as any)?.['data-testid'],
-      onInput: (event: Event) => this.$emit('update:modelValue', (event.target as HTMLInputElement).value),
+      // Element Plus 2.11.8 fidelity (R-43 gate r3): `ElInput` emits nothing when the typed text
+      // equals the text it already shows (`String(modelValue ?? '')`).
+      onInput: (event: Event) => {
+        const text = (event.target as HTMLInputElement).value
+        if (text === String(this.modelValue ?? '')) return
+        this.$emit('update:modelValue', text)
+      },
     })
   },
 })
@@ -1998,6 +2004,314 @@ describe('Canvas V2 Slice A — canvas inspector', () => {
     // (and only if) the setter's parallel-region guard actually held.
     expect(container!.querySelector('[data-testid="approval-node-timeout-after-minutes"]')).toBeNull()
   })
+
+  // ── Lock-4 §1 F4-A — node-level 审批类型 in the canvas inspector ─────────────────────────────────
+  // docs/development/approval-lock4-flow-policies-20260817.md §1 F4-A; L0-1 places the control in the
+  // 审批人设置 tab; OD-L4-2(a) ships 人工审批 / 自动通过 only. `app_a` sits inside `fork_1`'s parallel
+  // region in `buildMixedGraph`, where the backend rejects a non-manual node in v1
+  // (APPROVAL_NODE_AUTO_TYPE_PARALLEL_UNSUPPORTED); `approval_high` does not.
+  it('F4-A: the 审批类型 control is a two-option native radiogroup INSIDE the 审批人设置 tab section, never the 字段权限 section (L0-1)', async () => {
+    setRouteParams({ id: 'tpl_f4a_tab_placement' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({ approvalGraph: buildMixedGraph() as any }))
+    await mountView()
+    await flushUi()
+    clickCanvasNode('approval_high')
+    await flushUi()
+
+    const inspector = container!.querySelector('[data-testid="approval-canvas-inspector"]') as HTMLElement
+    const group = inspector.querySelector('[data-testid="approval-node-approval-type"]') as HTMLElement
+    expect(group).not.toBeNull()
+    expect(group.getAttribute('role')).toBe('radiogroup')
+    const radios = Array.from(group.querySelectorAll('input[type="radio"]')) as HTMLInputElement[]
+    expect(radios.map((radio) => radio.value)).toEqual(['manual', 'auto_approve'])
+    expect(radios.map((radio) => radio.name)).toEqual(['approval-node-approval-type-approval_high', 'approval-node-approval-type-approval_high'])
+    expect(Array.from(group.querySelectorAll('label')).map((label) => label.textContent?.trim())).toEqual(['人工审批', '自动通过'])
+    expect(radios[0]!.checked).toBe(true)
+    expect(inspector.textContent).not.toContain('自动拒绝')
+
+    const assigneeSection = inspector.querySelector('[data-testid="approval-node-section-assignee"]') as HTMLElement
+    const fieldPermSection = inspector.querySelector('[data-testid="approval-node-section-field-permissions"]') as HTMLElement
+    expect(assigneeSection.contains(group)).toBe(true)
+    expect(fieldPermSection.contains(group)).toBe(false)
+    // The tab set itself is unchanged by this slice (A-1).
+    const tabs = Array.from(inspector.querySelectorAll('[data-testid="approval-canvas-inspector-tablist"] [role="tab"]'))
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['审批人设置', '字段权限', '操作权限'])
+  })
+
+  it('F4-A: inside a parallel region 自动通过 is disabled with the hint, and the setter refuses even past the disabled radio; POSITIVE CONTROL: outside the region it is enabled', async () => {
+    setRouteParams({ id: 'tpl_f4a_parallel' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({ approvalGraph: buildMixedGraph() as any }))
+    await mountView()
+    await flushUi()
+
+    clickCanvasNode('app_a')
+    await flushUi()
+    const auto = container!.querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement
+    expect(auto.disabled).toBe(true)
+    expect(container!.querySelector('[data-testid="approval-node-approval-type-parallel-hint"]')).not.toBeNull()
+    // Forced past the disabled affordance — reaches the REAL view setter (approvalNodeInParallelRegion).
+    auto.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(container!.querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(1)
+    expect(container!.querySelector('[data-testid="approval-node-approval-type-auto-hint"]')).toBeNull()
+    expect((container!.querySelector('[data-testid="approval-node-approval-type-manual"]') as HTMLInputElement).checked).toBe(true)
+
+    clickCanvasNode('approval_high')
+    await flushUi()
+    expect((container!.querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).disabled).toBe(false)
+    expect(container!.querySelector('[data-testid="approval-node-approval-type-parallel-hint"]')).toBeNull()
+  })
+
+  it('F4-A: choosing 自动通过 hides the cards / policy / timeout, the canvas card reads 自动通过, and the save payload carries approvalType with NO assigneeSources', async () => {
+    setRouteParams({ id: 'tpl_f4a_choose_auto' })
+    const graph = buildMixedGraph()
+    getTemplateSpy.mockResolvedValue(buildTemplate({ approvalGraph: graph as any }))
+    await mountView()
+    await flushUi()
+    clickCanvasNode('approval_high')
+    await flushUi()
+    expect(container!.querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(1)
+
+    ;(container!.querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).click()
+    await flushUi()
+    expect(container!.querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+    expect(container!.querySelector('[data-testid="approval-node-source-add"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-node-mode"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-node-empty-policy"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-node-timeout-section"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-node-approval-type-auto-hint"]')).not.toBeNull()
+    const card = container!.querySelector('[data-testid="approval-canvas-node"][data-canvas-node="approval_high"]') as HTMLElement
+    expect(card.querySelector('.template-authoring__canvas-node-summary')?.textContent).toContain('自动通过')
+
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+    const saved = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph
+    const config = saved.nodes.find((n: any) => n.key === 'approval_high').config
+    expect(config.approvalType).toBe('auto_approve')
+    expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+    expect(config.approvalMode).toBe('single')
+    // Every OTHER node and every edge are unchanged (the byte-for-byte pin itself lives in the
+    // dedicated via-API round-trip tests, approvalTemplateAuthoring.spec.ts).
+    for (const original of graph.nodes.filter((n) => n.key !== 'approval_high')) {
+      expect(saved.nodes.find((n: any) => n.key === original.key)).toEqual(original)
+    }
+    expect(saved.edges).toEqual(graph.edges)
+  })
+
+  it('F4-A HIDDEN-BLOCK GUARD (Canvas-first inspector): a 转交他人 timeout with no target switched to 自动通过 stays VISIBLE with a notice and blocks save; choosing 提醒 hides it and the save proceeds', async () => {
+    setRouteParams({ id: 'tpl_f4a_hidden_timeout' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({ approvalGraph: buildMixedGraph() as any }))
+    await mountView()
+    await flushUi()
+    clickCanvasNode('approval_high')
+    await flushUi()
+    const inspector = () => container!.querySelector('[data-testid="approval-canvas-inspector"]') as HTMLElement
+    const pick = (testId: string, value: string) => {
+      const el = inspector().querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement
+      el.value = value
+      el.dispatchEvent(new Event('change'))
+    }
+    const enable = inspector().querySelector('[data-testid="approval-node-timeout-enabled"]') as HTMLInputElement
+    enable.checked = true
+    enable.dispatchEvent(new Event('change'))
+    await flushUi()
+    pick('approval-node-timeout-effect', 'transfer')
+    await flushUi()
+    ;(inspector().querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).click()
+    await flushUi()
+
+    expect(inspector().querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+    expect(inspector().querySelector('[data-testid="approval-node-timeout-section"]')).not.toBeNull()
+    expect(inspector().querySelector('[data-testid="approval-node-timeout-transfer-target"]')).not.toBeNull()
+    const notice = inspector().querySelector('[data-testid="approval-node-approval-type-hidden-errors-hint"]') as HTMLElement
+    expect(notice).not.toBeNull()
+    expect(notice.textContent).toContain('审批节点 approval_high 的超时转交需要选择接收人')
+    expect(notice.querySelector('[data-testid="approval-node-approval-type-clear-timeout"]')).not.toBeNull()
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).not.toHaveBeenCalled()
+
+    pick('approval-node-timeout-effect', 'remind')
+    await flushUi()
+    expect(inspector().querySelector('[data-testid="approval-node-timeout-section"]')).toBeNull()
+    expect(inspector().querySelector('[data-testid="approval-node-approval-type-hidden-errors-hint"]')).toBeNull()
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+    const config = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph.nodes.find((n: any) => n.key === 'approval_high').config
+    expect(config.approvalType).toBe('auto_approve')
+    expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+    expect(config.timeout).toEqual({ afterMinutes: 60, effect: 'remind' })
+  })
+
+  // The canvas flag is the Canvas-first surface: entering 流程 PROMOTES a linear draft onto the
+  // canvas model (`promoteLinearDraftToGraphAuthoring` → `approvalNodeEditsFromGraph`), so a linear
+  // template is authored through THIS inspector, not the step cards. A sourceless auto_approve node
+  // only stays editable here because this slice seeds it into the edit model.
+  const f4aLinearGraph = (config: Record<string, unknown>) => ({
+    nodes: [
+      { key: 'start', type: 'start', name: '发起', config: {} },
+      { key: 'approval_1', type: 'approval', name: '审批人 1', config },
+      { key: 'end', type: 'end', name: '结束', config: {} },
+    ],
+    edges: [
+      { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+      { key: 'edge-approval_1-end', source: 'approval_1', target: 'end' },
+    ],
+  })
+
+  it('F4-A (Canvas-first, LINEAR template): a sourceless auto_approve template loaded through the API is promoted onto the canvas on entering 流程, stays editable with 自动通过 checked, and saves byte-for-byte', async () => {
+    setRouteParams({ id: 'tpl_f4a_canvas_first_linear' })
+    const graph = f4aLinearGraph({ approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'error' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({ approvalGraph: graph as any }))
+    await mountView()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-template-unsupported-alert"]')).toBeNull()
+    ;(container!.querySelector('[data-testid="approval-template-section-flow"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(container!.querySelectorAll('[data-testid="approval-template-step-row"]')).toHaveLength(0)
+
+    clickCanvasNode('approval_1')
+    await flushUi()
+    const inspector = container!.querySelector('[data-testid="approval-canvas-inspector"]') as HTMLElement
+    expect(inspector.querySelector('[data-testid="approval-node-editor"]')).not.toBeNull()
+    expect((inspector.querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).checked).toBe(true)
+    expect(inspector.querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify((updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph)).toBe(JSON.stringify(graph))
+  })
+
+  it('F4-A (Canvas-first, LINEAR template): choosing 自动通过 on a promoted manual node saves approvalType with NO assigneeSources', async () => {
+    setRouteParams({ id: 'tpl_f4a_canvas_first_linear_choose' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: f4aLinearGraph({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }) as any,
+    }))
+    await mountView()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="approval-template-section-flow"]') as HTMLButtonElement).click()
+    await flushUi()
+    clickCanvasNode('approval_1')
+    await flushUi()
+    ;(container!.querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).click()
+    await flushUi()
+    expect(container!.querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    const config = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph.nodes.find((n: any) => n.key === 'approval_1').config
+    // Content, not key order: a key the author ADDS on the canvas is appended by the spread-and-set
+    // rebuild (as every newly authored canvas key is) and the backend re-normalizes the order on save.
+    // The byte-for-byte pin is for an UNTOUCHED loaded template (the test above).
+    expect(config).toEqual({ approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'error' })
+    expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+  })
+
+  // W1-1a (merge-train r3 F9) — canvas STICKY REVEAL through the Canvas-first inspector, which reuses
+  // ONE ApprovalGraphNodeConfigEditor instance across node selections: the sticky state must live per
+  // node key in the view, so it can neither leak to another node nor be lost by re-selecting.
+  it('W1-1a canvas sticky reveal (Canvas-first inspector): the policy grid revealed by 转交指定人员 without a target stays mounted after the pick, never leaks to another node through the reused editor, survives another node\'s 审批类型 change, and is released by its own', async () => {
+    const roles = [{ id: 'role-pick', name: '审批管理员' }]
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => (
+      /\/api\/approval-templates\/directory\/roles(?:\?|$)/.test(String(input))
+        ? { ok: true, status: 200, json: async () => ({ roles }) }
+        : { ok: false, status: 503, json: async () => null }
+    )))
+    try {
+      setRouteParams({ id: 'tpl_w11a_canvas_sticky' })
+      getTemplateSpy.mockResolvedValue(buildTemplate({
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', name: '发起', config: {} },
+            { key: 'app_a', type: 'approval', name: '审批 A', config: { assigneeSources: [{ kind: 'dept_head' }], approvalMode: 'single', emptyAssigneePolicy: 'error' } },
+            { key: 'cc_b', type: 'cc', name: '抄送 B', config: { targetType: 'user', targetIds: ['u_finance'] } },
+            // A sourceless auto_approve node whose hidden blocks are valid: its policy grid is hidden.
+            { key: 'app_c', type: 'approval', name: '审批 C', config: { approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'error' } },
+            { key: 'end', type: 'end', name: '结束', config: {} },
+          ],
+          edges: [
+            { key: 'e-start-a', source: 'start', target: 'app_a' },
+            { key: 'e-a-b', source: 'app_a', target: 'cc_b' },
+            { key: 'e-b-c', source: 'cc_b', target: 'app_c' },
+            { key: 'e-c-end', source: 'app_c', target: 'end' },
+          ],
+        } as any,
+      }))
+      await mountView()
+      await flushUi()
+      const inspector = () => container!.querySelector('[data-testid="approval-canvas-inspector"]') as HTMLElement
+      const inInspector = <T extends Element = HTMLElement>(testId: string) => inspector().querySelector(`[data-testid="${testId}"]`) as T | null
+      const chooseType = async (type: 'manual' | 'auto-approve') => {
+        inInspector<HTMLInputElement>(`approval-node-approval-type-${type}`)!.click()
+        await flushUi()
+      }
+
+      // Positive control for the leak check: app_c on its own renders no policy grid.
+      clickCanvasNode('app_c')
+      await flushUi()
+      expect(inspector().getAttribute('data-inspector-node')).toBe('app_c')
+      expect(inInspector<HTMLInputElement>('approval-node-approval-type-auto-approve')!.checked).toBe(true)
+      expect(inInspector('approval-node-mode')).toBeNull()
+
+      // app_a: 转交指定人员 with no target, then 自动通过 → revealed by the live error, notice names it.
+      clickCanvasNode('app_a')
+      await flushUi()
+      const emptyPolicy = inInspector<HTMLSelectElement>('approval-node-empty-policy')!
+      emptyPolicy.value = 'designated'
+      emptyPolicy.dispatchEvent(new Event('change'))
+      await flushUi()
+      await chooseType('auto-approve')
+      expect(inspector().querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+      expect(inInspector('approval-node-approval-type-hidden-errors-hint')!.textContent)
+        .toContain('审批节点 app_a 的空审批人策略为「转交指定人员」，需要至少指定一位用户或一个角色')
+      const rolePicker = inInspector<HTMLSelectElement>('approval-node-empty-fallback-role-picker')!
+      expect(rolePicker).not.toBeNull()
+      await vi.waitFor(() => expect(Array.from(rolePicker.options).find((option) => option.value === 'role-pick')?.textContent).toBe('审批管理员'))
+      for (const option of Array.from(rolePicker.options)) option.selected = option.value === 'role-pick'
+      rolePicker.dispatchEvent(new Event('change'))
+      await flushUi()
+      // The pick clears the notice; the picker being edited stays mounted (STICKY: the same element).
+      expect(inInspector('approval-node-approval-type-hidden-errors-hint')).toBeNull()
+      expect(inInspector('approval-node-empty-fallback-role-picker')).toBe(rolePicker)
+
+      // NO LEAK: the same editor instance now shows app_c, whose policy grid stays hidden.
+      clickCanvasNode('app_c')
+      await flushUi()
+      expect(inspector().getAttribute('data-inspector-node')).toBe('app_c')
+      expect(inInspector('approval-node-mode')).toBeNull()
+      expect(inInspector('approval-node-empty-policy')).toBeNull()
+      // app_c's own 审批类型 change (人工审批 shows its grid, 自动通过 hides it) never releases app_a.
+      await chooseType('manual')
+      expect(inInspector('approval-node-mode')).not.toBeNull()
+      await chooseType('auto-approve')
+      expect(inInspector('approval-node-mode')).toBeNull()
+
+      clickCanvasNode('app_a')
+      await flushUi()
+      expect(inspector().getAttribute('data-inspector-node')).toBe('app_a')
+      expect(inInspector<HTMLSelectElement>('approval-node-empty-policy')!.value).toBe('designated')
+      expect(inInspector('approval-node-empty-fallback-role-picker')).not.toBeNull()
+      // app_a's own 审批类型 change releases it: back on 自动通过 with a valid target, the grid is hidden.
+      await chooseType('manual')
+      await chooseType('auto-approve')
+      expect(inInspector('approval-node-mode')).toBeNull()
+      expect(inInspector('approval-node-empty-fallback-role-picker')).toBeNull()
+
+      ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+      const configA = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph.nodes.find((n: any) => n.key === 'app_a').config
+      expect(configA.approvalType).toBe('auto_approve')
+      expect(Object.prototype.hasOwnProperty.call(configA, 'assigneeSources')).toBe(false)
+      expect(configA.emptyAssigneePolicy).toBe('designated')
+      expect(configA.emptyAssigneeFallback).toStrictEqual({ roleIds: ['role-pick'] })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 // ── Lock-0 P1-A — registry-driven gates (direct component mount) ──────────────────────────────
@@ -2151,8 +2465,12 @@ describe('Lock-0 P1-A — registry-driven tab membership + roster (direct mount)
       timeoutJumpTargetOptions: () => [],
       approvalNodeEmptyPolicy: () => 'error',
       setApprovalNodeEmptyPolicy: () => {},
-      approvalNodeMergeWithRequester: () => false,
-      setApprovalNodeMergeWithRequester: () => {},
+      // W1-1a (Lock-4 F4-C / F4-B): the four-value same-person writer + the 'designated' fallback
+      // pickers' writer replace the shipped merge-with-requester checkbox pair. Inert here: the
+      // editor DERIVES the displayed state from approvalNodeEditFor(); writes are pinned by the
+      // full TemplateAuthoringView mounts.
+      setApprovalNodeSamePersonPolicy: () => {},
+      setApprovalNodeEmptyAssigneeFallbackIds: () => {},
       approvalNodeFieldAccess: (nodeKey: string, fieldId: string) =>
         (edits[nodeKey]?.fieldPermissions.find((p) => p.fieldId === fieldId)?.access as any) ?? 'editable',
       setApprovalNodeFieldAccess: (nodeKey: string, fieldId: string, access: any) => {
@@ -2295,7 +2613,8 @@ describe('Lock-0 P1-A — registry-driven tab membership + roster (direct mount)
     // `querySelector` at the inspector root cannot distinguish from "moved to the wrong tab").
     const modeControl = tabbed.container.querySelector('[data-testid="approval-node-mode"]')
     const emptyPolicyControl = tabbed.container.querySelector('[data-testid="approval-node-empty-policy"]')
-    const mergeControl = tabbed.container.querySelector('[data-testid="approval-node-merge-with-requester"]')
+    // W1-1a: 自审策略 is now the four-value same-person select (Lock-0 L0-1 keeps it in 审批人设置).
+    const mergeControl = tabbed.container.querySelector('[data-testid="approval-node-same-person-policy"]')
     expect(modeControl).not.toBeNull()
     expect(emptyPolicyControl).not.toBeNull()
     expect(mergeControl).not.toBeNull()
@@ -2315,6 +2634,88 @@ describe('Lock-0 P1-A — registry-driven tab membership + roster (direct mount)
     expect(tabbedAssignee.contains(fieldPermRow)).toBe(false)
 
     tabbed.unmount()
+  })
+
+  it("W1-1a: the 'designated' fallback pickers + same-person hint render INSIDE 审批人设置 (Lock-0 L0-1) — positive control: no pickers under 报错", () => {
+    const node = makeApprovalNode('approval_x')
+    const baseApi = createStubConfigApi({ approval_x: { assigneeSources: [{ kind: 'direct_manager' }] } })
+    const designatedApi: ApprovalNodeConfigEditorApi = { ...baseApi, approvalNodeEmptyPolicy: () => 'designated' }
+
+    const tabbed = mountDirectInspector({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api: designatedApi })
+    const assignee = tabbed.container.querySelector('[data-testid="approval-node-section-assignee"]') as HTMLElement
+    const fieldPerms = tabbed.container.querySelector('[data-testid="approval-node-section-field-permissions"]') as HTMLElement
+    for (const testId of [
+      'approval-node-empty-fallback-user-picker',
+      'approval-node-empty-fallback-role-picker',
+      'approval-node-empty-fallback-hint',
+      'approval-node-same-person-policy',
+      'approval-node-same-person-hint',
+    ]) {
+      const control = tabbed.container.querySelector(`[data-testid="${testId}"]`)
+      expect(control, testId).not.toBeNull()
+      expect(assignee.contains(control), testId).toBe(true)
+      expect(fieldPerms.contains(control), testId).toBe(false)
+    }
+    // The 默认 option leads and is selected for a node with no policy (default (b): the key is omitted).
+    const samePerson = tabbed.container.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.value).toBe('default')
+    tabbed.unmount()
+
+    const plain = mountDirectInspector({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api: baseApi })
+    expect(plain.container.querySelector('[data-testid="approval-node-empty-fallback-user-picker"]')).toBeNull()
+    expect(plain.container.querySelector('[data-testid="approval-node-empty-fallback-role-picker"]')).toBeNull()
+    expect(plain.container.querySelector('[data-testid="approval-node-same-person-policy"]')).not.toBeNull()
+    plain.unmount()
+  })
+
+  // Gate r1 P3-1: inside TemplateAuthoringView an off-enum samePersonPolicy already makes the whole
+  // template read-only (so the view-level X-3 test cannot tell the component's own clause apart from
+  // the host's readOnly). This direct mount keeps the HOST editable (`readOnly: false`) to pin the
+  // component-level contract: an unknown persisted value is never offered as an editable control.
+  it('W1-1a (gate r1 P3-1): an off-enum samePersonPolicy renders the control disabled even when the host is EDITABLE — positive control: a known value stays enabled', () => {
+    const node = makeApprovalNode('approval_x')
+    const api = createStubConfigApi({ approval_x: { assigneeSources: [{ kind: 'direct_manager' }] } })
+    expect(api.readOnly).toBe(false)
+    const edit = api.approvalNodeEditFor('approval_x') as unknown as { autoApprovalPolicy?: Record<string, unknown> }
+
+    edit.autoApprovalPolicy = { samePersonPolicy: 'transfer_to_ceo' }
+    const offEnum = mountDirectConfigEditorFlat({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api })
+    const offEnumSelect = offEnum.container.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(offEnumSelect.disabled).toBe(true)
+    expect(offEnumSelect.value).toBe('__unknown__')
+    expect(offEnumSelect.textContent).not.toContain('transfer_to_ceo')
+    offEnum.unmount()
+
+    edit.autoApprovalPolicy = { samePersonPolicy: 'transfer_dept_head' }
+    const known = mountDirectConfigEditorFlat({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api })
+    const knownSelect = known.container.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(knownSelect.disabled).toBe(false)
+    expect(knownSelect.value).toBe('transfer_dept_head')
+    known.unmount()
+  })
+
+  it('W1-1a (gate r1 NIT-1/NIT-2): a node that already carries another node-level auto-approval key gets the neutral 默认 label and the already-overrides hint — positive control: no sibling key keeps 跟随模板 + the conditional hint', () => {
+    const node = makeApprovalNode('approval_x')
+    const api = createStubConfigApi({ approval_x: { assigneeSources: [{ kind: 'direct_manager' }] } })
+    const edit = api.approvalNodeEditFor('approval_x') as unknown as { autoApprovalPolicy?: Record<string, unknown> }
+
+    // All-false sibling: enables no rule, yet its presence suppresses the template tier at this node.
+    edit.autoApprovalPolicy = { mergeAdjacentApprover: false }
+    const sibling = mountDirectConfigEditorFlat({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api })
+    const siblingSelect = sibling.container.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(siblingSelect.value).toBe('default')
+    expect(siblingSelect.options[0]!.textContent).toBe('默认（本节点已有单独的自动审批设置）')
+    expect(sibling.container.querySelector('[data-testid="approval-node-same-person-hint"]')!.textContent)
+      .toBe('本节点已有单独的自动审批设置，模板级「审批人去重」不作用于本节点。')
+    sibling.unmount()
+
+    delete edit.autoApprovalPolicy
+    const plain = mountDirectConfigEditorFlat({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api })
+    const plainSelect = plain.container.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(plainSelect.options[0]!.textContent).toBe('默认（跟随模板设置）')
+    expect(plain.container.querySelector('[data-testid="approval-node-same-person-hint"]')!.textContent)
+      .toBe('选择「默认」以外的选项会为本节点单独设置自动审批规则，模板级「审批人去重」将不再作用于本节点。')
+    plain.unmount()
   })
 
   it('A-1 positive control: a registry WITH a ratified operation policy renders a third 操作权限 tab', () => {
@@ -2359,11 +2760,12 @@ describe('Lock-0 P1-A — registry-driven tab membership + roster (direct mount)
   })
 
   // Lock-5 gate E-2 — "no inert control". The tab renders EXACTLY the registry's implemented
-  // fields. `returnReviewMode` (§1.2) and `commentRequired` (§1.3) are part of the persisted schema
-  // but have no landed enforcement, and `signaturePolicy` renders nothing anywhere (OD-L5-10(a)) —
-  // none of them may appear. Paired with the rendered-control assertions so the absence half is not
-  // green against an empty tab.
-  it('E-2: the 操作权限 tab renders the three implemented controls and NO control for an unenforced key', async () => {
+  // fields: the three checkboxes plus the §1.3 审批意见 select (`commentRequired`, enforced at the
+  // approve / reject decision). `returnReviewMode` (§1.2) is part of the persisted schema but has no
+  // landed enforcement, and `signaturePolicy` renders nothing anywhere (OD-L5-10(a)) — neither may
+  // appear. Paired with the rendered-control assertions so the absence half is not green against an
+  // empty tab.
+  it('E-2: the 操作权限 tab renders the three checkboxes + the 审批意见 select and NO control for an unenforced key', async () => {
     const node = makeApprovalNode('approval_x')
     const { container: c, unmount } = mountDirectInspector({
       node,
@@ -2380,14 +2782,99 @@ describe('Lock-0 P1-A — registry-driven tab membership + roster (direct mount)
     expect(section.querySelector('[data-testid="approval-node-operation-policy-add_reduce_sign"]')).not.toBeNull()
     expect(section.querySelector('[data-testid="approval-node-operation-policy-return"]')).not.toBeNull()
     expect(section.querySelectorAll('[data-testid="approval-node-operation-policy-row"]')).toHaveLength(3)
+    // §1.3 — the 审批意见 select renders once, with the three enforced values.
+    expect(section.querySelectorAll('[data-testid="approval-node-comment-required-row"]')).toHaveLength(1)
+    const commentSelect = section.querySelector('[data-testid="approval-node-comment-required"]') as HTMLSelectElement
+    expect(commentSelect).not.toBeNull()
+    expect(Array.from(commentSelect.options).map((o) => o.value)).toEqual(['never', 'reject_only', 'always'])
+    expect(Array.from(commentSelect.options).find((option) => option.value === COMMENT_REQUIRED_DEFAULT)?.textContent)
+      .toContain('（默认）')
+    expect(section.textContent).toContain('审批意见')
     // NOT rendered (declared in the schema, enforcement deferred) — and `signaturePolicy` nowhere.
     expect(section.textContent).not.toContain('回退方式')
-    expect(section.textContent).not.toContain('审批意见')
     expect(section.textContent).not.toContain('手写签名')
     expect(c.querySelector('[data-testid*="signature"]')).toBeNull()
     expect(c.querySelector('[data-testid*="returnReviewMode"]')).toBeNull()
-    expect(c.querySelector('[data-testid*="commentRequired"]')).toBeNull()
     unmount()
+  })
+
+  // Lock-5 §1.3 — the 审批意见 select writes `nodeOperationPolicy.commentRequired` through the SAME
+  // edit object the checkboxes write; absent shows the default, the default removes the key.
+  async function openOperationsTab(c: HTMLElement): Promise<HTMLElement> {
+    ;(c.querySelector('[data-testid="approval-canvas-inspector-tab-operations"]') as HTMLButtonElement).click()
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    return c.querySelector('[data-testid="approval-node-section-operations"]') as HTMLElement
+  }
+  function pickCommentRequired(section: HTMLElement, value: string): void {
+    const select = section.querySelector('[data-testid="approval-node-comment-required"]') as HTMLSelectElement
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+  }
+
+  it('§1.3: an approval node with no commentRequired shows 驳回时必填（默认）; picking 同意和驳回都必填 writes the key and shows the approval-center hint; picking the default removes the whole policy', async () => {
+    const node = makeApprovalNode('approval_x')
+    const api = createStubConfigApi({ approval_x: { assigneeSources: [{ kind: 'direct_manager' }] } })
+    const edit = api.approvalNodeEditFor('approval_x') as unknown as { nodeOperationPolicy?: Record<string, unknown> | null }
+    const { container: c, unmount } = mountDirectInspector({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api })
+    const section = await openOperationsTab(c)
+    const select = section.querySelector('[data-testid="approval-node-comment-required"]') as HTMLSelectElement
+    expect(select.value).toBe('reject_only')
+    expect(select.disabled).toBe(false)
+    expect(select.options[1]!.textContent).toBe('驳回时必填（默认）')
+    expect(section.querySelector('[data-testid="approval-node-comment-required-always-hint"]')).toBeNull()
+
+    pickCommentRequired(section, 'always')
+    await nextTick()
+    expect(edit.nodeOperationPolicy).toEqual({ commentRequired: 'always' })
+    expect(section.querySelector('[data-testid="approval-node-comment-required-always-hint"]')!.textContent)
+      .toContain('批量同意不附带意见，提交会失败')
+
+    pickCommentRequired(section, 'reject_only')
+    await nextTick()
+    // `null` ≡ remove the key on rebuild (the edit model's grammar, gate A-6).
+    expect(edit.nodeOperationPolicy).toBeNull()
+    expect(section.querySelector('[data-testid="approval-node-comment-required-always-hint"]')).toBeNull()
+    unmount()
+  })
+
+  it('§1.3: the select keeps sibling switches — 不必填 on a node that denies transfer keeps allowTransfer:false', async () => {
+    const node: ApprovalNode = { ...makeApprovalNode('approval_x'), config: { nodeOperationPolicy: { allowTransfer: false } } as never }
+    const api = createStubConfigApi({ approval_x: { assigneeSources: [{ kind: 'direct_manager' }] } })
+    const edit = api.approvalNodeEditFor('approval_x') as unknown as { nodeOperationPolicy?: Record<string, unknown> | null }
+    const { container: c, unmount } = mountDirectInspector({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api })
+    const section = await openOperationsTab(c)
+    pickCommentRequired(section, 'never')
+    await nextTick()
+    expect(edit.nodeOperationPolicy).toEqual({ allowTransfer: false, commentRequired: 'never' })
+    unmount()
+  })
+
+  it('§1.3: a persisted value outside the three is shown read-only with an honest label and never overwritten; read-only templates disable the select', async () => {
+    const node: ApprovalNode = { ...makeApprovalNode('approval_x'), config: { nodeOperationPolicy: { commentRequired: 'sometimes' } } as never }
+    const api = createStubConfigApi({ approval_x: { assigneeSources: [{ kind: 'direct_manager' }] } })
+    const edit = api.approvalNodeEditFor('approval_x') as unknown as { nodeOperationPolicy?: Record<string, unknown> | null }
+    const unknownMount = mountDirectInspector({ node, registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api })
+    const section = await openOperationsTab(unknownMount.container)
+    const select = section.querySelector('[data-testid="approval-node-comment-required"]') as HTMLSelectElement
+    expect(select.disabled).toBe(true)
+    expect(select.value).toBe('__unknown__')
+    expect(select.textContent).not.toContain('sometimes')
+    pickCommentRequired(section, 'always')
+    await nextTick()
+    expect(edit.nodeOperationPolicy).toBeUndefined()
+    unknownMount.unmount()
+
+    const readOnlyApi = { ...createStubConfigApi({ approval_y: { assigneeSources: [{ kind: 'direct_manager' }] } }), readOnly: true }
+    const readOnlyEdit = readOnlyApi.approvalNodeEditFor('approval_y') as unknown as { nodeOperationPolicy?: Record<string, unknown> | null }
+    const readOnlyMount = mountDirectInspector({ node: makeApprovalNode('approval_y'), registry: DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api: readOnlyApi })
+    const roSection = await openOperationsTab(readOnlyMount.container)
+    const roSelect = roSection.querySelector('[data-testid="approval-node-comment-required"]') as HTMLSelectElement
+    expect(roSelect.disabled).toBe(true)
+    pickCommentRequired(roSection, 'always')
+    await nextTick()
+    expect(readOnlyEdit.nodeOperationPolicy).toBeUndefined()
+    readOnlyMount.unmount()
   })
 
   it('A-3: roster equals the fifteen-member ApprovalAssigneeSourceKind union by exact set equality, not count or subset', () => {

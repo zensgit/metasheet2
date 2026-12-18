@@ -4,15 +4,26 @@
  */
 
 import * as jwt from 'jsonwebtoken'
+import jwtTimespan from 'jsonwebtoken/lib/timespan'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'node:crypto'
+import type { query } from '../db/pg'
 import { poolManager } from '../integration/db/connection-pool'
+import { userAccessTransaction } from './user-access-transaction'
 import { Logger } from '../core/logger'
 import { secretManager } from '../security/SecretManager'
 import { getBcryptSaltRounds, getProductionAuthSecurityIssues, resolveRuntimeJwtSecret } from '../security/auth-runtime-config'
 import { invalidateUserPerms, isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
+import { strictGuardLookups } from '../rbac/strict-guard-lookups'
 import { supportsAttendanceSelfService } from '../config/product-mode'
+import {
+  ATTENDANCE_SELF_SERVICE_NAMESPACE,
+  decideAttendanceSelfServiceBackfill,
+  parseAttendanceSelfServiceAdmissionRows,
+} from './attendanceSelfServiceBackfill'
 import { isUserSessionRevoked } from './session-revocation'
+import { isSessionTokenPayload } from './session-token-kind'
+import { classifyVerifiedSessionPayload, verifyPersistedStrictSession } from './strict-dingtalk-entry'
 import { createUserSession, isUserSessionActive } from './session-registry'
 import {
   assertAliasCutoverAllowed,
@@ -22,8 +33,10 @@ import {
 } from './login-alias-service'
 import type { AliasQueryClient } from './login-alias-service'
 import { assignUserRoles } from '../rbac/role-assignment'
+import { lockNamespaceAdmissionWrites } from '../rbac/namespace-admission'
 import { evaluateUserAuthenticationGate } from './user-activation'
 import { isRecoveryAuthorityBusyError } from '../multitable/recovery-authorization-stability'
+import { isSessionRenewalBusyError, lockUserAccessShared } from './user-access-lock'
 
 export interface User {
   id: string
@@ -50,7 +63,7 @@ interface UserRow extends User {
 }
 
 const USER_AUTH_SELECT =
-  'id, email, username, mobile, name, role, permissions, password_hash, is_active, must_change_password, activation_status, local_password_set, created_at, updated_at'
+  'id, email, username, mobile, name, role, permissions, password_hash, access_generation, is_active, must_change_password, activation_status, local_password_set, created_at, updated_at'
 
 export interface TokenPayload {
   userId: string
@@ -62,9 +75,15 @@ export interface TokenPayload {
   exp: number
 }
 
+/** Claims of a verified session token. Older session tokens name the user in `id` or `sub`. */
+type SessionTokenClaims = TokenPayload & { id?: string; sub?: string }
+type SessionClient = { query: typeof query }
+type SessionRequestInfo = { ipAddress?: string | null; userAgent?: string | null }
+type SessionRenewal = { kind: 'ok'; token: string; user: User } | { kind: 'changed' } | { kind: 'not_member' }
+
 export interface AuthConfig {
   jwtSecret: string
-  jwtExpiry: string
+  jwtExpiry: string | number
   saltRounds: number
 }
 
@@ -78,7 +97,7 @@ const ATTENDANCE_SELF_SERVICE_PERMISSIONS = ['attendance:read', 'attendance:writ
 // Postgres SQLSTATE 40001 (see recovery-authorization-stability.ts's
 // isRecoveryAuthorityBusyError / RECOVERY_AUTHORITY_BUSY_MARKER — reused here, not
 // re-derived). That is transient and retryable, so both retry sites below reuse these
-// constants: assignUserRoles retries its standalone INSERT a bounded number of times
+// constants: backfillAttendanceSelfService retries its locked transaction a bounded number of times
 // in-process (read-path backfill in resolveRbacProfile), and register() retries its WHOLE
 // user-creation transaction the same bounded number of times (O2-S1 — a 40001 aborts the
 // open transaction, so per-statement retry inside it is impossible; the retry unit is the
@@ -116,7 +135,7 @@ function isDuplicateIdentityConflict(error: unknown): boolean {
 }
 
 /**
- * Thrown by assignUserRoles when every retry against a recovery-authority-busy (40001) write
+ * Thrown when every retry against a recovery-authority-busy (40001) write
  * is exhausted. Named and exported so callers (and tests) can distinguish "role assignment is
  * retryable-failed" from every other error assignUserRoles used to swallow unconditionally.
  */
@@ -246,10 +265,27 @@ export class AuthService {
   /**
    * 验证JWT token
    */
-  async verifyToken(token: string): Promise<User | null> {
+  async verifyToken(token: string, options?: { readOnlyPermissionCheck?: boolean }): Promise<User | null> {
     try {
       // 验证token格式和签名
-      const payload = jwt.verify(token, this.config.jwtSecret) as TokenPayload & { id?: string; sub?: string }
+      const payload = this.verifySessionTokenPayload(token)
+      if (!payload) {
+        this.logger.warn('Token verification failed: not a session token')
+        return null
+      }
+      const sessionClass = classifyVerifiedSessionPayload(payload)
+      if (sessionClass === 'conflict') {
+        this.logger.warn('Token verification failed: strict session is not an ordinary session')
+        return null
+      }
+      if (sessionClass === 'strict') {
+        return await userAccessTransaction(async (client) => {
+          await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+          return verifyPersistedStrictSession({
+            query: (sql, params) => client.query(sql, params),
+          }, payload)
+        })
+      }
       const userId = this.resolveTokenUserId(payload)
       if (!userId) {
         this.logger.warn('Token verification failed: missing user identity claim')
@@ -264,13 +300,13 @@ export class AuthService {
       }
 
       // 从数据库获取最新用户信息
-      const user = await this.getUserById(userId)
+      const user = await this.getUserById(userId, options?.readOnlyPermissionCheck === true)
       if (!user) {
         return null
       }
 
       // T1: fail-closed on pending / invalid activation / inactive (shared gate).
-      if (evaluateUserAuthenticationGate(user)) {
+      if ((options?.readOnlyPermissionCheck === true && user.is_active !== true) || evaluateUserAuthenticationGate(user)) {
         return null
       }
 
@@ -293,21 +329,50 @@ export class AuthService {
         : undefined
       return this.sanitizeUser(tenantId ? { ...user, tenantId } : user)
     } catch (error) {
+      if (options?.readOnlyPermissionCheck === true && !(error instanceof jwt.JsonWebTokenError)) throw error
       this.logger.warn('Token verification failed', error instanceof Error ? error : undefined)
       return null
     }
   }
 
-  /**
-   * 创建JWT token
-   */
-  createToken(user: User, options: { sid?: string } = {}): string {
-    const payload: Omit<TokenPayload, 'iat' | 'exp'> = {
+  /** Use the same expiry function as jsonwebtoken's signer with the issue time reserved at registration. */
+  sessionExpiresAt(issuedAt: number): number {
+    if (!Number.isSafeInteger(issuedAt) || issuedAt <= 0) throw new Error('Invalid session issue time')
+    const expiry = this.config.jwtExpiry
+    if (typeof expiry === 'string' ? expiry.length === 0 : !Number.isInteger(expiry)) {
+      throw new Error('Invalid session lifetime')
+    }
+    const expiresAt: number | undefined = jwtTimespan(expiry, issuedAt)
+    if (expiresAt === undefined || !Number.isSafeInteger(expiresAt)) throw new Error('Invalid session lifetime')
+    return expiresAt
+  }
+
+  /** 创建JWT token */
+  createToken(user: User, options: { sid?: string; externalAuth?: boolean; issuedAt?: number } = {}): string {
+    const externalAuth = options.externalAuth === true
+    const sid = typeof options.sid === 'string' && options.sid.trim().length > 0 ? options.sid.trim() : undefined
+    if (externalAuth) {
+      if (!sid || !sid.startsWith('xs.')) {
+        const error = new Error('STRICT_SESSION_SID_REQUIRED')
+        ;(error as Error & { code?: string }).code = 'STRICT_SESSION_SID_REQUIRED'
+        throw error
+      }
+    } else if (sid?.startsWith('xs.')) {
+      const error = new Error('STRICT_SESSION_SID_REFUSED')
+      ;(error as Error & { code?: string }).code = 'STRICT_SESSION_SID_REFUSED'
+      throw error
+    }
+    if (options.issuedAt !== undefined && (!Number.isSafeInteger(options.issuedAt) || options.issuedAt <= 0)) {
+      throw new Error('Invalid session issue time')
+    }
+    const payload: Omit<TokenPayload, 'iat' | 'exp'> & { xa?: true; iat?: number } = {
       userId: user.id,
       email: user.email ?? '',
       role: user.role,
       ...(typeof user.tenantId === 'string' && user.tenantId.trim().length > 0 ? { tenantId: user.tenantId.trim() } : {}),
-      ...(typeof options.sid === 'string' && options.sid.trim().length > 0 ? { sid: options.sid.trim() } : {}),
+      ...(sid ? { sid } : {}),
+      ...(options.issuedAt === undefined ? {} : { iat: options.issuedAt }),
+      ...(externalAuth ? { xa: true as const } : {}),
     }
 
     return jwt.sign(payload, this.config.jwtSecret, {
@@ -357,7 +422,7 @@ export class AuthService {
 
       const sessionId = crypto.randomUUID()
       const tenantId = await this.resolveSessionTenantId(user.id, options.tenantId)
-      const token = this.createToken(tenantId ? { ...user, tenantId } : user, { sid: sessionId })
+      const token = this.createToken(tenantId ? { ...user, tenantId } : user, { sid: sessionId, externalAuth: false })
       const payload = this.readTokenPayload(token)
       if (payload?.exp) {
         await createUserSession(user.id, {
@@ -384,12 +449,12 @@ export class AuthService {
     }
   }
 
-  async resolveSessionTenantId(userId: string, requestedTenantId?: string): Promise<string | undefined> {
+  async resolveSessionTenantId(userId: string, requestedTenantId?: string, client?: SessionClient): Promise<string | undefined> {
     const requested = typeof requestedTenantId === 'string' && requestedTenantId.trim().length > 0
       ? requestedTenantId.trim()
       : undefined
     try {
-      const pool = poolManager.get()
+      const pool = client ?? poolManager.get()
       if (requested) {
         const result = await pool.query(
           `SELECT uo.org_id
@@ -399,7 +464,7 @@ export class AuthService {
              AND uo.org_id = $2
              AND uo.is_active = true
              AND u.is_active = true
-           LIMIT 1`,
+           LIMIT 1${client ? ' FOR SHARE OF uo' : ''}`,
           [userId, requested],
         )
         return result.rows[0]?.org_id === requested ? requested : undefined
@@ -413,13 +478,14 @@ export class AuthService {
            AND uo.is_active = true
            AND u.is_active = true
          ORDER BY uo.org_id ASC
-         LIMIT 2`,
+         LIMIT 2${client ? ' FOR SHARE OF uo' : ''}`,
         [userId],
       )
       return result.rows.length === 1 && typeof result.rows[0]?.org_id === 'string'
         ? result.rows[0].org_id
         : undefined
     } catch (error) {
+      if (client) throw error
       this.logger.warn('Session tenant resolution failed', error instanceof Error ? error : undefined)
       return undefined
     }
@@ -458,9 +524,18 @@ export class AuthService {
   // user created via this path).
   async register(email: string, password: string, name: string): Promise<User | null> {
     try {
-      // 检查邮箱是否已存在
-      const existingUser = await this.getUserByEmail(email)
-      if (existingUser) {
+      const pool = poolManager.get()
+      const normalizedEmail = email.trim().toLowerCase()
+      const existingIdentity = await pool.query(
+        `SELECT 1
+         FROM users
+         WHERE lower(email) = $1
+            OR ($2::boolean AND lower(username) = $1)
+            OR ($2::boolean AND regexp_replace(COALESCE(mobile, ''), '\\s+', '', 'g') = $3)
+         LIMIT 1`,
+        [normalizedEmail, !isAuthLoginAliasCutoverEnabled(), email.trim().replace(/\s+/g, '')],
+      )
+      if (existingIdentity.rows.length > 0) {
         return null
       }
 
@@ -489,10 +564,9 @@ export class AuthService {
       // writes can fail fast with 40001 while recovery holds the per-subject lease; a 40001
       // aborts the whole open transaction (later statements would fail with 25P02), so the
       // bounded retry re-runs the WHOLE transaction, reusing the same retry-limit/backoff
-      // constants assignUserRoles has always used. Exhaustion throws the same named
+      // constants as the read-path backfill. Exhaustion throws the same named
       // UserRoleAssignmentRecoveryBusyError — but now with zero residue, unlike the
       // pre-slice shape where the user row stayed committed while the role was missing.
-      const pool = poolManager.get()
       for (let attempt = 1; ; attempt++) {
         let newUser: User | null
         try {
@@ -506,7 +580,7 @@ export class AuthService {
               permissions: registrationPermissions,
             })
             if (created && selfServiceRoleIds.length > 0) {
-              await this.insertUserRolesOnce(client, userId, selfServiceRoleIds)
+              await this.insertUserRolesOnce(client, userId, selfServiceRoleIds, 'creation')
             }
             return created
           })
@@ -522,7 +596,7 @@ export class AuthService {
           // else — the registration route maps null to 409 "User with this email
           // already exists" (routes/auth.ts). A duplicate-identity conflict (the alias
           // claim losing a concurrent-register race, or the users email unique index
-          // firing — the race twin of the getUserByEmail pre-check) keeps the
+          // firing — the race twin of the email existence pre-check) keeps the
           // historical swallow-to-null; the whole transaction has rolled back,
           // fail-closed. Every OTHER transaction failure now rethrows, so the route's
           // catch answers its real 500 instead of fabricating an "exists" 409.
@@ -551,7 +625,7 @@ export class AuthService {
       if (error instanceof UserRoleAssignmentRecoveryBusyError) throw error
       // O2-A3 (gate NIT-2): the same discrimination as the transaction catch — `null`
       // is reserved for "identity already taken". Anything else (bcrypt failure,
-      // getUserByEmail infrastructure error, rethrown transaction failures passing
+      // email existence-read failure, rethrown transaction failures passing
       // through) propagates to the route's own catch → its real 500, never a
       // fabricated "email already exists" 409.
       if (isDuplicateIdentityConflict(error)) return null
@@ -562,19 +636,20 @@ export class AuthService {
   /**
    * 通过ID获取用户
    */
-  private async getUserById(userId: string): Promise<(User & { password_hash: string }) | null> {
+  private async getUserById(userId: string, readOnlyPermissionCheck = false, allowDevelopmentFallback = true): Promise<(User & { password_hash: string }) | null> {
     try {
       // 首先尝试从数据库获取
       try {
         const pool = poolManager.get()
         const result = await pool.query(
-          `SELECT ${USER_AUTH_SELECT} FROM users WHERE id = $1`,
+          `SELECT ${USER_AUTH_SELECT}, (to_jsonb(users) ->> 'deleted_at') AS deleted_at, (to_jsonb(users) ->> 'purged_at') AS purged_at FROM users WHERE id = $1`,
           [userId]
         )
 
         if (result.rows.length > 0) {
           const row = result.rows[0] as UserRow
-          const resolved = await this.resolveRbacProfile(row.id, row.role, Array.isArray(row.permissions) ? row.permissions : [])
+          if (!allowDevelopmentFallback && evaluateUserAuthenticationGate(row)) return null
+          const resolved = await this.resolveRbacProfile(row.id, row.role, Array.isArray(row.permissions) ? row.permissions : [], readOnlyPermissionCheck)
           return {
             id: row.id,
             email: row.email,
@@ -583,21 +658,26 @@ export class AuthService {
             name: row.name,
             role: resolved.role,
             permissions: resolved.permissions,
+            ...(resolved.permissionCheckProfileUnknown ? { permissionCheckProfileUnknown: true } : {}),
             is_active: row.is_active,
             must_change_password: row.must_change_password,
             activation_status: row.activation_status,
             local_password_set: row.local_password_set,
             password_hash: row.password_hash,
+            access_generation: Number(row.access_generation ?? 0),
+            deleted_at: (row as UserRow & { deleted_at?: string | null }).deleted_at ?? null,
+            purged_at: (row as UserRow & { purged_at?: string | null }).purged_at ?? null,
             created_at: row.created_at,
             updated_at: row.updated_at
           }
         }
       } catch (dbError) {
+        if (readOnlyPermissionCheck || (!allowDevelopmentFallback && isSessionRenewalBusyError(dbError))) throw dbError
         this.logger.warn('Database query failed', dbError instanceof Error ? dbError : undefined)
       }
 
       // 降级：返回mock用户（非生产环境）
-      if (process.env.NODE_ENV !== 'production') {
+      if (allowDevelopmentFallback && !readOnlyPermissionCheck && process.env.NODE_ENV !== 'production') {
         return {
           id: userId,
           email: 'dev@metasheet.com',
@@ -618,13 +698,10 @@ export class AuthService {
 
       return null
     } catch (error) {
+      if (readOnlyPermissionCheck || (!allowDevelopmentFallback && isSessionRenewalBusyError(error))) throw error
       this.logger.error('Get user by ID error', error instanceof Error ? error : undefined)
       return null
     }
-  }
-
-  private async getUserByEmail(email: string): Promise<(User & { password_hash: string }) | null> {
-    return this.getUserByIdentifier(email)
   }
 
   /**
@@ -647,7 +724,7 @@ export class AuthService {
           const userId = await findUserIdByLoginAlias(trimmedIdentifier)
           if (!userId) return null
           const byId = await pool.query(
-            `SELECT ${USER_AUTH_SELECT} FROM users WHERE id = $1 LIMIT 1`,
+            `SELECT ${USER_AUTH_SELECT}, (to_jsonb(users) ->> 'deleted_at') AS deleted_at, (to_jsonb(users) ->> 'purged_at') AS purged_at FROM users WHERE id = $1 LIMIT 1`,
             [userId],
           )
           if (!byId.rows[0]) return null
@@ -659,7 +736,7 @@ export class AuthService {
         const normalizedUsername = trimmedIdentifier.toLowerCase()
         const normalizedMobile = trimmedIdentifier.replace(/\s+/g, '')
         const result = await pool.query(
-          `SELECT ${USER_AUTH_SELECT}
+          `SELECT ${USER_AUTH_SELECT}, (to_jsonb(users) ->> 'deleted_at') AS deleted_at, (to_jsonb(users) ->> 'purged_at') AS purged_at
            FROM users
            WHERE lower(email) = $1
               OR lower(username) = $2
@@ -719,6 +796,9 @@ export class AuthService {
       activation_status: row.activation_status,
       local_password_set: row.local_password_set,
       password_hash: row.password_hash,
+      access_generation: Number(row.access_generation ?? 0),
+      deleted_at: (row as UserRow & { deleted_at?: string | null }).deleted_at ?? null,
+      purged_at: (row as UserRow & { purged_at?: string | null }).purged_at ?? null,
       created_at: row.created_at,
       updated_at: row.updated_at,
     }
@@ -732,8 +812,32 @@ export class AuthService {
   private async resolveRbacProfile(
     userId: string,
     fallbackRole: string,
-    fallbackPermissions: string[]
-  ): Promise<{ role: string; permissions: string[] }> {
+    fallbackPermissions: string[],
+    readOnlyPermissionCheck = false,
+  ): Promise<{ role: string; permissions: string[]; permissionCheckProfileUnknown?: boolean }> {
+    if (readOnlyPermissionCheck) {
+      // A checker must never run the attendance role bootstrap or development fallback.
+      // Use strict readers so a missing schema cannot be mistaken for an empty profile.
+      const query = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
+      const lookups = strictGuardLookups(query)
+      const role = await lookups.isAdmin(userId) ? 'admin' : fallbackRole
+      const permissions = await lookups.listPermissions(userId)
+      let permissionCheckProfileUnknown = false
+      if (this.shouldBackfillAttendanceSelfService(role, permissions)) {
+        const result = await query(
+          `SELECT enabled, source FROM user_namespace_admissions
+           WHERE user_id = $1 AND namespace = $2 LIMIT 1`,
+          [userId, ATTENDANCE_SELF_SERVICE_NAMESPACE],
+        )
+        permissionCheckProfileUnknown = decideAttendanceSelfServiceBackfill({
+          supportsProductMode: supportsAttendanceSelfService(process.env.PRODUCT_MODE),
+          role,
+          permissions,
+          admission: parseAttendanceSelfServiceAdmissionRows(result.rows),
+        }) === 'bootstrap'
+      }
+      return { role, permissions, permissionCheckProfileUnknown }
+    }
     let role = fallbackRole
     let permissions = fallbackPermissions
 
@@ -751,18 +855,12 @@ export class AuthService {
     }
 
     if (this.shouldBackfillAttendanceSelfService(role, permissions)) {
-      // P23: this call is NOT inside a try today, and assignUserRoles can now throw
-      // (UserRoleAssignmentRecoveryBusyError) instead of always swallowing. resolveRbacProfile
-      // is reached from every getUserById/getUserByIdentifier read (login, verifyToken, ...),
-      // so an uncaught throw here would turn a transient recovery-busy lease into "user not
-      // found" for an otherwise-valid session on every authenticated request. Contain the
-      // failure locally: only merge the backfilled attendance permissions into the in-memory
-      // result once assignUserRoles has confirmed they persisted. If it did not persist, the
-      // permissions must not appear in the returned value even though this is a best-effort
-      // backfill — do not fabricate unpersisted permissions.
+      // Only merge after the locked eligibility read + role INSERT commit. Recovery-busy
+      // retries start a fresh transaction and re-read the revoke witness under the same lock.
       try {
-        await this.assignUserRoles(userId, [ATTENDANCE_SELF_SERVICE_ROLE_ID])
-        permissions = Array.from(new Set([...permissions, ...ATTENDANCE_SELF_SERVICE_PERMISSIONS]))
+        if (await this.backfillAttendanceSelfService(userId, role, permissions)) {
+          permissions = Array.from(new Set([...permissions, ...ATTENDANCE_SELF_SERVICE_PERMISSIONS]))
+        }
       } catch (error) {
         this.logger.warn(
           'Attendance self-service role backfill did not persist; omitting unpersisted permissions',
@@ -852,35 +950,72 @@ export class AuthService {
   }
 
   /**
-   * Single-shot user_roles insert against the given query surface (pool for the standalone
-   * retry loop in assignUserRoles, transaction client for register). Deliberately does NOT
+   * Single-shot user_roles insert against the caller's transaction (backfill or register).
+   * Deliberately does NOT
    * retry or invalidate caches — the caller owns both.
+   *
+   * Returns how many membership rows the statements actually inserted. `assignUserRoles` is
+   * ON CONFLICT DO NOTHING, so a role the user already holds counts 0 and the caller can tell a
+   * real membership change from a no-op re-insert.
    */
   private async insertUserRolesOnce(
     client: AliasQueryClient,
     userId: string,
     roleIds: readonly string[],
-  ): Promise<void> {
+    assignmentSource?: 'creation',
+  ): Promise<number> {
+    let inserted = 0
     for (const roleId of roleIds) {
       // Self-service assigns from a set fixed in this module, so the authority is stated as
       // exactly that set rather than as an unbounded one.
-      await assignUserRoles({
+      const membership = await assignUserRoles({
         userIds: [userId],
         roleId,
         scope: { kind: 'fixed', roleIds: SELF_SERVICE_ASSIGNABLE_ROLE_IDS },
+        assignmentSource,
         executor: client,
       })
+      inserted += membership.rowCount
     }
+    return inserted
   }
 
-  private async assignUserRoles(userId: string, roleIds: string[]): Promise<void> {
-    if (roleIds.length === 0) return
+  private async backfillAttendanceSelfService(
+    userId: string,
+    role: string,
+    permissions: string[],
+  ): Promise<boolean> {
+    const roleIds = [ATTENDANCE_SELF_SERVICE_ROLE_ID]
     const pool = poolManager.get()
     for (let attempt = 1; ; attempt++) {
       try {
-        await this.insertUserRolesOnce(pool, userId, roleIds)
-        invalidateUserPerms(userId)
-        return
+        const outcome = await pool.transaction(async (client) => {
+          await lockNamespaceAdmissionWrites(client, userId)
+          const result = await client.query(
+            `SELECT enabled, source
+               FROM user_namespace_admissions
+              WHERE user_id = $1 AND namespace = $2
+              LIMIT 1`,
+            [userId, ATTENDANCE_SELF_SERVICE_NAMESPACE],
+          )
+          if (decideAttendanceSelfServiceBackfill({
+            supportsProductMode: supportsAttendanceSelfService(process.env.PRODUCT_MODE),
+            role,
+            permissions,
+            admission: parseAttendanceSelfServiceAdmissionRows(result.rows),
+          }) !== 'bootstrap') return { persisted: false, insertedRoles: 0 }
+
+          return { persisted: true, insertedRoles: await this.insertUserRolesOnce(client, userId, roleIds) }
+        })
+        // Invalidate only after a commit that CHANGED membership. A user with no attendance
+        // admission row reaches this path on every authenticated request (the admission filter
+        // drops the default role's attendance codes), and once the role is held the insert is
+        // an ON CONFLICT no-op. Invalidating on those no-ops moved the cache generation under
+        // concurrent requests of the same user, and listUserPermissions then fails closed to []
+        // for a read that saw two moves (rbac/service.ts). The role is held either way, so the
+        // caller still merges the self-service codes.
+        if (outcome.insertedRoles > 0) invalidateUserPerms(userId)
+        return outcome.persisted
       } catch (error) {
         if (isRecoveryAuthorityBusyError(error)) {
           if (attempt >= USER_ROLE_ASSIGNMENT_RETRY_LIMIT) {
@@ -891,9 +1026,8 @@ export class AuthService {
           await delay(USER_ROLE_ASSIGNMENT_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1))
           continue
         }
-        // Unrelated errors keep the pre-existing behavior: warn and swallow.
-        this.logger.warn('User role assignment failed during registration', error instanceof Error ? error : undefined)
-        return
+        // Failed reads/writes roll back and must not fabricate attendance permissions.
+        throw error
       }
     }
   }
@@ -923,70 +1057,139 @@ export class AuthService {
   async refreshToken(oldToken: string): Promise<string | null> {
     try {
       // 验证旧token（忽略过期）
-      const payload = jwt.verify(oldToken, this.config.jwtSecret, { ignoreExpiration: true }) as TokenPayload & { id?: string; sub?: string }
+      const payload = this.verifySessionTokenPayload(oldToken, { ignoreExpiration: true })
+      if (!payload) {
+        this.logger.warn('Token refresh failed: not a session token')
+        return null
+      }
+      const sessionClass = classifyVerifiedSessionPayload(payload)
+      if (sessionClass === 'strict' || sessionClass === 'conflict') {
+        this.logger.warn('Token refresh failed: strict session is not an ordinary session')
+        return null
+      }
       const userId = this.resolveTokenUserId(payload)
       if (!userId) {
         this.logger.warn('Token refresh failed: missing user identity claim')
         return null
       }
 
-      // 获取用户最新信息
-      const user = await this.getUserById(userId)
-      if (!user) {
-        return null
-      }
-      if (evaluateUserAuthenticationGate(user)) {
-        return null
-      }
-
-      if (await isUserSessionRevoked(user.id, payload.iat)) {
-        this.logger.warn(`Token refresh failed: session revoked for user ${user.id}`)
-        return null
-      }
-
-      const sessionId = typeof payload.sid === 'string' && payload.sid.trim().length > 0
-        ? payload.sid.trim()
-        : this.createSessionId()
-      if (typeof payload.sid === 'string' && payload.sid.trim().length > 0) {
-        const active = await isUserSessionActive(user.id, sessionId)
-        if (!active) {
-          this.logger.warn(`Token refresh failed: session ${sessionId} inactive for user ${user.id}`)
-          return null
-        }
-      }
-
-      const tenantId = await this.resolveSessionTenantId(user.id, this.normalizeClaimString(payload.tenantId))
-      const refreshedUser = tenantId
-        ? { ...user, tenantId }
-        : user
-      const refreshedToken = this.createToken(refreshedUser, { sid: sessionId })
-      const refreshedPayload = this.readTokenPayload(refreshedToken)
-      if (refreshedPayload?.exp) {
-        await createUserSession(user.id, {
-          sessionId,
-          expiresAt: new Date(refreshedPayload.exp * 1000).toISOString(),
-        })
-      }
-
-      return refreshedToken
+      if (!await this.isOrdinarySessionCurrent(payload, userId)) return null
+      const user = await this.getUserById(userId, false, false)
+      if (!user || evaluateUserAuthenticationGate(user)) return null
+      const renewed = await this.renewOrdinarySession(payload, user)
+      return renewed.kind === 'ok' ? renewed.token : null
     } catch (error) {
+      if (isSessionRenewalBusyError(error)) throw error
       this.logger.warn('Token refresh failed', error instanceof Error ? error : undefined)
       return null
     }
   }
 
-  readTokenPayload(token: string, options: { ignoreExpiration?: boolean } = {}): (TokenPayload & { id?: string; sub?: string }) | null {
+  async switchOrdinarySessionOrg(
+    token: string, user: User, orgId: string, requestInfo: SessionRequestInfo,
+  ): Promise<SessionRenewal> {
+    const payload = this.readTokenPayload(token)
+    if (!payload || classifyVerifiedSessionPayload(payload) !== 'standard' || this.resolveTokenUserId(payload) !== user.id) {
+      return { kind: 'changed' }
+    }
+    if (!await this.isOrdinarySessionCurrent(payload, user.id)) return { kind: 'changed' }
+    return this.renewOrdinarySession(payload, user, orgId, requestInfo)
+  }
+
+  private async isOrdinarySessionCurrent(payload: SessionTokenClaims, userId: string): Promise<boolean> {
+    if (!Number.isSafeInteger(payload.iat)) return false
+    // Expired input JWTs and expired, unrevoked session rows remain refreshable.
+    // Refuse committed revocations before joining the user lock queue; recheck under lock below.
+    const preflight = await poolManager.get().query<{ eligible: boolean }>(
+      `SELECT NOT EXISTS (
+         SELECT 1 FROM user_session_revocations
+         WHERE user_id = $1 AND revoked_after >= to_timestamp($2::double precision)
+       ) AND ($3::text IS NULL OR EXISTS (
+         SELECT 1 FROM user_sessions WHERE id = $3 AND user_id = $1 AND revoked_at IS NULL
+       )) AS eligible`,
+      [userId, payload.iat, this.normalizeClaimString(payload.sid) ?? null],
+    )
+    return preflight.rows[0]?.eligible === true
+  }
+
+  private async renewOrdinarySession(
+    payload: SessionTokenClaims, user: User, targetOrg?: string, requestInfo: SessionRequestInfo = {},
+  ): Promise<SessionRenewal> {
+    const originalSid = this.normalizeClaimString(payload.sid)
+    const sessionId = originalSid ?? this.createSessionId()
+    type Registration = { kind: 'registered'; user: User; sessionId: string; issuedAt: number }
+      | { kind: 'changed' } | { kind: 'not_member' }
+    const result = await userAccessTransaction(async (client): Promise<Registration> => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      const locked = await lockUserAccessShared(client, user.id)
+      if (!locked || locked.is_active !== true || evaluateUserAuthenticationGate(locked)
+        || Number(locked.access_generation ?? 0) !== Number(user.access_generation ?? 0)) {
+        return { kind: 'changed' }
+      }
+      // Repair waits up to five seconds for this user lock. Bound each of the three
+      // remaining statements to one second, preserving a stricter deployment timeout.
+      await client.query(`SELECT set_config('statement_timeout', LEAST(1000, NULLIF(setting::int, 0))::text, true)
+        FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'`)
+      const current = await client.query<{ eligible: boolean; issued_at: string | number }>(
+        `SELECT NOT EXISTS (
+           SELECT 1 FROM user_session_revocations
+           WHERE user_id = $1 AND revoked_after >= to_timestamp($2::double precision)
+         ) AND ($3::text IS NULL OR EXISTS (
+           SELECT 1 FROM user_sessions
+           WHERE id = $3 AND user_id = $1 AND revoked_at IS NULL FOR UPDATE
+         )) AS eligible, floor(extract(epoch FROM clock_timestamp()))::bigint AS issued_at`,
+        [user.id, payload.iat, originalSid ?? null],
+      )
+      if (current.rows[0]?.eligible !== true) return { kind: 'changed' }
+      const tenantId = await this.resolveSessionTenantId(user.id, targetOrg ?? this.normalizeClaimString(payload.tenantId), client)
+      if (targetOrg !== undefined && tenantId !== targetOrg) return { kind: 'not_member' }
+      // Only refresh accepts a correctly signed but expired input. Recheck live org-switch input after lock waits.
+      if (targetOrg !== undefined && typeof payload.exp === 'number' && payload.exp <= Date.now() / 1000) {
+        return { kind: 'changed' }
+      }
+      const tokenUser = { ...user }
+      if (tenantId) tokenUser.tenantId = tenantId
+      else delete tokenUser.tenantId
+      const issuedAt = Number(current.rows[0].issued_at)
+      const expiresAt = this.sessionExpiresAt(issuedAt)
+      const registered = await createUserSession(user.id, {
+        sessionId, expectedAccessGeneration: Number(locked.access_generation ?? 0),
+        expiresAt: new Date(expiresAt * 1000).toISOString(), ...requestInfo,
+      }, client)
+      return registered ? { kind: 'registered', user: tokenUser, sessionId, issuedAt } : { kind: 'changed' }
+    })
+    if (result.kind !== 'registered') return result
+    const token = this.createToken(result.user, { sid: result.sessionId, externalAuth: false, issuedAt: result.issuedAt })
+    return { kind: 'ok', token, user: result.user }
+  }
+
+  /** Claims of a session token, or null for anything that does not verify as one. */
+  readTokenPayload(token: string, options: { ignoreExpiration?: boolean } = {}): SessionTokenClaims | null {
     try {
-      return jwt.verify(token, this.config.jwtSecret, {
-        ignoreExpiration: options.ignoreExpiration === true,
-      }) as TokenPayload & { id?: string; sub?: string }
+      return this.verifySessionTokenPayload(token, options)
     } catch (error) {
       this.logger.warn('Token payload read failed', error instanceof Error ? error : undefined)
       return null
     }
   }
 
-  private resolveTokenUserId(payload: TokenPayload & { id?: string; sub?: string }): string | null {
+  /**
+   * The one place a token is verified against the session secret. Session verification accepts only
+   * session tokens: a correctly signed claim set that is not a session token yields null, the same
+   * answer every caller gives for an invalid token. Signature and expiry failures throw, as
+   * `jwt.verify` does.
+   */
+  private verifySessionTokenPayload(
+    token: string,
+    options: { ignoreExpiration?: boolean } = {},
+  ): SessionTokenClaims | null {
+    const payload: unknown = jwt.verify(token, this.config.jwtSecret, {
+      ignoreExpiration: options.ignoreExpiration === true,
+    })
+    return isSessionTokenPayload(payload) ? (payload as unknown as SessionTokenClaims) : null
+  }
+
+  private resolveTokenUserId(payload: SessionTokenClaims): string | null {
     const value = payload.userId || payload.id || payload.sub
     if (typeof value !== 'string') return null
     const trimmed = value.trim()

@@ -66,6 +66,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import {
   ElearningApiError,
@@ -77,10 +78,11 @@ import {
   openElearningContentItem,
   type ElearningContentOpenResult,
 } from '../services/elearningContent'
-import { elearningFailure, elearningLabel } from './elearningLabels'
+import { elearningErrorMessage, elearningFailure, elearningLabel } from './elearningLabels'
 
 const props = defineProps<{ course: ElearningLearnerContentCourse }>()
 const emit = defineEmits<{ completed: [] }>()
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const requestIds = createElearningContentRequestIdTracker()
 const opened = ref<Record<string, ElearningContentOpenResult>>({})
@@ -90,7 +92,7 @@ const statusTone = ref<'info' | 'error'>('info')
 
 function formatError(error: unknown): string {
   if (error instanceof ElearningApiError) {
-    return elearningFailure(error.code, error.status, isZh.value)
+    return elearningErrorMessage(error.code, error.status, isZh.value)
   }
   return elearningFailure('request_failed', 0, isZh.value)
 }
@@ -103,7 +105,9 @@ async function openItem(item: ElearningLearnerContentItem): Promise<void> {
     const result = await openElearningContentItem(
       item.itemId,
       requestIds.forOpen(item.itemId),
+      draftSession.fetch,
     )
+    if (!draftSession.isCurrent()) return
     if (
       result.itemId !== item.itemId
       || result.itemType !== item.itemType
@@ -116,6 +120,7 @@ async function openItem(item: ElearningLearnerContentItem): Promise<void> {
     status.value = elearningLabel('learner.contentOpened', isZh.value)
     emit('completed')
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = formatError(error)
   } finally {

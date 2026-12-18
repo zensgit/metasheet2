@@ -147,3 +147,33 @@ describe('AE-1b corrected-fact durability marker', () => {
     expect(meta.manual_result_edit).toBeUndefined()
   })
 })
+
+describe('approved punch correction and subsequent live punches', () => {
+  it('keeps approved boundaries on a later check-in and derives the daily result from them', () => {
+    const workDate = '2026-09-21'
+    const at = (time: string) => new Date(`${workDate}T${time}Z`)
+    const options = { workDate, rule, isWorkday: true }
+    const firstInAt = at('02:19:58')
+    const lastOutAt = at('05:00:00')
+    const approved = computeAttendanceRecordUpsertValues({
+      ...options, mode: 'override', updateFirstInAt: firstInAt, updateLastOutAt: lastOutAt,
+      statusOverride: 'adjusted',
+    })
+    expect(approved).toMatchObject({ workMinutes: 160, earlyLeaveMinutes: 770, status: 'adjusted' })
+    const existingRow = { first_in_at: approved.firstInAt, last_out_at: approved.lastOutAt, status: approved.status }
+    expect(computeAttendanceRecordUpsertValues({
+      ...options, existingRow, mode: 'append', updateFirstInAt: at('06:40:08'),
+    })).toMatchObject({ firstInAt, lastOutAt, workMinutes: 160, earlyLeaveMinutes: 770, status: 'early_leave' })
+    // Non-multiples distinguish the five-minute work step from whole-minute early leave.
+    expect(computeAttendanceRecordUpsertValues({
+      ...options, existingRow, mode: 'append', updateLastOutAt: at('05:02:00'),
+    })).toMatchObject({ workMinutes: 160, earlyLeaveMinutes: 768 })
+  })
+
+  it('counts zero work minutes when approval supplies only the missing check-in', () => {
+    expect(computeAttendanceRecordUpsertValues({
+      workDate: '2026-09-21', rule, isWorkday: true, mode: 'override',
+      updateFirstInAt: new Date('2026-09-21T09:00:00Z'), statusOverride: 'adjusted',
+    })).toMatchObject({ lastOutAt: null, workMinutes: 0, status: 'adjusted' })
+  })
+})

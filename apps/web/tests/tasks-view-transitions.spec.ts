@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App as VueApp } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
 /**
@@ -43,6 +43,25 @@ const h_ = vi.hoisted(() => ({
   // does not throw.
   listComments: vi.fn(),
   getCurrentUserId: vi.fn(),
+  // M4 FE-4: every detail entry also reads the viewer's lists, and the editor / lists section can
+  // send their writes. None is exercised here (tasks-detail-m4.spec.ts covers them) — stubbed so a
+  // detail mount does not throw.
+  listAllTaskLists: vi.fn(),
+  patchTask: vi.fn(),
+  addTaskToList: vi.fn(),
+  removeTaskFromList: vi.fn(),
+  resolveViewerTimeZone: vi.fn(),
+  // M4 FE-5: a list-route mount also mounts the lists sidebar, which reads one page of the viewer's
+  // lists and can create one. Neither is exercised here (tasks-lists-sidebar.spec.ts covers them)
+  // — stubbed so that mount does not throw.
+  listTaskLists: vi.fn(),
+  createTaskList: vi.fn(),
+  // M4 FE-7: the assigned view's rows render through the personal grouping board, which reads the
+  // viewer's groups and placements. Neither is exercised here (tasks-groups.spec.ts covers them) —
+  // stubbed with the answer for a viewer without groups (the synthetic default group, no
+  // placements), under which the board shows the rows in the plain list's order.
+  listUserGroups: vi.fn(),
+  listUserGroupItems: vi.fn(),
 }))
 
 vi.mock('../src/tasks/tasksContext', () => ({
@@ -52,10 +71,23 @@ vi.mock('../src/tasks/tasksContext', () => ({
 vi.mock('../src/tasks/tasksApi', () => ({
   listTasks: h_.listTasks,
   getTask: h_.getTask,
+  // Package 1b: the detail page reads the names on the task; a bare stub answers undefined,
+  // which the page reads as "no names" and leaves the ids as they are.
+  getTaskPeople: vi.fn(),
+  getParentCandidates: vi.fn(),
   createTask: h_.createTask,
   completeTask: h_.completeTask,
   reopenTask: h_.reopenTask,
   listComments: h_.listComments,
+  listAllTaskLists: h_.listAllTaskLists,
+  patchTask: h_.patchTask,
+  addTaskToList: h_.addTaskToList,
+  removeTaskFromList: h_.removeTaskFromList,
+  resolveViewerTimeZone: h_.resolveViewerTimeZone,
+  listTaskLists: h_.listTaskLists,
+  createTaskList: h_.createTaskList,
+  listUserGroups: h_.listUserGroups,
+  listUserGroupItems: h_.listUserGroupItems,
 }))
 
 vi.mock('../src/tasks/tasksBadgeBus', () => ({
@@ -68,9 +100,21 @@ vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({ getCurrentUserId: h_.getCurrentUserId }),
 }))
 
-import TasksView from '../src/views/tasks/TasksView.vue'
+// M4 FE-0: TasksView reads `useLocale()` for every string it renders (`tasks/labels.ts`). jsdom
+// reports `navigator.language` as en-US, so pin the Chinese table here — the same mock shape
+// tasks-badge.spec.ts uses — and every copy assertion in this file stays exactly as written.
+vi.mock('../src/composables/useLocale', () => ({
+  useLocale: () => ({
+    locale: ref('zh-CN'),
+    isZh: ref(true),
+    setLocale: vi.fn(),
+  }),
+}))
 
-function taskItem(over: Partial<{ id: string; title: string; status: 'open' | 'done' }> = {}) {
+import TasksView from '../src/views/tasks/TasksView.vue'
+import { TASK_SEARCH_DEBOUNCE_MS } from '../src/tasks/tasksSearch'
+
+function taskItem(over: Partial<{ id: string; title: string; status: 'open' | 'done'; completion_mode: 'all' | 'any' }> = {}) {
   return {
     id: 't1',
     title: 'Task',
@@ -171,6 +215,19 @@ beforeEach(() => {
   h_.notifyTasksChanged.mockReset()
   h_.listComments.mockReset().mockResolvedValue({ kind: 'ok', items: [] })
   h_.getCurrentUserId.mockReset().mockResolvedValue(null)
+  h_.listAllTaskLists.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
+  h_.patchTask.mockReset()
+  h_.addTaskToList.mockReset()
+  h_.removeTaskFromList.mockReset()
+  h_.resolveViewerTimeZone.mockReset().mockReturnValue('UTC')
+  h_.listTaskLists.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
+  h_.createTaskList.mockReset()
+  h_.listUserGroups.mockReset().mockResolvedValue({
+    kind: 'ok',
+    items: [{ id: null, scope: 'user', name: '默认分组', position: 0, isDefault: true }],
+    total: 1,
+  })
+  h_.listUserGroupItems.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
 })
 
 afterEach(() => {
@@ -179,6 +236,8 @@ afterEach(() => {
   app = null
   container = null
   router = null
+  // The status switch remembers its choice in this browser's storage; no cell may leak one.
+  window.localStorage.removeItem('metasheet.tasks.statusFilter')
 })
 
 describe('TasksView route-id watch — real router, SAME component instance (P2-2)', () => {
@@ -223,6 +282,32 @@ describe('TasksView route-id watch — real router, SAME component instance (P2-
     await router!.push('/tasks')
     await flush()
     expect(h_.listTasks).toHaveBeenCalledTimes(2) // detail -> list: exactly one more read
+  })
+})
+
+describe('TasksView title search across a route change — SAME component instance', () => {
+  function typeSearch(el: HTMLElement, text: string): void {
+    const input = el.querySelector('[data-testid="tasks-search-input"]') as HTMLInputElement
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+  }
+
+  it('text still waiting on the debounce reads nothing on the task page, and the list on the way back reads under it', async () => {
+    const el = await mountAt('/tasks')
+    expect(h_.listTasks).toHaveBeenCalledTimes(1)
+    typeSearch(el, 'alpha')
+    await flush()
+    await router!.push('/tasks/tsk_1')
+    await flush()
+    await new Promise((resolve) => setTimeout(resolve, TASK_SEARCH_DEBOUNCE_MS + 20))
+    await flush()
+    expect(h_.listTasks).toHaveBeenCalledTimes(1)
+
+    await router!.push('/tasks')
+    await flush()
+    expect(h_.listTasks).toHaveBeenCalledTimes(2)
+    expect(h_.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open', 'alpha')
+    expect((el.querySelector('[data-testid="tasks-search-input"]') as HTMLInputElement).value).toBe('alpha')
   })
 })
 
@@ -281,7 +366,7 @@ describe('TasksView list-generation guard — out-of-order resolution (P2-2)', (
 // `/tasks/:id` page the viewer navigated to before the response landed.
 describe('TasksView list row action — navigate to /tasks/:id while pending (list-page-token guard)', () => {
   it('completing t1 on the list, then navigating to /tasks/t2 before it resolves: a late ok notifies the badge but does not reload the abandoned list', async () => {
-    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't1', status: 'open' })] })
+    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't1', status: 'open', completion_mode: 'any' })] })
     h_.getTask.mockImplementation(async (id: string) =>
       ({ kind: 'ok', task: taskDetail({ id, title: `Title-${id}` }) }))
     const pendingComplete = deferred<{ kind: 'ok'; done: boolean }>()
@@ -305,7 +390,7 @@ describe('TasksView list row action — navigate to /tasks/:id while pending (li
   })
 
   it('reopening t2 on the list, then navigating to /tasks/t1 before it resolves: a late ok notifies the badge but does not reload the abandoned list', async () => {
-    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't2', status: 'done' })] })
+    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't2', status: 'done', completion_mode: 'any' })] })
     h_.getTask.mockImplementation(async (id: string) =>
       ({ kind: 'ok', task: taskDetail({ id, title: `Title-${id}` }) }))
     const pendingReopen = deferred<{ kind: 'ok' }>()
@@ -331,7 +416,7 @@ describe('TasksView list row action — navigate to /tasks/:id while pending (li
     ['error', { kind: 'error' as const, status: 500 }],
     ['org_missing', { kind: 'org_missing' as const }],
   ])('a PENDING %s from a list COMPLETE that settles AFTER navigating to /tasks/t2 shows NO banner/guidance on t2', async (_label, result) => {
-    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't1', status: 'open' })] })
+    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't1', status: 'open', completion_mode: 'any' })] })
     h_.getTask.mockImplementation(async (id: string) =>
       ({ kind: 'ok', task: taskDetail({ id, title: `Title-${id}` }) }))
     const pendingComplete = deferred<typeof result>()
@@ -356,7 +441,7 @@ describe('TasksView list row action — navigate to /tasks/:id while pending (li
     ['error', { kind: 'error' as const, status: 500 }],
     ['org_missing', { kind: 'org_missing' as const }],
   ])('a PENDING %s from a list REOPEN that settles AFTER navigating to /tasks/t2 shows NO banner/guidance on t2', async (_label, result) => {
-    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't2', status: 'done' })] })
+    h_.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't2', status: 'done', completion_mode: 'any' })] })
     h_.getTask.mockImplementation(async (id: string) =>
       ({ kind: 'ok', task: taskDetail({ id, title: `Title-${id}` }) }))
     const pendingReopen = deferred<typeof result>()
@@ -392,5 +477,47 @@ describe('TasksView list READ in flight when navigating to /tasks/:id', () => {
 
     expect(shown(el, 'tasks-view-org-missing')).toBeNull()
     expect(shown(el, 'tasks-detail-title')?.textContent).toBe('Title-t2')
+  })
+})
+
+// The notice a create shows while 已完成 hides the new task links to that task's page. Following the
+// link changes the route on the same component instance, and the notice must not come back when
+// the viewer returns to /tasks: by then the task may be completed and listed under 已完成.
+describe('TasksView hidden-by-filter create notice — its link and a route change', () => {
+  it('following the notice link opens the new task, and back on /tasks the notice is gone', async () => {
+    window.localStorage.setItem('metasheet.tasks.statusFilter', 'done')
+    h_.createTask.mockResolvedValueOnce({ kind: 'ok', id: 'n1' })
+    h_.getTask.mockImplementation(async (id: string) =>
+      ({ kind: 'ok', task: taskDetail({ id, title: `Title-${id}` }) }))
+    const el = await mountAt('/tasks')
+    expect(h_.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'done')
+
+    const input = shown(el, 'tasks-create-title') as HTMLInputElement
+    input.value = 'Fresh Task'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    ;(shown(el, 'tasks-create-form') as HTMLFormElement).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    expect(h_.createTask).toHaveBeenCalledTimes(1)
+    expect(shown(el, 'tasks-create-hidden-notice')).not.toBeNull()
+
+    const link = shown(el, 'tasks-create-hidden-open-task') as HTMLAnchorElement
+    expect(link.tagName).toBe('A')
+    expect(link.getAttribute('href')).toBe('/tasks/n1')
+    link.click()
+    // The link's navigation does not land within one flush in jsdom.
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await flush()
+    }
+    expect(router!.currentRoute.value.path).toBe('/tasks/n1')
+    expect(h_.getTask).toHaveBeenCalledWith('n1')
+    expect(shown(el, 'tasks-detail-title')?.textContent).toBe('Title-n1')
+
+    await router!.push('/tasks')
+    await flush()
+    expect(router!.currentRoute.value.path).toBe('/tasks')
+    expect(h_.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'done')
+    expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
   })
 })
