@@ -2996,6 +2996,484 @@ paths:
           description: unavailable
           $ref: '#/components/responses/ElearningError'
 
+  /api/elearning/admin/gradebook/courses:
+    get:
+      operationId: listElearningGradebookCourses
+      summary: List course versions with visible submitted attempts
+      description: |
+        Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+        Counts only submitted attempts in the actor's current organization and management scope.
+        When sharing is enabled, revocable lists only this owner's tables with existing
+        grants and no visible submissions. These entries permit revocation only.
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Course versions and scoped attempt counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningGradebookCourses'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/admin/gradebook/{courseVersionId}:
+    get:
+      operationId: getElearningGradebook
+      summary: Read submitted scores for one course version
+      description: |
+        Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+        Uses the current organization and management scope. More than 5000 matching attempts
+        returns 413 `too_many_rows` without a partial result.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: courseVersionId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      responses:
+        '200':
+          description: One row per visible attempt, newest submission first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningGradebookResult'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '413':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/admin/gradebook/{courseVersionId}/private-table:
+    post:
+      operationId: createElearningPrivateGradebookTable
+      summary: Create or reopen the actor's private gradebook table
+      description: |
+        Requires the assessment gates, `elearning:admin`, active membership and current
+        management scope. Repeating this request for the same organization, actor and course
+        version returns the same table identifier. The table stores its definition and
+        teacher-entered content. Scores come from the current source records.
+        There is no public sharing link or entry in the general multitable catalog.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: courseVersionId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      responses:
+        '200':
+          description: Newly created or existing private table reference.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningPrivateGradebookReference'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '413':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/admin/gradebook/private-tables/{tableId}:
+    get:
+      operationId: getElearningPrivateGradebookTable
+      summary: Read current scores in the owner's private table
+      description: |
+        Rechecks the assessment gates, `elearning:admin`, active membership, ownership and
+        management scope on each read. An unknown table or a table belonging to another
+        actor or organization returns 404, including for other administrators. Results
+        reflect the latest scores and are limited to 5000 attempts.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: tableId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      responses:
+        '200':
+          description: Current revision, private column definitions and visible attempts with cells keyed by column UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningPrivateGradebookResult'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '413':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+    patch:
+      operationId: patchElearningPrivateGradebookTable
+      summary: Edit one private gradebook column or cell
+      description: |
+        Requires the same capabilities, membership, ownership and scope as a read.
+        Source grades and formula results are read-only. Only text and number columns
+        accept cell edits for a currently visible attempt. Use null to clear a value.
+        Invalid requests return 400 invalid_input. A stale revision returns 409
+        revision_conflict. Invalid columns, duplicate names, invalid formulas, removing
+        a referenced column or exceeding 20 columns return 422 invalid_column.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: tableId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ElearningPrivateGradebookChange'
+      responses:
+        '200':
+          description: Updated private table with its new revision and recalculated cells.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningPrivateGradebookResult'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '409':
+          $ref: '#/components/responses/ElearningError'
+        '413':
+          $ref: '#/components/responses/ElearningError'
+        '422':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/admin/gradebook/private-tables/{tableId}/members:
+    get:
+      operationId: listElearningGradeTableMembers
+      summary: List collaborators on a teacher-owned grade table
+      description: |
+        Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+        Only the owner with `elearning:admin` in the current organization may inspect
+        grants. The revision is shared with edits to the same table.
+        Members may include a department attributable to this organization.
+        With no visible submissions the owner can still list and revoke grants.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: tableId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      responses:
+        '200':
+          description: Current grants without email addresses or grade data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningGradeTableMembers'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+    patch:
+      operationId: changeElearningGradeTableMember
+      summary: Grant, change or revoke one grade table membership
+      description: |
+        Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+        Only the owner with `elearning:admin` may manage access. Grant viewer or editor
+        to an active member of the same organization. Use revoke to remove access.
+        Access covers the current and future visible submissions for this version.
+        Stale revisions return 409 and invalid recipients return 422.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: tableId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ElearningGradeTableMemberChange'
+      responses:
+        '200':
+          description: Membership list and table revision after the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningGradeTableMembers'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '409':
+          $ref: '#/components/responses/ElearningError'
+        '422':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/grade-tables:
+    get:
+      operationId: listElearningSharedGradeTables
+      summary: List grade tables shared with the current member
+      description: |
+        Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+        Only includes invitations for the authenticated member in the current organization.
+        The owner must retain access to the grades.
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Accessible table references and granted roles without learner data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningSharedGradeTables'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/grade-tables/{tableId}:
+    get:
+      operationId: getElearningSharedGradeTable
+      summary: Read a grade table as an invited member
+      description: |
+        Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+        The authenticated member must hold a viewer or editor grant for this table.
+        Results follow the owner's authorized scope and include newly submitted attempts.
+        More than 5000 visible attempts returns 413 without a partial result.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: tableId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      responses:
+        '200':
+          description: Granted role, table revision and visible rows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningSharedGradeTable'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '413':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+    patch:
+      operationId: patchElearningSharedGradeCell
+      summary: Edit one custom cell as an invited editor
+      description: |
+        Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+        Editors may set or clear an existing text or number cell on a visible attempt.
+        Viewers cannot edit. Grades, formula results, column definitions and memberships
+        remain read-only for invitees. A stale table revision returns 409.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: tableId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ElearningSharedGradeCellChange'
+      responses:
+        '200':
+          description: Current editor role and updated table with recalculated results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningSharedGradeTable'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '409':
+          $ref: '#/components/responses/ElearningError'
+        '413':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/admin/gradebook/{courseVersionId}/export:
+    post:
+      operationId: exportElearningGradebook
+      summary: Download an audited gradebook workbook
+      description: |
+        Rechecks the assessment gates, `elearning:admin`, active membership and management scope.
+        The workbook contains up to 5000 submitted attempts and omits answers and grading comments.
+        Larger exports return 413 `too_many_rows`. The service retains no workbook.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: courseVersionId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+      responses:
+        '200':
+          description: XLSX attachment for the selected course version.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '413':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/admin/analytics/departments/{departmentId}/daily/{statsDate}/multitable:
+    post:
+      operationId: projectElearningDepartmentDailyStats
+      summary: Synchronize a department daily aggregate to the managed multitable
+      description: |
+        Requires enabled analytics and a global administrator with active membership in the
+        current organization. Reuses the existing daily projection and small-group suppression.
+        An unchanged daily aggregate is idempotent. No individual scores are projected.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: path
+          name: departmentId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+        - in: path
+          name: statsDate
+          required: true
+          schema: { type: string, format: date }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ElearningEmptyObject'
+      responses:
+        '200':
+          description: Projection status and destination identifiers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningDailyProjectionResult'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+        '503':
+          $ref: '#/components/responses/ElearningError'
+
+  /api/elearning/admin/analytics/export-availability:
+    get:
+      operationId: getElearningAnalyticsExportAvailability
+      summary: Report whether this deployment can store analytics exports
+      description: |
+        Same authentication, organization, RBAC, and exact feature gates as the export routes.
+        Lets the admin UI disable export creation up front instead of offering a button whose
+        task can only fail. Values-free: no storage provider, location, or configuration is
+        returned, only availability and a closed reason.
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Current export storage availability.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ElearningAnalyticsExportAvailability'
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+
   /api/elearning/admin/analytics/exports:
     post:
       operationId: createElearningAnalyticsExport
@@ -3007,7 +3485,9 @@ paths:
         command contains requestId, departmentId, periodStart, and periodEnd. An exact replay
         returns the original closed nine-field result; a different payload for the same
         requestId returns a values-free conflict. The export never contains individual answers,
-        traces, grades, or unsuppressed small-group values.
+        traces, grades, or unsuppressed small-group values. When this deployment has no export
+        storage the request is rejected with 409 `ANALYTICS_EXPORT_STORAGE_UNAVAILABLE` before
+        any export task is created.
       security: [ { bearerAuth: [] } ]
       requestBody:
         required: true

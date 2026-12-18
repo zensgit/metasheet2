@@ -118,7 +118,7 @@ function createMockPool(store: Store) {
       rows = [...rows].sort((a, b) => a.created_at.localeCompare(b.created_at))
       return { rows: rows.map((s) => projectSelected(sql, s as unknown as Record<string, unknown>, lacking)) }
     }
-    if (/FROM\s+meta_sheets\s+WHERE\s+deleted_at\s+IS\s+NULL\s+ORDER\s+BY\s+created_at/i.test(sql)) {
+    if (/FROM\s+meta_sheets\s+WHERE\s+deleted_at\s+IS\s+NULL\s+(ORDER BY created_at|AND base_id = ANY)/i.test(sql)) {
       const rows = store.sheets
         .filter((s) => s.deleted_at === null)
         .sort((a, b) => a.created_at.localeCompare(b.created_at))

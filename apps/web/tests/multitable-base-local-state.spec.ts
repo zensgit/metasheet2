@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import type { MetaBase } from '../src/multitable/types'
 import {
   decorateAndSortBases,
@@ -9,7 +9,37 @@ import {
 } from '../src/multitable/utils/base-local-state'
 
 const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
-const RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+// The browser-wide list this module used to keep. It is no longer read or written; it is deleted.
+const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+const RECENT_BASES_KEY_PREFIX = 'metasheet:multitable:recent-base-opens:v2:user:'
+const recentBasesKey = (userId: string): string => `${RECENT_BASES_KEY_PREFIX}${encodeURIComponent(userId)}`
+
+const b64url = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const fakeJwt = (claims: Record<string, unknown>): string => `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url(claims)}.sig`
+
+const USER_A = 'user-a-001'
+const USER_B = 'user-b-002'
+
+// The person is whoever's session token is in real browser storage, exactly as in the app (the id
+// comes from utils/shellRecentOpens.ts#readShellRecentUserId, which nothing here stubs).
+function signIn(userId: string, claim: 'userId' | 'sub' | 'id' = 'userId'): void {
+  localStorage.setItem('auth_token', fakeJwt({ [claim]: userId, email: `${userId}@example.test`, exp: 4102444800 }))
+}
+
+function signOut(): void {
+  localStorage.removeItem('auth_token')
+  localStorage.removeItem('jwt')
+  localStorage.removeItem('devToken')
+}
+
+function recentBaseKeys(storage: Storage): string[] {
+  const keys: string[] = []
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index)
+    if (key && key.startsWith('metasheet:multitable:recent-base-opens')) keys.push(key)
+  }
+  return keys.sort()
+}
 
 function createMemoryStorage() {
   const store = new Map<string, string>()
@@ -39,11 +69,16 @@ function base(id: string, name = id): MetaBase {
   return { id, name }
 }
 
+beforeEach(() => {
+  localStorage.clear()
+})
+
 describe('multitable base local state', () => {
   it('reads corrupted localStorage payloads defensively', () => {
+    signIn(USER_A)
     const storage = createMemoryStorage()
     storage.setItem(FAVORITE_BASES_KEY, '{bad')
-    storage.setItem(RECENT_BASES_KEY, JSON.stringify([{ baseId: 'base_a' }, null, 'bad']))
+    storage.setItem(recentBasesKey(USER_A), JSON.stringify([{ baseId: 'base_a' }, null, 'bad']))
 
     expect(readFavoriteBaseIds(storage)).toEqual([])
     expect(readRecentBaseOpens(storage)).toEqual([])
@@ -59,6 +94,7 @@ describe('multitable base local state', () => {
   })
 
   it('remembers recent opens with de-dupe and newest-first ordering', () => {
+    signIn(USER_A)
     const storage = createMemoryStorage()
 
     rememberRecentBaseOpen('base_a', storage)
@@ -95,3 +131,160 @@ describe('multitable base local state', () => {
   })
 })
 
+
+describe('recent base opens: one list per person', () => {
+  it('stores the opens under the signed-in person\'s own key, never the browser-wide one', () => {
+    signIn(USER_A)
+    rememberRecentBaseOpen('base_a')
+
+    expect(recentBaseKeys(localStorage)).toEqual([recentBasesKey(USER_A)])
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+    expect(JSON.parse(localStorage.getItem(recentBasesKey(USER_A)) as string)).toEqual([
+      { baseId: 'base_a', openedAt: expect.any(String) },
+    ])
+  })
+
+  it('never shows person A\'s opens to person B on the same browser, and keeps each list apart', () => {
+    signIn(USER_A)
+    rememberRecentBaseOpen('base_a1')
+    rememberRecentBaseOpen('base_a2')
+
+    signIn(USER_B)
+    expect(readRecentBaseOpens()).toEqual([])
+    expect(rememberRecentBaseOpen('base_b1').map((entry) => entry.baseId)).toEqual(['base_b1'])
+
+    signIn(USER_A)
+    expect(readRecentBaseOpens().map((entry) => entry.baseId)).toEqual(['base_a2', 'base_a1'])
+    signIn(USER_B)
+    expect(readRecentBaseOpens().map((entry) => entry.baseId)).toEqual(['base_b1'])
+  })
+
+  it('takes the person from the token subject (sub, then userId, then id), never the e-mail or the token', () => {
+    signIn('subject-7', 'sub')
+    rememberRecentBaseOpen('base_a')
+    expect(recentBaseKeys(localStorage)).toEqual([recentBasesKey('subject-7')])
+    const token = localStorage.getItem('auth_token') as string
+    for (const key of recentBaseKeys(localStorage)) {
+      expect(key).not.toContain('example.test')
+      expect(key).not.toContain(token)
+    }
+  })
+
+  it('encodes the id in the key, so an id cannot reach into another key', () => {
+    signIn('a:b/c')
+    rememberRecentBaseOpen('base_a')
+    expect(recentBaseKeys(localStorage)).toEqual([`${RECENT_BASES_KEY_PREFIX}a%3Ab%2Fc`])
+  })
+
+  it('records nothing and reads nothing when no person is known', () => {
+    signIn(USER_A)
+    rememberRecentBaseOpen('base_a')
+    signOut()
+
+    expect(readRecentBaseOpens()).toEqual([])
+    expect(rememberRecentBaseOpen('base_x')).toEqual([])
+    expect(recentBaseKeys(localStorage)).toEqual([recentBasesKey(USER_A)])
+    expect(JSON.parse(localStorage.getItem(recentBasesKey(USER_A)) as string).map((entry: { baseId: string }) => entry.baseId)).toEqual(['base_a'])
+
+    // A token with no subject is no person either.
+    localStorage.setItem('auth_token', fakeJwt({ email: 'nobody@example.test' }))
+    expect(rememberRecentBaseOpen('base_y')).toEqual([])
+    localStorage.setItem('auth_token', 'not-a-jwt')
+    expect(rememberRecentBaseOpen('base_z')).toEqual([])
+    expect(recentBaseKeys(localStorage)).toEqual([recentBasesKey(USER_A)])
+  })
+})
+
+describe('recent base opens: the browser-wide list is deleted, never imported', () => {
+  const LEGACY_ENTRIES = JSON.stringify([{ baseId: 'base_global', openedAt: '2026-11-30T00:00:00.000Z' }])
+
+  it('deletes it on the first read and does not show its entries to the signed-in person', () => {
+    localStorage.setItem(LEGACY_RECENT_BASES_KEY, LEGACY_ENTRIES)
+    signIn(USER_A)
+
+    expect(readRecentBaseOpens()).toEqual([])
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+  })
+
+  it('deletes it on the first open and does not fold its entries into the person\'s list', () => {
+    localStorage.setItem(LEGACY_RECENT_BASES_KEY, LEGACY_ENTRIES)
+    signIn(USER_A)
+
+    expect(rememberRecentBaseOpen('base_a').map((entry) => entry.baseId)).toEqual(['base_a'])
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+    expect(localStorage.getItem(recentBasesKey(USER_A))).not.toContain('base_global')
+  })
+
+  it('deletes it with nobody signed in too', () => {
+    localStorage.setItem(LEGACY_RECENT_BASES_KEY, LEGACY_ENTRIES)
+    signOut()
+
+    expect(readRecentBaseOpens()).toEqual([])
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+    expect(recentBaseKeys(localStorage)).toEqual([])
+  })
+})
+
+describe('recent base opens: ids only, bounded', () => {
+  it('reads and writes back only the base id and the time, whatever else an entry carries', () => {
+    signIn(USER_A)
+    localStorage.setItem(recentBasesKey(USER_A), JSON.stringify([
+      { baseId: 'base_old', openedAt: '2026-11-01T00:00:00.000Z', name: 'Payroll 2026', ownerEmail: 'x@example.test' },
+    ]))
+
+    expect(readRecentBaseOpens()).toEqual([{ baseId: 'base_old', openedAt: '2026-11-01T00:00:00.000Z' }])
+    rememberRecentBaseOpen('base_new')
+    const stored = JSON.parse(localStorage.getItem(recentBasesKey(USER_A)) as string) as Array<Record<string, unknown>>
+    for (const entry of stored) expect(Object.keys(entry).sort()).toEqual(['baseId', 'openedAt'])
+    expect(localStorage.getItem(recentBasesKey(USER_A))).not.toContain('Payroll')
+  })
+
+  it('drops entries with an empty, overlong or non-string id, or an unreadable time', () => {
+    signIn(USER_A)
+    localStorage.setItem(recentBasesKey(USER_A), JSON.stringify([
+      { baseId: 'base_ok', openedAt: '2026-11-01T00:00:00.000Z' },
+      { baseId: '', openedAt: '2026-11-02T00:00:00.000Z' },
+      { baseId: '   ', openedAt: '2026-11-02T00:00:00.000Z' },
+      { baseId: 'x'.repeat(201), openedAt: '2026-11-03T00:00:00.000Z' },
+      { baseId: 42, openedAt: '2026-11-04T00:00:00.000Z' },
+      { baseId: 'base_bad_time', openedAt: 'yesterday' },
+    ]))
+
+    expect(readRecentBaseOpens().map((entry) => entry.baseId)).toEqual(['base_ok'])
+    expect(rememberRecentBaseOpen('x'.repeat(201))).toEqual([])
+  })
+
+  it('reads back one entry per base, the newest', () => {
+    signIn(USER_A)
+    localStorage.setItem(recentBasesKey(USER_A), JSON.stringify([
+      { baseId: 'base_a', openedAt: '2026-11-01T00:00:00.000Z' },
+      { baseId: 'base_b', openedAt: '2026-11-02T00:00:00.000Z' },
+      { baseId: 'base_a', openedAt: '2026-11-03T00:00:00.000Z' },
+    ]))
+
+    expect(readRecentBaseOpens()).toEqual([
+      { baseId: 'base_a', openedAt: '2026-11-03T00:00:00.000Z' },
+      { baseId: 'base_b', openedAt: '2026-11-02T00:00:00.000Z' },
+    ])
+  })
+
+  it('keeps one entry per base (the newest) and at most twenty', () => {
+    signIn(USER_A)
+    const entries = Array.from({ length: 25 }, (_, index) => ({
+      baseId: `base_${index}`,
+      openedAt: new Date(Date.UTC(2026, 10, 1, index)).toISOString(),
+    }))
+    entries.push({ baseId: 'base_24', openedAt: '2026-01-01T00:00:00.000Z' })
+    localStorage.setItem(recentBasesKey(USER_A), JSON.stringify(entries))
+
+    const read = readRecentBaseOpens()
+    expect(read).toHaveLength(20)
+    expect(read[0]).toEqual({ baseId: 'base_24', openedAt: new Date(Date.UTC(2026, 10, 1, 24)).toISOString() })
+    expect(new Set(read.map((entry) => entry.baseId)).size).toBe(20)
+
+    rememberRecentBaseOpen('base_new')
+    const stored = JSON.parse(localStorage.getItem(recentBasesKey(USER_A)) as string) as Array<{ baseId: string }>
+    expect(stored).toHaveLength(20)
+    expect(stored[0]?.baseId).toBe('base_new')
+  })
+})

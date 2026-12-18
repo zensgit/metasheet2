@@ -30,6 +30,7 @@ const docsToCopy = [
   'docs/deployment/multitable-uat-signoff-template-20260323.md',
   'docs/deployment/multitable-customer-delivery-signoff-template-20260323.md',
   'docs/deployment/multitable-platform-rc-notes-20260404.md',
+  'docs/deployment/tasks-enablement.md',
 ]
 
 async function exists(filePath) {
@@ -108,6 +109,8 @@ async function main() {
   const deployEasyScript = path.join(releasePackageRoot, 'scripts/ops/multitable-onprem-deploy-easy.sh')
   const packageInstallScript = path.join(releasePackageRoot, 'scripts/ops/multitable-onprem-package-install.sh')
   const healthcheckScript = path.join(releasePackageRoot, 'scripts/ops/multitable-onprem-healthcheck.sh')
+  const networkSelfcheckBashScript = path.join(releasePackageRoot, 'scripts/ops/multitable-onprem-network-selfcheck.sh')
+  const networkSelfcheckPowerShellScript = path.join(releasePackageRoot, 'scripts/ops/multitable-onprem-network-selfcheck.ps1')
   const preflightScript = path.resolve('scripts/ops/multitable-onprem-preflight.sh')
   const repairHelperScript = path.resolve('scripts/ops/multitable-onprem-repair-helper.sh')
   const healthcheckService = path.join(releasePackageRoot, 'ops/systemd/metasheet-healthcheck.service.example')
@@ -234,6 +237,14 @@ async function main() {
       healthcheckScript,
       path.join(bundleRootTmp, 'ops', 'multitable-onprem-healthcheck.sh'),
     ),
+    networkSelfcheckBashScript: await copyFileIfExists(
+      networkSelfcheckBashScript,
+      path.join(bundleRootTmp, 'ops', 'multitable-onprem-network-selfcheck.sh'),
+    ),
+    networkSelfcheckPowerShellScript: await copyFileIfExists(
+      networkSelfcheckPowerShellScript,
+      path.join(bundleRootTmp, 'ops', 'multitable-onprem-network-selfcheck.ps1'),
+    ),
     preflightScript: await copyFileIfExists(
       preflightScript,
       path.join(bundleRootTmp, 'ops', 'multitable-onprem-preflight.sh'),
@@ -321,6 +332,8 @@ async function main() {
     `- \`ops/multitable-onprem-package-install.sh\`: ${copiedOperatorArtifacts.packageInstallScript ? 'present' : 'missing'}`,
     `- \`ops/multitable-onprem-deploy-easy.sh\`: ${copiedOperatorArtifacts.deployEasyScript ? 'present' : 'missing'}`,
     `- \`ops/multitable-onprem-healthcheck.sh\`: ${copiedOperatorArtifacts.healthcheckScript ? 'present' : 'missing'}`,
+    `- \`ops/multitable-onprem-network-selfcheck.sh\`: ${copiedOperatorArtifacts.networkSelfcheckBashScript ? 'present' : 'missing'}`,
+    `- \`ops/multitable-onprem-network-selfcheck.ps1\`: ${copiedOperatorArtifacts.networkSelfcheckPowerShellScript ? 'present' : 'missing'}`,
     `- \`ops/multitable-onprem-preflight.sh\`: ${copiedOperatorArtifacts.preflightScript ? 'present' : 'missing'}`,
     `- \`ops/multitable-onprem-repair-helper.sh\`: ${copiedOperatorArtifacts.repairHelperScript ? 'present' : 'missing'}`,
     '- `ops/multitable-onprem-package-install.env.example.sh`: present',
@@ -351,6 +364,8 @@ async function main() {
     '- Package installer helper: `ops/multitable-onprem-package-install.sh`',
     '- Deploy helper: `ops/multitable-onprem-deploy-easy.sh`',
     '- Healthcheck helper: `ops/multitable-onprem-healthcheck.sh`',
+    '- Network/gateway self-check (bash): `ops/multitable-onprem-network-selfcheck.sh`',
+    '- Network/gateway self-check (Windows PowerShell 5.1): `ops/multitable-onprem-network-selfcheck.ps1`',
     '- Preflight helper: `ops/multitable-onprem-preflight.sh`',
     '- Preflight repair helper: `ops/multitable-onprem-repair-helper.sh`',
     '- Preflight report outputs: `PREFLIGHT_REPORT_JSON`, `PREFLIGHT_REPORT_MD` from the preflight env template',
@@ -392,6 +407,12 @@ async function main() {
       deployEasyEnvTemplate: 'ops/multitable-onprem-deploy-easy.env.example.sh',
       healthcheckScript: copiedOperatorArtifacts.healthcheckScript
         ? 'ops/multitable-onprem-healthcheck.sh'
+        : null,
+      networkSelfcheckBashScript: copiedOperatorArtifacts.networkSelfcheckBashScript
+        ? 'ops/multitable-onprem-network-selfcheck.sh'
+        : null,
+      networkSelfcheckPowerShellScript: copiedOperatorArtifacts.networkSelfcheckPowerShellScript
+        ? 'ops/multitable-onprem-network-selfcheck.ps1'
         : null,
       healthcheckEnvTemplate: 'ops/multitable-onprem-healthcheck.env.example.sh',
       preflightScript: copiedOperatorArtifacts.preflightScript

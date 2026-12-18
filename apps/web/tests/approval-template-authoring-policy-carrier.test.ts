@@ -6,7 +6,9 @@ import {
   createEmptyTemplateDraft,
   draftFromTemplate,
   isTemplateDedupTierLocked,
+  isTemplateHandlerDedupLocked,
   templateDedupTierFromPolicy,
+  templateHandlerDedupFromPolicy,
 } from '../src/approvals/templateAuthoring'
 
 // L6-P1 (docs/development/approval-lock6-requester-global-policy-20260817.md §1) — the
@@ -95,6 +97,74 @@ describe('L6-P1 draftFromTemplate — hydrate reflects the PERSISTED allowRevoke
     const draft = createEmptyTemplateDraft()
     expect(draft.originalPolicy).toBeUndefined()
     expect(draft.allowRevoke).toBe(true)
+  })
+})
+
+describe('template handler deduplication policy', () => {
+  it('leaves legacy and new policies without an invented default', () => {
+    const original = { allowRevoke: false, revokeBeforeNodeKeys: ['approval_1'] }
+    const draft = draftFromTemplate(buildTemplate(original))
+    expect(draft.handlerDedup).toBe('none')
+    expect(buildPublishPolicy(draft)).toEqual(original)
+    expect(buildPublishPolicy(createEmptyTemplateDraft())).toEqual({ allowRevoke: true })
+    expect(original).toEqual({ allowRevoke: false, revokeBeforeNodeKeys: ['approval_1'] })
+  })
+
+  it.each(['none', 'adjacent', 'historical'] as const)('hydrates and preserves the explicit %s setting', (handlerDedup) => {
+    const policy = { allowRevoke: true, handlerDedup }
+    const draft = draftFromTemplate(buildTemplate(policy))
+    expect(draft.handlerDedup).toBe(handlerDedup)
+    expect(isTemplateHandlerDedupLocked(handlerDedup)).toBe(false)
+    expect(buildPublishPolicy(draft)).toEqual(policy)
+  })
+
+  it('publishes each chosen non-default setting and removes it when disabled', () => {
+    const draft = createEmptyTemplateDraft()
+    draft.handlerDedup = 'adjacent'
+    expect(buildPublishPolicy(draft)).toEqual({ allowRevoke: true, handlerDedup: 'adjacent' })
+    draft.handlerDedup = 'historical'
+    expect(buildPublishPolicy(draft)).toEqual({ allowRevoke: true, handlerDedup: 'historical' })
+    draft.handlerDedup = 'none'
+    expect(buildPublishPolicy(draft)).toEqual({ allowRevoke: true })
+  })
+
+  it('changes handler and approval settings independently and preserves other policy keys and node rules', () => {
+    const policy: RuntimePolicy = {
+      allowRevoke: true,
+      revokeBeforeNodeKeys: ['approval_1'],
+      handlerDedup: 'adjacent',
+      autoApproval: { dedupeHistoricalApprover: true, actorMode: 'system' },
+    }
+    const template = buildTemplate(policy)
+    template.approvalGraph = structuredClone(LINEAR_GRAPH)
+    template.approvalGraph.nodes[1]!.config = {
+      ...template.approvalGraph.nodes[1]!.config,
+      autoApprovalPolicy: { mergeWithRequester: true },
+    }
+    const original = structuredClone(template)
+    const draft = draftFromTemplate(template)
+    draft.handlerDedup = 'historical'
+    draft.allowRevoke = false
+    expect(buildPublishPolicy(draft)).toEqual({ ...policy, allowRevoke: false, handlerDedup: 'historical' })
+    draft.autoApprovalDedupTier = 'merge_adjacent'
+    expect(buildPublishPolicy(draft)).toEqual({
+      ...policy,
+      allowRevoke: false,
+      handlerDedup: 'historical',
+      autoApproval: { actorMode: 'system', mergeAdjacentApprover: true },
+    })
+    expect(template).toEqual(original)
+    expect(draft.steps[0]!.originalAutoApprovalPolicy).toEqual({ mergeWithRequester: true })
+  })
+
+  it.each(['future-mode', '', null, false, 1, { mode: 'future' }])('locks and preserves unknown persisted setting %j', (value) => {
+    const policy = { allowRevoke: true, handlerDedup: value } as unknown as RuntimePolicy
+    const draft = draftFromTemplate(buildTemplate(policy))
+    expect(isTemplateHandlerDedupLocked(value)).toBe(true)
+    expect(templateHandlerDedupFromPolicy(value)).toBe('none')
+    // The persisted value wins even if a stale UI updates the disabled draft projection.
+    draft.handlerDedup = 'historical'
+    expect(buildPublishPolicy(draft)).toEqual(policy)
   })
 })
 

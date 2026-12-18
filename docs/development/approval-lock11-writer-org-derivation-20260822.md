@@ -2021,3 +2021,30 @@ staging U1 probes moved outside the NOT_APPLIED short-circuit with pre-measureme
 catch-up; the (β) mechanical tripwire (migration-presence assertion in each writer suite; no armed
 auto-merge while #5103 is open); the evidence-workflow read-only gate (o2 precedent); W-4 scout/gate at
 max effort.
+
+
+## Erratum 2026-12-10 — G-L11-6 after on-behalf creates require an operation id (PR #7134)
+
+**Provenance.** PR #7134 makes an attendance request filed on behalf of another user (schedule dispatch,
+shift swap, business trip) carry an operation id in every org posture, legacy included; without one the create
+is answered 422 `W4C0_OPERATION_ID_REQUIRED`. With the operation id the create goes through the W-4 boundary's
+validated leg (for org keys inside the W-4 domain, i.e. `default` or a UUID), which requires the acting user and
+the subject to be active members of the org the request is filed in. A create filed for a subject whose only
+membership is another org is therefore refused. The owner accepted the changed expectation on 2026-12-10
+(「照推荐」, given after the executing session listed it with the recommendation "accept").
+
+**Amended gate (the row's cells stand; its fixture is now three cases; OD-L11-1 is unchanged).** G-L11-6 is three
+cases in `packages/core-backend/tests/integration/approval-org-writer-w4-s1.db.test.ts`:
+
+1. *the dispatch TARGET (subject) org is stamped — never the actor's own org* — the actor holds the dispatching
+   org and a second org, the subject holds only the dispatching org, and the dispatch carries an operation id;
+   the stamp is the subject's org, never the actor's second org. Keyed on the actor, the derivation would see
+   two orgs and refuse, so the row's mutation reds here.
+2. *refuses a dispatch filed for an employee whose only membership is another org* — the create is refused and
+   no row is written.
+3. *a dispatch the employee files for themselves stamps their own org — never the session org* — the employee
+   files for themselves without an operation id; their only membership is a fresh UUID org while the session's
+   tenant is `default`; the stamp is the employee's org.
+
+Requester-keying (OD-L11-1) still holds on W-4: case 1 witnesses that the keying user is the subject, and case 3
+is the constructible witness that the session org is never taken.

@@ -1,5 +1,7 @@
 'use strict'
 
+const { consumableMap } = require('./support/consumable-storage.cjs')
+
 // 「把系统表的英文表头改成中文」 — THROUGH THE REAL ROUTE TABLE (客户反馈 2026-09-24 #4a).
 //
 // The host primitive's own guarantees (compare-and-set in SQL, registry triple, config revision per
@@ -306,7 +308,7 @@ function mount(hostOptions = {}, { packs, sandboxAllowlist } = {}) {
       },
       multitable: { provisioning: host.provisioning, records: {} },
     },
-    storage: Object.assign(new Map(), { durable: true }),
+    storage: consumableMap(),
     config,
   }
   httpRoutes.registerIntegrationRoutes({
@@ -825,7 +827,6 @@ async function main() {
   console.log('stock-preparation-managed-table-relabel tests passed')
 }
 
-main().catch((error) => {
-  console.error(error)
-  process.exit(1)
-})
+// S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test
+// under the exit sentinel and the whole-suite timeout, so a check that hangs can never end this suite with exit 0.
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('stock-preparation-managed-table-relabel.test.cjs', main)

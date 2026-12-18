@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import { createServer } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { YIDA_PUSH_FLAGS, parseEnvText } from './metasheet-r88-test-package.mjs'
+
+const ops = path.dirname(fileURLToPath(import.meta.url))
+const start = 'attendance-onprem-start-pm2.ps1'
+const launcher = path.join(ops, 'multitable-onprem-deploy-launcher.ps1')
+const execute = promisify(execFile)
+
+function write(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, text)
+}
+
+// The simulated daemon merges --update-env, including any previously set flags.
+// It only records the synthetic fixture keys. No real PM2 daemon is contacted.
+const pm2 = `
+const fs = require('node:fs')
+const path = require('node:path')
+const state = process.env.FIXTURE_STATE
+const apps = fs.existsSync(state) ? JSON.parse(fs.readFileSync(state)) : []
+const cmd = process.argv[2]
+if (cmd === 'jlist') {
+  if (!fs.existsSync(state) && !process.argv.includes('--silent')) console.log('[PM2] PM2 Successfully daemonized')
+  console.log(JSON.stringify(apps))
+}
+else if (cmd === 'describe') process.exit(apps.length ? 0 : 1)
+else if (cmd === 'start' || cmd === 'restart') {
+  const root = process.cwd()
+  if (!process.argv.includes('--update-env')) process.exit(2)
+  const env = { ...apps[0]?.pm2_env.env }
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(INTEGRATION_YIDA_|DATABASE_URL$|METASHEET_ONPREM_ENV_FILE$|KEEP$)/.test(key)) env[key] = value
+  }
+  const pid = (apps[0]?.pid ?? 100) + 1
+  fs.writeFileSync(state, JSON.stringify([{ name: 'metasheet-backend', pid, pm_id: 0,
+    pm2_env: { status: 'online', pm_cwd: root, pm_exec_path: path.join(root, 'packages/core-backend/dist/src/index.js'),
+      restart_time: pid - 101, ...env, env } }]))
+} else if (cmd !== 'save') process.exit(3)
+`
+
+test('Windows bootstrap: fresh, rollback, re-plan, upgrade and explicit off use the selected file', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ms89-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const root = path.join(base, 'site')
+  const file = path.join(base, 'selected file.env')
+  const backup = path.join(root, 'output/yida-backup')
+  const state = path.join(base, 'pm2.json')
+  const runtime = () => JSON.parse(fs.readFileSync(state))[0].pm2_env.env
+  const other = path.join(root, 'docker/app.env')
+  const unselected = 'DATABASE_URL=other\n'
+  const original = '\uFEFFDATABASE_URL=fixture\r\n# preserved\nKEEP=yes\r\nINTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED=false\n'
+  write(other, unselected)
+  write(file, original)
+  const zip = path.join(base, 'test.zip')
+  const pkg = path.join(base, 'pkg')
+  write(path.join(pkg, 'pnpm-lock.yaml'), '')
+  write(path.join(pkg, 'package.json'), '{}')
+  write(path.join(pkg, 'PACKAGE-METADATA.json'), '{"pnpmVersion":"9.15.9","windowsYidaPush":true}')
+  write(path.join(pkg, 'ecosystem.config.cjs'), '')
+  write(path.join(pkg, 'packages/core-backend/dist/src/index.js'), '')
+  write(path.join(pkg, 'packages/core-backend/dist/src/db/migrate.js'), `
+if (process.env.DATABASE_URL !== 'fixture') process.exit(5)
+if (process.argv[2] === '--plan-upgrade') console.log('PACKAGE_MIGRATION_PLAN={"migrations":[]}')
+else if (process.argv[2] === '--ledger') console.log('MIGRATION_LEDGER_SHA256=' + 'a'.repeat(64))
+else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
+`)
+  fs.mkdirSync(path.join(pkg, 'scripts/ops'), { recursive: true })
+  for (const name of [start, 'multitable-onprem-apply-package.ps1', 'multitable-onprem-yida.mjs',
+    'metasheet-r88-test-package.mjs', 'web-dist-retain-assets.mjs']) {
+    fs.copyFileSync(path.join(ops, name), path.join(pkg, 'scripts/ops', name))
+  }
+  const bin = path.join(base, 'nodejs')
+  write(path.join(bin, 'pm2.cjs'), pm2)
+  write(path.join(bin, 'pm2.cmd'), '@"' + process.execPath + '" "%~dp0pm2.cjs" %*\r\n')
+  write(path.join(bin, 'corepack.cmd'), [
+    '@echo off',
+    'if "%~1"=="prepare" exit /b 0',
+    'if "%~2"=="--version" echo 9.15.9',
+    'if "%~2"=="install" mkdir node_modules\\.bin',
+    'if "%~2"=="install" copy "%~dp0pm2.*" node_modules\\.bin >nul',
+    'exit /b 0',
+  ].join('\r\n'))
+  const requests = []
+  const server = createServer((request, response) => {
+    requests.push([request.method, request.url])
+    response.end('{}')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const env = { ProgramFiles: base, APPDATA: base, USERPROFILE: base, PM2_HOME: path.join(base, 'pm2'),
+    SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT,
+    TEMP: base, TMP: base, PATH: [bin, path.dirname(process.execPath), path.join(process.env.SystemRoot, 'System32')].join(';'),
+    FIXTURE_STATE: state, FIXTURE_PKG: pkg, FIXTURE_ZIP: zip }
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const shell = (...args) => execute(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...args],
+    { cwd: base, windowsHide: true, timeout: 180000, env })
+  await shell('-Command', 'Add-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::CreateFromDirectory($env:FIXTURE_PKG,$env:FIXTURE_ZIP)')
+  const site = ['-RootDir', root, '-EnvFile', file]
+  const deploy = (plan, ...extra) => shell('-File', launcher, ...site, '-PackageArchive', zip, '-BackendPort',
+    String(server.address().port), '-StagingRoot', path.join(base, 'stage'), '-MigrationPlan', path.join(base, plan), ...extra)
+  const verify = value => {
+    const config = parseEnvText(fs.readFileSync(file, 'utf8'))
+    const running = runtime()
+    for (const key of YIDA_PUSH_FLAGS) {
+      assert.equal(config[key], value)
+      assert.equal(running[key], value)
+    }
+    assert.equal(running.KEEP, 'yes')
+    assert.equal(running.INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED, 'false')
+    assert.equal(running.METASHEET_ONPREM_ENV_FILE, file)
+    assert.equal(fs.readFileSync(other, 'utf8'), unselected)
+    assert.deepEqual(requests.splice(0), [['GET', '/health'], ['GET', '/api/plugins']])
+  }
+  await deploy('first', '-PlanMigrations')
+  assert.equal(fs.readFileSync(file, 'utf8'), original)
+  assert.equal(fs.existsSync(backup), false)
+  await deploy('first')
+  verify('true')
+  const [id] = fs.readdirSync(backup)
+  assert.equal(fs.readFileSync(path.join(backup, id, 'app.env'), 'utf8'), original)
+  const undo = (...args) => shell('-File', path.join(root, 'scripts/ops', start), ...site, '-RollbackYidaPush', id, ...args)
+  const enabled = fs.readFileSync(file, 'utf8')
+  assert.ok(enabled.startsWith(original))
+  const bound = fs.readFileSync(state, 'utf8')
+  const drift = JSON.parse(bound)
+  drift[0].pm2_env.env.METASHEET_ONPREM_ENV_FILE = other
+  drift[0].pm2_env.METASHEET_ONPREM_ENV_FILE = other
+  const changed = JSON.stringify(drift)
+  fs.writeFileSync(state, changed)
+  await assert.rejects(undo(), /PACKAGE_PM2_CONFIG_MISMATCH/)
+  assert.equal(fs.readFileSync(state, 'utf8'), changed)
+  assert.equal(fs.readFileSync(file, 'utf8'), enabled)
+  fs.writeFileSync(state, bound)
+  await undo('-DryRun')
+  assert.equal(fs.readFileSync(file, 'utf8'), enabled)
+  await undo()
+  assert.equal(fs.readFileSync(file, 'utf8'), original)
+  for (const key of YIDA_PUSH_FLAGS) assert.equal(runtime()[key], 'false')
+  await deploy('second', '-PlanMigrations')
+  assert.equal(fs.readFileSync(file, 'utf8'), original)
+  await deploy('second')
+  verify('true')
+  await deploy('third', '-PlanMigrations', '-NoYidaPush')
+  await deploy('third', '-NoYidaPush')
+  verify('false')
+  const disabled = fs.readFileSync(file, 'utf8')
+  await shell('-File', path.join(root, 'scripts/ops', start), ...site)
+  assert.equal(fs.readFileSync(file, 'utf8'), disabled)
+  for (const key of YIDA_PUSH_FLAGS) assert.equal(runtime()[key], 'false')
+})

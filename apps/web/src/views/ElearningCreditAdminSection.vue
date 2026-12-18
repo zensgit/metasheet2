@@ -76,7 +76,9 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
+import { randomUuid } from '../utils/uuid'
 import { ElearningApiError } from '../services/elearning'
 import ElearningTitleAdminSection from './ElearningTitleAdminSection.vue'
 import ElearningCertificateAdminSection from './ElearningCertificateAdminSection.vue'
@@ -98,6 +100,7 @@ const behaviors: ElearningCreditAutomaticBehavior[] = [
   'complete_map',
   'complete_offline',
 ]
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const behavior = ref<ElearningCreditAutomaticBehavior>('complete_course')
 const points = ref(1)
@@ -146,9 +149,7 @@ function behaviorLabel(value: ElearningCreditAutomaticBehavior): string {
 }
 
 function newRequestId(): string {
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : ''
+  return randomUuid()
 }
 
 function errorText(value: unknown): string {
@@ -163,8 +164,11 @@ function errorText(value: unknown): string {
 async function refresh(): Promise<void> {
   loading.value = true
   try {
-    rules.value = await listElearningCreditRules()
+    const updatedRules = await listElearningCreditRules(draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    rules.value = updatedRules
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = true
     status.value = errorText(value)
   } finally {
@@ -200,12 +204,16 @@ async function submit(): Promise<void> {
       points: points.value,
       dailyCap: cap,
       timeZone: timeZone.value.trim(),
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     attemptedPayload = ''
     requestId = ''
     status.value = text('Rule published.', '规则已发布。')
-    rules.value = await listElearningCreditRules()
+    const updatedRules = await listElearningCreditRules(draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    rules.value = updatedRules
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = true
     status.value = errorText(value)
   } finally {
@@ -248,7 +256,8 @@ async function submitAdjustment(): Promise<void> {
       userId: adjustUserId.value,
       points: adjustPoints.value,
       reason: adjustReason.value,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     adjustmentRequestId = ''
     attemptedAdjustmentPayload = ''
     adjustStatus.value = text(
@@ -256,6 +265,7 @@ async function submitAdjustment(): Promise<void> {
       `调整已保存，调整后余额：${result.balancePoints}。`,
     )
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     adjustError.value = true
     adjustStatus.value = adjustmentErrorText(value)
   } finally {

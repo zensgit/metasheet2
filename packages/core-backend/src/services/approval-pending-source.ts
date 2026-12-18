@@ -1,6 +1,6 @@
 /**
- * The approval domain's `PendingSource` registration (todo-center-design-lock §3/§3.0/§4) — the
- * ONLY source registered in the v1 first slice.
+ * The approval domain's `PendingSource` registration (todo-center-design-lock §3/§3.0/§4), one of
+ * the registered sources.
  *
  * Both `listPendingForUser` and `countPendingForUser` go through the SAME shared query
  * (`approval-pending-query.ts`) `/api/approvals/pending-count` was extracted from, so the todo
@@ -22,6 +22,7 @@ import {
 import type { PendingItem, PendingSource, PendingViewer } from './pending-source-registry'
 import { APPROVAL_CANCEL_ROUND_WORKFLOW_KEY } from '../attendance/w4c3b-central-approval-hooks'
 import type { Pool } from '../db/pg'
+import { loadAttendanceApprovalRequestIds } from './attendance-approval-request-links'
 
 export const APPROVAL_PENDING_SOURCE_NAME = 'approval'
 
@@ -95,6 +96,7 @@ const AGGREGATE_ALL_SOURCE_SYSTEMS = null
 
 export const approvalPendingSource: PendingSource = {
   name: APPROVAL_PENDING_SOURCE_NAME,
+  permission: 'approvals:read',
 
   async listPendingForUser(viewer: PendingViewer): Promise<PendingItem[]> {
     if (!pool) {
@@ -109,7 +111,9 @@ export const approvalPendingSource: PendingSource = {
       pool,
       rows.filter((row) => row.workflowKey === APPROVAL_CANCEL_ROUND_WORKFLOW_KEY).map((row) => row.id),
     )
+    const attendanceRequestIds = await loadAttendanceApprovalRequestIds(pool, rows)
     return rows.map((row) => {
+      const attendanceRequestId = attendanceRequestIds.get(row.id)
       const instance: DecidableInstanceRow = {
         id: row.id,
         status: row.status,
@@ -128,7 +132,9 @@ export const approvalPendingSource: PendingSource = {
         source: APPROVAL_PENDING_SOURCE_NAME,
         id: row.id,
         title: approvalItemTitle(row),
-        href: cancelRoundHrefs.get(row.id) ?? approvalItemHref(row.id),
+        href: attendanceRequestId
+          ? attendanceRequestHref(attendanceRequestId)
+          : cancelRoundHrefs.get(row.id) ?? approvalItemHref(row.id),
         updatedAt: row.updatedAt,
         actionable,
         workflowKey: row.workflowKey,

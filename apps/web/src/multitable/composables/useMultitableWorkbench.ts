@@ -58,6 +58,7 @@ export function useMultitableWorkbench(opts?: {
   initialSheetId?: string
   initialViewId?: string
   client?: MultitableApiClient
+  captureSession?: () => () => boolean
 }) {
   const client = opts?.client ?? multitableClient
   const { isZh } = useLocale()
@@ -69,11 +70,17 @@ export function useMultitableWorkbench(opts?: {
   // Slice 3: view ids the server reports as having a personal override for this actor (from /context).
   // Drives the FE "My view" toggle's initial state so it reflects the persisted server row, not local guesswork.
   const personalOverrideViewIds = ref<string[]>([])
+  const businessAssistantFollowUpViewId = ref<string | null>(null)
 
   const activeBaseId = ref(opts?.initialBaseId ?? '')
   const activeSheetId = ref(opts?.initialSheetId ?? '')
   const activeViewId = ref(opts?.initialViewId ?? '')
   const capabilities = ref<MetaCapabilities>({ ...EMPTY_CAPABILITIES })
+  // 备料分批拉取第一期 step 3 (review round 1, fix 3): WHICH sheet `capabilities` was resolved for. `selectSheet`
+  // switches `activeSheetId` at once while `capabilities` keeps the previous sheet's until `/context` lands; a
+  // consumer that must not act on another sheet's capabilities (the grid-export closure gate) compares the two.
+  // null until the first context is applied.
+  const capabilitiesSheetId = ref<string | null>(null)
   const capabilityOrigin = ref<MetaCapabilityOrigin | null>(null)
   const fieldPermissions = ref<Record<string, MetaFieldPermission>>({})
   const viewPermissions = ref<Record<string, MetaViewPermission>>({})
@@ -81,13 +88,15 @@ export function useMultitableWorkbench(opts?: {
   const error = ref<string | null>(null)
   const suppressedSheetMetaReloads = new Set<string>()
   let contextLoadGeneration = 0
+  let pendingBaseSwitchGeneration: number | undefined
 
   // A newer load or a user selection owns the context, even if an older request finishes last.
   function currentContextRequest(generation = contextLoadGeneration): () => boolean {
+    const isCurrentSession = opts?.captureSession?.()
     const baseId = activeBaseId.value
     const sheetId = activeSheetId.value
     const viewId = activeViewId.value
-    return () => generation === contextLoadGeneration
+    return () => isCurrentSession?.() !== false && generation === contextLoadGeneration
       && baseId === activeBaseId.value && sheetId === activeSheetId.value && viewId === activeViewId.value
   }
   // #5743: the meta payload last APPLIED by loadSheetMeta, plus a fingerprint of the state that
@@ -157,6 +166,7 @@ export function useMultitableWorkbench(opts?: {
       fieldPermissions: toRaw(fieldPermissions.value),
       viewPermissions: toRaw(viewPermissions.value),
       personalOverrideViewIds: toRaw(personalOverrideViewIds.value),
+      businessAssistantFollowUpViewId: businessAssistantFollowUpViewId.value,
     })
   }
 
@@ -172,6 +182,8 @@ export function useMultitableWorkbench(opts?: {
     fields: MetaField[]
     views: MetaView[]
     capabilities: MetaCapabilities
+    capabilitiesSheetId: string | null
+    businessAssistantFollowUpViewId: string | null
     capabilityOrigin: MetaCapabilityOrigin | null
     fieldPermissions: Record<string, MetaFieldPermission>
     viewPermissions: Record<string, MetaViewPermission>
@@ -186,6 +198,8 @@ export function useMultitableWorkbench(opts?: {
       fields: [...fields.value],
       views: [...views.value],
       capabilities: { ...capabilities.value },
+      capabilitiesSheetId: capabilitiesSheetId.value,
+      businessAssistantFollowUpViewId: businessAssistantFollowUpViewId.value,
       capabilityOrigin: capabilityOrigin.value ? { ...capabilityOrigin.value } : null,
       fieldPermissions: { ...fieldPermissions.value },
       viewPermissions: { ...viewPermissions.value },
@@ -203,6 +217,8 @@ export function useMultitableWorkbench(opts?: {
     fields.value = [...snapshot.fields]
     views.value = [...snapshot.views]
     capabilities.value = { ...snapshot.capabilities }
+    capabilitiesSheetId.value = snapshot.capabilitiesSheetId
+    businessAssistantFollowUpViewId.value = snapshot.businessAssistantFollowUpViewId
     capabilityOrigin.value = snapshot.capabilityOrigin ? { ...snapshot.capabilityOrigin } : null
     fieldPermissions.value = { ...snapshot.fieldPermissions }
     viewPermissions.value = { ...snapshot.viewPermissions }
@@ -219,12 +235,14 @@ export function useMultitableWorkbench(opts?: {
       fieldPermissions?: Record<string, MetaFieldPermission>
       viewPermissions?: Record<string, MetaViewPermission>
       personalOverrideViewIds?: string[]
+      businessAssistantFollowUpViewId?: string
     },
     preferredViewId?: string | null,
   ) {
     sheets.value = filterVisibleSheets(ctx.sheets ?? sheets.value)
     views.value = ctx.views ?? []
     personalOverrideViewIds.value = ctx.personalOverrideViewIds ?? []
+    businessAssistantFollowUpViewId.value = ctx.businessAssistantFollowUpViewId ?? null
     capabilities.value = ctx.capabilities ?? { ...EMPTY_CAPABILITIES }
     capabilityOrigin.value = ctx.capabilityOrigin ?? null
     fieldPermissions.value = ctx.fieldPermissions ?? {}
@@ -245,6 +263,8 @@ export function useMultitableWorkbench(opts?: {
     } else if (!views.value.find((view) => view.id === activeViewId.value)) {
       activeViewId.value = views.value[0]?.id ?? ''
     }
+    // The capabilities just applied belong to the sheet this context resolved to.
+    capabilitiesSheetId.value = activeSheetId.value || null
     noteContextApplication()
   }
 
@@ -316,6 +336,7 @@ export function useMultitableWorkbench(opts?: {
         fieldPermissions: ctx?.fieldPermissions ?? null,
         viewPermissions: ctx?.viewPermissions ?? null,
         personalOverrideViewIds: ctx?.personalOverrideViewIds ?? null,
+        businessAssistantFollowUpViewId: ctx?.businessAssistantFollowUpViewId ?? null,
       })
       if (
         lastAppliedSheetMeta
@@ -363,6 +384,7 @@ export function useMultitableWorkbench(opts?: {
         : visibleSheets.find((sheet) => sheet.id === activeSheetId.value)?.id ?? visibleSheets[0]?.id ?? ''
       const fData = sheetId ? await client.listFields(sheetId) : { fields: [] }
       if (!isCurrent()) return false
+      activeBaseId.value = baseId
       syncContextState(ctx, opts?.viewId)
       fields.value = fData.fields ?? []
       return true
@@ -383,16 +405,24 @@ export function useMultitableWorkbench(opts?: {
       (!requestedSheetId || requestedSheetId === activeSheetId.value) &&
       (!requestedViewId || requestedViewId === activeViewId.value)
     ) {
+      // The visible base remains active until a switch commits. Selecting it again
+      // supersedes a pending switch without cancelling a refresh of the current sheet.
+      if (pendingBaseSwitchGeneration === contextLoadGeneration) {
+        contextLoadGeneration += 1
+        loading.value = false
+      }
       return true
     }
     const snapshot = snapshotState()
-    activeBaseId.value = baseId
     const pending = loadBaseContext(baseId, {
       sheetId: requestedSheetId || undefined,
       viewId: requestedViewId || undefined,
     })
-    const isCurrent = currentContextRequest()
+    const generation = contextLoadGeneration
+    pendingBaseSwitchGeneration = generation
+    const isCurrent = currentContextRequest(generation)
     const ok = await pending
+    if (pendingBaseSwitchGeneration === generation) pendingBaseSwitchGeneration = undefined
     if (ok) return true
     if (!isCurrent()) return false
     const failureMessage = error.value
@@ -424,6 +454,7 @@ export function useMultitableWorkbench(opts?: {
       return true
     }
 
+    const isCurrentSession = opts?.captureSession?.()
     const inFlight: { applied: { baseId: string; sheetId: string; viewId: string } | null } = { applied: null }
     inFlightExternalSyncs.add(inFlight)
     let ok = false
@@ -432,7 +463,7 @@ export function useMultitableWorkbench(opts?: {
     } finally {
       inFlightExternalSyncs.delete(inFlight)
     }
-    if (!ok) return false
+    if (!ok || isCurrentSession?.() === false) return false
     const applied = inFlight.applied
     // Memoize only THIS sync's own result, and only while it is still the state on screen. A null
     // `applied` means nothing was loaded (a guard in runExternalContextSync already recognised the
@@ -543,10 +574,12 @@ export function useMultitableWorkbench(opts?: {
     activeSheetId,
     activeViewId,
     capabilities,
+    capabilitiesSheetId,
     capabilityOrigin,
     fieldPermissions,
     viewPermissions,
     personalOverrideViewIds,
+    businessAssistantFollowUpViewId,
     activeView,
     loading,
     error,

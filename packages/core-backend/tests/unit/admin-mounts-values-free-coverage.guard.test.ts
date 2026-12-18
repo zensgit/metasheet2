@@ -3,8 +3,8 @@
  * below with a reason, a date, an echo claim the scanner re-checks (h), and a follow-up.
  *
  * WHY. tests/unit/admin-tree-5xx-values-free.test.ts keeps caught-error text out of 5xx bodies only in the files it
- * reaches: the tree it DISCOVERS from routes/admin-routes.ts (mounted at /api/admin) and routes/admin-users.ts, scanned
- * BY NAME because index.ts mounts it path-less. The /api/admin/directory family, /api/admin/canary and the path-less
+ * reaches: the tree it DISCOVERS from routes/admin-routes.ts (mounted at /api/admin) and, scanned BY NAME because
+ * index.ts mounts them path-less, routes/admin-users.ts and routes/admin-role-members.ts. The /api/admin/directory family, /api/admin/canary and the path-less
  * routes/permissions.ts (/api/admin/permission-templates) were reached by no scan, and nothing would have flagged the
  * next router mounted under /api/admin (docs/development/autonomous-run-20260928-29-integration-outcome.md §12,
  * '挂在 /api/admin 下的根级路由'). This guard enumerates the mounts and makes each one an explicit decision.
@@ -62,7 +62,7 @@ const ADMIN = '/api/admin'
 const ADMIN_LITERAL = /^\/api\/admin(?=\/|$)/i
 
 /** Routers whose 5xx branches an existing values-free scanner covers — each one backed by check (d). */
-const SCANNED: readonly string[] = ['admin-routes.ts', 'admin-users.ts']
+const SCANNED: readonly string[] = ['admin-routes.ts', 'admin-users.ts', 'admin-role-members.ts', 'admin-notification-verifications.ts', 'org-profile.ts']
 
 /** `echo` is what the scanner must find in the file today (h): 'none' = zero offenders, 'known' = at least one (a recorded gap). */
 interface AllowlistEntry { reason: string; since: string; followUp: string; echo: 'none' | 'known' }
@@ -74,26 +74,33 @@ const FIXED_500S = 'each jsonError with a literal sentence, the error text going
 
 /** Mounted under /api/admin but not scanned: why, since when, what the scanner finds today, and what closes it. */
 const ALLOWLIST: Readonly<Record<string, AllowlistEntry>> = {
-  'admin-directory.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Since #6163 S6 (2026-10-09) every 5xx body is a fixed sentence and the status comes from the error type: sendDirectoryFailure answers DirectoryValidationError 400 / DirectoryNotFoundError 404 / DirectoryConflictError 409 and anything else 500 with the route's literal fallback, logging the text; the lease / freeze 409s and the deprovision coded refusals use literal statuses. The scanner finds no echo (h), down from 33 offenders. Five literal-400 sites still surface provider, transport and database-driver text to the admin (pre-existing; the follow-up is typed or fixed sentences there) (DINGTALK_WORK_NOTIFICATION_TEST_FAILED, DINGTALK_WORK_NOTIFICATION_SAVE_FAILED, APPROVAL_CARD_SECRET_GENERATE_FAILED, APPROVAL_CARD_CONFIG_SAVE_FAILED, DIRECTORY_TEST_FAILED): 4xx, outside the scanner's scope.` },
+  'admin-directory.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Since #6163 S6 (2026-10-09) every 5xx body is a fixed sentence and the status comes from the error type: sendDirectoryFailure answers DirectoryValidationError 400 / DirectoryNotFoundError 404 / DirectoryConflictError 409 and anything else 500 with the route's literal fallback, logging the text; the lease / freeze 409s and the deprovision coded refusals use literal statuses. The scanner finds no echo (h), down from 33 offenders. Since R-41 (2026-10-10) the five literal-400 sites that used to surface provider, transport and database-driver text (DINGTALK_WORK_NOTIFICATION_TEST_FAILED, DINGTALK_WORK_NOTIFICATION_SAVE_FAILED, APPROVAL_CARD_SECRET_GENERATE_FAILED, APPROVAL_CARD_CONFIG_SAVE_FAILED, DIRECTORY_TEST_FAILED) answer through sendDirectoryConfigFailure: a typed developer sentence, the route's fixed sentence plus DingTalk's numeric errcode / HTTP status, or the fixed sentence alone; 4xx is outside the scanner's scope, so the runtime probes in admin-directory-5xx-values-free.test.ts pin them.` },
   'admin-directory-local.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Its one 500 (handleLocalDirectoryError) sends the fixed fallbackMessage and logs the text; 4xx carry typed, developer-authored messages; the scanner finds no echo (h).` },
   'admin-directory-department-bindings.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Three 500s, ${FIXED_500S}` },
   'admin-directory-routing-policy.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Three 500s, ${FIXED_500S}` },
   'admin-directory-org-transfers.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Its one 500 (handleOrgTransferError) sends the fixed fallbackMessage and logs fixed metadata only; 4xx carry typed messages; the scanner finds no echo (h).` },
+  'admin-directory-capabilities.ts': { since: '2026-11-06', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Display route and administrator write route (the write since 2026-11-20). Each handler has one 500, the fixed sentence DIRECTORY_CAPABILITIES_INTERNAL, and its log line carries the error class and SQLSTATE only; the two 503s (DIRECTORY_CAPABILITIES_SCHEMA_UNAVAILABLE, DIRECTORY_CAPABILITIES_BUSY) are literal constants chosen from a typed service result, never from the caught error; the scanner finds no echo (h).` },
+  'admin-realtime-diagnostics.ts': { since: '2026-11-21', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} One read-only display route; it has no 5xx branch of its own and answers reason codes, counters and timestamps only; the scanner finds no echo (h).` },
   'canary-routes.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} 6 fixed-status 5xx branches with literal bodies; the scanner finds no echo (h).` },
-  'permissions.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Mounted path-less; defines /api/admin/permission-templates and …/apply. 12 fixed-status 5xx branches with literal bodies; the scanner finds no echo (h).` },
+  'permissions.ts': { since: SINCE, echo: 'known', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Mounted path-less; the scanner treats the dynamic 404/409 status of AccessGraphUserUnavailableError as a possible 5xx. Pin that sole site and its status choices separately.` },
 }
 
 /** Today's in-scope mounts, `<path> -> <file under src/routes/>`, pinned so an extraction regression cannot pass (e). */
 const EXPECTED_IN_SCOPE: readonly string[] = [
-  '/api/admin -> admin-routes.ts', 'root -> admin-users.ts', 'root -> permissions.ts', '/api/admin/canary -> canary-routes.ts',
+  '/api/admin -> admin-routes.ts', 'root -> admin-users.ts', 'root -> admin-role-members.ts', 'root -> org-profile.ts', 'root -> permissions.ts', '/api/admin/canary -> canary-routes.ts',
   '/api/admin/directory -> admin-directory.ts', '/api/admin/directory/local -> admin-directory-local.ts',
   '/api/admin/directory/org-transfers -> admin-directory-org-transfers.ts',
   '/api/admin/directory/department-bindings -> admin-directory-department-bindings.ts',
   '/api/admin/directory/routing-policy -> admin-directory-routing-policy.ts',
+  '/api/admin/directory/integration-capabilities -> admin-directory-capabilities.ts',
+  '/api/admin/realtime -> admin-realtime-diagnostics.ts',
+  '/api/admin/directory -> admin-notification-verifications.ts',
 ]
 
 /** Where index.ts hands `this.app` to something else (g): the HTTP server, metrics, and the API gateway (which mounts its own router at '/api'). */
-const APP_HANDOFFS: readonly string[] = ['createServer', 'installMetrics', 'new APIGateway']
+// `withApiJsonNotFound` (#6867) only wraps the server listener with the `/api` JSON 404 fallback; it
+// mounts no route, so it cannot widen what the /api/admin scan has to see.
+const APP_HANDOFFS: readonly string[] = ['withApiJsonNotFound', 'installMetrics', 'new APIGateway']
 
 // ── extraction: pure functions of (index.ts text, src reader), shared by the real and the synthetic checks ──
 
@@ -486,6 +493,7 @@ describe('every /api/admin mount in src/index.ts is covered by a values-free 5xx
     expect(targets.unconsumed.filter((file) => SCANNED.includes(file))).toEqual([])
     expect(targets.roots).toContain('admin-routes.ts') // the discovery root
     expect(targets.byName).toContain('admin-users.ts') // the ADMIN_USERS constant
+    expect(targets.byName).toContain('admin-role-members.ts')
   })
   it('(e) extraction is not vacuous: the pinned in-scope mounts are all found on the real index.ts', () => {
     const found = keysOf(realScan())
@@ -509,6 +517,14 @@ describe('every /api/admin mount in src/index.ts is covered by a values-free 5xx
       return { file, echo: e.echo, offenders, holds: e.echo === 'none' ? offenders === 0 : offenders > 0 }
     })
     expect(checked.filter((c) => !c.holds)).toEqual([])
+  })
+  it('permissions has only the bounded 404/409 dynamic-status echo', () => {
+    const source = readSrcFile('routes/permissions.ts')!
+    const offenders = scanResponseErrorEcho('permissions.ts', source).offenders
+    expect(offenders).toHaveLength(1)
+    expect(offenders[0].text).toContain("res.status(error.code === 'NOT_FOUND' ? 404 : 409).json({ error: error.message, code: error.code })")
+    const mutated = source.replace("error.code === 'NOT_FOUND' ? 404 : 409", '500')
+    expect(scanResponseErrorEcho('permissions.ts', mutated).offenders[0].text).not.toEqual(offenders[0].text)
   })
   it('every ALLOWLIST entry carries a reason, an ISO date and a follow-up', () => {
     for (const [file, e] of Object.entries(ALLOWLIST)) {

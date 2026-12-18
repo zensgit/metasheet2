@@ -1,9 +1,24 @@
 // Form-share manager chrome string table (T3C-2b).
 //
-// Scope: MetaFormShareManager.vue. User/group names, subtitles, public token
+// Scope: MetaFormShareManager.vue and PublicMultitableFormView.vue. User/group names, subtitles, public token
 // values, backend error messages, and persisted access-mode values stay raw.
 
 export type MetaFormShareLabelKey =
+  | 'public.multitableForm'
+  | 'public.submissionReceived'
+  | 'public.submitAnotherResponse'
+  | 'public.missingToken'
+  | 'public.loadFailed'
+  | 'public.submitFailed'
+  | 'public.loadingForm'
+  | 'public.redirectingToDingTalk'
+  | 'public.loadingSecureAccess'
+  | 'public.anonymousSubmit'
+  | 'public.responseSaved'
+  | 'public.responseUpdated'
+  | 'public.responseSubmitted'
+  | 'public.recordId'
+  | 'public.missingMultitableRouteParams'
   | 'title'
   | 'state.loading'
   | 'toggle.enabled'
@@ -62,6 +77,7 @@ export type MetaFormShareLabelKey =
   | 'link.label'
   | 'link.copy'
   | 'link.copied'
+  | 'link.copyFailed'
   | 'link.regenerate'
   | 'link.preview'
   | 'expiry.label'
@@ -77,6 +93,21 @@ export type MetaFormShareLabelKey =
   | 'error.clearExpiry'
 
 const LABELS: Record<MetaFormShareLabelKey, { en: string; zh: string }> = {
+  'public.multitableForm': { en: 'Public multitable form', zh: '多维表格公开表单' },
+  'public.submissionReceived': { en: 'Submission received', zh: '已收到提交' },
+  'public.submitAnotherResponse': { en: 'Submit another response', zh: '再提交一份' },
+  'public.missingToken': { en: 'Missing public token', zh: '缺少公开表单访问凭证' },
+  'public.loadFailed': { en: 'Failed to load public form', zh: '公开表单加载失败' },
+  'public.submitFailed': { en: 'Failed to submit public form', zh: '公开表单提交失败' },
+  'public.loadingForm': { en: 'Loading form…', zh: '正在加载表单…' },
+  'public.redirectingToDingTalk': { en: 'Redirecting to DingTalk sign-in…', zh: '正在跳转至钉钉登录…' },
+  'public.loadingSecureAccess': { en: 'Loading secure form access...', zh: '正在检查表单访问权限…' },
+  'public.anonymousSubmit': { en: 'Submit this form anonymously.', zh: '匿名提交此表单。' },
+  'public.responseSaved': { en: 'Your response has been saved.', zh: '您的回复已保存。' },
+  'public.responseUpdated': { en: 'Your response has been updated successfully.', zh: '您的回复已成功更新。' },
+  'public.responseSubmitted': { en: 'Your response has been submitted successfully.', zh: '您的回复已成功提交。' },
+  'public.recordId': { en: 'Record ID', zh: '记录 ID' },
+  'public.missingMultitableRouteParams': { en: 'Missing multitable route params', zh: '缺少多维表格页面参数' },
   title: { en: 'Public Form Sharing', zh: '公开表单分享' },
   'state.loading': { en: 'Loading share settings...', zh: '正在加载分享设置...' },
   'toggle.enabled': { en: 'Sharing enabled', zh: '分享已启用' },
@@ -170,6 +201,7 @@ const LABELS: Record<MetaFormShareLabelKey, { en: string; zh: string }> = {
   'link.label': { en: 'Public link', zh: '公开链接' },
   'link.copy': { en: 'Copy', zh: '复制' },
   'link.copied': { en: 'Copied!', zh: '已复制！' },
+  'link.copyFailed': { en: 'Copy failed: select it manually', zh: '复制失败，请手动选择复制' },
   'link.regenerate': { en: 'Regenerate token', zh: '重新生成令牌' },
   'link.preview': { en: 'Preview', zh: '预览' },
   'expiry.label': { en: 'Expiry', zh: '过期时间' },

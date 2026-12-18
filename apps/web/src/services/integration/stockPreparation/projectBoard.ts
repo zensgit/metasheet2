@@ -38,6 +38,8 @@ export interface StockPreparationFillTarget {
 
 /** The frozen board projection. Mirrors STOCK_PREPARATION_PROJECT_BOARD_KEYS server-side. */
 export interface StockPreparationProjectBoard {
+  /** Client capability from the authorized board response header. */
+  assistantEnabled?: boolean
   tenantId: string
   /**
    * Internal MetaSheet handle. Kept in state, never rendered. NULL when this project has rows but no
@@ -90,6 +92,18 @@ export interface StockPreparationProjectBoard {
   fillTarget: StockPreparationFillTarget | null
   directoryReady: boolean
   ledgerReady: boolean
+  /**
+   * 备料分批拉取第一期 step 4 PR-5's stanza — the project's derived refresh state (values-free). UNTYPED at the
+   * boundary on purpose: read ONLY through `parseStockPrepRefreshStanza` (refreshState.ts), which answers `null`
+   * when the key is absent (an older backend) and the `unreadable` stanza for anything malformed.
+   */
+  refresh?: unknown
+  /**
+   * 批次标识 BI-3 (R-65): the board's pull-batch stanza (`readPullBatchBoardStanza`, BI-1b), present ONLY while the switch
+   * `STOCK_PREP_PULL_BATCH_ENABLED` is exactly 'true'. UNTYPED at the boundary on purpose: read ONLY through
+   * `parseStockPrepPullBatchBoardStanza` (pullBatch.ts), which answers `null` when the key is absent (C6: nothing renders).
+   */
+  pullBatch?: unknown
 }
 
 /**
@@ -139,11 +153,16 @@ const BOARD_BASE = '/api/integration/stock-preparation'
  */
 export async function readStockPreparationProjectBoard(
   scope: IntegrationScope & { projectNo: string },
+  options?: Pick<RequestInit, 'cache'>,
 ): Promise<StockPreparationProjectBoard> {
   const query = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   const path = `${BOARD_BASE}/projects/${encodeURIComponent(scope.projectNo)}/board${query}`
-  const response = await apiFetch(path)
-  return parseStockPreparationConfirmResponse<StockPreparationProjectBoard>(response)
+  const response = await apiFetch(path, options)
+  const board = await parseStockPreparationConfirmResponse<StockPreparationProjectBoard>(response)
+  if (board && response.headers?.get('X-Stock-Prep-Board-Assistant') === '1') {
+    return { ...board, assistantEnabled: true }
+  }
+  return board
 }
 
 /**

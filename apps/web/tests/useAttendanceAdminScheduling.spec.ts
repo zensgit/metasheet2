@@ -147,7 +147,7 @@ describe('useAttendanceAdminScheduling', () => {
     scheduling.shiftForm.name = 'Ops Shift'
     scheduling.shiftForm.workStartTime = '08:30'
     scheduling.shiftForm.workEndTime = '17:30'
-    scheduling.shiftForm.workingDays = '7,8'
+    scheduling.shiftForm.workingDays = '   '
 
     await scheduling.saveShift()
 

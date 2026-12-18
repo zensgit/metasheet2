@@ -61,6 +61,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { ElearningApiError } from '../services/elearning'
 import {
@@ -75,6 +76,7 @@ interface NavigationDraft {
   href: string
 }
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const requestIds = createElearningPortalRequestIdTracker()
 const siteName = ref('')
@@ -119,7 +121,8 @@ async function load(): Promise<void> {
   error.value = false
   status.value = ''
   try {
-    const current = await getElearningPortalSettings()
+    const current = await getElearningPortalSettings(draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     siteName.value = current.siteName ?? ''
     tagline.value = current.tagline ?? ''
     bannerUrl.value = current.bannerUrl ?? ''
@@ -129,6 +132,7 @@ async function load(): Promise<void> {
       href: item.href,
     }))
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = true
     status.value = errorText(value)
   } finally {
@@ -154,7 +158,8 @@ async function submit(): Promise<void> {
     const result = await publishElearningPortalSettings({
       requestId: requestIds.forPublish(draft),
       ...draft,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     siteName.value = result.siteName ?? ''
     tagline.value = result.tagline ?? ''
     bannerUrl.value = result.bannerUrl ?? ''
@@ -167,6 +172,7 @@ async function submit(): Promise<void> {
       ? text('These settings were already published.', '该门户设置此前已发布。')
       : text(`Portal settings v${result.version} published.`, `门户设置 v${result.version} 已发布。`)
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = true
     status.value = errorText(value)
   } finally {

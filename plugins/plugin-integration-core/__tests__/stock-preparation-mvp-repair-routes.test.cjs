@@ -1,5 +1,7 @@
 'use strict'
 
+const { consumableMap } = require('./support/consumable-storage.cjs')
+
 // MVP 快照表补列动词挂路由 — THROUGH THE REAL ROUTE TABLE (#5721 终审, 规格 R).
 //
 // The unit suite (stock-preparation-mvp-provisioning.test.cjs, cases (a)-(i)) proves the verb
@@ -284,7 +286,7 @@ function mount(hostOptions = {}) {
         records: records.api,
       },
     },
-    storage: Object.assign(new Map(), { durable: true }),
+    storage: consumableMap(),
     config: {},
   }
   const logLines = []
@@ -613,7 +615,6 @@ async function main() {
   console.log('stock-preparation-mvp-repair-routes tests passed')
 }
 
-main().catch((error) => {
-  console.error(error)
-  process.exit(1)
-})
+// S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test
+// under the exit sentinel and the whole-suite timeout, so a check that hangs can never end this suite with exit 0.
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('stock-preparation-mvp-repair-routes.test.cjs', main)

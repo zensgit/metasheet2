@@ -136,6 +136,13 @@ function mountGrid(
 function gridEl(root: HTMLElement): HTMLElement {
   return root.querySelector('.meta-grid') as HTMLElement
 }
+// jsdom has no ClipboardEvent constructor; a plain cancelable `paste` Event carrying a clipboardData stub
+// is what the grid's paste listener reads.
+function pasteEventWithText(text: string): Event {
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: { getData: (type: string) => (type === 'text/plain' ? text : '') } })
+  return event
+}
 function cellAt(root: HTMLElement, rowIndex: number, colIndex: number): HTMLElement {
   const rows = root.querySelectorAll('tbody tr.meta-grid__row')
   return rows[rowIndex]!.querySelectorAll('.meta-grid__cell')[colIndex] as HTMLElement
@@ -360,6 +367,24 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       await flushUi()
 
       expect(editorInput(root)!.value).toBe('synced-value') // switched to the live Y.Text — not stuck on the pre-activation snapshot
+    })
+
+    it.each([
+      { mode: 'private', disableCollaboration: true, expectedValue: 'a', expectedCalls: 0 },
+      { mode: 'shared', disableCollaboration: false, expectedValue: 'Row 0', expectedCalls: 1 },
+    ])('flag ON: $mode title cells use the correct seed and editor binding', async ({ disableCollaboration, expectedValue, expectedCalls }) => {
+      vi.stubEnv('VITE_ENABLE_YJS_COLLAB', 'true')
+      const captureRealtimeOwner = vi.fn(() => () => true)
+      const root = mountGrid(makeRows(), vi.fn(), { disableCollaboration, captureRealtimeOwner })
+      await flushUi()
+
+      cellAt(root, 0, 0).click()
+      gridEl(root).dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(editorInput(root)?.value).toBe(expectedValue)
+      expect(captureRealtimeOwner).toHaveBeenCalledTimes(expectedCalls)
+      expect(useYjsCellBindingMock).toHaveBeenCalledTimes(expectedCalls)
     })
 
     it('grouped-mode regression guard (flag ON): the SAME string column, grouped, still seeds normally — grouped rows never wire recordId, so this stays ineligible even with the flag on', async () => {
@@ -905,11 +930,16 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       checkbox.dispatchEvent(pasteEvt)
       const copyEvt = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true })
       checkbox.dispatchEvent(copyEvt)
+      // Keyboard paste is read from the native paste event (onGridPaste), which bubbles from the
+      // checkbox to the grid root: the same target gate must leave it alone.
+      const nativePaste = pasteEventWithText('pasted text')
+      checkbox.dispatchEvent(nativePaste)
       await flushUi()
 
       expect(pasteEvt.defaultPrevented).toBe(false)
       expect(copyEvt.defaultPrevented).toBe(false)
-      expect(patchSpy).not.toHaveBeenCalled() // pasteFocusedCell never ran (would patch-cell on a resolved clipboard read)
+      expect(nativePaste.defaultPrevented).toBe(false)
+      expect(patchSpy).not.toHaveBeenCalled() // pasteFocusedCell never ran (it would patch-cell with the event's text)
     })
 
     it('P3-3 positive control: the identical Ctrl+V on the grid root itself (correct target) IS intercepted', async () => {
@@ -918,13 +948,20 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       await flushUi()
 
       cellAt(root, 0, 0).click()
+      gridEl(root).focus() // a real click on a cell focuses the grid root
       await flushUi()
 
+      // The Ctrl+V keydown itself is NOT preventDefault-ed (the browser must still fire its paste
+      // event); the paste event on the grid root is the one intercepted and written.
       const evt = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, cancelable: true })
       gridEl(root).dispatchEvent(evt)
+      const nativePaste = pasteEventWithText('pasted text')
+      gridEl(root).dispatchEvent(nativePaste)
       await flushUi()
 
-      expect(evt.defaultPrevented).toBe(true) // pasteFocusedCell's own preventDefault, unconditional on the target gate passing
+      expect(evt.defaultPrevented).toBe(false)
+      expect(nativePaste.defaultPrevented).toBe(true) // onGridPaste's preventDefault, once the target gate passes
+      expect(patchSpy).toHaveBeenCalledWith('r0', 'title', 'pasted text', 1)
     })
 
     it('P3-4 guard 2: ArrowDown on the row-select checkbox does not move the grid\'s own focus row', async () => {

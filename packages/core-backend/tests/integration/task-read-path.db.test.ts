@@ -8,11 +8,12 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { completeTask, countPending, createTask, listPending, listTasks } from '../../src/services/task-records'
+import { completeTask, countPending, createTask, listPending, listTasksPage } from '../../src/services/task-records'
 import { tasksRouter } from '../../src/routes/tasks'
 import { isOverdueOrToday, resolveViewerTimeZone } from '../../src/tasks/task-dates'
 import { taskMatchesView, type TaskView } from '../../src/tasks/task-access'
 import { orgMemberSeeds } from '../helpers/task-m4-fixtures'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 if (process.env.EXPECT_DB !== '1') {
   throw new Error('task-read-path.db.test.ts requires EXPECT_DB=1')
@@ -71,7 +72,7 @@ describe('tasks read path', () => {
     await seedPastDue(created.id)
     await completeTask({ orgId, actorId: me, taskId: created.id })
 
-    const assigned = await listTasks({ orgId, actorId: me, view: 'assigned' })
+    const { items: assigned } = await listTasksPage({ orgId, actorId: me, view: 'assigned' })
     expect(assigned.map((row) => row.id)).toContain(created.id)
     const pending = await listPending({ orgId, actorId: me, viewerTz: null })
     expect(pending.map((row) => row.id)).not.toContain(created.id)
@@ -272,7 +273,7 @@ describe('gate 19 view grid', () => {
         assigneeIds: assignees,
         followerIds: [...(meInFollowers ? [me] : []), ...(suffix === 'of' ? [`usrF_${stamp}`] : [])],
       }, me, view)
-      const rows = await listTasks({ orgId, actorId: me, view })
+      const { items: rows } = await listTasksPage({ orgId, actorId: me, view })
       expect(rows.map((row) => row.id).includes(created.id)).toBe(expectRow)
   })
 })
@@ -394,11 +395,18 @@ describe('gate 19 probes', () => {
       await seedPastDue(created.id)
       const server = tasksApp()
       const assigned = await request(server).get('/api/tasks').query({ view: 'assigned' }).set('Authorization', `Bearer ${actor.bearer}`)
+      const detail = await request(server).get(`/api/tasks/${created.id}`).set('Authorization', `Bearer ${actor.bearer}`)
       const pending = await request(server).get('/api/tasks/pending').set('Authorization', `Bearer ${actor.bearer}`)
       const count = await request(server).get('/api/tasks/pending-count').set('Authorization', `Bearer ${actor.bearer}`)
       expect(assigned.status).toBe(200)
+      expect(detail.status).toBe(200)
       expect(pending.status).toBe(200)
       expect(count.status).toBe(200)
+      assertTaskResponse('GET', '/api/tasks', assigned.status, assigned.body)
+      assertTaskResponse('GET', '/api/tasks/{id}', detail.status, detail.body)
+      assertTaskResponse('GET', '/api/tasks/pending', pending.status, pending.body)
+      assertTaskResponse('GET', '/api/tasks/pending-count', count.status, count.body)
+      expect(detail.body.id).toBe(created.id)
       expect((assigned.body.items as { id: string }[]).map((row) => row.id)).toContain(created.id)
       expect((pending.body.items as { id: string }[]).map((row) => row.id)).toContain(created.id)
       expect(count.body).toEqual({ count: 1 })

@@ -98,7 +98,7 @@ describe('ElearningTitleAdminSection', () => {
     expect(h.publishTitles).toHaveBeenCalledWith({
       requestId: REQUEST_A,
       titles: [{ id: 'starter', name: 'Starter', threshold: 0 }],
-    })
+    }, expect.any(Function))
     expect(view.textContent).toContain('Titles published')
   })
 
@@ -135,7 +135,7 @@ describe('ElearningTitleAdminSection', () => {
     expect(h.publishTitles).toHaveBeenCalledWith({
       requestId: REQUEST_A,
       titles: [],
-    })
+    }, expect.any(Function))
     const status = q('elearning-title-status').textContent ?? ''
     expect(status).toContain('request ID')
     expect(status).not.toContain(REQUEST_A)

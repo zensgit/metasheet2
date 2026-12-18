@@ -1,3 +1,4 @@
+import { readAttendanceWorkingDays } from './attendanceWorkingDays'
 import { reactive, ref, type Ref } from 'vue'
 import { apiFetch as defaultApiFetch } from '../../utils/api'
 
@@ -152,13 +153,6 @@ function parseShiftSequenceInput(value: string): string[] {
     .filter(Boolean)
 }
 
-function parseWorkingDaysInput(value: string): number[] {
-  return value
-    .split(',')
-    .map(item => Number(item.trim()))
-    .filter(item => Number.isInteger(item) && item >= 0 && item <= 6)
-}
-
 function extractErrorMessage(error: unknown, fallbackMessage: string): string {
   return error instanceof Error && error.message ? error.message : fallbackMessage
 }
@@ -175,14 +169,6 @@ function requireNonNegativeInteger(value: unknown, message: string): number {
     throw new Error(message)
   }
   return numeric
-}
-
-function validateWorkingDaysInput(value: string, tr: Translate): number[] {
-  const workingDays = parseWorkingDaysInput(value)
-  if (workingDays.length === 0) {
-    throw new Error(tr('At least one working day is required', '至少需要一个工作日'))
-  }
-  return workingDays
 }
 
 function validateDateRangeInput(
@@ -351,10 +337,10 @@ export function useAttendanceAdminScheduling({
         orgId: getOrgId(),
       }
       const endpoint = isEditing
-        ? `/api/attendance/rotation-rules/${rotationRuleEditingId.value}`
+        ? `/api/attendance/rotation-rules/${rotationRuleEditingId.value}/update`
         : '/api/attendance/rotation-rules'
       const response = await apiFetch(endpoint, {
-        method: isEditing ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       })
       if (response.status === 403) {
@@ -464,10 +450,10 @@ export function useAttendanceAdminScheduling({
         orgId: getOrgId(),
       }
       const endpoint = isEditing
-        ? `/api/attendance/rotation-assignments/${rotationAssignmentEditingId.value}`
+        ? `/api/attendance/rotation-assignments/${rotationAssignmentEditingId.value}/update`
         : '/api/attendance/rotation-assignments'
       const response = await apiFetch(endpoint, {
-        method: isEditing ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       })
       if (response.status === 403) {
@@ -583,6 +569,8 @@ export function useAttendanceAdminScheduling({
           '未启用跨夜时，下班时间必须晚于上班时间',
         ))
       }
+      const workingDays = readAttendanceWorkingDays(shiftForm.workingDays, tr)
+      if (!workingDays.length) throw new Error(tr('At least one working day is required', '至少需要一个工作日'))
       const payload = {
         name,
         timezone: shiftForm.timezone.trim(),
@@ -601,14 +589,14 @@ export function useAttendanceAdminScheduling({
           shiftForm.roundingMinutes,
           tr('Rounding minutes must be a non-negative integer', '取整分钟必须是非负整数'),
         ),
-        workingDays: validateWorkingDaysInput(shiftForm.workingDays, tr),
+        workingDays,
         orgId: getOrgId(),
       }
       const endpoint = isEditing
-        ? `/api/attendance/shifts/${shiftEditingId.value}`
+        ? `/api/attendance/shifts/${shiftEditingId.value}/update`
         : '/api/attendance/shifts'
       const response = await apiFetch(endpoint, {
-        method: isEditing ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       })
       if (response.status === 403) {
@@ -714,10 +702,10 @@ export function useAttendanceAdminScheduling({
         orgId: getOrgId(),
       }
       const endpoint = isEditing
-        ? `/api/attendance/assignments/${assignmentEditingId.value}`
+        ? `/api/attendance/assignments/${assignmentEditingId.value}/update`
         : '/api/attendance/assignments'
       const response = await apiFetch(endpoint, {
-        method: isEditing ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       })
       if (response.status === 403) {
@@ -822,10 +810,10 @@ export function useAttendanceAdminScheduling({
         orgId: getOrgId(),
       }
       const endpoint = isEditing
-        ? `/api/attendance/holidays/${holidayEditingId.value}`
+        ? `/api/attendance/holidays/${holidayEditingId.value}/update`
         : '/api/attendance/holidays'
       const response = await apiFetch(endpoint, {
-        method: isEditing ? 'PUT' : 'POST',
+        method: 'POST',
         body: JSON.stringify(payload),
       })
       if (response.status === 403) {

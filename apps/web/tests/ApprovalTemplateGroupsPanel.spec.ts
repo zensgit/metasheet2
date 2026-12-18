@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, provide, ref, type App as VueApp } from 'vue'
 import { useAuth } from '../src/composables/useAuth'
@@ -32,6 +33,7 @@ function group(id: string, orgId: string, name: string, archivedAt: string | nul
 describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)', () => {
   let app: VueApp<Element> | null = null
   let container: HTMLDivElement | null = null
+  const panel = ref<{ loadGroups: () => Promise<void> } | null>(null)
 
   beforeEach(() => {
     localStorage.clear()
@@ -43,14 +45,15 @@ describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)',
     if (container) container.remove()
     app = null
     container = null
+    vi.unstubAllGlobals()
   })
 
-  function mount() {
+  function mount(onChanged?: () => void) {
     container = document.createElement('div')
     document.body.appendChild(container)
     app = createApp({
       setup() {
-        return () => h(ApprovalTemplateGroupsPanel, { tr })
+        return () => h(ApprovalTemplateGroupsPanel, { tr, ref: panel, onChanged })
       },
     })
     app.mount(container)
@@ -86,23 +89,25 @@ describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)',
 
   it('a 403 SESSION_ORG_REQUIRED on create shows the switcher; selecting an org retries the SAME create and gets 201', async () => {
     useAuth().setToken(jwt('org-a'))
-    let createAttempts = 0
-    mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+    const names: string[] = []
+    let finishSwitch!: (response: ReturnType<typeof jsonResponse>) => void
+    mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         return jsonResponse(200, EMPTY_LIST)
       }
       if (path === '/api/approval-template-groups' && init?.method === 'POST') {
-        createAttempts += 1
-        if (createAttempts === 1) {
+        const { name } = JSON.parse(init.body!)
+        names.push(name)
+        if (names.length === 1) {
           return jsonResponse(403, { error: { code: 'SESSION_ORG_REQUIRED', message: 'An authenticated session organization is required' } })
         }
-        return jsonResponse(201, { group: group('atg_2', 'org-b', 'Ops') })
+        return jsonResponse(201, { group: group('atg_2', 'org-b', name) })
       }
       if (path === '/api/auth/session-orgs') {
         return jsonResponse(200, { success: true, data: { orgs: ['org-a', 'org-b'], currentOrgId: null } })
       }
       if (path === '/api/auth/session-org' && init?.method === 'POST') {
-        return jsonResponse(200, { success: true, data: { currentOrgId: 'org-b', token: jwt('org-b') } })
+        return new Promise(resolve => { finishSwitch = resolve })
       }
       throw new Error(`unexpected call: ${path} ${init?.method}`)
     })
@@ -123,14 +128,131 @@ describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)',
     expect(el.querySelector('[data-testid="session-org-switcher"]')).not.toBeNull()
     expect(el.textContent).not.toContain('Ops')
 
+    // The standalone picker retries the draft as edited by the time the user chooses a target.
+    input.value = 'Ops revised'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
     const select = el.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await settle(6)
+    await vi.waitFor(() => expect(finishSwitch).toBeTypeOf('function'))
+    expect(input.disabled).toBe(true)
+    expect(form.querySelector('button')!.disabled).toBe(true)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await settle()
+    expect(names).toEqual(['Ops'])
+    finishSwitch(jsonResponse(200, { success: true, data: { currentOrgId: 'org-b', token: jwt('org-b') } }))
+    await vi.waitFor(() => expect(el.textContent).toContain('Ops'))
 
-    expect(createAttempts).toBe(2)
+    expect(names).toEqual(['Ops', 'Ops revised'])
+    expect(input.disabled).toBe(false)
     expect(el.querySelector('[data-testid="session-org-switcher"]')).toBeNull()
-    expect(el.textContent).toContain('Ops')
+    expect(el.textContent).toContain('Ops revised')
+  })
+
+  it.each([401, 403])('keeps the current group panel and session usable when the previous create returns HTTP %i', async status => {
+    const { apiFetch } = await vi.importActual<typeof import('../src/utils/api')>('../src/utils/api')
+    mocks.apiFetch.mockImplementation(apiFetch)
+    const tokenA = jwt('org-a')
+    const tokenB = jwt('org-b')
+    useAuth().setToken(tokenA)
+    let finishA!: (reply: Response) => void
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+      status, headers: { 'Content-Type': 'application/json' },
+    })
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+      expect(path).toMatch(/\/api\/approval-template-groups$/)
+      const bearer = new Headers(init.headers).get('authorization')
+      const org = bearer === `Bearer ${tokenA}` ? 'org-a' : 'org-b'
+      if (org === 'org-b') expect(bearer).toBe(`Bearer ${tokenB}`)
+      if (init.method !== 'POST') return reply({ groups: [group(org, org, org + ' visible')] })
+      if (org === 'org-a') return new Promise<Response>(resolve => { finishA = resolve })
+      const { name } = JSON.parse(String(init.body))
+      return reply({ group: group('new', org, name) }, 201)
+    }))
+    const originalLocation = window.location
+    const replace = vi.fn()
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...originalLocation, replace } })
+    try {
+      const changed = vi.fn()
+      const el = mount(changed)
+      await vi.waitFor(() => expect(el.textContent).toContain('org-a visible'))
+      const field = el.querySelector<HTMLInputElement>('[data-testid="approval-template-groups-create-input"]')!
+      const create = el.querySelector<HTMLButtonElement>('[data-testid="approval-template-groups-create-button"]')!
+      field.value = 'Old draft'
+      field.dispatchEvent(new Event('input'))
+      await nextTick()
+      create.click()
+      await vi.waitFor(() => expect(finishA).toBeTypeOf('function'))
+      const submitted = mocks.apiFetch.mock.results.at(-1)!.value as Promise<Response>
+      useAuth().setToken(tokenB)
+      await settle()
+      await panel.value!.loadGroups()
+      field.value = 'Current draft'
+      field.dispatchEvent(new Event('input'))
+      // The real client has a redirect debounce. Drain its timer so each case exercises it independently.
+      vi.useFakeTimers()
+      try {
+        finishA(reply({ error: { code: status === 403 ? 'PASSWORD_CHANGE_REQUIRED' : 'UNAUTHORIZED' } }, status))
+        await submitted.catch(() => undefined)
+      } finally {
+        vi.runOnlyPendingTimers()
+        vi.useRealTimers()
+      }
+      await settle()
+      expect(localStorage.getItem('auth_token')).toBe(tokenB)
+      expect(replace).not.toHaveBeenCalled()
+      expect(field.value).toBe('Current draft')
+      expect(el.textContent).toContain('org-b visible')
+      expect(el.querySelector('[role="alert"]')).toBeNull()
+      expect(changed).not.toHaveBeenCalled()
+      create.click()
+      await vi.waitFor(() => expect(el.textContent).toContain('Current draft'))
+      expect(changed).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+    }
+  })
+
+  it.each(['external switch', 'unmount'])('does not replay the standalone blocked draft after an intervening %s', async end => {
+    useAuth().setToken(jwt('org-a'))
+    let finishSwitch: ((response: ReturnType<typeof jsonResponse>) => void) | undefined
+    let createCalls = 0
+    mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path === '/api/approval-template-groups' && !init?.method) return jsonResponse(200, EMPTY_LIST)
+      if (path === '/api/approval-template-groups' && init?.method === 'POST') {
+        createCalls++
+        return jsonResponse(403, { error: { code: 'SESSION_ORG_REQUIRED' } })
+      }
+      if (path === '/api/auth/session-orgs') return jsonResponse(200, { success: true, data: { orgs: ['org-b'], currentOrgId: null } })
+      if (path === '/api/auth/session-org') return new Promise(resolve => { finishSwitch = resolve })
+      throw new Error('Unexpected test request')
+    })
+    const el = mount()
+    await settle()
+    const input = el.querySelector<HTMLInputElement>('[data-testid="approval-template-groups-create-input"]')!
+    input.value = 'Previous draft'
+    input.dispatchEvent(new Event('input'))
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await settle()
+    const select = el.querySelector<HTMLSelectElement>('select[name="sessionOrgId"]')!
+    select.value = 'org-b'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(finishSwitch).toBeTypeOf('function'))
+    if (end === 'unmount') {
+      app!.unmount()
+      app = null
+    } else {
+      useAuth().setToken(jwt('org-c'))
+      await settle()
+      expect(input.value).toBe('')
+      input.value = 'Current draft'
+      input.dispatchEvent(new Event('input'))
+    }
+    finishSwitch!(jsonResponse(200, { success: true, data: { currentOrgId: 'org-b', token: jwt('org-b') } }))
+    await settle()
+    expect(createCalls).toBe(1)
+    if (end === 'external switch') expect(input.value).toBe('Current draft')
   })
 
   it('a 403 SESSION_ORG_REQUIRED on the initial mount-time list load shows the switcher; selecting an org retries the SAME list load', async () => {
@@ -142,7 +264,7 @@ describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)',
     useAuth().setToken(jwt('org-a'))
     let listAttempts = 0
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         listAttempts += 1
         if (listAttempts === 1) {
           return jsonResponse(403, { error: { code: 'SESSION_ORG_REQUIRED', message: 'An authenticated session organization is required' } })
@@ -168,7 +290,7 @@ describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)',
     const select = el.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await settle(6)
+    await vi.waitFor(() => expect(el.textContent).toContain('Legal'))
 
     expect(listAttempts).toBe(2)
     expect(el.querySelector('[data-testid="session-org-switcher"]')).toBeNull()
@@ -253,7 +375,7 @@ describe('ApprovalTemplateGroupsPanel — daily-ops fixes (P2-1 / P2-2 / P2-4)',
 
   it('P2-2: a GROUP_NAME_UNSUPPORTED create failure renders product copy, never the internal-jargon server string', async () => {
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) return jsonResponse(200, EMPTY_LIST)
+      if (path === '/api/approval-template-groups' && !init?.method) return jsonResponse(200, EMPTY_LIST)
       if (path === '/api/approval-template-groups' && init?.method === 'POST') {
         return jsonResponse(400, {
           error: {
@@ -293,7 +415,7 @@ describe('ApprovalTemplateGroupsPanel — daily-ops fixes (P2-1 / P2-2 / P2-4)',
 
   it('P2-4 rename: submitting a new name PATCHes the group and updates it in place', async () => {
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         return jsonResponse(200, { groups: [group('atg_1', 'org-a', 'Finance')] })
       }
       if (path === '/api/approval-template-groups/atg_1' && init?.method === 'PATCH') {
@@ -343,7 +465,7 @@ describe('ApprovalTemplateGroupsPanel — daily-ops fixes (P2-1 / P2-2 / P2-4)',
   it('P2-4 archive/unarchive: a confirmed archive POSTs /archive and flips the group to archived; unarchive POSTs /unarchive and flips it back', async () => {
     let archived = false
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         return jsonResponse(200, { groups: [group('atg_1', 'org-a', 'Finance', archived ? '2026-09-20T00:00:00.000Z' : null)] })
       }
       if (path === '/api/approval-template-groups/atg_1/archive' && init?.method === 'POST') {
@@ -376,7 +498,7 @@ describe('ApprovalTemplateGroupsPanel — daily-ops fixes (P2-1 / P2-2 / P2-4)',
 
   it('P2-4: archive/rename/unarchive each emit "changed" so the sections view re-reads', async () => {
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         return jsonResponse(200, { groups: [group('atg_1', 'org-a', 'Finance')] })
       }
       if (path === '/api/approval-template-groups/atg_1/archive' && init?.method === 'POST') {
@@ -413,7 +535,7 @@ describe('ApprovalTemplateGroupsPanel — daily-ops fixes (P2-1 / P2-2 / P2-4)',
     let archived = false
     let listCalls = 0
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         listCalls += 1
         // The server's own ordering: active rows first, archived rows last.
         return jsonResponse(200, {
@@ -471,7 +593,7 @@ describe('ApprovalTemplateGroupsPanel — daily-ops fixes (P2-1 / P2-2 / P2-4)',
     let unarchived = false
     let listCalls = 0
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         listCalls += 1
         return jsonResponse(200, {
           groups: unarchived
@@ -551,7 +673,7 @@ describe('ApprovalTemplateGroupsPanel — hosted session-org entry (P1-A)', () =
   it('reports the 403 to the host, draws no switcher, adds no second session-org lookup — and its list returns when the host replays loadGroups()', async () => {
     let bound = false
     mocks.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === '/api/approval-template-groups' && !init) {
+      if (path === '/api/approval-template-groups' && !init?.method) {
         if (!bound) {
           return jsonResponse(403, {
             error: { code: 'SESSION_ORG_REQUIRED', message: 'An authenticated session organization is required' },
@@ -640,6 +762,171 @@ describe('ApprovalTemplateGroupsPanel — request algebra guard (rapid org switc
       await nextTick()
     }
   }
+
+  async function mountPendingWrites() {
+    const changed = vi.fn()
+    const notifySessionOrgRequired = vi.fn()
+    let sessionOrg!: ReturnType<typeof useSessionOrg>
+    const pending: Array<(value: ReturnType<typeof jsonResponse>) => void> = []
+    const reads: string[] = []
+    let org = 'org-a'
+    mocks.apiFetch.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === '/api/approval-template-groups' && !init?.method) {
+        reads.push(org)
+        return Promise.resolve(jsonResponse(200, { groups: [
+          group(org + '-active', org, org + ' live'), group(org + '-archived', org, org + ' archived', 'yesterday'),
+        ] }))
+      }
+      if (path.startsWith('/api/approval-template-groups') && init?.method) {
+        return new Promise(resolve => pending.push(resolve))
+      }
+      throw new Error('Unexpected group test request')
+    })
+    const panel = ref<{ loadGroups: () => Promise<void> } | null>(null)
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({
+      setup() {
+        sessionOrg = useSessionOrg()
+        provide(SessionOrgHostKey, { sessionOrg, notifySessionOrgRequired })
+        return () => h(ApprovalTemplateGroupsPanel, { tr, ref: panel, onChanged: changed })
+      },
+    })
+    app.mount(container)
+    await settle()
+    const el = <T extends HTMLElement = HTMLElement>(id: string) =>
+      container!.querySelector<T>(`[data-testid="approval-template-groups-${id}"]`)
+    const type = async (id: string, text: string) => {
+      const field = el<HTMLInputElement>(id)!
+      field.value = text
+      field.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    const switchToB = async () => {
+      org = 'org-b'
+      useAuth().setToken(jwt(org))
+      await settle()
+      await panel.value!.loadGroups()
+      await nextTick()
+    }
+    return { changed, notifySessionOrgRequired, pending, reads, el, type, switchToB, sessionOrg }
+  }
+
+  it('locks a visible rename while the host switches and restores it if the switch fails', async () => {
+    const { el, type, sessionOrg, pending } = await mountPendingWrites()
+    el('rename-button')!.click()
+    await nextTick()
+    await type('rename-input', 'Revised name')
+    let finishSwitch!: (response: ReturnType<typeof jsonResponse>) => void
+    mocks.apiFetch.mockImplementationOnce((path: string) => {
+      expect(path).toBe('/api/auth/session-org')
+      return new Promise(resolve => { finishSwitch = resolve })
+    })
+    const result = sessionOrg.switchSessionOrg('org-b')
+    await vi.waitFor(() => expect(finishSwitch).toBeTypeOf('function'))
+    const field = el<HTMLInputElement>('rename-input')!
+    expect(field.disabled).toBe(true)
+    expect(el<HTMLButtonElement>('rename-save')!.disabled).toBe(true)
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }))
+    expect(pending).toHaveLength(0)
+    finishSwitch(jsonResponse(503, {}))
+    expect(await result).toBe(false)
+    await nextTick()
+    expect(field.disabled).toBe(false)
+    expect(field.value).toBe('Revised name')
+    expect(el<HTMLButtonElement>('rename-save')!.disabled).toBe(false)
+  })
+
+  it.each(['success', 'server-error', 'needs-org'] as const)('ignores org A’s late create %s while org B’s create is in flight', async outcome => {
+    const { changed, notifySessionOrgRequired, pending, el, type, switchToB } = await mountPendingWrites()
+    await type('create-input', 'First draft')
+    el('create-button')!.click()
+    await switchToB()
+    await type('create-input', 'Second draft')
+    el('create-button')!.click()
+    await nextTick()
+    expect(pending).toHaveLength(2)
+    const replies = {
+      success: jsonResponse(201, { group: group('a-new', 'org-a', 'First draft') }),
+      'server-error': jsonResponse(503, { error: { message: 'First create failed' } }),
+      'needs-org': jsonResponse(403, { error: { code: 'SESSION_ORG_REQUIRED' } }),
+    }
+    pending[0](replies[outcome])
+    await settle()
+    expect(el('list')?.textContent).toContain('org-b live')
+    expect(el('list')?.textContent).not.toContain('First draft')
+    expect(el<HTMLInputElement>('create-input')?.value).toBe('Second draft')
+    expect(el<HTMLButtonElement>('create-button')?.disabled).toBe(true)
+    expect(el('load-error')).toBeNull()
+    expect(changed).not.toHaveBeenCalled()
+    expect(notifySessionOrgRequired).not.toHaveBeenCalled()
+    pending[1](jsonResponse(201, { group: group('b-new', 'org-b', 'Second draft') }))
+    await settle()
+    expect(el('list')?.textContent).toContain('Second draft')
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['rename', 'success'], ['archive', 'success'], ['unarchive', 'success'],
+    ['archive', 'needs-org'], ['rename', 'server-error'],
+  ] as const)('ignores an old %s %s while the current organization is renaming a row', async (action, outcome) => {
+    const { changed, notifySessionOrgRequired, pending, reads, el, type, switchToB } = await mountPendingWrites()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    el(action + '-button')!.click()
+    if (action === 'rename') {
+      await nextTick()
+      await type('rename-input', 'First rename')
+      el('rename-save')!.click()
+    }
+    await switchToB()
+    el('rename-button')!.click()
+    await nextTick()
+    await type('rename-input', 'Second rename')
+    el('rename-save')!.click()
+    await nextTick()
+    expect(pending).toHaveLength(2)
+    const replies = {
+      success: jsonResponse(200, { group: group('org-a-active', 'org-a', 'First update') }),
+      'needs-org': jsonResponse(403, { error: { code: 'SESSION_ORG_REQUIRED' } }),
+      'server-error': jsonResponse(503, { error: { message: 'First update failed' } }),
+    }
+    pending[0](replies[outcome])
+    await settle()
+    expect(el<HTMLInputElement>('rename-input')?.value).toBe('Second rename')
+    expect(el<HTMLButtonElement>('rename-save')?.disabled).toBe(true)
+    expect(changed).not.toHaveBeenCalled()
+    expect(el('load-error')).toBeNull()
+    expect(notifySessionOrgRequired).not.toHaveBeenCalled()
+    expect(reads).toEqual(['org-a', 'org-b'])
+    pending[1](jsonResponse(200, { group: group('org-b-active', 'org-b', 'Second rename') }))
+    await settle()
+    expect(el('list')?.textContent).toContain('Second rename')
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a pending rejection on unmount instead of reopening the host organization chooser', async () => {
+    const { pending, el, type, notifySessionOrgRequired } = await mountPendingWrites()
+    await type('create-input', 'First draft')
+    el('create-button')!.click()
+    app!.unmount()
+    app = null
+    pending[0](jsonResponse(403, { error: { code: 'SESSION_ORG_REQUIRED' } }))
+    await settle()
+    expect(notifySessionOrgRequired).not.toHaveBeenCalled()
+  })
+
+  it('compares the stored identity on return even before a tab announces its new session', async () => {
+    const { pending, el, type, changed } = await mountPendingWrites()
+    await type('create-input', 'In flight')
+    el('create-button')!.click()
+    const token = jwt('org-b')
+    localStorage.setItem('auth_token', token)
+    localStorage.setItem('jwt', token)
+    pending[0](jsonResponse(201, { group: group('a-new', 'org-a', 'Old success') }))
+    await settle()
+    expect(changed).not.toHaveBeenCalled()
+    expect(el('list')?.textContent).not.toContain('Old success')
+  })
 
   it('(ii) a stale loadGroups() answer that arrives AFTER a newer one must not overwrite the newer org\'s rendered list', async () => {
     const resolvers: Array<(res: { ok: boolean; status: number; json: () => Promise<unknown> }) => void> = []

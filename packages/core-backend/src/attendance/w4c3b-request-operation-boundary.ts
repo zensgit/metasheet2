@@ -1,3 +1,4 @@
+import { acquireBusinessTripRequestPrefixV1 } from './attendance-business-trip-locks'
 /**
  * W4C-3b P13: canonical request-operation owner for create/edit/decision/cancel.
  *
@@ -30,6 +31,7 @@ import {
   enqueueAttendanceResultEventOutboxV1,
   runAttendanceResultOperationTransactionV1,
   sealAttendanceResultOperationV1,
+  attendanceW4ConnectionDiscardV1,
 } from './w4c0-operation-registry'
 import { AttendanceW4OperationError } from './w4c0-operation-contract'
 import type { AttendanceW4OutboxEventKindV1 } from './w4c0-operation-contract'
@@ -54,6 +56,7 @@ export const ATTENDANCE_REQUEST_CREATE_ROUTE_VARIANTS_V1 = Object.freeze([
   'outdoor',
   'schedule_dispatch',
   'shift_swap',
+  'business_trip',
 ] as const)
 
 export type AttendanceRequestCreateRouteVariantV1 =
@@ -245,11 +248,14 @@ export interface AttendanceRequestOperationContextV1 {
    * `{ effectiveState: 'legacy', referenceSegments: false }`).
    */
   readonly referenceSegments: boolean
+  readonly cancelRoundAuthorized?: boolean
   /** Host-validated route family; null is the generic non-create surface. */
   readonly routeVariant: AttendanceRequestOperationRouteVariantV1 | null
 }
 
 export interface AttendanceRequestOperationAdapterV1<TState = unknown> {
+  /** Optional in-memory observer. The row's posture is known before fresh preparation can fail. */
+  observeFreshWritePosture?(posture: NonNullable<AttendanceRequestOperationContextV1['acceptedWritePosture']>): void
   /**
    * Read-only identity projection used by stable-ID preflight. It may read only
    * durable route identity (for example request org/subject), never mutable
@@ -266,6 +272,14 @@ export interface AttendanceRequestOperationAdapterV1<TState = unknown> {
     routeInput: unknown,
     operation: AttendanceRequestOperationContextV1,
   ): Promise<AttendanceRequestOperationPreparedV1<TState>>
+  /** Trusted fresh source/target preparation before every request parent lock.
+   * Sealed replay never calls this hook. Returned verification shares this TX. */
+  prepareFreshTimezoneContext?(
+    trx: AttendanceRequestPluginTrxV1,
+    identity: AttendanceRequestOperationPreparedV1<unknown>,
+    routeInput: unknown,
+    operation: AttendanceRequestOperationContextV1,
+  ): Promise<(() => Promise<void>) | void>
   execute(
     trx: AttendanceRequestPluginTrxV1,
     prepared: AttendanceRequestOperationPreparedV1<TState>,
@@ -279,7 +293,8 @@ export type AttendanceRequestOperationAdaptersV1 = Readonly<{
 
 export interface AttendanceRequestOperationBoundaryConnectionV1 {
   readonly client: AttendanceW4TransactionClientV1
-  release(): void
+  /** pg's `release(err?)`: a truthy error destroys the connection instead of returning it. */
+  release(error?: Error): void
 }
 
 export interface AttendanceRequestOperationBoundaryInputV1 {
@@ -366,6 +381,13 @@ export interface AttendanceRequestOperationBoundaryV1 {
 export interface AttendanceRequestOperationBoundaryDepsV1 {
   acquireConnection(): Promise<AttendanceRequestOperationBoundaryConnectionV1>
   adapters: AttendanceRequestOperationAdaptersV1
+  /**
+   * Attendance org isolation AOI-0 (shadow v2), optional: called synchronously at the start of every
+   * transaction attempt of `execute` (see `AttendanceResultOperationAttemptObserverV1`), so the
+   * plugin's shadow recorder can forget what an earlier attempt observed even when a later attempt
+   * fails before its body. The plugin passes it only in shadow mode; absent, nothing is called.
+   */
+  onTransactionAttemptStart?: () => void
 }
 
 /** Truthful source_ref values for each request_create route family. */
@@ -376,6 +398,7 @@ export const ATTENDANCE_REQUEST_CREATE_SOURCE_REFS_V1: Readonly<
   outdoor: 'plugin-attendance:POST /api/attendance/punch#outdoor-approval',
   schedule_dispatch: 'plugin-attendance:POST /api/attendance/schedule-dispatch-requests',
   shift_swap: 'plugin-attendance:POST /api/attendance/shift-swap-requests',
+  business_trip: 'plugin-attendance:POST /api/attendance/business-trip-requests',
 })
 
 const NON_CREATE_SOURCE_REFS: Readonly<
@@ -663,14 +686,23 @@ export function createAttendanceRequestOperationBoundaryV1(
       fail('W4C3B_REQUEST_ADAPTERS_INVALID', 500)
     }
   }
+  if (deps.onTransactionAttemptStart !== undefined && typeof deps.onTransactionAttemptStart !== 'function') {
+    fail('W4C3B_REQUEST_ADAPTERS_INVALID', 500)
+  }
+  // AOI-0 shadow v2: the runner's attempt observer exists only when the plugin handed over the hook
+  // (shadow mode); otherwise `undefined`, and the runner calls nothing.
+  const attemptObserver = typeof deps.onTransactionAttemptStart === 'function'
+    ? Object.freeze({ onAttemptStart: deps.onTransactionAttemptStart })
+    : undefined
 
   return {
     async execute(rawInput) {
       const input = normalizeInput(rawInput)
       const connection = await deps.acquireConnection()
+      let discard: Error | undefined
       try {
         const result = await runAttendanceResultOperationTransactionV1(connection.client, async (trx) =>
-          runRequestOperationProtocolV1(trx, deps.adapters, input))
+          runRequestOperationProtocolV1(trx, deps.adapters, input), undefined, attemptObserver)
         // Unreachable by construction: without `mode.externalTransaction` the protocol THROWS the
         // adapter's own HTTP error on a business refusal rather than returning one, which is what
         // keeps this entry's observable behaviour byte-identical to what shipped. Asserted anyway,
@@ -678,8 +710,13 @@ export function createAttendanceRequestOperationBoundaryV1(
         // hand a refusal to an HTTP caller as if it were a result.
         if (result.kind === 'business_refused') fail('W4C3B_REQUEST_BUSINESS_REFUSAL_UNHANDLED', 500)
         return result
+      } catch (error) {
+        // Settlement coordination (r6.1 §1.1 P1-1): a connection whose state the runner could not vouch for is
+        // destroyed, not returned; every other error returns it as before. The error itself goes up unchanged.
+        discard = attendanceW4ConnectionDiscardV1(error)
+        throw error
       } finally {
-        connection.release()
+        connection.release(discard)
       }
     },
 
@@ -781,10 +818,27 @@ async function runRequestOperationProtocolV1(
             // writes. Fail-closed until a resolve under the rollout lock supplies it.
             referenceSegments: false,
             routeVariant: input.routeVariant,
+            cancelRoundAuthorized: mode?.externalTransaction === true,
           })
-          const identityPrepared = input.operationId === null
-            ? await adapter.prepare(shapedTrx, input.routeInput, operation)
-            : await adapter.prepareIdentity(shapedTrx, input.routeInput, operation)
+          const identityPrepared = await adapter.prepareIdentity(shapedTrx,input.routeInput,operation)
+
+          const takeTripPrefix = () => acquireBusinessTripRequestPrefixV1(trx, {
+            orgId: identityPrepared.orgId,
+            userId: identityPrepared.subjectUserId,
+            actorId: identityPrepared.actorId,
+            creatingTrip: input.kind === 'request_create' && input.routeVariant === 'business_trip',
+            requestId: input.kind === 'request_create' ? undefined : String((identityPrepared.commandPayload as Record<string, unknown>).requestId ?? ''),
+            external: mode?.externalTransaction === true,
+          })
+
+          const prepareTimezone = (posture: NonNullable<AttendanceRequestOperationContextV1['acceptedWritePosture']>) => {
+            try {
+              adapter.observeFreshWritePosture?.(posture)
+            } catch {
+              // Observation cannot refuse a business operation.
+            }
+            return adapter.prepareFreshTimezoneContext?.(shapedTrx,identityPrepared,input.routeInput,operation)
+          }
 
           let canonicalOrg = true
           try {
@@ -815,7 +869,10 @@ async function runRequestOperationProtocolV1(
           }
           if (!canonicalOrg) {
             if (input.operationId !== null) fail('W4C3B_REQUEST_ORG_OUTSIDE_W4_DOMAIN')
-            const result = await adapter.execute(shapedTrx, identityPrepared, Object.freeze({
+            const verifyScheduleSource = await takeTripPrefix()
+            const verifyTimezone = await prepareTimezone('legacy_projection_only')
+            const legacyPrepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
+            const result = await adapter.execute(shapedTrx, legacyPrepared, Object.freeze({
               ...operation,
               acceptedWritePosture: 'legacy_projection_only' as const,
               // Outside the canonical W4 domain the port itself answers
@@ -823,6 +880,8 @@ async function runRequestOperationProtocolV1(
               referenceSegments: false,
             }))
             if (isBusinessRefusal(result)) return takeBusinessRefusal(result, mode)
+            if (verifyTimezone) await verifyTimezone()
+            if (verifyScheduleSource) await verifyScheduleSource()
             return { kind: 'legacy' as const, response: result.response }
           }
 
@@ -839,7 +898,10 @@ async function runRequestOperationProtocolV1(
               throw new AttendanceW4OperationError('SEGMENT_CALCULATION_SUSPENDED')
             }
             if (posture.writePosture === 'legacy_projection_only') {
-              const result = await adapter.execute(shapedTrx, identityPrepared, Object.freeze({
+              const verifyScheduleSource = await takeTripPrefix()
+              const verifyTimezone = await prepareTimezone('legacy_projection_only')
+              const legacyPrepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
+              const result = await adapter.execute(shapedTrx, legacyPrepared, Object.freeze({
                 ...operation,
                 acceptedWritePosture: 'legacy_projection_only' as const,
                 // Read the RESOLVED bit rather than hardcoding `false`. It is false for
@@ -848,6 +910,8 @@ async function runRequestOperationProtocolV1(
                 referenceSegments: posture.referenceSegments,
               }))
               if (isBusinessRefusal(result)) return takeBusinessRefusal(result, mode)
+              if (verifyTimezone) await verifyTimezone()
+            if (verifyScheduleSource) await verifyScheduleSource()
               return { kind: 'legacy' as const, response: result.response }
             }
           }
@@ -875,10 +939,10 @@ async function runRequestOperationProtocolV1(
             throw new AttendanceW4OperationError('SEGMENT_CALCULATION_SUSPENDED')
           }
 
-          const prepared = input.operationId === null
-            ? identityPrepared
-            : await adapter.prepare(shapedTrx, input.routeInput, operation)
-          if (!preparedIdentityCongruent(identityPrepared, prepared)) {
+          const verifyScheduleSource = await takeTripPrefix()
+          const verifyTimezone = await prepareTimezone(preflight.org.acceptedWritePosture)
+          const prepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
+          if (input.operationId !== null && !preparedIdentityCongruent(identityPrepared, prepared)) {
             fail('W4C3B_REQUEST_IDENTITY_CHANGED', 409)
           }
 
@@ -894,6 +958,8 @@ async function runRequestOperationProtocolV1(
           // returned immediately at its refusal point, so no statement runs between the old throw
           // site and this one.
           if (isBusinessRefusal(result)) return takeBusinessRefusal(result, mode)
+          if (verifyTimezone) await verifyTimezone()
+            if (verifyScheduleSource) await verifyScheduleSource()
           if (preflight.kind === 'legacy_no_operation') {
             return { kind: 'legacy' as const, response: result.response }
           }

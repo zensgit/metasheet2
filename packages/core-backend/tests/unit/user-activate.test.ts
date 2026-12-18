@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { declarationsCameFirst, expectedExclusiveDeclaration, recordingTransactionClient, type RecordedDeclaration } from '../helpers/user-access-declaration'
+
+// Every user access declaration the fake transaction clients of this file answered.
+const declared: RecordedDeclaration[] = []
+// The statements of each fake transaction, in order.
+const transactionStatements: string[][] = []
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
   transaction: vi.fn(async (handler: (c: { query: typeof pgMocks.query }) => Promise<unknown>) =>
-    handler({ query: pgMocks.query }),
+    handler({ query: recordingTransactionClient(pgMocks.query, declared, transactionStatements) }),
   ),
 }))
 
@@ -41,9 +47,20 @@ const LINKED_ACTIVE_SOURCE = {
 describe('activatePendingUser (T3)', () => {
   beforeEach(async () => {
     pgMocks.query.mockReset()
+    declared.length = 0
+    transactionStatements.length = 0
     pgMocks.transaction.mockImplementation(
       async (handler: (c: { query: typeof pgMocks.query }) => Promise<unknown>) =>
-        handler({ query: pgMocks.query }),
+        // D21 (Y5a): the access-graph mutex now bumps the subject authorization version row before
+        // `users FOR UPDATE`; answer that protocol statement inline so the positional once-chains
+        // below keep scripting the activation's own statements.
+        // The user access declaration is answered and recorded
+        // around that same bump-answering query.
+        handler({
+          query: recordingTransactionClient(((sql: string, params?: unknown[]) => /INSERT INTO subject_authorization_versions/.test(String(sql))
+            ? Promise.resolve({ rows: [], rowCount: 1 })
+            : pgMocks.query(sql, params)) as typeof pgMocks.query, declared, transactionStatements),
+        }),
     )
     const { claimLoginAlias } = await import('../../src/auth/login-alias-service')
     vi.mocked(claimLoginAlias).mockReset()
@@ -59,6 +76,45 @@ describe('activatePendingUser (T3)', () => {
     for (const value of ['', 'passwordish', 'SSO', null, 1, {}, []]) {
       expect(isActivateMode(value)).toBe(false)
     }
+  })
+
+  it('sign-in activation: the isolation level is set first, then the user is declared, then the user row is locked', async () => {
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(activatePendingUser({
+      userId: 'u1',
+      mode: 'sso',
+      loginSource: { connectionId: null, corpId: 'corp-1', orgId: null, appKey: 'app', configuredCorp: null, explicit: false, strict: false },
+    })).rejects.toMatchObject({ code: 'ACTIVATE_USER_NOT_FOUND' })
+    expect(transactionStatements).toHaveLength(1)
+    // SET TRANSACTION must be the first statement of a transaction: a declaration ahead of it would make it fail.
+    // The version row of the same user comes between the
+    // declaration and the user row.
+    expect(transactionStatements[0].slice(0, 5)).toEqual([
+      'SET TRANSACTION ISOLATION LEVEL READ COMMITTED',
+      ...expectedExclusiveDeclaration(['u1']).map(({ sql }) => sql),
+      expect.stringMatching(/^\s*INSERT INTO subject_authorization_versions/),
+      expect.stringMatching(/FROM users WHERE id = \$1::text FOR UPDATE$/),
+    ])
+    expect(declared.map(({ params }) => params)).toEqual(expectedExclusiveDeclaration(['u1']).map(({ params }) => params))
+  })
+
+  it('activation without a sign-in source sets no isolation level: the declaration is the first statement', async () => {
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(activatePendingUser({ userId: 'u1', mode: 'temp_password', temporaryPassword: 'TempPass9A!' })).rejects.toMatchObject({ code: 'ACTIVATE_USER_NOT_FOUND' })
+    // As above, the version row sits between the two.
+    expect(transactionStatements[0].slice(0, 4)).toEqual([
+      ...expectedExclusiveDeclaration(['u1']).map(({ sql }) => sql),
+      expect.stringMatching(/^\s*INSERT INTO subject_authorization_versions/),
+      expect.stringMatching(/FROM users WHERE id = \$1::text FOR UPDATE$/),
+    ])
+  })
+
+  it('a caller may pass the budget of its request: a deadline that has passed refuses the activation before any statement of the transaction', async () => {
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(activatePendingUser({ userId: 'u1', adminUserId: 'admin-1', mode: 'admin_no_password' }, undefined, { deadlineAt: Date.now() - 1 }))
+      .rejects.toMatchObject({ name: 'UserAccessDeadlineError', code: 'USER_ACCESS_BUSY' })
+    expect(declared).toEqual([])
+    expect(transactionStatements.flat()).toEqual([])
   })
 
   it('promotes pending → activated with temp password in one transaction', async () => {
@@ -91,6 +147,9 @@ describe('activatePendingUser (T3)', () => {
     expect(result.temporaryPassword).toBe('TempPass9A!')
     expect(result.localPasswordSet).toBe(true)
     expect(pgMocks.transaction).toHaveBeenCalled()
+    // The activated user is declared before the first statement of the transaction.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration(['u1']))
+    expect(declarationsCameFirst(declared)).toBe(true)
     const updateSql = String(pgMocks.query.mock.calls.find((c) => String(c[0]).includes('UPDATE users'))?.[0] || '')
     expect(updateSql).toContain("activation_status = 'activated'")
     expect(updateSql).toContain('local_password_set')
@@ -722,5 +781,106 @@ describe('activatePendingUser (T3)', () => {
     ).rejects.toMatchObject({ code: 'ACTIVATE_ORG_MISMATCH' })
     expect(pgMocks.query.mock.calls.some((call) =>
       String(call[0]).includes('UPDATE users'))).toBe(false)
+  })
+})
+
+describe('activatePendingUser — DT-HARDEN-02 grant check (same predicate as the directory page)', () => {
+  const PENDING_ROW = {
+    id: 'u1',
+    email: 'a@x.com',
+    username: 'alice',
+    mobile: null,
+    activation_status: 'pending_activation',
+    is_active: false,
+  }
+
+  function installQueries(
+    linkedAccounts: Array<Record<string, unknown>>,
+    sourceRow: Record<string, unknown> = LINKED_ACTIVE_SOURCE,
+  ): void {
+    pgMocks.query.mockReset()
+    pgMocks.query.mockImplementation(async (sql: string) => {
+      const statement = String(sql)
+      if (/FROM users[\s\S]*FOR UPDATE/.test(statement)) return { rows: [PENDING_ROW] }
+      if (statement.includes('AS linked_identity_open_id')) return { rows: linkedAccounts }
+      if (/FROM directory_accounts|FROM directory_account_links/.test(statement)) return { rows: [sourceRow] }
+      if (statement.includes('UPDATE users') && statement.includes("activation_status = 'activated'")) return { rows: [{ id: 'u1' }] }
+      if (statement.includes('access_generation = COALESCE')) return { rows: [{ access_generation: 1 }] }
+      return { rows: [] }
+    })
+  }
+
+  const grantWrites = () => pgMocks.query.mock.calls.filter((call) =>
+    String(call[0]).includes('INSERT INTO user_external_auth_grants'))
+  const activationWrites = () => pgMocks.query.mock.calls.filter((call) =>
+    String(call[0]).includes("activation_status = 'activated'"))
+
+  it('refuses a non-SSO grant for a corp member with no openId anywhere — before any write', async () => {
+    installQueries([{ corp_id: 'corp-1', open_id: null, linked_identity_open_id: null }])
+    for (const mode of ['admin_no_password', 'temp_password'] as const) {
+      await expect(activatePendingUser({ userId: 'u1', mode, enableDingTalkGrant: true }))
+        .rejects.toMatchObject({ code: 'ACTIVATE_DINGTALK_OPEN_ID_REQUIRED' })
+    }
+    expect(grantWrites()).toHaveLength(0)
+    expect(activationWrites()).toHaveLength(0)
+    const check = pgMocks.query.mock.calls.map((call) => String(call[0])).find((sql) => sql.includes('AS linked_identity_open_id'))
+    // the shared corp+union-scoped subquery, over the user's LINKED DingTalk accounts
+    expect(check).toContain('identity.corp_id = account.corp_id')
+    expect(check).toContain('identity.provider_union_id = account.union_id')
+    expect(check).toContain("link.link_status = 'linked'")
+  })
+
+  it('grants when the openId is known from the member\'s own DingTalk login (linked identity, same corp+union)', async () => {
+    installQueries([{ corp_id: 'corp-1', open_id: null, linked_identity_open_id: 'open-linked' }])
+    await activatePendingUser({ userId: 'u1', mode: 'admin_no_password', enableDingTalkGrant: true })
+    expect(grantWrites()).toHaveLength(1)
+  })
+
+  it('does not run the check when no grant is requested', async () => {
+    installQueries([{ corp_id: 'corp-1', open_id: null, linked_identity_open_id: null }])
+    await activatePendingUser({ userId: 'u1', mode: 'admin_no_password' })
+    expect(pgMocks.query.mock.calls.some((call) => String(call[0]).includes('AS linked_identity_open_id'))).toBe(false)
+    expect(grantWrites()).toHaveLength(0)
+  })
+
+  it('admin-route SSO (mode sso, NO expectedDingTalkIdentity — what POST /activate forwards) cannot grant a corp member with no openId', async () => {
+    // exactly the input shape routes/admin-users.ts builds: mode + adminUserId + grant flag, no
+    // expected identity — so the SSO source match pins no openId and only this check stands.
+    installQueries([{ corp_id: 'corp-1', open_id: null, linked_identity_open_id: null }])
+    await expect(activatePendingUser({
+      userId: 'u1',
+      mode: 'sso',
+      adminUserId: 'admin-1',
+      enableDingTalkGrant: true,
+    })).rejects.toMatchObject({ code: 'ACTIVATE_DINGTALK_OPEN_ID_REQUIRED' })
+    expect(grantWrites()).toHaveLength(0)
+    expect(activationWrites()).toHaveLength(0)
+  })
+
+  it('DingTalk-callback SSO (expected identity pins the source openId) still activates and grants', async () => {
+    const expected = { corpId: 'corp-1', openId: 'open-scan', unionId: 'union-scan' }
+    installQueries(
+      [{ corp_id: 'corp-1', open_id: 'open-scan', linked_identity_open_id: null }],
+      { ...LINKED_ACTIVE_SOURCE, account_open_id: 'open-scan', account_union_id: 'union-scan' },
+    )
+    const result = await activatePendingUser({
+      userId: 'u1',
+      mode: 'sso',
+      adminUserId: 'admin-1',
+      directoryAccountId: 'da-1',
+      enableDingTalkGrant: true,
+      expectedDingTalkIdentity: expected,
+    })
+    expect(result.activationStatus).toBe('activated')
+    expect(grantWrites()).toHaveLength(1)
+  })
+
+  it('checks only the sources this activation can use: active, linked, and the named account when given', async () => {
+    installQueries([{ corp_id: 'corp-1', open_id: 'open-1', linked_identity_open_id: null }])
+    await activatePendingUser({ userId: 'u1', mode: 'admin_no_password', directoryAccountId: 'da-1', enableDingTalkGrant: true })
+    const check = pgMocks.query.mock.calls.find((call) => String(call[0]).includes('AS linked_identity_open_id'))
+    expect(String(check?.[0])).toContain('account.is_active = TRUE')
+    expect(String(check?.[0])).toContain('($2::uuid IS NULL OR account.id = $2::uuid)')
+    expect(check?.[1]).toEqual(['u1', 'da-1'])
   })
 })

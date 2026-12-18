@@ -31,7 +31,13 @@
 // WORKING sheet — via a scoped API pinned to the BOUND table action's own `target`, the same
 // `{ sheetId, fieldIdMap }` the apply writer writes through. It patches ONLY human-preserved fields whose
 // target cells are blank, copying them from an INACTIVE predecessor row the human confirmed — the
-// K2-style server-signed carry the carry-policy module was built for. carriedBy is the route-derived
+// K2-style server-signed carry the carry-policy module was built for. In the SAME patch it also copies
+// the machine write-back column(s) (MACHINE_WRITEBACK_FIELD_IDS, today `issueConfirmDate`) onto the
+// re-keyed successor when its cell is empty (owner ruling 2026-11-17 「按建议」: the date follows the
+// row). The YiDa write-back stays the only ORIGINATING writer of that column; this carry only copies a
+// value that is already on the predecessor, by the write-back's own D8 cell rule (empty -> written,
+// equal -> already set, any other value -> kept, never an overwrite and never a refusal), and a person
+// can still never name the column in a decision. carriedBy is the route-derived
 // operator identity and carriedAt is stamped HERE; neither is ever body- or decision-sourced. It
 // never overwrites a non-blank cell, never creates or deactivates a row, and never goes anywhere
 // near the plan apply path (which refuses carry decisions outright as unsupported).
@@ -41,6 +47,7 @@ const crypto = require('node:crypto')
 
 const {
   HUMAN_PRESERVED_FIELD_IDS,
+  MACHINE_WRITEBACK_FIELD_IDS,
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
   STOCK_PREPARATION_MVP_TABLE_TEMPLATES,
   STOCK_PREPARATION_MVP_REQUIRED_OBJECT_IDS,
@@ -56,6 +63,19 @@ const {
   __internals: { assertCarryViaConfirmShape },
 } = require('./stock-preparation-carry-policy.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
+// PR-3a review round 1: the ONE strip of a duplicate-resolved key's suffix (the planner mints it; table-actions
+// above already loads the planner, so this adds no load-order edge).
+const { baseIdempotencyKeyOf } = require('./stock-preparation-conflict-planner.cjs')
+// PR-0 (batch-refresh phase 2 step 4): the carry patch runs under the sheet write lease like every
+// apply write — the SAME host-fence support check and host-write bracket the apply writer uses, and
+// the lock module's own vocabulary for a refused fence. Neither module requires this one back.
+const { assertHostFencedWriteSupported } = require('./stock-preparation-apply-writer.cjs')
+const {
+  PROJECT_WRITE_ERROR_CODES,
+  StockPreparationProjectWriteLockError,
+  isHostWriteFenceError,
+  sheetWriteScopeKey,
+} = require('./stock-preparation-project-write-lock.cjs')
 const {
   generateMaterialMappingCandidates,
   MATCH_STATUSES,
@@ -799,7 +819,9 @@ const CANONICAL_KEY_FIELD = CANONICAL_TEMPLATE.keyFields[0] // 'idempotencyKey'
 // are plm_system columns, so an explicit target map is REQUIRED to bind them
 // (assertTargetFieldMapCompleteness covers exactly the plm_system band plus declared extension ids)
 // — an unbound one means the deployment's config is broken, and a broken scope is a refusal, never
-// a best effort.
+// a best effort. The machine write-back column(s) (MACHINE_WRITEBACK_FIELD_IDS) are bound the same way
+// and refused the same way: they are plm_system too, so the same completeness gate already requires
+// them, and an unbound one would otherwise make the machine leg below read a blank and skip silently.
 const CARRY_SCOPE_FIELD_IDS = Object.freeze([CANONICAL_KEY_FIELD, 'active', 'componentSourceId', 'projectNo'])
 
 // The FULL closed key set of a carry decision — exactly what the carry module's builder emits.
@@ -892,15 +914,16 @@ function carryFieldIdMapHasExplicitBindings(fieldIdMap) {
   return Object.keys(fieldIdMap).length > 0
 }
 
-// Resolve EVERY logical id this carry will touch — the four scope columns plus exactly the fields
-// this decision carries — against the bound target. Unlike the export (a projection, where an
+// Resolve EVERY logical id this carry will touch — the four scope columns, the machine write-back
+// column(s), plus exactly the fields this decision carries — against the bound target. Unlike the
+// export (a projection, where an
 // unbound DISPLAY column is legitimately an empty cell) a carry WRITES, so there is no best effort
 // here: an unresolved id is a refusal, and both refusals name field NAMES only.
 //
 // The two refusals are deliberately different facts:
-//   * a SCOPE column (plm_system) is required by the deploy-time completeness gate
-//     (assertTargetFieldMapCompleteness), so an unbound one means the config is broken in a way that
-//     gate should already have caught -> 500;
+//   * a SCOPE column or a MACHINE write-back column (both plm_system) is required by the deploy-time
+//     completeness gate (assertTargetFieldMapCompleteness), so an unbound one means the config is
+//     broken in a way that gate should already have caught -> 500;
 //   * a CARRIED human column is NOT required by that gate, and deliberately still is not. The gate
 //     is shared by fifteen route handlers, and apply / dry-run / mvp-persist / reconcile / the
 //     large-BOM jobs / the export never touch a human column — requiring one there would refuse a
@@ -927,6 +950,7 @@ function resolveCarryFieldBindings(target, carryFields) {
     else unresolved.push(fieldId)
   }
   for (const fieldId of CARRY_SCOPE_FIELD_IDS) bind(fieldId, missingFields)
+  for (const fieldId of MACHINE_WRITEBACK_FIELD_IDS) bind(fieldId, missingFields)
   for (const fieldId of carryFields) bind(fieldId, unboundCarryFields)
   if (missingFields.length > 0) {
     throw new StockPreparationConfirmWriteError(
@@ -986,7 +1010,7 @@ function createLogicalCarryView(scoped, fieldIdMap) {
     for (const [key, value] of Object.entries(record.data)) data[inverse[key] || key] = value
     return { ...record, data }
   }
-  return {
+  const view = {
     async queryRecords(input = {}) {
       const scopedInput = { ...input }
       if (scopedInput.filters !== undefined) scopedInput.filters = toPhysical(scopedInput.filters, 'filters')
@@ -996,9 +1020,18 @@ function createLogicalCarryView(scoped, fieldIdMap) {
       return Array.isArray(rows) ? rows.map(toLogical) : rows
     },
     async patchRecord(input = {}) {
+      // `expectedVersion` and `writeFence` ride `...input` untouched: the scoped api forwards them to
+      // the host, which pins the version in its UPDATE predicate and checks the fence inside the
+      // same write transaction.
       return toLogical(await scoped.patchRecord({ ...input, changes: toPhysical(input.changes, 'changes') }))
     },
   }
+  // PR-0: the host's fenced-write declaration crosses THIS layer too — copied from the scoped api
+  // underneath (which copied it from the host), never asserted here. This view is a fresh object, so
+  // without the copy a fenced carry would be refused 501 `host_fence_unsupported` on every host,
+  // fenced or not; with it, a host that declares no fence is still refused before any read.
+  if (scoped.supportsWriteFence === true) view.supportsWriteFence = true
+  return view
 }
 
 // Resolve the sheet this carry writes: the BOUND table action's target, never a hardcoded objectId.
@@ -1024,6 +1057,19 @@ async function applyCarryViaConfirm(input = {}) {
   const decision = assertCarryDecision(input.decision)
   const api = ensureRecordsApi(recordsApi)
   const confirmedBy = requiredString(input.confirmedBy, 'confirmedBy')
+  // PR-0 (batch-refresh phase 2 step 4; plan §5.1 / G5): THE SHEET WRITE LEASE GUARD. The route holds
+  // the project write lease around this call and hands its guard in as `writeFence` — the same
+  // object the apply writer takes under that name (apply-writer.cjs fenceBeforeWrite /
+  // hostFenceInput / callFencedRecordsApi), consumed the same way: one holder CAS immediately before
+  // the patch (I1), the host fence on the patch itself (I5), the host-write bracket around it so the
+  // guard's heartbeat never queues behind the carry's own write transaction (N6). The PRODUCTION
+  // caller (the carry route) sets `writeFenceRequired`: a carry without the guard is then refused
+  // 501 before any read, whatever the caller did before. Direct callers (the executor's own unit
+  // suites) that pass neither keep the unfenced behaviour, exactly as the writer's callers do.
+  const writeFence = input.writeFence && typeof input.writeFence.beforeWrite === 'function' ? input.writeFence : null
+  if (input.writeFenceRequired === true && !writeFence) {
+    throw new StockPreparationProjectWriteLockError(501, PROJECT_WRITE_ERROR_CODES.UNAVAILABLE, 'the carry confirm requires the sheet write fence; nothing is written without it', { reason: 'write_fence_required' })
+  }
 
   // The BOUND target — supplied by the caller from the deployment's own table action, never
   // resolved here. This executor deliberately takes NO provisioning and NO staging projectId: it
@@ -1031,6 +1077,20 @@ async function applyCarryViaConfirm(input = {}) {
   // structural property rather than a convention. Still zero host IO at this point — an invalid or
   // incompletely-bound target refuses before a single read.
   const target = await resolveScopedCarryTarget(api, input.target, decision.carryFields)
+  // Pre-enable hardening F-1 (step-4 design §23.4): the guard handed in must cover exactly THIS target
+  // sheet — the same rule as the apply lib's `assertProjectWriteGuardScope` (table-actions), restated
+  // over the carry's own normalized target because this executor has no table action to hand it. A
+  // guard of another sheet (or one with no scope key at all) would let the holder CAS and the host fence
+  // vouch for a lease that does not cover the sheet being patched. A programming error in the caller,
+  // never a client error: 500, still before the first read (zero IO).
+  if (writeFence && writeFence.scopeKey !== sheetWriteScopeKey(target.sheetId)) {
+    throw new StockPreparationProjectWriteLockError(500, PROJECT_WRITE_ERROR_CODES.GUARD_SCOPE_MISMATCH, 'the sheet write guard does not cover this carry target sheet')
+  }
+  // A fenced carry is ALSO host-fenced on its patch: the records surface must declare that it honours
+  // a fence (the logical view copies the declaration up from the scoped api and the host), else the
+  // fence would be sent to a host that ignores it and the carry would look protected and not be.
+  // Still before the first read, so the refusal (501) costs no IO.
+  assertHostFencedWriteSupported(target.scoped, writeFence)
 
   // Step 4 — the source row must exist and be INACTIVE (carry-policy's precondition, re-checked at
   // write time so a row that came back to life between plan and confirm refuses).
@@ -1063,11 +1123,14 @@ async function applyCarryViaConfirm(input = {}) {
   }
   // ...and since a real idempotencyKey EMBEDS its projectNo (bom-expansion makeIdempotencyKey), both
   // keys must agree with the rows they addressed. A key that does not parse as that shape skips this
-  // leg — the stored-row check above is the load-bearing one and already stands.
+  // leg — the stored-row check above is the load-bearing one and already stands. A DUPLICATE-RESOLVED key
+  // (`<base>::duplicate:<kind>:<hash>`) is checked through its BASE (batch-refresh step 4 PR-3a review round 1,
+  // V50B-16): the same strip the carry route uses to consult its project, so the consulted project and the
+  // patched row's project are one; before it such a key silently skipped this leg.
   for (const [key, field] of [[decision.idempotencyKey, 'idempotencyKey'], [decision.sourceIdempotencyKey, 'sourceIdempotencyKey']]) {
     let parsed = null
     try {
-      parsed = JSON.parse(key)
+      parsed = JSON.parse(baseIdempotencyKeyOf(key))
     } catch (error) {
       parsed = null
     }
@@ -1110,6 +1173,37 @@ async function applyCarryViaConfirm(input = {}) {
     throw new StockPreparationConfirmWriteError(409, 'CONFIRM_CARRY_TARGET_ALREADY_SET', 'a carry target human field already holds a different value; carry never overwrites', { fields: conflictedFields })
   }
 
+  // The machine leg (owner ruling 2026-11-17 「按建议」): the machine write-back date follows the re-keyed
+  // row. AFTER every refusal above, so a refused carry still writes nothing at all. The cell tests are the
+  // write-back's own D8 rule, verbatim (yida-issue-confirm-writeback.cjs decideIssueConfirmCell — not
+  // imported; the parity is pinned by a test): only an absent / null / '' successor cell is written, the
+  // same value is already set, ANY other value is kept. Never an overwrite and never a 409: a successor that
+  // holds a different date (a later form for the new key was written back there) keeps it.
+  const machineCarriedFields = []
+  const machineAlreadySetFields = []
+  const machineKeptExistingFields = []
+  for (const field of MACHINE_WRITEBACK_FIELD_IDS) {
+    const sourceValue = sourceData[field]
+    if (sourceValue === undefined || sourceValue === null || sourceValue === '') continue // nothing to follow
+    const targetValue = targetData[field]
+    if (targetValue === undefined || targetValue === null || targetValue === '') {
+      changes[field] = sourceValue
+      machineCarriedFields.push(field)
+      continue
+    }
+    if (targetValue === sourceValue) {
+      machineAlreadySetFields.push(field)
+      continue
+    }
+    machineKeptExistingFields.push(field)
+  }
+  const machineResult = {
+    machineCarriedFields: machineCarriedFields.slice(),
+    machineAlreadySetFields: machineAlreadySetFields.slice(),
+    machineKeptExistingFields: machineKeptExistingFields.slice(),
+    ...(machineKeptExistingFields.length > 0 ? { machineCode: 'CONFIRM_CARRY_MACHINE_KEPT_EXISTING' } : {}),
+  }
+
   // Step 5 stamps — module-side, NEVER decision/body-sourced (the allowlist above refused those).
   const carriedAt = new Date().toISOString()
   const evidenceBase = {
@@ -1119,12 +1213,20 @@ async function applyCarryViaConfirm(input = {}) {
     target: { objectId: target.objectId, keyField: CANONICAL_KEY_FIELD },
     carriedFields: carriedFields.slice(),
     alreadyCarriedFields: alreadyCarriedFields.slice(),
+    // Machine write-back column(s): counts only.
+    machine: {
+      carried: machineCarriedFields.length,
+      alreadySet: machineAlreadySetFields.length,
+      keptExisting: machineKeptExistingFields.length,
+    },
     carriedByPresent: true,
     carriedAtPresent: true,
     valuesFree: true,
   }
-  if (carriedFields.length === 0) {
-    // Step 6: full replay (every field already carried with the same content) — no-op, no patch.
+  if (carriedFields.length === 0 && machineCarriedFields.length === 0) {
+    // Step 6: full replay (every field already carried with the same content, and no machine cell to
+    // fill) — no-op, no patch. A replay whose human fields are equal but whose predecessor's machine date
+    // is still missing on the successor carries just that date (mode 'carried' below).
     return {
       persisted: false,
       mode: 'skipped_already_carried',
@@ -1134,6 +1236,7 @@ async function applyCarryViaConfirm(input = {}) {
       carriedAt,
       carriedFields: [],
       alreadyCarriedFields: alreadyCarriedFields.slice(),
+      ...machineResult,
       evidence: { ...evidenceBase, mode: 'skipped_already_carried' },
     }
   }
@@ -1143,15 +1246,31 @@ async function applyCarryViaConfirm(input = {}) {
   // step 6 says can never happen. `expectedVersion` closes the window at the substrate: the records
   // service checks it in code AND pins it in the UPDATE's SQL predicate, so a row that moved since
   // the read fails the write instead of overwriting it.
+  //
+  // PR-0: under the lease, the patch is bracketed exactly as the apply writer brackets its writes.
+  // `beforeWrite` is the holder CAS (I1): a lease lost to a takeover or a plan superseded since the
+  // grant refuses HERE (409 LEASE_LOST / PLAN_SUPERSEDED, `error.fence === true`) before the host is
+  // asked anything. The patch then carries the host fence (I5), checked inside the host's write
+  // transaction together with `expectedVersion`; a host refusal is translated by the guard (which
+  // marks itself lost) and nothing was written. Fence-first: the host checks the fence before the
+  // version predicate, so a refused fence is never reported as a version conflict.
+  if (writeFence) await writeFence.beforeWrite({ operation: 'patchRecord', subject: 'carry' })
   try {
-    await target.scoped.patchRecord({ recordId: targetRecord.id, changes, expectedVersion: targetRecord.version })
+    const patch = () => target.scoped.patchRecord({
+      recordId: targetRecord.id,
+      changes,
+      expectedVersion: targetRecord.version,
+      ...(writeFence ? { writeFence: writeFence.hostWriteFence() } : {}),
+    })
+    await (writeFence ? writeFence.withHostWrite(patch) : patch())
   } catch (error) {
+    if (writeFence && isHostWriteFenceError(error)) throw await writeFence.hostFenceRefused(error)
     if (isRecordVersionConflict(error)) {
       throw new StockPreparationConfirmWriteError(
         409,
         'CONFIRM_CARRY_TARGET_VERSION_CONFLICT',
         'the carry target row changed while this carry was being decided; re-read and confirm again',
-        { fields: carriedFields.slice() },
+        { fields: carriedFields.concat(machineCarriedFields) },
       )
     }
     throw error
@@ -1165,6 +1284,7 @@ async function applyCarryViaConfirm(input = {}) {
     carriedAt,
     carriedFields: carriedFields.slice(),
     alreadyCarriedFields: alreadyCarriedFields.slice(),
+    ...machineResult,
     evidence: { ...evidenceBase, mode: 'carried' },
   }
 }

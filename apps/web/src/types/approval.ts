@@ -39,11 +39,23 @@ export type ParallelJoinMode = 'all' | 'any'
 // below for the ONE new carrier key `'designated'` targets.
 export type EmptyAssigneePolicy = 'error' | 'auto-approve' | 'designated'
 /**
+ * Lock-4 §1 F4-A (OD-L4-1(a) / OD-L4-2(a), RATIFIED) — node-level 审批类型 on `type:'approval'`.
+ * Byte-mirrors backend packages/core-backend/src/types/approval-product.ts `ApprovalType` and its
+ * runtime admission set `APPROVAL_TYPES` (ApprovalProductService.ts). Absent ≡ `'manual'` ≡ today's
+ * behavior. `'auto_reject'` is deliberately NOT a member: OD-L4-2(a) "auto_approve only, auto_reject
+ * deferred … the 审批类型 radio ships 人工/自动通过 only — no inert third option". The ONE FE tuple —
+ * the type, the authoring radios and every read-only value door derive from it.
+ */
+export const APPROVAL_TYPE_VALUES = ['manual', 'auto_approve'] as const
+export type ApprovalType = (typeof APPROVAL_TYPE_VALUES)[number]
+/**
  * Lock-4 §3 F4-B — byte-mirrors backend `EmptyAssigneeFallback`. The ONLY carrier for
  * `emptyAssigneePolicy: 'designated'` targets (one key, not two). Filled through typed pickers
- * only (D0 §10.2) — no picker ships in this fix round, so this type exists purely so the FE
- * hydrate/rebuild paths preserve a persisted value verbatim instead of silently dropping it
- * (gate X-2: the template must stay EDITABLE, not merely round-trip-safe).
+ * only (D0 §10.2): W1-1a ships them in BOTH editors (linear step editor + canvas node config
+ * editor), reusing the existing directory user/role pickers. Authoring prunes empty arrays and
+ * drops the key when both are empty (the backend `normalizeEmptyAssigneeFallback` normalizes the
+ * same way), and the key rides ONLY with `emptyAssigneePolicy: 'designated'` (gate X-2: the
+ * template stays EDITABLE, not merely round-trip-safe).
  */
 export interface EmptyAssigneeFallback {
   userIds?: string[]
@@ -182,6 +194,8 @@ export interface ApprovalNode {
 export interface HandlerNodeConfig {
   assigneeSources: ApprovalAssigneeSource[]
   handlerMode?: HandlerMode
+  /** Each handler submits their own answers. Omitted for the existing shared result set. */
+  handlerWorkMode?: 'independent'
   opinionRequired?: boolean
   fieldPermissions?: NodeFieldPermission[]
   // Lock-5 §1.6 L5-F / OD-L5-11(a) — a handler admits `allowTransfer` + `commentRequired` only.
@@ -224,6 +238,10 @@ export interface ApprovalNodeConfig {
   // inside that branch (ApprovalProductService.ts :2281-2305) and never emits it otherwise, so a
   // node carrying it under a different mode is a backend-drop shape, never a valid persisted state.
   approvalThreshold?: number
+  // Lock-4 §1 F4-A — 审批类型. Absent ≡ 'manual'. An `'auto_approve'` node skips assignee
+  // resolution entirely, so it is the ONE approval-node shape that may legally carry no
+  // `assigneeSources`/`assigneeIds` at all (backend `normalizeApprovalGraph` carve-out).
+  approvalType?: ApprovalType
   emptyAssigneePolicy?: EmptyAssigneePolicy
   // Lock-4 §3 F4-B — ONLY meaningful when emptyAssigneePolicy === 'designated'; absent under any
   // other policy value (byte-mirrors backend types/approval-product.ts's own comment).
@@ -246,11 +264,14 @@ export interface ApprovalNodeConfig {
  * Lock-5 §1.1 L5-A — byte-mirrors backend
  * `packages/core-backend/src/types/approval-product.ts` `NodeOperationPolicy`.
  *
- * Only the four boolean switches have LANDED server enforcement (the §2.1 dispatch choke, 409
- * `APPROVAL_NODE_OPERATION_DISABLED`) and therefore only they may render a control (master M7/M8,
- * Lock-5 gate E-2). `returnReviewMode` (OD-L5-6(a) ships `'resume_forward'` only; §1.2: "no
- * `returnReviewMode` control renders") and `commentRequired` (§1.3, its own slice) are carried for
- * round-trip preservation and publish-time validation ONLY — do not add controls for them here.
+ * A key may render a control only once its server enforcement has landed (master M7/M8, Lock-5
+ * gate E-2). The four boolean switches are enforced at the §2.1 dispatch choke (409
+ * `APPROVAL_NODE_OPERATION_DISABLED`); `commentRequired` is enforced at the approve / reject
+ * decision (§1.3: node value first, instance snapshot as fallback; a bare reject is refused unless
+ * the node says `'never'`, a bare approve is refused when it says `'always'`) and renders as ONE
+ * three-way select on approval nodes. `returnReviewMode` (OD-L5-6(a) ships `'resume_forward'`
+ * only; §1.2: "no `returnReviewMode` control renders") stays carried for round-trip preservation
+ * and publish-time validation ONLY — do not add a control for it here.
  */
 export interface NodeOperationPolicy {
   allowTransfer?: boolean
@@ -267,8 +288,17 @@ export const RENDERED_NODE_OPERATION_POLICY_KEYS = [
   'allowAddSign',
   'allowReduceSign',
   'allowReturn',
+  'commentRequired',
 ] as const
 export type RenderedNodeOperationPolicyKey = typeof RENDERED_NODE_OPERATION_POLICY_KEYS[number]
+/** The rendered keys that are boolean switches (one 操作权限 checkbox each). `commentRequired` is
+ *  three-valued and renders as its own select, so it is excluded here. */
+export type RenderedNodeOperationPolicySwitchKey = Exclude<RenderedNodeOperationPolicyKey, 'commentRequired'>
+
+/** Lock-5 §1.3 — the three `commentRequired` values, in strictness order (never < reject_only <
+ *  always). Byte-mirrors the backend's publish-time enum. */
+export const NODE_COMMENT_REQUIRED_VALUES = ['never', 'reject_only', 'always'] as const
+export type NodeCommentRequired = typeof NODE_COMMENT_REQUIRED_VALUES[number]
 
 /**
  * Lock-5 §2.3 / gate A-2 — the ACTOR-SCOPED effective policy the SERVER resolved for this viewer at
@@ -287,15 +317,36 @@ export interface EffectiveNodeOperations {
   commentRequired: 'never' | 'reject_only' | 'always'
 }
 
-// Byte-mirrors backend packages/core-backend/src/types/approval-product.ts:121-128.
-// The authoring UI only owns `mergeWithRequester` (self-approver / merge-with-requester);
-// the other three fields are carried for round-trip preservation (no silent flatten).
+// Byte-mirrors backend packages/core-backend/src/types/approval-product.ts `AutoApprovalPolicy`.
+// The node-level authoring UI owns `mergeWithRequester` + `samePersonPolicy` TOGETHER through the
+// four-value 审批人与发起人相同时 control (W1-1a, Lock-4 §2 F4-C); `mergeAdjacentApprover` /
+// `dedupeHistoricalApprover` / `actorMode` are carried for round-trip preservation (no silent
+// flatten) — the template-level dedup tier owns the two booleans on `policy.autoApproval` only.
 export interface AutoApprovalPolicy {
   mergeWithRequester?: boolean
   mergeAdjacentApprover?: boolean
   dedupeHistoricalApprover?: boolean
   actorMode?: AutoApprovalActorMode
+  /**
+   * Lock-4 §2 F4-C (OD-L4-4(a)) — 审批人=提交人, a NODE-level enum INSIDE this object. Absent ≡
+   * `'self_approve'` ≡ today's behavior when `mergeWithRequester` is off (lock text). The shipped
+   * `mergeWithRequester:true` IS `'auto_skip'` and "stays the persisted carrier for that value"
+   * (the backend `normalizeAutoApprovalPolicy` synthesizes `mergeWithRequester:true` whenever
+   * `'auto_skip'` is normalized). NOTE (code, not lock): an EXPLICIT `'self_approve'` still creates
+   * a node-level policy object, which overrides any template-level `policy.autoApproval` at that
+   * node (the shipped whole-object precedence) — so explicit and absent are NOT interchangeable in
+   * the editor; see `samePersonControlState` (approvalNodeEdit.ts).
+   */
+  samePersonPolicy?: SamePersonPolicy
 }
+
+// Lock-4 §2 F4-C — byte-mirrors backend `SamePersonPolicy` / `SAME_PERSON_POLICIES`
+// (ApprovalProductService.ts). The FULL ratified set; all four are server-enforced on main
+// (tests/unit/approval-lock4-f4c-same-person.test.ts + the approval-realdb-lock4-p3a lane), which is
+// what admits rendering them (Lock-4 §2.1). A persisted value OUTSIDE this list must stay read-only
+// (gate X-3), never be flattened to a default.
+export const SAME_PERSON_POLICIES = ['self_approve', 'auto_skip', 'transfer_direct_manager', 'transfer_dept_head'] as const
+export type SamePersonPolicy = typeof SAME_PERSON_POLICIES[number]
 
 export type AutoApprovalActorMode = 'system' | 'original_approver'
 
@@ -433,9 +484,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedup = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
+  /** Handler-node deduplication is independent of approval-node autoApproval. Absent means none. */
+  handlerDedup?: HandlerDedup
   /**
    * L6-P1 carrier fix landed this as an opaque pass-through (`unknown`) — the authoring editor did
    * not yet render a template-level control. P3-B / Lock-6 L6-A (docs/development/approval-lock6-
@@ -466,6 +521,8 @@ export interface FormFieldVisibilityRule {
 }
 
 export interface FormField {
+  /** Authoring hint only; required and node permissions still control runtime validation. */
+  simpleWorkflowStage?: 'request' | 'handling'
   id: string
   type: FormFieldType
   label: string
@@ -527,6 +584,11 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  stockPreparationHandoffId?: string
+  multitableBatchGroupId?: string
+  stockPreparationFlowId?: string
+  /** Stored request association on attendance approval detail reads. */
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
@@ -546,11 +608,26 @@ export interface UnifiedApprovalDTO {
   // Frozen form schema from the instance's pinned template version (detail `columns` included),
   // so the detail view renders rows from the FROZEN schema, not the live template.
   formSchema?: FormSchema | null
+  /** Whether the current handler node requires a completion comment. */
+  handlerOpinionRequired?: boolean
+  /** Separate submissions for each handler, with the original form left intact. */
+  handlerWorkMode?: 'independent'
+  independentHandlerResults?: Array<{
+    nodeKey: string
+    entryEpoch: number
+    actorId: string
+    actorName: string
+    values: Record<string, unknown>
+  }>
+  /** Version read for the current handler, sent back with a completion request. */
+  version?: number
+  /** Field access for the viewer's active seats. An empty map uses the editable field default. */
+  fieldAccess?: Record<string, NodeFieldAccess>
   currentNodeKey?: string | null
   /**
    * Lock-3 §2.2 — the current node's TYPE (mirrors backend). The member 待办 center reads this to
-   * withhold the approve/reject action surface on a 办理 (handler) task (it is not an approval task;
-   * the member 办理 UI is P5). Absent ≡ not-a-handler (safe default keeps ordinary tasks actionable).
+   * show the handler action instead of approve/reject on a 办理 task.
+   * Absent ≡ not-a-handler (safe default keeps ordinary tasks actionable).
    */
   currentNodeType?: ApprovalNodeType | null
   /**
@@ -655,6 +732,10 @@ export interface CreateApprovalRequest {
 export interface ApprovalActionRequest {
   action: ApprovalActionType
   comment?: string
+  /** Values for editable approval form fields submitted by a handler. */
+  fieldWrites?: Record<string, unknown>
+  /** Handler completion must apply to the version shown when its form was opened. */
+  expectedVersion?: number
   targetUserId?: string
   targetNodeKey?: string
   /** P1-B add_sign — approver user IDs to pull into the current node as co-signers. */
@@ -731,6 +812,7 @@ export interface ApprovalTemplateGroupReorderResultDTO {
 }
 
 export interface ApprovalTemplateDetailDTO extends ApprovalTemplateListItemDTO {
+  revision?: string
   formSchema: FormSchema
   approvalGraph: ApprovalGraph
   /**
@@ -793,6 +875,7 @@ export interface CreateApprovalTemplateRequest {
 }
 
 export interface UpdateApprovalTemplateRequest {
+  expectedRevision?: string
   key?: string
   name?: string
   description?: string | null
@@ -804,6 +887,7 @@ export interface UpdateApprovalTemplateRequest {
 }
 
 export interface PublishApprovalTemplateRequest {
+  expectedRevision?: string
   policy: RuntimePolicy
   /**
    * B3-09 (模板治理 — 发布说明): optional free-text note for THIS publish action. The server

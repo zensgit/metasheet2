@@ -153,6 +153,19 @@
 # apps/web/tests/delete-fallback.spec.ts, is deliberately NOT listed: it already runs in the
 # always-on required-web-tests lane (apps/web/scripts/run-required-web-tests.sh), and a spec-only
 # change cannot alter this lane's module graph.
+# Gateway diagnostics (#6867): apps/web/src/utils/gatewayDiagnostics.ts is imported by utils/api.ts,
+# so it joins the same module graph; listed at both wiring points for the same reason as
+# delete-fallback.ts. Its spec (apps/web/tests/gateway-diagnostics.spec.ts) runs in the always-on
+# required-web-tests lane.
+# UUID helper (2026-10-12): apps/web/src/utils/uuid.ts is imported by utils/explicitSessionOrg.ts
+# (itself imported by utils/api.ts) and by AttendanceView.vue, so it joins the same module graph;
+# listed at both wiring points for the same reason as delete-fallback.ts. Its spec
+# (apps/web/tests/uuid-no-bare-randomuuid.spec.ts) runs in the always-on required-web-tests lane.
+# Clipboard helper (2026-10-13): apps/web/src/utils/clipboard.ts (copyText with the execCommand
+# fallback for plain-HTTP deployments) is imported by AttendanceView.vue and by
+# views/attendance/useAttendanceAdminRail.ts + AttendanceImportBatchesSection.vue, so it joins this
+# lane's module graph the same way uuid.ts does; listed at both wiring points. Its spec
+# (apps/web/tests/clipboard-no-bare-navigator-clipboard.spec.ts) runs in the required-web-tests lane.
 # A1 "hints and actual status" (2026-10-09, gate r1 P3-2): the slice's five attendance specs -
 # attendance-approval-option-hint.spec.ts, attendance-approval-option-wiring.spec.ts,
 # attendance-scheduled-feature-status.spec.ts, attendance-scheduled-feature-status-wiring.spec.ts and
@@ -166,6 +179,22 @@
 # filters are case-insensitive substrings of the path relative to apps/web): each token selects exactly its own
 # file, none of the 68 pre-existing tokens selects any of the five files, and no token contains or is contained by
 # another.
+# Attendance sections in the top bar (2026-12-05): the attendance page no longer draws its own row of section
+# buttons; the sections are entries of the application top bar, defined once in
+# src/views/attendance/attendanceShellSections.ts (which tabs a URL may open, which of them the bar offers, which
+# entry is current). That module falls under the `apps/web/src/views/attendance/**` glob, and so does
+# AttendanceExperienceView.vue with its new route-update leave guard, so no source needs an entry of its own. ONE new
+# spec is listed at all three points (push.paths, the in-job classifier, the vitest token list):
+# attendanceShellSections.spec.ts, the pure-module spec, mirroring the required lane
+# (apps/web/scripts/run-required-web-tests.sh). The page-side behaviour stays in two specs this lane already runs:
+# attendance-experience-entrypoints (the page draws no section row, follows the route, keeps ?tab=import openable and
+# still denies it without the admin capability) and attendance-setup-templates (the leave guard's three seams). The
+# shell-side spec, shell-attendance-nav.spec.ts, is deliberately NOT listed: it mounts App.vue, which is outside this
+# lane's path filter, and it runs in the always-on required lane. attendance-experience-zh-tabs.spec.ts, which read
+# the removed row, is deleted; it was registered in no lane, and its assertion (the four Chinese labels, no English
+# fallback) moved to shell-attendance-nav.spec.ts where the labels now render. Token: bare `attendanceShellSections`;
+# bidirectional substring scan over this line: it selects exactly its own file, no pre-existing token selects that
+# file, and no token contains or is contained by it.
 #
 # The full
 # `@metasheet/web` vitest suite still has historical/flaky failures, so wiring the whole
@@ -185,18 +214,30 @@ on:
       - 'apps/web/src/composables/useAttendanceSessionGuard.ts'
       - 'apps/web/src/utils/api.ts'
       - 'apps/web/src/utils/delete-fallback.ts'
+      - 'apps/web/src/utils/gatewayDiagnostics.ts'
       - 'apps/web/src/utils/explicitSessionOrg.ts'
+      - 'apps/web/src/utils/uuid.ts'
+      - 'apps/web/src/utils/clipboard.ts'
       - 'apps/web/src/services/attendance/effectiveCalendar.ts'
       - 'apps/web/src/services/attendance/teamAvailability.ts'
       - 'apps/web/tests/useAuth.spec.ts'
       - 'apps/web/tests/useSessionOrg.spec.ts'
       - 'apps/web/tests/AttendanceSessionOrgSwitcher.spec.ts'
+      - 'apps/web/tests/cancelRoundEntryApproverList.spec.ts'
+      - 'apps/web/tests/cancelRoundEntryAttendancePanel.spec.ts'
+      - 'apps/web/tests/cancelRoundEntryCenterRoute.spec.ts'
+      - 'apps/web/tests/cancelRoundEntryContract.spec.ts'
+      - 'apps/web/tests/cancelRoundEntryCore.spec.ts'
+      - 'apps/web/tests/cancelRoundEntryDetailView.spec.ts'
+      - 'apps/web/tests/cancelRoundEntrySurfaces.spec.ts'
+      - 'apps/web/tests/cancelRoundEntryTodoCenter.spec.ts'
       - 'apps/web/tests/useAttendanceSessionGuard.spec.ts'
       - 'apps/web/tests/api.spec.ts'
       - 'apps/web/src/views/AttendanceView.vue'
       - 'apps/web/src/views/attendance/**'
       - 'apps/web/src/router/attendanceGroupContextRoute.ts'
       - 'apps/web/tests/attendance-admin-regressions.spec.ts'
+      - 'apps/web/tests/attendance-daily-calendar-copy.spec.ts'
       - 'apps/web/tests/AttendanceReportFieldsSection.spec.ts'
       - 'plugins/plugin-attendance/index.cjs'
       - 'plugins/plugin-attendance/lib/attendance-report-cleaning-proposal.cjs'
@@ -206,6 +247,8 @@ on:
       - 'apps/web/tests/useAttendanceAdminRailNavigation.spec.ts'
       - 'apps/web/tests/AttendanceRequestCenterSection.result-edit.spec.ts'
       - 'apps/web/tests/attendance-selfservice-dashboard.spec.ts'
+      - 'apps/web/tests/attendance-server-clock.spec.ts'
+      - 'apps/web/tests/attendance-server-clock-view.spec.ts'
       - 'apps/web/tests/attendanceEmployeeMakeupRequestCard.spec.ts'
       - 'apps/web/tests/attendanceEmployeeLeaveRequestCard.spec.ts'
       - 'apps/web/verification/attendance-makeup-request*'
@@ -227,6 +270,19 @@ on:
       - 'apps/web/tests/attendance-bulk-balance-adjust.spec.ts'
       - 'apps/web/src/views/LoginView.vue'
       - 'apps/web/tests/LoginView.spec.ts'
+      - 'apps/web/src/views/DirectoryManagementView.vue'
+      - 'apps/web/src/components/directory/**'
+      - 'apps/web/tests/directoryConfigPickers.spec.ts'
+      - 'apps/web/tests/DirectoryDeprovisionEvidencePanel.spec.ts'
+      - 'apps/web/tests/DirectoryIntegrationIdentityPanel.spec.ts'
+      - 'apps/web/tests/directoryManagementView.spec.ts'
+      - 'apps/web/tests/directoryMemberComparison.spec.ts'
+      - 'apps/web/src/views/DingTalkAuthCallbackView.vue'
+      - 'apps/web/src/utils/dingtalkLoginErrors.ts'
+      - 'apps/web/tests/dingtalk-auth-callback.spec.ts'
+      - 'apps/web/src/views/SessionCenterView.vue'
+      - 'apps/web/tests/sessionCenterView.spec.ts'
+      - 'apps/web/src/views/AttendanceDingTalkMicroappHelpView.vue'
       - 'apps/web/tests/attendance-token-ratchet.spec.ts'
       - 'apps/web/src/views/attendance/AttendanceApprovalFlowStepsEditor.vue'
       - 'apps/web/src/views/attendance/attendanceApprovalSteps.ts'
@@ -236,6 +292,16 @@ on:
       - 'apps/web/src/views/attendance/reportXlsxExport.ts'
       - 'apps/web/tests/attendance-report-xlsx-export.spec.ts'
       - 'apps/web/tests/attendance-reports-analytics.spec.ts'
+      - 'apps/web/tests/attendanceReportCalendar.spec.ts'
+      - 'apps/web/tests/attendance-report-calendar-view.spec.ts'
+      - 'apps/web/src/views/attendance/attendanceReportDateRange.ts'
+      - 'apps/web/tests/attendance-report-date-range-view.spec.ts'
+      - 'apps/web/tests/adminPageContentSearch.spec.ts'
+      - 'apps/web/tests/attendanceAdminGuide.spec.ts'
+      - 'apps/web/tests/attendanceAudienceChipField.spec.ts'
+      - 'apps/web/tests/attendanceLocaleControls.spec.ts'
+      - 'apps/web/tests/attendancePayrollHelp.spec.ts'
+      - 'apps/web/tests/recordReportPresentation.spec.ts'
       - 'apps/web/tests/attendance-overview-priority.spec.ts'
       - 'apps/web/tests/AttendanceAdminTaskHome.spec.ts'
       - 'apps/web/tests/attendanceAdminTaskHomeStatus.spec.ts'
@@ -250,6 +316,7 @@ on:
       - 'apps/web/tests/AttendanceSetupReadiness.spec.ts'
       - 'apps/web/tests/useAttendanceSetupReadiness.spec.ts'
       - 'apps/web/tests/attendance-setup-templates.spec.ts'
+      - 'apps/web/tests/attendanceShellSections.spec.ts'
       - 'apps/web/tests/attendance-decision-trace.spec.ts'
       - 'apps/web/tests/AttendanceDecisionTrace.spec.ts'
       - 'apps/web/tests/attendance-decision-trace-wiring.spec.ts'
@@ -272,10 +339,35 @@ on:
       - 'apps/web/tests/attendanceUserPickerEndpoint.spec.ts'
       - 'apps/web/tests/attendanceAdminEndpointCompatibility.spec.ts'
       - 'apps/web/tests/useAttendanceAdminProvisioning.spec.ts'
+      - 'apps/web/tests/attendanceLegacyPermissionPayload.spec.ts'
+      - 'apps/web/tests/attendanceProvisionRoleTemplates.spec.ts'
+      - 'apps/web/src/views/attendance/readAttendanceLegacyPermissionPayload.ts'
       - 'apps/web/tests/useAttendanceAdminUsers.spec.ts'
       - 'apps/web/tests/attendanceEmployeeQuickActionIcons.spec.ts'
+      - 'apps/web/tests/attendanceTimezonePolicyPanel.spec.ts'
+      - 'apps/web/tests/attendanceWallTime.spec.ts'
+      - 'apps/web/tests/attendanceTimezoneTarget.spec.ts'
+      - 'apps/web/tests/attendanceCurrentTimeContext.spec.ts'
+      - 'apps/web/tests/attendanceDayTimeContext.spec.ts'
+      - 'apps/web/tests/useAttendanceRequestTimezone.spec.ts'
+      - 'apps/web/tests/attendanceRequestTimezoneIntegration.spec.ts'
+      - 'apps/web/tests/attendanceBusinessTripRequestCard.spec.ts'
+      - 'apps/web/src/views/attendance/AttendanceTimezonePolicyPanel.vue'
+      - 'apps/web/src/views/attendance/AttendanceBusinessTripRequestCard.vue'
+      - 'apps/web/src/views/attendance/attendanceWallTime.ts'
+      - 'apps/web/src/views/attendance/attendanceTimezoneTarget.ts'
+      - 'apps/web/src/views/attendance/attendanceTimezoneError.ts'
+      - 'apps/web/src/views/attendance/attendanceCurrentTimeContext.ts'
+      - 'apps/web/src/views/attendance/attendanceDayTimeContext.ts'
+      - 'apps/web/src/views/attendance/useAttendanceRequestTimezone.ts'
+      - 'apps/web/src/views/attendance/AttendanceRequestTimezoneFields.vue'
       - 'apps/web/tests/attendanceEmployeeWorkspaceCommonIcons.spec.ts'
       - 'apps/web/tests/attendanceEmployeeWorkspacePresentation.spec.ts'
+      - 'apps/web/tests/attendance-record-timeline.spec.ts'
+      - 'apps/web/tests/attendanceRecordRequestPrefill.spec.ts'
+      - 'apps/web/tests/attendanceTodayWorkbench.spec.ts'
+      - 'apps/web/src/views/attendance/attendanceRecordRequestPrefill.ts'
+      - 'apps/web/src/views/attendance/attendanceTodayWorkbench.ts'
       - 'apps/web/tests/useAttendanceAdminConfig.spec.ts'
       - 'apps/web/src/views/attendance/attendanceOverviewRequestReveal.ts'
       - 'apps/web/tests/attendanceOverviewRequestReveal.spec.ts'
@@ -289,7 +381,7 @@ on:
 
 jobs:
   attendance-web-guard:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: Playwright 1.57 cannot install deps on ubuntu-26.04 (2026-11-16); unpin after a Playwright bump
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -321,7 +413,10 @@ jobs:
               apps/web/src/composables/useAttendanceSessionGuard.ts|\
               apps/web/src/utils/api.ts|\
               apps/web/src/utils/delete-fallback.ts|\
+              apps/web/src/utils/gatewayDiagnostics.ts|\
               apps/web/src/utils/explicitSessionOrg.ts|\
+              apps/web/src/utils/uuid.ts|\
+              apps/web/src/utils/clipboard.ts|\
               apps/web/src/services/attendance/effectiveCalendar.ts|\
               apps/web/src/services/attendance/teamAvailability.ts|\
               apps/web/tests/useAuth.spec.ts|\
@@ -333,6 +428,8 @@ jobs:
               apps/web/src/views/attendance/*|\
               apps/web/src/router/attendanceGroupContextRoute.ts|\
               apps/web/tests/attendance-admin-regressions.spec.ts|\
+              apps/web/tests/attendance-group-fixed-schedule.spec.ts|\
+              apps/web/tests/attendance-daily-calendar-copy.spec.ts|\
               apps/web/tests/AttendanceReportFieldsSection.spec.ts|\
               plugins/plugin-attendance/index.cjs|\
               plugins/plugin-attendance/lib/attendance-report-cleaning-proposal.cjs|\
@@ -342,6 +439,8 @@ jobs:
               apps/web/tests/useAttendanceAdminRailNavigation.spec.ts|\
               apps/web/tests/AttendanceRequestCenterSection.result-edit.spec.ts|\
               apps/web/tests/attendance-selfservice-dashboard.spec.ts|\
+              apps/web/tests/attendance-server-clock.spec.ts|\
+              apps/web/tests/attendance-server-clock-view.spec.ts|\
               apps/web/tests/attendanceEmployeeMakeupRequestCard.spec.ts|\
               apps/web/tests/attendanceEmployeeLeaveRequestCard.spec.ts|\
               apps/web/verification/attendance-makeup-request*|\
@@ -358,11 +457,32 @@ jobs:
               apps/web/tests/attendance-import-header-recognition.spec.ts|\
               apps/web/tests/attendance-import-xlsx-convert.spec.ts|\
               apps/web/tests/useAttendanceAdminImportBatches.spec.ts|\
+              apps/web/tests/cancelRoundEntryApproverList.spec.ts|\
+              apps/web/tests/cancelRoundEntryAttendancePanel.spec.ts|\
+              apps/web/tests/cancelRoundEntryCenterRoute.spec.ts|\
+              apps/web/tests/cancelRoundEntryContract.spec.ts|\
+              apps/web/tests/cancelRoundEntryCore.spec.ts|\
+              apps/web/tests/cancelRoundEntryDetailView.spec.ts|\
+              apps/web/tests/cancelRoundEntrySurfaces.spec.ts|\
+              apps/web/tests/cancelRoundEntryTodoCenter.spec.ts|\
               apps/web/src/utils/dingtalkContainer.ts|\
               apps/web/tests/dingtalk-container.spec.ts|\
               apps/web/tests/attendance-bulk-balance-adjust.spec.ts|\
               apps/web/src/views/LoginView.vue|\
               apps/web/tests/LoginView.spec.ts|\
+              apps/web/src/views/DirectoryManagementView.vue|\
+              apps/web/src/components/directory/*|\
+              apps/web/tests/directoryConfigPickers.spec.ts|\
+              apps/web/tests/DirectoryDeprovisionEvidencePanel.spec.ts|\
+              apps/web/tests/DirectoryIntegrationIdentityPanel.spec.ts|\
+              apps/web/tests/directoryManagementView.spec.ts|\
+              apps/web/tests/directoryMemberComparison.spec.ts|\
+              apps/web/src/views/DingTalkAuthCallbackView.vue|\
+              apps/web/src/utils/dingtalkLoginErrors.ts|\
+              apps/web/tests/dingtalk-auth-callback.spec.ts|\
+              apps/web/src/views/SessionCenterView.vue|\
+              apps/web/tests/sessionCenterView.spec.ts|\
+              apps/web/src/views/AttendanceDingTalkMicroappHelpView.vue|\
               apps/web/tests/attendance-token-ratchet.spec.ts|\
               apps/web/src/views/attendance/AttendanceApprovalFlowStepsEditor.vue|\
               apps/web/src/views/attendance/attendanceApprovalSteps.ts|\
@@ -372,6 +492,16 @@ jobs:
               apps/web/src/views/attendance/reportXlsxExport.ts|\
               apps/web/tests/attendance-report-xlsx-export.spec.ts|\
               apps/web/tests/attendance-reports-analytics.spec.ts|\
+              apps/web/tests/attendanceReportCalendar.spec.ts|\
+              apps/web/tests/attendance-report-calendar-view.spec.ts|\
+              apps/web/src/views/attendance/attendanceReportDateRange.ts|\
+              apps/web/tests/attendance-report-date-range-view.spec.ts|\
+              apps/web/tests/adminPageContentSearch.spec.ts|\
+              apps/web/tests/attendanceAdminGuide.spec.ts|\
+              apps/web/tests/attendanceAudienceChipField.spec.ts|\
+              apps/web/tests/attendanceLocaleControls.spec.ts|\
+              apps/web/tests/attendancePayrollHelp.spec.ts|\
+              apps/web/tests/recordReportPresentation.spec.ts|\
               apps/web/tests/attendance-overview-priority.spec.ts|\
               apps/web/tests/AttendanceAdminTaskHome.spec.ts|\
               apps/web/tests/attendanceAdminTaskHomeStatus.spec.ts|\
@@ -386,6 +516,7 @@ jobs:
               apps/web/tests/AttendanceSetupReadiness.spec.ts|\
               apps/web/tests/useAttendanceSetupReadiness.spec.ts|\
               apps/web/tests/attendance-setup-templates.spec.ts|\
+              apps/web/tests/attendanceShellSections.spec.ts|\
               apps/web/tests/attendance-decision-trace.spec.ts|\
               apps/web/tests/AttendanceDecisionTrace.spec.ts|\
               apps/web/tests/attendance-decision-trace-wiring.spec.ts|\
@@ -407,10 +538,35 @@ jobs:
               apps/web/tests/attendanceUserPickerEndpoint.spec.ts|\
               apps/web/tests/attendanceAdminEndpointCompatibility.spec.ts|\
               apps/web/tests/useAttendanceAdminProvisioning.spec.ts|\
+              apps/web/tests/attendanceLegacyPermissionPayload.spec.ts|\
+              apps/web/tests/attendanceProvisionRoleTemplates.spec.ts|\
+              apps/web/src/views/attendance/readAttendanceLegacyPermissionPayload.ts|\
               apps/web/tests/useAttendanceAdminUsers.spec.ts|\
               apps/web/tests/attendanceEmployeeQuickActionIcons.spec.ts|\
+              apps/web/tests/attendanceTimezonePolicyPanel.spec.ts|\
+              apps/web/tests/attendanceWallTime.spec.ts|\
+              apps/web/tests/attendanceTimezoneTarget.spec.ts|\
+              apps/web/tests/attendanceCurrentTimeContext.spec.ts|\
+              apps/web/tests/attendanceDayTimeContext.spec.ts|\
+              apps/web/tests/useAttendanceRequestTimezone.spec.ts|\
+              apps/web/tests/attendanceRequestTimezoneIntegration.spec.ts|\
+              apps/web/tests/attendanceBusinessTripRequestCard.spec.ts|\
+              apps/web/src/views/attendance/AttendanceTimezonePolicyPanel.vue|\
+              apps/web/src/views/attendance/AttendanceBusinessTripRequestCard.vue|\
+              apps/web/src/views/attendance/attendanceWallTime.ts|\
+              apps/web/src/views/attendance/attendanceTimezoneError.ts|\
+              apps/web/src/views/attendance/attendanceTimezoneTarget.ts|\
+              apps/web/src/views/attendance/attendanceCurrentTimeContext.ts|\
+              apps/web/src/views/attendance/attendanceDayTimeContext.ts|\
+              apps/web/src/views/attendance/useAttendanceRequestTimezone.ts|\
+              apps/web/src/views/attendance/AttendanceRequestTimezoneFields.vue|\
               apps/web/tests/attendanceEmployeeWorkspaceCommonIcons.spec.ts|\
               apps/web/tests/attendanceEmployeeWorkspacePresentation.spec.ts|\
+              apps/web/tests/attendance-record-timeline.spec.ts|\
+              apps/web/tests/attendanceRecordRequestPrefill.spec.ts|\
+              apps/web/tests/attendanceTodayWorkbench.spec.ts|\
+              apps/web/src/views/attendance/attendanceRecordRequestPrefill.ts|\
+              apps/web/src/views/attendance/attendanceTodayWorkbench.ts|\
               apps/web/tests/useAttendanceAdminConfig.spec.ts|\
               apps/web/src/views/attendance/attendanceOverviewRequestReveal.ts|\
               apps/web/tests/attendanceOverviewRequestReveal.spec.ts|\
@@ -485,7 +641,9 @@ jobs:
         if: steps.changes.outputs.relevant == 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm --filter @metasheet/web exec vitest run --maxWorkers=2 --minWorkers=1 attendance-admin-regressions attendance-shift-segments attendance-admin-anchor-nav useAttendanceAdminRail useAttendanceAdminRailNavigation AttendanceRequestCenterSection.result-edit attendance-selfservice-dashboard attendance-caliber-transparency attendance-punch-outcome attendance-import-override-guard attendance-halfday-leave-helper attendance-schedule-bulk-apply attendance-import-file-guard attendance-import-preview-regression useAttendanceAdminImportWorkflow attendance-import-template-columns attendance-import-header-recognition attendance-import-xlsx-convert useAttendanceAdminImportBatches dingtalk-container LoginView attendance-token-ratchet attendance-approval-steps AttendanceApprovalFlowStepsEditor attendance-report-xlsx-export attendance-reports-analytics attendance-bulk-balance-adjust attendance-overview-priority AttendanceAdminTaskHome attendanceAdminTaskHomeStatus attendanceAdminTaskHomeAccess attendance-experience-entrypoints attendance-experience-mobile-zh attendanceGroupContextRoute attendanceGroupContextHost attendanceGroupRouteHydration attendance-group-context-history attendance-setup-readiness AttendanceSetupReadiness.spec useAttendanceSetupReadiness attendance-setup-templates attendance-decision-trace.spec AttendanceDecisionTrace.spec attendance-decision-trace-wiring attendance-context-help.spec AttendanceContextHelp.spec attendance-context-help-wiring attendance-decision-trace-metric attendanceGroupEffectivePolicyLabels AttendanceGroupEffectivePolicyPanel attendanceGroupContextHostEffectivePolicyGate attendance-date-only-format attendanceCapabilityUnavailable attendanceRequestReviewEntitlement attendanceFeatureOverride attendanceUserPickerEndpoint attendanceAdminEndpointCompatibility useAttendanceAdminProvisioning useAttendanceAdminUsers attendanceEmployeeQuickActionIcons attendanceEmployeeWorkspaceCommonIcons attendanceEmployeeWorkspacePresentation useAttendanceAdminConfig attendanceOverviewRequestReveal attendanceEmployeeMakeupRequestCard attendanceEmployeeLeaveRequestCard attendance-approval-option-hint attendance-approval-option-wiring attendance-scheduled-feature-status.spec.ts attendance-scheduled-feature-status-wiring AttendanceScheduledFeatureStatus tests/AttendanceReportFieldsSection.spec.ts attendance-web-guard-workflow.spec --reporter=dot
+        # Cancel-round entry (reviewer F4, 2026-10-08): the eight `cancelRoundEntry*` specs are named here, in `paths:`
+        # and in the classifier above; attendance-web-guard-workflow.spec.ts pins all three registration points.
+        run: pnpm --filter @metasheet/web exec vitest run --maxWorkers=2 --minWorkers=1 attendance-daily-calendar-copy attendance-admin-regressions attendance-group-fixed-schedule attendance-shift-segments attendance-admin-anchor-nav useAttendanceAdminRail useAttendanceAdminRailNavigation AttendanceRequestCenterSection.result-edit attendance-selfservice-dashboard attendance-server-clock.spec.ts attendance-server-clock-view.spec.ts attendance-caliber-transparency attendance-punch-outcome attendance-import-override-guard attendance-halfday-leave-helper attendance-schedule-bulk-apply attendance-import-file-guard attendance-import-preview-regression useAttendanceAdminImportWorkflow attendance-import-template-columns attendance-import-header-recognition attendance-import-xlsx-convert useAttendanceAdminImportBatches dingtalk-container LoginView directoryManagementView directoryMemberComparison directoryConfigPickers DirectoryDeprovisionEvidencePanel.spec.ts DirectoryIntegrationIdentityPanel.spec.ts dingtalk-auth-callback sessionCenterView.spec.ts attendance-token-ratchet attendance-approval-steps AttendanceApprovalFlowStepsEditor attendance-report-xlsx-export attendance-reports-analytics attendance-report-calendar-view.spec.ts attendanceReportCalendar.spec.ts attendance-report-date-range-view.spec.ts adminPageContentSearch.spec.ts attendanceAdminGuide.spec.ts attendanceAudienceChipField.spec.ts attendanceLocaleControls.spec.ts attendancePayrollHelp.spec.ts recordReportPresentation.spec.ts attendance-bulk-balance-adjust attendance-overview-priority AttendanceAdminTaskHome attendanceAdminTaskHomeStatus attendanceAdminTaskHomeAccess attendance-experience-entrypoints attendance-experience-mobile-zh attendanceGroupContextRoute attendanceGroupContextHost attendanceGroupRouteHydration attendance-group-context-history attendance-setup-readiness AttendanceSetupReadiness.spec useAttendanceSetupReadiness attendance-setup-templates attendanceShellSections attendance-decision-trace.spec AttendanceDecisionTrace.spec attendance-decision-trace-wiring attendance-context-help.spec AttendanceContextHelp.spec attendance-context-help-wiring attendance-decision-trace-metric attendanceGroupEffectivePolicyLabels AttendanceGroupEffectivePolicyPanel attendanceGroupContextHostEffectivePolicyGate attendance-date-only-format attendanceCapabilityUnavailable attendanceRequestReviewEntitlement attendanceFeatureOverride attendanceUserPickerEndpoint attendanceAdminEndpointCompatibility useAttendanceAdminProvisioning attendanceLegacyPermissionPayload attendanceProvisionRoleTemplates.spec.ts useAttendanceAdminUsers attendanceEmployeeQuickActionIcons attendanceTimezonePolicyPanel attendanceWallTime attendanceTimezoneTarget attendanceCurrentTimeContext attendanceDayTimeContext useAttendanceRequestTimezone attendanceRequestTimezoneIntegration attendanceBusinessTripRequestCard attendanceEmployeeWorkspaceCommonIcons attendanceEmployeeWorkspacePresentation attendanceTodayWorkbench attendanceRecordRequestPrefill attendance-record-timeline useAttendanceAdminConfig attendanceOverviewRequestReveal attendanceEmployeeMakeupRequestCard attendanceEmployeeLeaveRequestCard attendance-approval-option-hint attendance-approval-option-wiring attendance-scheduled-feature-status.spec.ts attendance-scheduled-feature-status-wiring AttendanceScheduledFeatureStatus tests/AttendanceReportFieldsSection.spec.ts attendance-web-guard-workflow.spec --reporter=dot attendanceTimezones.spec.ts recordReportColumnVisibility.spec.ts attendanceLocaleTime.spec.ts cancelRoundEntryApproverList cancelRoundEntryAttendancePanel cancelRoundEntryCenterRoute cancelRoundEntryContract cancelRoundEntryCore cancelRoundEntryDetailView cancelRoundEntrySurfaces cancelRoundEntryTodoCenter
 
       - name: Install Chromium for makeup request browser regression
         if: steps.changes.outputs.relevant == 'true'

@@ -59,8 +59,8 @@ describe('canReviewAttendanceRequestRow', () => {
     expect(canReviewAttendanceRequestRow(row, '', false)).toBe(false)
   })
 
-  it('honors the deep-link focus override even for a self-owned or ownerless pending row', () => {
-    expect(canReviewAttendanceRequestRow({ status: 'pending', user_id: 'viewer' }, 'viewer', true)).toBe(true)
+  it('refuses a focused own request and preserves focus for a legacy row without an owner', () => {
+    expect(canReviewAttendanceRequestRow({ status: 'pending', user_id: 'viewer' }, 'viewer', true)).toBe(false)
     expect(canReviewAttendanceRequestRow({ status: 'pending' }, 'viewer', true)).toBe(true)
   })
 

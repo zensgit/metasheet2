@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, ref, type App } from 'vue'
 import { mountMetaCellEditor } from './helpers/mount-meta-cell-editor'
+import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
 
 const useYjsCellBindingMock = vi.fn(() => ({
   active: ref(false),
@@ -107,6 +108,52 @@ describe('MetaCellEditor Yjs binding eligibility', () => {
     return container!
   }
 
+  it.each(['bad\0', 'literal\\0'])('keeps rejected text out of the REST draft, case %#', async (text) => {
+    const onYjsCommit = vi.fn()
+    const onUpdate = vi.fn()
+    const setText = vi.fn()
+    useYjsCellBindingMock.mockReturnValueOnce({ active: ref(true), text: ref(''), setText, collaborators: ref([]), release: vi.fn() })
+    const root = await mountEditor({ onYjsCommit, 'onUpdate:modelValue': onUpdate })
+    const [options] = useYjsCellBindingMock.mock.calls[0] as unknown as [{ hasInvalidInput: () => boolean }]
+    let invalid: boolean | undefined
+    setText.mockImplementation(() => { invalid = options.hasInvalidInput?.() })
+    const input = root.querySelector('input')!
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(invalid).toBe(text.includes('\0'))
+    expect(setText).toHaveBeenCalledTimes(1)
+    expect(onUpdate.mock.calls).toEqual(invalid ? [] : [[text]])
+    expect(onYjsCommit).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the rejected edit before it can fall back to a REST commit', async () => {
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn()
+    await mountEditor({ onCancel, onConfirm })
+    const options = useYjsCellBindingMock.mock.calls[0] as unknown as [{ onInvalidChange: () => void }]
+    options[0].onInvalidChange()
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('the text input does not let the record be edited once the binding says it is locked for this user, and does otherwise', async () => {
+    const binding = (readOnly: boolean) => ({ active: ref(false), text: ref(''), setText: vi.fn(), collaborators: ref([]), release: vi.fn(), readOnly: ref(readOnly) })
+    useYjsCellBindingMock.mockReturnValueOnce(binding(true))
+    const locked = await mountEditor({})
+    expect((locked.querySelector('input.meta-cell-editor__input') as HTMLInputElement).readOnly).toBe(true)
+    // Why it does not take text is said at the cell itself, with the text for a locked record.
+    const notice = locked.querySelector('[data-testid="cell-editor-record-locked"]')
+    expect(notice?.getAttribute('role')).toBe('status')
+    expect(notice?.textContent?.trim()).toBe(metaCoreLabel('yjs.recordLocked', false))
+    app?.unmount()
+    app = null
+    useYjsCellBindingMock.mockReturnValueOnce(binding(false))
+    const open = await mountEditor({})
+    expect((open.querySelector('input.meta-cell-editor__input') as HTMLInputElement).readOnly).toBe(false)
+    expect(open.querySelector('[data-testid="cell-editor-record-locked"]')).toBeNull()
+  })
+
   // P3-2 (grid-commit-reliability, round 3): onAiRunTab (Tab pressed FROM the
   // in-editor AI-run button) omits the `yjs-commit` emit that onTextTab and
   // onTextBlur both emit when the Yjs text binding is live for this exact
@@ -157,6 +204,39 @@ describe('MetaCellEditor Yjs binding eligibility', () => {
   // Negative control for the test above: the SAME Tab-from-button path when
   // the binding never activates must NOT emit yjs-commit — proves the emit
   // above is conditioned on `yjsActive`, not unconditional.
+  it('does not subscribe when opening a text cell owned by another organization', async () => {
+    const onCancel = vi.fn()
+    await mountEditor({ captureRealtimeOwner: () => () => false, onCancel })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(useYjsCellBindingMock).not.toHaveBeenCalled()
+  })
+
+  it('stops an open text editor before writing under a changed owner', async () => {
+    let current = true
+    const onCancel = vi.fn()
+    const onUpdate = vi.fn()
+    const onConfirm = vi.fn()
+    const root = await mountEditor({
+      captureRealtimeOwner: () => () => current,
+      onCancel, onConfirm, 'onUpdate:modelValue': onUpdate,
+    })
+    const binding = useYjsCellBindingMock.mock.results[0]!.value
+    binding.active.value = true
+    const input = root.querySelector('input')!
+    input.value = 'valid'
+    input.dispatchEvent(new Event('input'))
+    current = false
+    input.value = 'rejected'
+    input.dispatchEvent(new Event('input'))
+    current = true
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(binding.setText.mock.calls).toEqual([['valid']])
+    expect(onUpdate.mock.calls).toEqual([['valid']])
+  })
+
   it('P3-2 negative control: Tab FROM the AI-run button does not emit yjs-commit when the binding is inactive', async () => {
     const onYjsCommit = vi.fn()
     const onTabCommit = vi.fn()
