@@ -31,7 +31,8 @@
           :disabled="actionsLocked"
           @click="selectCandidate(candidate)"
         >
-          {{ candidate.displayName }}
+          <span>{{ candidate.displayName }}</span>
+          <small v-if="showMemberId(candidate)" class="role-members__id"> 用户 ID {{ candidate.id }}</small>
         </button>
       </li>
     </ul>
@@ -120,7 +121,8 @@
           :disabled="actionsLocked"
           @click="selectCandidate(member)"
         >
-          {{ member.displayName }}
+          <span>{{ member.displayName }}</span>
+          <small v-if="showMemberId(member)" class="role-members__id"> 用户 ID {{ member.id }}</small>
         </button>
       </li>
     </ul>
@@ -213,6 +215,20 @@ const searchLoading = ref(false)
 const searchFailed = ref(false)
 const searchSubmitted = ref(false)
 const searchGeneration = ref(0)
+
+const ambiguousNames = computed(() => {
+  const firstId = new Map<string, string>()
+  const names = new Set<string>()
+  for (const { id, displayName } of [...items.value, ...searchItems.value]) {
+    if (!firstId.has(displayName)) firstId.set(displayName, id)
+    else if (firstId.get(displayName) !== id) names.add(displayName)
+  }
+  return names
+})
+
+function showMemberId(member: RoleMember): boolean {
+  return member.displayName !== member.id && ambiguousNames.value.has(member.displayName)
+}
 
 const selectedUserId = ref('')
 const selectedUserName = ref('')
@@ -952,6 +968,16 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.role-members__selected,
+.role-members__pick {
+  overflow-wrap: anywhere;
+}
+
+.role-members__id {
+  display: block;
+  color: #475569;
 }
 
 .role-members__pick {

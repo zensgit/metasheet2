@@ -848,6 +848,48 @@ describe('RoleManagementView — unsaved draft protection', () => {
     expect(activeRoleId()).toBe('')
   })
 
+  it('keeps keyboard focus in the leave prompt and returns to the switch button on Escape or stay', async () => {
+    installCatalog()
+    await mountView()
+    clickRoleAt(0)
+    await flushUi()
+    await setRoleName('新名称')
+    const trigger = container!.querySelectorAll<HTMLButtonElement>('.admin-page__item')[1]
+    const calls = apiFetchMock.mock.calls.length
+    const key = (value: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...options })
+      document.activeElement!.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    roleNameInput().focus()
+    trigger.click()
+    await flushUi()
+    const stay = leaveDialog()!.querySelector('[data-role-leave-stay]')
+    expect(document.activeElement).toBe(stay)
+    expect(key('Tab')).toBe(true)
+    expect(document.activeElement).toBe(leaveDialog()!.querySelector('[data-role-leave-save]'))
+    expect(key('Tab', { shiftKey: true })).toBe(true)
+    expect(document.activeElement).toBe(stay)
+    expect(key('Escape', { isComposing: true })).toBe(false)
+    expect(key('Escape', { keyCode: 229 })).toBe(false)
+    expect(key('Escape')).toBe(true)
+    await flushUi()
+    expect(leaveDialog()).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(trigger.disabled).toBe(false)
+
+    roleNameInput().focus()
+    trigger.click()
+    await flushUi()
+    clickLeave('stay')
+    await flushUi()
+    expect(document.activeElement).toBe(trigger)
+    expect(activeRoleId()).toBe('role-1')
+    expect(roleNameInput().value).toBe('新名称')
+    expect(apiFetchMock.mock.calls).toHaveLength(calls)
+  })
+
   it('stay cancels switch, new, reset, refresh, and in-app navigation', async () => {
     const calls = installCatalog()
     const router = await mountRouted()
@@ -881,12 +923,14 @@ describe('RoleManagementView — unsaved draft protection', () => {
     expect(calls.rolesReads()).toBe(readsAfterLoad)
     expect(roleNameInput().value).toBe('新名称')
 
+    roleNameInput().focus()
     const navigation = router.push('/elsewhere')
     await flushUi()
     expect(leaveDialog()).not.toBeNull()
     clickLeave('stay')
     await navigation
     await flushUi()
+    expect(document.activeElement).toBe(roleNameInput())
     expect(router.currentRoute.value.path).toBe('/admin/roles')
     expect(roleNameInput().value).toBe('新名称')
     expect(calls.writeCount()).toBe(0)
