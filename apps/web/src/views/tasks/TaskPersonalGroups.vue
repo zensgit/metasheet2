@@ -30,8 +30,8 @@
  * Reads: the groups and the placements, in parallel when it mounts, each under its own generation.
  * Until both are in the rows render flat — the same `tasks-list` list and `tasks-list-item` rows as
  * the other views; when either read fails, flat with the "groups unavailable" notice; when both are
- * in, the board. A collection read that reports no org reads as unavailable here: the task list's
- * own read shows the guidance block first. A write that reports no org asks TasksView for it.
+ * in, the board. Automatic transient failures retain the last good board for a later retry.
+ * Automatic reads can report lost access even when the task rows span several pages.
  *
  * Writes go through the board, under this component's own `pending` (nothing else on `/tasks`
  * shares it). The board's re-read after a write is quiet: the groups and the placements, and — for
@@ -46,7 +46,7 @@ const props = defineProps<{
   /** The assigned view's rows, in the server's order. */
   items: TaskListItem[]
   /** TasksView's quiet re-read of the assigned view's rows. */
-  reloadItems: () => Promise<void>
+  reloadItems: (isCurrent?: () => boolean) => Promise<void>
   /** G2-core: the rows are filtered by status (未完成 / 已完成); the placements read is not, so the
    *  board keeps the placements of the hidden tasks in its index space (design §4.1). */
   rowsFiltered?: boolean
@@ -56,7 +56,7 @@ const props = defineProps<{
   rowsTruncated?: boolean
 }>()
 
-const emit = defineEmits<{ 'org-missing': [] }>()
+const emit = defineEmits<{ 'org-missing': []; forbidden: [] }>()
 
 defineSlots<{ row(props: { item: TaskListItem }): unknown }>()
 
@@ -86,24 +86,31 @@ const truncated = computed(
 // viewer.
 // ASSUMPTION(task-m4-fe): [own-24] (PR-3a) — the default group's `id` is `null` before its row
 // exists.
+function keepAutomaticResult(result: { kind: string; status?: number }): boolean {
+  if (result.kind === 'org_missing') emit('org-missing')
+  if (result.kind === 'forbidden' || result.kind === 'not_found' || result.status === 401) emit('forbidden')
+  return result.kind === 'ok'
+}
+
 /** `quiet` keeps what is showing until the answer lands. */
-async function loadGroups(options: { quiet?: boolean } = {}): Promise<void> {
+async function loadGroups(options: { quiet?: boolean; isCurrent?: () => boolean } = {}): Promise<void> {
   groupsGeneration += 1
   const mine = groupsGeneration
   if (!options.quiet) groupsResult.value = { kind: 'loading' }
   const result = await listUserGroups()
-  if (mine !== groupsGeneration || !props.identityHolds()) return
+  if (mine !== groupsGeneration || !props.identityHolds() || options.isCurrent?.() === false) return
+  if (options.isCurrent && !keepAutomaticResult(result)) return
   groupsResult.value =
     result.kind === 'ok' ? { kind: 'ok', groups: result.items, truncated: result.items.length < result.total } : { kind: 'unavailable' }
 }
 
-async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> {
+async function loadPlacements(options: { quiet?: boolean; isCurrent?: () => boolean } = {}): Promise<void> {
   placementsGeneration += 1
   const mine = placementsGeneration
   if (!options.quiet) placementsResult.value = { kind: 'loading' }
-  const isSuperseded = () => mine !== placementsGeneration || !props.identityHolds()
+  const isSuperseded = () => mine !== placementsGeneration || !props.identityHolds() || options.isCurrent?.() === false
   const result = await listUserGroupItems({ isSuperseded })
-  if (isSuperseded()) return
+  if (isSuperseded() || (options.isCurrent && !keepAutomaticResult(result))) return
   placementsResult.value =
     result.kind === 'ok'
       ? { kind: 'ok', placements: result.items, truncated: result.items.length < result.total }
@@ -111,8 +118,12 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
 }
 
 /** The board's re-read. [fe-40] the rows are TasksView's: `items` re-reads them through it. */
-async function reload(options: { items?: boolean } = {}): Promise<void> {
-  await Promise.all([options.items ? props.reloadItems() : undefined, loadGroups({ quiet: true }), loadPlacements({ quiet: true })])
+async function reload(options: { items?: boolean; isCurrent?: () => boolean } = {}): Promise<void> {
+  await Promise.all([
+    options.items ? props.reloadItems(options.isCurrent) : undefined,
+    loadGroups({ quiet: true, isCurrent: options.isCurrent }),
+    loadPlacements({ quiet: true, isCurrent: options.isCurrent }),
+  ])
 }
 
 onMounted(() => {

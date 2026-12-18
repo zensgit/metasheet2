@@ -369,6 +369,34 @@ paths:
         '404': *taskNotFound
         '422': *taskInvalid
         '500': *taskInternal
+  /api/task-lists/{id}/groups/order:
+    put:
+      summary: Persist the exact group order of a task list.
+      operationId: reorderTaskListGroups
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupOrderInput' }
+      responses:
+        '200':
+          description: Persisted task list groups
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskListGroupPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '404': *taskNotFound
+        '409':
+          description: The expected group order is stale
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422': *taskInvalid
+        '500': *taskInternal
   /api/task-lists/{id}/groups/{groupId}:
     patch:
       summary: Rename a group in a task list.
@@ -493,6 +521,31 @@ paths:
               schema: { $ref: '#/components/schemas/TaskGroup' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': *taskForbidden
+        '422': *taskInvalid
+        '500': *taskInternal
+  /api/task-groups/order:
+    put:
+      summary: Persist the exact order of personal task groups.
+      operationId: reorderUserTaskGroups
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskGroupOrderInput' }
+      responses:
+        '200':
+          description: Persisted personal task groups
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskGroupPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *taskForbidden
+        '409':
+          description: The expected group order is stale
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '422': *taskInvalid
         '500': *taskInternal
   /api/task-groups/items:
