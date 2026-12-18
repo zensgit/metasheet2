@@ -16,6 +16,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
 import { readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
+import { todoSessionGuard } from '../../todo/session'
 import { getTask, isPathSafeSegment } from '../../tasks/tasksApi'
 
 const props = defineProps<{
@@ -59,7 +60,7 @@ async function loadParent(): Promise<void> {
   loading.value = true
   let result: Awaited<ReturnType<typeof getTask>> | undefined
   try {
-    result = await getTask(id)
+    result = await getTask(id, todoSessionGuard())
   } catch {
     result = undefined
   }

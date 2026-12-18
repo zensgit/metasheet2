@@ -304,7 +304,7 @@ export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskSt
   try {
     const query = page === undefined ? '' : `&${taskPageQuery(page)}`
     const searchQuery = q === undefined || q === '' ? '' : `&q=${encodeURIComponent(q)}`
-    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`)
+    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }

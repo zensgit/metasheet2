@@ -310,7 +310,7 @@ describe('TasksView detail — subtasks section', () => {
     const parentLink = shown(el, 'tasks-detail-parent')?.querySelector('a')
     expect(parentLink?.getAttribute('href')).toBe('/tasks/p1')
     expect(parentLink?.textContent).toBe('Parent One')
-    expect(h_.getTask.mock.calls).toEqual([['t1'], ['p1']])
+    expect(h_.getTask.mock.calls).toEqual([['t1'], ['p1', expect.any(Function)]])
 
     const children = shownAll(el, 'tasks-detail-child')
     expect(children).toHaveLength(2)
@@ -350,7 +350,7 @@ describe('TasksView detail — subtasks section', () => {
     await flush()
     expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('Parent One')
     expect(shown(el, 'tasks-detail-parent-retry')).toBeNull()
-    expect(h_.getTask.mock.calls).toEqual([['t1'], ['p1'], ['p1']])
+    expect(h_.getTask.mock.calls).toEqual([['t1'], ['p1', expect.any(Function)], ['p1', expect.any(Function)]])
   })
 
   it('drops late parent titles across a p1-p2-p1 ABA transition', async () => {
@@ -396,7 +396,10 @@ describe('TasksView detail — subtasks section', () => {
     try {
       const el = await mountAt('/tasks/t1')
       expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('p1')
+      const guard = h_.getTask.mock.calls.find(([id]) => id === 'p1')?.[1]
+      expect(guard).not.toThrow()
       localStorage.setItem('auth_token', 'parent-reader-b')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
       window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
       await flush()
       oldTitle.resolve({ kind: 'ok', task: taskDetail({ id: 'p1', title: 'Old reader title' }) })

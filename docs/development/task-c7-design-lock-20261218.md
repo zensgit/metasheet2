@@ -15,7 +15,7 @@ Frontend only, limited to `TaskPicker.vue`, a new `TaskParentLink.vue`, its mini
 ## Parent title
 
 - Replace only the parent link body in `TasksView.vue` with `TaskParentLink`; pass the parent id and existing identity guard, adding no view state.
-- `TaskParentLink` uses `getTask(parentId)`, not edit-only parent candidates. It initially links the safe id, then shows the authorized title (falling back to the id for a blank title).
+- `TaskParentLink` uses `getTask(parentId, todoSessionGuard())`. Both the title and picker page requests guard against a delayed denial expiring a newer login. It initially links the safe id, then shows the authorized title (falling back to the id for a blank title).
 - Every prop change and retry gets a new generation, so A-B-A id transitions and late responses cannot restore stale data. Session/storage changes clear the old title immediately and read again only under the current permitted identity; unmount retires pending work.
 - Missing, forbidden, malformed, or failed reads retain the parent-id link. Transient failures offer an accessible retry without exposing an error body or retaining denied title data. Component-local zh/en copy covers retry text.
 
