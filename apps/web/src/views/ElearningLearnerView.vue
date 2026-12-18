@@ -1,9 +1,36 @@
 <template>
-  <section class="elearning-learner" aria-labelledby="elearning-learner-title">
+  <ElearningSessionOrgStaleBanner
+    v-if="sessionOrgStale"
+    :is-zh="isZh"
+    @reload="reloadSessionOrgPage"
+  />
+  <section
+    class="elearning-learner"
+    aria-labelledby="elearning-learner-title"
+    :inert="sessionOrgStale || undefined"
+    :aria-hidden="sessionOrgStale || undefined"
+  >
     <header class="elearning-learner__header">
       <h1 id="elearning-learner-title">{{ elearningLabel('learner.title', isZh) }}</h1>
-      <p>{{ elearningLabel('learner.subtitle', isZh) }}</p>
+      <p data-testid="elearning-learner-subtitle">
+        {{ mediaEnabled === false
+          ? elearningLearnerNoMediaSubtitle(contentEnabled, practiceEnabled, isZh)
+          : elearningLabel('learner.subtitle', isZh) }}
+      </p>
     </header>
+
+    <SessionOrgSwitcher
+      v-if="sessionOrgVisible"
+      :tr="sessionOrgText"
+      :orgs="sessionOrgIds"
+      :model-value="sessionOrgSelectedId"
+      :loading="sessionOrgLoading"
+      :switching="sessionOrgSwitching"
+      :disabled="busy"
+      :error-message="sessionOrgError"
+      :has-usable-claim="Boolean(sessionOrgCurrentId)"
+      @change="changeSessionOrg"
+    />
 
     <ElearningPortalHero v-if="contentEnabled" />
 
@@ -28,7 +55,7 @@
       role="status"
       aria-live="polite"
     >
-      {{ status }}
+      {{ explainOrgContext(status) }}
     </p>
 
     <p v-if="ready && loading && courses.length === 0" class="elearning-muted">{{ elearningLabel('learner.loading', isZh) }}</p>
@@ -51,7 +78,7 @@
         </div>
         <div>
           <dt>{{ elearningLabel('learner.deadline', isZh) }}</dt>
-          <dd>{{ course.assignment?.deadline || elearningLabel('learner.deadlineNone', isZh) }}</dd>
+          <dd :data-testid="`elearning-due-${course.courseId}`">{{ formatElearningDate(course.assignment?.deadline, isZh) || elearningLabel('learner.deadlineNone', isZh) }}</dd>
         </div>
         <div v-if="isElearningAssessmentCourse(course)">
           <dt>{{ elearningLabel('learner.videoProgress', isZh) }}</dt>
@@ -232,6 +259,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useLocale } from '../composables/useLocale'
+import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
+import { useElearningSessionOrg } from '../composables/useElearningSessionOrg'
+import ElearningSessionOrgStaleBanner from './ElearningSessionOrgStaleBanner.vue'
+import { randomUuid } from '../utils/uuid'
 import {
   ELEARNING_WATCH_HEARTBEAT_INTERVAL_MS,
   ELEARNING_SHORT_ANSWER_MAX_CHARS,
@@ -269,17 +300,38 @@ import ElearningPracticeLearnerSection from './ElearningPracticeLearnerSection.v
 import ElearningWatchChallengePrompt from './ElearningWatchChallengePrompt.vue'
 import { isElearningPracticeReady } from '../services/elearningPractice'
 import {
+  elearningErrorMessage,
   elearningExamAnswerProgress,
   elearningExamCountdown,
   elearningExamScore,
   elearningFailure,
   elearningLabel,
   elearningLatestAttempt,
+  elearningLearnerNoMediaSubtitle,
   elearningLearnerVideoProgressLabel,
   elearningQuestionPoints,
+  formatElearningDate,
 } from './elearningLabels'
 
 const { isZh } = useLocale()
+const {
+  draft: draftSession,
+  visible: sessionOrgVisible,
+  orgs: sessionOrgIds,
+  selectedOrgId: sessionOrgSelectedId,
+  currentOrgId: sessionOrgCurrentId,
+  loading: sessionOrgLoading,
+  switching: sessionOrgSwitching,
+  errorMessage: sessionOrgError,
+  stale: sessionOrgStale,
+  changeSessionOrg,
+  reloadPage: reloadSessionOrgPage,
+  explainOrgContext,
+} = useElearningSessionOrg()
+
+function sessionOrgText(en: string, zh: string): string {
+  return isZh.value ? zh : en
+}
 
 const courses = ref<ElearningLearnerCourse[]>([])
 const loading = ref(false)
@@ -290,6 +342,9 @@ const contentEnabled = ref(false)
 const enrollmentEnabled = ref(false)
 const incentiveEnabled = ref(false)
 const practiceEnabled = ref(false)
+// F11: null until GET /api/elearning/capabilities answers, then the deployment's MEDIA
+// capability under the master flag. Only a known-off answer swaps the subtitle.
+const mediaEnabled = ref<boolean | null>(null)
 const status = ref('')
 const statusTone = ref<'info' | 'error'>('info')
 const activeCourseVersionId = ref<string | null>(null)
@@ -370,7 +425,7 @@ let challengeResumeAttempt: ChallengeResumeAttempt | null = null
 
 function formatError(error: unknown): string {
   if (error instanceof ElearningApiError) {
-    return elearningFailure(error.code, error.status, isZh.value)
+    return elearningErrorMessage(error.code, error.status, isZh.value)
   }
   return elearningFailure('request_failed', 0, isZh.value)
 }
@@ -494,10 +549,7 @@ function watchChallengeRequestId(
 ): string {
   const key = `${session}\n${challengeId}\n${selections[0]}\n${selections[1]}`
   if (challengeAckIdentity?.key === key) return challengeAckIdentity.requestId
-  if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
-    throw new Error('crypto.randomUUID unavailable')
-  }
-  const requestId = crypto.randomUUID()
+  const requestId = randomUuid()
   challengeAckIdentity = { key, requestId }
   return requestId
 }
@@ -562,7 +614,9 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       challenge.challengeId,
       watchChallengeRequestId(currentSession, challenge.challengeId, selections),
       selections,
+      draftSession.fetch,
     )
+    if (!draftSession.isCurrent()) return
     if (watchStopped || epoch !== watchEpoch || sessionId !== currentSession) return
     challengeAckIdentity = null
     const shouldResume = resumePlaybackAfterChallenge
@@ -581,7 +635,7 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
         epoch,
         currentSession,
       )
-      if (resumeStatus === 'stale') return
+      if (resumeStatus === 'stale' || !draftSession.isCurrent()) return
       writeStatus(
         elearningLabel(
           resumeStatus === 'resumed'
@@ -595,6 +649,7 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       )
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!watchStopped && epoch === watchEpoch && sessionId === currentSession) {
       writeStatus(formatError(error), 'error')
     }
@@ -717,7 +772,8 @@ async function renewPlaybackTicket(
 ): Promise<void> {
   if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId) || !itemId) return
   try {
-    const ticket = await issueElearningPlaybackTicket(itemId)
+    const ticket = await issueElearningPlaybackTicket(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId)) return
     if (!isUsablePlaybackTicket(ticket, itemId)) {
       rejectPlaybackTicket()
@@ -726,6 +782,7 @@ async function renewPlaybackTicket(
     applyRenewedPlaybackTicket(ticket.token)
     schedulePlaybackTicketRenewal(ticket.expiresAt, ticket.ttlSeconds)
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId)) return
     writeStatus(formatError(error), 'error')
     stopWatchSession()
@@ -782,7 +839,8 @@ function isNaturalVideoEnd(video: HTMLVideoElement | null): boolean {
 }
 
 async function ensureV01Ready(): Promise<void> {
-  const capabilities = await getElearningCapabilities()
+  const capabilities = await getElearningCapabilities(draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   assessmentReady.value = isElearningLearnerReady(capabilities)
   contentEnabled.value = isElearningContentReady(capabilities)
   enrollmentEnabled.value = capabilities.enabled === true
@@ -799,6 +857,7 @@ async function ensureV01Ready(): Promise<void> {
   ) {
     throw new ElearningApiError('feature_disabled', 404)
   }
+  mediaEnabled.value = capabilities.enabled === true && capabilities.capabilities.media === true
   ready.value = assessmentReady.value || contentEnabled.value
 }
 
@@ -816,10 +875,7 @@ function enrollmentRequestId(courseId: string): string {
   if (enrollmentRequestIdentity?.courseId === courseId) {
     return enrollmentRequestIdentity.requestId
   }
-  if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
-    throw new Error('crypto.randomUUID unavailable')
-  }
-  const requestId = crypto.randomUUID()
+  const requestId = randomUuid()
   enrollmentRequestIdentity = { courseId, requestId }
   return requestId
 }
@@ -831,9 +887,11 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
   let assessmentToStart: ElearningLearnerAssessmentCourse | null = null
   try {
     const requestId = enrollmentRequestId(course.courseId)
-    await enrollElearningCourse(course.courseId, requestId)
+    await enrollElearningCourse(course.courseId, requestId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     enrollmentRequestIdentity = null
     await refreshCourses()
+    if (!draftSession.isCurrent()) return
     const refreshed = courses.value.find((candidate) => (
       candidate.courseId === course.courseId
       && candidate.courseVersionId === course.courseVersionId
@@ -841,6 +899,7 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
     if (refreshed && isElearningAssessmentCourse(refreshed)) assessmentToStart = refreshed
     writeStatus(elearningLabel('learner.enrolledContinue', isZh.value), 'info')
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     writeStatus(formatError(error), 'error')
   } finally {
     busy.value = false
@@ -849,8 +908,9 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
 }
 
 async function refreshCourses(): Promise<void> {
-  if (!ready.value) return
-  const result = await listMyElearningCourses()
+  if (!ready.value || !draftSession.isCurrent()) return
+  const result = await listMyElearningCourses(draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   courses.value = assessmentReady.value
     ? result.courses
     : result.courses.filter((course) => !isElearningAssessmentCourse(course))
@@ -860,6 +920,7 @@ async function onContentCompleted(): Promise<void> {
   try {
     await refreshCourses()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     writeStatus(formatError(error), 'error')
   }
 }
@@ -892,7 +953,8 @@ async function flushHeartbeatQueue(): Promise<void> {
         sequence: lastSequence + 1,
         positionMs: beat.positionMs,
         playing: beat.playing,
-      })
+      }, draftSession.fetch)
+      if (!draftSession.isCurrent()) return
       if (watchStopped || epoch !== watchEpoch || sessionId !== currentSession) {
         break
       }
@@ -908,6 +970,7 @@ async function flushHeartbeatQueue(): Promise<void> {
       }
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (drainEpoch === watchEpoch) {
       writeStatus(formatError(error), 'error')
       stopWatchSession()
@@ -1078,15 +1141,18 @@ function clearOwnedDraftSaveError(attempt?: string, epoch?: number): void {
 
 async function runPendingDraftSave(): Promise<void> {
   while (pendingDraft && attemptId.value) {
+    if (!draftSession.isCurrent()) return
     const payload = pendingDraft
     pendingDraft = null
     const currentAttempt = attemptId.value
     const epoch = examEpoch
     try {
-      const result = await saveElearningExamAnswers(currentAttempt, payload)
+      const result = await saveElearningExamAnswers(currentAttempt, payload, draftSession.fetch)
+      if (!draftSession.isCurrent()) return
       if (ownsDraftSave(currentAttempt, epoch)) applyExamDeadline(result.deadlineAt)
       clearOwnedDraftSaveError(currentAttempt, epoch)
     } catch (error) {
+      if (!draftSession.isCurrent()) return
       if (await handleAttemptExpired(error, {
         expectedAttempt: currentAttempt,
         expectedEpoch: epoch,
@@ -1100,7 +1166,7 @@ async function runPendingDraftSave(): Promise<void> {
 }
 
 function queueDraftSave(): void {
-  if (examLocked.value || !attemptId.value || !paper.value) return
+  if (examLocked.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
   pendingDraft = canonicalDraft()
   saveWork = saveWork.then(runPendingDraftSave, runPendingDraftSave)
 }
@@ -1165,9 +1231,11 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
   const courseVersionId = course.courseVersionId
   const itemId = course.video.itemId
   try {
-    const watch = await startElearningWatch(itemId)
+    const watch = await startElearningWatch(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
-    const ticket = await issueElearningPlaybackTicket(itemId)
+    const ticket = await issueElearningPlaybackTicket(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
     if (!isUsablePlaybackTicket(ticket, itemId)) {
       writeStatus(formatError(null), 'error')
@@ -1186,6 +1254,7 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
       await refreshCourses()
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
     writeStatus(formatError(error), 'error')
   } finally {
@@ -1207,11 +1276,12 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (examEpoch !== epochBeforeDraftDrain || statusSource === 'draft') return
+    if (examEpoch !== epochBeforeDraftDrain || statusSource === 'draft' || !draftSession.isCurrent()) return
     clearStatus()
     pendingDraft = null
     examEpoch += 1
-    const result = await startElearningExam(course.exam.itemId)
+    const result = await startElearningExam(course.exam.itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     clearExamDeadline()
     examCourseVersionId.value = course.courseVersionId
     paper.value = result.paper
@@ -1228,6 +1298,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
       ]),
     )
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     const currentAttempt = attemptId.value
     const locksCurrentAttempt = currentAttempt !== null
       && examCourseVersionId.value === course.courseVersionId
@@ -1245,7 +1316,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
 }
 
 async function submitExam(): Promise<void> {
-  if (busy.value || !ready.value || !attemptId.value || !paper.value) return
+  if (busy.value || !ready.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
   if (!examFullyAnswered.value) return
   const currentAttempt = attemptId.value
   const currentEpoch = examEpoch
@@ -1253,9 +1324,11 @@ async function submitExam(): Promise<void> {
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (attemptId.value !== currentAttempt || examEpoch !== currentEpoch) return
+    if (attemptId.value !== currentAttempt || examEpoch !== currentEpoch || !draftSession.isCurrent()) return
     const payload = canonicalDraft()
-    examResult.value = await submitElearningExam(currentAttempt, payload)
+    const result = await submitElearningExam(currentAttempt, payload, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    examResult.value = result
     examEpoch += 1
     clearExamDeadline()
     paper.value = null
@@ -1263,6 +1336,7 @@ async function submitExam(): Promise<void> {
     clearOwnedDraftSaveError()
     await refreshCourses()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (await handleAttemptExpired(error, {
       expectedAttempt: currentAttempt,
       expectedEpoch: currentEpoch,
@@ -1282,6 +1356,7 @@ onMounted(() => {
   void ensureV01Ready()
     .then(() => refreshCourses())
     .catch((error) => {
+      if (!draftSession.isCurrent()) return
       writeStatus(formatError(error), 'error')
     })
     .finally(() => {

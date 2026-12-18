@@ -2,24 +2,18 @@
   <section class="user-admin">
     <header class="user-admin__header">
       <div>
-        <h1>用户管理</h1>
-        <p>平台管理员可在此查看用户访问状态并分配角色。</p>
+        <h1>成员与授权</h1>
+        <p>查看成员、邀请新用户，并维护角色分配、插件准入、权限来源和管理范围。</p>
       </div>
 
       <div class="user-admin__actions">
-        <router-link class="user-admin__link" to="/admin/roles">角色管理</router-link>
-        <router-link class="user-admin__link" to="/admin/permissions">权限管理</router-link>
+        <router-link class="user-admin__link" to="/admin/roles">角色</router-link>
+        <router-link class="user-admin__link" :to="managementScopeLocation">管理范围</router-link>
+        <router-link class="user-admin__link" data-testid="permission-source-link" :to="permissionSourceLocation">权限来源与例外</router-link>
         <router-link class="user-admin__link" to="/admin/directory">目录同步</router-link>
         <router-link class="user-admin__link" to="/admin/audit">管理审计</router-link>
-        <input
-          v-model.trim="search"
-          class="user-admin__search"
-          type="search"
-          placeholder="搜索邮箱、用户名、手机号、姓名、员工号、部门或用户 ID"
-          @keyup.enter="void loadUsers()"
-        />
-        <button class="user-admin__button" type="button" :disabled="loading" @click="void loadUsers()">
-          {{ loading ? '加载中...' : '查询' }}
+        <button class="user-admin__button" type="button" data-testid="open-invite-user" @click="openInvite()">
+          邀请用户
         </button>
       </div>
     </header>
@@ -29,6 +23,11 @@
     </p>
     <p v-if="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">
       {{ status }}
+    </p>
+    <p v-if="foreignAuthorizationReceipt" class="user-admin__status user-admin__status--error" data-testid="authorization-foreign-receipt">
+      这次回执不是成员页的角色或准入变更。当前的角色和准入读取不能确认回执里的来源是否仍在。请回到
+      <router-link data-testid="authorization-foreign-receipt-link" :to="permissionSourceLocation">权限来源与例外</router-link>
+      查看。
     </p>
     <section
       v-if="hasDirectorySyncNavigation"
@@ -47,15 +46,195 @@
         </button>
       </div>
     </section>
-    <section class="user-admin__panel user-admin__panel--create">
+    <div class="user-admin__tabs" role="tablist" aria-label="用户管理视图">
+      <button
+        class="user-admin__tab"
+        :class="{ 'user-admin__tab--active': surface === 'members' }"
+        type="button"
+        role="tab"
+        :aria-selected="surface === 'members'"
+        @click="surface = 'members'"
+      >
+        成员
+      </button>
+      <button
+        class="user-admin__tab"
+        :class="{ 'user-admin__tab--active': surface === 'invites' }"
+        type="button"
+        role="tab"
+        :aria-selected="surface === 'invites'"
+        data-testid="pending-invites-tab"
+        @click="surface = 'invites'"
+      >
+        待处理邀请
+        <span v-if="pendingInviteCount > 0" class="user-admin__tab-count">{{ pendingInviteCount }}</span>
+      </button>
+      <button
+        class="user-admin__tab"
+        :class="{ 'user-admin__tab--active': surface === 'recycle' }"
+        type="button"
+        role="tab"
+        :aria-selected="surface === 'recycle'"
+        data-testid="recycle-bin-tab"
+        @click="surface = 'recycle'"
+      >
+        {{ recycleText('tab') }}
+        <span v-if="recycleTotal > 0" class="user-admin__tab-count">{{ recycleTotal }}</span>
+      </button>
+    </div>
+
+    <div v-show="surface === 'invites'" class="user-admin__panel">
       <div class="user-admin__section-head">
         <div>
-          <h2>创建用户</h2>
-          <p class="user-admin__hint">可选择自动生成临时密码，后续再在权限页补充直接权限。</p>
-          <p class="user-admin__hint" data-create-user-rule="login-name">{{ createUserRuleHints.loginName }}</p>
-          <p class="user-admin__hint" data-create-user-rule="password">{{ createUserRuleHints.password }}</p>
+          <h2>邀请记录</h2>
+          <p class="user-admin__hint">待接受的邀请在这里重发或撤销。已接受、已撤销的记录可切换查看。</p>
+        </div>
+        <div class="user-admin__role-actions">
+          <button
+            class="user-admin__filter"
+            :class="{ 'user-admin__filter--active': inviteStatusFilter === 'pending' }"
+            type="button"
+            @click="inviteStatusFilter = 'pending'"
+          >
+            待处理
+          </button>
+          <button
+            class="user-admin__filter"
+            :class="{ 'user-admin__filter--active': inviteStatusFilter === 'all' }"
+            type="button"
+            @click="inviteStatusFilter = 'all'"
+          >
+            全部记录
+          </button>
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingInvites" @click="void loadInviteRecords(selectedUserId || undefined)">
+            {{ loadingInvites ? '刷新中...' : '刷新邀请记录' }}
+          </button>
         </div>
       </div>
+      <div v-if="inviteRecords.length === 0" class="user-admin__empty">暂无邀请记录</div>
+      <div v-else-if="visibleInviteRecords.length === 0" class="user-admin__empty">没有待处理的邀请</div>
+      <div v-else class="user-admin__role-list user-admin__invite-list">
+        <article v-for="record in visibleInviteRecords" :key="record.id" class="user-admin__role-card">
+          <strong>{{ record.userName || record.email }}</strong>
+          <span>{{ record.email }}</span>
+          <small>{{ record.productMode }} · {{ record.status }} · 创建于 {{ formatDate(record.createdAt) }}</small>
+          <p>最近发送：{{ formatDate(record.lastSentAt) }}</p>
+          <p v-if="record.acceptedAt">接受时间：{{ formatDate(record.acceptedAt) }}</p>
+          <a :href="buildInviteUrl(record.inviteToken)" target="_blank" rel="noreferrer">打开邀请链接</a>
+          <button
+            v-if="record.status !== 'accepted'"
+            class="user-admin__button user-admin__button--secondary"
+            type="button"
+            :disabled="busy || loadingInvites"
+            @click="void resendInvite(record)"
+          >
+            重发邀请
+          </button>
+          <button
+            v-if="record.status === 'pending'"
+            class="user-admin__button user-admin__button--secondary"
+            type="button"
+            :disabled="busy || loadingInvites"
+            @click="void revokeInvite(record)"
+          >
+            撤销邀请
+          </button>
+        </article>
+      </div>
+    </div>
+
+    <div v-show="surface === 'recycle'" class="user-admin__panel" data-testid="recycle-bin-panel">
+      <div class="user-admin__section-head">
+        <div>
+          <h2>{{ recycleText('title') }}</h2>
+          <p class="user-admin__hint">{{ recycleText('hint', { days: recycleRetentionDays }) }}</p>
+        </div>
+        <div class="user-admin__role-actions">
+          <input v-model.trim="recycleSearch" class="user-admin__search" type="text" :aria-label="recycleText('search')" :placeholder="recycleText('search')" data-testid="recycle-search" @keyup.enter="void searchRecycleBin()" />
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingRecycle" @click="void loadRecycleBin()">
+            {{ loadingRecycle ? recycleText('loading') : recycleText('refresh') }}
+          </button>
+        </div>
+      </div>
+      <div class="user-admin__role-actions">
+        <button class="user-admin__button" type="button" :disabled="recycleBusy || recycleSelectedIds.length === 0" data-testid="recycle-restore-selected" @click="void restoreRecycleUsers()">
+          {{ recycleText('restoreSelected') }}
+        </button>
+        <input v-model.trim="purgePhrase" class="user-admin__search" type="text" :aria-label="recycleText('purgePlaceholder')" :placeholder="recycleText('purgePlaceholder')" data-testid="recycle-purge-phrase" />
+        <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="recycleBusy || recycleSelectedIds.length === 0 || purgePhrase !== recycleText('purgeExact')" data-testid="recycle-purge-selected" @click="void purgeRecycleUsers()">
+          {{ recycleText('purgeSelected') }}
+        </button>
+      </div>
+      <p class="user-admin__hint">{{ recycleText('purgedHint') }}</p>
+      <div v-if="loadingRecycle && recycleUsers.length === 0" class="user-admin__empty">{{ recycleText('loading') }}</div>
+      <div v-else-if="recycleUsers.length === 0" class="user-admin__empty">{{ recycleText('empty') }}</div>
+      <div v-else class="user-admin__table" role="table" :aria-label="recycleText('title')">
+        <div class="user-admin__preview-row user-admin__preview-row--head" role="row">
+          <span role="columnheader">{{ recycleText('selectMember', { name: recycleText('colMember') }) }}</span>
+          <span role="columnheader">{{ recycleText('colMember') }}</span>
+          <span role="columnheader">{{ recycleText('colDeletedAt') }}</span>
+          <span role="columnheader">{{ recycleText('colDeletedBy') }}</span>
+          <span role="columnheader">{{ recycleText('colPurgeAfter') }}</span>
+        </div>
+        <article v-for="user in recycleUsers" :key="user.id" class="user-admin__user" role="row" data-testid="recycle-row">
+          <label class="user-admin__user-select">
+            <input
+              :checked="recycleSelectedIds.includes(user.id)"
+              type="checkbox"
+              :aria-label="recycleText('selectMember', { name: user.name || user.email || user.id })"
+              @change="toggleRecycleSelection(user.id, $event)"
+            />
+          </label>
+          <div class="user-admin__user-body">
+            <span class="user-admin__identity">
+              <span class="user-admin__avatar" aria-hidden="true">{{ userInitials(user) }}</span>
+              <span class="user-admin__identity-text">
+                <strong>{{ user.name || user.email || user.id }}</strong>
+                <span>{{ user.email || user.id }}</span>
+              </span>
+            </span>
+            <span class="user-admin__meta">{{ formatDate(user.deletedAt) }}</span>
+            <span class="user-admin__meta">{{ user.deletedBy || recycleText('unknownActor') }}</span>
+            <span class="user-admin__meta">{{ formatDate(user.purgeAfter) }}</span>
+          </div>
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="recycleBusy" @click="void restoreRecycleUsers([user.id])">
+            {{ recycleText('restore') }}
+          </button>
+        </article>
+        <div v-if="recyclePageCount > 1" class="user-admin__role-actions" data-testid="recycle-pager">
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="recycleBusy || recyclePage <= 1" data-testid="recycle-prev" @click="void changeRecyclePage(recyclePage - 1)">{{ recycleText('previousPage') }}</button>
+          <span>{{ recycleText('pageStatus', { page: recyclePage, pages: recyclePageCount }) }}</span>
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="recycleBusy || recyclePage >= recyclePageCount" data-testid="recycle-next" @click="void changeRecyclePage(recyclePage + 1)">{{ recycleText('nextPage') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      class="user-admin__modal"
+      :class="{ 'user-admin__modal--open': inviteOpen }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="邀请用户"
+      :aria-hidden="inviteOpen ? 'false' : 'true'"
+    >
+      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭邀请" @click="closeInvite()" />
+      <section class="user-admin__panel user-admin__panel--create">
+        <div class="user-admin__section-head">
+          <div>
+            <h2>邀请用户</h2>
+            <p v-show="inviteTab === 'single'" class="user-admin__hint">一次邀请一名成员：填写邮箱和角色后创建账号。邀请文案可复制，并在「待处理邀请」里重发或撤销。</p>
+            <p v-show="inviteTab === 'single'" class="user-admin__hint">可选择自动生成临时密码，后续再在权限页补充直接权限。</p>
+            <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="login-name">{{ createUserRuleHints.loginName }}</p>
+            <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="password">{{ createUserRuleHints.password }}</p>
+          </div>
+          <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeInvite()">关闭</button>
+        </div>
+        <div class="user-admin__tabs" role="tablist" aria-label="邀请方式">
+          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'single' }" type="button" @click="inviteTab = 'single'">单个邀请</button>
+          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="showBatchImportTab()">批量导入</button>
+          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
+        </div>
+      <div v-show="inviteTab === 'single'">
       <div class="user-admin__create-grid">
         <input v-model.trim="createForm.name" class="user-admin__search" type="text" placeholder="姓名" />
         <input v-model.trim="createForm.email" class="user-admin__search" type="email" placeholder="邮箱（可选）" />
@@ -100,6 +279,32 @@
           aria-label="默认班次生效日期（可选）"
           :disabled="!createForm.defaultShiftId"
         />
+        <div class="user-admin__org-field" data-create-user-org-field>
+          <select
+            v-model="createForm.attendanceOrgId"
+            class="user-admin__select"
+            :disabled="attendanceOrgOptionsLoading"
+            aria-label="所属组织（可选）"
+            data-create-user-org-select
+          >
+            <option value="">不指定组织（不写入组织归属）</option>
+            <option v-if="unverifiedInviteMembership" :value="createForm.attendanceOrgId" disabled>
+              {{ orgOptionLabel(createForm.attendanceOrgId) }}
+            </option>
+            <option v-for="orgId in attendanceOrgOptions" :key="orgId" :value="orgId">
+              {{ orgOptionLabel(orgId) }}
+            </option>
+          </select>
+          <button
+            v-if="createForm.attendanceOrgId"
+            class="user-admin__button user-admin__button--secondary"
+            type="button"
+            data-create-user-org-clear
+            @click="createForm.attendanceOrgId = ''"
+          >
+            清除组织
+          </button>
+        </div>
         <input v-model.trim="createForm.password" class="user-admin__search" type="text" placeholder="可选：初始密码" />
         <select v-model="presetModeFilter" class="user-admin__select">
           <option value="">预设模式（全部）</option>
@@ -125,11 +330,52 @@
           <span>创建后立即启用</span>
         </label>
       </div>
+      <fieldset v-if="namespaceAdmissionCapability === 'ready'" class="user-admin__create-grid" data-testid="create-admission-namespaces">
+        <legend>新用户的插件使用权限</legend>
+        <p v-for="note in createAdmissionOffer.notes" :key="note" class="user-admin__hint" data-testid="create-admission-unknown">{{ note }}</p>
+        <p v-if="attendancePluginOfferBlocked" class="user-admin__hint" data-testid="attendance-plugin-offer-blocked">
+          没有可勾选的考勤插件。请到
+          <router-link to="/admin/roles">角色管理</router-link>
+          确认「考勤员工」包含考勤读取和考勤写入，然后重新加载本页。
+        </p>
+        <p v-else-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
+        <label v-for="namespace in createAdmissionOffer.namespaces" :key="namespace" class="user-admin__toggle">
+          <input
+            type="checkbox"
+            :checked="checkedCreateNamespaces().includes(namespace)"
+            :disabled="namespace === 'attendance' && !attendanceSetupReady"
+            @change="toggleCreateAdmission(namespace, $event)"
+          />
+          <span>
+            {{ namespace === 'attendance' && employeeAttendancePreset ? '开通员工考勤' : admissionNamespaceTitle(namespace) }}
+            <small v-if="namespace === 'attendance' && employeeAttendancePreset">可查看本人考勤、上下班打卡和申请补卡。</small>
+            <small v-else-if="admissionNamespaceDetail(namespace)">{{ admissionNamespaceDetail(namespace) }}</small>
+            <small class="user-admin__code">{{ namespace }}</small>
+          </span>
+        </label>
+      </fieldset>
+      <p v-else-if="namespaceAdmissionCapability === 'unavailable'" class="user-admin__hint" data-testid="namespace-admission-capability">
+        {{ EXPLICIT_ADMISSION_CREATE_UNAVAILABLE }}
+      </p>
+      <button
+        v-if="namespaceAdmissionCapability === 'unavailable'"
+        class="user-admin__button user-admin__button--secondary"
+        type="button"
+        data-testid="retry-access-presets"
+        @click="void loadAccessPresets()"
+      >
+        重试加载
+      </button>
       <p v-if="attendanceSetupLoadError" class="user-admin__hint">
         {{ attendanceSetupLoadError }}
+        <router-link to="/attendance?tab=admin">核对考勤配置与权限</router-link>
+      </p>
+      <p class="user-admin__hint" data-create-user-org-hint>{{ attendanceOrgHint }}</p>
+      <p v-if="attendanceOnboardingOrgNote" class="user-admin__hint" data-create-user-attendance-org-note>
+        {{ attendanceOnboardingOrgNote }}
       </p>
       <div class="user-admin__role-actions">
-        <button class="user-admin__button" type="button" :disabled="busy" @click="void createUser()">
+        <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
           创建用户
         </button>
         <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="!createdInviteMessage" @click="void copyInviteMessage()">
@@ -140,6 +386,7 @@
         新用户临时密码：{{ createdTemporaryPassword }}
       </p>
       <div v-if="createdAttendanceOnboardingTarget" class="user-admin__preset user-admin__attendance-next" data-attendance-onboarding-next-step>
+        <p v-if="createdAttendanceResult" data-testid="created-attendance-result">{{ createdAttendanceResult }}</p>
         <strong>下一步：补齐考勤配置</strong>
         <p>{{ createdAttendanceOnboardingSummary }}</p>
         <div class="user-admin__role-actions">
@@ -166,63 +413,140 @@
       <div v-if="selectedPreset" class="user-admin__preset">
         <strong>{{ selectedPreset.name }}</strong>
         <p>{{ selectedPreset.description }}</p>
-        <small>推荐入口：{{ selectedPreset.homePath }} · 权限：{{ selectedPreset.permissions.join(', ') }}</small>
+        <small>推荐入口：{{ selectedPreset.homePath }}</small>
+        <div data-testid="preset-direct-permissions">
+          <strong>预设自带的权限</strong>
+          <p v-if="selectedPreset.permissions.length > 0">{{ selectedPreset.permissions.join('、') }}</p>
+          <p v-else>这个预设没有单独列出权限。</p>
+        </div>
+        <div data-testid="preset-inherited-permissions">
+          <strong>角色继承的权限</strong>
+          <p v-if="!createForm.roleId">未选择角色，没有角色继承的权限。</p>
+          <p v-else-if="!presetInheritedPreview.known">角色目录里没有这个角色，不能把预设自带的权限说成角色继承。</p>
+          <p v-else-if="presetInheritedPreview.codes.length === 0">这个角色没有列出继承权限。</p>
+          <p v-else>{{ presetInheritedPreview.codes.join('、') }}</p>
+        </div>
       </div>
       <p v-if="createdOnboarding?.acceptInviteUrl" class="user-admin__hint">
         首次设置密码链接：
         <a :href="createdOnboarding.acceptInviteUrl" target="_blank" rel="noreferrer">{{ createdOnboarding.acceptInviteUrl }}</a>
       </p>
       <pre v-if="createdInviteMessage" class="user-admin__invite">{{ createdInviteMessage }}</pre>
-    </section>
-
-    <section class="user-admin__panel">
-      <div class="user-admin__section-head">
-        <div>
-          <h2>邀请记录</h2>
-          <p class="user-admin__hint">展示最近发出的邀请及其当前状态。</p>
+        <label class="user-admin__note-label">
+          <span>附言（可选）</span>
+          <textarea
+            v-model="inviteNote"
+            class="user-admin__search user-admin__note"
+            rows="3"
+            placeholder="只附在复制的邀请文案末尾，不会提交到服务器"
+            aria-label="邀请附言（可选）"
+          />
+        </label>
+      </div>
+      <div v-if="batchTemporaryPasswords.length" class="user-admin__preset" data-testid="batch-temporary-passwords">
+        <strong>临时密码只显示这一次</strong>
+        <p class="user-admin__hint">复制后会从页面上清除。请交给对应的人，不要留在聊天记录里。</p>
+        <p v-for="item in batchTemporaryPasswords" :key="`pwd-${item.index}`">{{ item.email || '—' }}：{{ item.temporaryPassword }}</p>
+        <button class="user-admin__button" type="button" data-testid="copy-batch-passwords" @click="void copyAndClearBatchPasswords()">复制并清除</button>
+      </div>
+      <div v-show="inviteTab === 'import'" data-testid="batch-import-panel">
+        <p class="user-admin__hint">下载模板，填好姓名、邮箱、角色 ID 和部门后上传。先预览校验，再确认创建。一次最多 100 行。</p>
+        <div class="user-admin__role-actions">
+          <button class="user-admin__button user-admin__button--secondary" type="button" @click="downloadImportTemplate('csv')">下载 CSV 模板</button>
+          <button class="user-admin__button user-admin__button--secondary" type="button" @click="void downloadImportTemplate('xlsx')">下载 Excel 模板</button>
+          <label class="user-admin__button user-admin__button--secondary user-admin__file">
+            上传文件
+            <input type="file" accept=".csv,.xlsx,text/csv" data-testid="batch-import-file" @change="void onImportFile($event)" />
+          </label>
+          <button class="user-admin__button" type="button" :disabled="bulkBusy || importPreview.every((row) => !row.ok)" @click="void submitImport()">确认导入</button>
         </div>
-        <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingInvites" @click="void loadInviteRecords(selectedUserId || undefined)">
-          {{ loadingInvites ? '刷新中...' : '刷新邀请记录' }}
-        </button>
+        <p v-if="importPreview.length" class="user-admin__hint">可导入 {{ importPreview.filter((row) => row.ok).length }} 行，有问题 {{ importPreview.filter((row) => !row.ok).length }} 行。</p>
+        <div v-if="importPreview.length" class="user-admin__table">
+          <div class="user-admin__preview-row user-admin__preview-row--head"><span>邮箱</span><span>姓名</span><span>角色</span><span>结果</span></div>
+          <div v-for="row in importPreview" :key="row.index" class="user-admin__preview-row">
+            <span>{{ row.email || '—' }}</span>
+            <span>{{ row.name || '—' }}</span>
+            <span>{{ row.roleId || 'user' }}</span>
+            <span>{{ row.message }}</span>
+          </div>
+        </div>
+        <div v-if="batchReport && batchReportFromInvite" class="user-admin__preset" data-testid="batch-import-report">
+          <strong>导入结果：成功 {{ batchReport.successCount }}，失败 {{ batchReport.failureCount }}</strong>
+          <p v-for="item in batchReport.results" :key="`${item.index}-${item.email}`">{{ item.email || '—' }}：{{ batchResultMessage(item) }}</p>
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="batchReport.failureCount === 0" @click="downloadFailedRows()">下载失败行</button>
+        </div>
       </div>
-      <div v-if="inviteRecords.length === 0" class="user-admin__empty">暂无邀请记录</div>
-      <div v-else class="user-admin__role-list">
-        <article v-for="record in inviteRecords" :key="record.id" class="user-admin__role-card">
-          <strong>{{ record.userName || record.email }}</strong>
-          <span>{{ record.email }}</span>
-          <small>{{ record.productMode }} · {{ record.status }} · 创建于 {{ formatDate(record.createdAt) }}</small>
-          <p>最近发送：{{ formatDate(record.lastSentAt) }}</p>
-          <p v-if="record.acceptedAt">接受时间：{{ formatDate(record.acceptedAt) }}</p>
-          <a :href="buildInviteUrl(record.inviteToken)" target="_blank" rel="noreferrer">打开邀请链接</a>
-          <button
-            v-if="record.status !== 'accepted'"
-            class="user-admin__button user-admin__button--secondary"
-            type="button"
-            :disabled="busy || loadingInvites"
-            @click="void resendInvite(record)"
-          >
-            重发邀请
-          </button>
-          <button
-            v-if="record.status === 'pending'"
-            class="user-admin__button user-admin__button--secondary"
-            type="button"
-            :disabled="busy || loadingInvites"
-            @click="void revokeInvite(record)"
-          >
-            撤销邀请
-          </button>
-        </article>
+      <div v-show="inviteTab === 'paste'" data-testid="paste-emails-panel">
+        <p class="user-admin__hint">把多个邮箱粘贴在这里，用逗号、分号或换行分开。他们会使用同一个角色。</p>
+        <textarea v-model="pasteEmails" class="user-admin__search user-admin__note" rows="5" aria-label="粘贴多个邮箱" placeholder="a@example.com, b@example.com" />
+        <select v-model="pasteRoleId" class="user-admin__select" aria-label="粘贴邀请角色">
+          <option value="">不指定角色（普通成员）</option>
+          <option v-for="role in roleCatalog" :key="role.id" :value="role.id">{{ role.name }} ({{ role.id }})</option>
+        </select>
+        <div class="user-admin__role-actions">
+          <button class="user-admin__button" type="button" :disabled="bulkBusy || pastedEmailList.length === 0" @click="void submitPastedEmails()">邀请这些邮箱</button>
+        </div>
+        <p v-if="pastedEmailList.length" class="user-admin__hint">将邀请 {{ pastedEmailList.length }} 个邮箱。</p>
       </div>
-    </section>
+      <div v-if="batchCreatePreview" class="user-admin__confirm" role="dialog" aria-label="确认批量创建" data-testid="batch-create-preview">
+        <strong>确认创建这些账号</strong>
+        <p class="user-admin__hint" data-testid="batch-create-effects">不写入直接权限。直接权限：无。插件使用默认都不开通。</p>
+        <p v-if="batchCreateHoldsPlatformAdmin" class="user-admin__hint" data-testid="batch-create-platform-admin">
+          {{ PLATFORM_ADMIN_AUTHORITY_NOTE }}
+        </p>
+        <p v-for="(target, index) in batchCreatePreview.targets" :key="`${target.email}-${index}`" class="user-admin__hint" data-testid="batch-create-target">
+          {{ target.email || '—' }}<template v-if="target.name">（{{ target.name }}）</template>：角色 {{ target.roleName }}<template v-if="target.roleId">（{{ target.roleId }}）</template>。
+          角色继承权限：<template v-if="target.permissionsKnown && target.permissionCodes.length">{{ target.permissionCodes.join('、') }}</template><template v-else-if="target.permissionsKnown">无</template><template v-else>角色目录没有这份角色，不能把缺失列表当作没有继承权限。</template>
+        </p>
+        <div class="user-admin__role-actions">
+          <button class="user-admin__button" type="button" data-testid="batch-create-confirm" :disabled="batchCreateConfirmDisabled" @click="void submitBatchCreatePreview()">确认创建</button>
+          <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="batch-create-cancel" @click="cancelBatchCreatePreview()">取消</button>
+        </div>
+      </div>
+      </section>
+    </div>
 
+    <div v-show="surface === 'members'">
     <div class="user-admin__layout">
       <aside class="user-admin__panel">
-        <div class="user-admin__section-head">
-          <div>
-            <h2>用户列表</h2>
-            <p class="user-admin__hint">按账号、钉钉和目录状态快速筛选，再执行批量治理动作。</p>
-          </div>
+        <div class="user-admin__toolbar">
+          <input
+            v-model.trim="search"
+            class="user-admin__search"
+            type="search"
+            placeholder="搜索邮箱、登录名、手机号、姓名、员工号、部门或用户 ID"
+            aria-label="搜索成员"
+            @keyup.enter="void loadUsers()"
+          />
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loading" @click="void loadUsers()">
+            {{ loading ? '加载中...' : '查询' }}
+          </button>
+          <select v-model="roleFilter" class="user-admin__select" aria-label="角色筛选">
+            <option value="">全部角色</option>
+            <option v-for="role in roleFilterOptions" :key="role" :value="role">{{ role }}</option>
+          </select>
+          <select v-model="accountStatusFilter" class="user-admin__select" aria-label="账号状态">
+            <option value="">全部状态</option>
+            <option value="active">启用</option>
+            <option value="inactive">停用</option>
+          </select>
+        </div>
+        <MemberAdmissionListFilter
+          v-model:namespace="admissionFilterNamespace"
+          v-model:status="admissionFilterStatus"
+          :namespaces="namespaceOptions"
+        />
+        <div class="user-admin__filters" role="group" aria-label="成员治理筛选">
+          <button
+            v-for="option in userFilterOptions"
+            :key="option.value"
+            class="user-admin__filter"
+            :class="{ 'user-admin__filter--active': userListFilter === option.value }"
+            type="button"
+            @click="userListFilter = option.value"
+          >
+            {{ option.label }}
+          </button>
         </div>
         <div class="user-admin__summary">
           <span class="user-admin__metric">
@@ -254,6 +578,8 @@
             <small>待收口</small>
           </router-link>
         </div>
+        <details class="user-admin__governance">
+        <summary>治理工具</summary>
         <div class="user-admin__section-head user-admin__section-head--workbench">
           <div>
             <h3>治理工作台</h3>
@@ -290,23 +616,12 @@
             <span class="user-admin__workbench-note">{{ card.note }}</span>
           </router-link>
         </div>
-        <div class="user-admin__filters" role="group" aria-label="成员治理筛选">
-          <button
-            v-for="option in userFilterOptions"
-            :key="option.value"
-            class="user-admin__filter"
-            :class="{ 'user-admin__filter--active': userListFilter === option.value }"
-            type="button"
-            @click="userListFilter = option.value"
-          >
-            {{ option.label }}
-          </button>
-        </div>
-        <div v-if="visibleUsers.length > 0" class="user-admin__bulkbar">
+        </details>
+        <div v-if="visibleUsers.length > 0" class="user-admin__bulkbar" :class="{ 'user-admin__bulkbar--idle': selectedUserIds.length === 0 }">
           <div>
             <strong>批量操作</strong>
             <p class="user-admin__hint">
-              已选择 {{ selectedUserIds.length }} / {{ visibleUsers.length }} 个当前筛选结果。
+              已选择 {{ selectedUserIds.length }} / {{ userTotal }} 个当前筛选结果。
             </p>
             <p v-if="screeningUsersMissingOpenId.length > 0" class="user-admin__hint">
               当前筛选结果中有 {{ screeningUsersMissingOpenId.length }} 个缺 OpenID 用户，可直接导出治理清单。
@@ -337,7 +652,7 @@
             <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loading || bulkBusy || selectedUserIds.length === 0" @click="void clearSelectedUsers()">
               清空选择
             </button>
-            <button class="user-admin__button" type="button" :disabled="loading || bulkBusy || selectedUserIds.length === 0 || !selectedNamespace" @click="void bulkUpdateNamespaceAdmissions(true)">
+            <button class="user-admin__button" type="button" :disabled="loading || bulkBusy || selectedUserIds.length === 0 || !selectedNamespace" @click="requestBulkNamespaceEnable()">
               批量开通插件使用
             </button>
             <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loading || bulkBusy || selectedUserIds.length === 0 || !selectedNamespace" @click="void bulkUpdateNamespaceAdmissions(false)">
@@ -358,28 +673,139 @@
             <router-link class="user-admin__button user-admin__button--secondary" :to="buildDingTalkGovernanceAuditLocation()">
               查看钉钉治理审计
             </router-link>
+            <select v-model="bulkRoleId" class="user-admin__select" aria-label="批量角色" :disabled="selectedUserIds.length === 0">
+              <option value="">修改角色</option>
+              <option v-for="role in roleCatalog" :key="role.id" :value="role.id">{{ role.name }}</option>
+            </select>
+            <button class="user-admin__button" type="button" :disabled="bulkBusy || selectedUserIds.length === 0 || !bulkRoleId" @click="openBulkConfirm('role')">应用角色</button>
+            <input v-model.trim="bulkDepartment" class="user-admin__search" type="text" placeholder="修改部门" aria-label="批量部门" :disabled="selectedUserIds.length === 0" />
+            <button class="user-admin__button" type="button" :disabled="bulkBusy || selectedUserIds.length === 0 || !bulkDepartment" @click="openBulkConfirm('department')">应用部门</button>
+            <button class="user-admin__button" type="button" :disabled="bulkBusy || selectedUserIds.length === 0" @click="openBulkConfirm('enable')">批量启用</button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="bulkBusy || selectedUserIds.length === 0" @click="openBulkConfirm('disable')">批量停用</button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="displayedUsers.length === 0 && userTotal === 0" @click="void exportUsersForUpdate()">导出以便修改</button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" @click="openReimport()">导入更新</button>
+          </div>
+          <div v-if="bulkConfirm" class="user-admin__confirm" role="dialog" aria-label="确认批量操作" data-testid="bulk-confirm">
+            <strong>{{ bulkConfirmTitle }}</strong>
+            <p>将影响 {{ selectedUserIds.length }} 人：{{ selectedUserLabels }}</p>
+            <p class="user-admin__hint" data-testid="bulk-independent-flow">{{ INDEPENDENT_BATCH_FLOW_MESSAGE }}</p>
+            <div v-if="bulkConfirm === 'namespace' && bulkAdmissionPreview" data-testid="bulk-admission-preview">
+              <p class="user-admin__hint">将开通插件使用「{{ bulkAdmissionPreview.namespace }}」。不改变这些用户的角色，也不写入直接权限。</p>
+              <p v-for="target in bulkAdmissionPreview.targets" :key="target.userId" class="user-admin__hint" data-testid="bulk-admission-target">
+                {{ target.label }}（{{ target.userId }}）
+              </p>
+            </div>
+            <div v-if="bulkConfirm === 'role'" data-testid="bulk-role-preview">
+              <p v-if="!roleReplacementPreview" class="user-admin__hint">正在读取所选用户的当前角色，确认前不会写入。</p>
+              <template v-else>
+                <p v-for="target in roleReplacementPreview.targets" :key="target.userId" class="user-admin__hint" data-testid="bulk-role-target">
+                  {{ target.label }}（{{ target.userId }}）：角色改为 {{ target.nextRoleId }}。
+                  权限码：{{ target.permissionsKnown ? (target.permissionCodes.join('、') || '角色目录里没有权限码') : '角色目录不完整，不能编造权限码' }}。
+                  {{ target.admissionEffect }}
+                </p>
+              </template>
+              <label v-if="roleReplacementPreview?.requiresTypedPhrase" class="user-admin__hint">
+                请输入「{{ PLATFORM_ADMIN_REMOVAL_PHRASE }}」以确认取消平台管理员
+                <input data-testid="bulk-admin-removal-phrase" type="text" :value="roleReplacementPreview.phrase" @input="onRoleReplacementPhrase" />
+              </label>
+            </div>
+            <div class="user-admin__role-actions">
+              <button v-if="bulkConfirm === 'namespace'" class="user-admin__button" type="button" data-testid="bulk-confirm-submit" :disabled="bulkNamespaceConfirmDisabled" @click="void submitBulkNamespaceEnable()">确认</button>
+              <button v-else-if="bulkConfirm !== 'role'" class="user-admin__button" type="button" data-testid="bulk-confirm-submit" @click="void submitBulkConfirm()">确认</button>
+              <button v-else class="user-admin__button" type="button" data-testid="bulk-confirm-submit" :disabled="roleReplacementConfirmDisabled" @click="void submitRoleReplacement()">确认</button>
+              <button class="user-admin__button user-admin__button--secondary" type="button" @click="cancelBulkConfirm()">取消</button>
+            </div>
+          </div>
+          <details class="user-admin__danger">
+            <summary>{{ recycleText('dangerSummary') }}</summary>
+            <p class="user-admin__hint">{{ recycleText('dangerHint') }}</p>
+            <p v-if="selectedUserIds.length">将列出：{{ selectedUserLabels }}</p>
+            <input v-model.trim="hardDeletePhrase" class="user-admin__search" type="text" :aria-label="recycleText('dangerPhrase')" :placeholder="recycleText('dangerPhrase')" data-testid="recycle-move-phrase" />
+            <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="recycle-move-submit" :disabled="bulkBusy || selectedUserIds.length === 0 || hardDeletePhrase !== recycleText('dangerPhraseExact')" @click="void submitHardDelete()">{{ recycleText('dangerButton') }}</button>
+          </details>
+        </div>
+        <div v-if="reimportOpen" class="user-admin__confirm" role="dialog" aria-label="导入更新" data-testid="reimport-dialog">
+          <strong>导入更新</strong>
+          <p class="user-admin__hint">按用户 ID 或邮箱匹配。先看差异，再写入。部门是文本字段；考勤组不在这里改。</p>
+          <p class="user-admin__hint" data-testid="reimport-independent-flow">{{ INDEPENDENT_BATCH_FLOW_MESSAGE }}</p>
+          <input type="file" accept=".csv,.xlsx,text/csv" data-testid="reimport-file" @change="void onReimportFile($event)" />
+          <div v-for="row in reimportPreview" :key="row.index" class="user-admin__hint">
+            {{ row.email || row.userId }}：{{ row.message }}<template v-if="row.changes.length">（{{ row.changes.map((change) => `${change.field} ${change.before || '空'} → ${change.after || '空'}`).join('；') }}）</template>
+          </div>
+          <div v-if="roleReplacementPreview?.source === 'reimport'" data-testid="reimport-role-preview">
+            <p v-for="target in roleReplacementPreview.targets" :key="`${target.userId}-${target.nextRoleId}`" class="user-admin__hint" data-testid="reimport-role-target">
+              {{ target.label }}（{{ target.userId }}）：角色改为 {{ target.nextRoleId }}。
+              权限码：{{ target.permissionsKnown ? (target.permissionCodes.join('、') || '角色目录里没有权限码') : '角色目录不完整，不能编造权限码' }}。
+              {{ target.admissionEffect }}
+            </p>
+            <label v-if="roleReplacementPreview.requiresTypedPhrase" class="user-admin__hint">
+              请输入「{{ PLATFORM_ADMIN_REMOVAL_PHRASE }}」以确认取消平台管理员
+              <input data-testid="bulk-admin-removal-phrase" type="text" :value="roleReplacementPreview.phrase" @input="onRoleReplacementPhrase" />
+            </label>
+            <button class="user-admin__button" type="button" data-testid="reimport-role-confirm" :disabled="roleReplacementConfirmDisabled" @click="void submitRoleReplacement()">确认写入角色</button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" @click="cancelRoleReplacement()">取消这次角色更新</button>
+          </div>
+          <p v-if="reimportReceipt" class="user-admin__hint" data-testid="reimport-receipt">{{ reimportReceipt.text }}</p>
+          <div class="user-admin__role-actions">
+            <button class="user-admin__button" type="button" :disabled="bulkBusy || reimportPreview.length === 0" @click="void submitReimport(true)">预览差异</button>
+            <button class="user-admin__button" type="button" :disabled="bulkBusy || !reimportReady || roleReplacementPreview?.source === 'reimport'" @click="void requestReimportWrite()">确认更新</button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeReimport()">取消</button>
           </div>
         </div>
-        <div v-if="visibleUsers.length === 0" class="user-admin__empty">暂无用户数据</div>
+        <div v-if="loading && users.length === 0" class="user-admin__empty">正在加载成员…</div>
+        <div v-else-if="displayedUsers.length === 0" class="user-admin__empty">暂无用户数据</div>
+        <div v-else class="user-admin__table" role="table" aria-label="成员列表">
+          <div class="user-admin__table-head" role="row">
+            <span role="columnheader" />
+            <button type="button" role="columnheader" @click="toggleSort('name')">
+              成员{{ sortMark('name') }}
+            </button>
+            <button type="button" role="columnheader" @click="toggleSort('role')">
+              角色{{ sortMark('role') }}
+            </button>
+            <button type="button" role="columnheader" @click="toggleSort('status')">
+              状态{{ sortMark('status') }}
+            </button>
+            <button type="button" role="columnheader" @click="toggleSort('lastLogin')">
+              最近登录{{ sortMark('lastLogin') }}
+            </button>
+            <span role="columnheader" />
+          </div>
         <article
-          v-for="user in visibleUsers"
+          v-for="user in pagedUsers"
           :key="user.id"
           class="user-admin__user"
           :class="{ 'user-admin__user--active': selectedUserId === user.id }"
+          role="row"
         >
           <label class="user-admin__user-select">
             <input
               :checked="selectedUserIdSet.has(user.id)"
+              :disabled="loading && admissionFilterStatus !== ''"
               type="checkbox"
+              :aria-label="`选择 ${user.name || formatManagedUserLabel(user)}`"
               @change="void handleUserSelectionChange(user.id, $event)"
             />
             <span>选择</span>
           </label>
-          <button class="user-admin__user-body" type="button" @click="void selectUser(user.id)">
-            <strong>{{ user.name || formatManagedUserLabel(user) }}</strong>
-            <span>{{ formatManagedUserIdentifier(user) }}</span>
-            <span class="user-admin__meta">{{ user.role }} · {{ user.is_active ? '启用' : '停用' }}</span>
-            <div class="user-admin__row-badges">
+          <button class="user-admin__user-body" type="button" @click="void openUserDetail(user.id)">
+            <span class="user-admin__identity">
+              <span class="user-admin__avatar" aria-hidden="true">{{ userInitials(user) }}</span>
+              <span class="user-admin__identity-text">
+                <strong>{{ user.name || formatManagedUserLabel(user) }}</strong>
+                <span>{{ formatManagedUserIdentifier(user) }}</span>
+              </span>
+            </span>
+            <span class="user-admin__meta">
+              {{ user.roleIds?.length ? user.roleIds.map(roleIdTitle).join('、') : user.role }}
+              <small v-if="user.enabledAdmissionNamespaces" class="user-admin__hint" data-testid="member-list-admission-summary">
+                插件准入：{{ user.enabledAdmissionNamespaces.join('、') || '未开通' }}
+              </small>
+              <small v-if="user.lastAdmissionChangedAt" class="user-admin__hint">
+                准入更新：{{ formatDate(user.lastAdmissionChangedAt) }}
+              </small>
+            </span>
+            <span class="user-admin__row-badges">
               <span class="user-admin__row-badge" :class="{ 'user-admin__row-badge--success': user.is_active, 'user-admin__row-badge--danger': !user.is_active }">
                 {{ user.is_active ? '账号启用' : '账号停用' }}
               </span>
@@ -401,19 +827,46 @@
               <span v-if="(user.businessRoleCount || 0) > 0" class="user-admin__row-badge user-admin__row-badge--muted">
                 业务角色 {{ user.businessRoleCount }}
               </span>
-            </div>
+            </span>
+            <span class="user-admin__meta">{{ formatLastLogin(user.last_login_at) }}</span>
           </button>
+          <div class="user-admin__row-menu">
+            <button
+              type="button"
+              :aria-expanded="rowMenuUserId === user.id"
+              aria-haspopup="menu"
+              @click="toggleRowMenu(user.id)"
+            >
+              操作
+            </button>
+            <div v-show="rowMenuUserId === user.id" class="user-admin__row-menu-panel" role="menu">
+              <button type="button" role="menuitem" @click="void openUserDetail(user.id)">编辑</button>
+            </div>
+          </div>
           <p v-if="user.dingtalkOpenIdMissing" class="user-admin__hint">
             {{ readMissingOpenIdGovernanceHint(user) }}
           </p>
         </article>
+        </div>
+        <div v-if="userTotal > pageSize" class="user-admin__pager">
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="page <= 1 || loading" @click="page -= 1">上一页</button>
+          <span>第 {{ page }} / {{ pageCount }} 页 · 共 {{ userTotal }} 人</span>
+          <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="page >= pageCount || loading" @click="page += 1">下一页</button>
+        </div>
       </aside>
 
-      <section class="user-admin__panel user-admin__panel--detail">
+      <button
+        v-show="detailOpen"
+        class="user-admin__drawer-backdrop"
+        type="button"
+        aria-label="关闭用户详情"
+        @click="closeUserDetail()"
+      />
+      <section class="user-admin__panel user-admin__panel--detail" :class="{ 'user-admin__panel--detail-open': detailOpen }">
         <template v-if="access">
           <div class="user-admin__detail-head">
             <div>
-              <h2>{{ access.user.name || formatManagedUserLabel(access.user) }}</h2>
+              <h2 data-testid="selected-user-heading">{{ access.user.name || formatManagedUserLabel(access.user) }}</h2>
               <p>{{ formatManagedUserIdentifier(access.user) }}</p>
               <p v-if="access.user.mobile" class="user-admin__hint">手机号：{{ access.user.mobile }}</p>
               <p v-if="profileSummaryLine" class="user-admin__hint">{{ profileSummaryLine }}</p>
@@ -427,6 +880,14 @@
                 {{ access.isAdmin ? '管理员' : '普通用户' }}
               </span>
             </div>
+            <button class="user-admin__button user-admin__button--secondary user-admin__detail-close" type="button" @click="closeUserDetail()">关闭</button>
+          </div>
+          <p class="user-admin__hint" data-testid="member-authorization-outline">
+            成员授权分四层：角色分配决定身份；插件准入和角色一起决定能否使用插件；权限来源记录角色继承和直接授予，不是最终业务访问结论；管理范围只说明委派管理员能分配哪些成员和角色。
+          </p>
+          <div class="user-admin__section">
+            <h3 data-testid="effective-access-title">生效权限</h3>
+            <p class="user-admin__hint" data-testid="effective-access-note">业务对象范围仍由服务端控制，本页不能修改这些范围。</p>
           </div>
 
           <div class="user-admin__section">
@@ -483,21 +944,87 @@
 
           <div class="user-admin__section">
             <h3>角色</h3>
+            <p class="user-admin__hint">已分配的角色显示在这里。</p>
             <div class="user-admin__chips">
-              <span v-for="role in access.roles" :key="role" class="user-admin__chip">
-                {{ role }}
+              <span v-for="role in access.roles" :key="role" class="user-admin__chip" data-testid="assigned-role">
+                {{ roleIdTitle(role) }} · {{ roleAssignmentLabel(role) }}
               </span>
               <span v-if="access.roles.length === 0" class="user-admin__empty">未分配角色</span>
             </div>
           </div>
 
           <div class="user-admin__section">
-            <h3>权限</h3>
+            <h3>角色分配</h3>
+            <div class="user-admin__role-actions">
+              <select v-model="selectedRoleId" class="user-admin__select" data-testid="user-role-select" aria-label="选择要分配或撤销的角色">
+                <option value="">请选择角色</option>
+                <option v-for="role in roleCatalog" :key="role.id" :value="role.id">
+                  {{ roleTitleFromCatalog(role) }} ({{ role.id }})
+                </option>
+              </select>
+              <button class="user-admin__button" type="button" data-testid="assign-role-button" :disabled="busy || authorizationPanelHeld || !roleSnapshotReady || !selectedRoleId" @click="void assignRole()">
+                分配角色
+              </button>
+              <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="unassign-role-button" :disabled="busy || authorizationPanelHeld || !roleSnapshotReady || !selectedRoleId" @click="void unassignRole()">
+                撤销角色
+              </button>
+            </div>
+            <div v-if="roleAssignAdmissionOffer.known && roleAssignAdmissionOffer.namespaces.length > 0" data-testid="role-assign-admissions">
+              <p class="user-admin__hint">可选插件使用来自这个角色报告的范围，默认都不开通。勾选后和角色一起提交。</p>
+              <label v-for="namespace in roleAssignAdmissionOffer.namespaces" :key="namespace" class="user-admin__hint">
+                <input
+                  data-testid="role-assign-admission"
+                  type="checkbox"
+                  :checked="roleAssignAdmissionNamespaces.includes(namespace)"
+                  :disabled="authorizationPanelHeld || authorizationBusy"
+                  @change="toggleRoleAssignAdmission(namespace, $event)"
+                />
+                {{ namespace }}
+              </label>
+            </div>
+            <p v-else-if="selectedRoleId && !roleAssignAdmissionOffer.known" class="user-admin__hint" data-testid="role-assign-admissions-unknown">
+              所选角色没有报告可开通的插件范围。未列出的范围不会开通。
+            </p>
+            <p data-testid="selected-role-membership" class="user-admin__hint">{{ selectedRoleMembership.text }}</p>
+            <p
+              v-if="roleActionFeedback"
+              data-testid="role-action-feedback"
+              class="user-admin__status"
+              :class="{ 'user-admin__status--error': roleActionFeedback.tone === 'error' }"
+              aria-live="polite"
+            >
+              {{ roleActionFeedback.message }}
+            </p>
+          </div>
+
+          <div class="user-admin__section">
+            <h3>角色目录</h3>
+            <div class="user-admin__role-list">
+              <article v-for="role in roleCatalog" :key="role.id" class="user-admin__role-card">
+                <strong>{{ roleTitleFromCatalog(role) }}</strong>
+                <span class="user-admin__code">{{ role.id }}</span>
+                <small>成员数：{{ role.memberCount }}</small>
+                <p class="user-admin__code">{{ role.permissions.join(', ') || '无权限映射' }}</p>
+              </article>
+            </div>
+          </div>
+
+          <div class="user-admin__section">
+            <div class="user-admin__section-head">
+              <div>
+                <h3>权限来源</h3>
+                <p class="user-admin__hint">下列代码来自当前访问快照，通常由角色继承，也可能包含直接授予。它不是该成员最终的业务访问结论；来源和例外以权限页为准。</p>
+              </div>
+              <router-link class="user-admin__link" data-testid="member-permission-source-link" :to="permissionSourceLocation">
+                查看权限来源与例外
+              </router-link>
+            </div>
             <div class="user-admin__chips">
               <span v-for="permission in access.permissions" :key="permission" class="user-admin__chip user-admin__chip--permission">
-                {{ permission }}
+                <template v-if="permissionCodeTitle(permission) !== permission">{{ permissionCodeTitle(permission) }} </template>
+                <span class="user-admin__code">{{ permission }}</span>
               </span>
-              <span v-if="access.permissions.length === 0" class="user-admin__empty">未授予额外权限</span>
+              <span v-if="access.permissions.length === 0" class="user-admin__empty">当前快照没有列出权限代码。这不是最终业务访问结论。</span>
             </div>
           </div>
 
@@ -529,6 +1056,70 @@
                 {{ memberAdmission.businessRoleIds.length > 0 ? `业务系统角色 ${memberAdmission.businessRoleIds.length}` : '未分配业务系统角色' }}
               </span>
             </div>
+            <!-- Slice B (owner ruling on #6079): read-only view of the user's active organizations, the same
+                 rows the login tenant claim reads. Nothing here writes; an older backend without the field
+                 renders nothing, and a disabled account is already explained by its chip above. -->
+            <div v-if="memberAdmissionOrganizations" class="user-admin__org-context" data-testid="member-admission-organizations">
+              <div class="user-admin__chips">
+                <strong class="user-admin__org-label">所属组织</strong>
+                <span
+                  v-for="org in memberAdmissionOrganizations.active"
+                  :key="org.orgId"
+                  class="user-admin__chip"
+                  :class="{ 'user-admin__chip--success': memberAdmissionOrganizations.hasTenantContext }"
+                  data-testid="member-admission-org-chip"
+                >
+                  {{ org.orgId }}
+                </span>
+              </div>
+              <template v-if="memberAdmissionOrganizations.active.length === 0">
+                <p class="user-admin__warning" data-testid="member-admission-org-none">
+                  未归属任何组织：该账号无法使用云课堂等按组织隔离的应用；请用目录管理或新建账号时的「所属组织」补齐
+                </p>
+                <!-- Slice C: one-click 加入默认组织 via the local-directory-account route. Shown only when the
+                     backend positively says the user has no membership row at all and no applied deprovision
+                     (an older backend without those two booleans keeps it hidden) and the admission on screen
+                     belongs to the selected user; a disabled account never reaches this block (see
+                     memberAdmissionOrganizations). -->
+                <div v-if="canJoinDefaultOrg" class="user-admin__chips">
+                  <button
+                    class="user-admin__button"
+                    type="button"
+                    data-testid="join-default-org-button"
+                    :disabled="joiningDefaultOrg"
+                    @click="openJoinDefaultOrgConfirm"
+                  >
+                    {{ joiningDefaultOrg ? '加入中...' : '加入默认组织' }}
+                  </button>
+                </div>
+                <div
+                  v-if="canJoinDefaultOrg && joinDefaultOrgConfirmUserId !== null && joinDefaultOrgConfirmUserId === memberAdmission?.userId"
+                  class="user-admin__confirm"
+                  role="dialog"
+                  aria-label="确认加入默认组织"
+                  data-testid="join-default-org-confirm"
+                >
+                  <strong>确认将该账号加入默认组织？</strong>
+                  <ol>
+                    <li>会为该账号创建一条本地目录账号与链接（目录管理里可见）；</li>
+                    <li>加入组织后该用户进入考勤全员名册（自动缺勤 / 年假累计 / 考勤报表 / 汇总会计入）；</li>
+                    <li>用户需重新登录或刷新后，云课堂等按组织隔离的应用才可用。</li>
+                  </ol>
+                  <p data-testid="join-default-org-confirm-undo">此操作不能在本页撤销；撤销需运维调用目录接口归档该本地目录账号（界面暂无），归档后也不能再经本按钮加入。</p>
+                  <div class="user-admin__chips">
+                    <button class="user-admin__button" type="button" data-testid="join-default-org-confirm-submit" @click="void confirmJoinDefaultOrg()">
+                      确认加入
+                    </button>
+                    <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="join-default-org-confirm-cancel" @click="closeJoinDefaultOrgConfirm">
+                      取消
+                    </button>
+                  </div>
+                </div>
+              </template>
+              <p v-else-if="memberAdmissionOrganizations.active.length >= 2" class="user-admin__warning" data-testid="member-admission-org-multiple">
+                属于多个组织：登录后需在页面顶部选择组织
+              </p>
+            </div>
             <div v-if="memberAdmission?.directoryMemberships.length" class="user-admin__role-list">
               <article v-for="membership in memberAdmission.directoryMemberships" :key="membership.directoryAccountId" class="user-admin__role-card">
                 <strong>{{ membership.integrationName }} · {{ membership.name }}</strong>
@@ -549,7 +1140,7 @@
             <div class="user-admin__section-head">
               <div>
                 <h3>插件使用</h3>
-                <p class="user-admin__hint">这里控制成员是否可进入具体插件命名空间。钉钉登录只决定能否扫码进入平台，不等于插件权限。</p>
+                <p class="user-admin__hint">角色分配和这里的插件准入一起决定能否使用该插件：两者同时满足才可用。委派管理身份与插件准入分开，管理委派不要求先开通插件使用。钉钉登录只决定能否扫码进入平台。</p>
               </div>
               <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingAdmission || !access" @click="void loadMemberAdmission(access.user.id)">
                 {{ loadingAdmission ? '刷新中...' : '刷新插件准入' }}
@@ -557,7 +1148,8 @@
             </div>
             <div v-if="memberAdmission?.namespaceAdmissions?.length" class="user-admin__role-list">
               <article v-for="admission in memberAdmission.namespaceAdmissions || []" :key="admission.namespace" class="user-admin__role-card user-admin__role-card--namespace">
-                <strong>{{ admission.namespace }}</strong>
+                <strong>{{ admissionNamespaceTitle(admission.namespace) }}</strong>
+                <small class="user-admin__code">{{ admission.namespace }}</small>
                 <span v-if="admission.updatedAt">更新时间：{{ formatDate(admission.updatedAt) }}</span>
                 <div class="user-admin__chips">
                   <span class="user-admin__chip" :class="{ 'user-admin__chip--success': admission.hasRole, 'user-admin__chip--danger': !admission.hasRole }">
@@ -572,10 +1164,10 @@
                 </div>
                 <p>只有角色和开通状态同时满足时，成员才能使用对应插件。</p>
                 <div class="user-admin__role-actions">
-                  <button class="user-admin__button" type="button" :disabled="busy || admission.enabled" @click="void updateNamespaceAdmission(admission, true)">
+                  <button class="user-admin__button" type="button" :disabled="busy || authorizationPanelHeld || admission.enabled" @click="void updateNamespaceAdmission(admission, true)">
                     开通插件使用
                   </button>
-                  <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="busy || !admission.enabled" @click="void updateNamespaceAdmission(admission, false)">
+                  <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="busy || authorizationPanelHeld || !admission.enabled" @click="void updateNamespaceAdmission(admission, false)">
                     关闭插件使用
                   </button>
                 </div>
@@ -589,32 +1181,76 @@
             </div>
           </div>
 
+          <div class="user-admin__section" data-testid="management-scope-section">
+            <div class="user-admin__section-head">
+              <div>
+                <h3>管理范围</h3>
+                <p class="user-admin__hint">每条部门范围单独设置是否包含下级部门。成员集是共享成员组。同一命名空间内，部门范围与共享成员组取并集。平台管理员配置管理范围；委派管理员只能给允许的成员分配允许的角色。插件使用准入不是管理委派的前提。</p>
+              </div>
+              <router-link class="user-admin__link" data-testid="management-scope-link" :to="managementScopeLocation">
+                查看该成员的管理范围
+              </router-link>
+            </div>
+          </div>
+
           <div class="user-admin__section">
             <div class="user-admin__section-head">
               <div>
                 <h3>管理员能力</h3>
-                <p class="user-admin__hint">考勤管理员和平台管理员分开控制，互不隐含。平台管理员变更后建议重新登录一次。</p>
+                <p class="user-admin__hint">考勤管理员和平台管理员分开控制，互不隐含。平台管理员变更后建议重新登录一次。开通插件使用不是成为委派管理员的条件。</p>
               </div>
             </div>
             <div class="user-admin__chips">
-              <span class="user-admin__chip" :class="{ 'user-admin__chip--success': hasPlatformAdminAccess, 'user-admin__chip--danger': !hasPlatformAdminAccess }">
+              <span
+                class="user-admin__chip"
+                data-testid="platform-admin-chip"
+                :class="{ 'user-admin__chip--success': hasPlatformAdminAccess, 'user-admin__chip--danger': !hasPlatformAdminAccess }"
+              >
                 {{ hasPlatformAdminAccess ? '已开通平台管理员' : '未开通平台管理员' }}
               </span>
-              <span class="user-admin__chip" :class="{ 'user-admin__chip--success': hasAttendanceAdminAccess, 'user-admin__chip--danger': !hasAttendanceAdminAccess }">
+              <span
+                class="user-admin__chip"
+                data-testid="attendance-admin-chip"
+                :class="{ 'user-admin__chip--success': hasAttendanceAdminAccess, 'user-admin__chip--danger': !hasAttendanceAdminAccess }"
+              >
                 {{ hasAttendanceAdminAccess ? '已开通考勤管理员' : '未开通考勤管理员' }}
               </span>
             </div>
             <div class="user-admin__role-actions">
-              <button class="user-admin__button" type="button" :disabled="busy || hasPlatformAdminAccess" @click="void updateNamedRole('admin', true)">
+              <button
+                class="user-admin__button"
+                type="button"
+                data-testid="promote-platform-admin-button"
+                :disabled="busy || authorizationPanelHeld || !roleSnapshotReady || hasPlatformAdminAccess"
+                @click="void updateNamedRole('admin', true)"
+              >
                 提升为平台管理员
               </button>
-              <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="busy || !hasPlatformAdminAccess" @click="void updateNamedRole('admin', false)">
+              <button
+                class="user-admin__button user-admin__button--secondary"
+                type="button"
+                data-testid="revoke-platform-admin-button"
+                :disabled="busy || authorizationPanelHeld || !roleSnapshotReady || !hasPlatformAdminAccess"
+                @click="void updateNamedRole('admin', false)"
+              >
                 取消平台管理员
               </button>
-              <button class="user-admin__button" type="button" :disabled="busy || hasAttendanceAdminAccess" @click="void updateNamedRole('attendance_admin', true)">
+              <button
+                class="user-admin__button"
+                type="button"
+                data-testid="enable-attendance-admin-button"
+                :disabled="busy || authorizationPanelHeld || !roleSnapshotReady || hasAttendanceAdminAccess"
+                @click="void updateNamedRole('attendance_admin', true)"
+              >
                 开通考勤管理员
               </button>
-              <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="busy || !hasAttendanceAdminAccess" @click="void updateNamedRole('attendance_admin', false)">
+              <button
+                class="user-admin__button user-admin__button--secondary"
+                type="button"
+                data-testid="disable-attendance-admin-button"
+                :disabled="busy || authorizationPanelHeld || !roleSnapshotReady || !hasAttendanceAdminAccess"
+                @click="void updateNamedRole('attendance_admin', false)"
+              >
                 关闭考勤管理员
               </button>
             </div>
@@ -693,10 +1329,10 @@
               最近钉钉登录：{{ formatDate(dingtalkAccess.identity.lastLoginAt) }}
             </p>
             <p v-if="shouldWarnMissingDingTalkOpenId(dingtalkAccess)" class="user-admin__warning">
-              当前钉钉身份缺少 openId，暂不能开通钉钉扫码；请重新同步目录或让用户完成一次钉钉 OAuth 绑定。
+              当前钉钉身份缺少 openId：暂时拿不到该成员的 openId，暂不能开通钉钉扫码。
             </p>
             <p v-if="shouldWarnMissingDingTalkOpenId(dingtalkAccess)" class="user-admin__hint">
-              修复建议：先回到目录同步查看该成员是否已补齐 openId；如果目录仍未返回，请让用户先完成一次钉钉 OAuth 绑定；确认 openId 已补齐后刷新本页，再开通钉钉扫码。
+              修复建议：确认账号已激活并已绑定钉钉身份 → 让成员用钉钉扫码登录一次（登录会补齐 openId）→ 刷新本页后再开通钉钉扫码。
             </p>
             <p v-if="dingtalkAccess?.grant.updatedAt" class="user-admin__hint">
               开通状态更新时间：{{ formatDate(dingtalkAccess.grant.updatedAt) }}
@@ -718,8 +1354,9 @@
             </div>
           </div>
 
-          <div class="user-admin__section">
+          <div class="user-admin__section user-admin__section--danger">
             <h3>账号操作</h3>
+            <p class="user-admin__hint">停用、重置密码和全部下线会影响该用户的现有会话，与上方的资料、角色分开操作。</p>
             <div class="user-admin__role-actions">
               <button class="user-admin__button" type="button" :disabled="busy" @click="void toggleUserStatus()">
                 {{ access.user.is_active ? '停用账号' : '启用账号' }}
@@ -729,6 +1366,10 @@
                 class="user-admin__search"
                 type="text"
                 placeholder="可选：设置临时密码"
+                data-testid="admin-temporary-password"
+                aria-label="临时密码"
+                :aria-invalid="passwordResetInlineError ? 'true' : 'false'"
+                :aria-describedby="passwordResetInlineError ? 'admin-temporary-password-rule admin-temporary-password-error' : 'admin-temporary-password-rule'"
               />
               <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="busy" @click="void resetPassword()">
                 重置密码
@@ -737,8 +1378,20 @@
                 全部下线
               </button>
             </div>
+            <p id="admin-temporary-password-rule" data-testid="admin-temporary-password-rule" class="user-admin__hint">
+              {{ adminTemporaryPasswordRuleHint }}
+            </p>
+            <p
+              v-if="passwordResetInlineError"
+              id="admin-temporary-password-error"
+              data-testid="admin-temporary-password-error"
+              class="user-admin__status user-admin__status--error"
+              role="alert"
+            >
+              {{ passwordResetInlineError }}
+            </p>
             <p class="user-admin__hint">重置密码或停用账号会让该用户的现有会话失效。</p>
-            <p v-if="temporaryPassword" class="user-admin__status">
+            <p v-if="temporaryPassword" class="user-admin__status" data-testid="admin-reset-temporary-password">
               临时密码：{{ temporaryPassword }}
             </p>
           </div>
@@ -776,51 +1429,116 @@
             </div>
           </div>
 
-          <div class="user-admin__section">
-            <h3>角色操作</h3>
-            <div class="user-admin__role-actions">
-              <select v-model="selectedRoleId" class="user-admin__select">
-                <option value="">请选择角色</option>
-                <option v-for="role in roleCatalog" :key="role.id" :value="role.id">
-                  {{ role.name }} ({{ role.id }})
-                </option>
-              </select>
-              <button class="user-admin__button" type="button" :disabled="busy || !selectedRoleId" @click="void assignRole()">
-                分配角色
-              </button>
-              <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="busy || !selectedRoleId" @click="void unassignRole()">
-                撤销角色
-              </button>
-            </div>
-          </div>
-
-          <div class="user-admin__section">
-            <h3>角色目录</h3>
-            <div class="user-admin__role-list">
-              <article v-for="role in roleCatalog" :key="role.id" class="user-admin__role-card">
-                <strong>{{ role.name }}</strong>
-                <span>{{ role.id }}</span>
-                <small>成员数：{{ role.memberCount }}</small>
-                <p>{{ role.permissions.join(', ') || '无权限映射' }}</p>
-              </article>
-            </div>
-          </div>
         </template>
 
+        <div v-else-if="selectedUserId" class="user-admin__empty" data-testid="user-access-unread">
+          该用户的访问快照未读，不能把上一名用户的角色或空列表当作当前状态。
+        </div>
         <div v-else class="user-admin__empty">
           请选择一个用户查看访问详情
         </div>
       </section>
     </div>
+    </div>
+    <AdminAuthorizationConfirmDialog
+      v-if="authorizationDraft"
+      :draft="authorizationDraft"
+      :phrase="authorizationPhrase"
+      :busy="authorizationBusy"
+      :phase="dialogPhase"
+      :impact="dialogImpact"
+      :outcome-text="authorizationOutcomeText"
+      :allow-read-again="!authorizationDetached"
+      @update:phrase="authorizationPhrase = $event"
+      @confirm="void confirmAuthorization()"
+      @cancel="cancelAuthorization()"
+      @close="closeAuthorizationPanel()"
+      @read-again="void rereadAuthorization()"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import MemberAdmissionListFilter from '../components/MemberAdmissionListFilter.vue'
+import {
+  buildImportTemplateCsv,
+  buildUpdateExportCsv,
+  describeImportLimitExceeded,
+  describeReimportReceipt,
+  parseCsv,
+  parsePastedEmails,
+  previewUpdateRows,
+  validateImportRows,
+  type ImportPreviewRow,
+  type ReimportReceipt,
+  type UpdatePreviewRow,
+} from './adminUserBatch'
+import { copyText } from '../utils/clipboard'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
-import { apiFetch } from '../utils/api'
+import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
+import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
+import { useLocale } from '../composables/useLocale'
+import { useOrgOptionLabel } from '../composables/useOrgOptionLabel'
+import { userRecycleLabel, type UserRecycleLabelKey } from './userRecycleLabels'
+import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
+import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
+import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
 import { describeCreateUserError, getCreateUserRuleHints } from '../utils/createUserValidationCopy'
+import {
+  accessReadStillCurrent,
+  nextAccessReadGeneration,
+  selectedRoleMembershipHint,
+  userAccessSnapshotMatches,
+} from './adminUserRoleAction'
+import AdminAuthorizationConfirmDialog from './AdminAuthorizationConfirmDialog.vue'
+import {
+  AUTHORIZATION_FORBIDDEN_MESSAGE,
+  AUTHORIZATION_MEMBER_CHANGED_MESSAGE,
+  AUTHORIZATION_NOT_CHECKED_MESSAGE,
+  AUTHORIZATION_PENDING_MESSAGE,
+  AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE,
+  AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE,
+  INDEPENDENT_BATCH_FLOW_MESSAGE,
+  LAST_PLATFORM_ADMIN_MESSAGE,
+  PLATFORM_ADMIN_AUTHORITY_NOTE,
+  PLATFORM_ADMIN_REMOVAL_PHRASE,
+  ROLE_VERSION_MISMATCH_MESSAGE,
+  AUTHORIZATION_FOREIGN_RECEIPT_MESSAGE,
+  adminAuthorizationStillCurrent,
+  admissionChangesForRevoke,
+  authorizationLiveReadAgrees,
+  memberPageCanVerifyAction,
+  describeAdmissionChange,
+  describeAuthorizationPreviewFailure,
+  describeVerifiedAuthorization,
+  authorizationPreviewFailureIsCatalogChange,
+  namespacesImpliedByGrant,
+  presentAdmissionNamespace,
+  buildAdmissionDisableAuthorization,
+  buildAdmissionEnableAuthorization,
+  buildCreateUserAuthorization,
+  buildRecoveredAuthorizationDraft,
+  buildRoleMembershipAuthorization,
+  catalogPermissionCodesForRoles,
+  readAdmissionNamespaceFact,
+  readExplicitNamespaceAdmissionCapability,
+} from './AdminAuthorizationConfirm'
+import type { AdminAuthorizationDraft, ReadableAuthorizationImpact } from './AdminAuthorizationConfirm'
+import type { AdminAuthorizationOperationPhase } from '../composables/useAdminAuthorizationOperation'
+import type {
+  AdminAuthorizationRequest,
+  AdminAuthorizationTransportRequest,
+  AdminAuthorizationTransportResponse,
+} from '../utils/adminAuthorizationOperation'
+import { presentPermission, presentRoleTitle } from './builtinCatalogPresentation'
+import {
+  ADMIN_TEMPORARY_PASSWORD_RULE_HINT,
+  ADMIN_TEMPORARY_PASSWORD_TOO_SHORT,
+  classifyManualTemporaryPassword,
+  describeAdminResetPasswordInlineError,
+} from './adminTemporaryPasswordFeedback'
 
 type ManagedUser = {
   id: string
@@ -833,6 +1551,7 @@ type ManagedUser = {
   position?: string | null
   hireDate?: string | null
   role: string
+  roleIds?: string[]
   is_active: boolean
   is_admin: boolean
   last_login_at: string | null
@@ -850,6 +1569,8 @@ type ManagedUser = {
   dingtalkCorpId?: string | null
   lastDirectorySyncAt?: string | null
   businessRoleCount?: number
+  enabledAdmissionNamespaces?: string[]
+  lastAdmissionChangedAt?: string | null
 }
 
 type RoleCatalogItem = {
@@ -857,11 +1578,14 @@ type RoleCatalogItem = {
   name: string
   permissions: string[]
   memberCount: number
+  updatedAt?: string | null
+  admissionNamespaces?: unknown
 }
 
 type UserAccess = {
   user: ManagedUser
   roles: string[]
+  roleAssignments?: unknown
   permissions: string[]
   isAdmin: boolean
 }
@@ -957,6 +1681,25 @@ type MemberAdmission = {
   directoryMemberships: MemberDirectoryMembership[]
   dingtalk: DingTalkAccess
   namespaceAdmissions: NamespaceAdmission[]
+  /**
+   * null = render nothing: the field is absent (older backend), the server sent null (its
+   * user_orgs read failed, "unknown"), or the payload is malformed.
+   */
+  organizations: MemberOrganizations | null
+}
+
+type MemberOrganizations = {
+  active: Array<{ orgId: string }>
+  /** Mirrors the no-hint login rule (exactly one active row); a login carrying a stored tenant hint takes another branch. */
+  hasTenantContext: boolean
+  /**
+   * Slice C: whether the user has ANY user_orgs row (active or not) / any applied deprovision event.
+   * null = unknown (an older backend without the field, the server sent null because that read failed
+   * (#6389), or a non-boolean value); unknown never shows
+   * the 加入默认组织 button.
+   */
+  hasAnyRow: boolean | null
+  deprovisionApplied: boolean | null
 }
 
 type NamespaceAdmission = {
@@ -983,6 +1726,7 @@ type CreateUserForm = {
   attendanceGroupId: string
   defaultShiftId: string
   defaultShiftStartDate: string
+  attendanceOrgId: string
   password: string
   presetId: string
   role: string
@@ -994,6 +1738,8 @@ type AttendanceGroupOption = {
   id: string
   name: string
   code: string
+  /** The org the group belongs to, as the group list reports it; '' when the payload has none. */
+  orgId: string
 }
 
 type AttendanceShiftOption = {
@@ -1001,6 +1747,8 @@ type AttendanceShiftOption = {
   name: string
   workStartTime: string
   workEndTime: string
+  /** The org the shift belongs to, as the shift list reports it; '' when the payload has none. */
+  orgId: string
 }
 
 type AccessPreset = {
@@ -1014,6 +1762,7 @@ type AccessPreset = {
   homePath: string
   welcomeTitle: string
   checklist: string[]
+  admissionNamespaces?: unknown
 }
 
 type OnboardingPacket = {
@@ -1082,7 +1831,8 @@ type InitialUserNavigation = {
   directoryFailure: string
 }
 
-const { hasAdminAccess } = useAuth()
+const auth = useAuth()
+const { hasAdminAccess } = auth
 
 const adminAllowed = hasAdminAccess()
 const loading = ref(false)
@@ -1091,24 +1841,309 @@ const loadingSessions = ref(false)
 const loadingDingTalk = ref(false)
 const loadingAdmission = ref(false)
 const attendanceSetupLoading = ref(false)
+const attendanceSetupReady = ref(false)
+const createdAttendanceResult = ref('')
 const bulkBusy = ref(false)
-const busy = ref(false)
+const managementBusy = ref(false)
+const activeCreate = shallowRef<InviteCreation | null>(null)
+const busy = computed(() => managementBusy.value || activeCreate.value !== null)
 const status = ref('')
 const statusTone = ref<'info' | 'error'>('info')
 const search = ref('')
+const surface = ref<'members' | 'invites' | 'recycle'>('members')
+const { isZh } = useLocale()
+function recycleText(key: UserRecycleLabelKey, vars: Record<string, string | number> = {}): string {
+  return userRecycleLabel(isZh.value, key, vars)
+}
+const inviteOpen = ref(false)
+const inviteTab = ref<'single' | 'import' | 'paste'>('single')
+const inviteNote = ref('')
+const pasteEmails = ref('')
+const pasteRoleId = ref('')
+const importPreview = ref<ImportPreviewRow[]>([])
+const importInputGeneration = ref(0)
+const EXPLICIT_ADMISSION_CREATE_UNAVAILABLE = '当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。'
+type BatchCreateTarget = {
+  email: string
+  name: string
+  roleId: string
+  roleName: string
+  permissionCodes: string[]
+  permissionsKnown: boolean
+  holdsPlatformAdmin: boolean
+}
+type BatchCreatePreview = {
+  source: 'import' | 'paste'
+  items: Array<Record<string, unknown>>
+  targets: BatchCreateTarget[]
+  fingerprint: string
+}
+const batchCreatePreview = ref<BatchCreatePreview | null>(null)
+const reimportOpen = ref(false)
+const reimportPreview = ref<UpdatePreviewRow[]>([])
+const reimportReady = ref(false)
+const reimportInputGeneration = ref(0)
+const reimportReceipt = ref<ReimportReceipt | null>(null)
+const bulkRoleId = ref('')
+const bulkDepartment = ref('')
+const bulkConfirm = ref<null | 'role' | 'department' | 'enable' | 'disable' | 'namespace'>(null)
+type BulkAdmissionTarget = { userId: string; label: string }
+type BulkAdmissionPreview = {
+  namespace: string
+  userIds: string[]
+  targets: BulkAdmissionTarget[]
+  fingerprint: string
+}
+const bulkAdmissionPreview = ref<BulkAdmissionPreview | null>(null)
+type RoleReplacementTarget = {
+  userId: string
+  label: string
+  nextRoleId: string
+  permissionCodes: string[]
+  permissionsKnown: boolean
+  admissionEffect: string
+  holdsPlatformAdmin: boolean | null
+}
+type RoleReplacementPreview = {
+  source: 'bulk-role' | 'reimport'
+  items: Array<Record<string, unknown>>
+  targets: RoleReplacementTarget[]
+  requiresTypedPhrase: boolean
+  phrase: string
+  capturedUserIds: string[]
+  capturedRoleId: string
+  fingerprint: string
+}
+const roleReplacementPreview = ref<RoleReplacementPreview | null>(null)
+let rolePreviewToken = 0
+let bulkRoleFreezeKey = ''
+const roleReplacementConfirmDisabled = computed(() => {
+  const preview = roleReplacementPreview.value
+  if (!preview || bulkBusy.value) return true
+  return preview.requiresTypedPhrase && preview.phrase !== PLATFORM_ADMIN_REMOVAL_PHRASE
+})
+const bulkNamespaceConfirmDisabled = computed(() => {
+  const preview = bulkAdmissionPreview.value
+  if (!preview || bulkBusy.value || bulkConfirm.value !== 'namespace') return true
+  return preview.fingerprint !== bulkAdmissionLiveFingerprint()
+})
+const batchCreateHoldsPlatformAdmin = computed(() => batchCreatePreview.value?.targets.some((target) => target.holdsPlatformAdmin) === true)
+const batchCreateConfirmDisabled = computed(() => {
+  const preview = batchCreatePreview.value
+  if (!preview || bulkBusy.value || namespaceAdmissionCapability.value !== 'ready') return true
+  return preview.fingerprint !== batchCreateLiveFingerprint()
+})
+const hardDeletePhrase = ref('')
+const loadingRecycle = ref(false)
+const recycleBusy = ref(false)
+const recycleSearch = ref('')
+const purgePhrase = ref('')
+const recycleRetentionDays = ref(30)
+const recycleTotal = ref(0)
+const recyclePage = ref(1)
+const recyclePageSize = 20
+const recyclePageCount = computed(() => Math.max(1, Math.ceil(recycleTotal.value / recyclePageSize)))
+const recycleSelectedIds = ref<string[]>([])
+type RecycleBinUser = {
+  id: string
+  email: string | null
+  name: string | null
+  department: string | null
+  deletedAt: string
+  deletedBy: string | null
+  purgeAfter: string | null
+}
+const recycleUsers = ref<RecycleBinUser[]>([])
+type StoredBatchReport = { successCount: number; failureCount: number; results: Array<Record<string, unknown>>; dryRun?: boolean }
+const batchReport = ref<StoredBatchReport | null>(null)
+const batchReportFromInvite = ref(false)
+const batchTemporaryPasswords = computed(() => (batchReport.value?.results || []).flatMap((item) => {
+  const temporaryPassword = typeof item.temporaryPassword === 'string' ? item.temporaryPassword : ''
+  if (!temporaryPassword) return []
+  return [{
+    index: Number(item.index ?? 0),
+    email: typeof item.email === 'string' ? item.email : '',
+    temporaryPassword,
+  }]
+}))
+const inviteStatusFilter = ref<'pending' | 'all'>('pending')
+const detailOpen = ref(false)
+const rowMenuUserId = ref('')
+const roleFilter = ref('')
+const admissionFilterNamespace = ref('')
+const admissionFilterStatus = ref<'' | 'enabled' | 'disabled'>('')
+const accountStatusFilter = ref<'' | 'active' | 'inactive'>('')
+const sortKey = ref<'' | 'name' | 'role' | 'status' | 'lastLogin'>('')
+const sortDir = ref<'asc' | 'desc'>('asc')
+const page = ref(1)
+const pageSize = 20
+const userListFetchCap = 100
+const userTotal = ref(0)
+const serverRoleOptions = ref<string[]>([])
+const serverSummary = ref<{
+  total: number
+  accountEnabled: number
+  dingtalkEnabled: number
+  directoryLinked: number
+  dingtalkOpenIdMissing: number
+  dingtalkOpenIdGoverned: number
+  dingtalkOpenIdPending: number
+} | null>(null)
 const users = ref<ManagedUser[]>([])
 const selectedUserIds = ref<string[]>([])
+const selectedUserRecords = new Map<string, ManagedUser>()
+let userListGeneration = 0
+let selectionFilterVersion = 0
 const userListFilter = ref<UserListFilter>(readInitialUserNavigation().filter)
 const roleCatalog = ref<RoleCatalogItem[]>([])
 const accessPresets = ref<AccessPreset[]>([])
 const attendanceGroups = ref<AttendanceGroupOption[]>([])
 const attendanceShifts = ref<AttendanceShiftOption[]>([])
 const attendanceSetupLoadError = ref('')
+// W1-6 (owner ruling 2026-10-10): the create form's org selector. Options come from the EXISTING
+// read endpoint GET /api/auth/session-orgs (the signed-in admin's own active memberships). The
+// selector is never pre-filled -- not even with a single option -- and an empty choice sends no
+// `attendanceOrgId`, so no org membership is written. The server still validates the chosen org
+// against an existing org anchor (404 ATTENDANCE_ORG_NOT_FOUND otherwise).
+const attendanceOrgOptions = ref<string[]>([])
+const attendanceOrgOptionsLoading = ref(false)
+const attendanceOrgOptionsFailed = ref(false)
+let inviteSession = captureInviteSession()
+let inviteActor = inviteSession.actor
+let inviteDisposed = false
+// Display text only. The option value and the create payload stay the membership id.
+const orgOptionLabel = useOrgOptionLabel()
 const presetModeFilter = ref<'' | 'platform' | 'attendance' | 'plm-workbench'>('')
 const selectedNamespace = ref('')
 const selectedUserId = ref('')
+const retainedSelectionId = ref('')
+const namespaceAdmissionCapability = ref<'unknown' | 'ready' | 'unavailable'>('unknown')
+const createAdmissionNamespaces = ref<string[]>([])
+const employeeAttendanceChoice = ref<boolean | null>(null)
+const authorizationDraft = ref<AdminAuthorizationDraft | null>(null)
+const authorizationPhrase = ref('')
+const memberAuthorizationBusy = ref(false)
+const authorizationBusy = computed(() => memberAuthorizationBusy.value || activeCreate.value !== null)
+const authorizationPanelHeld = ref(false)
+const authorizationDetached = ref(false)
+const authorizationOutcomeText = ref('')
+const roleAssignAdmissionNamespaces = ref<string[]>([])
+const suppressRecovery = ref(false)
+const foreignAuthorizationReceipt = ref(false)
+const submittedRequest = ref<AdminAuthorizationRequest | null>(null)
+let authorizationFaultCode = ''
+let authorizationVerifyingToken: MemberToken | null = null
+
+function definiteAuthorizationRefusal(code: string): string | null {
+  if (code === 'USER_ACCESS_OUTCOME_UNKNOWN') return null
+  return adminAccessRefusalMessage({ code })
+}
+
+type AuthorizationFaultBinding = {
+  userId: string
+  operationId: number
+  code: string
+}
+
+const authorizationFaultSerial = ref(0)
+const authorizationFaultBinding = ref<AuthorizationFaultBinding | null>(null)
+
+function clearAuthorizationFaultBinding(): void {
+  authorizationFaultSerial.value += 1
+  authorizationFaultBinding.value = null
+}
+
+function beginAuthorizationFaultScope(): void {
+  clearAuthorizationFaultBinding()
+}
+
+function dropAuthorizationFaultBinding(operationId: number, userId: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  clearAuthorizationFaultBinding()
+}
+
+function rememberAuthorizationFault(operationId: number, userId: string, code: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  if (!code) {
+    authorizationFaultBinding.value = null
+    return
+  }
+  authorizationFaultBinding.value = { userId, operationId, code }
+}
+
+function boundAuthorizationFaultCode(): string {
+  const current = authorizationFaultBinding.value
+  if (!current) return ''
+  if (current.userId !== selectedUserId.value.trim() || current.operationId !== authorizationFaultSerial.value) return ''
+  return current.code
+}
+
+function authorizationContextCurrent(operationId: number, userId: string, principalId: string): boolean {
+  return operationId === authorizationFaultSerial.value
+    && userId === selectedUserId.value.trim()
+    && principalId === currentPrincipalId()
+}
+
+function currentPrincipalId(): string {
+  const reader = auth.getCurrentUser
+  if (typeof reader !== 'function') return ''
+  const user = reader()
+  if (!user || typeof user !== 'object') return ''
+  const id = (user as { id?: unknown }).id
+  return typeof id === 'string' ? id.trim() : ''
+}
+
+let authorizationPrincipalSeen = ''
+
+async function authorizationTransport(
+  request: AdminAuthorizationTransportRequest,
+): Promise<AdminAuthorizationTransportResponse> {
+  const token = currentMemberToken()
+  const operationId = authorizationFaultSerial.value
+  const userId = selectedUserId.value.trim()
+  const principalId = currentPrincipalId()
+  try {
+    const response = await apiFetch(request.path, {
+      method: request.method,
+      body: request.body === undefined ? undefined : JSON.stringify(request.body),
+      signal: request.signal,
+    })
+    const body = await readJson(response)
+    // An expired reply belongs to an earlier operation and writes nothing.
+    if (!memberTokenCurrent(token) || !authorizationContextCurrent(operationId, userId, principalId)) {
+      return { status: response.status, body }
+    }
+    if (request.method === 'GET') {
+      dropAuthorizationFaultBinding(operationId, userId)
+    } else if (
+      request.method === 'POST'
+      && (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 409 || response.status >= 500)
+    ) {
+      authorizationFaultCode = readErrorCode(body)
+      rememberAuthorizationFault(operationId, userId, authorizationFaultCode)
+    }
+    return { status: response.status, body }
+  } catch (error) {
+    if (memberTokenCurrent(token) && authorizationContextCurrent(operationId, userId, principalId)) {
+      dropAuthorizationFaultBinding(operationId, userId)
+    }
+    throw error
+  }
+}
+
+const authorizationOperation = useAdminAuthorizationOperation({
+  transport: authorizationTransport,
+  getPrincipalId: () => currentPrincipalId(),
+  getTargetId: () => selectedUserId.value.trim(),
+  verifyLive: () => verifyAuthorizationLive(),
+})
+authorizationPrincipalSeen = currentPrincipalId()
+const userAccessReadGeneration = ref(0)
 const selectedRoleId = ref('')
+const roleActionFeedback = ref<{ tone: 'info' | 'error'; message: string } | null>(null)
 const manualPassword = ref('')
+const passwordResetInlineError = ref('')
+const adminTemporaryPasswordRuleHint = ADMIN_TEMPORARY_PASSWORD_RULE_HINT
 const temporaryPassword = ref('')
 const createdTemporaryPassword = ref('')
 const createdInviteMessage = ref('')
@@ -1117,8 +2152,70 @@ const createdAttendanceOnboardingTarget = ref<AttendanceOnboardingTarget | null>
 const inviteRecords = ref<InviteLedgerRecord[]>([])
 const userSessions = ref<UserSessionRecord[]>([])
 const access = ref<UserAccess | null>(null)
+const selectedRoleMembership = computed(() => selectedRoleMembershipHint(selectedRoleId.value, access.value?.roles || []))
+const permissionSourceLocation = computed(() => {
+  const userId = (access.value?.user.id || selectedUserId.value).trim()
+  if (!userId) return '/admin/permissions'
+  return `/admin/permissions?userId=${encodeURIComponent(userId)}`
+})
+const managementScopeLocation = computed(() => {
+  const userId = (access.value?.user.id || selectedUserId.value).trim()
+  if (!userId) return '/admin/role-delegation'
+  return `/admin/role-delegation?userId=${encodeURIComponent(userId)}`
+})
+
+function roleTitleFromCatalog(role: { id: string; name: string }): string {
+  return presentRoleTitle(role)
+}
+
+function roleAssignmentLabel(roleId: string): string {
+  const assignments = access.value?.roleAssignments
+  if (!Array.isArray(assignments)) return '来源未记录'
+  const records = assignments.filter((entry) => (
+    entry !== null && typeof entry === 'object' && entry.roleId === roleId
+  ))
+  if (records.length !== 1) return '来源未记录'
+  if (records[0].source === 'manual') return '手动分配'
+  if (records[0].source === 'creation') return '创建时联动'
+  return '来源未记录'
+}
+
+function roleIdTitle(roleId: string): string {
+  const catalogRole = roleCatalog.value.find((role) => role.id === roleId)
+  return presentRoleTitle({ id: roleId, name: catalogRole?.name ?? roleId })
+}
+
+function permissionCodeTitle(code: string): string {
+  return presentPermission({ code }).name || code
+}
 const dingtalkAccess = ref<DingTalkAccess | null>(null)
 const memberAdmission = ref<MemberAdmission | null>(null)
+// Hidden for a disabled account: the server reads memberships with the login predicate
+// (u.is_active = true), so a disabled account always reads as "no organization", which would
+// send the admin to add memberships it may already have.
+const memberAdmissionOrganizations = computed<MemberOrganizations | null>(() => {
+  const admission = memberAdmission.value
+  if (!admission || !admission.accountEnabled) return null
+  return admission.organizations ?? null
+})
+// Slice C: every condition must be positively known; the server re-checks them (409) anyway. "No active
+// organization" is enforced by the template: the button lives only inside the active.length === 0 branch.
+const canJoinDefaultOrg = computed<boolean>(() => {
+  const organizations = memberAdmissionOrganizations.value
+  if (!organizations) return false
+  // The admission on screen must be the selected user's (the header and the POST both follow the selection).
+  if (memberAdmission.value?.userId !== selectedUserId.value) return false
+  return organizations.hasAnyRow === false
+    && organizations.deprovisionApplied === false
+})
+// Users whose join request is in flight; only the one on screen shows 加入中....
+const joiningDefaultOrgUserIds = ref<string[]>([])
+const joiningDefaultOrg = computed<boolean>(() => {
+  const userId = memberAdmission.value?.userId
+  return typeof userId === 'string' && joiningDefaultOrgUserIds.value.includes(userId)
+})
+// The user the confirm panel was opened for; the panel only renders while that user's admission is shown.
+const joinDefaultOrgConfirmUserId = ref<string | null>(null)
 // #6163: a failed load of these two side-panel reads is shown inside its own block, with this page's
 // sentence and (when the server sent one) the request's correlation id — never in the top banner and
 // never with the server's error text.
@@ -1132,25 +2229,102 @@ const profileDraftPosition = ref('')
 const profileDraftHireDate = ref('')
 const appliedUserNavigationKey = ref('')
 const createUserRuleHints = getCreateUserRuleHints('zh')
-const createForm = ref<CreateUserForm>({
-  name: '',
-  email: '',
-  username: '',
-  mobile: '',
-  employeeNo: '',
-  department: '',
-  position: '',
-  hireDate: '',
-  attendanceGroupId: '',
-  defaultShiftId: '',
-  defaultShiftStartDate: '',
-  password: '',
-  presetId: '',
-  role: 'user',
-  roleId: '',
-  isActive: true,
-})
+function emptyCreateForm(): CreateUserForm {
+  return {
+    name: '',
+    email: '',
+    username: '',
+    mobile: '',
+    employeeNo: '',
+    department: '',
+    position: '',
+    hireDate: '',
+    attendanceGroupId: '',
+    defaultShiftId: '',
+    defaultShiftStartDate: '',
+    attendanceOrgId: '',
+    password: '',
+    presetId: '',
+    role: 'user',
+    roleId: '',
+    isActive: true,
+  }
+}
+const createForm = ref(emptyCreateForm())
+const unverifiedInviteMembership = computed(() =>
+  Boolean(createForm.value.attendanceOrgId) && !attendanceOrgOptions.value.includes(createForm.value.attendanceOrgId),
+)
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
+// An unconfigured ordinary invite can use the existing self-service preset. An explicit
+// preset/role wins, and a locally broadened role must never become an automatic grant.
+const employeeAttendancePreset = computed(() => {
+  const form = createForm.value
+  if (form.role !== 'user' || (form.presetId && form.presetId !== 'attendance-employee')
+    || (form.roleId && form.roleId !== 'attendance_employee')) return null
+  const preset = accessPresets.value.find(item => item.id === 'attendance-employee')
+  const role = catalogRole('attendance_employee')
+  const selfPermissions = ['attendance:read', 'attendance:write']
+  if (preset?.role !== 'user' || preset.roleId !== 'attendance_employee' || !role
+    || !Array.isArray(role.permissions) || !Array.isArray(preset.permissions)
+    || !selfPermissions.every(code => preset.permissions.includes(code))
+    || ![...role.permissions, ...preset.permissions].every(code => selfPermissions.includes(code))) return null
+  return preset
+})
+const employeeAttendanceEnabled = computed(() => attendanceSetupReady.value
+  && namespaceAdmissionCapability.value === 'ready'
+  && (employeeAttendanceChoice.value ?? Boolean(employeeAttendancePreset.value)))
+const inviteGrantPreset = computed(() => selectedPreset.value
+  ?? (employeeAttendanceEnabled.value ? employeeAttendancePreset.value : null))
+const inviteGrantRoleId = computed(() => createForm.value.roleId.trim() || inviteGrantPreset.value?.roleId || '')
+const createAdmissionOffer = computed(() => offeredCreateNamespaces())
+const attendancePluginOfferBlocked = computed(() => {
+  const preset = selectedPreset.value
+  const roleId = createForm.value.roleId.trim()
+  const attendanceSelection = preset?.productMode === 'attendance'
+    || preset?.id.startsWith('attendance-') === true
+    || roleId.startsWith('attendance_')
+  return attendanceSelection && !createAdmissionOffer.value.namespaces.includes('attendance')
+})
+const presetInheritedPreview = computed(() => presetInheritedState())
+const attendanceOrgHint = computed(() => {
+  if (unverifiedInviteMembership.value) {
+    if (attendanceOrgOptionsLoading.value) return '正在核对已选所属组织。'
+    return '暂时无法确认已选所属组织，请重新选择或清除组织后再创建。'
+  }
+  if (attendanceOrgOptionsFailed.value) return '组织列表暂不可用；不指定组织时不会写入组织归属。'
+  if (!attendanceOrgOptionsLoading.value && attendanceOrgOptions.value.length === 0) {
+    return '当前账号没有可选的组织；不指定组织时不会写入组织归属。'
+  }
+  return '所属组织：选择后新用户会加入该组织；不指定则不写入组织归属。'
+})
+// W1-6 (owner ruling 2026-10-10, "顺带显示考勤组所属组织"): when an attendance group or default shift is
+// picked, the create route's existing group/shift branch (unchanged) writes the new user's org
+// membership into the org that group / shift belongs to -- it looks the group / shift up inside that
+// org and refuses the create otherwise. Say which org that is, from the group / shift list's own
+// `orgId`. Display only: the value is never copied into `createForm.attendanceOrgId`, so nothing is
+// sent that the admin did not pick. If a picked item's org is unknown, say nothing rather than guess.
+const attendanceOnboardingOrgNote = computed(() => {
+  const { attendanceGroupId, defaultShiftId, attendanceOrgId } = createForm.value
+  if (!attendanceGroupId && !defaultShiftId) return ''
+  const groupOrgId = attendanceGroupId
+    ? attendanceGroups.value.find((group) => group.id === attendanceGroupId)?.orgId ?? ''
+    : ''
+  const shiftOrgId = defaultShiftId
+    ? attendanceShifts.value.find((shift) => shift.id === defaultShiftId)?.orgId ?? ''
+    : ''
+  if ((attendanceGroupId && !groupOrgId) || (defaultShiftId && !shiftOrgId)) return ''
+  if (groupOrgId && shiftOrgId && groupOrgId !== shiftOrgId) {
+    return '所选考勤组和默认班次属于不同的组织，创建会被拒绝；请改选其中之一。'
+  }
+  const onboardingOrgId = groupOrgId || shiftOrgId
+  const source = attendanceGroupId && defaultShiftId
+    ? '所选考勤组和默认班次'
+    : attendanceGroupId ? '所选考勤组' : '所选默认班次'
+  if (attendanceOrgId && attendanceOrgId !== onboardingOrgId) {
+    return `${source}属于组织 ${onboardingOrgId}，与上面选择的组织不一致，创建会被拒绝；请改选组织或清除组织。`
+  }
+  return `新用户将加入组织 ${onboardingOrgId}（${source}所属的组织）。`
+})
 const createdAttendanceOnboardingSummary = computed(() => {
   const target = createdAttendanceOnboardingTarget.value
   if (!target) return ''
@@ -1164,15 +2338,18 @@ const createdAttendanceOnboardingSummary = computed(() => {
     ? `${target.name || target.id} · ${details.join(' · ')}`
     : `${target.name || target.id}`
 })
-const governanceSummary = computed(() => ({
-  total: users.value.length,
-  accountEnabled: users.value.filter((user) => user.is_active).length,
-  dingtalkEnabled: users.value.filter((user) => user.dingtalkLoginEnabled !== false).length,
-  directoryLinked: users.value.filter((user) => user.directoryLinked === true).length,
-  dingtalkOpenIdMissing: users.value.filter((user) => user.dingtalkOpenIdMissing === true).length,
-  dingtalkOpenIdGoverned: users.value.filter((user) => user.dingtalkOpenIdMissing === true && user.dingtalkLoginEnabled === false).length,
-  dingtalkOpenIdPending: users.value.filter((user) => user.dingtalkOpenIdMissing === true && user.dingtalkLoginEnabled !== false).length,
-}))
+const governanceSummary = computed(() => {
+  if (serverSummary.value) return serverSummary.value
+  return {
+    total: users.value.length,
+    accountEnabled: users.value.filter((user) => user.is_active).length,
+    dingtalkEnabled: users.value.filter((user) => user.dingtalkLoginEnabled !== false).length,
+    directoryLinked: users.value.filter((user) => user.directoryLinked === true).length,
+    dingtalkOpenIdMissing: users.value.filter((user) => user.dingtalkOpenIdMissing === true).length,
+    dingtalkOpenIdGoverned: users.value.filter((user) => user.dingtalkOpenIdMissing === true && user.dingtalkLoginEnabled === false).length,
+    dingtalkOpenIdPending: users.value.filter((user) => user.dingtalkOpenIdMissing === true && user.dingtalkLoginEnabled !== false).length,
+  }
+})
 const governanceWorkbenchCards = computed(() => {
   const pendingToday = users.value.filter((user) => (
     user.dingtalkOpenIdMissing === true
@@ -1222,6 +2399,55 @@ const visibleUsers = computed(() => {
     return true
   })
 })
+const roleFilterOptions = computed(() => {
+  if (serverRoleOptions.value.length > 0) {
+    return [...serverRoleOptions.value].sort((left, right) => left.localeCompare(right, 'zh'))
+  }
+  const roles = new Set<string>()
+  for (const user of users.value) {
+    if (user.role) roles.add(user.role)
+  }
+  return [...roles].sort((left, right) => left.localeCompare(right, 'zh'))
+})
+const displayedUsers = computed(() => {
+  let rows = visibleUsers.value
+  if (roleFilter.value) rows = rows.filter((user) => user.role === roleFilter.value)
+  if (accountStatusFilter.value === 'active') rows = rows.filter((user) => user.is_active)
+  if (accountStatusFilter.value === 'inactive') rows = rows.filter((user) => !user.is_active)
+  if (!sortKey.value) return rows
+  const direction = sortDir.value === 'asc' ? 1 : -1
+  const valueOf = (user: ManagedUser): string => {
+    if (sortKey.value === 'name') return user.name || formatManagedUserLabel(user)
+    if (sortKey.value === 'role') return user.role || ''
+    if (sortKey.value === 'status') return user.is_active ? '0' : '1'
+    return user.last_login_at || ''
+  }
+  return [...rows].sort((left, right) => valueOf(left).localeCompare(valueOf(right), 'zh') * direction)
+})
+const pageCount = computed(() => Math.max(1, Math.ceil(userTotal.value / pageSize)))
+const pagedUsers = computed(() => displayedUsers.value)
+const pendingInviteCount = computed(() => inviteRecords.value.filter((record) => record.status === 'pending').length)
+const knownRoleIds = computed(() => new Set(roleCatalog.value.map((role) => role.id)))
+const pastedEmailList = computed(() => parsePastedEmails(pasteEmails.value))
+const selectedUsers = computed(() => selectedUserIds.value.flatMap((userId) => {
+  const cached = selectedUserRecords.get(userId)
+  if (cached) return [cached]
+  const visible = users.value.find((user) => user.id === userId)
+  return visible ? [visible] : []
+}))
+const selectedUserLabels = computed(() => selectedUsers.value.map((user) => user.name || user.email || user.id).join('、'))
+const bulkConfirmTitle = computed(() => {
+  if (bulkConfirm.value === 'role') return `确认把所选用户的角色改为 ${bulkRoleId.value}？`
+  if (bulkConfirm.value === 'department') return `确认把所选用户的部门改为 ${bulkDepartment.value}？`
+  if (bulkConfirm.value === 'enable') return '确认启用所选用户？'
+  if (bulkConfirm.value === 'disable') return '确认停用所选用户？停用可恢复，历史会保留。'
+  if (bulkConfirm.value === 'namespace') return `确认开通插件使用：${bulkAdmissionPreview.value?.namespace || selectedNamespace.value}？`
+  return ''
+})
+const visibleInviteRecords = computed(() => {
+  if (inviteStatusFilter.value === 'all') return inviteRecords.value
+  return inviteRecords.value.filter((record) => record.status === 'pending' || record.status === 'expired')
+})
 const screeningUsersMissingOpenId = computed(() => visibleUsers.value.filter((user) => user.dingtalkOpenIdMissing === true))
 const screeningUsersMissingOpenIdWithGrant = computed(() => (
   screeningUsersMissingOpenId.value.filter((user) => user.dingtalkLoginEnabled === true)
@@ -1235,6 +2461,31 @@ const userFilterOptions = [
   { value: 'dingtalk-openid-missing', label: '缺 OpenID' },
   { value: 'platform-admin', label: '平台管理员' },
 ] as const
+const roleSnapshotReady = computed(() => userAccessSnapshotMatches(access.value, selectedUserId.value))
+const roleAssignAdmissionOffer = computed(() => {
+  const roleId = selectedRoleId.value.trim()
+  if (!roleId) return { known: true, namespaces: [] as string[] }
+  const role = catalogRole(roleId)
+  if (!role || !Object.prototype.hasOwnProperty.call(role, 'admissionNamespaces')) {
+    return { known: false, namespaces: [] as string[] }
+  }
+  return readAdmissionNamespaceFact(role.admissionNamespaces)
+})
+const dialogPhase = computed<AdminAuthorizationOperationPhase | undefined>(() => {
+  const draft = authorizationDraft.value
+  if (!draft || draft.kind === 'create-user') return undefined
+  if (authorizationDetached.value) return 'committed'
+  const phase = authorizationOperation.phase.value
+  if (
+    definiteAuthorizationRefusal(boundAuthorizationFaultCode())
+    && (phase === 'pending' || phase === 'unverified_no_read')
+  ) return 'validation_failed'
+  return phase
+})
+const dialogImpact = computed<ReadableAuthorizationImpact | null>(() => {
+  if (!dialogPhase.value) return null
+  return authorizationOperation.impact.value
+})
 const hasPlatformAdminAccess = computed(() => {
   if (!access.value) return false
   return access.value.roles.includes('admin') || access.value.user.role === 'admin' || access.value.user.is_admin
@@ -1302,16 +2553,15 @@ function readMissingOpenIdGovernanceHint(user: ManagedUser): string {
 }
 
 function escapeCsvValue(value: unknown): string {
-  const text = String(value ?? '')
-  if (!/[",\n]/.test(text)) return text
-  return `"${text.replace(/"/g, '""')}"`
+  return sanitizeCsvCell(value)
 }
 
 function downloadText(filename: string, text: string, mimeType: string): void {
   if (typeof window === 'undefined' || typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
     throw new Error('当前环境不支持文件导出')
   }
-  const blob = new Blob([`\ufeff${text}`], { type: mimeType })
+  const body = text.startsWith('\ufeff') ? text : `\ufeff${text}`
+  const blob = new Blob([body], { type: mimeType })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -1429,7 +2679,7 @@ function exportGovernanceValidationResultTemplate(): void {
     '- [ ] 缺 OpenID 成员清单与预期一致',
     '  - 实际结果：',
     `  - 入口：${buildMissingOpenIdUserManagementLocation()}`,
-    '- [ ] 目录同步可补齐 openId / 或确认仍缺失原因',
+    '- [ ] 成员用钉钉扫码登录一次后已补齐 openId（目录同步本身不返回 openId）/ 或确认仍缺失原因',
     '  - 实际结果：',
     `  - 入口：${buildDirectoryMissingOpenIdWorkbenchLocation()}`,
     '- [ ] 批量关闭缺 OpenID 钉钉扫码后，待收口数量正确变化',
@@ -1545,7 +2795,7 @@ function exportGovernanceFullValidationPackage(): void {
     '## 联调检查单',
     '- [ ] 缺 OpenID 成员清单与预期一致',
     `  - 入口：${buildMissingOpenIdUserManagementLocation()}`,
-    '- [ ] 目录同步页可用于补齐 openId 或确认仍缺失原因',
+    '- [ ] 成员用钉钉扫码登录一次后，目录同步页刷新可见 openId 已补齐 / 或确认仍缺失原因',
     `  - 入口：${buildDirectoryMissingOpenIdWorkbenchLocation()}`,
     '- [ ] 批量关闭缺 OpenID 钉钉扫码后，待收口和已收口统计变化正确',
     '- [ ] 最近 7 天收口审计可看到动作、处理时间和处理人',
@@ -1645,7 +2895,9 @@ const namespaceOptions = computed(() => {
   }
 
   for (const role of roleCatalog.value) {
+    if (!Array.isArray(role.permissions)) continue
     for (const permission of role.permissions) {
+      if (typeof permission !== 'string') continue
       const namespace = extractNamespaceFromPermission(permission)
       if (namespace) append(namespace)
     }
@@ -1671,9 +2923,138 @@ const directoryNavigationNotice = computed(() => {
   return '已从目录同步返回用户管理，可继续查看用户授权、钉钉身份和 openId 治理状态。'
 })
 
+let statusScope: 'page' | 'member' = 'page'
+let statusMemberId = ''
+let busyToken: MemberToken | null = null
+
+type MemberToken = { userId: string; generation: number }
+
+function currentMemberToken(): MemberToken {
+  return { userId: selectedUserId.value, generation: userAccessReadGeneration.value }
+}
+
+function memberTokenCurrent(token: MemberToken): boolean {
+  return token.userId.length > 0 && accessReadStillCurrent(
+    token.generation,
+    userAccessReadGeneration.value,
+    token.userId,
+    selectedUserId.value,
+  )
+}
+
+function claimMemberBusy(token: MemberToken): void {
+  busyToken = token
+  managementBusy.value = true
+}
+
+function releaseMemberBusy(token: MemberToken): void {
+  if (!busyToken || busyToken.generation !== token.generation || busyToken.userId !== token.userId) return
+  managementBusy.value = false
+  busyToken = null
+}
+
+let reimportStatusOwned = false
+
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
   status.value = message
   statusTone.value = tone
+  statusScope = 'page'
+  statusMemberId = ''
+  reimportStatusOwned = false
+}
+
+function setReimportStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  setStatus(message, tone)
+  reimportStatusOwned = true
+}
+
+function clearReimportStatus(): void {
+  if (statusScope === 'member') {
+    reimportStatusOwned = false
+    return
+  }
+  if (!reimportStatusOwned) return
+  status.value = ''
+  statusTone.value = 'info'
+  reimportStatusOwned = false
+}
+
+function dismissReimportOutcome(): void {
+  reimportReceipt.value = null
+  clearReimportStatus()
+}
+
+function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'error' = 'info'): void {
+  if (!memberTokenCurrent(token)) return
+  reimportStatusOwned = false
+  status.value = message
+  statusTone.value = tone
+  statusScope = 'member'
+  statusMemberId = token.userId
+}
+
+let inviteReadSerial = 0
+let sessionReadSerial = 0
+let dingTalkReadSerial = 0
+let admissionReadSerial = 0
+
+function releaseOwnedLoading(
+  flag: { value: boolean },
+  ownedSerial: number,
+  currentSerial: number,
+  token: MemberToken | null,
+): void {
+  if (ownedSerial !== currentSerial) return
+  if (token && !memberTokenCurrent(token)) return
+  flag.value = false
+}
+
+function resetMemberLoadingFlags(): void {
+  inviteReadSerial += 1
+  sessionReadSerial += 1
+  dingTalkReadSerial += 1
+  admissionReadSerial += 1
+  loadingInvites.value = false
+  loadingSessions.value = false
+  loadingDingTalk.value = false
+  loadingAdmission.value = false
+}
+
+function assignAccessSnapshot(token: MemberToken, snapshot: UserAccess): boolean {
+  if (!memberTokenCurrent(token) || !userAccessSnapshotMatches(snapshot, token.userId)) return false
+  access.value = snapshot
+  syncProfileDraftFromAccess()
+  return true
+}
+
+function dingTalkPayloadMatches(value: unknown, userId: string): boolean {
+  if (!value || typeof value !== 'object') return false
+  const ownerId = (value as { userId?: unknown }).userId
+  return typeof ownerId !== 'string' || ownerId === userId
+}
+
+function resetMemberScopedState(): void {
+  resetMemberLoadingFlags()
+  userSessions.value = []
+  inviteRecords.value = []
+  userAccessReadGeneration.value = nextAccessReadGeneration(userAccessReadGeneration.value)
+  if (busyToken && !memberTokenCurrent(busyToken)) {
+    managementBusy.value = false
+    busyToken = null
+  }
+  if (statusScope === 'member' && statusMemberId !== selectedUserId.value) {
+    status.value = ''
+    statusTone.value = 'info'
+    statusScope = 'page'
+    statusMemberId = ''
+  }
+  foreignAuthorizationReceipt.value = false
+  roleActionFeedback.value = null
+  if (!authorizationPanelHeld.value) {
+    submittedRequest.value = null
+    authorizationOutcomeText.value = ''
+    authorizationFaultCode = ''
+  }
 }
 
 function normalizeUserListFilter(value: string | null | undefined): UserListFilter {
@@ -1710,13 +3091,19 @@ function buildUserNavigationKey(navigation: InitialUserNavigation): string {
 function buildUserLocation(navigation: InitialUserNavigation): string {
   if (typeof window === 'undefined') return '/admin/users'
   const url = new URL(window.location.href)
-  const params = new URLSearchParams()
-  if (navigation.userId.trim().length > 0) params.set('userId', navigation.userId.trim())
-  if (navigation.source.trim().length > 0) params.set('source', navigation.source.trim())
-  if (navigation.directoryFailure.trim().length > 0) params.set('directoryFailure', navigation.directoryFailure.trim())
-  if (navigation.integrationId.trim().length > 0) params.set('integrationId', navigation.integrationId.trim())
-  if (navigation.accountId.trim().length > 0) params.set('accountId', navigation.accountId.trim())
+  const params = url.searchParams
+  const setOrDelete = (key: string, value: string): void => {
+    const trimmed = value.trim()
+    if (trimmed.length > 0) params.set(key, trimmed)
+    else params.delete(key)
+  }
+  setOrDelete('userId', navigation.userId)
+  setOrDelete('source', navigation.source)
+  setOrDelete('directoryFailure', navigation.directoryFailure)
+  setOrDelete('integrationId', navigation.integrationId)
+  setOrDelete('accountId', navigation.accountId)
   if (navigation.filter !== 'all') params.set('filter', navigation.filter)
+  else params.delete('filter')
   const search = params.toString()
   return `${url.pathname}${search ? `?${search}` : ''}${url.hash}`
 }
@@ -1784,20 +3171,43 @@ function extractNamespaceFromPermission(permission: string): string | null {
 
 function reconcileSelectedUsers(): void {
   if (selectedUserIds.value.length === 0) return
-  const visibleUserIdSet = new Set(visibleUsers.value.map((user) => user.id))
-  selectedUserIds.value = selectedUserIds.value.filter((userId) => visibleUserIdSet.has(userId))
+  const loadedIds = new Set(users.value.map((user) => user.id))
+  const visibleIds = new Set(visibleUsers.value.map((user) => user.id))
+  selectedUserIds.value = selectedUserIds.value.filter((userId) => !loadedIds.has(userId) || visibleIds.has(userId))
 }
 
 function clearSelectedUsers(): void {
   selectedUserIds.value = []
 }
 
-function selectVisibleUsers(): void {
-  selectedUserIds.value = visibleUsers.value.map((user) => user.id)
+function clearSelectionForCriteriaChange(): void {
+  selectionFilterVersion += 1
+  selectedUserIds.value = []
+  selectedUserRecords.clear()
+  bulkConfirm.value = null
+  bulkAdmissionPreview.value = null
+  cancelRoleReplacement()
+  hardDeletePhrase.value = ''
+}
+
+async function selectVisibleUsers(): Promise<void> {
+  const version = selectionFilterVersion
+  try {
+    const pageAlreadyComplete = userTotal.value > 0 && users.value.length >= userTotal.value
+    const collected = pageAlreadyComplete ? displayedUsers.value : await collectFilteredUsers(version)
+    if (version !== selectionFilterVersion) return
+    rememberUsers(collected)
+    selectedUserIds.value = collected.map((user) => user.id)
+  } catch (error) {
+    if (version !== selectionFilterVersion) return
+    setStatus(error instanceof Error ? error.message : '加载筛选成员失败', 'error')
+  }
 }
 
 function toggleUserSelection(userId: string, checked: boolean): void {
   if (checked) {
+    const user = users.value.find((item) => item.id === userId)
+    if (user) selectedUserRecords.set(user.id, user)
     if (!selectedUserIds.value.includes(userId)) {
       selectedUserIds.value = [...selectedUserIds.value, userId]
     }
@@ -1811,6 +3221,66 @@ function handleUserSelectionChange(userId: string, event: Event): void {
   const target = event.target
   if (!(target instanceof HTMLInputElement)) return
   toggleUserSelection(userId, target.checked)
+}
+
+function userInitials(user: { name?: string | null; email?: string | null; username?: string | null }): string {
+  const source = (user.name || user.email || user.username || '?').trim()
+  if (!source) return '?'
+  const parts = source.split(/\s+/).filter(Boolean)
+  if (parts.length >= 2) return `${parts[0]?.charAt(0) || ''}${parts[1]?.charAt(0) || ''}`.toUpperCase()
+  return source.slice(0, 1).toUpperCase()
+}
+
+function formatLastLogin(value: string | null | undefined): string {
+  if (!value) return '从未登录'
+  return formatDate(value)
+}
+
+function sortMark(key: 'name' | 'role' | 'status' | 'lastLogin'): string {
+  if (sortKey.value !== key) return ''
+  return sortDir.value === 'asc' ? ' ↑' : ' ↓'
+}
+
+function toggleSort(key: 'name' | 'role' | 'status' | 'lastLogin'): void {
+  page.value = 1
+  if (sortKey.value !== key) {
+    sortKey.value = key
+    sortDir.value = 'asc'
+    return
+  }
+  sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
+}
+
+function toggleRowMenu(userId: string): void {
+  rowMenuUserId.value = rowMenuUserId.value === userId ? '' : userId
+}
+
+function openInvite(): void {
+  inviteOpen.value = true
+  surface.value = 'members'
+  dismissReimportOutcome()
+}
+
+function showBatchImportTab(): void {
+  inviteTab.value = 'import'
+  dismissReimportOutcome()
+}
+
+function closeInvite(): void {
+  inviteOpen.value = false
+}
+
+function closeUserDetail(): void {
+  detailOpen.value = false
+  rowMenuUserId.value = ''
+}
+
+async function openUserDetail(userId: string): Promise<void> {
+  detailOpen.value = true
+  rowMenuUserId.value = ''
+  surface.value = 'members'
+  if (selectedUserId.value === userId && access.value?.user.id === userId) return
+  await selectUser(userId)
 }
 
 function formatDate(value: string | null | undefined): string {
@@ -1878,6 +3348,27 @@ function buildDirectoryManagementLocation(userId: string, membership: Pick<Membe
     userId,
   })
   return `/admin/directory?${params.toString()}`
+}
+
+// Any shape problem makes the whole field "unknown" (null, render nothing) rather than dropping the
+// bad items: dropping them could turn a list of unreadable ids into an empty list, and the empty
+// list tells the admin 「未归属任何组织」, which would be a claim the payload does not support.
+function normalizeMemberOrganizations(value: unknown): MemberOrganizations | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  if (!Array.isArray(record.active) || typeof record.hasTenantContext !== 'boolean') return null
+  const active: Array<{ orgId: string }> = []
+  for (const item of record.active) {
+    const orgId = item && typeof item === 'object' ? (item as Record<string, unknown>).orgId : null
+    if (typeof orgId !== 'string' || !orgId.trim()) return null
+    active.push({ orgId: orgId.trim() })
+  }
+  return {
+    active,
+    hasTenantContext: record.hasTenantContext,
+    hasAnyRow: typeof record.hasAnyRow === 'boolean' ? record.hasAnyRow : null,
+    deprovisionApplied: typeof record.deprovisionApplied === 'boolean' ? record.deprovisionApplied : null,
+  }
 }
 
 function normalizeNamespaceAdmissions(value: unknown): NamespaceAdmission[] {
@@ -1967,6 +3458,7 @@ function normalizeAttendanceGroupOptions(payload: Record<string, unknown>): Atte
       id: readOptionalString(item.id),
       name: firstOptionalString(item.name, item.code, item.id),
       code: readOptionalString(item.code),
+      orgId: firstOptionalString(item.orgId, item.org_id),
     }))
     .filter((item) => item.id.length > 0 && item.name.length > 0)
 }
@@ -1980,6 +3472,7 @@ function normalizeAttendanceShiftOptions(payload: Record<string, unknown>): Atte
       name: firstOptionalString(item.name, item.id),
       workStartTime: firstOptionalString(item.workStartTime, item.work_start_time),
       workEndTime: firstOptionalString(item.workEndTime, item.work_end_time),
+      orgId: firstOptionalString(item.orgId, item.org_id),
     }))
     .filter((item) => item.id.length > 0 && item.name.length > 0)
 }
@@ -1989,18 +3482,109 @@ function formatShiftOptionTime(shift: AttendanceShiftOption): string {
   return ` · ${shift.workStartTime}-${shift.workEndTime}`
 }
 
-async function loadAttendanceOnboardingOptions(): Promise<void> {
+function captureInviteSession() {
+  const signature = readAuthSessionSignature()
+  const token = readStoredToken()
+  const claims = token ? parseJwtPayload(token) : null
+  const actor = claims?.sub ?? claims?.userId ?? claims?.id ?? token
+  let headers: Record<string, string> | null = null
+  if (signature !== 'invalid' && token) {
+    try { headers = authHeaders() } catch { /* An organization switch may still be publishing. */ }
+  }
+  return { signature, actor, headers }
+}
+
+type InviteSession = ReturnType<typeof captureInviteSession>
+type InviteCreation = { session: InviteSession; readbacks: AbortController; createdUserId: string | null }
+
+function sameInviteSession(left: InviteSession, right: InviteSession): boolean {
+  // An ordinary session can update its tenant hint without issuing a new token.
+  // Explicit sessions also carry a switch epoch, including when returning to the first org.
+  return left.signature === right.signature && left.headers?.Authorization === right.headers?.Authorization
+    && left.headers?.['x-tenant-id'] === right.headers?.['x-tenant-id']
+}
+
+function inviteStillCurrent(session: InviteSession): boolean {
+  return !inviteDisposed && session === inviteSession && session.headers !== null
+    && sameInviteSession(session, captureInviteSession())
+}
+
+function checkInviteRequest(session: InviteSession) {
+  return (headers: Headers): void => {
+    if (!inviteStillCurrent(session) || headers.get('authorization') !== session.headers?.Authorization
+      || headers.get('x-tenant-id') !== (session.headers?.['x-tenant-id'] ?? null)) {
+      throw new Error('邀请会话已更改，请重新确认。')
+    }
+  }
+}
+
+function syncInviteSession(): boolean {
+  if (inviteDisposed) return false
+  const current = captureInviteSession()
+  if (sameInviteSession(inviteSession, current)) return current.headers !== null
+  const pending = activeCreate.value
+  inviteSession = current
+  if (pending) {
+    activeCreate.value = null
+    pending.readbacks.abort()
+    if (pending.createdUserId && selectedUserId.value === pending.createdUserId) clearStaleUserSelection()
+  }
+  attendanceSetupReady.value = false
+  employeeAttendanceChoice.value = null
+  attendanceGroups.value = []
+  attendanceShifts.value = []
+  attendanceOrgOptions.value = []
+  attendanceSetupLoadError.value = ''
+  attendanceOrgOptionsFailed.value = false
+  attendanceSetupLoading.value = false
+  attendanceOrgOptionsLoading.value = false
+  const hadConfirmation = authorizationDraft.value?.kind === 'create-user'
+  if (hadConfirmation) clearAuthorization()
+  if (pending) {
+    setStatus(pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。')
+  } else if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
+    setStatus('会话已变更，请重新核对邀请中的考勤安排。')
+  }
+  createForm.value.attendanceGroupId = ''
+  createForm.value.defaultShiftId = ''
+  createForm.value.defaultShiftStartDate = ''
+  createdTemporaryPassword.value = ''
+  createdInviteMessage.value = ''
+  createdOnboarding.value = null
+  createdAttendanceResult.value = ''
+  createdAttendanceOnboardingTarget.value = null
+  // Keep the same admin's explicit membership choice through the switch barrier.
+  // A different account (or sign-out) starts a fresh invitation.
+  if (inviteSession.signature !== 'invalid') {
+    if (inviteSession.actor !== inviteActor) {
+      createForm.value = emptyCreateForm()
+      createAdmissionNamespaces.value = []
+    }
+    inviteActor = inviteSession.actor
+  }
+  if (inviteSession.headers) {
+    void loadAttendanceOnboardingOptions(inviteSession)
+    void loadAttendanceOrgOptions(inviteSession)
+  }
+  // A click that discovered this change belonged to the previous form.
+  return false
+}
+
+async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<void> {
+  if (!inviteStillCurrent(session)) return
   attendanceSetupLoading.value = true
+  attendanceSetupReady.value = false
   attendanceSetupLoadError.value = ''
   try {
     const [groupsResponse, shiftsResponse] = await Promise.all([
-      apiFetch('/api/attendance/groups?page=1&pageSize=100'),
-      apiFetch('/api/attendance/shifts?page=1&pageSize=100'),
+      apiFetch('/api/attendance/groups?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
+      apiFetch('/api/attendance/shifts?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
     ])
     const [groupsPayload, shiftsPayload] = await Promise.all([
       readJson(groupsResponse),
       readJson(shiftsResponse),
     ])
+    if (!inviteStillCurrent(session)) return
     if (!groupsResponse.ok || groupsPayload.ok !== true) {
       throw new Error(String((groupsPayload.error as Record<string, unknown> | undefined)?.message || '加载考勤组失败'))
     }
@@ -2010,68 +3594,281 @@ async function loadAttendanceOnboardingOptions(): Promise<void> {
 
     attendanceGroups.value = normalizeAttendanceGroupOptions(groupsPayload)
     attendanceShifts.value = normalizeAttendanceShiftOptions(shiftsPayload)
+    attendanceSetupReady.value = true
   } catch {
+    if (!inviteStillCurrent(session)) return
     attendanceGroups.value = []
     attendanceShifts.value = []
-    attendanceSetupLoadError.value = '考勤配置选项暂不可用，可创建后从下一步进入考勤管理配置。'
+    attendanceSetupLoadError.value = '考勤配置选项暂不可用，暂不能在本次邀请中开通员工考勤。可创建后从下一步进入考勤管理配置。'
   } finally {
-    attendanceSetupLoading.value = false
+    if (inviteStillCurrent(session)) attendanceSetupLoading.value = false
   }
 }
 
-async function loadUsers(): Promise<void> {
-  loading.value = true
-  try {
-    const params = new URLSearchParams()
-    params.set('q', search.value)
-    const pinUserId = userNavigation.value.userId.trim()
-    if (pinUserId) params.set('userId', pinUserId)
-    const response = await apiFetch(`/api/admin/users?${params.toString()}`)
-    const payload = await readJson(response)
-    if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
-    }
+function normalizeAttendanceOrgOptions(payload: Record<string, unknown>): string[] | null {
+  if (payload.success !== true) return null
+  const data = payload.data as Record<string, unknown> | undefined
+  const orgs = data?.orgs
+  if (!Array.isArray(orgs)) return null
+  const normalized = orgs.filter((orgId): orgId is string => typeof orgId === 'string' && orgId.trim().length > 0)
+  return Array.from(new Set(normalized))
+}
 
-    const data = payload.data as { items?: ManagedUser[] } | undefined
-    users.value = Array.isArray(data?.items)
-      ? data.items.map((item) => ({
-          ...item,
-          platformAdminEnabled: item.platformAdminEnabled ?? (item.role === 'admin' || item.is_admin),
-          attendanceAdminEnabled: item.attendanceAdminEnabled ?? false,
-          dingtalkLoginEnabled: item.dingtalkLoginEnabled ?? false,
-          dingtalkGrantUpdatedAt: item.dingtalkGrantUpdatedAt ?? null,
-          dingtalkGrantUpdatedBy: item.dingtalkGrantUpdatedBy ?? null,
-          directoryLinked: item.directoryLinked ?? false,
-          dingtalkIdentityExists: item.dingtalkIdentityExists ?? false,
-          dingtalkHasUnionId: item.dingtalkHasUnionId ?? false,
-          dingtalkHasOpenId: item.dingtalkHasOpenId ?? false,
-          dingtalkOpenIdMissing: item.dingtalkOpenIdMissing ?? false,
-          dingtalkCorpId: item.dingtalkCorpId ?? null,
-          lastDirectorySyncAt: item.lastDirectorySyncAt ?? null,
-          businessRoleCount: item.businessRoleCount ?? 0,
-        }))
+async function loadAttendanceOrgOptions(session: InviteSession): Promise<void> {
+  if (!inviteStillCurrent(session)) return
+  attendanceOrgOptionsLoading.value = true
+  attendanceOrgOptionsFailed.value = false
+  try {
+    const response = await apiFetch('/api/auth/session-orgs', { assertSession: checkInviteRequest(session) })
+    const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
+    const options = response.ok ? normalizeAttendanceOrgOptions(payload) : null
+    if (!options) throw new Error('SESSION_ORGS_UNAVAILABLE')
+    attendanceOrgOptions.value = options
+  } catch {
+    if (!inviteStillCurrent(session)) return
+    attendanceOrgOptions.value = []
+    attendanceOrgOptionsFailed.value = true
+  } finally {
+    // currentOrgId is deliberately ignored: membership is always an explicit choice.
+    if (inviteStillCurrent(session)) attendanceOrgOptionsLoading.value = false
+  }
+}
+
+function normalizeManagedUser(item: ManagedUser): ManagedUser {
+  return {
+    ...item,
+    roleIds: Array.isArray(item.roleIds) ? item.roleIds.filter((roleId) => roleId.trim().length > 0) : [],
+    platformAdminEnabled: item.platformAdminEnabled ?? (item.role === 'admin' || item.is_admin),
+    attendanceAdminEnabled: item.attendanceAdminEnabled ?? false,
+    dingtalkLoginEnabled: item.dingtalkLoginEnabled ?? false,
+    dingtalkGrantUpdatedAt: item.dingtalkGrantUpdatedAt ?? null,
+    dingtalkGrantUpdatedBy: item.dingtalkGrantUpdatedBy ?? null,
+    directoryLinked: item.directoryLinked ?? false,
+    dingtalkIdentityExists: item.dingtalkIdentityExists ?? false,
+    dingtalkHasUnionId: item.dingtalkHasUnionId ?? false,
+    dingtalkHasOpenId: item.dingtalkHasOpenId ?? false,
+    dingtalkOpenIdMissing: item.dingtalkOpenIdMissing ?? false,
+    dingtalkCorpId: item.dingtalkCorpId ?? null,
+    lastDirectorySyncAt: item.lastDirectorySyncAt ?? null,
+    businessRoleCount: item.businessRoleCount ?? 0,
+    enabledAdmissionNamespaces: Array.isArray(item.enabledAdmissionNamespaces)
+      ? item.enabledAdmissionNamespaces.filter((namespace) => typeof namespace === 'string' && namespace.trim() !== '')
+      : undefined,
+    lastAdmissionChangedAt: typeof item.lastAdmissionChangedAt === 'string' ? item.lastAdmissionChangedAt : null,
+  }
+}
+
+function rememberUsers(rows: ManagedUser[]): void {
+  for (const user of rows) selectedUserRecords.set(user.id, user)
+}
+
+function buildUserListParams(pageNumber: number, size: number, withMeta: boolean): URLSearchParams {
+  const params = new URLSearchParams()
+  params.set('q', search.value)
+  params.set('page', String(pageNumber))
+  params.set('pageSize', String(size))
+  if (withMeta) {
+    params.set('meta', '1')
+    params.set('includeAdmissionSummary', '1')
+  }
+  if (admissionFilterNamespace.value && admissionFilterStatus.value) {
+    params.set('admissionNamespace', admissionFilterNamespace.value)
+    params.set('admissionStatus', admissionFilterStatus.value)
+  }
+  if (roleFilter.value) params.set('role', roleFilter.value)
+  if (accountStatusFilter.value) params.set('accountStatus', accountStatusFilter.value)
+  if (userListFilter.value !== 'all') params.set('listFilter', userListFilter.value)
+  if (sortKey.value) {
+    params.set('sort', sortKey.value)
+    params.set('dir', sortDir.value)
+  }
+  const pinUserId = userNavigation.value.userId.trim()
+  if (pinUserId) params.set('userId', pinUserId)
+  return params
+}
+
+function assertAppliedAdmissionFilter(params: URLSearchParams, value: unknown): void {
+  const namespace = params.get('admissionNamespace')
+  if (!namespace) return
+  const status = params.get('admissionStatus')
+  const filter = value as { namespace?: unknown; status?: unknown } | null | undefined
+  if (filter?.namespace !== namespace || filter.status !== status) {
+    throw new Error('服务器未确认插件准入筛选，请清除筛选或更新服务后重试。')
+  }
+}
+
+function readUserListSummary(value: unknown): typeof serverSummary.value {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const read = (key: string) => (typeof record[key] === 'number' ? record[key] as number : null)
+  const total = read('total')
+  const accountEnabled = read('accountEnabled')
+  const dingtalkEnabled = read('dingtalkEnabled')
+  const directoryLinked = read('directoryLinked')
+  const dingtalkOpenIdMissing = read('dingtalkOpenIdMissing')
+  const dingtalkOpenIdGoverned = read('dingtalkOpenIdGoverned')
+  const dingtalkOpenIdPending = read('dingtalkOpenIdPending')
+  if (
+    total === null
+    || accountEnabled === null
+    || dingtalkEnabled === null
+    || directoryLinked === null
+    || dingtalkOpenIdMissing === null
+    || dingtalkOpenIdGoverned === null
+    || dingtalkOpenIdPending === null
+  ) return null
+  return {
+    total,
+    accountEnabled,
+    dingtalkEnabled,
+    directoryLinked,
+    dingtalkOpenIdMissing,
+    dingtalkOpenIdGoverned,
+    dingtalkOpenIdPending,
+  }
+}
+
+async function fetchUserListPage(pageNumber: number, size: number, withMeta: boolean): Promise<{
+  items: ManagedUser[]
+  total: number
+  roleOptions: string[] | null
+  summary: typeof serverSummary.value
+}> {
+  const params = buildUserListParams(pageNumber, size, withMeta)
+  const response = await apiFetch(`/api/admin/users?${params.toString()}`)
+  const payload = await readJson(response)
+  if (!response.ok || payload.ok !== true) {
+    throw new Error(displayedApiError(payload, '加载用户失败'))
+  }
+  const data = payload.data as {
+    items?: ManagedUser[]
+    total?: number
+    roleOptions?: unknown
+    summary?: unknown
+    appliedAdmissionFilter?: unknown
+  } | undefined
+  assertAppliedAdmissionFilter(params, data?.appliedAdmissionFilter)
+  const items = Array.isArray(data?.items) ? data.items.map((item) => normalizeManagedUser(item)) : []
+  return {
+    items,
+    total: typeof data?.total === 'number' ? data.total : items.length,
+    roleOptions: Array.isArray(data?.roleOptions)
+      ? data.roleOptions.filter((role): role is string => typeof role === 'string' && role.trim().length > 0)
+      : null,
+    summary: readUserListSummary(data?.summary),
+  }
+}
+
+async function collectFilteredUsers(version = selectionFilterVersion): Promise<ManagedUser[]> {
+  const generation = userListGeneration
+  const collected: ManagedUser[] = []
+  const seen = new Set<string>()
+  let total = Number.POSITIVE_INFINITY
+  for (let pageNumber = 1; pageNumber <= 1000 && collected.length < total; pageNumber += 1) {
+    const result = await fetchUserListPage(pageNumber, userListFetchCap, false)
+    if (generation !== userListGeneration || version !== selectionFilterVersion) return []
+    total = result.total
+    const before = collected.length
+    for (const item of result.items) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      collected.push(item)
+    }
+    if (result.items.length === 0 || collected.length === before) break
+  }
+  if (version !== selectionFilterVersion) return []
+  return collected
+}
+
+function inviteReadbackCurrent(creation?: InviteCreation): boolean {
+  return !creation || (!creation.readbacks.signal.aborted && inviteStillCurrent(creation.session))
+}
+
+function fetchMemberRead(path: string, creation?: InviteCreation): Promise<Response> {
+  if (!creation) return apiFetch(path)
+  return apiFetch(path, { assertSession: checkInviteRequest(creation.session), signal: creation.readbacks.signal })
+}
+
+// A switched-away create can release its own spinner before the response body settles.
+// Each reader's release function already checks that a newer reader hasn't taken ownership.
+function finishMemberRead(creation: InviteCreation | undefined, release: () => void): () => void {
+  const signal = creation?.readbacks.signal
+  signal?.addEventListener('abort', release, { once: true })
+  return () => {
+    signal?.removeEventListener('abort', release)
+    release()
+  }
+}
+
+async function loadUsers(creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
+  const generation = ++userListGeneration
+  loading.value = true
+  const finish = finishMemberRead(creation, () => {
+    if (generation === userListGeneration) loading.value = false
+  })
+  try {
+    const params = buildUserListParams(page.value, pageSize, true)
+    const response = await fetchMemberRead(`/api/admin/users?${params.toString()}`, creation)
+    const payload = await readJson(response)
+    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
+    if (!response.ok || payload.ok !== true) {
+      throw new Error(displayedApiError(payload, '加载用户失败'))
+    }
+    const data = payload.data as {
+      items?: ManagedUser[]
+      total?: number
+      roleOptions?: unknown
+      summary?: unknown
+      appliedAdmissionFilter?: unknown
+    } | undefined
+    assertAppliedAdmissionFilter(params, data?.appliedAdmissionFilter)
+    const items = Array.isArray(data?.items) ? data.items.map((item) => normalizeManagedUser(item)) : []
+    users.value = items
+    userTotal.value = typeof data?.total === 'number' ? data.total : items.length
+    serverRoleOptions.value = Array.isArray(data?.roleOptions)
+      ? data.roleOptions.filter((role): role is string => typeof role === 'string' && role.trim().length > 0)
       : []
+    serverSummary.value = readUserListSummary(data?.summary)
+    rememberUsers(items)
     reconcileSelectedUsers()
 
-    if (!selectedUserId.value && users.value.length > 0) {
-      const requestedUser = userNavigation.value.userId
-        ? users.value.find((item) => item.id === userNavigation.value.userId)
-        : null
-      await selectUser((requestedUser || users.value[0]).id)
-    } else if (userNavigation.value.userId) {
-      const navigationKey = buildUserNavigationKey(userNavigation.value)
-      const requestedUser = users.value.find((item) => item.id === userNavigation.value.userId)
-      if (
-        requestedUser
-        && (selectedUserId.value !== requestedUser.id || appliedUserNavigationKey.value !== navigationKey)
-      ) {
-        await selectUser(requestedUser.id)
+    const retainId = retainedSelectionId.value
+    retainedSelectionId.value = ''
+    // Creation explicitly opened the new member. Only a navigation-driven refresh should
+    // reopen the member from the existing URL and issue that member's detail reads.
+    if (creation) return
+    const requestedId = userNavigation.value.userId.trim()
+    if (requestedId) {
+      const requestedUser = users.value.find((item) => item.id === requestedId)
+      if (!requestedUser) {
+        clearStaleUserSelection()
+      } else {
+        const navigationKey = buildUserNavigationKey(userNavigation.value)
+        if (selectedUserId.value !== requestedUser.id || appliedUserNavigationKey.value !== navigationKey) {
+          detailOpen.value = true
+          await selectUser(requestedUser.id)
+        }
       }
+    } else if (
+      selectedUserId.value
+      && !users.value.some((item) => item.id === selectedUserId.value)
+      && selectedUserId.value !== retainId
+    ) {
+      clearStaleUserSelection()
     }
   } catch (error) {
+    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
+    if (admissionFilterNamespace.value && admissionFilterStatus.value) {
+      users.value = []
+      userTotal.value = 0
+      clearSelectionForCriteriaChange()
+      clearStaleUserSelection()
+    }
     setStatus(error instanceof Error ? error.message : '加载用户失败', 'error')
   } finally {
-    loading.value = false
+    finish()
   }
 }
 
@@ -2080,7 +3877,7 @@ async function loadRoles(): Promise<void> {
     const response = await apiFetch('/api/admin/roles')
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载角色失败'))
+      throw new Error(displayedApiError(payload, '加载角色失败'))
     }
 
     const data = payload.data as { items?: RoleCatalogItem[] } | undefined
@@ -2097,28 +3894,38 @@ async function loadAccessPresets(): Promise<void> {
     const response = await apiFetch(`/api/admin/access-presets${params.size ? `?${params.toString()}` : ''}`)
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载访问预设失败'))
+      throw new Error(displayedApiError(payload, '加载访问预设失败'))
     }
 
     const data = payload.data as { items?: AccessPreset[] } | undefined
     accessPresets.value = Array.isArray(data?.items) ? data.items : []
+    namespaceAdmissionCapability.value = readExplicitNamespaceAdmissionCapability(payload) ? 'ready' : 'unavailable'
   } catch (error) {
+    namespaceAdmissionCapability.value = 'unavailable'
     setStatus(error instanceof Error ? error.message : '加载访问预设失败', 'error')
   }
 }
 
-async function loadInviteRecords(userId?: string): Promise<void> {
+async function loadInviteRecords(userId?: string, creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
+  const token: MemberToken | null = userId
+    ? { userId, generation: userAccessReadGeneration.value }
+    : null
+  const ownedSerial = ++inviteReadSerial
   loadingInvites.value = true
+  const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token))
   try {
     const params = new URLSearchParams({ page: '1', pageSize: '10' })
     if (userId) params.set('userId', userId)
-    const response = await apiFetch(`/api/admin/invites?${params.toString()}`)
+    const response = await fetchMemberRead(`/api/admin/invites?${params.toString()}`, creation)
     const payload = await readJson(response)
+    if (!inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载邀请记录失败'))
+      throw new Error(displayedApiError(payload, '加载邀请记录失败'))
     }
 
     const data = payload.data as { items?: Array<Record<string, unknown>> } | undefined
+    if (token && !memberTokenCurrent(token)) return
     inviteRecords.value = Array.isArray(data?.items)
       ? data.items.map((item) => ({
           id: String(item.id || ''),
@@ -2138,9 +3945,13 @@ async function loadInviteRecords(userId?: string): Promise<void> {
         }))
       : []
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '加载邀请记录失败', 'error')
+    if (!inviteReadbackCurrent(creation)) return
+    if (token && !memberTokenCurrent(token)) return
+    const message = error instanceof Error ? error.message : '加载邀请记录失败'
+    if (token) setMemberStatus(token, message, 'error')
+    else setStatus(message, 'error')
   } finally {
-    loadingInvites.value = false
+    finish()
   }
 }
 
@@ -2149,16 +3960,19 @@ async function loadUserSessions(userId?: string): Promise<void> {
     userSessions.value = []
     return
   }
+  const token: MemberToken = { userId, generation: userAccessReadGeneration.value }
+  const ownedSerial = ++sessionReadSerial
 
   loadingSessions.value = true
   try {
     const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/sessions`)
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户会话失败'))
+      throw new Error(displayedApiError(payload, '加载用户会话失败'))
     }
 
     const data = payload.data as { items?: Array<Record<string, unknown>> } | undefined
+    if (!memberTokenCurrent(token)) return
     userSessions.value = Array.isArray(data?.items)
       ? data.items.map((item) => ({
           id: String(item.id || ''),
@@ -2174,9 +3988,10 @@ async function loadUserSessions(userId?: string): Promise<void> {
         }))
       : []
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '加载用户会话失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, error instanceof Error ? error.message : '加载用户会话失败', 'error')
   } finally {
-    loadingSessions.value = false
+    releaseOwnedLoading(loadingSessions, ownedSerial, sessionReadSerial, token)
   }
 }
 
@@ -2184,34 +3999,55 @@ async function fetchUserAccessOrThrow(userId: string): Promise<UserAccess> {
   const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/access`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户权限失败'))
+    throw new Error(displayedApiError(payload, '加载用户权限失败'))
   }
   return payload.data as UserAccess
 }
 
 async function selectUser(userId: string): Promise<void> {
-  selectedUserId.value = userId
+  if (authorizationPanelHeld.value) {
+    if (selectedUserId.value && selectedUserId.value !== userId) markAuthorizationDetached('member')
+  } else {
+    suppressRecovery.value = false
+    clearAuthorization()
+  }
+  const switching = selectedUserId.value.length > 0 && selectedUserId.value !== userId
+  if (!switching) {
+    userAccessReadGeneration.value = nextAccessReadGeneration(userAccessReadGeneration.value)
+  }
   selectedRoleId.value = ''
+  roleActionFeedback.value = null
   manualPassword.value = ''
+  passwordResetInlineError.value = ''
   temporaryPassword.value = ''
   createdTemporaryPassword.value = ''
   dingtalkAccess.value = null
   memberAdmission.value = null
   dingtalkAccessLoadFailure.value = null
   memberAdmissionLoadFailure.value = null
+  access.value = null
+  selectedUserId.value = userId
+  const token = currentMemberToken()
   try {
-    access.value = await fetchUserAccessOrThrow(userId)
-    syncProfileDraftFromAccess()
+    const snapshot = await fetchUserAccessOrThrow(userId)
+    if (!memberTokenCurrent(token)) return
+    if (!assignAccessSnapshot(token, snapshot)) {
+      setMemberStatus(token, '用户访问快照与当前选择不一致，未覆盖角色状态', 'error')
+      return
+    }
     const navigationKey = buildUserNavigationKey(userNavigation.value)
     if (userNavigation.value.userId === userId && appliedUserNavigationKey.value !== navigationKey) {
       if (userNavigation.value.source === 'directory-sync') {
-        setStatus(`已从目录同步定位到用户 ${formatManagedUserLabel(access.value.user)}`)
+        setMemberStatus(token, `已从目录同步定位到用户 ${formatManagedUserLabel(snapshot.user)}`)
       }
       appliedUserNavigationKey.value = navigationKey
     }
+    if (!memberTokenCurrent(token)) return
     await Promise.all([loadInviteRecords(userId), loadUserSessions(userId), loadDingTalkAccess(userId), loadMemberAdmission(userId)])
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '加载用户权限失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    access.value = null
+    setMemberStatus(token, error instanceof Error ? error.message : '加载用户权限失败', 'error')
   }
 }
 
@@ -2236,6 +4072,7 @@ async function handleUserNavigationChange(): Promise<void> {
     return
   }
 
+  detailOpen.value = true
   await selectUser(requestedUser.id)
 }
 
@@ -2245,38 +4082,49 @@ async function loadDingTalkAccess(userId?: string): Promise<void> {
     dingtalkAccessLoadFailure.value = null
     return
   }
+  const token: MemberToken = { userId, generation: userAccessReadGeneration.value }
+  const ownedSerial = ++dingTalkReadSerial
 
   loadingDingTalk.value = true
   try {
     const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/dingtalk-access`)
     const payload = await readJson(response)
+    if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
       dingtalkAccess.value = null
       dingtalkAccessLoadFailure.value = readSidePanelLoadFailure(payload)
       return
     }
+    if (!dingTalkPayloadMatches(payload.data, token.userId)) return
 
     dingtalkAccess.value = payload.data as DingTalkAccess
     dingtalkAccessLoadFailure.value = null
   } catch {
+    if (!memberTokenCurrent(token)) return
     dingtalkAccess.value = null
     dingtalkAccessLoadFailure.value = { correlationId: null }
   } finally {
-    loadingDingTalk.value = false
+    releaseOwnedLoading(loadingDingTalk, ownedSerial, dingTalkReadSerial, token)
   }
 }
 
-async function loadMemberAdmission(userId?: string): Promise<void> {
+async function loadMemberAdmission(userId?: string, creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
   if (!userId) {
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = null
     return
   }
+  const token: MemberToken = { userId, generation: userAccessReadGeneration.value }
+  const ownedSerial = ++admissionReadSerial
 
   loadingAdmission.value = true
+  const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingAdmission, ownedSerial, admissionReadSerial, token))
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`)
+    const response = await fetchMemberRead(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`, creation)
     const payload = await readJson(response)
+    // A late answer, including one from the first visit in A → B → A, must not overwrite the panel.
+    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
       memberAdmission.value = null
       memberAdmissionLoadFailure.value = readSidePanelLoadFailure(payload)
@@ -2284,16 +4132,109 @@ async function loadMemberAdmission(userId?: string): Promise<void> {
     }
 
     const data = payload.data as Record<string, unknown> | undefined
-    memberAdmission.value = {
-      ...(data as MemberAdmission),
-      namespaceAdmissions: normalizeNamespaceAdmissions(data?.namespaceAdmissions),
+    const admission = memberAdmissionFromData(data)
+    if (admission.userId !== token.userId) {
+      memberAdmission.value = null
+      memberAdmissionLoadFailure.value = { correlationId: null }
+      return
+    }
+    memberAdmission.value = admission
+    if (creation && Array.isArray(data?.namespaceAdmissions) && data.namespaceAdmissions.length === admission.namespaceAdmissions.length) {
+      const active = admission.namespaceAdmissions.some(item => item.namespace === 'attendance' && item.effective)
+      createdAttendanceResult.value = active ? '账号已创建，员工考勤已开通。' : '账号已创建，员工考勤未开通。'
     }
     memberAdmissionLoadFailure.value = null
   } catch {
+    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = { correlationId: null }
   } finally {
-    loadingAdmission.value = false
+    finish()
+  }
+}
+
+// Slice C: the 409 codes POST /api/admin/directory/local/accounts can answer with, in this page's words.
+// The server's message text is never shown (values-free UI); any other failure gets the generic sentence.
+const JOIN_DEFAULT_ORG_FAILURE = '加入默认组织失败，请稍后重试'
+const JOIN_DEFAULT_ORG_CONFLICT_MESSAGES: Readonly<Record<string, string>> = {
+  // createLocalAccount: an account already exists for this user in this org, or the user is inactive.
+  DIRECTORY_LOCAL_CONFLICT: '该账号已有本地目录账号或已停用，不能再加入默认组织；请到目录管理查看',
+  // Guard added by #6389: any user_orgs row (active or not, any org) or an applied deprovision event.
+  DIRECTORY_LOCAL_ORG_MEMBERSHIP_HISTORY: '该账号在默认组织已有归属记录或离职记录，不能从本页加入；活跃归属无需处理，停用归属或离职记录请按目录管理 / 离职证据流程处理。',
+}
+
+// The route answers 404 DIRECTORY_LOCAL_NOT_FOUND when the platform user no longer exists.
+const JOIN_DEFAULT_ORG_USER_GONE = '该账号已不存在，请刷新列表'
+
+type JoinDefaultOrgResult = { ok: true } | { ok: false; status: number; code: string | null; unverifiedReceipt?: true }
+
+async function postJoinDefaultOrg(userId: string): Promise<JoinDefaultOrgResult> {
+  const response = await apiFetch('/api/admin/directory/local/accounts', {
+    method: 'POST',
+    body: JSON.stringify({ localUserId: userId }),
+  })
+  const payload = await readJson(response)
+  if (response.ok && payload.ok === true) {
+    const data = payload.data
+    const account = data && typeof data === 'object' ? (data as Record<string, unknown>).account : null
+    if (account && typeof account === 'object') {
+      const row = account as Record<string, unknown>
+      if (typeof row.id === 'string' && row.id.trim() !== '' && row.localUserId === userId) return { ok: true }
+    }
+    return { ok: false, status: response.status, code: null, unverifiedReceipt: true }
+  }
+  const error = payload.error
+  const code = error && typeof error === 'object' ? (error as Record<string, unknown>).code : undefined
+  return { ok: false, status: response.status, code: typeof code === 'string' ? code : null }
+}
+
+function describeJoinDefaultOrgFailure(result: Extract<JoinDefaultOrgResult, { ok: false }>): string {
+  if (result.unverifiedReceipt) return '本次回执无法确认加入结果；请以「刷新准入状态」后的组织归属为准。'
+  if (result.status === 409 && result.code && Object.prototype.hasOwnProperty.call(JOIN_DEFAULT_ORG_CONFLICT_MESSAGES, result.code)) {
+    return JOIN_DEFAULT_ORG_CONFLICT_MESSAGES[result.code]
+  }
+  if (result.status === 404 && result.code === 'DIRECTORY_LOCAL_NOT_FOUND') return JOIN_DEFAULT_ORG_USER_GONE
+  const shared = adminAccessRefusalMessage({ code: result.code })
+  if (shared) return shared
+  return JOIN_DEFAULT_ORG_FAILURE
+}
+
+function openJoinDefaultOrgConfirm(): void {
+  const userId = memberAdmission.value?.userId
+  if (!userId) return
+  joinDefaultOrgConfirmUserId.value = userId
+}
+
+function closeJoinDefaultOrgConfirm(): void {
+  joinDefaultOrgConfirmUserId.value = null
+}
+
+async function confirmJoinDefaultOrg(): Promise<void> {
+  const confirmedUserId = joinDefaultOrgConfirmUserId.value
+  closeJoinDefaultOrgConfirm()
+  const token = currentMemberToken()
+  const userId = token.userId
+  // Only the selected user, and only when the confirmed panel and the admission on screen are that user's.
+  if (!memberTokenCurrent(token) || userId !== confirmedUserId || userId !== memberAdmission.value?.userId) {
+    setMemberStatus(token, JOIN_DEFAULT_ORG_FAILURE, 'error')
+    return
+  }
+  joiningDefaultOrgUserIds.value = [...joiningDefaultOrgUserIds.value, userId]
+  try {
+    const result = await postJoinDefaultOrg(userId)
+    if (!memberTokenCurrent(token)) return
+    if (!result.ok) {
+      setMemberStatus(token, describeJoinDefaultOrgFailure(result), 'error')
+      return
+    }
+    await refreshCurrentDetailMemberAdmissionIfNeeded([userId])
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, '已加入默认组织')
+  } catch {
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, JOIN_DEFAULT_ORG_FAILURE, 'error')
+  } finally {
+    joiningDefaultOrgUserIds.value = joiningDefaultOrgUserIds.value.filter((id) => id !== userId)
   }
 }
 
@@ -2302,66 +4243,456 @@ async function refreshCurrentDetailMemberAdmissionIfNeeded(userIds: string[]): P
   await loadMemberAdmission(selectedUserId.value)
 }
 
-async function updateNamespaceAdmission(admission: NamespaceAdmission, enabled: boolean): Promise<void> {
-  if (!access.value) return
-  busy.value = true
-  try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(access.value.user.id)}/namespaces/${encodeURIComponent(admission.namespace)}/admission`, {
-      method: 'PATCH',
-      body: JSON.stringify({ enabled }),
-    })
-    const payload = await readJson(response)
-    if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新插件使用准入失败'))
-    }
+function catalogRole(roleId: string): RoleCatalogItem | undefined {
+  return roleCatalog.value.find((role) => role.id === roleId)
+}
 
-    const data = payload.data as Record<string, unknown> | undefined
-    if (data?.namespaceAdmissions !== undefined) {
-      memberAdmission.value = {
-        ...(memberAdmission.value as MemberAdmission),
-        ...(data as MemberAdmission),
-        namespaceAdmissions: normalizeNamespaceAdmissions(data.namespaceAdmissions),
-      }
-    } else {
-      await loadMemberAdmission(access.value.user.id)
+function nonEmptyUpdatedAt(role: RoleCatalogItem | undefined): string | null {
+  const value = role?.updatedAt
+  return typeof value === 'string' && value.trim().length > 0 ? value : null
+}
+
+function userDisplayName(user: { id: string; name?: string | null; email?: string | null }): string {
+  return user.name || user.email || user.id
+}
+
+function namespacesByRoleId(): Record<string, unknown> {
+  const record: Record<string, unknown> = {}
+  for (const role of roleCatalog.value) {
+    if (Object.prototype.hasOwnProperty.call(role, 'admissionNamespaces')) {
+      record[role.id] = role.admissionNamespaces
     }
-    setStatus(enabled ? `已开通 ${admission.namespace} 插件使用` : `已关闭 ${admission.namespace} 插件使用`)
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : '更新插件使用准入失败', 'error')
-  } finally {
-    busy.value = false
+  }
+  return record
+}
+
+function catalogPermissionsByRoleId(): Record<string, unknown> {
+  const record: Record<string, unknown> = {}
+  for (const role of roleCatalog.value) {
+    if (Object.prototype.hasOwnProperty.call(role, 'permissions')) {
+      record[role.id] = role.permissions
+    }
+  }
+  return record
+}
+
+function membershipPermissionFact(roleId: string): { known: boolean; codes: string[] } {
+  return catalogPermissionCodesForRoles([roleId], catalogPermissionsByRoleId())
+}
+
+function addUniqueNamespaces(target: string[], values: readonly string[]): void {
+  const seen = new Set(target)
+  for (const value of values) {
+    if (seen.has(value)) continue
+    seen.add(value)
+    target.push(value)
   }
 }
 
-async function updateDingTalkGrant(enabled: boolean): Promise<void> {
-  if (!access.value) return
-  if (enabled && !canEnableDingTalkGrant(dingtalkAccess.value)) {
-    setStatus('当前钉钉身份缺少 openId，暂不能开通钉钉扫码；请重新同步目录或让用户完成一次钉钉 OAuth 绑定。', 'error')
+function contributeReportedOrImplied(
+  source: object,
+  roleId: string,
+  permissionCodes: readonly unknown[],
+  missingNote: string,
+  namespaces: string[],
+  notes: string[],
+): boolean {
+  const implied = namespacesImpliedByGrant(roleId, permissionCodes)
+  const reported = Object.prototype.hasOwnProperty.call(source, 'admissionNamespaces')
+    ? readAdmissionNamespaceFact((source as { admissionNamespaces?: unknown }).admissionNamespaces)
+    : { known: false, namespaces: [] as string[] }
+  if (!reported.known) {
+    if (implied.length === 0) notes.push(missingNote)
+    else addUniqueNamespaces(namespaces, implied)
+    return implied.length > 0
+  }
+  if (reported.namespaces.length > 0) {
+    addUniqueNamespaces(namespaces, reported.namespaces)
+    return false
+  }
+  if (implied.length === 0) return false
+  addUniqueNamespaces(namespaces, implied)
+  return true
+}
+
+function offeredCreateNamespaces(): { namespaces: string[]; notes: string[] } {
+  const namespaces: string[] = []
+  const notes: string[] = []
+  let implied = false
+  const preset = selectedPreset.value ?? employeeAttendancePreset.value
+  if (preset) {
+    implied = contributeReportedOrImplied(
+      preset,
+      preset.roleId || '',
+      Array.isArray(preset.permissions) ? preset.permissions : [],
+      '所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。',
+      namespaces,
+      notes,
+    ) || implied
+  }
+  const roleId = createForm.value.roleId.trim()
+  if (roleId) {
+    const role = catalogRole(roleId)
+    if (!role) notes.push('所选角色没有出现在角色目录里，不能列出它会开通的插件范围。')
+    else {
+      implied = contributeReportedOrImplied(
+        role,
+        role.id,
+        Array.isArray(role.permissions) ? role.permissions : [],
+        '所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。',
+        namespaces,
+        notes,
+      ) || implied
+    }
+  }
+  if (implied) {
+    notes.push('目录没有列出插件范围，下列选项是按权限码整理的。创建时会再核对，核对不过不会创建账号。')
+  }
+  return { namespaces, notes }
+}
+
+function admissionNamespaceTitle(namespace: string): string {
+  return presentAdmissionNamespace(namespace).title
+}
+
+function admissionNamespaceDetail(namespace: string): string {
+  return presentAdmissionNamespace(namespace).detail
+}
+
+function presetInheritedState(): { known: boolean; codes: string[] } {
+  const roleId = inviteGrantRoleId.value
+  if (!roleId) return { known: true, codes: [] }
+  const role = catalogRole(roleId)
+  if (!role) return { known: false, codes: [] }
+  return { known: true, codes: Array.isArray(role.permissions) ? role.permissions : [] }
+}
+
+function checkedCreateNamespaces(): string[] {
+  const allowed = new Set(offeredCreateNamespaces().namespaces)
+  const checked = createAdmissionNamespaces.value.filter(namespace => namespace !== 'attendance' && allowed.has(namespace))
+  if (allowed.has('attendance') && employeeAttendanceEnabled.value) checked.push('attendance')
+  return checked
+}
+
+function buildCreateRequestBody(): Record<string, unknown> {
+  return {
+    name: createForm.value.name,
+    email: createForm.value.email,
+    username: createForm.value.username || undefined,
+    mobile: createForm.value.mobile || undefined,
+    employeeNo: createForm.value.employeeNo || undefined,
+    department: createForm.value.department || undefined,
+    position: createForm.value.position || undefined,
+    hireDate: createForm.value.hireDate || undefined,
+    attendanceGroupId: createForm.value.attendanceGroupId || undefined,
+    defaultShiftId: createForm.value.defaultShiftId || undefined,
+    defaultShiftStartDate: createForm.value.defaultShiftStartDate || undefined,
+    attendanceOrgId: createForm.value.attendanceOrgId || undefined,
+    password: createForm.value.password || undefined,
+    presetId: inviteGrantPreset.value?.id || undefined,
+    role: createForm.value.role || undefined,
+    roleId: inviteGrantRoleId.value || undefined,
+    isActive: createForm.value.isActive,
+    admissionNamespaces: checkedCreateNamespaces(),
+  }
+}
+
+function buildLiveCreateDraft(): AdminAuthorizationDraft {
+  const inherited = presetInheritedState()
+  const roleId = inviteGrantRoleId.value
+  const role = roleId ? catalogRole(roleId) : undefined
+  return buildCreateUserAuthorization({
+    targetName: createForm.value.name || createForm.value.username || createForm.value.email || '新用户',
+    roleId,
+    roleName: role ? role.name : (roleId || '不分配角色'),
+    directPermissionCodes: inviteGrantPreset.value?.permissions || [],
+    inheritedPermissionCodes: inherited.codes,
+    inheritedKnown: inherited.known,
+    admissionNamespaces: checkedCreateNamespaces(),
+    createPayload: buildCreateRequestBody(),
+  })
+}
+
+function buildLiveMembershipDraft(draft: AdminAuthorizationDraft): AdminAuthorizationDraft | null {
+  if (!access.value || access.value.user.id !== draft.targetUserId) return null
+  if (draft.kind !== 'assign-role' && draft.kind !== 'unassign-role') return null
+  const action = draft.kind === 'assign-role' ? 'assign' : 'unassign'
+  const role = catalogRole(draft.roleId)
+  const permissions = membershipPermissionFact(draft.roleId)
+  return buildRoleMembershipAuthorization({
+    action,
+    userId: draft.targetUserId,
+    userName: userDisplayName(access.value.user),
+    roleId: draft.roleId,
+    roleName: role ? roleTitleFromCatalog(role) : roleIdTitle(draft.roleId),
+    permissionCodes: permissions.codes,
+    permissionKnown: permissions.known,
+    expectedUpdatedAt: nonEmptyUpdatedAt(role),
+    heldRoleIds: access.value.roles,
+    heldRolesKnown: true,
+    namespacesByRoleId: namespacesByRoleId(),
+    dropdownRoleId: selectedRoleId.value,
+    ...(action === 'assign' ? { openedAdmissionNamespaces: draft.admissionNamespaces } : {}),
+  })
+}
+
+function buildLiveAdmissionDraft(draft: AdminAuthorizationDraft): AdminAuthorizationDraft | null {
+  if (!access.value || access.value.user.id !== draft.targetUserId) return null
+  const namespace = draft.admissionNamespaces[0] || ''
+  const shared = {
+    userId: draft.targetUserId,
+    userName: userDisplayName(access.value.user),
+    namespace,
+    roleIds: access.value.roles,
+    catalogPermissionsByRoleId: catalogPermissionsByRoleId(),
+    dropdownRoleId: selectedRoleId.value,
+  }
+  if (draft.kind === 'disable-admission') return buildAdmissionDisableAuthorization(shared)
+  return buildAdmissionEnableAuthorization(shared)
+}
+
+function liveAuthorizationFingerprint(): string {
+  const draft = authorizationDraft.value
+  if (!draft) return ''
+  if (draft.kind === 'create-user') return buildLiveCreateDraft().fingerprint
+  if (draft.kind === 'enable-admission' || draft.kind === 'disable-admission') {
+    return buildLiveAdmissionDraft(draft)?.fingerprint || ''
+  }
+  return buildLiveMembershipDraft(draft)?.fingerprint || ''
+}
+
+function clearAuthorization(): void {
+  authorizationDraft.value = null
+  authorizationPhrase.value = ''
+}
+
+function cancelAuthorization(): void {
+  if (authorizationBusy.value || authorizationPanelHeld.value) return
+  clearAuthorization()
+}
+
+function clearStaleUserSelection(): void {
+  if (authorizationPanelHeld.value && selectedUserId.value) markAuthorizationDetached('member')
+  selectedUserId.value = ''
+  access.value = null
+  detailOpen.value = false
+  roleActionFeedback.value = null
+  if (!authorizationPanelHeld.value) clearAuthorization()
+}
+
+function readErrorCode(payload: Record<string, unknown>): string {
+  const error = payload.error
+  if (typeof error === 'string') return error
+  if (error && typeof error === 'object' && !Array.isArray(error)) {
+    const code = (error as Record<string, unknown>).code
+    if (typeof code === 'string') return code
+  }
+  return typeof payload.code === 'string' ? payload.code : ''
+}
+
+function displayedApiError(payload: unknown, fallback: string): string {
+  const shared = adminAccessRefusalMessage(payload)
+  if (shared) return shared
+  const error = payload && typeof payload === 'object'
+    ? (payload as Record<string, unknown>).error
+    : undefined
+  return String((error as Record<string, unknown> | undefined)?.message || fallback)
+}
+
+function batchResultMessage(item: Record<string, unknown>): string {
+  return adminAccessRefusalMessage(item) || (typeof item.message === 'string' ? item.message : '')
+}
+
+function toggleCreateAdmission(namespace: string, event: Event): void {
+  const checked = event.target instanceof HTMLInputElement && event.target.checked
+  if (namespace === 'attendance') {
+    employeeAttendanceChoice.value = checked
     return
   }
-  busy.value = true
+  const current = new Set(createAdmissionNamespaces.value)
+  if (checked) current.add(namespace)
+  else current.delete(namespace)
+  createAdmissionNamespaces.value = [...current]
+}
+
+function requestCreateUser(): void {
+  if (!syncInviteSession() || unverifiedInviteMembership.value) return
+  if (busy.value || authorizationBusy.value) return
+  if (namespaceAdmissionCapability.value !== 'ready') {
+    setStatus('当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。', 'error')
+    return
+  }
+  authorizationPhrase.value = ''
+  authorizationDraft.value = buildLiveCreateDraft()
+}
+
+function checkedRoleAssignNamespaces(): string[] {
+  const allowed = new Set(roleAssignAdmissionOffer.value.namespaces)
+  return roleAssignAdmissionNamespaces.value.filter((namespace) => allowed.has(namespace))
+}
+
+function atomicRequestForDraft(draft: AdminAuthorizationDraft): AdminAuthorizationRequest | null {
+  if (draft.kind === 'assign-role' || draft.kind === 'unassign-role') {
+    return {
+      targetUserId: draft.targetUserId,
+      action: {
+        kind: draft.kind === 'assign-role' ? 'role.assign' : 'role.revoke',
+        roleId: draft.roleId,
+      },
+      admissionChanges: draft.kind === 'assign-role'
+        ? draft.admissionNamespaces.map((namespace) => ({ namespace, enabled: true }))
+        : [],
+    }
+  }
+  if (draft.kind !== 'enable-admission' && draft.kind !== 'disable-admission') return null
+  const namespace = draft.admissionNamespaces[0]?.trim() || ''
+  if (!namespace) return null
+  return {
+    targetUserId: draft.targetUserId,
+    action: { kind: 'admission.set' },
+    admissionChanges: [{ namespace, enabled: draft.kind === 'enable-admission' }],
+  }
+}
+
+function beginAtomicDraft(draft: AdminAuthorizationDraft): void {
+  const request = atomicRequestForDraft(draft)
+  if (!request) return
+  authorizationOutcomeText.value = ''
+  authorizationPhrase.value = ''
+  authorizationFaultCode = ''
+  submittedRequest.value = null
+  authorizationDraft.value = draft
+  void previewAtomic(request)
+}
+
+function requestRoleMembership(
+  action: 'assign' | 'unassign',
+  roleId: string,
+  openedAdmissionNamespaces?: readonly string[],
+): void {
+  if (authorizationPanelHeld.value || authorizationDetached.value) return
+  if (!access.value || !roleSnapshotReady.value || busy.value || authorizationBusy.value) return
+  const requestedRoleId = roleId.trim()
+  if (!requestedRoleId) return
+  if (!currentPrincipalId()) {
+    setStatus(AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    return
+  }
+  const role = catalogRole(requestedRoleId)
+  const permissions = membershipPermissionFact(requestedRoleId)
+  const opened = action === 'assign'
+    ? [...(openedAdmissionNamespaces ?? checkedRoleAssignNamespaces())]
+    : undefined
+  beginAtomicDraft(buildRoleMembershipAuthorization({
+    action,
+    userId: access.value.user.id,
+    userName: userDisplayName(access.value.user),
+    roleId: requestedRoleId,
+    roleName: role ? roleTitleFromCatalog(role) : roleIdTitle(requestedRoleId),
+    permissionCodes: permissions.codes,
+    permissionKnown: permissions.known,
+    expectedUpdatedAt: nonEmptyUpdatedAt(role),
+    heldRoleIds: access.value.roles,
+    heldRolesKnown: true,
+    namespacesByRoleId: namespacesByRoleId(),
+    dropdownRoleId: selectedRoleId.value,
+    ...(opened !== undefined ? { openedAdmissionNamespaces: opened } : {}),
+  }))
+}
+
+function requestAdmissionEnable(admission: NamespaceAdmission): void {
+  if (authorizationPanelHeld.value || authorizationDetached.value) return
+  if (!access.value || busy.value || authorizationBusy.value) return
+  if (!currentPrincipalId()) {
+    setStatus(AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    return
+  }
+  beginAtomicDraft(buildAdmissionEnableAuthorization({
+    userId: access.value.user.id,
+    userName: userDisplayName(access.value.user),
+    namespace: admission.namespace,
+    roleIds: access.value.roles,
+    catalogPermissionsByRoleId: catalogPermissionsByRoleId(),
+    dropdownRoleId: selectedRoleId.value,
+  }))
+}
+
+function requestAdmissionDisable(admission: NamespaceAdmission): void {
+  if (authorizationPanelHeld.value || authorizationDetached.value) return
+  if (!access.value || busy.value || authorizationBusy.value) return
+  if (!currentPrincipalId()) {
+    setStatus(AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    return
+  }
+  beginAtomicDraft(buildAdmissionDisableAuthorization({
+    userId: access.value.user.id,
+    userName: userDisplayName(access.value.user),
+    namespace: admission.namespace,
+    roleIds: access.value.roles,
+    catalogPermissionsByRoleId: catalogPermissionsByRoleId(),
+    dropdownRoleId: selectedRoleId.value,
+  }))
+}
+
+function memberAdmissionFromData(data: Record<string, unknown> | undefined): MemberAdmission {
+  return {
+    ...(data as MemberAdmission),
+    namespaceAdmissions: normalizeNamespaceAdmissions(data?.namespaceAdmissions),
+    organizations: normalizeMemberOrganizations(data?.organizations),
+  }
+}
+
+async function readMemberAdmissionOrThrow(userId: string): Promise<MemberAdmission> {
+  const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`)
+  const payload = await readJson(response)
+  if (!response.ok || payload.ok !== true) {
+    throw new Error(displayedApiError(payload, '成员准入回读失败'))
+  }
+  return memberAdmissionFromData(payload.data as Record<string, unknown> | undefined)
+}
+
+function updateNamespaceAdmission(admission: NamespaceAdmission, enabled: boolean): void {
+  if (!access.value || busy.value || authorizationBusy.value || authorizationPanelHeld.value) return
+  if (enabled) requestAdmissionEnable(admission)
+  else requestAdmissionDisable(admission)
+}
+
+async function updateDingTalkGrant(enabled: boolean): Promise<void> {
+  if (!access.value || access.value.user.id !== selectedUserId.value) return
+  const token = currentMemberToken()
+  if (enabled && !canEnableDingTalkGrant(dingtalkAccess.value)) {
+    setMemberStatus(token, '当前钉钉身份缺少 openId：暂时拿不到该成员的 openId，暂不能开通钉钉扫码。', 'error')
+    return
+  }
+  claimMemberBusy(token)
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(access.value.user.id)}/dingtalk-grant`, {
+    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(token.userId)}/dingtalk-grant`, {
       method: 'PATCH',
       body: JSON.stringify({ enabled }),
     })
     const payload = await readJson(response)
+    if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新钉钉登录状态失败'))
+      throw new Error(displayedApiError(payload, '更新钉钉登录状态失败'))
+    }
+    if (!dingTalkPayloadMatches(payload.data, token.userId)) {
+      setMemberStatus(token, '更新钉钉登录状态失败', 'error')
+      return
     }
 
     dingtalkAccess.value = payload.data as DingTalkAccess
-    if (memberAdmission.value) {
+    if (memberAdmission.value?.userId === token.userId) {
       memberAdmission.value = {
         ...memberAdmission.value,
         dingtalk: dingtalkAccess.value,
       }
     }
-    setStatus(enabled ? '已开通该用户的钉钉扫码登录' : '已关闭该用户的钉钉扫码登录')
+    setMemberStatus(token, enabled ? '已开通该用户的钉钉扫码登录' : '已关闭该用户的钉钉扫码登录')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '更新钉钉登录状态失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, error instanceof Error ? error.message : '更新钉钉登录状态失败', 'error')
   } finally {
-    busy.value = false
+    releaseMemberBusy(token)
   }
 }
 
@@ -2380,7 +4711,7 @@ async function bulkUpdateDingTalkGrants(enabled: boolean): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新钉钉扫码失败'))
+      throw new Error(displayedApiError(payload, '批量更新钉钉扫码失败'))
     }
 
     await loadUsers()
@@ -2416,7 +4747,7 @@ async function bulkDisableMissingOpenIdDingTalkGrants(): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量关闭缺 OpenID 钉钉扫码失败'))
+      throw new Error(displayedApiError(payload, '批量关闭缺 OpenID 钉钉扫码失败'))
     }
 
     await loadUsers()
@@ -2434,10 +4765,106 @@ async function bulkDisableMissingOpenIdDingTalkGrants(): Promise<void> {
   }
 }
 
-async function bulkUpdateNamespaceAdmissions(enabled: boolean): Promise<void> {
-  const userIds = Array.from(new Set(selectedUserIds.value)).filter((userId) => userId.length > 0)
+function bulkAdmissionUserIds(): string[] {
+  return Array.from(new Set(selectedUserIds.value)).filter((userId) => userId.length > 0)
+}
+
+function bulkAdmissionLiveFingerprint(): string {
+  return JSON.stringify({
+    namespace: selectedNamespace.value.trim(),
+    userIds: bulkAdmissionUserIds(),
+  })
+}
+
+function requestBulkNamespaceEnable(): void {
+  if (bulkBusy.value) return
   const namespace = selectedNamespace.value.trim()
-  if (userIds.length === 0 || !namespace) return
+  const userIds = bulkAdmissionUserIds()
+  if (!namespace || userIds.length === 0) return
+  cancelRoleReplacement()
+  const targets = userIds.map((userId) => {
+    const listed = selectedUsers.value.find((user) => user.id === userId)
+      || users.value.find((user) => user.id === userId)
+    return { userId, label: listed?.name || listed?.email || userId }
+  })
+  bulkAdmissionPreview.value = {
+    namespace,
+    userIds,
+    targets,
+    fingerprint: bulkAdmissionLiveFingerprint(),
+  }
+  bulkConfirm.value = 'namespace'
+}
+
+async function submitBulkNamespaceEnable(): Promise<void> {
+  const preview = bulkAdmissionPreview.value
+  if (!preview || bulkNamespaceConfirmDisabled.value || bulkBusy.value) return
+  if (preview.fingerprint !== bulkAdmissionLiveFingerprint()) {
+    bulkAdmissionPreview.value = null
+    bulkConfirm.value = null
+    return
+  }
+  const namespace = preview.namespace
+  const userIds = [...preview.userIds]
+  bulkAdmissionPreview.value = null
+  bulkConfirm.value = null
+  bulkBusy.value = true
+  try {
+    const response = await apiFetch(`/api/admin/users/namespaces/${encodeURIComponent(namespace)}/admission/bulk`, {
+      method: 'POST',
+      body: JSON.stringify({ userIds, enabled: true }),
+    })
+    const payload = await readJson(response)
+    if (!response.ok || payload.ok !== true) {
+      throw new Error(displayedApiError(payload, '批量更新插件使用失败'))
+    }
+    const mismatches: string[] = []
+    let detailAdmission: MemberAdmission | null = null
+    let detailToken: MemberToken | null = null
+    for (const userId of userIds) {
+      const admission = await readMemberAdmissionOrThrow(userId)
+      const enabled = admission.userId === userId
+        && admission.namespaceAdmissions.some((item) => item.namespace === namespace && item.enabled === true)
+      if (!enabled) mismatches.push(userId)
+      if (userId === selectedUserId.value && admission.userId === userId) {
+        detailAdmission = admission
+        detailToken = currentMemberToken()
+      }
+    }
+    if (mismatches.length > 0) {
+      if (detailAdmission && detailToken && memberTokenCurrent(detailToken) && detailAdmission.userId === detailToken.userId) {
+        memberAdmission.value = detailAdmission
+      }
+      setStatus(`插件使用回读未显示「${namespace}」已对所选用户开通，本次未记为成功。`, 'error')
+      return
+    }
+    if (detailAdmission && detailToken && memberTokenCurrent(detailToken) && detailAdmission.userId === detailToken.userId) {
+      const snapshot = await fetchUserAccessOrThrow(detailToken.userId)
+      // A late read must not land on a newer selection, including A → B → A.
+      if (memberTokenCurrent(detailToken)) {
+        if (!assignAccessSnapshot(detailToken, snapshot)) {
+          memberAdmission.value = detailAdmission
+          access.value = null
+          setStatus('生效权限回读与当前用户不一致，本次插件使用未记为成功。', 'error')
+          return
+        }
+        memberAdmission.value = detailAdmission
+      }
+    }
+    await loadUsers()
+    await refreshCurrentDetailMemberAdmissionIfNeeded(userIds)
+    setStatus(`已批量开通 ${namespace} 插件使用`)
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '批量更新插件使用失败', 'error')
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function bulkUpdateNamespaceAdmissions(enabled: boolean): Promise<void> {
+  const userIds = bulkAdmissionUserIds()
+  const namespace = selectedNamespace.value.trim()
+  if (userIds.length === 0 || !namespace || enabled) return
 
   bulkBusy.value = true
   try {
@@ -2450,12 +4877,12 @@ async function bulkUpdateNamespaceAdmissions(enabled: boolean): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新插件使用失败'))
+      throw new Error(displayedApiError(payload, '批量更新插件使用失败'))
     }
 
     await loadUsers()
     await refreshCurrentDetailMemberAdmissionIfNeeded(userIds)
-    setStatus(enabled ? `已批量开通 ${namespace} 插件使用` : `已批量关闭 ${namespace} 插件使用`)
+    setStatus(`已批量关闭 ${namespace} 插件使用`)
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '批量更新插件使用失败', 'error')
   } finally {
@@ -2487,88 +4914,63 @@ function buildAttendanceAdminSectionLocation(sectionId: string): string {
   return `/attendance?${params.toString()}`
 }
 
-async function createUser(): Promise<void> {
-  busy.value = true
+async function commitCreateUser(draft: AdminAuthorizationDraft, creation: InviteCreation): Promise<void> {
+  const { session } = creation
   createdTemporaryPassword.value = ''
   createdInviteMessage.value = ''
   createdOnboarding.value = null
+  createdAttendanceResult.value = ''
   createdAttendanceOnboardingTarget.value = null
   try {
     const response = await apiFetch('/api/admin/users', {
       method: 'POST',
-      body: JSON.stringify({
-        name: createForm.value.name,
-        email: createForm.value.email,
-        username: createForm.value.username || undefined,
-        mobile: createForm.value.mobile || undefined,
-        employeeNo: createForm.value.employeeNo || undefined,
-        department: createForm.value.department || undefined,
-        position: createForm.value.position || undefined,
-        hireDate: createForm.value.hireDate || undefined,
-        attendanceGroupId: createForm.value.attendanceGroupId || undefined,
-        defaultShiftId: createForm.value.defaultShiftId || undefined,
-        defaultShiftStartDate: createForm.value.defaultShiftStartDate || undefined,
-        password: createForm.value.password || undefined,
-        presetId: createForm.value.presetId || undefined,
-        role: createForm.value.role || undefined,
-        roleId: createForm.value.roleId || undefined,
-        isActive: createForm.value.isActive,
-      }),
+      body: JSON.stringify(draft.createPayload || {}),
+      assertSession: checkInviteRequest(session),
     })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     if (!response.ok || payload.ok !== true) {
       const errorPayload = payload.error as Record<string, unknown> | undefined
       // Known validation codes render Chinese copy; anything else keeps the server message.
       const localizedError = describeCreateUserError(errorPayload, 'zh')
       if (localizedError) throw new Error(localizedError)
+      const shared = adminAccessRefusalMessage(errorPayload)
+      if (shared) throw new Error(shared)
       const detailText = Array.isArray(errorPayload?.details) ? `：${(errorPayload?.details as string[]).join('；')}` : ''
       throw new Error(String(errorPayload?.message || '创建用户失败') + detailText)
     }
 
     access.value = payload.data as UserAccess
+    creation.createdUserId = access.value.user.id
     syncProfileDraftFromAccess()
     selectedUserId.value = access.value.user.id
+    retainedSelectionId.value = access.value.user.id
+    detailOpen.value = true
     createdTemporaryPassword.value = String((payload.data as Record<string, unknown>).temporaryPassword || '')
     createdOnboarding.value = ((payload.data as Record<string, unknown>).onboarding as OnboardingPacket | undefined) || null
     createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
     createdAttendanceOnboardingTarget.value = buildAttendanceOnboardingTarget(access.value.user)
-    createForm.value = {
-      name: '',
-      email: '',
-      username: '',
-      mobile: '',
-      employeeNo: '',
-      department: '',
-      position: '',
-      hireDate: '',
-      attendanceGroupId: '',
-      defaultShiftId: '',
-      defaultShiftStartDate: '',
-      password: '',
-      presetId: '',
-      role: 'user',
-      roleId: '',
-      isActive: true,
-    }
+    createdAttendanceResult.value = '账号已创建，考勤开通结果待核对。'
+    createForm.value = emptyCreateForm()
+    createAdmissionNamespaces.value = []
+    employeeAttendanceChoice.value = null
     presetModeFilter.value = ''
-    await Promise.all([loadUsers(), loadInviteRecords(access.value?.user.id), loadMemberAdmission(access.value?.user.id)])
-    setStatus('用户已创建')
+    await Promise.all([loadUsers(creation), loadInviteRecords(creation.createdUserId, creation), loadMemberAdmission(creation.createdUserId, creation)])
+    if (inviteStillCurrent(session)) setStatus('用户已创建')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
-  } finally {
-    busy.value = false
+    if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
   }
 }
 
 async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
-  busy.value = true
+  managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/revoke`, {
       method: 'POST',
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '撤销邀请失败'))
+      throw new Error(displayedApiError(payload, '撤销邀请失败'))
     }
 
     await loadInviteRecords(selectedUserId.value || undefined)
@@ -2576,19 +4978,19 @@ async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '撤销邀请失败', 'error')
   } finally {
-    busy.value = false
+    managementBusy.value = false
   }
 }
 
 async function resendInvite(record: InviteLedgerRecord): Promise<void> {
-  busy.value = true
+  managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/resend`, {
       method: 'POST',
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '重发邀请失败'))
+      throw new Error(displayedApiError(payload, '重发邀请失败'))
     }
 
     const data = payload.data as Record<string, unknown>
@@ -2599,17 +5001,18 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '重发邀请失败', 'error')
   } finally {
-    busy.value = false
+    managementBusy.value = false
   }
 }
 
 async function copyInviteMessage(): Promise<void> {
   if (!createdInviteMessage.value) return
-  try {
-    await navigator.clipboard.writeText(createdInviteMessage.value)
+  const note = inviteNote.value.trim()
+  const text = note ? `${createdInviteMessage.value}\n\n${note}` : createdInviteMessage.value
+  if (await copyText(text)) {
     setStatus('邀请文案已复制')
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : '复制邀请文案失败', 'error')
+  } else {
+    setStatus('复制邀请文案失败', 'error')
   }
 }
 
@@ -2647,164 +5050,485 @@ watch(namespaceOptions, (options) => {
 }, { immediate: true })
 
 async function toggleUserStatus(): Promise<void> {
-  if (!access.value) return
-  busy.value = true
+  if (!access.value || access.value.user.id !== selectedUserId.value) return
+  const token = currentMemberToken()
+  const nextActive = !access.value.user.is_active
+  claimMemberBusy(token)
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(access.value.user.id)}/status`, {
+    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(token.userId)}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ isActive: !access.value.user.is_active }),
+      body: JSON.stringify({ isActive: nextActive }),
     })
     const payload = await readJson(response)
+    if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新用户状态失败'))
+      throw new Error(displayedApiError(payload, '更新用户状态失败'))
     }
 
-    access.value = payload.data as UserAccess
-    syncProfileDraftFromAccess()
+    const snapshot = payload.data as UserAccess
+    if (!assignAccessSnapshot(token, snapshot)) {
+      setMemberStatus(token, '更新用户状态失败', 'error')
+      return
+    }
     await loadUsers()
-    await loadMemberAdmission(access.value.user.id)
-    setStatus(access.value.user.is_active ? '账号已启用' : '账号已停用')
+    if (!memberTokenCurrent(token)) return
+    await loadMemberAdmission(token.userId)
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, snapshot.user.is_active ? '账号已启用' : '账号已停用')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '更新用户状态失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, error instanceof Error ? error.message : '更新用户状态失败', 'error')
   } finally {
-    busy.value = false
+    releaseMemberBusy(token)
   }
 }
 
 async function resetPassword(): Promise<void> {
-  if (!access.value) return
-  busy.value = true
+  if (!access.value || access.value.user.id !== selectedUserId.value) return
+  const token = currentMemberToken()
+  const requestedUserId = token.userId
+  const intent = classifyManualTemporaryPassword(manualPassword.value)
+  if (intent.kind === 'too-short') {
+    passwordResetInlineError.value = ADMIN_TEMPORARY_PASSWORD_TOO_SHORT
+    return
+  }
+  passwordResetInlineError.value = ''
+  claimMemberBusy(token)
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(access.value.user.id)}/reset-password`, {
+    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(requestedUserId)}/reset-password`, {
       method: 'POST',
       body: JSON.stringify({
-        password: manualPassword.value || undefined,
+        password: intent.kind === 'submit' ? intent.password : undefined,
       }),
     })
     const payload = await readJson(response)
+    if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '重置密码失败'))
+      const errorPayload = payload.error as { code?: unknown; message?: unknown } | undefined
+      const inlineError = describeAdminResetPasswordInlineError(errorPayload)
+      if (inlineError) {
+        passwordResetInlineError.value = inlineError
+        return
+      }
+      const shared = adminAccessRefusalMessage(errorPayload)
+      if (shared) throw new Error(shared)
+      throw new Error(String(errorPayload?.message || '重置密码失败'))
     }
 
     temporaryPassword.value = String((payload.data as Record<string, unknown> | undefined)?.temporaryPassword || '')
     manualPassword.value = ''
-    setStatus('密码已重置')
+    passwordResetInlineError.value = ''
+    setMemberStatus(token, '密码已重置')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '重置密码失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, error instanceof Error ? error.message : '重置密码失败', 'error')
   } finally {
-    busy.value = false
+    releaseMemberBusy(token)
   }
 }
 
 async function revokeSessions(): Promise<void> {
-  if (!access.value) return
-  busy.value = true
+  if (!access.value || access.value.user.id !== selectedUserId.value) return
+  const token = currentMemberToken()
+  claimMemberBusy(token)
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(access.value.user.id)}/revoke-sessions`, {
+    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(token.userId)}/revoke-sessions`, {
       method: 'POST',
       body: JSON.stringify({ reason: 'admin-console-force-logout' }),
     })
     const payload = await readJson(response)
+    if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '强制下线失败'))
+      throw new Error(displayedApiError(payload, '强制下线失败'))
     }
 
-    setStatus('该用户现有会话已失效')
+    setMemberStatus(token, '该用户现有会话已失效')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '强制下线失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, error instanceof Error ? error.message : '强制下线失败', 'error')
   } finally {
-    busy.value = false
+    releaseMemberBusy(token)
   }
 }
 
 async function revokeSingleSession(sessionId: string): Promise<void> {
-  if (!access.value) return
-  busy.value = true
+  if (!access.value || access.value.user.id !== selectedUserId.value) return
+  const token = currentMemberToken()
+  claimMemberBusy(token)
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(access.value.user.id)}/sessions/${encodeURIComponent(sessionId)}/revoke`, {
+    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(token.userId)}/sessions/${encodeURIComponent(sessionId)}/revoke`, {
       method: 'POST',
       body: JSON.stringify({ reason: 'admin-console-force-single-session-logout' }),
     })
     const payload = await readJson(response)
+    if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '踢下线失败'))
+      throw new Error(displayedApiError(payload, '踢下线失败'))
     }
 
-    await loadUserSessions(access.value.user.id)
-    setStatus('会话已踢下线')
+    await loadUserSessions(token.userId)
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, '会话已踢下线')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '踢下线失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, error instanceof Error ? error.message : '踢下线失败', 'error')
   } finally {
-    busy.value = false
+    releaseMemberBusy(token)
   }
 }
 
-async function updateRole(action: 'assign' | 'unassign'): Promise<void> {
-  if (!selectedUserId.value || !selectedRoleId.value) return
-  busy.value = true
+function publishAuthorizationMessage(token: MemberToken, message: string, tone: 'info' | 'error'): void {
+  if (!memberTokenCurrent(token)) return
+  authorizationOutcomeText.value = message
+  roleActionFeedback.value = { tone, message }
+  setMemberStatus(token, message, tone)
+}
+
+function markAuthorizationDetached(reason: 'member' | 'principal'): void {
+  authorizationDetached.value = true
+  authorizationOutcomeText.value = reason === 'principal'
+    ? AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE
+    : AUTHORIZATION_MEMBER_CHANGED_MESSAGE
+}
+
+async function verifyAuthorizationLive(): Promise<boolean> {
+  if (authorizationDetached.value) return false
+  const principal = currentPrincipalId()
+  if (!principal) return false
+  const receipt = authorizationOperation.receipt.value
+  if (!receipt || selectedUserId.value !== receipt.targetUserId) return false
+  const generation = userAccessReadGeneration.value
+  const targetId = receipt.targetUserId
+  let snapshot: UserAccess
+  let admission: MemberAdmission
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(selectedUserId.value)}/roles/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({ roleId: selectedRoleId.value }),
-    })
-    const payload = await readJson(response)
-    if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '保存角色失败'))
-    }
+    snapshot = await fetchUserAccessOrThrow(targetId)
+    admission = await readMemberAdmissionOrThrow(targetId)
+  } catch {
+    return false
+  }
+  if (authorizationDetached.value || currentPrincipalId() !== principal) return false
+  if (selectedUserId.value !== targetId || userAccessReadGeneration.value !== generation) return false
+  if (!userAccessSnapshotMatches(snapshot, targetId) || admission.userId !== targetId) return false
+  const agrees = authorizationLiveReadAgrees({
+    action: receipt.action,
+    roles: snapshot.roles,
+    admissions: admission.namespaceAdmissions,
+    impact: receipt.impact,
+  })
+  if (!agrees) return false
+  access.value = snapshot
+  memberAdmission.value = admission
+  memberAdmissionLoadFailure.value = null
+  syncProfileDraftFromAccess()
+  return true
+}
 
-    access.value = payload.data as UserAccess
-    syncProfileDraftFromAccess()
-    await loadUsers()
-    await loadMemberAdmission(selectedUserId.value)
-    setStatus(action === 'assign' ? '角色已分配' : '角色已撤销')
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : '保存角色失败', 'error')
-  } finally {
-    busy.value = false
+async function previewAtomic(request: AdminAuthorizationRequest): Promise<void> {
+  const token: MemberToken = { userId: request.targetUserId, generation: userAccessReadGeneration.value }
+  if (!memberTokenCurrent(token)) return
+  if (!currentPrincipalId()) {
+    setStatus(AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    return
+  }
+  authorizationFaultCode = ''
+  beginAuthorizationFaultScope()
+  const operationId = authorizationFaultSerial.value
+  const targetUserId = request.targetUserId
+  await authorizationOperation.preview(request)
+  await authorizationOperation.whenSettled()
+  if (!memberTokenCurrent(token)) return
+  if (authorizationDetached.value || authorizationPanelHeld.value) return
+  if (selectedUserId.value.trim() !== targetUserId || authorizationFaultSerial.value !== operationId) return
+  const phase = authorizationOperation.phase.value
+  const detail = authorizationOperation.detail.value
+  if (phase === 'awaiting_confirmation' || phase === 'previewing') return
+  if (phase === 'forbidden' || detail === 'no_access') {
+    setMemberStatus(token, AUTHORIZATION_FORBIDDEN_MESSAGE, 'error')
+    return
+  }
+  if (authorizationFaultCode === 'LAST_PLATFORM_ADMIN') {
+    setMemberStatus(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+    return
+  }
+  const sharedRefusal = adminAccessRefusalMessage({ code: authorizationFaultCode })
+  if (sharedRefusal) {
+    setMemberStatus(token, sharedRefusal, 'error')
+    return
+  }
+  if (phase === 'validation_failed' && authorizationPreviewFailureIsCatalogChange(authorizationFaultCode)) {
+    setMemberStatus(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
+    return
+  }
+  if (detail === 'preview_failed' || phase === 'idle' || phase === 'validation_failed') {
+    setMemberStatus(token, describeAuthorizationPreviewFailure(authorizationFaultCode), 'error')
   }
 }
 
-async function updateNamedRole(roleId: string, enabled: boolean): Promise<void> {
-  if (!selectedUserId.value) return
-  busy.value = true
+async function finishCommittedAuthorization(token: MemberToken): Promise<void> {
+  if (!memberTokenCurrent(token) || authorizationDetached.value) return
+  if (authorizationOperation.phase.value !== 'committed') return
+  if (authorizationVerifyingToken) return
+  authorizationVerifyingToken = token
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(selectedUserId.value)}/roles/${enabled ? 'assign' : 'unassign'}`, {
-      method: 'POST',
-      body: JSON.stringify({ roleId }),
-    })
-    const payload = await readJson(response)
-    if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '保存管理员角色失败'))
-    }
-
-    access.value = payload.data as UserAccess
-    syncProfileDraftFromAccess()
-    await loadUsers()
-    await loadMemberAdmission(selectedUserId.value)
-    const label = roleId === 'admin' ? '平台管理员' : roleId === 'attendance_admin' ? '考勤管理员' : roleId
-    setStatus(enabled ? `已开通${label}` : `已关闭${label}`)
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : '保存管理员角色失败', 'error')
+    await authorizationOperation.verify()
+    await authorizationOperation.whenSettled()
   } finally {
-    busy.value = false
+    const owner = authorizationVerifyingToken
+    if (owner && owner.generation === token.generation && owner.userId === token.userId) {
+      authorizationVerifyingToken = null
+    }
+  }
+  if (!memberTokenCurrent(token) || authorizationDetached.value) return
+  const settledReceipt = authorizationOperation.receipt.value
+  if (settledReceipt && settledReceipt.targetUserId !== token.userId) return
+  if (settledReceipt && !memberPageCanVerifyAction(settledReceipt.action)) {
+    foreignAuthorizationReceipt.value = true
+    publishAuthorizationMessage(token, AUTHORIZATION_FOREIGN_RECEIPT_MESSAGE, 'error')
+    return
+  }
+  if (authorizationOperation.verified.value) {
+    const receipt = authorizationOperation.receipt.value
+    const message = receipt
+      ? describeVerifiedAuthorization({
+        action: receipt.action,
+        impact: receipt.impact,
+        requestedAdmissionChanges: submittedRequest.value?.targetUserId === receipt.targetUserId
+          ? submittedRequest.value.admissionChanges
+          : null,
+      })
+      : AUTHORIZATION_NOT_CHECKED_MESSAGE
+    publishAuthorizationMessage(token, message, 'info')
+    await loadRoles()
+    if (!memberTokenCurrent(token)) return
+    await loadUsers()
+    return
+  }
+  publishAuthorizationMessage(token, AUTHORIZATION_NOT_CHECKED_MESSAGE, 'error')
+}
+
+async function refreshRejectedAuthorizationReads(token: MemberToken): Promise<void> {
+  try {
+    const response = await apiFetch('/api/admin/roles')
+    const payload = await readJson(response)
+    if (response.ok && payload.ok === true && !authorizationDetached.value && memberTokenCurrent(token)) {
+      const data = payload.data as { items?: RoleCatalogItem[] } | undefined
+      roleCatalog.value = Array.isArray(data?.items) ? data.items : []
+    }
+  } catch {
+    // A failed catalog read must not replace the rejected outcome.
+  }
+  if (authorizationDetached.value || !memberTokenCurrent(token)) return
+  try {
+    const snapshot = await fetchUserAccessOrThrow(token.userId)
+    if (authorizationDetached.value || !memberTokenCurrent(token)) return
+    assignAccessSnapshot(token, snapshot)
+  } catch {
+    // Keep the snapshot already on screen. The rejected outcome stays frozen.
   }
 }
 
-async function assignRole(): Promise<void> {
-  await updateRole('assign')
+async function settleAfterConfirm(token: MemberToken): Promise<void> {
+  if (!memberTokenCurrent(token) || authorizationDetached.value) return
+  const phase = authorizationOperation.phase.value
+  if (phase === 'validation_failed') {
+    if (authorizationFaultCode === 'LAST_PLATFORM_ADMIN') {
+      access.value = null
+      publishAuthorizationMessage(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+      return
+    }
+    const sharedRefusal = adminAccessRefusalMessage({ code: authorizationFaultCode })
+    if (sharedRefusal) {
+      publishAuthorizationMessage(token, sharedRefusal, 'error')
+      await refreshRejectedAuthorizationReads(token)
+      if (!authorizationDetached.value) publishAuthorizationMessage(token, sharedRefusal, 'error')
+      return
+    }
+    // The panel stays held. A rejected 409 does not open a new clickable preview.
+    publishAuthorizationMessage(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
+    await refreshRejectedAuthorizationReads(token)
+    if (!memberTokenCurrent(token) || authorizationDetached.value) return
+    publishAuthorizationMessage(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
+    return
+  }
+  if (phase === 'forbidden') {
+    publishAuthorizationMessage(token, AUTHORIZATION_FORBIDDEN_MESSAGE, 'error')
+    return
+  }
+  if (phase === 'pending' || phase === 'unverified_no_read') {
+    publishAuthorizationMessage(
+      token,
+      adminAccessRefusalMessage({ code: authorizationFaultCode }) || AUTHORIZATION_PENDING_MESSAGE,
+      'error',
+    )
+    return
+  }
+  if (phase === 'committed') await finishCommittedAuthorization(token)
 }
 
-async function unassignRole(): Promise<void> {
-  await updateRole('unassign')
+async function confirmAuthorization(): Promise<void> {
+  const draft = authorizationDraft.value
+  if (!draft || authorizationBusy.value || busy.value || authorizationPanelHeld.value) return
+  if (draft.kind === 'create-user' && !syncInviteSession()) return
+  if (draft.requiresTypedPhrase && authorizationPhrase.value !== draft.requiresTypedPhrase) return
+  if (!adminAuthorizationStillCurrent(draft, liveAuthorizationFingerprint())) {
+    clearAuthorization()
+    return
+  }
+  if (draft.kind === 'create-user') {
+    const creation: InviteCreation = { session: inviteSession, readbacks: new AbortController(), createdUserId: null }
+    activeCreate.value = creation
+    clearAuthorization()
+    try {
+      await commitCreateUser(draft, creation)
+    } finally {
+      if (activeCreate.value === creation) activeCreate.value = null
+    }
+    return
+  }
+  if (!currentPrincipalId()) {
+    setStatus(AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    return
+  }
+  if (authorizationOperation.phase.value !== 'awaiting_confirmation') return
+  const request = atomicRequestForDraft(draft)
+  if (!request || request.targetUserId !== selectedUserId.value) return
+  const token: MemberToken = { userId: request.targetUserId, generation: userAccessReadGeneration.value }
+  if (!memberTokenCurrent(token)) return
+  // Synchronous latch. The dialog stays mounted so a second click cannot pass through.
+  memberAuthorizationBusy.value = true
+  authorizationPanelHeld.value = true
+  claimMemberBusy(token)
+  submittedRequest.value = request
+  authorizationFaultCode = ''
+  beginAuthorizationFaultScope()
+  try {
+    await authorizationOperation.confirm()
+    await authorizationOperation.whenSettled()
+    if (!memberTokenCurrent(token)) return
+    await settleAfterConfirm(token)
+  } finally {
+    memberAuthorizationBusy.value = false
+    releaseMemberBusy(token)
+  }
+}
+
+async function rereadAuthorization(): Promise<void> {
+  const token = currentMemberToken()
+  if (!memberTokenCurrent(token) || authorizationDetached.value) return
+  const phase = authorizationOperation.phase.value
+  if (phase === 'pending' || phase === 'unverified_no_read') {
+    await authorizationOperation.lookup()
+    await authorizationOperation.whenSettled()
+    if (!memberTokenCurrent(token) || authorizationDetached.value) return
+    if (authorizationOperation.phase.value === 'committed') {
+      await finishCommittedAuthorization(token)
+    }
+    return
+  }
+  if (phase === 'committed') await finishCommittedAuthorization(token)
+}
+
+function closeAuthorizationPanel(): void {
+  if (!authorizationDetached.value && authorizationOperation.phase.value === 'committing') return
+  authorizationPanelHeld.value = false
+  authorizationDetached.value = false
+  submittedRequest.value = null
+  suppressRecovery.value = true
+  authorizationOutcomeText.value = ''
+  clearAuthorization()
+}
+
+function presentRecoveredAuthorization(): void {
+  if (suppressRecovery.value || authorizationPanelHeld.value || authorizationDetached.value) return
+  if (authorizationDraft.value) return
+  const phase = authorizationOperation.phase.value
+  if (phase !== 'pending' && phase !== 'committed' && phase !== 'unverified_no_read') return
+  const receipt = authorizationOperation.receipt.value
+  foreignAuthorizationReceipt.value = Boolean(
+    receipt
+    && receipt.targetUserId === selectedUserId.value
+    && !memberPageCanVerifyAction(receipt.action),
+  )
+  const targetId = receipt?.targetUserId || selectedUserId.value
+  if (!targetId || targetId !== selectedUserId.value) return
+  const draft = buildRecoveredAuthorizationDraft({
+    receipt,
+    userName: access.value && access.value.user.id === targetId ? userDisplayName(access.value.user) : targetId,
+    dropdownRoleId: selectedRoleId.value,
+    heldRoleIds: access.value && access.value.user.id === targetId ? access.value.roles : [],
+    heldRolesKnown: Boolean(access.value && access.value.user.id === targetId),
+    namespacesByRoleId: namespacesByRoleId(),
+    catalogPermissionsByRoleId: catalogPermissionsByRoleId(),
+  })
+  authorizationPanelHeld.value = true
+  authorizationDraft.value = draft
+  if (phase === 'pending' || phase === 'unverified_no_read') {
+    const code = boundAuthorizationFaultCode()
+    const definite = definiteAuthorizationRefusal(code)
+    const outcomeUnknown = code === 'USER_ACCESS_OUTCOME_UNKNOWN'
+      ? adminAccessRefusalMessage({ code })
+      : null
+    const message = definite || outcomeUnknown || AUTHORIZATION_PENDING_MESSAGE
+    authorizationOutcomeText.value = message
+    setMemberStatus(currentMemberToken(), message, 'error')
+  }
+  if (phase === 'committed') void finishCommittedAuthorization(currentMemberToken())
+}
+
+function syncAuthorizationIdentity(): void {
+  const next = currentPrincipalId()
+  const previous = authorizationPrincipalSeen
+  const principalChanged = previous.length > 0 && next !== previous
+  if (principalChanged) clearAuthorizationFaultBinding()
+  if (principalChanged && authorizationPanelHeld.value) markAuthorizationDetached('principal')
+  authorizationPrincipalSeen = next
+  authorizationOperation.syncContext()
+  if (!authorizationPanelHeld.value && principalChanged) {
+    clearAuthorization()
+    setStatus(next ? AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE : AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    presentRecoveredAuthorization()
+  }
+}
+
+function onAuthorizationIdentitySignal(): void {
+  syncAuthorizationIdentity()
+  syncInviteSession()
+}
+
+function assignRole(): void {
+  requestRoleMembership('assign', selectedRoleId.value)
+}
+
+function unassignRole(): void {
+  requestRoleMembership('unassign', selectedRoleId.value)
+}
+
+function updateNamedRole(roleId: string, enabled: boolean): void {
+  requestRoleMembership(enabled ? 'assign' : 'unassign', roleId, [])
+}
+
+function toggleRoleAssignAdmission(namespace: string, event: Event): void {
+  if (authorizationPanelHeld.value || authorizationBusy.value) return
+  const checked = event.target instanceof HTMLInputElement && event.target.checked
+  const allowed = new Set(roleAssignAdmissionOffer.value.namespaces)
+  const next = new Set(roleAssignAdmissionNamespaces.value.filter((item) => allowed.has(item)))
+  if (checked && allowed.has(namespace)) next.add(namespace)
+  else next.delete(namespace)
+  roleAssignAdmissionNamespaces.value = [...next]
+  const draft = authorizationDraft.value
+  if (!draft || draft.kind !== 'assign-role' || draft.roleId !== selectedRoleId.value) return
+  requestRoleMembership('assign', selectedRoleId.value)
 }
 
 async function saveUserProfile(): Promise<void> {
-  if (!access.value) return
-  busy.value = true
+  if (!access.value || access.value.user.id !== selectedUserId.value) return
+  const token = currentMemberToken()
+  claimMemberBusy(token)
   // Snapshot the mobile we believed the server held when we rendered the
   // form; the backend uses this as a CAS witness on UPDATE so a concurrent
   // edit can't get silently overwritten.
-  const baselineUserId = access.value.user.id
+  const baselineUserId = token.userId
   const baselineMobile = access.value.user.mobile ?? null
   try {
     const response = await apiFetch(`/api/admin/users/${encodeURIComponent(baselineUserId)}/profile`, {
@@ -2820,38 +5544,941 @@ async function saveUserProfile(): Promise<void> {
       }),
     })
     const payload = await readJson(response)
+    if (!memberTokenCurrent(token)) return
     if (response.status === 409) {
       const errorCode = (payload.error as Record<string, unknown> | undefined)?.code
       if (errorCode === 'PROFILE_MOBILE_CONFLICT') {
         try {
           const latestAccess = await fetchUserAccessOrThrow(baselineUserId)
-          access.value = latestAccess
-          syncProfileDraftFromAccess()
+          if (!memberTokenCurrent(token)) return
+          if (!assignAccessSnapshot(token, latestAccess)) {
+            setMemberStatus(token, '用户手机号已被其他操作更新，请刷新后重试', 'error')
+            return
+          }
           const latest = latestAccess.user.mobile ?? null
           const latestLabel = latest === null || latest === '' ? '（空）' : latest
-          setStatus(`用户手机号已被其他操作更新为 ${latestLabel}，请确认最新值后重新保存`, 'error')
+          setMemberStatus(token, `用户手机号已被其他操作更新为 ${latestLabel}，请确认最新值后重新保存`, 'error')
         } catch {
           // If the refresh itself failed we must not advertise a stale value
           // as the "latest" — it would mislead the admin about what the
           // backend currently holds.
-          setStatus('用户手机号已被其他操作更新，请刷新后重试', 'error')
+          if (!memberTokenCurrent(token)) return
+          setMemberStatus(token, '用户手机号已被其他操作更新，请刷新后重试', 'error')
         }
         return
       }
     }
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新用户资料失败'))
+      throw new Error(displayedApiError(payload, '更新用户资料失败'))
     }
 
-    access.value = payload.data as UserAccess
-    syncProfileDraftFromAccess()
+    if (!assignAccessSnapshot(token, payload.data as UserAccess)) {
+      setMemberStatus(token, '更新用户资料失败', 'error')
+      return
+    }
     await loadUsers()
-    setStatus('用户资料已更新')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, '用户资料已更新')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '更新用户资料失败', 'error')
+    if (!memberTokenCurrent(token)) return
+    setMemberStatus(token, error instanceof Error ? error.message : '更新用户资料失败', 'error')
   } finally {
-    busy.value = false
+    releaseMemberBusy(token)
   }
+}
+
+function openBulkConfirm(kind: 'role' | 'department' | 'enable' | 'disable'): void {
+  if (bulkConfirm.value === 'namespace') bulkAdmissionPreview.value = null
+  if (kind === 'role') {
+    const roleId = bulkRoleId.value.trim()
+    if (!roleId || selectedUsers.value.length === 0 || bulkBusy.value) return
+    const items = selectedUsers.value.map((user) => ({
+      userId: user.id,
+      email: user.email,
+      roleId,
+    }))
+    bulkRoleFreezeKey = `${roleId}\n${selectedUserIds.value.join('\n')}`
+    bulkConfirm.value = 'role'
+    void openRoleReplacementPreview('bulk-role', items, roleId)
+    return
+  }
+  cancelRoleReplacement()
+  bulkConfirm.value = kind
+}
+
+function cancelBulkConfirm(): void {
+  bulkConfirm.value = null
+  bulkAdmissionPreview.value = null
+  if (roleReplacementPreview.value?.source === 'bulk-role') cancelRoleReplacement()
+}
+
+function closeReimport(): void {
+  reimportOpen.value = false
+  if (roleReplacementPreview.value?.source === 'reimport') cancelRoleReplacement()
+  reimportInputGeneration.value += 1
+}
+
+function openReimport(): void {
+  dismissReimportOutcome()
+  if (!reimportOpen.value) {
+    reimportPreview.value = []
+    reimportReady.value = false
+  }
+  reimportOpen.value = true
+}
+
+function storeBatchReport(report: StoredBatchReport | null, source: 'invite' | 'other'): void {
+  batchReport.value = report
+  batchReportFromInvite.value = source === 'invite' && report !== null
+}
+
+function cancelRoleReplacement(): void {
+  rolePreviewToken += 1
+  roleReplacementPreview.value = null
+}
+
+function onRoleReplacementPhrase(event: Event): void {
+  const preview = roleReplacementPreview.value
+  if (!preview || !(event.target instanceof HTMLInputElement)) return
+  roleReplacementPreview.value = { ...preview, phrase: event.target.value }
+}
+
+function permissionPreviewForRole(roleId: string): { known: boolean; codes: string[] } {
+  return catalogPermissionCodesForRoles([roleId], catalogPermissionsByRoleId())
+}
+
+function admissionEffectForReplacement(currentRoleIds: string[] | null, nextRoleId: string): string {
+  if (!currentRoleIds) return '目前看不出这次会不会关闭插件使用。'
+  const removed = currentRoleIds.filter((roleId) => roleId !== nextRoleId)
+  if (removed.length === 0) return '按目前读到的角色，这次不会撤销其他角色，也不会因此关闭插件使用。'
+  const namespaces = new Set<string>()
+  const optOutNotes: string[] = []
+  for (const roleId of removed) {
+    const effect = admissionChangesForRevoke(roleId, [roleId, nextRoleId], namespacesByRoleId())
+    if (!effect.known) return '目前看不出这次会不会关闭插件使用。'
+    for (const change of effect.changes) {
+      if (change.effect === 'may-close') namespaces.add(change.namespace)
+      if (change.effect === 'source-opt-out') optOutNotes.push(`${describeAdmissionChange(change)}。`)
+    }
+  }
+  const closeSentence = namespaces.size === 0
+    ? '按目前的角色目录，这次不会关闭插件使用。'
+    : `如果没有其他角色仍覆盖这些范围，可能会关闭插件使用：${[...namespaces].join('、')}。`
+  return `${closeSentence}${optOutNotes.join('')}`
+}
+
+async function readTargetAuthority(userId: string): Promise<{ roleIds: string[] | null; holdsPlatformAdmin: boolean | null }> {
+  try {
+    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/access`)
+    const payload = await readJson(response)
+    if (!response.ok || payload.ok !== true || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data)) {
+      return { roleIds: null, holdsPlatformAdmin: null }
+    }
+    const data = payload.data as Record<string, unknown>
+    const user = data.user && typeof data.user === 'object' && !Array.isArray(data.user)
+      ? data.user as Record<string, unknown>
+      : null
+    if (!user || user.id !== userId) return { roleIds: null, holdsPlatformAdmin: null }
+    const explicitAdmin = data.isAdmin === true || user.is_admin === true || user.role === 'admin'
+    const roles = Array.isArray(data.roles) && data.roles.every((item) => typeof item === 'string')
+      ? data.roles as string[]
+      : null
+    if (!roles) return { roleIds: null, holdsPlatformAdmin: explicitAdmin ? true : null }
+    return { roleIds: roles, holdsPlatformAdmin: roles.includes('admin') || explicitAdmin }
+  } catch {
+    return { roleIds: null, holdsPlatformAdmin: null }
+  }
+}
+
+async function openRoleReplacementPreview(
+  source: 'bulk-role' | 'reimport',
+  items: Array<Record<string, unknown>>,
+  capturedRoleId: string,
+): Promise<void> {
+  const token = ++rolePreviewToken
+  const fingerprintAtStart = source === 'reimport' ? reimportRoleFingerprint() : ''
+  const capturedUserIds = items.map((item) => String(item.userId || '')).filter(Boolean)
+  const roleItems = items.filter((item) => typeof item.roleId === 'string' && item.roleId.trim().length > 0)
+  const targets: RoleReplacementTarget[] = []
+  for (const item of roleItems) {
+    if (token !== rolePreviewToken) return
+    const userId = String(item.userId || '')
+    const nextRoleId = String(item.roleId || '').trim()
+    if (!userId || !nextRoleId) continue
+    const authority = await readTargetAuthority(userId)
+    if (token !== rolePreviewToken) return
+    if (source === 'bulk-role' && (bulkRoleId.value.trim() !== capturedRoleId || selectedUserIds.value.join('\n') !== capturedUserIds.join('\n'))) {
+      if (token === rolePreviewToken && bulkConfirm.value === 'role') bulkConfirm.value = null
+      return
+    }
+    const permissions = permissionPreviewForRole(nextRoleId)
+    const listed = selectedUsers.value.find((user) => user.id === userId)
+      || users.value.find((user) => user.id === userId)
+    targets.push({
+      userId,
+      label: listed?.name || listed?.email || userId,
+      nextRoleId,
+      permissionCodes: permissions.codes,
+      permissionsKnown: permissions.known,
+      admissionEffect: admissionEffectForReplacement(authority.roleIds, nextRoleId),
+      holdsPlatformAdmin: authority.holdsPlatformAdmin,
+    })
+  }
+  if (token !== rolePreviewToken || targets.length === 0) return
+  if (source === 'reimport' && reimportRoleFingerprint() !== fingerprintAtStart) return
+  const requiresTypedPhrase = targets.some((target) => target.nextRoleId !== 'admin' && target.holdsPlatformAdmin !== false)
+  roleReplacementPreview.value = {
+    source,
+    items: items.map((item) => ({ ...item })),
+    targets,
+    requiresTypedPhrase,
+    phrase: '',
+    capturedUserIds,
+    capturedRoleId,
+    fingerprint: source === 'reimport' ? reimportRoleFingerprint() : '',
+  }
+}
+
+function roleReplacementStillFrozen(preview: RoleReplacementPreview): boolean {
+  if (preview.source === 'bulk-role') {
+    return bulkConfirm.value === 'role'
+      && bulkRoleId.value.trim() === preview.capturedRoleId
+      && selectedUserIds.value.join('\n') === preview.capturedUserIds.join('\n')
+  }
+  return reimportOpen.value
+    && preview.fingerprint.length > 0
+    && preview.fingerprint === reimportRoleFingerprint()
+}
+
+async function submitRoleReplacement(): Promise<void> {
+  const preview = roleReplacementPreview.value
+  if (!preview || roleReplacementConfirmDisabled.value) return
+  if (!roleReplacementStillFrozen(preview)) {
+    cancelRoleReplacement()
+    if (preview.source === 'bulk-role') bulkConfirm.value = null
+    return
+  }
+  const items = preview.items.map((item) => ({ ...item }))
+  const source = preview.source
+  cancelRoleReplacement()
+  if (source === 'bulk-role') bulkConfirm.value = null
+  await postUserBatchUpdate(
+    items,
+    source === 'reimport' ? false : undefined,
+    { reimport: source === 'reimport' },
+  )
+}
+
+function batchReportFromPayload(
+  payload: Record<string, unknown>,
+  responseOk: boolean,
+): { successCount: number; failureCount: number; results: Array<Record<string, unknown>>; dryRun?: boolean } {
+  const data = payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+    ? payload.data as { successCount?: number; failureCount?: number; results?: Array<Record<string, unknown>>; dryRun?: boolean }
+    : {}
+  if (!responseOk || payload.ok !== true) {
+    const error = payload.error as { message?: string; details?: { results?: Array<Record<string, unknown>>; successCount?: number; failureCount?: number } } | undefined
+    if (error?.details?.results) {
+      return {
+        successCount: error.details.successCount || 0,
+        failureCount: error.details.failureCount || error.details.results.length,
+        results: error.details.results,
+      }
+    }
+    throw new Error(adminAccessRefusalMessage(error) || error?.message || '批量操作失败')
+  }
+  return {
+    successCount: data.successCount || 0,
+    failureCount: data.failureCount || 0,
+    results: Array.isArray(data.results) ? data.results : [],
+    dryRun: data.dryRun,
+  }
+}
+
+async function readBatchPayload(response: Response): Promise<{ successCount: number; failureCount: number; results: Array<Record<string, unknown>>; dryRun?: boolean }> {
+  return batchReportFromPayload(await readJson(response), response.ok)
+}
+
+async function rowsFromUpload(file: File): Promise<Array<Record<string, string>>> {
+  if (file.name.toLowerCase().endsWith('.xlsx')) {
+    const xlsx = await import('xlsx')
+    const book = xlsx.read(await file.arrayBuffer(), { type: 'array' })
+    const sheet = book.Sheets[book.SheetNames[0] || '']
+    const matrix = xlsx.utils.sheet_to_json<(string | number | null)[]>(sheet, { header: 1, raw: false })
+    if (!matrix.length) return []
+    const headers = (matrix[0] || []).map((cell) => String(cell || '').trim())
+    return matrix.slice(1).filter((line) => line.some((cell) => String(cell || '').trim())).map((line) => {
+      const record: Record<string, string> = {}
+      headers.forEach((header, index) => {
+        record[header] = String(line[index] ?? '').trim()
+      })
+      return record
+    })
+  }
+  const text = typeof file.text === 'function'
+    ? await file.text()
+    : await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result ?? ''))
+      reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+      reader.readAsText(file)
+    })
+  return parseCsv(text)
+}
+
+function downloadImportTemplate(kind: 'csv' | 'xlsx'): void {
+  if (kind === 'csv') {
+    downloadText('user-import-template.csv', buildImportTemplateCsv(), 'text/csv;charset=utf-8')
+    return
+  }
+  void import('xlsx').then((xlsx) => {
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ['name', 'email', 'roleId', 'department'],
+      ['林岚', 'linlan@example.com', 'user', '装配车间'],
+    ])
+    const book = xlsx.utils.book_new()
+    xlsx.utils.book_append_sheet(book, sheet, 'users')
+    xlsx.writeFile(book, 'user-import-template.xlsx')
+  }).catch(() => {
+    downloadText('user-import-template.csv', buildImportTemplateCsv(), 'text/csv;charset=utf-8')
+    setStatus('Excel 模板暂不可用，已改为下载 CSV', 'error')
+  })
+}
+
+async function onImportFile(event: Event): Promise<void> {
+  const input = event.target
+  if (!(input instanceof HTMLInputElement) || !input.files?.[0]) return
+  const file = input.files[0]
+  const generation = importInputGeneration.value + 1
+  importInputGeneration.value = generation
+  batchCreatePreview.value = null
+  importPreview.value = []
+  let rows: Array<Record<string, string>>
+  try {
+    rows = await rowsFromUpload(file)
+  } catch (error) {
+    if (generation !== importInputGeneration.value) return
+    importPreview.value = []
+    input.value = ''
+    const message = error instanceof Error && error.message.trim() ? error.message : '读取文件失败'
+    setStatus(message, 'error')
+    return
+  }
+  if (generation !== importInputGeneration.value) return
+  const limitMessage = describeImportLimitExceeded(rows.length)
+  storeBatchReport(null, 'other')
+  input.value = ''
+  if (limitMessage) {
+    importPreview.value = []
+    setStatus(limitMessage, 'error')
+    return
+  }
+  importPreview.value = validateImportRows(rows, knownRoleIds.value)
+}
+
+async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise<void> {
+  const limitMessage = describeImportLimitExceeded(items.length)
+  if (limitMessage) {
+    setStatus(limitMessage, 'error')
+    return
+  }
+  bulkBusy.value = true
+  try {
+    const response = await apiFetch('/api/admin/users/batch/create', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    })
+    const report = await readBatchPayload(response)
+    storeBatchReport(report, 'invite')
+    await loadUsers()
+    setStatus(`批量邀请完成：成功 ${report.successCount}，失败 ${report.failureCount}`)
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '批量邀请失败', 'error')
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+function importCreateItems(): Array<Record<string, unknown>> {
+  return importPreview.value.filter((row) => row.ok).map((row) => ({
+    name: row.name || undefined,
+    email: row.email,
+    roleId: row.roleId || undefined,
+    department: row.department || undefined,
+  }))
+}
+
+function pasteCreateItems(): Array<Record<string, unknown>> {
+  return pastedEmailList.value.map((email) => ({
+    email,
+    roleId: pasteRoleId.value || undefined,
+  }))
+}
+
+function batchCreateLiveFingerprint(): string {
+  return JSON.stringify({
+    generation: importInputGeneration.value,
+    importRows: importPreview.value.map((row) => ({
+      index: row.index,
+      email: row.email,
+      name: row.name,
+      roleId: row.roleId,
+      department: row.department,
+      ok: row.ok,
+    })),
+    pastedEmails: pasteEmails.value,
+    pasteRoleId: pasteRoleId.value,
+    roles: roleCatalogFingerprint(),
+    capability: namespaceAdmissionCapability.value,
+  })
+}
+
+function describeBatchCreateTarget(item: Record<string, unknown>): BatchCreateTarget {
+  const roleId = typeof item.roleId === 'string' ? item.roleId : ''
+  const role = roleId ? catalogRole(roleId) : undefined
+  const fact = roleId ? membershipPermissionFact(roleId) : { known: true, codes: [] }
+  return {
+    email: typeof item.email === 'string' ? item.email : '',
+    name: typeof item.name === 'string' ? item.name : '',
+    roleId,
+    roleName: role?.name || (roleId || '普通成员'),
+    permissionCodes: fact.codes,
+    permissionsKnown: fact.known,
+    holdsPlatformAdmin: roleId === 'admin',
+  }
+}
+
+function refuseBatchCreateUntilCapabilityReady(): boolean {
+  if (namespaceAdmissionCapability.value === 'ready') return false
+  if (namespaceAdmissionCapability.value === 'unavailable') {
+    setStatus(EXPLICIT_ADMISSION_CREATE_UNAVAILABLE, 'error')
+  }
+  return true
+}
+
+function openBatchCreatePreview(source: 'import' | 'paste'): void {
+  if (bulkBusy.value || refuseBatchCreateUntilCapabilityReady()) return
+  const items = source === 'import' ? importCreateItems() : pasteCreateItems()
+  if (items.length === 0) return
+  const limitMessage = describeImportLimitExceeded(items.length)
+  if (limitMessage) {
+    setStatus(limitMessage, 'error')
+    return
+  }
+  batchCreatePreview.value = {
+    source,
+    items,
+    targets: items.map((item) => describeBatchCreateTarget(item)),
+    fingerprint: batchCreateLiveFingerprint(),
+  }
+}
+
+function cancelBatchCreatePreview(): void {
+  batchCreatePreview.value = null
+}
+
+function submitImport(): void {
+  openBatchCreatePreview('import')
+}
+
+function submitPastedEmails(): void {
+  openBatchCreatePreview('paste')
+}
+
+async function submitBatchCreatePreview(): Promise<void> {
+  const preview = batchCreatePreview.value
+  if (!preview || bulkBusy.value) return
+  if (refuseBatchCreateUntilCapabilityReady() || preview.fingerprint !== batchCreateLiveFingerprint()) {
+    batchCreatePreview.value = null
+    return
+  }
+  const items = preview.items
+  batchCreatePreview.value = null
+  await submitBatchCreate(items)
+}
+
+function downloadFailedRows(): void {
+  const failed = (batchReport.value?.results || []).filter((item) => item.ok !== true)
+  const lines = [
+    sanitizeCsvRow(['email', 'code', 'message']),
+    ...failed.map((item) => sanitizeCsvRow([item.email, item.code, item.message])),
+  ]
+  downloadText('user-import-failed.csv', `${lines.join('\n')}\n`, 'text/csv;charset=utf-8')
+}
+
+async function copyAndClearBatchPasswords(): Promise<void> {
+  const lines = batchTemporaryPasswords.value.map((item) => `${item.email}\t${item.temporaryPassword}`)
+  if (lines.length === 0) return
+  const copied = await copyText(lines.join('\n'))
+  if (!copied) {
+    setStatus('复制失败，临时密码仍显示在页面上', 'error')
+    return
+  }
+  if (batchReport.value) {
+    batchReport.value = {
+      ...batchReport.value,
+      results: batchReport.value.results.map((item) => {
+        const next = { ...item }
+        delete next.temporaryPassword
+        return next
+      }),
+    }
+  }
+  setStatus('临时密码已复制，并从页面上清除')
+}
+
+async function submitBulkConfirm(): Promise<void> {
+  const kind = bulkConfirm.value
+  bulkConfirm.value = null
+  if (!kind || kind === 'role' || kind === 'namespace' || selectedUserIds.value.length === 0) return
+  bulkBusy.value = true
+  try {
+    if (kind === 'enable' || kind === 'disable') {
+      const response = await apiFetch('/api/admin/users/batch/disable', {
+        method: 'POST',
+        body: JSON.stringify({ userIds: selectedUserIds.value, isActive: kind === 'enable' }),
+      })
+      storeBatchReport(await readBatchPayload(response), 'other')
+    } else {
+      const items = selectedUsers.value.map((user) => ({
+        userId: user.id,
+        email: user.email,
+        department: bulkDepartment.value,
+      }))
+      await postUserBatchUpdate(items, undefined, { manageBusy: false })
+      return
+    }
+    await loadUsers()
+    const completion = describeBatchCompletion('批量操作完成', batchReport.value)
+    setStatus(completion, completion.includes(LAST_PLATFORM_ADMIN_MESSAGE) ? 'error' : 'info')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : '批量操作失败', 'error')
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function exportUsersForUpdate(): Promise<void> {
+  const source = selectedUserIds.value.length > 0 ? selectedUsers.value : await collectFilteredUsers()
+  downloadText('user-update.csv', buildUpdateExportCsv(source), 'text/csv;charset=utf-8')
+  setStatus(`已导出 ${source.length} 名用户，可修改后重新导入`)
+}
+
+function roleCatalogFingerprint(): string {
+  return JSON.stringify(roleCatalog.value.map((role) => ({
+    id: role.id,
+    permissions: Object.prototype.hasOwnProperty.call(role, 'permissions') ? role.permissions : null,
+    admissionNamespaces: Object.prototype.hasOwnProperty.call(role, 'admissionNamespaces') ? role.admissionNamespaces : null,
+  })))
+}
+
+function reimportRoleFingerprint(): string {
+  return JSON.stringify({
+    generation: reimportInputGeneration.value,
+    items: reimportItems(),
+    roles: roleCatalogFingerprint(),
+  })
+}
+
+async function onReimportFile(event: Event): Promise<void> {
+  const input = event.target
+  if (!(input instanceof HTMLInputElement) || !input.files?.[0]) return
+  const file = input.files[0]
+  input.value = ''
+  reimportInputGeneration.value += 1
+  const generation = reimportInputGeneration.value
+  reimportPreview.value = []
+  reimportReady.value = false
+  reimportReceipt.value = null
+  if (roleReplacementPreview.value?.source === 'reimport') cancelRoleReplacement()
+  let rows: Array<Record<string, string>>
+  try {
+    rows = await rowsFromUpload(file)
+  } catch {
+    if (generation !== reimportInputGeneration.value) return
+    setReimportStatus('读取文件失败', 'error')
+    return
+  }
+  if (generation !== reimportInputGeneration.value) return
+  const limitMessage = describeImportLimitExceeded(rows.length)
+  if (limitMessage) {
+    reimportPreview.value = []
+    setReimportStatus(limitMessage, 'error')
+    return
+  }
+  reimportPreview.value = previewUpdateRows(rows, users.value, knownRoleIds.value)
+}
+
+function reimportItems(): Array<Record<string, unknown>> {
+  return reimportPreview.value.filter((row) => row.ok && (row.userId || row.email)).map((row) => ({
+    userId: row.userId || undefined,
+    email: row.email || undefined,
+    name: row.name || undefined,
+    roleId: row.roleId || undefined,
+    department: row.department,
+    isActive: row.isActive === 'true' ? true : row.isActive === 'false' ? false : undefined,
+  }))
+}
+
+function describeBatchCompletion(
+  prefix: string,
+  report: { successCount: number; failureCount: number; results: Array<Record<string, unknown>> } | null,
+): string {
+  const successCount = report?.successCount || 0
+  const failureCount = report?.failureCount || 0
+  const lastAdmin = (report?.results || []).some((item) => item.code === 'LAST_PLATFORM_ADMIN')
+  const base = `${prefix}：成功 ${successCount}，失败 ${failureCount}`
+  return lastAdmin ? `${base}。${LAST_PLATFORM_ADMIN_MESSAGE}` : base
+}
+
+async function postUserBatchUpdate(
+  items: Array<Record<string, unknown>>,
+  dryRun: boolean | undefined,
+  options: { manageBusy?: boolean; reimport?: boolean } = {},
+): Promise<void> {
+  const limitMessage = describeImportLimitExceeded(items.length)
+  if (limitMessage) {
+    if (options.reimport) setReimportStatus(limitMessage, 'error')
+    else setStatus(limitMessage, 'error')
+    return
+  }
+  const reimportGeneration = options.reimport ? reimportInputGeneration.value : 0
+  const manageBusy = options.manageBusy !== false
+  if (manageBusy) bulkBusy.value = true
+  if (options.reimport && dryRun !== true) setReimportStatus('正在提交确认更新…')
+  try {
+    const response = await apiFetch('/api/admin/users/batch/update', {
+      method: 'POST',
+      body: JSON.stringify(dryRun === undefined ? { items } : { items, dryRun }),
+    })
+    const payload = await readJson(response)
+    if (options.reimport && dryRun === true && reimportGeneration !== reimportInputGeneration.value) return
+    if (readErrorCode(payload) === 'LAST_PLATFORM_ADMIN') {
+      let report: StoredBatchReport | null = null
+      try {
+        report = batchReportFromPayload(payload, response.ok)
+      } catch {
+        report = null
+      }
+      if (options.reimport && reimportGeneration !== reimportInputGeneration.value) {
+        await loadUsers()
+        setStatus(`上一份文件的确认写入：${LAST_PLATFORM_ADMIN_MESSAGE}`, 'error')
+      } else if (options.reimport) {
+        reimportReceipt.value = report
+          ? describeReimportReceipt(dryRun === true ? 'preview' : 'confirmed', (payload.error as { details?: unknown } | undefined)?.details, items.length)
+          : null
+        setReimportStatus(LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+      } else {
+        storeBatchReport(report, 'other')
+        setStatus(LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+      }
+      return
+    }
+    const report = batchReportFromPayload(payload, response.ok)
+    if (options.reimport) {
+      if (dryRun !== true) {
+        await loadUsers()
+        if (reimportGeneration === reimportInputGeneration.value) reimportOpen.value = false
+      }
+      const currentReimport = reimportGeneration === reimportInputGeneration.value
+      if (currentReimport) reimportReady.value = dryRun === true && (report.failureCount === 0 || report.successCount > 0)
+      const receipt = describeReimportReceipt(dryRun === true ? 'preview' : 'confirmed', payload.data, items.length)
+      if (currentReimport) reimportReceipt.value = dryRun === true ? receipt : null
+      const lastAdmin = report.results.some((item) => item?.code === 'LAST_PLATFORM_ADMIN')
+      const classified = receipt.trustworthy || !receipt.totalsKnown
+        ? receipt.text : `更新完成：成功 ${report.successCount}，失败 ${report.failureCount}`
+      const completion = dryRun === true ? '已生成差异预览，确认后才会写入'
+        : lastAdmin ? `${classified}。${LAST_PLATFORM_ADMIN_MESSAGE}` : classified
+      const tone = completion.includes(LAST_PLATFORM_ADMIN_MESSAGE) ? 'error' : 'info'
+      if (currentReimport) setReimportStatus(completion, tone)
+      else setStatus(`上一份文件的确认写入：${completion}`, tone)
+      return
+    }
+    storeBatchReport(report, 'other')
+    await loadUsers()
+    const completion = describeBatchCompletion('批量操作完成', report)
+    setStatus(completion, completion.includes(LAST_PLATFORM_ADMIN_MESSAGE) ? 'error' : 'info')
+  } catch (error) {
+    if (options.reimport && dryRun === true && reimportGeneration !== reimportInputGeneration.value) return
+    const message = error instanceof Error ? error.message : (options.reimport ? '导入更新失败' : '批量操作失败')
+    if (options.reimport && reimportGeneration !== reimportInputGeneration.value) {
+      setStatus(`上一份文件的确认写入失败：${message}`, 'error')
+    } else if (options.reimport) setReimportStatus(message, 'error')
+    else setStatus(message, 'error')
+  } finally {
+    if (manageBusy) bulkBusy.value = false
+  }
+}
+
+async function submitReimport(dryRun: boolean): Promise<void> {
+  await postUserBatchUpdate(reimportItems(), dryRun, { reimport: true })
+}
+
+async function requestReimportWrite(): Promise<void> {
+  const items = reimportItems()
+  if (items.some((item) => typeof item.roleId === 'string' && item.roleId.trim().length > 0)) {
+    await openRoleReplacementPreview('reimport', items, '')
+    return
+  }
+  await submitReimport(false)
+}
+
+async function submitHardDelete(): Promise<void> {
+  bulkBusy.value = true
+  try {
+    const response = await apiFetch('/api/admin/users/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({
+        userIds: selectedUserIds.value,
+        mode: 'hard',
+        confirmText: hardDeletePhrase.value,
+      }),
+    })
+    const report = await readBatchPayload(response)
+    storeBatchReport(report, 'other')
+    selectedUserIds.value = []
+    await loadUsers()
+    await refreshRecycleTotal()
+    setStatus(recycleText('moved', { ok: report.successCount, fail: report.failureCount }), report.failureCount > 0 ? 'error' : 'info')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : recycleText('moved', { ok: 0, fail: selectedUserIds.value.length }), 'error')
+  } finally {
+    bulkBusy.value = false
+    hardDeletePhrase.value = ''
+  }
+}
+
+function toggleRecycleSelection(userId: string, event: Event): void {
+  const checked = event.target instanceof HTMLInputElement && event.target.checked
+  recycleSelectedIds.value = checked
+    ? Array.from(new Set([...recycleSelectedIds.value, userId]))
+    : recycleSelectedIds.value.filter((id) => id !== userId)
+}
+
+async function refreshRecycleTotal(): Promise<void> {
+  try {
+    const response = await apiFetch('/api/admin/users/recycle?page=1&pageSize=1')
+    const payload = await readJson(response)
+    const data = payload.data as { total?: number } | undefined
+    if (response.ok && payload.ok === true) recycleTotal.value = Number(data?.total || 0)
+  } catch {
+    // The badge is refreshed on the next recycle-bin visit.
+  }
+}
+
+async function searchRecycleBin(): Promise<void> {
+  recyclePage.value = 1
+  await loadRecycleBin()
+}
+
+async function changeRecyclePage(pageNumber: number): Promise<void> {
+  recyclePage.value = Math.min(recyclePageCount.value, Math.max(1, pageNumber))
+  await loadRecycleBin()
+}
+
+async function fetchRecyclePage(pageNumber: number): Promise<{ items: RecycleBinUser[]; total: number; retentionDays?: number }> {
+  const params = new URLSearchParams()
+  if (recycleSearch.value) params.set('q', recycleSearch.value)
+  params.set('page', String(pageNumber))
+  params.set('pageSize', String(recyclePageSize))
+  const response = await apiFetch(`/api/admin/users/recycle?${params.toString()}`)
+  const payload = await readJson(response)
+  if (!response.ok || payload.ok !== true) {
+    throw new Error(displayedApiError(payload, recycleText('loading')))
+  }
+  const data = payload.data as { items?: RecycleBinUser[]; total?: number; retentionDays?: number } | undefined
+  const items = Array.isArray(data?.items) ? data.items : []
+  return {
+    items,
+    total: Number(data?.total || items.length),
+    retentionDays: data?.retentionDays,
+  }
+}
+
+function applyRecyclePage(loaded: { items: RecycleBinUser[]; total: number; retentionDays?: number }): void {
+  recycleUsers.value = loaded.items
+  recycleTotal.value = loaded.total
+  if (typeof loaded.retentionDays === 'number' && loaded.retentionDays > 0) recycleRetentionDays.value = loaded.retentionDays
+  const visible = new Set(loaded.items.map((user) => user.id))
+  recycleSelectedIds.value = recycleSelectedIds.value.filter((id) => visible.has(id))
+}
+
+async function loadRecycleBin(): Promise<void> {
+  loadingRecycle.value = true
+  try {
+    const loaded = await fetchRecyclePage(recyclePage.value)
+    const pageCount = Math.max(1, Math.ceil(loaded.total / recyclePageSize))
+    if (recyclePage.value > pageCount) {
+      recyclePage.value = pageCount
+      applyRecyclePage(await fetchRecyclePage(recyclePage.value))
+      return
+    }
+    applyRecyclePage(loaded)
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : recycleText('loading'), 'error')
+  } finally {
+    loadingRecycle.value = false
+  }
+}
+
+async function restoreRecycleUsers(userIds = recycleSelectedIds.value): Promise<void> {
+  if (userIds.length === 0) return
+  recycleBusy.value = true
+  try {
+    const response = await apiFetch('/api/admin/users/recycle/restore', {
+      method: 'POST',
+      body: JSON.stringify({ userIds }),
+    })
+    const report = await readBatchPayload(response)
+    await loadRecycleBin()
+    await loadUsers()
+    setStatus(recycleText('restored', { ok: report.successCount, fail: report.failureCount }), report.failureCount > 0 ? 'error' : 'info')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : recycleText('restored', { ok: 0, fail: userIds.length }), 'error')
+  } finally {
+    recycleBusy.value = false
+  }
+}
+
+async function purgeRecycleUsers(): Promise<void> {
+  if (recycleSelectedIds.value.length === 0 || purgePhrase.value !== recycleText('purgeExact')) return
+  recycleBusy.value = true
+  try {
+    const response = await apiFetch('/api/admin/users/recycle/purge', {
+      method: 'POST',
+      body: JSON.stringify({ userIds: recycleSelectedIds.value, confirmText: purgePhrase.value }),
+    })
+    const report = await readBatchPayload(response)
+    purgePhrase.value = ''
+    await loadRecycleBin()
+    setStatus(recycleText('purged', { ok: report.successCount, fail: report.failureCount }), report.failureCount > 0 ? 'error' : 'info')
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : recycleText('purged', { ok: 0, fail: recycleSelectedIds.value.length }), 'error')
+  } finally {
+    recycleBusy.value = false
+  }
+}
+
+watch(search, () => {
+  clearSelectionForCriteriaChange()
+  if (page.value !== 1) page.value = 1
+})
+
+watch([userListFilter, roleFilter, accountStatusFilter, admissionFilterNamespace, admissionFilterStatus], () => {
+  clearSelectionForCriteriaChange()
+  if (page.value !== 1) page.value = 1
+  else void loadUsers()
+})
+
+watch([sortKey, sortDir], () => {
+  if (page.value !== 1) page.value = 1
+  else void loadUsers()
+})
+
+watch(page, () => {
+  void loadUsers()
+})
+
+watch(surface, (value) => {
+  if (value === 'recycle') void loadRecycleBin()
+})
+
+watch([selectedUserIds, bulkRoleId], () => {
+  const preview = roleReplacementPreview.value
+  const pendingBulk = bulkConfirm.value === 'role' || preview?.source === 'bulk-role'
+  if (!pendingBulk) return
+  const expected = preview?.source === 'bulk-role'
+    ? `${preview.capturedRoleId}\n${preview.capturedUserIds.join('\n')}`
+    : bulkRoleFreezeKey
+  if (`${bulkRoleId.value.trim()}\n${selectedUserIds.value.join('\n')}` === expected) return
+  cancelRoleReplacement()
+  if (bulkConfirm.value === 'role') bulkConfirm.value = null
+})
+
+watch([selectedUserIds, selectedNamespace], () => {
+  if (bulkConfirm.value !== 'namespace' && !bulkAdmissionPreview.value) return
+  const preview = bulkAdmissionPreview.value
+  if (!preview || preview.fingerprint !== bulkAdmissionLiveFingerprint()) {
+    bulkAdmissionPreview.value = null
+    if (bulkConfirm.value === 'namespace') bulkConfirm.value = null
+  }
+})
+
+watch([reimportPreview, roleCatalog, reimportInputGeneration], () => {
+  const preview = roleReplacementPreview.value
+  if (preview?.source !== 'reimport') return
+  if (preview.fingerprint === reimportRoleFingerprint()) return
+  cancelRoleReplacement()
+}, { deep: true })
+
+watch(
+  [importPreview, importInputGeneration, pasteEmails, pasteRoleId, roleCatalog, namespaceAdmissionCapability],
+  () => {
+    const preview = batchCreatePreview.value
+    if (!preview || preview.fingerprint === batchCreateLiveFingerprint()) return
+    batchCreatePreview.value = null
+  },
+  { deep: true },
+)
+
+watch(selectedRoleId, (roleId, previous) => {
+  if (roleId === previous) return
+  roleAssignAdmissionNamespaces.value = []
+  if (authorizationPanelHeld.value || authorizationDetached.value) return
+  const draft = authorizationDraft.value
+  if (!draft || draft.kind !== 'assign-role' || draft.targetUserId !== selectedUserId.value) return
+  if (!roleId.trim()) {
+    clearAuthorization()
+    return
+  }
+  requestRoleMembership('assign', roleId)
+})
+
+watch(selectedUserId, (userId, previous) => {
+  if (userId !== previous) clearAuthorizationFaultBinding()
+  if (previous && userId !== previous) {
+    if (authorizationPanelHeld.value) markAuthorizationDetached('member')
+    resetMemberScopedState()
+  }
+  authorizationOperation.syncContext()
+  presentRecoveredAuthorization()
+}, { flush: 'sync' })
+
+watch(() => authorizationOperation.phase.value, () => {
+  presentRecoveredAuthorization()
+})
+
+watch(() => authorizationOperation.receipt.value, (receipt) => {
+  if (!receipt || selectedUserId.value !== receipt.targetUserId) return
+  if (!memberPageCanVerifyAction(receipt.action)) foreignAuthorizationReceipt.value = true
+})
+
+watch(
+  [selectedUserId, selectedRoleId, createForm, createAdmissionNamespaces, employeeAttendanceEnabled, inviteGrantPreset, roleCatalog, access, namespaceAdmissionCapability],
+  () => {
+    const draft = authorizationDraft.value
+    if (!draft || authorizationBusy.value || authorizationPanelHeld.value || authorizationDetached.value) return
+    if (draft.kind === 'create-user' && namespaceAdmissionCapability.value !== 'ready') {
+      clearAuthorization()
+      return
+    }
+    if (draft.kind !== 'create-user' && draft.targetUserId === selectedUserId.value) {
+      const phase = authorizationOperation.phase.value
+      if (phase === 'validation_failed' || phase === 'previewing') return
+    }
+    if (!adminAuthorizationStillCurrent(draft, liveAuthorizationFingerprint())) clearAuthorization()
+  },
+  { deep: true },
+)
+
+function onUserAdminKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  if (authorizationDraft.value) return
+  if (inviteOpen.value) {
+    closeInvite()
+    return
+  }
+  if (detailOpen.value) closeUserDetail()
 }
 
 const stopUserLocationSync = subscribeToLocationChanges(() => {
@@ -2859,16 +6486,37 @@ const stopUserLocationSync = subscribeToLocationChanges(() => {
   void handleUserNavigationChange()
 })
 
+const stopInviteSession = onAuthSessionSwitch(syncInviteSession)
 onMounted(async () => {
-  await Promise.all([loadRoles(), loadUsers(), loadAccessPresets(), loadInviteRecords(), loadAttendanceOnboardingOptions()])
+  window.addEventListener('keydown', onUserAdminKeydown)
+  window.addEventListener('focus', onAuthorizationIdentitySignal)
+  window.addEventListener('storage', onAuthorizationIdentitySignal)
+  await Promise.all([loadRoles(), loadUsers(), loadAccessPresets(), loadInviteRecords(), loadAttendanceOnboardingOptions(inviteSession), loadAttendanceOrgOptions(inviteSession)])
 })
 
 onUnmounted(() => {
+  inviteDisposed = true
+  activeCreate.value?.readbacks.abort()
+  stopInviteSession()
+  window.removeEventListener('keydown', onUserAdminKeydown)
+  window.removeEventListener('focus', onAuthorizationIdentitySignal)
+  window.removeEventListener('storage', onAuthorizationIdentitySignal)
   stopUserLocationSync()
 })
 </script>
 
 <style scoped>
+.user-admin__org-field {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.user-admin__org-field .user-admin__select {
+  flex: 1;
+  min-width: 0;
+}
+
 .user-admin {
   display: grid;
   gap: 16px;
@@ -2957,6 +6605,32 @@ onUnmounted(() => {
   color: #dc2626;
 }
 
+.user-admin__org-context {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.user-admin__org-label {
+  align-self: center;
+  font-size: 13px;
+}
+
+.user-admin__confirm {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.user-admin__confirm ol {
+  margin: 0;
+  padding-left: 20px;
+}
+
 .user-admin__block-error {
   margin: 8px 0 0;
   padding: 8px 12px;
@@ -3004,9 +6678,17 @@ onUnmounted(() => {
 
 .user-admin__layout {
   display: grid;
-  grid-template-columns: 320px 1fr;
+  /* Single full-width track (customer field report 2026-10-21, updated with the member-table
+     redesign): a plain `1fr` is minmax(auto, 1fr) and grows to min-content, so one long
+     unbreakable identifier could widen the page. The detail editor is an overlay drawer, not a
+     second column, so it cannot be pushed off or drawn over the table. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
-  min-height: 520px;
+  min-height: 0;
+}
+
+.user-admin__layout > * {
+  min-width: 0;
 }
 
 .user-admin__panel--create {
@@ -3041,6 +6723,13 @@ onUnmounted(() => {
   border-radius: 12px;
   padding: 16px;
   display: grid;
+  /* Explicit single track capped at the card width (customer field report 2026-10-21). The implicit
+     track was `auto`, which grows to the widest child's min-content (e.g. a long unbreakable account
+     identifier in a user row): every block in the left card was then laid out wider than the card,
+     the export buttons were clipped at its edge and the bulk-action buttons were drawn over the
+     right panel. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
   align-content: start;
 }
@@ -3059,15 +6748,62 @@ onUnmounted(() => {
 
 .user-admin__section-head--workbench {
   margin-top: 4px;
+  /* In the 320px left card the export buttons do not fit beside the heading: wrap them onto their
+     own line instead of squeezing the heading into a one-word-per-line column. */
+  flex-wrap: wrap;
+}
+
+.user-admin__section-head--workbench > * {
+  min-width: 0;
+}
+
+/* Long button labels wrap inside the card instead of overflowing it. */
+.user-admin__role-actions > .user-admin__button {
+  max-width: 100%;
+  height: auto;
+  min-height: 38px;
+  white-space: normal;
+}
+
+/* Account identifiers (e.g. directory-synced ids) are one unbreakable token; let them break. */
+.user-admin__user-body > strong,
+.user-admin__user-body > span,
+.user-admin__detail-head h2,
+.user-admin__detail-head p {
+  overflow-wrap: anywhere;
+}
+
+/* The missing-OpenID hint carries the whole corpId (one unbreakable token): full row, may break. */
+.user-admin__user > .user-admin__hint {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 2px 0 0;
+  padding-top: 6px;
+  border-top: 1px dashed var(--ms-border-light);
+  overflow-wrap: anywhere;
 }
 
 .user-admin__panel--detail {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 30;
+  width: min(640px, 100%);
+  height: 100%;
+  max-height: 100vh;
+  margin: 0;
+  overflow: auto;
+  border-radius: 0;
+  transform: translateX(105%);
+  visibility: hidden;
   gap: 16px;
 }
 
 .user-admin__summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   gap: 8px;
 }
 
@@ -3167,15 +6903,21 @@ onUnmounted(() => {
 }
 
 .user-admin__user {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 2.4fr) minmax(0, 0.7fr) minmax(0, 1.5fr) minmax(88px, 0.8fr) 64px;
+  /* The missing-OpenID governance hint (a <p> after the user-body button) takes its own line instead
+     of squeezing the button and running past the card. */
+  flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
   text-align: left;
   width: 100%;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #fff;
-  padding: 12px;
+  /* width: 100% plus padding/border must still fit the card. */
+  box-sizing: border-box;
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-card);
+  padding: 10px 12px;
 }
 
 .user-admin__user--active {
@@ -3194,15 +6936,17 @@ onUnmounted(() => {
 }
 
 .user-admin__user-body {
-  flex: 1;
+  grid-column: 2 / 6;
   display: grid;
-  gap: 4px;
+  grid-template-columns: subgrid;
+  align-items: center;
   text-align: left;
   border: 0;
   padding: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
+  min-width: 0;
 }
 
 .user-admin__meta {
@@ -3294,11 +7038,14 @@ onUnmounted(() => {
 .user-admin__chip {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   border-radius: 999px;
   background: #f3f4f6;
   color: #111827;
   padding: 4px 10px;
   font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .user-admin__toggle {
@@ -3352,6 +7099,314 @@ onUnmounted(() => {
 
 .user-admin__role-card p {
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.user-admin__code {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.user-admin__panel--detail-open {
+  transform: translateX(0);
+  visibility: visible;
+}
+
+.user-admin__detail-close,
+.user-admin__panel--detail .user-admin__section-head > .user-admin__button,
+.user-admin__panel--detail .user-admin__role-actions > .user-admin__button {
+  flex: none;
+  width: auto;
+  white-space: nowrap;
+}
+
+.user-admin__invite-list {
+  display: grid;
+  gap: var(--ms-space-3);
+}
+
+.user-admin__invite-list .user-admin__role-card {
+  width: min(520px, 100%);
+}
+
+.user-admin__drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  border: 0;
+  background: color-mix(in srgb, var(--ms-text-1) 28%, transparent);
+}
+
+.user-admin__modal {
+  display: none;
+}
+
+.user-admin__modal--open {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: var(--ms-space-5);
+}
+
+.user-admin__modal-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--ms-text-1) 35%, transparent);
+}
+
+.user-admin__modal--open .user-admin__panel--create {
+  position: relative;
+  z-index: 1;
+  width: min(960px, 100%);
+  max-height: min(860px, calc(100vh - 48px));
+  overflow: auto;
+}
+
+.user-admin__note-label {
+  display: grid;
+  gap: 6px;
+  color: var(--ms-text-2);
+  font-size: 13px;
+}
+
+.user-admin__file {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.user-admin__file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.user-admin__preview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--ms-border-light);
+  color: var(--ms-text-2);
+  font-size: 13px;
+}
+
+.user-admin__preview-row--head {
+  color: var(--ms-text-3);
+  font-weight: 600;
+}
+
+.user-admin__danger {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ms-border-light);
+}
+
+.user-admin__danger summary {
+  color: var(--ms-color-danger);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.user-admin__note {
+  width: 100%;
+  min-height: 72px;
+  height: auto;
+  padding: 8px 12px;
+}
+
+.user-admin__tabs {
+  display: flex;
+  gap: var(--ms-space-1);
+  border-bottom: 1px solid var(--ms-border-light);
+}
+
+.user-admin__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ms-text-2);
+  font-weight: 600;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.user-admin__tab--active {
+  color: var(--ms-text-1);
+  border-bottom-color: var(--ms-color-primary);
+}
+
+.user-admin__tab-count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--el-color-primary-light-9);
+  color: var(--ms-color-primary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.user-admin__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ms-space-2);
+}
+
+.user-admin__toolbar .user-admin__search {
+  flex: 1 1 280px;
+}
+
+.user-admin__toolbar .user-admin__select {
+  min-width: 140px;
+}
+
+.user-admin__governance {
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-lg);
+  padding: 8px 12px;
+  background: var(--ms-bg-card);
+}
+
+.user-admin__governance summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ms-text-1);
+}
+
+.user-admin__bulkbar--idle {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.user-admin__table-head {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 2.4fr) minmax(0, 0.7fr) minmax(0, 1.5fr) minmax(88px, 0.8fr) 64px;
+  gap: 10px;
+  padding: 0 12px 8px;
+  color: var(--ms-text-3);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.user-admin__table-head button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.user-admin__identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.user-admin__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--el-color-primary-light-9);
+  color: var(--ms-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.user-admin__identity-text {
+  display: grid;
+  min-width: 0;
+}
+
+.user-admin__identity-text span {
+  color: var(--ms-text-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.user-admin__user-select span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+.user-admin__row-menu {
+  position: relative;
+  justify-self: end;
+}
+
+.user-admin__row-menu > button,
+.user-admin__row-menu-panel button {
+  border: 1px solid var(--ms-border);
+  background: var(--ms-bg-card);
+  border-radius: var(--ms-radius-sm);
+  height: 32px;
+  padding: 0 8px;
+  cursor: pointer;
+  color: var(--ms-text-1);
+}
+
+.user-admin__row-menu-panel {
+  position: absolute;
+  right: 0;
+  top: 36px;
+  z-index: 5;
+  min-width: 96px;
+  padding: 4px;
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-card);
+}
+
+.user-admin__row-menu-panel button {
+  width: 100%;
+  border: 0;
+  text-align: left;
+}
+
+.user-admin__pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--ms-space-2);
+  color: var(--ms-text-2);
+  font-size: 13px;
+}
+
+.user-admin__section--danger {
+  margin-top: var(--ms-space-2);
+  padding-top: var(--ms-space-3);
+  border-top: 1px solid var(--ms-border-light);
+}
+
+.user-admin {
+  background: var(--ms-bg-page);
 }
 
 @media (max-width: 960px) {
@@ -3369,6 +7424,29 @@ onUnmounted(() => {
 
   .user-admin__actions {
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 480px) {
+  .user-admin__header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .user-admin__actions {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .user-admin__actions > .user-admin__link,
+  .user-admin__actions > .user-admin__button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
 }
 </style>

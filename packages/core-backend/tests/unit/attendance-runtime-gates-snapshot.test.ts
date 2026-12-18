@@ -120,14 +120,14 @@ describe('buildAttendanceRuntimeGateSnapshot', () => {
       expect(snapshot.annualLeaveAccrualScheduled.closedGates, JSON.stringify(value)).toContain('scheduler')
       // production readers (side-effect free on the closed side): AttendanceScheduler.ts:311 and :400
       expect(startAttendanceScheduler({ jobs: [] }), JSON.stringify(value)).toBeNull()
-      expect(resolveAttendanceNotificationDeliveryJob(), JSON.stringify(value)).toBeNull()
+      expect(resolveAttendanceNotificationDeliveryJob(false), JSON.stringify(value)).toBeNull()
     }
     process.env.ATTENDANCE_SCHEDULER_ENABLED = 'true'
     process.env.ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED = 'true'
     const snapshot = helpers.buildAttendanceRuntimeGateSnapshot()
     expect(snapshot.reportDigest.closedGates).toEqual(['digestProducer'])
     expect(snapshot.annualLeaveAccrualScheduled.closedGates).toEqual(['accrualTrigger'])
-    expect(resolveAttendanceNotificationDeliveryJob()?.name).toBe('attendance-notification-delivery')
+    expect(resolveAttendanceNotificationDeliveryJob(false)?.name).toBe('attendance-notification-delivery')
   })
 
   it('is values-free: symbolic ids and booleans only - no env variable name, no value, nothing org- or channel-specific', () => {
@@ -210,6 +210,13 @@ async function createHarness() {
   const db = {
     query: vi.fn(async (sql: string, params: unknown[] = []) => {
       const text = String(sql)
+      if (text.includes('AS allowed') && text.includes('FROM users u JOIN user_orgs')) {
+        return [{ allowed: grants.get(String(params[0]))?.includes('attendance:admin') === true }]
+      }
+      if (text.includes('SELECT u.id FROM users u JOIN user_orgs')) {
+        return params[1] === ADMIN.orgId && grants.has(String(params[0])) ? [{ id: params[0] }] : []
+      }
+      if (text.includes('pg_advisory_xact_lock')) return []
       const rbac = rbacRows(text, params, grants)
       if (rbac !== null) return rbac
       if (text.includes('SELECT value FROM system_configs')) {

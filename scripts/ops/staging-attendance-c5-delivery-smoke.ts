@@ -14,6 +14,7 @@ import type {
   AttendanceNotificationDeliveryQuery,
 } from '../../packages/core-backend/src/services/AttendanceNotificationDeliveryWorker.ts'
 
+type MembershipModule = typeof import('../../packages/core-backend/src/attendance/notification-membership.ts')
 type DeliveryWorkerModule = typeof import('../../packages/core-backend/src/services/AttendanceNotificationDeliveryWorker.ts')
 type UnscheduledReminderModule = typeof import('../../packages/core-backend/src/services/UnscheduledReminderService.ts')
 type CompTimeExpiryReminderModule = typeof import('../../packages/core-backend/src/services/CompTimeExpiryReminderService.ts')
@@ -65,6 +66,9 @@ const {
 } = await loadBackendModule<DeliveryWorkerModule>('../../packages/core-backend/src/services/AttendanceNotificationDeliveryWorker.ts')
 const { UnscheduledReminderService } = await loadBackendModule<UnscheduledReminderModule>('../../packages/core-backend/src/services/UnscheduledReminderService.ts')
 const { CompTimeExpiryReminderService } = await loadBackendModule<CompTimeExpiryReminderModule>('../../packages/core-backend/src/services/CompTimeExpiryReminderService.ts')
+
+const { readAttendanceSessionOrgEnforceFlagV1 } = await loadBackendModule<MembershipModule>('../../packages/core-backend/src/attendance/notification-membership.ts')
+const enforceSessionOrg = readAttendanceSessionOrgEnforceFlagV1()
 
 const USERS = {
   subject: `${STAMP}-subject`,
@@ -215,6 +219,13 @@ async function seedUsersAndGroup(): Promise<void> {
       [userId, `${userId}@example.test`, userId],
     )
   }
+  if (enforceSessionOrg) {
+    await pool.query(
+      `INSERT INTO user_orgs (user_id, org_id, is_active)
+       SELECT member_id, $1, true FROM unnest($2::text[]) AS member_id`,
+      [ORG_ID, ALL_USERS],
+    )
+  }
   await pool.query(
     `INSERT INTO attendance_groups (id, org_id, name, attendance_type)
      VALUES ($1,$2,$3,'scheduled_shift')`,
@@ -318,7 +329,7 @@ async function seedCompTimeBalance(): Promise<string> {
 }
 
 async function produceUnscheduledDeliveries(): Promise<{ targetDate: string; dispatchId: string }> {
-  const svc = new UnscheduledReminderService({ query, now: () => RUN_NOW, lookaheadDays: UNSCHEDULED_LOOKAHEAD_DAYS })
+  const svc = new UnscheduledReminderService({ enforceSessionOrg, query, now: () => RUN_NOW, lookaheadDays: UNSCHEDULED_LOOKAHEAD_DAYS })
   const targetDate = svc.computeTargetDate()
   const candidates = await svc.scanCandidates(targetDate)
   const outside = candidates.filter(candidate => candidate.orgId !== ORG_ID)
@@ -340,7 +351,7 @@ async function produceUnscheduledDeliveries(): Promise<{ targetDate: string; dis
 
 async function produceCompTimeExpiryDeliveries(): Promise<{ expiresAt: string }> {
   const expiresAt = await seedCompTimeBalance()
-  const svc = new CompTimeExpiryReminderService({ query, now: () => RUN_NOW, lookaheadDays: EXPIRY_LOOKAHEAD_DAYS })
+  const svc = new CompTimeExpiryReminderService({ enforceSessionOrg, query, now: () => RUN_NOW, lookaheadDays: EXPIRY_LOOKAHEAD_DAYS })
   const candidates = await svc.scanCandidates()
   const outside = candidates.filter(candidate => candidate.orgId !== ORG_ID)
   if (outside.length > 0) {
@@ -385,6 +396,7 @@ async function runDeliveryWorker(label: string, mode: ChannelMode | 'fake-retry'
     ? new DingTalkAttendanceDeliveryChannel({ query })
     : new DeterministicFakeAttendanceDeliveryChannel()
   const worker = new AttendanceNotificationDeliveryWorker({
+    enforceSessionOrg,
     query,
     channels: [channel],
     batchSize: 50,
@@ -495,6 +507,9 @@ async function cleanup(): Promise<void> {
   }
   if (INTEGRATION_IDS.length > 0) {
     await pool.query('DELETE FROM directory_integrations WHERE id = ANY($1::uuid[])', [INTEGRATION_IDS]).catch(() => undefined)
+  }
+  if (enforceSessionOrg) {
+    await pool.query('DELETE FROM user_orgs WHERE org_id = $1 AND user_id = ANY($2::text[])', [ORG_ID, ALL_USERS]).catch(() => undefined)
   }
   await pool.query('DELETE FROM user_roles WHERE user_id = ANY($1::text[])', [ALL_USERS]).catch(() => undefined)
   await pool.query('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [ALL_USERS]).catch(() => undefined)

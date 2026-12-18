@@ -140,6 +140,18 @@ export const ALLOWLIST: MigrationPrefixAllowlist = {
     'zzzz20261001120000_add_archive_abandoned_object_bindings.ts',
     'zzzz20261001120000_create_approval_form_drafts.ts',
   ],
+  // #6051 roster member source ordinals and #6350 business trips independently
+  // chose this prefix. Both files stay: the runner keys by the full filename.
+  zzzz20261013090000: [
+    'zzzz20261013090000_attendance_roster_member_source_ordinals.ts',
+    'zzzz20261013090000_create_attendance_business_trips.ts',
+  ],
+  // #7217 and the Qian follow-up due date migration shipped independently. These
+  // ALTERs target disjoint tables. Keep both ledger keys to avoid replay on upgrade.
+  zzzz20261213090000: [
+    'zzzz20261213090000_business_assistant_follow_up_due_date.ts',
+    'zzzz20261213090000_multitable_batch_workflow_config.ts',
+  ],
 }
 
 /** Prefixes that two independently-authored, already-approved PRs raced on, where this guard must

@@ -20,9 +20,12 @@
  * Contract notes (the backend lane changes two response shapes in parallel with this slice):
  *  - the summary read carries `entryEnabled: boolean`; an ABSENT field is read as `false`;
  *  - approve / reject / withdraw success bodies are minimal (`{ requestId, roundId, outcome, status }`).
- *    The only field read from any of them is the approver decision's `roundId`, to confirm which round
- *    was decided (see `decideCancelRoundFromApproval`); every caller re-reads the summary (or the
- *    approval detail) after a successful write.
+ *    The only field read from any of them is `roundId`, to confirm which round was decided or withdrawn
+ *    (see `decideCancelRoundOnRequest`, `decideListedCancelRound` and the attendance panel's withdraw);
+ *    every caller re-reads the summary (or the approval detail) after a successful write.
+ *  - every approve / reject / withdraw this client sends names the round on screen (`expectedRoundId`,
+ *    phase D D2): the server refuses it — 409 `INVALID_STATUS_TRANSITION`, nothing written — when that is
+ *    no longer the leave's current round, instead of acting on a round the page never showed.
  */
 import { apiFetch } from '../utils/api'
 import type { StatusDomain } from '../utils/statusDomains'
@@ -55,6 +58,7 @@ export function isCancelRoundWorkflow(value: { workflowKey?: string | null } | n
 export const CANCEL_ROUND_STATUS_KEYS = [
   'cancellation_pending_approval', // V1
   'leave_cancelled', // V2
+  'business_trip_cancelled', // Trip arrangement cancelled; no leave reversal is implied
   'cancellation_rejected', // V3
   'cancellation_withdrawn', // V4
   'cancellation_window_closed', // V5
@@ -326,14 +330,14 @@ const WITHDRAW_CLOSED = {
 
 export const CANCEL_ROUND_ERROR_COPY: Readonly<Record<string, CancelRoundErrorCopyEntry>> = Object.freeze({
   // ① creation-time (P-8 ①)
-  CANCEL_ROUND_DOCUMENT_NOT_APPROVED: { cls: 'creation', zh: '只有已通过的请假才能发起撤销', en: 'Only an approved leave can be cancelled' },
-  CANCEL_ROUND_REQUESTER_ONLY: { cls: 'creation', zh: '只有请假本人可以发起撤销', en: 'Only the person who requested this leave can cancel it' },
-  CANCEL_ROUND_SUITE_FORBIDDEN: { cls: 'creation', zh: '该类型的请假不支持撤销', en: 'This type of leave cannot be cancelled' },
-  CANCEL_ROUND_ALREADY_PENDING: { cls: 'creation', zh: '这条请假已有一个撤销申请在审批中', en: 'This leave already has a cancellation pending approval' },
+  CANCEL_ROUND_DOCUMENT_NOT_APPROVED: { cls: 'creation', zh: '只有已通过的申请才能发起撤销', en: 'Only an approved request can be cancelled' },
+  CANCEL_ROUND_REQUESTER_ONLY: { cls: 'creation', zh: '只有申请人可以发起撤销', en: 'Only the requester can cancel this request' },
+  CANCEL_ROUND_SUITE_FORBIDDEN: { cls: 'creation', zh: '该类型的申请不支持撤销', en: 'This type of request cannot be cancelled' },
+  CANCEL_ROUND_ALREADY_PENDING: { cls: 'creation', zh: '这条申请已有一个撤销申请在审批中', en: 'This request already has a cancellation pending approval' },
   CANCEL_ROUND_NO_ELIGIBLE_APPROVER: { cls: 'creation', ...CANCEL_ROUND_SEAT_CLASS_COPY },
   CANCEL_ROUND_SEAT_INELIGIBLE: { cls: 'creation', ...CANCEL_ROUND_SEAT_CLASS_COPY },
-  CANCEL_ROUND_SUITE_UNKNOWN: { cls: 'creation', zh: '该请假的撤销规则配置有误,请联系管理员', en: 'The cancellation rules for this leave are misconfigured — please contact an administrator' },
-  CANCEL_ROUND_WINDOW_OUT_OF_RANGE: { cls: 'creation', zh: '该请假的撤销规则配置有误,请联系管理员', en: 'The cancellation rules for this leave are misconfigured — please contact an administrator' },
+  CANCEL_ROUND_SUITE_UNKNOWN: { cls: 'creation', zh: '该申请的撤销规则配置有误,请联系管理员', en: 'The cancellation rules for this request are misconfigured — please contact an administrator' },
+  CANCEL_ROUND_WINDOW_OUT_OF_RANGE: { cls: 'creation', zh: '该申请的撤销规则配置有误,请联系管理员', en: 'The cancellation rules for this request are misconfigured — please contact an administrator' },
   CANCEL_ROUND_OUTLET_FORBIDDEN: { cls: 'creation', zh: '撤销申请不支持该操作,请联系管理员', en: 'This action is not available for a cancellation — please contact an administrator' },
   CANCEL_ROUND_CREATE_FAILED: { cls: 'creation', zh: '撤销申请未能创建,请稍后重试', en: 'The cancellation could not be created — please try again later' },
   // ③ retryable, non-terminal (P-8 ③): the round stays pending.
@@ -352,10 +356,11 @@ export const CANCEL_ROUND_ERROR_COPY: Readonly<Record<string, CancelRoundErrorCo
   // Withdraw refusals (engine revoke gate codes, unchanged).
   APPROVAL_REVOKE_WINDOW_CLOSED: { cls: 'withdraw', ...WITHDRAW_CLOSED },
   INVALID_STATUS_TRANSITION: { cls: 'withdraw', ...WITHDRAW_CLOSED },
-  APPROVAL_REVOKE_FORBIDDEN: { cls: 'withdraw', zh: '只有请假本人可以撤回撤销申请', en: 'Only the person who requested this leave can withdraw the cancellation' },
+  APPROVAL_REVOKE_FORBIDDEN: { cls: 'withdraw', zh: '只有申请人可以撤回撤销申请', en: 'Only the requester can withdraw the cancellation' },
   APPROVAL_REVOKE_DISABLED: { cls: 'withdraw', zh: '该撤销申请不允许撤回', en: 'This cancellation cannot be withdrawn' },
   // Entry-level plugin codes that can reach the dialogs.
-  NOT_FOUND: { cls: 'other', zh: '找不到这条请假或撤销申请,请刷新后重试', en: 'This leave or cancellation was not found — please refresh and try again' },
+  CANCEL_ROUND_REQUIRED: { cls: 'other', zh: '已通过的出差需通过撤销申请取消', en: 'An approved business trip must be cancelled through a cancellation request' },
+  NOT_FOUND: { cls: 'other', zh: '找不到这条申请或撤销申请,请刷新后重试', en: 'This request or cancellation was not found — please refresh and try again' },
   FORBIDDEN: { cls: 'other', zh: '没有权限执行此操作', en: 'You do not have permission to do this' },
 })
 
@@ -404,28 +409,28 @@ export function describeCancelRoundError(error: unknown, isZh: boolean, fallback
 // technical detail.
 
 export const CANCEL_ROUND_BLOCK_CATEGORY_COPY = {
-  zh: '该请假已不可撤销(业务原因)',
-  en: 'This leave can no longer be cancelled (business reason)',
+  zh: '该申请已不可撤销(业务原因)',
+  en: 'This request can no longer be cancelled (business reason)',
 } as const
 
 export const CANCEL_ROUND_BLOCK_CODE_COPY: Readonly<Record<string, { zh: string; en: string }>> = Object.freeze({
   ATTENDANCE_CANCELLATION_REVIEW_REQUIRED: {
-    zh: '该请假关联的考勤结果需要复核,已无法撤销',
-    en: 'The attendance result for this leave needs review, so it can no longer be cancelled',
+    zh: '该申请关联的考勤结果需要复核,已无法撤销',
+    en: 'The attendance result for this request needs review, so it can no longer be cancelled',
   },
   CANCEL_ROUND_SUITE_UNKNOWN: {
-    zh: '该请假的撤销规则配置有误,已无法撤销',
-    en: 'The cancellation rules for this leave are misconfigured, so it can no longer be cancelled',
+    zh: '该申请的撤销规则配置有误,已无法撤销',
+    en: 'The cancellation rules for this request are misconfigured, so it can no longer be cancelled',
   },
   CANCEL_ROUND_WINDOW_OUT_OF_RANGE: {
-    zh: '该请假的撤销规则配置有误,已无法撤销',
-    en: 'The cancellation rules for this leave are misconfigured, so it can no longer be cancelled',
+    zh: '该申请的撤销规则配置有误,已无法撤销',
+    en: 'The cancellation rules for this request are misconfigured, so it can no longer be cancelled',
   },
   // The server keys this code on the original leave's status, not on what changed it, so the copy
   // gives the direct cancel as an example rather than as the cause.
   CANCEL_ROUND_DOCUMENT_NOT_APPROVED: {
-    zh: '该请假已不再是已通过状态(例如已被取消),本次撤销未执行',
-    en: 'This leave is no longer approved (for example, it has already been cancelled), so this cancellation was not carried out',
+    zh: '该申请已不再是已通过状态(例如已被取消),本次撤销未执行',
+    en: 'This request is no longer approved (for example, it has already been cancelled), so this cancellation was not carried out',
   },
 })
 
@@ -547,13 +552,25 @@ export async function launchCancelRound(requestId: string, reason?: string | nul
   await readCancelRoundResponse(response)
 }
 
-/** `POST /api/attendance/requests/:id/cancel-round/withdraw` (attendance:write). */
-export async function withdrawCancelRound(requestId: string, comment?: string | null): Promise<void> {
+/**
+ * `POST /api/attendance/requests/:id/cancel-round/withdraw` (attendance:write). Resolves to the `roundId`
+ * the minimal success body names — the round the server actually withdrew — or `null` when the body does
+ * not name one. `expectedRoundId`: the round on screen; the server refuses (409 `INVALID_STATUS_TRANSITION`,
+ * nothing written) when it is not the leave's current round — the same code, and for the withdraw the
+ * same message, as a round that has already finished, so the caller tells the two apart by re-reading.
+ */
+export async function withdrawCancelRound(
+  requestId: string,
+  comment?: string | null,
+  expectedRoundId?: string | null,
+): Promise<string | null> {
   const response = await apiFetch(cancelRoundPath(requestId, '/withdraw'), {
     method: 'POST',
-    body: JSON.stringify(withOptionalText('comment', comment)),
+    body: JSON.stringify({ ...withOptionalText('comment', comment), ...withOptionalText('expectedRoundId', expectedRoundId) }),
   })
-  await readCancelRoundResponse(response)
+  const payload = await readCancelRoundResponse(response)
+  const data = payload?.data && typeof payload.data === 'object' ? (payload.data as Record<string, unknown>) : null
+  return typeof data?.roundId === 'string' && data.roundId.length > 0 ? data.roundId : null
 }
 
 /**
@@ -639,8 +656,9 @@ export function normalizePendingCancelRoundList(payload: unknown): PendingCancel
 }
 
 /** `GET /api/attendance/cancel-rounds/pending` (attendance:approve). Throws on any non-2xx or malformed body. */
-export async function fetchPendingCancelRounds(): Promise<PendingCancelRoundList> {
-  const response = await apiFetch(CANCEL_ROUND_PENDING_LIST_PATH)
+export async function fetchPendingCancelRounds(orgId?: string): Promise<PendingCancelRoundList> {
+  const query = orgId ? '?' + new URLSearchParams({ orgId }).toString() : ''
+  const response = await apiFetch(CANCEL_ROUND_PENDING_LIST_PATH + query)
   const payload = await readCancelRoundResponse(response)
   return normalizePendingCancelRoundList(payload)
 }
@@ -669,17 +687,20 @@ export function canDecideCancelRoundWith(
 // generic `/api/approvals/:id/actions` route.
 
 export const CANCEL_ROUND_LEAVE_UNRESOLVED_COPY = {
-  zh: '无法定位这条撤销申请对应的请假,请到考勤页面办理或联系管理员',
-  en: 'The leave behind this cancellation could not be located — please act on it from Attendance or contact an administrator',
+  zh: '无法定位这条撤销申请对应的原申请,请到考勤页面办理或联系管理员',
+  en: 'The original request behind this cancellation could not be located — please act on it from Attendance or contact an administrator',
 } as const
 
 /**
- * The attendance decision route acts on the leave's LATEST cancel round; it does not name an
- * instance. So the approval side confirms — before sending anything — that the round on screen IS
- * that round and is still pending, and afterwards that the round the server decided is the one it
- * confirmed. These three refusals are raised by the client (no server code exists for them):
+ * The attendance decision route acts on the leave's LATEST cancel round unless the body names one. So
+ * the approval side confirms — before sending anything — that the round on screen IS that round and is
+ * still pending, sends the confirmed round as `expectedRoundId` (the server then refuses, writing
+ * nothing, if another round replaced it in between), and afterwards checks that the round the server
+ * decided is the one it confirmed. These three refusals are raised by the client:
  *  - `ROUND_UNVERIFIED`: the pre-read failed (for example the viewer may not read the leave); nothing sent.
- *  - `ROUND_NOT_CURRENT`: the round on screen is no longer the leave's pending round; nothing sent.
+ *  - `ROUND_NOT_CURRENT`: the round on screen is no longer the leave's pending round — found by the
+ *    pre-read (nothing sent), or by the server's 409 `INVALID_STATUS_TRANSITION` for the named round
+ *    (nothing written).
  *  - `ACTED_ROUND_UNCONFIRMED`: the decision WAS accepted, but for a round other than the confirmed one
  *    (or the body did not name it) — never announced as a success, never as 「失败，请重试」.
  */
@@ -780,8 +801,12 @@ export async function decideCancelRoundFromApproval(
  * The route decides the leave's latest round, so the round on screen (`expected.engineInstanceId`,
  * and `expected.roundId` when the surface knows it) is first confirmed — by the summary read — to be
  * that round and still pending; a failed or mismatching read sends nothing (fail closed; the same
- * for a delegate who may not read the leave). After the decision, the `roundId` the server names must
- * be the confirmed round, or the caller is told to re-check instead of being told it succeeded.
+ * for a delegate who may not read the leave). The decision then names the confirmed round
+ * (`expectedRoundId`), so a round that replaced it after the read is refused by the server — 409
+ * `INVALID_STATUS_TRANSITION`, nothing written, shown as `ROUND_NOT_CURRENT` (reviewer finding F1,
+ * 2026-10-08: before, that window let the decision land on a round the approver never saw). After the
+ * decision, the `roundId` the server names must be the confirmed round, or the caller is told to
+ * re-check instead of being told it succeeded.
  */
 export async function decideCancelRoundOnRequest(
   requestId: string,
@@ -807,8 +832,13 @@ export async function decideCancelRoundOnRequest(
   }
   let actedRoundId: string | null
   try {
-    actedRoundId = await decideCancelRound(requestId, action, comment)
+    actedRoundId = await decideCancelRound(requestId, action, comment, confirmed.roundId)
   } catch (error) {
+    // The named round is no longer the leave's current round, or it finished after the pre-read: the
+    // server wrote nothing either way. Never the registered withdraw copy (「已有审批人处理过…」).
+    if (errorCodeOf(error) === 'INVALID_STATUS_TRANSITION') {
+      throw cancelRoundClientRefusal(CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT, isZh)
+    }
     const described = describeCancelRoundError(error, isZh, isZh ? '操作失败，请重试' : 'Action failed, please retry')
     const status = error instanceof ApprovalApiError ? error.status : 0
     throw new ApprovalApiError(described.message, status, described.code ?? undefined)
@@ -826,7 +856,8 @@ export async function decideCancelRoundOnRequest(
  * which a seated delegator does not pass. The refusal is shown with the client's 「no longer pending /
  * replaced — nothing was done」 copy (`ROUND_NOT_CURRENT`); after the decision, the `roundId` the server
  * names must be the listed one, or the caller is told to re-check. The approval-side path
- * (`decideCancelRoundOnRequest`) is unchanged.
+ * (`decideCancelRoundOnRequest`) keeps its pre-read and, since reviewer finding F1 (2026-10-08), also
+ * names the confirmed round.
  */
 export async function decideListedCancelRound(
   requestId: string,

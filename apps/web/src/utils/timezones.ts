@@ -1,8 +1,12 @@
+import { timezoneCityLabel } from './timezoneCityLabels'
+
 export interface TimezoneOption {
   value: string
   label: string
   offsetMinutes: number
 }
+
+export type TimezoneDisplayLocale = 'en' | 'zh'
 
 const FALLBACK_TIMEZONES = [
   'UTC',
@@ -53,7 +57,8 @@ function getSupportedTimezones(): string[] {
   return resolved
 }
 
-export function getTimezoneOffsetMinutes(timeZone: string, at = new Date()): number {
+/** The zone's wall-clock reading of `at`, written as UTC ms; null when the parts cannot be read. */
+function wallClockAsUtcMs(timeZone: string, at: Date): number | null {
   const formatter = getFormatter(timeZone)
   const parts = formatter.formatToParts(at)
   const values = Object.fromEntries(parts.map(part => [part.type, part.value]))
@@ -65,11 +70,27 @@ export function getTimezoneOffsetMinutes(timeZone: string, at = new Date()): num
   const second = Number(values.second)
 
   if ([year, month, day, hour, minute, second].some(value => Number.isNaN(value))) {
-    return 0
+    return null
   }
 
-  const asUtc = Date.UTC(year, month - 1, day, hour, minute, second)
+  return Date.UTC(year, month - 1, day, hour, minute, second)
+}
+
+export function getTimezoneOffsetMinutes(timeZone: string, at = new Date()): number {
+  const asUtc = wallClockAsUtcMs(timeZone, at)
+  if (asUtc === null) return 0
   return Math.round((asUtc - at.getTime()) / 60000)
+}
+
+/**
+ * The offset in whole seconds. Historical zones can sit off the minute (Africa/Monrovia was
+ * -0:44:30 until 1972), so comparing an instant with a local midnight needs the seconds.
+ * The wall-clock parts carry no milliseconds, so the instant is taken at its whole second too.
+ */
+export function getTimezoneOffsetSeconds(timeZone: string, at = new Date()): number {
+  const asUtc = wallClockAsUtcMs(timeZone, at)
+  if (asUtc === null) return 0
+  return Math.round((asUtc - Math.floor(at.getTime() / 1000) * 1000) / 1000)
 }
 
 export function formatUtcOffset(offsetMinutes: number): string {
@@ -80,17 +101,26 @@ export function formatUtcOffset(offsetMinutes: number): string {
   return `UTC${sign}${hours}:${minutes}`
 }
 
-export function formatTimezoneLabel(timeZone: string | null | undefined, at = new Date()): string {
+function timezonePlaceName(timeZone: string, locale: TimezoneDisplayLocale): string {
+  if (locale !== 'zh') return timeZone
+  return timezoneCityLabel(timeZone) || timeZone
+}
+
+export function formatTimezoneLabel(
+  timeZone: string | null | undefined,
+  at = new Date(),
+  locale: TimezoneDisplayLocale = 'en',
+): string {
   const normalized = String(timeZone || '').trim()
   if (!normalized) return '--'
 
-  const cacheKey = `${normalized}|${at.toISOString().slice(0, 10)}`
+  const cacheKey = `${locale}|${normalized}|${at.toISOString().slice(0, 10)}`
   const cached = labelCache.get(cacheKey)
   if (cached) return cached
 
   try {
     const offsetMinutes = getTimezoneOffsetMinutes(normalized, at)
-    const label = `${formatUtcOffset(offsetMinutes)} · ${normalized}`
+    const label = `${formatUtcOffset(offsetMinutes)} · ${timezonePlaceName(normalized, locale)}`
     labelCache.set(cacheKey, label)
     return label
   } catch {
@@ -101,6 +131,7 @@ export function formatTimezoneLabel(timeZone: string | null | undefined, at = ne
 export function buildTimezoneOptions(
   preferredTimezones: Array<string | null | undefined> = [],
   at = new Date(),
+  locale: TimezoneDisplayLocale = 'en',
 ): TimezoneOption[] {
   const supportedTimezones = getSupportedTimezones()
   const deduped = new Set<string>()
@@ -131,7 +162,7 @@ export function buildTimezoneOptions(
     const offsetMinutes = getTimezoneOffsetMinutes(value, at)
     return {
       value,
-      label: `${formatUtcOffset(offsetMinutes)} · ${value}`,
+      label: `${formatUtcOffset(offsetMinutes)} · ${timezonePlaceName(value, locale)}`,
       offsetMinutes,
     }
   })

@@ -146,6 +146,36 @@ describe('DirectoryDeprovisionEvidencePanel (D7)', () => {
     expect(root.querySelector('[data-testid="deprovision-preview-scope"]')?.textContent).toMatch(/2 个/)
   })
 
+  it('shows Chinese when a deprovision preview reports the account is busy', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('/deprovision/flags')) {
+        return jsonResponse({ enabled: false, maxBatch: 25, policyNote: 'n' })
+      }
+      if (String(url).includes('/deprovision-events?')) {
+        return jsonResponse({ items: [] })
+      }
+      if (String(url).includes('/deprovision/preview/')) {
+        return jsonResponse({ code: 'USER_ACCESS_BUSY', message: 'account is busy' }, false, 409)
+      }
+      return jsonResponse({})
+    })
+
+    const root = mountPanel({ integrationId: 'int-1' })
+    await flushUi()
+    ;(root.querySelector('[data-testid="deprovision-evidence-toggle"]') as HTMLButtonElement).click()
+    await flushUi()
+    const input = root.querySelector('[data-testid="deprovision-preview-user-id"]') as HTMLInputElement
+    input.value = 'u1'
+    input.dispatchEvent(new Event('input'))
+    await flushUi(2)
+    ;(root.querySelector('[data-testid="deprovision-preview-run"]') as HTMLButtonElement).click()
+    await flushUi()
+
+    expect(root.querySelector('.deprov-evidence__status')?.textContent?.trim()).toBe('相关账号正在处理另一项变更，请稍后重试。')
+    expect(root.textContent).not.toContain('account is busy')
+    expect(root.textContent).not.toContain('USER_ACCESS_BUSY')
+  })
+
   it('surfaces DRIFT_CONFLICT on restore failure', async () => {
     apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
       if (String(url).includes('/deprovision/flags')) {

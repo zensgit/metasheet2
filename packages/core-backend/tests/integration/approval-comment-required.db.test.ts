@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import net from 'net'
 import { MetaSheetServer } from '../../src/index'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { ensureApprovalSchemaReady, grantApprovalWriteForIntegrationActor } from '../helpers/approval-schema-bootstrap'
+import { ensureApprovalSchemaReady, grantApprovalOrgMembership, grantApprovalWriteForIntegrationActor } from '../helpers/approval-schema-bootstrap'
 
 /**
  * Lock-5 §1.3 (L5-C / L5-D) — `commentRequired`, real-DB.
@@ -188,7 +188,7 @@ describeIfDatabase('Lock-5 §1.3 — commentRequired: node-level, snapshot fallb
   }
 
   /** Fresh actors + a published template for one arm of the matrix. */
-  async function arena(label: string, commentRequired?: 'never' | 'reject_only' | 'always') {
+  async function arena(label: string, commentRequired?: 'never' | 'reject_only' | 'always', readOnly = false) {
     const p = `l5cr-p-${TS}-${label}`
     const q = `l5cr-q-${TS}-${label}`
     const adminToken = await authToken(baseUrl, `l5cr-admin-${TS}-${label}`)
@@ -196,9 +196,259 @@ describeIfDatabase('Lock-5 §1.3 — commentRequired: node-level, snapshot fallb
     const requesterToken = await authToken(baseUrl, requesterId)
     await grantWrite(requesterId)
     const pTok = await authToken(baseUrl, p)
-    const templateId = await publishGraphTemplate(adminToken, graphWith(p, q, commentRequired), label)
+    const graph = graphWith(p, q, commentRequired)
+    if (readOnly) {
+      graph.nodes[1].config = {
+        assigneeSources: [{ kind: 'static_user', userIds: [p] }],
+        approvalMode: 'single',
+        fieldPermissions: [{ fieldId: 'reason', access: 'readonly' }],
+        nodeOperationPolicy: { commentRequired },
+      } as typeof graph.nodes[1]['config']
+    }
+    const templateId = await publishGraphTemplate(adminToken, graph, label)
     return { p, q, adminToken, requesterToken, pTok, templateId }
   }
+
+  async function inbox(label: string, policy: 'never' | 'reject_only' | 'always' = 'reject_only', readOnly = false) {
+    const { p, templateId, requesterToken } = await arena('inbox-' + label, policy, readOnly)
+    createdUserIds.add(p)
+    await pool().query(
+      `INSERT INTO users (id, email, password_hash, role, is_active, activation_status, permissions)
+       VALUES ($1, $1||'@example.test', 'x', 'user', TRUE, 'activated', '["approvals:read","approvals:act"]'::jsonb)`,
+      [p],
+    )
+    await grantApprovalOrgMembership(p)
+    const { id } = await createApproval(requesterToken, templateId)
+    const tokenResponse = await fetch(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(p)}&tenantId=default&roles=member&perms=approvals:read,approvals:act`)
+    expect(tokenResponse.status).toBe(200)
+    const { token } = await tokenResponse.json()
+    const path = `/api/approvals/${id}/inbox-decision`
+    const read = () => jsonRequest(baseUrl, path, token)
+    const unknown = () => jsonRequest(baseUrl, path.replace(id, id + '-missing'), token, {
+      method: 'POST', body: { action: 'approve', expected },
+    })
+    const response = await read()
+    expect(response.status).toBe(200)
+    const { rows } = await pool().query(
+      `SELECT i.title, i.version, i.published_definition_id AS "definitionId", i.current_node_key AS "nodeKey",
+              a.id AS "assignmentId", a.entry_epoch::int AS "entryEpoch"
+       FROM approval_instances i JOIN approval_assignments a ON a.instance_id = i.id
+       WHERE i.id = $1 AND a.is_active`, [id],
+    )
+    expect(rows).toHaveLength(1)
+    const { title, ...expected } = rows[0]
+    expect(expected.version).toBe(0)
+    expect(expected.entryEpoch).toBeGreaterThan(0)
+    expect(await response.json()).toEqual({ title, commentRequired: policy, expected })
+    const submit = (body: object) => jsonRequest(baseUrl, path, token, { method: 'POST', body: { expected, ...body } })
+    const state = async () => (await pool().query(
+      `SELECT version, status, current_node_key AS node,
+              (SELECT COUNT(*)::int FROM approval_records WHERE instance_id = $1 AND action IN ('approve','reject')) AS decisions,
+              (SELECT COUNT(*)::int FROM approval_assignments WHERE instance_id = $1 AND is_active) AS seats
+       FROM approval_instances WHERE id = $1`, [id],
+    )).rows[0]
+    expect(await state()).toEqual({ version: 0, status: 'pending', node: 'approval_a', decisions: 0, seats: 1 })
+    return { p, id, templateId, expected, submit, state, read, unknown }
+  }
+
+  it('rechecks the inbox binding for both decisions and enforces node comments before writing', async () => {
+    const { expected, submit, state } = await inbox('shape', 'always')
+    const before = await state()
+    for (const action of ['approve', 'reject']) {
+      for (const delta of [
+        { version: 1 }, { entryEpoch: expected.entryEpoch + 1 }, { assignmentId: 'other-seat' },
+        { definitionId: 'other-definition' }, { nodeKey: 'approval_b' },
+      ]) {
+        const reply = await submit({ action, comment: 'ok', expected: { ...expected, ...delta } })
+        expect(reply.status).toBe(409)
+      }
+      expect((await submit({ action, comment: '   ' })).status).toBe(400)
+    }
+    expect((await submit({ action: 'handle' })).status).toBe(400)
+    expect((await submit({ action: 'approve', fieldWrites: {} })).status).toBe(400)
+    expect((await submit({ action: 'reject', expected: null })).status).toBe(400)
+    expect(await state()).toEqual(before)
+    expect((await submit({ action: 'approve', comment: 'ok' })).status).toBe(200)
+    expect(await state()).toEqual({ version: 1, status: 'pending', node: 'approval_b', decisions: 1, seats: 1 })
+  })
+
+  it('applies a single inbox rejection when two confirmations target the same seat', async () => {
+    const { submit, state } = await inbox('race')
+    expect((await submit({ action: 'reject' })).status).toBe(400)
+    const replies = await Promise.all([1, 2].map(() => submit({ action: 'reject', comment: 'no' })))
+    expect(replies.map(r => r.status).sort()).toEqual([200, 409])
+    const after = await state()
+    expect([after.status, after.decisions, after.seats]).toEqual(['rejected', 1, 0])
+  })
+
+  it.each(['assignment', 'membership'])('checks for session revocation after waiting for the %s lock', async lock => {
+    const { id, p, submit, state } = await inbox('locked-' + lock, 'never')
+    const before = await state()
+    const client = await pool().getInternalPool().connect()
+    const membership = lock === 'membership' ? await pool().getInternalPool().connect() : undefined
+    async function waitForLock(blocker: typeof client, table: string) {
+      const { rows: [holder] } = await blocker.query('SELECT pg_backend_pid() AS pid')
+      await vi.waitFor(async () => {
+        const { rows } = await pool().query(
+          `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+             AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))
+             AND query ILIKE $2) AS waiting`, [holder.pid, '%' + table + '%'],
+        )
+        expect(rows[0].waiting).toBe(true)
+      }, { timeout: 4000, interval: 20 })
+    }
+    let pending: Promise<Response> | undefined
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT id FROM approval_assignments WHERE instance_id = $1 AND is_active FOR UPDATE', [id])
+      pending = submit({ action: 'approve' })
+      await waitForLock(client, 'approval_assignments')
+      if (membership) {
+        await membership.query('BEGIN')
+        await membership.query('SELECT user_id FROM user_orgs WHERE user_id = $1 FOR UPDATE', [p])
+        await client.query('COMMIT')
+        await waitForLock(membership, 'user_orgs')
+      }
+      const blocker = membership ?? client
+      await blocker.query('INSERT INTO user_session_revocations (user_id, revoked_after) VALUES ($1, clock_timestamp())', [p])
+      await blocker.query('COMMIT')
+      expect((await pending).status).toBe(403)
+      expect(await state()).toEqual(before)
+    } finally {
+      await membership?.query('ROLLBACK')
+      membership?.release()
+      await client.query('ROLLBACK')
+      client.release()
+      await pending
+      await pool().query('DELETE FROM user_session_revocations WHERE user_id = $1', [p])
+    }
+  })
+
+  it('allows one static personal seat with an already completed read-only field', async () => {
+    const { submit, state } = await inbox('readonly', 'never', true)
+    expect((await submit({ action: 'approve' })).status).toBe(200)
+    expect((await state()).decisions).toBe(1)
+  })
+
+  it.each(['record', 'bridge', 'rule'])('keeps %s-linked decisions in details', async kind => {
+    const { id, templateId, read, submit, state } = await inbox('bound-' + kind, 'never')
+    const before = await state()
+    const blocked = async () => {
+      expect((await read()).status).toBe(404)
+      for (const action of ['approve', 'reject']) expect((await submit({ action })).status).toBe(404)
+      expect(await state()).toEqual(before)
+    }
+    try {
+      if (kind === 'rule') {
+        await pool().query(
+          `INSERT INTO automation_rules (id, sheet_id, trigger_type, trigger_config, action_type, enabled)
+           VALUES ($1, $1, 'approval.completed', jsonb_build_object('templateId', $2::text), 'send_notification', false)`,
+          [id, templateId],
+        )
+        expect((await read()).status).toBe(200)
+        await pool().query('UPDATE automation_rules SET enabled = TRUE WHERE id = $1', [id])
+        await blocked()
+        await pool().query("UPDATE automation_rules SET trigger_type = 'approval.task_created' WHERE id = $1", [id])
+      } else if (kind === 'record') {
+        await pool().query(
+          `INSERT INTO multitable_record_approval_submissions
+           (sheet_id, record_id, template_id, submitted_by, record_version_at_submit, status)
+           VALUES ($1, $1, $2, $1, 0, 'creating')`, [id, templateId],
+        )
+        await blocked()
+        await pool().query(
+          "UPDATE multitable_record_approval_submissions SET status = 'pending', approval_instance_id = $1 WHERE sheet_id = $1", [id],
+        )
+      } else {
+        await pool().query(
+          `INSERT INTO multitable_automation_approval_bridges
+           (id, execution_id, root_execution_id, rule_id, step_index, approval_template_id, idempotency_key, status, action_fingerprint)
+           VALUES ($1, $1, $1, $1, 0, $2, $1, 'creating', '{}')`, [id, templateId],
+        )
+        await blocked()
+        await pool().query(
+          "UPDATE multitable_automation_approval_bridges SET status = 'pending', approval_instance_id = $1 WHERE id = $1", [id],
+        )
+      }
+      await blocked()
+    } finally {
+      await pool().query('DELETE FROM automation_rules WHERE id = $1', [id])
+      await pool().query('DELETE FROM multitable_record_approval_submissions WHERE sheet_id = $1', [id])
+      await pool().query('DELETE FROM multitable_automation_approval_bridges WHERE id = $1', [id])
+    }
+  })
+
+  it('retires the preview on re-entry even if the same user and version are retained', async () => {
+    const { id, expected, read, submit, state } = await inbox('reentry', 'never')
+    const before = await state()
+    await pool().query('UPDATE approval_instances SET node_activation_seq = node_activation_seq + 1 WHERE id = $1', [id])
+    expect((await read()).status).toBe(404)
+    await pool().query('UPDATE approval_assignments SET entry_epoch = entry_epoch + 1 WHERE instance_id = $1', [id])
+    expect((await submit({ action: 'reject' })).status).toBe(409)
+    expect(await state()).toEqual(before)
+    const current = { ...expected, entryEpoch: expected.entryEpoch + 1 }
+    expect((await submit({ action: 'reject', expected: current })).status).toBe(200)
+    expect((await state()).decisions).toBe(1)
+  })
+
+  it.each(['node', 'form', 'signature', 'file', 'added', 'parallel', 'role', 'other', 'mode', 'external'])(
+    'cannot confirm an unsupported %s through the inbox', async change => {
+      const { id, expected, read, submit, state } = await inbox('unsupported-' + change, 'never')
+      const patch = {
+        node: { type: 'handler' },
+        signature: { config: { signaturePolicy: { required: true } } },
+        mode: { config: { approvalMode: 'any' } },
+        other: { config: { fieldPermissions: [{ fieldId: 'reason', access: 'required' }] } },
+      }[change]
+      if (patch) {
+        const node = 'config' in patch ? { ...patch.config } : patch
+        const path = 'config' in patch ? '{nodes,1,config}' : '{nodes,1}'
+        await pool().query(
+          `UPDATE approval_published_definitions SET runtime_graph =
+           jsonb_set(runtime_graph, $2::text[], (runtime_graph #> $2::text[]) || $3::jsonb) WHERE id = $1`,
+          [expected.definitionId, path, JSON.stringify(node)],
+        )
+      } else if (change === 'file') {
+        await pool().query(
+          `UPDATE approval_template_versions SET form_schema = jsonb_set(form_schema, '{fields,0,type}', '"attachment"')
+           WHERE id = (SELECT template_version_id FROM approval_instances WHERE id = $1)`, [id],
+        )
+      } else if (change === 'form') {
+        await pool().query("UPDATE approval_instances SET form_snapshot = '{}' WHERE id = $1", [id])
+      } else if (change === 'added') {
+        await pool().query(`UPDATE approval_assignments SET metadata = '{"addSign":true}' WHERE instance_id = $1`, [id])
+      } else if (change === 'parallel') {
+        await pool().query(`UPDATE approval_instances SET metadata = metadata || '{"parallelBranchStates":[]}' WHERE id = $1`, [id])
+      } else if (change === 'role') {
+        await pool().query("UPDATE approval_assignments SET assignment_type = 'role' WHERE instance_id = $1", [id])
+      } else {
+        await pool().query('UPDATE approval_instances SET external_approval_id = $1 WHERE id = $1', [id])
+      }
+      const before = await state()
+      expect((await read()).status).toBe(404)
+      expect((await submit({ action: 'approve' })).status).toBe(404)
+      expect(await state()).toEqual(before)
+    },
+  )
+
+  it.each(['read', 'act', 'membership', 'org', 'seat'])('blocks inbox writes after a change to %s', async change => {
+    const { p, id, read, submit, state, unknown } = await inbox('deny-' + change, 'never')
+    if (change === 'org') {
+      await pool().query("UPDATE approval_instances SET org_id = 'other-org' WHERE id = $1", [id])
+    } else if (change === 'membership') {
+      await pool().query('UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1', [p])
+    } else if (change === 'seat') {
+      await pool().query("UPDATE approval_assignments SET assignee_id = 'other' WHERE instance_id = $1 AND is_active", [id])
+    } else {
+      await pool().query('UPDATE users SET permissions = permissions - $2::text WHERE id = $1', [p, 'approvals:' + change])
+    }
+    const before = await state()
+    const status = change === 'org' || change === 'seat' ? 404 : 403
+    if (status === 403) expect((await unknown()).status).toBe(status)
+    expect((await read()).status).toBe(status)
+    expect((await submit({ action: 'approve' })).status).toBe(status)
+    expect(await state()).toEqual(before)
+  })
 
   it("CR-1: 'never' lets a BARE REJECT through", async () => {
     // MUTATION: revert the enforcement to the unconditional

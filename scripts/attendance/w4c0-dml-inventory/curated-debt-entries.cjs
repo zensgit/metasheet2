@@ -118,9 +118,6 @@ const P16_EXACT_ALLOWLIST = new Set([
   "scripts/ops/staging-attendance-dispatch-d5-smoke.mjs::cleanupStep::attendance_requests::delete",
   "scripts/ops/staging-attendance-dispatch-d5-smoke.mjs::cleanupStep::attendance_schedule_dispatch_requests::delete",
   "scripts/ops/staging-attendance-dispatch-d5-smoke.mjs::cleanupStep::attendance_shift_assignments::delete",
-  "scripts/ops/staging-attendance-inout-merge-s2-3-smoke.mjs::cleanup::approval_instances::delete",
-  "scripts/ops/staging-attendance-inout-merge-s2-3-smoke.mjs::cleanup::attendance_events::delete",
-  "scripts/ops/staging-attendance-inout-merge-s2-3-smoke.mjs::cleanup::attendance_requests::delete",
   "scripts/ops/staging-attendance-makeup-punch-mp6-smoke.mjs::cleanup::approval_assignments::delete",
   "scripts/ops/staging-attendance-makeup-punch-mp6-smoke.mjs::cleanup::approval_instances::delete",
   "scripts/ops/staging-attendance-makeup-punch-mp6-smoke.mjs::cleanup::approval_records::delete",
@@ -525,7 +522,11 @@ const CURATED_DEBT_ENTRIES = [
     owningSlice: 'W4C-3b',
     sharedHook: false,
     canonicalizedBy: 'W4C-3b',
-    claims: bySymbol('packages/core-backend/src/routes/admin-users.ts', /^body$/),
+    claims: (site) =>
+      site.relPath === 'packages/core-backend/src/admin/admin-user-birth-command.ts' &&
+      site.enclosingSymbol === 'createAdminUserBirthCommand' &&
+      site.table === 'attendance_shift_assignments' &&
+      site.verb === 'insert',
   },
 
   // ---------------------------------------------------------------------------------------
@@ -694,10 +695,32 @@ const CURATED_DEBT_ENTRIES = [
     // (finding_p26_census_nearest_symbol_collision in project memory: "same-name local closure
     // folds into an already-reviewed entry"). This migration's relPath is unique in the tree, so
     // relPath alone is a precise, non-generalizing discriminator.
+    //
+    // 2026-10-28: the same file also UPDATEs approval_instances.workflow_key for the narrow
+    // attendance-linked NULL-key backfill (shared_hook bucket). That site stays under this
+    // relPath claim; it is not a new writer outside the migration.
     claims: (site) =>
       site.relPath ===
       'packages/core-backend/src/db/migrations/zzzz20260918110000_add_attendance_requests_approval_workflow_key.ts',
   },
+
+  {
+    id: 'X09',
+    title: 'Multi-timezone D3 typed business-trip creation, final publication and canonical cancellation.',
+    owningSlice: 'attendance-multitimezone-D3',
+    sharedHook: false,
+    canonicalizedBy: 'attendance-multitimezone-D3',
+    // Exact authority sites only: request_create installs the immutable typed source;
+    // final request_decision publishes; the approved cancel-round adapter truncates.
+    // Table buckets and canonical multiplicity remain independently enforced.
+    claims: (site) => [
+      'plugins/plugin-attendance/lib/attendance-business-trip-request-adapter.cjs::execute::attendance_requests::insert',
+      'plugins/plugin-attendance/lib/attendance-business-trip-request-adapter.cjs::execute::attendance_business_trip_requests::insert',
+      'plugins/plugin-attendance/lib/attendance-business-trip.cjs::publish::attendance_business_trip_arrangements::insert',
+      'plugins/plugin-attendance/lib/attendance-business-trip.cjs::cancel::attendance_business_trip_arrangements::update',
+    ].includes([site.relPath, site.enclosingSymbol, site.table, site.verb].join('::')),
+  },
+
 ]
 
 // Non-attendance generic-shared-function allowlist (§8.4: "Shared tables such as

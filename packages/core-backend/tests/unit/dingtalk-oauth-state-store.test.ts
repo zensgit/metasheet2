@@ -197,6 +197,7 @@ import {
   validateState,
 } from '../../src/auth/dingtalk-oauth'
 import { query, transaction } from '../../src/db/pg'
+import { strictLoginUninstalledRows } from '../utils/strict-login-uninstalled-fixture'
 import {
   exchangeCodeForUserAccessToken,
   fetchDingTalkCurrentUser,
@@ -208,8 +209,16 @@ describe('DingTalk OAuth state store', () => {
     vi.useRealTimers()
     vi.unstubAllEnvs()
     redisMockState.reset()
+    vi.mocked(readDingTalkOauthConfig).mockReturnValue({
+      clientId: 'client-id', clientSecret: 'client-secret',
+      redirectUri: 'https://example.com/login/dingtalk/callback', corpId: null,
+    })
     vi.mocked(query).mockReset()
-    vi.mocked(transaction).mockReset()
+    vi.mocked(transaction).mockReset().mockImplementation(async (work) => work({
+      query: vi.fn(async (statement: string) => ({
+        rows: strictLoginUninstalledRows(statement) ?? [], rowCount: 0, command: 'SELECT', oid: 0, fields: [],
+      })) as typeof query,
+    }))
     vi.mocked(exchangeCodeForUserAccessToken).mockReset()
     vi.mocked(fetchDingTalkCurrentUser).mockReset()
     await __resetDingTalkOAuthStateStoreForTests()
@@ -239,6 +248,13 @@ describe('DingTalk OAuth state store', () => {
       valid: false,
       error: 'Invalid or unknown state parameter',
     })
+  })
+
+  it.each([true, false])('retains the selected application revision in one-time state (Redis: %s)', async shared => {
+    if (shared) vi.stubEnv('REDIS_URL', 'redis://localhost:6379')
+    const state = await generateState({ webLoginRevision: 'selected-revision' })
+    expect(await validateState(state)).toMatchObject({ valid: true, webLoginRevision: 'selected-revision' })
+    expect((await validateState(state)).valid).toBe(false)
   })
 
   it('round-trips an activate intent once with both target and administrator bound', async () => {
@@ -334,6 +350,9 @@ describe('DingTalk OAuth state store', () => {
   })
 
   it('refuses auto-provision when a local account already exists with the same email', async () => {
+    vi.mocked(readDingTalkOauthConfig).mockReturnValue({
+      ...readDingTalkOauthConfig(), corpId: 'ding-corp-1',
+    })
     vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '0')
     vi.stubEnv('DINGTALK_AUTH_AUTO_PROVISION', '1')
     // Auto-provision requires a non-empty corp allowlist (DT-HARDEN-09); this
@@ -427,9 +446,9 @@ describe('DingTalk OAuth state store', () => {
     })
     vi.mocked(query).mockResolvedValueOnce({ rows: [] } as any)
 
-    await expect(exchangeCodeForUser('auth-code')).rejects.toThrow(
-      'DingTalk account manager@example.com is not linked to a local user',
-    )
+    const refusal = await exchangeCodeForUser('auth-code').catch((caught: unknown) => caught)
+    expect(refusal).toMatchObject({ code: 'unlinked_local_user', message: 'DingTalk account is not linked to a local user' })
+    expect(String((refusal as Error).message)).not.toContain('manager@example.com')
 
     expect(vi.mocked(query)).toHaveBeenCalledTimes(1)
   })
@@ -463,6 +482,9 @@ describe('DingTalk OAuth state store', () => {
   })
 
   it('writes a password hash when auto-provisioning a new DingTalk user', async () => {
+    vi.mocked(readDingTalkOauthConfig).mockReturnValue({
+      ...readDingTalkOauthConfig(), corpId: 'ding-corp-1',
+    })
     vi.stubEnv('DINGTALK_AUTH_AUTO_PROVISION', '1')
     // Auto-provision requires a non-empty corp allowlist (DT-HARDEN-09).
     vi.stubEnv('DINGTALK_ALLOWED_CORP_IDS', 'ding-corp-1')
@@ -481,6 +503,8 @@ describe('DingTalk OAuth state store', () => {
       const aliasOwners = new Map<string, string>()
       const clientQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
         const statement = String(sql)
+        const uninstalled = strictLoginUninstalledRows(statement)
+        if (uninstalled !== undefined) return { rows: uninstalled }
         if (/INSERT INTO user_login_aliases/i.test(statement)) {
           aliasOwners.set(String(params[2] ?? ''), String(params[0] ?? ''))
           return { rows: [] }
@@ -527,6 +551,12 @@ describe('DingTalk OAuth state store', () => {
               activation_status: 'activated',
             }],
           }
+        }
+        if (/SELECT COALESCE\(role[\s\S]*FROM users/i.test(statement)) {
+          return { rows: [{ role: 'user', is_active: true, activation_status: 'activated' }] }
+        }
+        if (/SELECT enabled[\s\S]*FROM user_external_auth_grants/i.test(statement)) {
+          return { rows: [{ enabled: true }] }
         }
         if (/INSERT INTO user_external_auth_grants/i.test(statement)) {
           return { rows: [{ local_user_id: String(params[1]) }] }

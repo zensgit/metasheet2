@@ -43,7 +43,7 @@
  */
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   checkHelperBeforeFirstWrite,
@@ -55,6 +55,9 @@ import {
   type CensusSource,
   type FenceHolder,
 } from '../utils/fence-holder-census'
+
+// Let Vitest process pending result messages between synchronous full-tree scans.
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)))
 
 const SRC = join(__dirname, '..', '..', 'src')
 
@@ -115,6 +118,7 @@ const W4C0_REASON =
  * of sites under that key. Verdicts follow ADR §3.11 (必接 / 免检 / 非数据写入者).
  */
 const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
+  NONWRITER('routes/univer-meta.ts :: manualRowRecheck :: <no in-tree call>', '1', 'preWriteGuard passed by value to RecordWriteService.patchRecords. It rechecks the selected family and updates only its identity and links. The service rechecks all touched fields under its fence and performs the record writes (row 1).'),
   // ── 必接 (rows 1–7, row 13 non-scoped) ─────────────────────────────────────────────────────────────
   MUST('multitable/record-write-service.ts :: RecordWriteService.patchRecords :: enterLinkWriterFencePlan', '1', '`fieldById` loaded + validated before the fence (bulk / AI / OAPI batch / record-version restore).'),
   MUST('multitable/record-write-service.ts :: RecordWriteService.patchRecords :: fenceWriterEntry', '1', 'same transaction, the non-link branch of the fence if/else.'),
@@ -178,14 +182,25 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('index.ts :: ensureObjectDefaultView :: ensureObjectDefaultView', '26', 'C1-F1: host-API provisioning port (own transaction) → provisioning ensureObjectDefaultView: meta_views only.'),
   NONWRITER('index.ts :: ensureView :: ensureView', '26', 'C1-F1: host-API provisioning port (own transaction) → provisioning ensureView: meta_views only.'),
   NONWRITER('index.ts :: patchObjectFieldProperty :: patchObjectFieldProperty', '26', 'C1-F1: host-API provisioning port (own transaction) → provisioning patchObjectFieldProperty: meta_fields.property only.'),
+  NONWRITER('index.ts :: closeSheetGridExport :: closeSheetGridExport', 'new', '备料分批拉取第一期 step 3 (PR #6507): row "new" because the ADR §3.11 table (field-retype first-batch ADR, rows 1–35 incl. 增补 A) was closed before this writer existed and lists only paths that write meta_records.data or field schema; this one writes neither. Host-API port (own transaction) → services/sheet-grid-export-closure-service closeSheetGridExport: fence → meta_sheets row lock → one set-once UPDATE of meta_sheets.grid_export_closure*; no meta_records statement, nothing reached through callees.'),
+  NONWRITER('index.ts :: promoteObjectViewToFirst :: promoteObjectViewToFirst', 'new', '批次标识 BI-5: row "new" for the same reason as closeSheetGridExport above (the ADR §3.11 table lists only paths that write meta_records.data or field schema; this one writes neither). Host-API port (own transaction) → multitable/view-landing promoteObjectViewToFirst: fence → FOR UPDATE lock on the sheet\'s meta_views rows → one UPDATE of meta_views.created_at of one view; no meta_records statement, nothing reached through callees.'),
   NONWRITER('index.ts :: lockSource :: <no in-tree call>', '21', 'C1-F1: attendance cleaning port the plugin calls inside its w4c3c transaction; lockAttendanceCleaningSource → lockAttendanceCleaningProjectionAccess → lockDailyProjectionGroup takes the fence and only locks / reads (FOR UPDATE / FOR SHARE); no data write reached.'),
   NONWRITER('multitable/provisioning.ts :: ensureMissingObjectFields :: ensureMissingObjectFields', '26', 'C1-F1: the repair-transaction surface (buildObjectFieldsRepairSurface) forwards the caller\'s transaction query to ensureMissingObjectFields: meta_fields only.'),
+  NONWRITER('multitable/provisioning.ts :: readObjectMaxFieldOrder :: readObjectMaxFieldOrder', '26', 'Y7 review MEDIUM-2: the repair-transaction surface (buildObjectFieldsRepairSurface) forwards the caller\'s transaction query to readObjectMaxFieldOrder, which takes the fence then runs ONE SELECT MAX("order") FROM meta_fields; no write of any table.'),
   NONWRITER('multitable/attachment-orphan-retention.ts :: claimAttachmentBlobPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('multitable/attachment-orphan-retention.ts :: claimOrphanAttachmentForPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('multitable/attachment-purge-claim.ts :: claimDirectAttachmentPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('multitable/attachment-metadata-admission.ts :: bindAttachmentMetadataAdmission :: acquireCanonicalSheetFence', '25', 'attachment POST metadata admission: storeAttachment forwards its multitable_attachments INSERT; current field type and row policy are read after the fence, with no meta_records.data write.'),
   NONWRITER('multitable/meta-tombstone-retention-admission.ts :: sweepProtectedTombstoneRetention :: acquireCanonicalSheetFence', 'new (G3)', 'archive source retention admission: fresh fenced DELETEs target tombstone tables only; no meta_records.data write.'),
   NONWRITER('routes/univer-meta.ts :: POST /sheets/:sheetId/trust-checkpoint-activate :: acquireCanonicalSheetFence', '24', 'writes checkpoint / baseline tables.'),
+  NONWRITER('routes/business-assistant-empty-table.ts :: POST /drafts/:id/commit :: commitEmptyTable', 'new',
+    'createStructure fences a fresh sheet ID in the draft transaction before creating the sheet, fields and views. The table starts empty.'),
+  NONWRITER('routes/business-assistant-follow-up.ts :: POST /business-assistant/follow-up-drafts/:id/commit :: commitFollowUp', 'new',
+    'The serializable draft transaction fences the new sheet in createStructure. Source record IDs go to business_assistant_follow_up_items only.'),
+  NONWRITER('routes/business-assistant-shared-view.ts :: handle :: commitSharedView', 'new',
+    'The commit transaction fences the sheet, locks the source view and fields, and rechecks the source stamp before creating a view.'),
+  NONWRITER('routes/business-assistant.ts :: createBusinessAssistantRoutes :: fenceWriterEntry', 'new',
+    'The assistant mode transaction rechecks sheet access under the fence and writes the sheet setting, permission version and config history.'),
   NONWRITER('routes/univer-meta.ts :: PUT /sheets/:sheetId/row-level-read-deny :: fenceWriterEntry', '27', 'sheet_config access-control write.'),
   NONWRITER('routes/univer-meta.ts :: PUT /sheets/:sheetId/conditional-rules :: fenceWriterEntry', '27', 'sheet_config access-control write.'),
   VIA(NONWRITER('routes/univer-meta.ts :: POST /fields :: fenceWriterEntry', '27', 'CREATE FIELD; its only data write is the autoNumber backfill (row 14).'), ['backfillAutoNumberField']),
@@ -245,6 +260,8 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('multitable/recovery-archive-legal-holds.ts :: <module> :: sql:meta_recovery_archive_expiry_authorize', '33', 'as above.'),
   NONWRITER('multitable/recovery-archive-legal-holds.ts :: <module> :: sql-dml:meta_recovery_archive_legal_holds', '33', 'DML on the legal-hold table fires the guard_row trigger (a SQL acquirer); no meta_records statement.', 2),
   NONWRITER(`attendance/w4c2-live-scheduled-boundary.ts :: executeLivePunch :: ${W4C0}`, '32', W4C0_REASON),
+  NONWRITER(`attendance/w4c2-live-scheduled-boundary.ts :: probeOnlinePunchReplay :: ${W4C0}`, '32', `${W4C0_REASON} Online probe reads authorization liveness and operation receipts only; it passes no attendanceCleaningSheetIds.`),
+  NONWRITER(`attendance/w4c2-live-scheduled-boundary.ts :: executeOnlinePunch :: ${W4C0}`, '32', `${W4C0_REASON} Online common-receipt transaction writes attendance operations, events, records and requests only; it passes no attendanceCleaningSheetIds.`),
   NONWRITER(`attendance/w4c2-live-scheduled-boundary.ts :: executeScheduledRunInternal :: ${W4C0}`, '32', W4C0_REASON, 5),
   NONWRITER(`attendance/w4c2-scheduled-run-ops-worker.ts :: abandonScheduledRunOnceV1 :: ${W4C0}`, '32', W4C0_REASON),
   NONWRITER(`attendance/w4c2-scheduled-run-ops-worker.ts :: sweepAttendanceScheduledRunsOnceV1 :: ${W4C0}`, '32', W4C0_REASON, 2),
@@ -996,7 +1013,8 @@ describe('slice 3b — C2-F1: a write inside the body of an entry or a seam, thr
     ])
   })
 
-  const PROVISIONING_ANCHOR = '  await fenceWriterEntry(input.query, sheetId)\n  const existing = await input.query(\n    `SELECT id, sheet_id, name, type, property, "order"\n     FROM meta_fields\n     WHERE sheet_id = $1 AND id = $2`,'
+  // After the fence and the D21 sheet-version bump (the field-row writer rule), immediately before the locked read.
+  const PROVISIONING_ANCHOR = '  await bumpSheetPermissionVersions(input.query, [sheetId])\n  const existing = await input.query(PATCH_OBJECT_FIELD_PROPERTY_READ_SQL, [sheetId, physicalFieldId])'
 
   it('W1a (REAL tree): provisioning.patchObjectFieldProperty calling a new writer after its fence reds the guard — and only this check', () => {
     const c = patchedReal(

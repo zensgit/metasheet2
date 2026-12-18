@@ -179,7 +179,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaRecord, MetaTimelineViewConfig, MultitableCommentPresenceSummary } from '../types'
+import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaRecord, MetaTimelineViewConfig, MultitableCommentPresenceSummary, PersonSummary } from '../types'
 import { resolveTimelineViewConfig } from '../utils/view-config'
 import { formatFieldDisplay, viewDateOnlyDayUtcMs, viewDayZone, viewTodayKey } from '../utils/field-display'
 import { dateTimeValueToUtcMs, dayKeyInZone } from '../utils/business-timezone'
@@ -216,6 +216,7 @@ const props = defineProps<{
   canComment?: boolean
   viewConfig?: Record<string, unknown> | null
   linkSummaries?: Record<string, Record<string, LinkedRecordSummary[]>>
+  personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
 }>()
@@ -348,6 +349,9 @@ function displayLabel(record: MetaRecord): string {
     field: displayField.value,
     value: record.data[displayField.value.id],
     linkSummaries: props.linkSummaries?.[record.id]?.[displayField.value.id],
+    personSummaries: displayField.value.type === 'createdBy' || displayField.value.type === 'modifiedBy'
+      ? props.personSummaries?.[record.id]?.[displayField.value.id]
+      : undefined,
     attachmentSummaries: props.attachmentSummaries?.[record.id]?.[displayField.value.id],
     isZh: isZh.value,
   })

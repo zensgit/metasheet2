@@ -14,13 +14,12 @@ const poolMocks = vi.hoisted(() => ({
 const rbacMocks = vi.hoisted(() => ({
   isAdmin: vi.fn(),
   listUserPermissions: vi.fn(),
+  inspectUserPermissionGrants: vi.fn(),
   userHasPermission: vi.fn(),
   invalidateUserPerms: vi.fn(),
 }))
 
-const auditMocks = vi.hoisted(() => ({
-  auditLog: vi.fn(),
-}))
+const exceptionMocks = vi.hoisted(() => ({ write: vi.fn() }))
 
 vi.mock('../../src/middleware/auth', () => ({
   authenticate: (req: Request, _res: Response, next: (error?: unknown) => void) => {
@@ -35,15 +34,33 @@ vi.mock('../../src/db/pg', () => ({
   },
 }))
 
+vi.mock('../../src/integration/db/connection-pool', () => ({
+  poolManager: { get: () => ({
+    transaction: async (work: (client: { query: typeof poolMocks.query }) => Promise<unknown>) => work({
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        if (/FROM users/.test(sql)) return { rows: [{
+          id: params?.[0], role: 'user', is_active: true, activation_status: 'activated',
+          deleted_at: null, purged_at: null,
+        }] }
+        if (/FROM user_roles/.test(sql)) return { rows: [{ role_id: 'admin' }] }
+        if (/current_setting|set_config|pg_advisory|SET TRANSACTION/.test(sql)) return { rows: [] }
+        return poolMocks.query(sql, params)
+      }),
+    }),
+  }) },
+}))
+
 vi.mock('../../src/rbac/service', () => ({
   isAdmin: rbacMocks.isAdmin,
   listUserPermissions: rbacMocks.listUserPermissions,
+  inspectUserPermissionGrants: rbacMocks.inspectUserPermissionGrants,
   userHasPermission: rbacMocks.userHasPermission,
   invalidateUserPerms: rbacMocks.invalidateUserPerms,
 }))
 
-vi.mock('../../src/audit/audit', () => ({
-  auditLog: auditMocks.auditLog,
+vi.mock('../../src/admin/authorization-exception-compat', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/admin/authorization-exception-compat')>()),
+  writeLegacyAuthorizationException: exceptionMocks.write,
 }))
 
 import { permissionsRouter } from '../../src/routes/permissions'
@@ -74,6 +91,7 @@ async function invokeRoute(
   path: string,
   options: {
     query?: Record<string, unknown>
+    params?: Record<string, string>
     body?: Record<string, unknown>
   } = {},
 ) {
@@ -86,7 +104,7 @@ async function invokeRoute(
     url: path,
     headers: {},
     query: options.query ?? {},
-    params: {},
+    params: options.params ?? {},
     body: options.body ?? {},
     user: undefined,
   } as unknown as Request
@@ -120,52 +138,54 @@ describe('permissions routes', () => {
     poolMocks.query.mockReset()
     rbacMocks.isAdmin.mockReset()
     rbacMocks.listUserPermissions.mockReset()
+    rbacMocks.inspectUserPermissionGrants.mockReset()
+    rbacMocks.inspectUserPermissionGrants.mockResolvedValue({
+      direct: [],
+      inherited: [],
+      inheritedRoles: [],
+      legacy: [],
+      effective: [],
+      blockedByNamespaceAdmission: [],
+    })
     rbacMocks.userHasPermission.mockReset()
     rbacMocks.invalidateUserPerms.mockReset()
-    auditMocks.auditLog.mockReset()
-    auditMocks.auditLog.mockResolvedValue(undefined)
+    exceptionMocks.write.mockReset()
+    exceptionMocks.write.mockResolvedValue({ changed: true, profile: { permissions: ['attendance:read', 'attendance:write'], isAdmin: false } })
   })
 
-  it('grants direct permissions and writes an audit entry', async () => {
-    rbacMocks.isAdmin.mockResolvedValue(true)
-    poolMocks.query
-      .mockResolvedValueOnce({ rows: [{ code: 'attendance:approve' }] })
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-
+  it('sends a direct grant and trimmed reason to the transactional writer', async () => {
     const response = await invokeRoute('post', '/api/permissions/grant', {
-      body: {
-        userId: 'user-1',
-        permission: 'attendance:approve',
-      },
+      body: { userId: 'user-1', permission: 'attendance:approve', reason: '  approved  ' },
     })
-
     expect(response.statusCode).toBe(200)
-    expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledWith('user-1')
-    expect(auditMocks.auditLog).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'grant',
-      resourceType: 'permission',
-      resourceId: 'user-1:attendance:approve',
-    }))
+    expect(response.body).toEqual({ success: true, userId: 'user-1', permission: 'attendance:approve' })
+    expect(exceptionMocks.write).toHaveBeenCalledOnce()
+    expect(exceptionMocks.write).toHaveBeenCalledWith({
+      actorId: 'admin-1', userId: 'user-1', action: { kind: 'direct.grant', code: 'attendance:approve' }, reason: 'approved',
+    })
+    expect(poolMocks.query).not.toHaveBeenCalled()
   })
 
-  it('revokes direct permissions and writes an audit entry', async () => {
-    rbacMocks.isAdmin.mockResolvedValue(true)
-    poolMocks.query.mockResolvedValueOnce({ rowCount: 1, rows: [] })
+  it('sends direct and legacy revocations to the transactional writer and preserves not-found responses', async () => {
+    for (const [path, kind] of [['/api/permissions/revoke', 'direct.revoke'], ['/api/permissions/legacy/revoke', 'legacy.revoke']] as const) {
+      exceptionMocks.write.mockClear()
+      const response = await invokeRoute('post', path, { body: { userId: 'user-1', permission: 'attendance:approve' } })
+      expect(response.statusCode).toBe(200)
+      expect(response.body).toEqual({ success: true, userId: 'user-1', permission: 'attendance:approve', ...(kind === 'legacy.revoke' ? { changed: true } : {}) })
+      expect(exceptionMocks.write).toHaveBeenCalledOnce()
+      expect(exceptionMocks.write).toHaveBeenCalledWith({ actorId: 'admin-1', userId: 'user-1', action: { kind, code: 'attendance:approve' }, reason: undefined })
+      exceptionMocks.write.mockResolvedValueOnce({ changed: false, profile: null })
+      const missing = await invokeRoute('post', path, { body: { userId: 'user-1', permission: 'attendance:approve' } })
+      expect(missing.statusCode).toBe(404)
+      expect(missing.body).toEqual({ error: kind === 'legacy.revoke' ? 'Legacy permission not found for user' : 'Permission not found for user' })
+    }
+  })
 
-    const response = await invokeRoute('post', '/api/permissions/revoke', {
-      body: {
-        userId: 'user-1',
-        permission: 'attendance:approve',
-      },
-    })
-
-    expect(response.statusCode).toBe(200)
-    expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledWith('user-1')
-    expect(auditMocks.auditLog).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'revoke',
-      resourceType: 'permission',
-      resourceId: 'user-1:attendance:approve',
-    }))
+  it('rejects malformed reason before entering the transactional writer', async () => {
+    const response = await invokeRoute('post', '/api/permissions/grant', { body: { userId: 'user-1', permission: 'attendance:read', reason: '   ' } })
+    expect(response.statusCode).toBe(400)
+    expect(response.body).toEqual({ error: 'Reason must contain 1 to 255 characters', code: 'INVALID_REASON' })
+    expect(exceptionMocks.write).not.toHaveBeenCalled()
   })
 
   it('lists permission templates filtered by mode', async () => {
@@ -182,28 +202,177 @@ describe('permissions routes', () => {
     expect(payload.data.every((item: Record<string, unknown>) => item.productMode === 'attendance')).toBe(true)
   })
 
-  it('applies permission template to a user and audits the action', async () => {
+  it('applies a template through the writer and returns its transaction-bound profile', async () => {
+    const response = await invokeRoute('post', '/api/admin/permission-templates/apply', {
+      body: { userId: 'user-1', templateId: 'attendance-employee', reason: '  rollout  ' },
+    })
+    expect(response.statusCode).toBe(200)
+    const payload = response.body as { template: { id: string; permissions: string[] }; permissions: string[]; isAdmin: boolean }
+    expect(payload.template.id).toBe('attendance-employee')
+    expect(payload.permissions).toEqual(['attendance:read', 'attendance:write'])
+    expect(payload.isAdmin).toBe(false)
+    expect(exceptionMocks.write).toHaveBeenCalledOnce()
+    expect(exceptionMocks.write).toHaveBeenCalledWith({ actorId: 'admin-1', userId: 'user-1', action: { kind: 'template.apply', templateId: 'attendance-employee', codes: payload.template.permissions }, reason: 'rollout' })
+  })
+
+  it('lets a platform admin GET another user by userId and returns persisted vs effective breakdown', async () => {
     rbacMocks.isAdmin
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
-    rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read', 'attendance:write'])
-    poolMocks.query.mockResolvedValueOnce({ rowCount: 2, rows: [] })
+    rbacMocks.listUserPermissions.mockResolvedValue(['workflow:read'])
+    rbacMocks.inspectUserPermissionGrants.mockResolvedValue({
+      direct: ['crm:read', 'workflow:read'],
+      inherited: ['crm:write'],
+      inheritedRoles: [],
+      legacy: [],
+      effective: ['workflow:read'],
+      blockedByNamespaceAdmission: ['crm:read', 'crm:write'],
+    })
 
-    const response = await invokeRoute('post', '/api/admin/permission-templates/apply', {
-      body: {
-        userId: 'user-1',
-        templateId: 'attendance-employee',
-      },
+    const response = await invokeRoute('get', '/api/permissions/user/:userId', {
+      params: { userId: 'user-1' },
     })
 
     expect(response.statusCode).toBe(200)
-    expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledWith('user-1')
-    expect(auditMocks.auditLog).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'grant',
-      resourceType: 'permission-template',
-      resourceId: 'user-1:attendance-employee',
-    }))
-    expect((response.body as Record<string, any>).template.id).toBe('attendance-employee')
-    expect((response.body as Record<string, any>).permissions).toEqual(['attendance:read', 'attendance:write'])
+    expect(response.body).toEqual({
+      userId: 'user-1',
+      permissions: ['workflow:read'],
+      isAdmin: false,
+      direct: ['crm:read', 'workflow:read'],
+      inherited: ['crm:write'],
+      inheritedRoles: [],
+      legacy: [],
+      effective: ['workflow:read'],
+      blockedByNamespaceAdmission: ['crm:read', 'crm:write'],
+    })
+    // Existing authorized boundary on this route is isAdmin (or self). Platform-admin
+    // reads are keyed by userId only; this handler does not add a tenant/org partition.
+    expect(rbacMocks.isAdmin.mock.calls[0]).toEqual(['admin-1'])
+    expect(rbacMocks.inspectUserPermissionGrants.mock.calls[0]).toEqual(['user-1'])
+    expect(rbacMocks.listUserPermissions).not.toHaveBeenCalled()
+    expect(poolMocks.query).not.toHaveBeenCalled()
+  })
+
+  it('does not mix a stale authorization memo into the fresh inspection readback', async () => {
+    rbacMocks.isAdmin
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+    rbacMocks.listUserPermissions.mockResolvedValue(['workflow:read'])
+    rbacMocks.inspectUserPermissionGrants.mockResolvedValue({
+      direct: [],
+      inherited: [],
+      inheritedRoles: [],
+      legacy: [],
+      effective: [],
+      blockedByNamespaceAdmission: [],
+    })
+
+    const response = await invokeRoute('get', '/api/permissions/user/:userId', {
+      params: { userId: 'user-1' },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.body).toEqual({
+      userId: 'user-1',
+      permissions: [],
+      isAdmin: false,
+      direct: [],
+      inherited: [],
+      inheritedRoles: [],
+      legacy: [],
+      effective: [],
+      blockedByNamespaceAdmission: [],
+    })
+    expect(rbacMocks.listUserPermissions).not.toHaveBeenCalled()
+    expect((response.body as Record<string, unknown>).degraded).toBeUndefined()
+  })
+
+  it('returns an explicit degraded inspection when source tables are unavailable', async () => {
+    rbacMocks.isAdmin
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+    rbacMocks.inspectUserPermissionGrants.mockResolvedValue({
+      direct: [],
+      inherited: [],
+      inheritedRoles: [],
+      legacy: [],
+      effective: [],
+      blockedByNamespaceAdmission: [],
+      unavailable: true,
+    })
+
+    const response = await invokeRoute('get', '/api/permissions/user/:userId', {
+      params: { userId: 'user-1' },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.body).toEqual({
+      userId: 'user-1',
+      permissions: [],
+      isAdmin: false,
+      degraded: true,
+      unavailable: true,
+      direct: [],
+      inherited: [],
+      inheritedRoles: [],
+      legacy: [],
+      effective: [],
+      blockedByNamespaceAdmission: [],
+    })
+    expect(rbacMocks.listUserPermissions).not.toHaveBeenCalled()
+  })
+
+  it('does not treat a generic database error as a healthy empty inspection', async () => {
+    rbacMocks.isAdmin
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+    rbacMocks.inspectUserPermissionGrants.mockRejectedValue(
+      Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' }),
+    )
+
+    const response = await invokeRoute('get', '/api/permissions/user/:userId', {
+      params: { userId: 'user-1' },
+    })
+
+    expect(response.statusCode).toBe(500)
+    expect(response.body).toEqual({ error: 'Failed to get user permissions' })
+  })
+
+  it('does not treat a thrown 42P01 as a healthy empty inspection when optional schema is off', async () => {
+    rbacMocks.isAdmin
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+    rbacMocks.inspectUserPermissionGrants.mockRejectedValue(
+      Object.assign(new Error('relation "role_permissions" does not exist'), { code: '42P01' }),
+    )
+
+    const response = await invokeRoute('get', '/api/permissions/user/:userId', {
+      params: { userId: 'user-1' },
+    })
+
+    expect(response.statusCode).toBe(500)
+    expect(response.body).toEqual({ error: 'Failed to get user permissions' })
+  })
+
+  it('refuses a non-admin GET of another user at the existing isAdmin gate', async () => {
+    state.authUser = { id: 'user-2' }
+    rbacMocks.isAdmin.mockResolvedValue(false)
+
+    const response = await invokeRoute('get', '/api/permissions/user/:userId', {
+      params: { userId: 'user-1' },
+    })
+
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual({ error: "Only admins can view other users' permissions" })
+    expect(rbacMocks.isAdmin).toHaveBeenCalledWith('user-2')
+    expect(rbacMocks.listUserPermissions).not.toHaveBeenCalled()
+    expect(rbacMocks.inspectUserPermissionGrants).not.toHaveBeenCalled()
+  })
+
+  it('sends a namespaced direct grant without admission changes', async () => {
+    const response = await invokeRoute('post', '/api/permissions/grant', { body: { userId: 'user-1', permission: 'crm:read' } })
+    expect(response.statusCode).toBe(200)
+    expect(exceptionMocks.write).toHaveBeenCalledOnce()
+    expect(exceptionMocks.write).toHaveBeenCalledWith({ actorId: 'admin-1', userId: 'user-1', action: { kind: 'direct.grant', code: 'crm:read' }, reason: undefined })
   })
 })

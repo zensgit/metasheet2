@@ -33,13 +33,16 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
+import { formatElearningDate } from './elearningLabels'
 import { ElearningApiError } from '../services/elearning'
 import {
   listMyElearningCertificates,
   type ElearningCertificateIssue,
 } from '../services/elearningCertificate'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const items = ref<ElearningCertificateIssue[]>([])
 const loading = ref(false)
@@ -50,10 +53,7 @@ function text(en: string, zh: string): string {
 }
 
 function formatDate(value: string): string {
-  return new Intl.DateTimeFormat(isZh.value ? 'zh-CN' : 'en', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(value))
+  return formatElearningDate(value, isZh.value)
 }
 
 function errorText(value: unknown): string {
@@ -69,8 +69,11 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    items.value = await listMyElearningCertificates()
+    const certificates = await listMyElearningCertificates(draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    items.value = certificates
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = errorText(value)
   } finally {
     loading.value = false

@@ -26,6 +26,7 @@ import {
 const ALL_KEYS: WorkbenchLabelKey[] = [
   'conflict.fieldFallback',
   'conflict.title', 'conflict.reload', 'conflict.retry', 'conflict.dismiss',
+  'viewLoad.denied', 'viewLoad.failed', 'viewLoad.staleRows', 'viewLoad.retry',
   'toolbar.commentInbox', 'toolbar.fields', 'toolbar.access', 'toolbar.views',
   'toolbar.workflow', 'toolbar.automations', 'toolbar.templates',
   'toolbar.dashboard', 'toolbar.shareForm', 'toolbar.apiWebhooks',
@@ -62,6 +63,8 @@ const ALL_KEYS: WorkbenchLabelKey[] = [
   'confirm.pageLeaveBusy', 'confirm.pageLeaveDirty',
   'card.install', 'card.installing',
   'error.loadSheets', 'error.loadSheetMetadata', 'error.loadBaseMetadata',
+  'notice.recordCreateBlockedByLock',
+  'notice.gridExportClosed',
 ]
 
 describe('workbench-labels static table', () => {

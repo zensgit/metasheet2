@@ -80,6 +80,13 @@ export type AutomationLabelKey =
   | 'log.reason.targetRecordMissing'
   | 'log.reason.targetRecordMissingNoop'
   | 'log.reason.backwriteTargetRecordMissing'
+  | 'log.reason.dingtalkLinkHint'
+  | 'log.reason.dingtalkLegacyNotLinked'
+  // Delivery-result truthfulness: a send_email step that made NO send (development simulation, transport
+  // disabled, no email recipient) is a skipped step whose values-free reason token reads as a sentence.
+  | 'log.reason.emailTransportSimulated'
+  | 'log.reason.emailTransportDisabled'
+  | 'log.reason.emailNoRecipients'
   | 'support.copyPacket'
   | 'support.downloadJson'
   | 'support.clipboardUnavailable'
@@ -94,6 +101,13 @@ export type AutomationLabelKey =
   | 'delivery.dingtalkPrefix'
   | 'delivery.statusSkippedUnbound'
   | 'delivery.unboundReason'
+  | 'delivery.userNotFound'
+  | 'delivery.unnamedUser'
+  | 'delivery.currentStatePrefix'
+  | 'delivery.currentUserNotFound'
+  | 'delivery.currentInactive'
+  | 'delivery.currentNotLinked'
+  | 'delivery.currentReachable'
   | 'editor.titleEdit'
   | 'editor.titleNew'
   | 'editor.name'
@@ -112,6 +126,67 @@ export type AutomationLabelKey =
   | 'editor.moveUpTitle'
   | 'editor.moveDownTitle'
   | 'editor.removeActionTitle'
+  | 'editor.modeForm'
+  | 'editor.modeFlow'
+  | 'editor.flowHint'
+  | 'editor.flowTriggerBadge'
+  | 'editor.flowTriggerEditTitle'
+  | 'editor.flowConditionsGate'
+  | 'editor.flowEmpty'
+  | 'editor.flowConfigure'
+  | 'editor.flowAddStep'
+  | 'editor.flowAddStepMaxReached'
+  | 'editor.flowAddStepIntegrationOnly'
+  | 'editor.libraryTab'
+  | 'editor.gatesTab'
+  | 'editor.libraryHint'
+  | 'editor.libraryLockedBadge'
+  | 'editor.libraryComingSoon'
+  | 'editor.libraryDescUpdateRecord'
+  | 'editor.libraryDescCreateRecord'
+  | 'editor.libraryDescDeleteRecord'
+  | 'editor.libraryDescLockRecord'
+  | 'editor.libraryDescSendWebhook'
+  | 'editor.libraryDescSendNotification'
+  | 'editor.libraryDescSendEmail'
+  | 'editor.libraryDescDingTalkGroup'
+  | 'editor.libraryDescDingTalkPerson'
+  | 'editor.libraryDescDingTalkApprovalCard'
+  | 'editor.libraryDescWaitForCallback'
+  | 'editor.libraryDescConditionBranch'
+  | 'editor.libraryDescParallelBranch'
+  | 'editor.libraryDescStartApproval'
+  | 'editor.libraryDescFwb'
+  | 'editor.libraryDescRunIntegrationJob'
+  | 'editor.libraryComingConnectionCall'
+  | 'editor.libraryComingFieldTransform'
+  | 'editor.libraryComingCode'
+  | 'editor.libraryComingK3Write'
+  | 'editor.libraryComingReasonSLine'
+  | 'editor.libraryComingReasonCode'
+  | 'editor.libraryComingReasonK3Write'
+  | 'editor.libraryLockUnsupported'
+  | 'editor.libraryLockUnavailable'
+  | 'editor.libraryLockFwbFlagOff'
+  | 'editor.libraryLockFwbTrigger'
+  | 'editor.libraryLockFwbOutcome'
+  | 'editor.libraryLockRunJobSwitchOff'
+  | 'editor.libraryLockRunJobTrigger'
+  | 'editor.libraryLockRunJobSole'
+  | 'editor.gatesHint'
+  | 'editor.gatesStateOn'
+  | 'editor.gatesStateOff'
+  | 'editor.gatesRunAction'
+  | 'editor.gatesRunActionNote'
+  | 'editor.gatesRunEvent'
+  | 'editor.gatesFwb'
+  | 'editor.gatesOutbound'
+  | 'editor.gatesOutboundNote'
+  | 'editor.gatesRuleState'
+  | 'editor.gatesRuleNew'
+  | 'editor.gatesRuleStateNote'
+  | 'editor.gatesSave'
+  | 'editor.gatesSaveNote'
   | 'editor.executionModeLabel'
   | 'editor.executionModeHint'
   | 'editor.executionModeRequiredHint'
@@ -233,6 +308,13 @@ export type AutomationLabelKey =
   | 'recipe.updatedNotifyDesc'
   | 'recipe.fieldChangedUpdateTitle'
   | 'recipe.fieldChangedUpdateDesc'
+  | 'recipe.stockPrepDailyPullTitle'
+  | 'recipe.stockPrepDailyPullDesc'
+  | 'recipe.stockPrepDailyPullLocked'
+  | 'recipe.stockPrepPullFailedAlertTitle'
+  | 'recipe.stockPrepPullFailedAlertDesc'
+  | 'recipe.stockPrepPullFailedAlertLocked'
+  | 'recipe.stockPrepPullFailedAlertMessage'
   | 'manager.enabled'
   | 'manager.disabled'
   // #6155: non-blocking notice on a rule that is on (or being switched on) with an action that can only no-op.
@@ -243,6 +325,27 @@ export type AutomationLabelKey =
   | 'manager.lastRunNone'
   | 'manager.edit'
   | 'manager.viewLogs'
+  | 'manager.viewFlow'
+  | 'manager.templatesOpen'
+  | 'manager.templatesTitle'
+  | 'manager.templatesHint'
+  | 'manager.templateLockedBadge'
+  | 'flowHistory.title'
+  | 'flowHistory.hint'
+  | 'flowHistory.loading'
+  | 'flowHistory.empty'
+  | 'flowHistory.loadFailed'
+  | 'flowHistory.retry'
+  | 'flowHistory.triggeredBy'
+  | 'flowHistory.stepTotal'
+  | 'flowHistory.stepStatus.success'
+  | 'flowHistory.stepStatus.failed'
+  | 'flowHistory.stepStatus.skipped'
+  | 'flowHistory.stepStatus.simulated'
+  | 'flowHistory.overlayShown'
+  | 'flowHistory.ruleChanged'
+  | 'flowHistory.noSteps'
+  | 'flowHistory.clear'
   | 'manager.viewDeliveries'
   | 'manager.delete'
   | 'manager.deleteConfirmTitle'
@@ -253,6 +356,7 @@ export type AutomationLabelKey =
   | 'manager.testRunning'
   | 'manager.testRunningDingTalkWarning'
   | 'manager.testRunAtLeastOneActionFailed'
+  | 'manager.testRunDingTalkSimulatedNote'
   // #5817 follow-up: test-run button refusals, keyed by the route's error code
   // (MetaAutomationManager.vue TEST_RUN_ERROR_LABELS). The server's English message is never shown.
   | 'manager.testRunError.forbidden'
@@ -288,7 +392,20 @@ export type AutomationLabelKey =
   | 'dingtalk.searchUsersOrGroupsPlaceholder'
   | 'dingtalk.searchingUsersOrGroups'
   | 'dingtalk.noMatchingUsersOrGroups'
+  | 'dingtalk.recipientSearchScopeHint'
+  | 'dingtalk.openGroupSettings'
+  | 'dingtalk.reloadGroups'
   | 'dingtalk.inactiveUsersCannotBeAdded'
+  | 'dingtalk.recipientMissing'
+  | 'dingtalk.recipientInactive'
+  | 'dingtalk.recipientNotLinked'
+  | 'dingtalk.recipientChecking'
+  | 'dingtalk.recipientOutsideMemberList'
+  | 'dingtalk.saveNoticeChecking'
+  | 'dingtalk.saveNoticeSaved'
+  | 'dingtalk.recipientCheckFailed'
+  | 'dingtalk.saveNoticeUnchecked'
+  | 'log.openPersonDeliveries'
   | 'dingtalk.localUserIds'
   | 'dingtalk.localUserIdsPlaceholder'
   | 'dingtalk.memberGroupIds'
@@ -421,6 +538,12 @@ export type AutomationLabelKey =
   | 'runs.rerunError.sheetDeleted'
   // 客户反馈 2026-09-24 #3 final review F2: every step was skipped because the trigger record is gone.
   | 'runs.rerunError.targetRecordMissing'
+  // R-69 I6d r7: an integration execution whose run-time gates no longer hold, or a re-running admin without the
+  // authority in the rule's tenant (retryExecution refusals 12-15).
+  | 'runs.rerunError.integrationRunEventDisabled'
+  | 'runs.rerunError.integrationRunFinishedCreatorUnauthorized'
+  | 'runs.rerunError.integrationRunFinishedRetryUnauthorized'
+  | 'runs.rerunError.runIntegrationJobRetryUnauthorized'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
   // string would otherwise render verbatim in a zh session.
@@ -463,6 +586,11 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'log.reason.targetRecordMissing',
   'log.reason.targetRecordMissingNoop',
   'log.reason.backwriteTargetRecordMissing',
+  'log.reason.dingtalkLinkHint',
+  'log.reason.dingtalkLegacyNotLinked',
+  'log.reason.emailTransportSimulated',
+  'log.reason.emailTransportDisabled',
+  'log.reason.emailNoRecipients',
   'support.copyPacket',
   'support.downloadJson',
   'support.clipboardUnavailable',
@@ -477,6 +605,13 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'delivery.dingtalkPrefix',
   'delivery.statusSkippedUnbound',
   'delivery.unboundReason',
+  'delivery.userNotFound',
+  'delivery.unnamedUser',
+  'delivery.currentStatePrefix',
+  'delivery.currentUserNotFound',
+  'delivery.currentInactive',
+  'delivery.currentNotLinked',
+  'delivery.currentReachable',
   'editor.titleEdit',
   'editor.titleNew',
   'editor.name',
@@ -495,6 +630,67 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'editor.moveUpTitle',
   'editor.moveDownTitle',
   'editor.removeActionTitle',
+  'editor.modeForm',
+  'editor.modeFlow',
+  'editor.flowHint',
+  'editor.flowTriggerBadge',
+  'editor.flowTriggerEditTitle',
+  'editor.flowConditionsGate',
+  'editor.flowEmpty',
+  'editor.flowConfigure',
+  'editor.flowAddStep',
+  'editor.flowAddStepMaxReached',
+  'editor.flowAddStepIntegrationOnly',
+  'editor.libraryTab',
+  'editor.gatesTab',
+  'editor.libraryHint',
+  'editor.libraryLockedBadge',
+  'editor.libraryComingSoon',
+  'editor.libraryDescUpdateRecord',
+  'editor.libraryDescCreateRecord',
+  'editor.libraryDescDeleteRecord',
+  'editor.libraryDescLockRecord',
+  'editor.libraryDescSendWebhook',
+  'editor.libraryDescSendNotification',
+  'editor.libraryDescSendEmail',
+  'editor.libraryDescDingTalkGroup',
+  'editor.libraryDescDingTalkPerson',
+  'editor.libraryDescDingTalkApprovalCard',
+  'editor.libraryDescWaitForCallback',
+  'editor.libraryDescConditionBranch',
+  'editor.libraryDescParallelBranch',
+  'editor.libraryDescStartApproval',
+  'editor.libraryDescFwb',
+  'editor.libraryDescRunIntegrationJob',
+  'editor.libraryComingConnectionCall',
+  'editor.libraryComingFieldTransform',
+  'editor.libraryComingCode',
+  'editor.libraryComingK3Write',
+  'editor.libraryComingReasonSLine',
+  'editor.libraryComingReasonCode',
+  'editor.libraryComingReasonK3Write',
+  'editor.libraryLockUnsupported',
+  'editor.libraryLockUnavailable',
+  'editor.libraryLockFwbFlagOff',
+  'editor.libraryLockFwbTrigger',
+  'editor.libraryLockFwbOutcome',
+  'editor.libraryLockRunJobSwitchOff',
+  'editor.libraryLockRunJobTrigger',
+  'editor.libraryLockRunJobSole',
+  'editor.gatesHint',
+  'editor.gatesStateOn',
+  'editor.gatesStateOff',
+  'editor.gatesRunAction',
+  'editor.gatesRunActionNote',
+  'editor.gatesRunEvent',
+  'editor.gatesFwb',
+  'editor.gatesOutbound',
+  'editor.gatesOutboundNote',
+  'editor.gatesRuleState',
+  'editor.gatesRuleNew',
+  'editor.gatesRuleStateNote',
+  'editor.gatesSave',
+  'editor.gatesSaveNote',
   'editor.executionModeLabel',
   'editor.executionModeHint',
   'editor.executionModeRequiredHint',
@@ -611,6 +807,13 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'recipe.updatedNotifyDesc',
   'recipe.fieldChangedUpdateTitle',
   'recipe.fieldChangedUpdateDesc',
+  'recipe.stockPrepDailyPullTitle',
+  'recipe.stockPrepDailyPullDesc',
+  'recipe.stockPrepDailyPullLocked',
+  'recipe.stockPrepPullFailedAlertTitle',
+  'recipe.stockPrepPullFailedAlertDesc',
+  'recipe.stockPrepPullFailedAlertLocked',
+  'recipe.stockPrepPullFailedAlertMessage',
   'manager.enabled',
   'manager.disabled',
   'manager.deletedTriggerSkipNotice',
@@ -620,6 +823,27 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.lastRunNone',
   'manager.edit',
   'manager.viewLogs',
+  'manager.viewFlow',
+  'manager.templatesOpen',
+  'manager.templatesTitle',
+  'manager.templatesHint',
+  'manager.templateLockedBadge',
+  'flowHistory.title',
+  'flowHistory.hint',
+  'flowHistory.loading',
+  'flowHistory.empty',
+  'flowHistory.loadFailed',
+  'flowHistory.retry',
+  'flowHistory.triggeredBy',
+  'flowHistory.stepTotal',
+  'flowHistory.stepStatus.success',
+  'flowHistory.stepStatus.failed',
+  'flowHistory.stepStatus.skipped',
+  'flowHistory.stepStatus.simulated',
+  'flowHistory.overlayShown',
+  'flowHistory.ruleChanged',
+  'flowHistory.noSteps',
+  'flowHistory.clear',
   'manager.viewDeliveries',
   'manager.delete',
   'manager.deleteConfirmTitle',
@@ -630,6 +854,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.testRunning',
   'manager.testRunningDingTalkWarning',
   'manager.testRunAtLeastOneActionFailed',
+  'manager.testRunDingTalkSimulatedNote',
   'manager.testRunError.forbidden',
   'manager.testRunError.unauthenticated',
   'manager.testRunError.sheetDeleted',
@@ -663,7 +888,20 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'dingtalk.searchUsersOrGroupsPlaceholder',
   'dingtalk.searchingUsersOrGroups',
   'dingtalk.noMatchingUsersOrGroups',
+  'dingtalk.recipientSearchScopeHint',
+  'dingtalk.openGroupSettings',
+  'dingtalk.reloadGroups',
   'dingtalk.inactiveUsersCannotBeAdded',
+  'dingtalk.recipientMissing',
+  'dingtalk.recipientInactive',
+  'dingtalk.recipientNotLinked',
+  'dingtalk.recipientChecking',
+  'dingtalk.recipientOutsideMemberList',
+  'dingtalk.saveNoticeChecking',
+  'dingtalk.saveNoticeSaved',
+  'dingtalk.recipientCheckFailed',
+  'dingtalk.saveNoticeUnchecked',
+  'log.openPersonDeliveries',
   'dingtalk.localUserIds',
   'dingtalk.localUserIdsPlaceholder',
   'dingtalk.memberGroupIds',
@@ -787,6 +1025,10 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.ledgerEvidenceMissing',
   'runs.rerunError.sheetDeleted',
   'runs.rerunError.targetRecordMissing',
+  'runs.rerunError.integrationRunEventDisabled',
+  'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
+  'runs.rerunError.integrationRunFinishedRetryUnauthorized',
+  'runs.rerunError.runIntegrationJobRetryUnauthorized',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
   'resultWriteback.title',
@@ -838,6 +1080,30 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
     en: 'Approval result not written back: the trigger record no longer exists (nothing was changed).',
     zh: '审批结果未写回：触发记录已不存在（未做任何修改）',
   },
+  // 客户反馈 2026-10-21 (a): the fixed "what to do" after a DingTalk person-message recipient count.
+  'log.reason.dingtalkLinkHint': {
+    en: 'Each member must be linked to DingTalk in the directory and sign in with DingTalk once.',
+    zh: '成员需要先在目录中绑定钉钉账号，并用钉钉登录一次。',
+  },
+  // 客户反馈 2026-10-21 item 1 follow-up: replaces the pre-#6481 step error that listed the raw user ids.
+  'log.reason.dingtalkLegacyNotLinked': {
+    en: 'Some recipients were not linked to DingTalk (older record; the users are not listed).',
+    zh: '有收件人未绑定钉钉（旧记录，未列出具体用户）。',
+  },
+  // Delivery-result truthfulness (automation-executor send_email, reason tokens from
+  // notification-delivery-outcome.ts): the step made NO send, so it is skipped — not success, not a failure.
+  'log.reason.emailTransportSimulated': {
+    en: 'Email not sent: the email transport is in simulation mode (development); nothing was delivered.',
+    zh: '邮件未发送：邮件通道处于模拟模式（开发环境），未实际投递。',
+  },
+  'log.reason.emailTransportDisabled': {
+    en: 'Email not sent: the email transport is disabled.',
+    zh: '邮件未发送：邮件通道已禁用。',
+  },
+  'log.reason.emailNoRecipients': {
+    en: 'Email not sent: no email recipient to deliver to.',
+    zh: '邮件未发送：没有可投递的邮件收件人。',
+  },
   'support.copyPacket': { en: 'Copy redacted packet', zh: '复制脱敏包' },
   'support.downloadJson': { en: 'Download JSON', zh: '下载 JSON' },
   'support.clipboardUnavailable': { en: 'Clipboard unavailable', zh: '剪贴板不可用' },
@@ -852,6 +1118,16 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'delivery.dingtalkPrefix': { en: 'DingTalk', zh: '钉钉' },
   'delivery.statusSkippedUnbound': { en: 'Skipped / unbound', zh: '跳过 / 未绑定' },
   'delivery.unboundReason': { en: 'DingTalk account is not linked or user is inactive', zh: '钉钉账号未绑定或用户已停用' },
+  // Review round 2: identity text in the person delivery viewer describes the user record NOW.
+  'delivery.userNotFound': { en: 'No user with this ID', zh: '未找到该用户' },
+  'delivery.unnamedUser': { en: 'Unnamed user', zh: '未命名用户' },
+  // Codex review P2: a skipped row keeps its stored (historical) reason; the user's state today is a separate,
+  // explicitly labelled line — never presented as the cause at send time.
+  'delivery.currentStatePrefix': { en: 'Current state: ', zh: '当前状态：' },
+  'delivery.currentUserNotFound': { en: 'no user with this ID', zh: '找不到该用户' },
+  'delivery.currentInactive': { en: 'inactive', zh: '已停用' },
+  'delivery.currentNotLinked': { en: 'not linked to DingTalk', zh: '未绑定钉钉' },
+  'delivery.currentReachable': { en: 'active and linked to DingTalk', zh: '已启用且已绑定钉钉' },
   'editor.titleEdit': { en: 'Edit Automation Rule', zh: '编辑自动化规则' },
   'editor.titleNew': { en: 'New Automation Rule', zh: '新建自动化规则' },
   'editor.name': { en: 'Name', zh: '名称' },
@@ -873,6 +1149,67 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.moveUpTitle': { en: 'Move up', zh: '上移' },
   'editor.moveDownTitle': { en: 'Move down', zh: '下移' },
   'editor.removeActionTitle': { en: 'Remove action', zh: '移除动作' },
+  'editor.modeForm': { en: 'Form', zh: '表单' },
+  'editor.modeFlow': { en: 'Flow', zh: '流程' },
+  'editor.flowHint': { en: 'Steps run top-down. Reorder or remove them here; use Configure to edit a step.', zh: '按执行顺序自上而下显示。可在此调整顺序或删除；点「配置」编辑步骤。' },
+  'editor.flowTriggerBadge': { en: 'Trigger', zh: '触发' },
+  'editor.flowTriggerEditTitle': { en: 'Edit the trigger in Form', zh: '在表单中编辑触发' },
+  'editor.flowConditionsGate': { en: 'Continues only when the rule conditions match', zh: '满足规则条件才继续' },
+  'editor.flowEmpty': { en: 'No steps yet', zh: '还没有步骤' },
+  'editor.flowConfigure': { en: 'Configure', zh: '配置' },
+  'editor.flowAddStep': { en: '+ Add step', zh: '+ 添加步骤' },
+  'editor.flowAddStepMaxReached': { en: 'A rule has at most 3 steps', zh: '一条规则最多 3 个步骤' },
+  'editor.flowAddStepIntegrationOnly': { en: 'Run integration job must be the rule\'s only step', zh: '「运行集成任务」必须是规则唯一的步骤' },
+  'editor.libraryTab': { en: 'Node library', zh: '节点库' },
+  'editor.gatesTab': { en: 'Go-live gates', zh: '上线门' },
+  'editor.libraryHint': { en: 'Pick a type to add a step, the same as adding an action in Form and choosing that type. Locked entries say why.', zh: '点选一个类型即添加一步，等同于在表单里「添加动作」后选这个类型。锁着的写明原因。' },
+  'editor.libraryLockedBadge': { en: 'Locked', zh: '未开放' },
+  'editor.libraryComingSoon': { en: 'Coming later', zh: '即将开放' },
+  'editor.libraryDescUpdateRecord': { en: 'Write values into record fields', zh: '把值写进记录的字段' },
+  'editor.libraryDescCreateRecord': { en: 'Create a record in a sheet', zh: '在表里新建一条记录' },
+  'editor.libraryDescDeleteRecord': { en: 'Delete the trigger record', zh: '删除触发记录' },
+  'editor.libraryDescLockRecord': { en: 'Lock the record against edits', zh: '锁定记录，禁止再编辑' },
+  'editor.libraryDescSendWebhook': { en: 'Send an HTTP request to an external address', zh: '向外部地址发 HTTP 请求' },
+  'editor.libraryDescSendNotification': { en: 'Send an in-app notification to members', zh: '给成员发站内通知' },
+  'editor.libraryDescSendEmail': { en: 'Send an email', zh: '发送邮件' },
+  'editor.libraryDescDingTalkGroup': { en: 'Post a message to a DingTalk group', zh: '发消息到钉钉群' },
+  'editor.libraryDescDingTalkPerson': { en: 'Send a DingTalk work notice to people', zh: '给个人发钉钉工作通知' },
+  'editor.libraryDescDingTalkApprovalCard': { en: 'Push the approval task as a DingTalk card', zh: '把审批待办推成钉钉卡片' },
+  'editor.libraryDescWaitForCallback': { en: 'Suspend until an external callback arrives', zh: '挂起，等外部回调后继续' },
+  'editor.libraryDescConditionBranch': { en: 'Take one branch by condition', zh: '按条件走其中一个分支' },
+  'editor.libraryDescParallelBranch': { en: 'Run several branches side by side', zh: '多个分支同时执行' },
+  'editor.libraryDescStartApproval': { en: 'Start an approval from a template', zh: '用审批模板发起审批' },
+  'editor.libraryDescFwb': { en: 'Create a record from approved form values', zh: '把审批通过的表单值写成新记录' },
+  'editor.libraryDescRunIntegrationJob': { en: 'Run an integration job (dry run only)', zh: '运行集成作业（只试算）' },
+  'editor.libraryComingConnectionCall': { en: 'Call a connection (approved named operations only)', zh: '调用连接（只调已批准的具名操作）' },
+  'editor.libraryComingFieldTransform': { en: 'Field transform', zh: '字段转换' },
+  'editor.libraryComingCode': { en: 'Code node', zh: '代码节点' },
+  'editor.libraryComingK3Write': { en: 'K3 write-back', zh: 'K3 写回' },
+  'editor.libraryComingReasonSLine': { en: 'S line (ADR #6914) not merged yet', zh: 'S 线（ADR #6914）未合入' },
+  'editor.libraryComingReasonCode': { en: 'Not in this phase (frozen baseline v2.3 :738)', zh: '不在本期（冻结基线 v2.3 :738）' },
+  'editor.libraryComingReasonK3Write': { en: 'Permanently forbidden', zh: '永久禁止' },
+  'editor.libraryLockUnsupported': { en: 'This type cannot be newly chosen', zh: '该类型当前不可新选' },
+  'editor.libraryLockUnavailable': { en: 'Not available for this rule', zh: '当前规则不可选此类型' },
+  'editor.libraryLockFwbFlagOff': { en: 'The approval writeback switch is off (approvalFwbWriteback)', zh: '审批回写开关未开（approvalFwbWriteback）' },
+  'editor.libraryLockFwbTrigger': { en: 'Only on the approval.completed trigger', zh: '只能用于「审批完成」触发' },
+  'editor.libraryLockFwbOutcome': { en: 'Supports the approved outcome only: set completion outcomes to approved only', zh: '只支持「通过」结果：把完成结果改为仅通过' },
+  'editor.libraryLockRunJobSwitchOff': { en: 'The run-integration-job switch is off (integrationAutomationRunAction)', zh: '运行集成任务开关未开（integrationAutomationRunAction）' },
+  'editor.libraryLockRunJobTrigger': { en: 'Only on a scheduled (cron) trigger', zh: '只能用于「定时（cron）」触发' },
+  'editor.libraryLockRunJobSole': { en: 'Must be the rule\'s only step: remove the other steps first', zh: '必须是规则唯一的步骤：先删除其他步骤' },
+  'editor.gatesHint': { en: 'Read only: the switches and gates this draft touches.', zh: '只读：列出当前草稿涉及的开关与门。' },
+  'editor.gatesStateOn': { en: 'On', zh: '开' },
+  'editor.gatesStateOff': { en: 'Off', zh: '关' },
+  'editor.gatesRunAction': { en: 'Run integration job switch', zh: '「运行集成任务」动作开关' },
+  'editor.gatesRunActionNote': { en: 'Dry run only; the real-write switch is approved separately (owner layer)', zh: '只试算；真写开关另批（O 层）' },
+  'editor.gatesRunEvent': { en: 'Integration run finished trigger switch', zh: '「集成运行完成」触发开关' },
+  'editor.gatesFwb': { en: 'Approval writeback switch', zh: '审批回写开关' },
+  'editor.gatesOutbound': { en: 'Outbound sends (webhook / DingTalk / email)', zh: '对外发送（Webhook / 钉钉 / 邮件）' },
+  'editor.gatesOutboundNote': { en: 'Follow the existing delivery switches; this page does not read their state', zh: '按既有的发送开关执行；本页不读取其状态' },
+  'editor.gatesRuleState': { en: 'Rule state', zh: '规则状态' },
+  'editor.gatesRuleNew': { en: 'New rule', zh: '新规则' },
+  'editor.gatesRuleStateNote': { en: 'Switched on or off in the rule list; saving here does not change it', zh: '在规则列表里开关；在这里保存不改变它' },
+  'editor.gatesSave': { en: 'Save', zh: '保存' },
+  'editor.gatesSaveNote': { en: 'Saving goes through the one save gate; this page changes no switch', zh: '保存只经同一个保存门；本页不改任何开关' },
   'editor.advancedSection': {
     en: 'Advanced',
     zh: '高级设置',
@@ -1073,7 +1410,12 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'parallelBranch.addField': { en: '+ Field', zh: '+ 字段' },
   'parallelBranch.addAction': { en: '+ Action', zh: '+ 动作' },
   'parallelBranch.addBranch': { en: '+ Branch', zh: '+ 分支' },
-  'testRun.warning': { en: 'Test Run executes the saved rule and can send real DingTalk messages to configured groups or users.', zh: '测试运行会执行已保存规则，并可能向已配置的钉钉群或用户发送真实消息。' },
+  // 客户反馈 2026-10-21 item 1 follow-up: the UI test run is always a simulation (client.testAutomationRule
+  // posts no mode, so the route runs `simulate`); the copy says so instead of warning about real sends.
+  'testRun.warning': {
+    en: 'Test Run simulates the saved rule: it sends no DingTalk messages and does not check whether recipients are linked to DingTalk. Real delivery is only checked when the rule actually fires.',
+    zh: '测试运行是对已保存规则的模拟：不会发送任何钉钉消息，也不会检查接收人是否已绑定钉钉；实际能否送达只在规则真实触发时才会检查。',
+  },
   'testRun.confirmSuffix': { en: 'Unsaved changes are not included. Continue?', zh: '未保存的更改不会包含在内。是否继续？' },
   'testRun.confirmTitle': { en: 'Run test?', zh: '运行测试？' },
   'testRun.unsavedHint': { en: 'Save this automation before running a test.', zh: '请先保存此自动化，再运行测试。' },
@@ -1100,6 +1442,13 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'recipe.updatedNotifyDesc': { en: 'When a record is updated, send an in-app notification.', zh: '记录更新时，发送站内通知。' },
   'recipe.fieldChangedUpdateTitle': { en: 'Update a field on change', zh: '字段变更时回填' },
   'recipe.fieldChangedUpdateDesc': { en: 'When a field changes, write a value into another field.', zh: '字段变更时，向另一字段写入值。' },
+  'recipe.stockPrepDailyPullTitle': { en: 'Stock-prep BOM daily pull', zh: '备料 BOM 每日拉取' },
+  'recipe.stockPrepDailyPullDesc': { en: 'Every day at 06:00 (Asia/Shanghai), run a stock-prep pull for one project — dry run only. You fill in the project number.', zh: '每天 06:00（Asia/Shanghai）对一个项目做备料拉取，只试算。项目号由你填写。' },
+  'recipe.stockPrepDailyPullLocked': { en: 'Not available: the run-integration-job switch (integrationAutomationRunAction) is off.', zh: '暂不可用：运行集成任务的开关（integrationAutomationRunAction）未开。' },
+  'recipe.stockPrepPullFailedAlertTitle': { en: 'Pull failure alert', zh: '拉取失败告警' },
+  'recipe.stockPrepPullFailedAlertDesc': { en: 'When a stock-prep pull job ends as failed, send an in-app notification. You pick the recipients.', zh: '备料拉取作业以「失败」结束时，发站内通知。收件人由你选择。' },
+  'recipe.stockPrepPullFailedAlertLocked': { en: 'Not available: the integration-run event switch (integrationAutomationRunEvent) is off.', zh: '暂不可用：集成作业完成事件的开关（integrationAutomationRunEvent）未开。' },
+  'recipe.stockPrepPullFailedAlertMessage': { en: 'A stock-prep BOM pull failed. See the rule\'s recent runs.', zh: '备料 BOM 拉取失败，请查看该规则的最近执行。' },
   'manager.enabled': { en: 'Enabled', zh: '已启用' },
   'manager.disabled': { en: 'Disabled', zh: '已停用' },
   // #6155: shown (never blocking) on the automation panel card of a rule that is on or being switched on while its
@@ -1118,6 +1467,27 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.lastRunNone': { en: 'Not run yet', zh: '尚未运行' },
   'manager.edit': { en: 'Edit', zh: '编辑' },
   'manager.viewLogs': { en: 'View Logs', zh: '查看日志' },
+  'manager.viewFlow': { en: 'Flow view', zh: '流程视图' },
+  'manager.templatesOpen': { en: 'From a template', zh: '从模板新建' },
+  'manager.templatesTitle': { en: 'Templates', zh: '模板' },
+  'manager.templatesHint': { en: 'A template only fills a new draft in the editor. Nothing is saved or enabled until you save it yourself.', zh: '模板只在编辑器里生成一份新草稿；你自己保存之前，什么都不会保存或启用。' },
+  'manager.templateLockedBadge': { en: 'Locked', zh: '未开放' },
+  'flowHistory.title': { en: 'Recent runs', zh: '最近执行' },
+  'flowHistory.hint': { en: 'Status, source and step counts only — step output is not shown here. Pick a run to see each step\'s result on the cards.', zh: '只显示状态、触发来源与步数，不显示步骤输出。点选一次执行，可在步骤卡上看每一步的结果。' },
+  'flowHistory.loading': { en: 'Loading runs…', zh: '正在加载执行记录…' },
+  'flowHistory.empty': { en: 'This rule has not run yet.', zh: '这条规则还没有执行记录。' },
+  'flowHistory.loadFailed': { en: 'Could not load the runs.', zh: '执行记录加载失败。' },
+  'flowHistory.retry': { en: 'Retry', zh: '重试' },
+  'flowHistory.triggeredBy': { en: 'Source', zh: '来源' },
+  'flowHistory.stepTotal': { en: '{n} steps', zh: '{n} 步' },
+  'flowHistory.stepStatus.success': { en: 'succeeded', zh: '成功' },
+  'flowHistory.stepStatus.failed': { en: 'failed', zh: '失败' },
+  'flowHistory.stepStatus.skipped': { en: 'skipped', zh: '已跳过' },
+  'flowHistory.stepStatus.simulated': { en: 'simulated', zh: '模拟' },
+  'flowHistory.overlayShown': { en: 'The step cards show the selected run\'s result per step.', zh: '步骤卡上显示的是所选这次执行的逐步结果。' },
+  'flowHistory.ruleChanged': { en: 'The rule may have changed since this run (its steps no longer line up), so results cannot be matched step by step.', zh: '规则可能已改动（步骤数或类型与这次执行对不上），无法逐步对应。' },
+  'flowHistory.noSteps': { en: 'This run recorded no step results (for example, the conditions did not match).', zh: '这次执行没有逐步记录（例如条件未满足）。' },
+  'flowHistory.clear': { en: 'Clear selection', zh: '取消选择' },
   'manager.viewDeliveries': { en: 'View Deliveries', zh: '查看投递记录' },
   'manager.delete': { en: 'Delete', zh: '删除' },
   'manager.deleteConfirmTitle': { en: 'Delete rule', zh: '删除规则' },
@@ -1126,8 +1496,13 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.cardOpenPublicForm': { en: 'Open public form', zh: '打开公开表单' },
   'manager.cardOpenInternalView': { en: 'Open internal view', zh: '打开内部处理视图' },
   'manager.testRunning': { en: 'Running test.', zh: '正在运行测试。' },
-  'manager.testRunningDingTalkWarning': { en: 'Running test. DingTalk actions may send real messages.', zh: '正在运行测试。钉钉动作可能发送真实消息。' },
+  'manager.testRunningDingTalkWarning': { en: 'Running a simulated test. No DingTalk messages are sent.', zh: '正在模拟运行测试，不会发送钉钉消息。' },
   'manager.testRunAtLeastOneActionFailed': { en: 'At least one action failed.', zh: '至少一个动作失败。' },
+  // 客户反馈 2026-10-21 (a): a simulated test run never resolves DingTalk recipients (the dry run reads no data).
+  'manager.testRunDingTalkSimulatedNote': {
+    en: 'This was a simulated run: no DingTalk person message was sent and recipients were not checked for a DingTalk link. Members who are not linked will not receive the message when the rule fires.',
+    zh: '这是模拟运行：没有实际发送钉钉个人消息，也没有检查接收人是否已绑定钉钉；未绑定钉钉的成员在规则真实触发时收不到消息。',
+  },
   'manager.testRunError.forbidden': { en: 'You do not have permission to test-run automations on this sheet.', zh: '你没有在此表上测试运行自动化的权限。' },
   'manager.testRunError.unauthenticated': { en: 'Your session has expired. Sign in again and retry.', zh: '登录已失效，请重新登录后重试。' },
   'manager.testRunError.sheetDeleted': { en: 'This sheet has been deleted, so the test did not run. Restore the sheet and try again.', zh: '该表已被删除，测试未运行。请先恢复该表后重试。' },
@@ -1151,17 +1526,45 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'dingtalk.addGroups': { en: 'Add DingTalk groups', zh: '添加钉钉群' },
   'dingtalk.addGroupOption': { en: '-- add DingTalk group --', zh: '-- 添加钉钉群 --' },
   'dingtalk.groupsRegisteredHint': { en: 'DingTalk groups registered for this table or shared from the organization catalog are listed here.', zh: '此处列出为本数据表注册或从组织目录共享的钉钉群。' },
-  'dingtalk.noGroupsAvailable': { en: 'No DingTalk groups are available for this table yet. Add one in API Tokens & Webhooks > DingTalk Groups, ask an admin to share an organization catalog group, or use a record group field path below.', zh: '此数据表暂无可用钉钉群。请在 API Token 与 Webhook > 钉钉群中添加，或让管理员共享组织目录群，也可使用下方记录群字段路径。' },
+  // 客户反馈 2026-10-21 (c): name the place exactly as the table toolbar shows it (API & Webhooks button, DingTalk Groups tab).
+  'dingtalk.noGroupsAvailable': { en: 'No DingTalk groups are available for this table yet. Add one in the table toolbar under API & Webhooks > DingTalk Groups, ask an admin to share an organization catalog group, or use a record group field path below.', zh: '此数据表暂无可用钉钉群。请在数据表工具栏「API 与 Webhook」的「钉钉群」页签中添加，或让管理员共享组织目录群，也可使用下方记录群字段路径。' },
+  'dingtalk.openGroupSettings': { en: 'Open API & Webhooks > DingTalk Groups', zh: '打开「API 与 Webhook > 钉钉群」' },
+  'dingtalk.reloadGroups': { en: 'Reload DingTalk groups', zh: '重新加载钉钉群' },
   'dingtalk.remove': { en: 'Remove', zh: '移除' },
   'dingtalk.recordGroupFieldPaths': { en: 'Record group field paths (optional)', zh: '记录群字段路径（可选）' },
   'dingtalk.recordGroupFieldPathHint': { en: 'Use record fields whose value is a DingTalk group destination ID, not a local user, member group, or DingTalk group name.', zh: '使用值为钉钉群目标 ID 的记录字段，不要使用本地用户、成员组或钉钉群名称。' },
   'dingtalk.pickGroupField': { en: 'Pick group field', zh: '选择群字段' },
   'dingtalk.pickFieldOption': { en: '-- pick field --', zh: '-- 选择字段 --' },
   'dingtalk.searchUsersOrGroups': { en: 'Search and add users or member groups', zh: '搜索并添加用户或成员组' },
-  'dingtalk.searchUsersOrGroupsPlaceholder': { en: 'Search by user, member group, email, or subject ID', zh: '按用户、成员组、邮箱或主体 ID 搜索' },
+  'dingtalk.searchUsersOrGroupsPlaceholder': { en: 'Search by name, login name, email, member group, or subject ID', zh: '按姓名、登录名、邮箱、成员组或主体 ID 搜索' },
   'dingtalk.searchingUsersOrGroups': { en: 'Searching users and member groups...', zh: '正在搜索用户和成员组...' },
   'dingtalk.noMatchingUsersOrGroups': { en: 'No matching users or member groups', zh: '没有匹配的用户或成员组' },
+  // 客户反馈 2026-10-21 (b): say who the picker lists, so a missing user is explainable rather than a dead end.
+  'dingtalk.recipientSearchScopeHint': { en: 'Only active users with access to this table (a multitable read or write role) are listed. Users without access can still be entered under Local user IDs below.', zh: '这里只列出对此表有访问权限（多维表读/写角色）的启用用户；没有访问权限的用户可在下方「本地用户 ID」中直接填写。' },
   'dingtalk.inactiveUsersCannotBeAdded': { en: 'Inactive users cannot be added', zh: '不能添加已停用用户' },
+  // 客户反馈 2026-10-21 item 1 (review round 1): a recipient's state from the sender-side preflight.
+  'dingtalk.recipientMissing': { en: 'No user with this ID', zh: '未找到该用户' },
+  'dingtalk.recipientInactive': { en: 'Inactive', zh: '已停用' },
+  'dingtalk.recipientNotLinked': { en: 'Not linked to DingTalk', zh: '未绑定钉钉' },
+  'dingtalk.recipientChecking': { en: 'Checking DingTalk link…', zh: '正在检查钉钉绑定…' },
+  // Review round 1c: the user exists (the sender sees it) but holds no multitable role, so the member search
+  // cannot name it — say so instead of leaving a bare id that reads like a typo.
+  'dingtalk.recipientOutsideMemberList': {
+    en: 'User exists, but is not in this table’s member list',
+    zh: '用户存在，但不在多维表成员列表中',
+  },
+  'dingtalk.saveNoticeChecking': {
+    en: 'Some DingTalk recipients were still being checked — reopen the rule to see whether they can receive the message.',
+    zh: '部分钉钉收件人仍在检查中，可重新打开规则查看他们能否收到消息。',
+  },
+  'dingtalk.saveNoticeSaved': { en: 'Saved.', zh: '已保存。' },
+  // Review round 2: a preflight outage must not read as "all fine" (that was the "0 reached, no warning" field case).
+  'dingtalk.recipientCheckFailed': { en: 'Could not check DingTalk link', zh: '无法检查钉钉绑定' },
+  'dingtalk.saveNoticeUnchecked': {
+    en: '{count} recipient(s) could not be checked for a DingTalk link — after saving, check this rule’s DingTalk person delivery records.',
+    zh: '{count} 位收件人无法检查钉钉绑定，保存后请在「钉钉个人消息投递记录」中确认。',
+  },
+  'log.openPersonDeliveries': { en: 'View DingTalk person delivery records', zh: '查看钉钉个人消息投递记录' },
   'dingtalk.localUserIds': { en: 'Local user IDs', zh: '本地用户 ID' },
   'dingtalk.localUserIdsPlaceholder': { en: 'Use comma or newline separated local user IDs', zh: '使用逗号或换行分隔本地 userId' },
   'dingtalk.memberGroupIds': { en: 'Member group IDs (optional)', zh: '成员组 ID（可选）' },
@@ -1306,6 +1709,13 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
     en: 'Every step was skipped because the trigger record no longer exists; re-running cannot change that.',
     zh: '触发记录已不存在，该执行的所有步骤均已跳过，重新执行也不会有任何变化。',
   },
+  'runs.rerunError.integrationRunEventDisabled': { en: 'Integration run-finished triggers are turned off on this deployment; nothing was re-run.', zh: '本部署未开启集成运行完成触发，未重新执行。' },
+  'runs.rerunError.integrationRunFinishedCreatorUnauthorized': {
+    en: "The rule's creator no longer holds the integration read permission, or the rule's binding changed; nothing was re-run.",
+    zh: '规则创建人已无集成读取权限，或规则绑定已变更，未重新执行。',
+  },
+  'runs.rerunError.integrationRunFinishedRetryUnauthorized': { en: "Re-running this execution needs the integration read permission in the rule's tenant.", zh: '重新执行此执行需要你在规则所属租户内具备集成读取权限。' },
+  'runs.rerunError.runIntegrationJobRetryUnauthorized': { en: "Re-running this execution needs the job permission in the rule's tenant, or it could not be checked.", zh: '重新执行此执行需要你在规则所属租户内具备运行任务的权限，或权限无法校验。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },
@@ -1395,6 +1805,20 @@ export function automationStatusLabel(status: AutomationStatus | UnknownAutomati
 /** The backend's values-free "trigger record is gone" code (automation-executor.ts TARGET_RECORD_MISSING_SKIP_REASON). */
 const TARGET_RECORD_MISSING_REASON = 'target_record_missing'
 
+/**
+ * The backend's values-free send_email "nothing was sent" step output (automation-executor.ts legacy and
+ * two-phase paths, tokens from notification-delivery-outcome.ts SEND_EMAIL_OUTCOME_REASONS): the step is
+ * `skipped` and carries `{ outcome: 'not_sent', reason: <token>, notificationStatus: <channel status> }`.
+ * The three marker keys are rendered as one sentence and dropped from the JSON; ids and counts stay raw.
+ */
+const SEND_EMAIL_NOT_SENT_OUTCOME = 'not_sent'
+const SEND_EMAIL_NOT_SENT_REASON_KEYS: Readonly<Record<string, AutomationLabelKey>> = {
+  email_transport_simulated: 'log.reason.emailTransportSimulated',
+  email_transport_disabled: 'log.reason.emailTransportDisabled',
+  email_no_recipients: 'log.reason.emailNoRecipients',
+}
+const SEND_EMAIL_NOT_SENT_STRIP = ['outcome', 'reason', 'notificationStatus']
+
 export interface AutomationStepOutputView {
   /** Localised sentence for a recognised values-free reason code in the step output, else null. */
   reason: string | null
@@ -1411,13 +1835,35 @@ export interface AutomationStepOutputView {
  *   { reason: 'target_record_missing' }             → skipped same-base delete of a vanished trigger record
  *   { backwriteSkipped: 'target_record_missing' }   → same-base approval-result writeback found its record gone
  * A cross-base `backwriteSkipped` carries an error sentence, not this code, and is left raw on purpose.
+ * Delivery-result truthfulness adds the send_email "nothing was sent" markers (see SEND_EMAIL_NOT_SENT_REASON_KEYS):
+ *   { outcome: 'not_sent', reason: 'email_transport_simulated' | 'email_transport_disabled' | 'email_no_recipients',
+ *     notificationStatus } → one sentence; those three keys are dropped, notificationId / recipientCount stay raw.
  */
 export function automationStepOutputView(output: unknown, isZh: boolean): AutomationStepOutputView {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return { reason: null, output }
   const record = output as Record<string, unknown>
+  // 客户反馈 2026-10-21 (a): a DingTalk person message that skipped recipients reads as a count sentence
+  // ("0 人收到：N 人未绑定钉钉"), never as ids. The reason code and the per-cause counts are dropped from
+  // the JSON below. Item 1 follow-up: the stored skipped user ids (skippedUserIds) are dropped too, so the
+  // run log says how many were skipped, never who.
+  const dingTalkOutcome = readDingTalkRecipientOutcome(output)
+  if (dingTalkOutcome) {
+    const strip = ['skippedReasonCounts', 'skippedUserIds', ...(record.reason === DINGTALK_RECIPIENTS_UNREACHABLE_REASON ? ['reason'] : [])]
+    const rest = Object.fromEntries(Object.entries(record).filter(([k]) => !strip.includes(k)))
+    return {
+      reason: automationDingTalkRecipientOutcomeText(dingTalkOutcome, isZh),
+      output: Object.keys(rest).length > 0 ? rest : null,
+    }
+  }
   let key: AutomationLabelKey | null = null
   let strip: string[] = []
-  if (record.reason === TARGET_RECORD_MISSING_REASON) {
+  const notSentKey = record.outcome === SEND_EMAIL_NOT_SENT_OUTCOME && typeof record.reason === 'string'
+    ? SEND_EMAIL_NOT_SENT_REASON_KEYS[record.reason] ?? null
+    : null
+  if (notSentKey) {
+    key = notSentKey
+    strip = SEND_EMAIL_NOT_SENT_STRIP
+  } else if (record.reason === TARGET_RECORD_MISSING_REASON) {
     if (record.noop === true) {
       key = 'log.reason.targetRecordMissingNoop'
       strip = ['reason', 'noop']
@@ -1468,6 +1914,9 @@ export function automationActionTypeLabel(type: AutomationActionType | UnknownAu
     case 'write_approval_form_values':
       // Product copy: create-from-approval (FWB-1). Technical action id remains write_approval_form_values.
       return isZh ? '审批数据回写' : 'Write back approval data'
+    case 'run_integration_job':
+      // R-69 1b-iii: dry run only (the save refuses any apply mode).
+      return isZh ? '运行集成任务（仅预演）' : 'Run integration job (dry run)'
     case 'update_field':
       return isZh ? '更新字段值' : 'Update field value'
     default:
@@ -1499,6 +1948,8 @@ export function automationTriggerTypeLabel(type: AutomationTriggerType | Unknown
       return isZh ? '当审批完成时' : 'When approval completes'
     case 'approval.task_created':
       return isZh ? '当产生新审批待办时' : 'When an approval task is created'
+    case 'integration.run_finished':
+      return isZh ? '当集成作业运行完成时' : 'When an integration job run finishes'
     case 'field.changed':
       return isZh ? '当字段变化时' : 'When field changed'
     default:
@@ -2123,6 +2574,150 @@ export function automationTestRunSkipped(duration: string, isZh: boolean): strin
 
 export function automationTestRunSucceeded(duration: string, isZh: boolean): string {
   return isZh ? `测试运行成功${duration}。` : `Test run succeeded${duration}.`
+}
+
+/** The backend's values-free "nobody reachable" code (automation-executor.ts DINGTALK_RECIPIENTS_UNREACHABLE_REASON). */
+export const DINGTALK_RECIPIENTS_UNREACHABLE_REASON = 'dingtalk_recipients_unreachable'
+
+export interface DingTalkRecipientOutcome {
+  notified: number
+  skipped: number
+  /** null when the step predates the per-cause counts (then `skipped` is all we know). */
+  counts: { notLinked: number; inactive: number; notFound: number } | null
+}
+
+function nonNegativeCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
+}
+
+/**
+ * 客户反馈 2026-10-21 (a): reads a send_dingtalk_person_message step output that skipped at least one
+ * recipient. Counts only — the ids in `skippedUserIds` are never read here.
+ */
+export function readDingTalkRecipientOutcome(output: unknown): DingTalkRecipientOutcome | null {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return null
+  const record = output as Record<string, unknown>
+  const notified = nonNegativeCount(record.notifiedUsers)
+  const skipped = nonNegativeCount(record.skippedRecipientCount)
+  if (notified === null || skipped === null || skipped === 0) return null
+  const raw = record.skippedReasonCounts
+  let counts: DingTalkRecipientOutcome['counts'] = null
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const r = raw as Record<string, unknown>
+    const notLinked = nonNegativeCount(r.notLinked)
+    const inactive = nonNegativeCount(r.inactive)
+    const notFound = nonNegativeCount(r.notFound)
+    if (notLinked !== null && inactive !== null && notFound !== null) counts = { notLinked, inactive, notFound }
+  }
+  return { notified, skipped, counts }
+}
+
+/** "0 人收到：N 人未绑定钉钉。" + the fixed link hint. Values-free: counts only. */
+export function automationDingTalkRecipientOutcomeText(outcome: DingTalkRecipientOutcome, isZh: boolean): string {
+  const parts: string[] = []
+  let needsLinkHint = false
+  if (outcome.counts) {
+    if (outcome.counts.notLinked > 0) {
+      needsLinkHint = true
+      parts.push(isZh ? `${outcome.counts.notLinked} 人未绑定钉钉` : `${outcome.counts.notLinked} not linked to DingTalk`)
+    }
+    if (outcome.counts.inactive > 0) parts.push(isZh ? `${outcome.counts.inactive} 人已停用` : `${outcome.counts.inactive} inactive`)
+    if (outcome.counts.notFound > 0) parts.push(isZh ? `${outcome.counts.notFound} 人不存在` : `${outcome.counts.notFound} not found`)
+  }
+  if (parts.length === 0) {
+    needsLinkHint = true
+    parts.push(isZh ? `${outcome.skipped} 人未绑定钉钉或已停用` : `${outcome.skipped} not linked to DingTalk or inactive`)
+  }
+  const head = isZh
+    ? `${outcome.notified} 人收到：${parts.join('，')}。`
+    : `${outcome.notified} received: ${parts.join(', ')}.`
+  return needsLinkHint ? `${head}${isZh ? '' : ' '}${automationLabel('log.reason.dingtalkLinkHint', isZh)}` : head
+}
+
+/** The pre-#6481 executor wrote `DingTalk account not linked for users: <ids>` as the step error. */
+const LEGACY_DINGTALK_NOT_LINKED_ERROR = /^\s*DingTalk account not linked for users\b/i
+
+/**
+ * 客户反馈 2026-10-21 item 1 follow-up: the text of a step's `error` line in the run logs ('' = no line).
+ * - A legacy DingTalk person-message error (it listed the raw user ids) becomes a values-free sentence, any locale.
+ * - zh: a step whose output carries the values-free unreachable reason code already reads as the Chinese
+ *   count sentence (automationStepOutputView), so the English error line is not shown.
+ * - Anything else: the error as stored (callers still pass it through summarizeStepError).
+ */
+export function automationStepErrorText(error: unknown, output: unknown, isZh: boolean): string {
+  if (error === null || error === undefined || error === '') return ''
+  const text = String(error)
+  if (LEGACY_DINGTALK_NOT_LINKED_ERROR.test(text)) return automationLabel('log.reason.dingtalkLegacyNotLinked', isZh)
+  if (
+    isZh
+    && output
+    && typeof output === 'object'
+    && !Array.isArray(output)
+    && (output as Record<string, unknown>).reason === DINGTALK_RECIPIENTS_UNREACHABLE_REASON
+    && readDingTalkRecipientOutcome(output) !== null
+  ) return ''
+  return text
+}
+
+/** Test-run banner when a live DingTalk person message skipped recipients (never a plain "succeeded"). */
+export function automationTestRunDingTalkOutcome(duration: string, outcomeText: string, isZh: boolean): string {
+  return isZh
+    ? `测试运行已完成${duration}。钉钉个人消息：${outcomeText}`
+    : `Test run finished${duration}. DingTalk person message: ${outcomeText}`
+}
+
+export interface DingTalkSelectedRecipientCounts {
+  notLinked: number
+  inactive: number
+  notFound: number
+}
+
+/**
+ * Rule editor: selected users the sender will skip — not linked to DingTalk, inactive, or no such user
+ * (review round 1: inactive and unknown ids count too). Counts only; a bare number keeps the original
+ * not-linked-only sentence.
+ */
+export function automationDingTalkSelectedNotLinkedSummary(input: number | DingTalkSelectedRecipientCounts, isZh: boolean): string {
+  const counts = typeof input === 'number' ? { notLinked: input, inactive: 0, notFound: 0 } : input
+  const notLinked = Math.max(0, counts.notLinked)
+  const inactive = Math.max(0, counts.inactive)
+  const notFound = Math.max(0, counts.notFound)
+  if (notLinked + inactive + notFound <= 0) return ''
+  const hint = notLinked > 0 ? `${isZh ? '' : ' '}${automationLabel('log.reason.dingtalkLinkHint', isZh)}` : ''
+  if (inactive === 0 && notFound === 0) {
+    const head = isZh
+      ? `${notLinked} 位已选用户未绑定钉钉，规则触发时他们收不到消息。`
+      : `${notLinked} selected ${notLinked === 1 ? 'user is' : 'users are'} not linked to DingTalk and will not receive the message when the rule fires.`
+    return `${head}${hint}`
+  }
+  const parts: string[] = []
+  if (notLinked > 0) parts.push(isZh ? `${notLinked} 位未绑定钉钉` : `${notLinked} not linked to DingTalk`)
+  if (inactive > 0) parts.push(isZh ? `${inactive} 位已停用` : `${inactive} inactive`)
+  if (notFound > 0) parts.push(isZh ? `${notFound} 个 ID 未找到用户` : `${notFound} with no matching user`)
+  const head = isZh
+    ? `已选收件人中 ${parts.join('，')}，规则触发时他们收不到消息。`
+    : `Selected recipients: ${parts.join(', ')} — they will not receive the message when the rule fires.`
+  return `${head}${hint}`
+}
+
+/**
+ * Review round 1 F7: the notice shown when a rule with DingTalk person recipients is saved while some are
+ * still being checked or are known to be unreachable. Never blocks the save. '' = no notice.
+ */
+export function automationDingTalkSaveNotice(
+  counts: DingTalkSelectedRecipientCounts & { checking: number; unchecked?: number },
+  isZh: boolean,
+): string {
+  // Review round 2: "still checking" no longer hides the counts already known, and a failed / timed-out
+  // check is said out loud (never "no warning"). Shown only AFTER the save really succeeded.
+  const parts: string[] = []
+  if (counts.checking > 0) parts.push(automationLabel('dingtalk.saveNoticeChecking', isZh))
+  const unchecked = Math.max(0, counts.unchecked ?? 0)
+  if (unchecked > 0) parts.push(automationLabel('dingtalk.saveNoticeUnchecked', isZh).replace('{count}', String(unchecked)))
+  const summary = automationDingTalkSelectedNotLinkedSummary(counts, isZh)
+  if (summary) parts.push(summary)
+  if (parts.length === 0) return ''
+  return [automationLabel('dingtalk.saveNoticeSaved', isZh), ...parts].join(isZh ? '' : ' ')
 }
 
 export function supportCopyFailed(message: string, isZh: boolean): string {

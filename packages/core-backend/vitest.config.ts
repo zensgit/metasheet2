@@ -29,6 +29,19 @@ export default defineConfig({
     // Most integration tests require database/external services and custom PluginLoader API.
     // Mock-DB integration tests (comment-flow, collab-ux-flow) can run without a live DB.
     exclude: [
+      // Native batch configuration reuse: executed whole-file in the required PostgreSQL lane.
+      'tests/integration/multitable-batch-push.db.test.ts',
+      'tests/integration/multitable-batch-migration.db.test.ts',
+      'tests/integration/multitable-batch-config-proposals.db.test.ts',
+      'tests/integration/multitable-batch-config-reuse.db.test.ts',
+      'tests/integration/multitable-batch-config-locks.db.test.ts',
+      'tests/integration/directory-connection-disable.realdb.test.ts',
+      'tests/integration/security-events-directory.db.test.ts',
+      'tests/integration/security-events-schema.db.test.ts',
+      'tests/integration/admin-user-batch-review.db.test.ts',
+      'tests/integration/admin-user-recycle-review.db.test.ts',
+      // This suite has a dedicated isolated-PG runner with trust-on/off sentinels.
+      'tests/integration/business-check-realdb.test.ts',
       '**/node_modules/**',
       '**/dist/**',
       // Integration tests requiring a live DB or pluginDirs PluginLoader API:
@@ -61,6 +74,43 @@ export default defineConfig({
       // #6076 external-system delete x pointer-write lock protocol: two-session real-PG races,
       // excluded from the no-DB job and wired as a whole file in plugin-tests.yml (EXPECT_DB=1).
       'tests/integration/external-system-delete-bind-lock-protocol.db.test.ts',
+      'tests/integration/stock-preparation-yida-write-ledger-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-create-fence-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-credential-materials-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-draft-plans-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-approved-target-realdb.test.ts',
+      'tests/integration/yida-initialization-runtime-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-send-approvals-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-owner-send-port-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-owner-http-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-initialization-http-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-owner-browser-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-initialization-browser-realdb.test.ts',
+      'tests/integration/stock-preparation-yida-delivery-runner-realdb.test.ts',
+      // Slice Y9: the issue-confirm write-back wiring (crash tests, selectors, flag matrix); same EXPECT_DB step.
+      'tests/integration/stock-preparation-yida-issue-confirm-writeback-realdb.test.ts',
+      'tests/integration/automation-live-authority-realdb.test.ts',
+      // #6315 host boundaries boot the actual MetaSheetServer on the migrated CI database; whole
+      // files in the same EXPECT_DB plugin-tests step as the YiDa real-DB proofs above.
+      'tests/integration/yida-host-boundaries-realdb.test.ts',
+      'tests/integration/yida-host-initialization-barrier-realdb.test.ts',
+      // Owner-run connection test (ADR adr-yida-connection-test-20261028): same step, whole files.
+      'tests/integration/yida-host-connection-test-realdb.test.ts',
+      'tests/integration/yida-connection-test-http-realdb.test.ts',
+      // C1/S2 synthetic integration preview: two-connection admission/revocation proofs on a real PG schema,
+      // and the real-host HTTP acceptance on the migrated CI database. Same EXPECT_DB plugin-tests step.
+      'tests/integration/automation-synthetic-preview-realdb.test.ts',
+      'tests/integration/automation-synthetic-preview-host-realdb.test.ts',
+      // C1/S2 C01 real-browser case: a whole file of the real-host browser launcher (run-stock-preparation-yida-browser-ci.mjs).
+      'tests/integration/automation-synthetic-preview-browser-realdb.test.ts',
+      // Permission lifecycle real-DB gate. Trust-off config; whole file in plugin-tests.yml runtime-db.
+      'tests/integration/permission-lifecycle-realdb.test.ts',
+      'tests/integration/permission-role-delete-realdb.test.ts',
+      // Real Chromium + HTTP + database; runs under its dedicated trust-off configuration.
+      'tests/integration/permission-browser-realdb.test.ts',
+      // Real PostgreSQL with token trust disabled before imports; covered by
+      // Admin Users Real DB Review's permission-ux-* matrix slices.
+      'tests/integration/permission-ux-*.db.test.ts',
       // Template authoring + version-restore real HTTP/DB acceptance. Excluded from the no-DB
       // default job so describeIfDatabase cannot skip-green it; wired as a whole file in the
       // approval real-DB workflow step.
@@ -79,6 +129,10 @@ export default defineConfig({
       // WHOLE FILE into .github/workflows/approval-realdb-revoke-terminal-guard.yml, which arms
       // EXPECT_DB=1.
       'tests/integration/approval-revoke-terminal-guard.db.test.ts',
+      // Enterprise profile (org_profiles): migration, membership SQL, the FOR SHARE re-check inside the
+      // write and concurrent writers. Excluded from the no-DB default job so `describeIfDatabase` cannot
+      // skip-green it; wired as a WHOLE FILE into .github/workflows/org-profiles-realdb.yml (EXPECT_DB=1).
+      'tests/integration/org-profiles.db.test.ts',
       // `canDecideCurrentNode` — the viewer-scoped decision affordance on the detail DTO, asserted
       // together with what the decision endpoint actually does for the same viewer. Requires real
       // PostgreSQL: the ROLE arm resolves through AuthService -> `user_roles` (the case is a
@@ -88,6 +142,11 @@ export default defineConfig({
       // skip-green it; wired as a WHOLE FILE into
       // .github/workflows/approval-realdb-can-decide-current-node.yml, which arms EXPECT_DB=1.
       'tests/integration/approval-can-decide-current-node.db.test.ts',
+      // Role seats matched through `user_roles` role ids on every can-act surface (pending tab,
+      // pending-count, todo count/items, canDecideCurrentNode, the decision door). Real HTTP + real
+      // DB with the claim-trusting fast path off; wired as a WHOLE FILE into the same
+      // .github/workflows/approval-realdb-can-decide-current-node.yml lane (EXPECT_DB=1).
+      'tests/integration/approval-role-seat-user-roles.db.test.ts',
       // todo-center-design-lock v2.14 §3.0/§5 — the shared "pending" query production-path gate.
       // Runs under its OWN vitest.todo-center-pending-gate.config.ts (RBAC_BYPASS=false,
       // RBAC_TOKEN_TRUST=false, PRODUCT_MODE=plm-workbench — the OPPOSITE of this default config's
@@ -167,6 +226,10 @@ export default defineConfig({
       // INSERT when the bind throws after it. DATABASE_URL-gated; excluded here so the no-DB job
       // cannot skip-green it, and wired as a WHOLE FILE into the approval real-DB step.
       'tests/integration/directory-sync-admission-orphan-guard.db.test.ts',
+      // DT-HARDEN-02 grant openId source (real DB): same corp+union linked openId, sync/bind keep or
+      // clear, login backfill. DATABASE_URL-gated; excluded here so the no-DB job cannot skip-green
+      // it, and wired as a WHOLE FILE into the approval real-DB step (EXPECT_DB sentinel armed there).
+      'tests/integration/directory-dingtalk-openid-grant-path.db.test.ts',
       // O2-S1 register() whole-transaction atomicity goldens: DATABASE_URL-gated; excluded here so
       // the no-DB job cannot skip-green it; wired whole-file into the auth real-DB step in plugin-tests.yml.
       'tests/integration/auth-register-atomicity.db.test.ts',
@@ -181,6 +244,10 @@ export default defineConfig({
       // reclaims a live long run. DATABASE_URL-gated; excluded here so the no-DB job cannot
       // skip-green it, and wired as a WHOLE FILE into the approval real-DB step.
       'tests/integration/directory-sync-run-lease.db.test.ts',
+      // MO-A1a directory sources: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-directory-sources.db.test.ts',
+      // MO-S2b manifests vs the migrated schema: own scratch database; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-reference-manifests.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
@@ -252,6 +319,13 @@ export default defineConfig({
       // a WHOLE FILE into the directory real-DB step in plugin-tests.yml (both points asserted by
       // pb4-4-reactivation-ci-wiring.test.mjs so neither can silently drop).
       'tests/integration/directory-local-integration-reactivation.db.test.ts',
+      // W1-6 (owner ruling 2026-10-10): every local-directory writer creates the org's local anchor
+      // INSIDE its own transaction — eight per-writer rollback proofs (incl. injected faults), a
+      // deterministic two-connection barrier on the anchor's unique index, and mixed first-call
+      // bursts — meaningless without a real DB. DATABASE_URL-gated; excluded here so the no-DB job
+      // cannot skip-green it, and wired as a WHOLE FILE into the directory real-DB step in
+      // plugin-tests.yml (both points asserted by w1-6-anchor-in-transaction-ci-wiring.test.mjs).
+      'tests/integration/local-directory-anchor-in-transaction.db.test.ts',
       // Canonical Org MVP B4 (#4215 §5.5): directory_department_bindings buildable FK chain — a
       // cross-org binding is FK-IMPOSSIBLE to insert (both integrations pinned to one org_id column;
       // NOT NULL closes the MATCH SIMPLE hole). Proves rejection BY the org-chain FK by name + the
@@ -319,6 +393,196 @@ export default defineConfig({
       // job cannot skip-green it, and wired as a WHOLE FILE into the approval real-DB step in
       // plugin-tests.yml (both points asserted by t2-source-freeze-ci-wiring.test.mjs).
       'tests/integration/directory-org-transfer-source-freeze.db.test.ts',
+      'tests/integration/directory-controlled-handover.db.test.ts',
+      'tests/integration/directory-single-member-intake.db.test.ts',
+      'tests/integration/directory-member-comparison.db.test.ts',
+      'tests/integration/dingtalk-login-repair.db.test.ts',
+      // Privilege classification for security actions against real Postgres: one-statement grant read on a
+      // read-committed transaction, refusal when any source cannot be read, superset of the authorization
+      // aggregator. DATABASE_URL-gated; excluded here so the no-DB job cannot skip-green it, and wired as a
+      // WHOLE FILE into the approval real-DB step in plugin-tests.yml (both points asserted by
+      // tests/unit/security-action-privilege.test.ts).
+      'tests/integration/security-action-privilege.db.test.ts',
+      // Directory link intent: an administrator's explicit unbind must survive repeated syncs,
+      // identity/email/mobile candidates, ambiguity, preview/apply parity and a concurrent
+      // write — real PostgreSQL only; excluded here and wired whole-file into the approval
+      // real-DB step in plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs).
+      'tests/integration/directory-unbind-intent-persistence.db.test.ts',
+      // Directory sync membership writes gated on the local account (real sync, real Postgres,
+      // two-connection lock barrier). DATABASE_URL-gated; excluded here so the no-DB job cannot
+      // skip-green it, and wired as a WHOLE FILE into the approval real-DB step in
+      // plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs).
+      'tests/integration/directory-sync-membership-local-account-gate.db.test.ts',
+      // One-time action proofs against real Postgres: schema, constraints and the transition trigger,
+      // the guarded down/up round trip, issuance and consumption bindings, invalidation, and
+      // concurrency on read-committed and repeatable-read-default pools. DATABASE_URL-gated; excluded
+      // here so the no-DB job cannot skip-green it, and wired as a WHOLE FILE into the approval
+      // real-DB step in plugin-tests.yml (both points asserted by
+      // tests/unit/security-action-proof-inert.test.ts).
+      'tests/integration/security-action-proof.db.test.ts',
+      // Directory sync characterization against real PostgreSQL (mocked provider client, real
+      // reconcile). DATABASE_URL-gated; excluded here so the no-DB job cannot skip-green it, and
+      // wired as a WHOLE FILE into the approval real-DB step in plugin-tests.yml (pinned by
+      // plugin-tests-parallel-contract.test.mjs).
+      'tests/integration/directory-adapter-golden-parity.db.test.ts',
+      // Directory integration capability consumer resolver against real PostgreSQL: effective and refused
+      // decisions, the read-committed / in-transaction / bounded-lock-wait contract, the two FOR SHARE
+      // locks against a generic PUT and a disable (two-connection barrier), a repeatable-read-default
+      // pool, and several candidates for one scope. DATABASE_URL-gated with the EXPECT_DB sentinel;
+      // excluded here so the no-DB job cannot skip-green it, and wired as a WHOLE FILE into the approval
+      // real-DB step in plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs and
+      // tests/unit/directory-integration-capabilities-wiring.test.ts).
+      'tests/integration/directory-integration-capability-resolve.db.test.ts',
+      // Directory integration capability tables against real PostgreSQL: structure and constraints,
+      // update and append-only guards, the guarded down(), the table-existence probe on an open
+      // transaction, and the login scope unique index. DATABASE_URL-gated; excluded here so the no-DB
+      // job cannot skip-green it, and wired as a WHOLE FILE into the approval real-DB step in
+      // plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs and
+      // tests/unit/directory-integration-capabilities-wiring.test.ts).
+      'tests/integration/directory-integration-capabilities.db.test.ts',
+      // Directory integration capability PATCH against real PostgreSQL: per-capability enable, disable and
+      // re-anchoring, the revision check under two connections on read-committed and
+      // repeatable-read-default pools, login scope uniqueness on the insert and update paths, history in
+      // the same transaction, the busy answer, scope shape, enable preconditions and enable gates, with
+      // the consumer resolver reading the rows the PATCH wrote. DATABASE_URL-gated with the EXPECT_DB
+      // sentinel; excluded here so the no-DB job cannot skip-green it, and wired as a WHOLE FILE into the
+      // approval real-DB step in plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs and
+      // tests/unit/directory-integration-capabilities-wiring.test.ts).
+      'tests/integration/directory-integration-capabilities-patch.db.test.ts',
+      // Deprovision effect provider witness: the provider column migration (isolated schema:
+      // triggers, CHECK, replay, down, lock bound) and restore / compensation / writer against the
+      // migrated schema. DATABASE_URL-gated with the EXPECT_DB sentinel; excluded here so the
+      // no-DB job cannot skip-green them, and wired as WHOLE FILES into the approval real-DB step
+      // in plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs and
+      // directory-deprovision-provider-scope-ci-wiring.test.mjs).
+      'tests/integration/directory-deprovision-effect-provider-schema.db.test.ts',
+      'tests/integration/directory-deprovision-provider-evidence.db.test.ts',
+      // Delivery worker deferral and lease headroom against real Postgres (requeue CAS, attempt
+      // restore, two-hour window, re-claimed rows never sent twice). DATABASE_URL-gated; excluded
+      // here so the no-DB job cannot skip-green it, and wired as a WHOLE FILE into the approval
+      // real-DB step in plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs).
+      'tests/integration/attendance-notification-defer.db.test.ts',
+      // Departure vouching single source: every statement that asks "does another source still
+      // vouch for this person" (candidate selection, state read, write-time recheck, membership
+      // helper) against real Postgres, per call site and per scope variant. DATABASE_URL-gated
+      // with the EXPECT_DB sentinel; excluded here so the no-DB job cannot skip-green it, and
+      // wired as a WHOLE FILE into the approval real-DB step in plugin-tests.yml (pinned by
+      // plugin-tests-parallel-contract.test.mjs and
+      // directory-deprovision-provider-scope-ci-wiring.test.mjs).
+      'tests/integration/directory-departure-vouching.db.test.ts',
+      // Real PostgreSQL x local HTTP harness feasibility for the Feishu integration: a database
+      // transaction stays open while the Feishu transport talks to the local mock server, and nothing
+      // leaves the loopback. DATABASE_URL-gated; excluded here so the no-DB job cannot skip-green it,
+      // and wired as a WHOLE FILE into the approval real-DB step in plugin-tests.yml (pinned by
+      // plugin-tests-parallel-contract.test.mjs and tests/unit/feishu-mock-harness-smoke-wiring.test.ts).
+      'tests/integration/feishu-mock-harness-smoke.db.test.ts',
+      // History readability of a retired directory integration against real PostgreSQL: every
+      // reader that serves history returns its rows through its own read function or route.
+      // DATABASE_URL-gated with the EXPECT_DB sentinel; excluded here so the no-DB job cannot
+      // skip-green it, and wired as a WHOLE FILE into the approval real-DB step in plugin-tests.yml
+      // (pinned by plugin-tests-parallel-contract.test.mjs and
+      // tests/unit/directory-integration-lifecycle-ci-wiring.test.ts).
+      'tests/integration/directory-integration-lifecycle-history-readable.db.test.ts',
+      // User notification endpoints and preferences against real PostgreSQL: the two tables and their
+      // constraints, the resolver over live rows, the endpoint and preference writes with their locks and
+      // revision checks, collisions across organizations, and the migration timeout round trip.
+      // DATABASE_URL-gated with the EXPECT_DB sentinel; excluded here so the no-DB job cannot skip-green
+      // it, and wired as a WHOLE FILE into the approval real-DB step in plugin-tests.yml (pinned by
+      // plugin-tests-parallel-contract.test.mjs and tests/unit/notification-ci-wiring.test.ts).
+      'tests/integration/notification-endpoints-preferences.db.test.ts',
+      // Notification verification and test-send ledger: whole-file approval real-DB step in plugin-tests.yml.
+      'tests/integration/notification-verification-test-send.db.test.ts',
+      'tests/integration/notification-verification-production.db.test.ts',
+      'tests/integration/notification-capability-production.db.test.ts',
+      // Approval routing multi-source rule against real PostgreSQL: the requester resolver's
+      // policy-required refusal, its organisation boundary, its read-only probe and the leaf count
+      // statement (db file), and the same rule through the HTTP surface of a real server (api file).
+      // DATABASE_URL-gated with the EXPECT_DB sentinel; excluded here so the no-DB job cannot
+      // skip-green them, and wired as WHOLE FILES into the approval real-DB step in plugin-tests.yml
+      // (pinned by plugin-tests-parallel-contract.test.mjs and
+      // approval-routing-prerequisite-ci-wiring.test.mjs).
+      'tests/integration/approval-routing-policy-required.db.test.ts',
+      'tests/integration/approval-routing-policy-required.api.test.ts',
+      // Authorization-input contract entry points against real PostgreSQL: world-lock compatibility,
+      // READ COMMITTED pin, token rejection, timeout restoration, terminated backend, no convoy, and
+      // the role-row-first order of a role delete against a membership write. DATABASE_URL-gated;
+      // excluded here so the no-DB job cannot skip-green it, and wired as a WHOLE FILE into the
+      // approval real-DB step in plugin-tests.yml (both points asserted by
+      // tests/unit/authorization-input-lock.test.ts, the position by
+      // plugin-tests-parallel-contract.test.mjs).
+      'tests/integration/authorization-input-serialization.db.test.ts',
+      'tests/integration/attendance-role-template-runtime.db.test.ts',
+      'tests/integration/direct-permission-writers.db.test.ts',
+      'tests/integration/platform-role-assign-transaction.db.test.ts',
+      'tests/integration/platform-role-unassign-transaction.db.test.ts',
+      'tests/integration/attendance-role-writers-transaction.db.test.ts',
+      'tests/integration/delegated-scope-writers-transaction.db.test.ts',
+      'tests/integration/platform-namespace-admission-transaction.db.test.ts',
+      'tests/integration/platform-namespace-admission-bulk-transaction.db.test.ts',
+      'tests/integration/legacy-permission-revoke-transaction.db.test.ts',
+      'tests/integration/role-delegation-namespace-admission-transaction.db.test.ts',
+      'tests/integration/admin-user-batch-birth-transaction.db.test.ts',
+      'tests/integration/admin-user-single-birth-transaction.db.test.ts',
+      'tests/integration/admin-grant-receiving-reader.db.test.ts',
+      'tests/integration/admin-grant-receiving-invalidation.db.test.ts',
+      'tests/integration/security-action-attempt-admission.db.test.ts',
+      'tests/integration/security-action-session-flight-migration.db.test.ts',
+      'tests/integration/admin-grant-receiving-first-birth.db.test.ts',
+      'tests/integration/admin-grant-target-ceremony.db.test.ts',
+      'tests/integration/admin-grant-actor-inputs.db.test.ts',
+      'tests/integration/admin-grant-proof.db.test.ts',
+      'tests/integration/strict-login-grant-scope.db.test.ts',
+      'tests/integration/admin-login-grant-command.db.test.ts',
+      'tests/integration/auth-b2-issuer-provenance.db.test.ts',
+      'tests/integration/ordinary-session-renewal.db.test.ts',
+      'tests/integration/dingtalk-corp-backfill-scope.db.test.ts',
+      'tests/integration/strict-credential-chain.db.test.ts',
+      'tests/integration/strict-dingtalk-entry.db.test.ts',
+      // Realtime revalidation: authority reader, installation probe and the listening session on a
+      // real PostgreSQL; excluded from the no-DB job so describe.skip cannot report them green.
+      'tests/integration/realtime-authority-read.db.test.ts',
+      'tests/integration/realtime-revalidation.db.test.ts',
+      'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+      // The stop of the whole server with client connections open: one server process per case on a
+      // real PostgreSQL, started by the file itself. Excluded from the no-DB job so describe.skip cannot
+      // report it green.
+      'tests/integration/server-stop-open-connections.db.test.ts',
+      // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
+      // excluded from the no-DB job so describe.skip cannot report them green.
+      'tests/integration/yjs-control-migration.db.test.ts',
+      'tests/integration/yjs-heartbeat-migration.db.test.ts',
+      'tests/integration/yjs-document-store.db.test.ts',
+      // More than one server process on one real PostgreSQL; each process is started by the file
+      // itself. Excluded from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/yjs-two-processes.db.test.ts',
+      // User access protocol: lock state read from a second connection on a real PostgreSQL; excluded
+      // from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/user-access-protocol.db.test.ts',
+      // Database-side census of the classifier input tables (triggers, rules, function bodies,
+      // users-locking functions, cascading foreign keys, the default expressions of the three
+      // users columns the classifier reads, views and materialized views over an input table, the
+      // list of foreign keys whose child is an input table, and tables that inherit from an input
+      // table or are a partition of one) against the migrated schema.
+      // DATABASE_URL-gated; excluded here so the no-DB job cannot skip-green it, and wired as a
+      // WHOLE FILE into the approval real-DB step in plugin-tests.yml (both points asserted by
+      // tests/unit/authorization-input-lock.test.ts, the position by
+      // plugin-tests-parallel-contract.test.mjs).
+      'tests/integration/authorization-input-census.db.test.ts',
+      // Pull-source write gate against real PostgreSQL: the organisation lock, the gate transaction's
+      // isolation level and bounded waits, the two-connection interleaves of create / activate /
+      // policy clear, the policy-clear rule, the audit rows and the expected-state compare, all with
+      // a repeatable-read-DEFAULT service pool (the file amends DATABASE_URL before the pool is
+      // built). DATABASE_URL-gated with the EXPECT_DB sentinel; excluded here so the no-DB job cannot
+      // skip-green it, and wired as a WHOLE FILE into the approval real-DB step in plugin-tests.yml
+      // (pinned by plugin-tests-parallel-contract.test.mjs and
+      // approval-routing-prerequisite-ci-wiring.test.mjs).
+      'tests/integration/directory-pull-source-gate.db.test.ts',
+      // D21 authorization version protocol (slice Y5a): the trigger coverage matrix (raw SQL + FK
+      // cascade writers), the two-connection barrier cases and the holder-vs-writer deadlock
+      // mapping need real PostgreSQL. DATABASE_URL-gated; excluded here so the no-DB job cannot
+      // skip-green it, and wired as a WHOLE FILE into the approval real-DB step in
+      // plugin-tests.yml (pinned by plugin-tests-parallel-contract.test.mjs).
+      'tests/integration/authz-version-protocol.db.test.ts',
       // T2 lock-correctness: canonical UUID lock key (uppercase route id must contend on the
       // transfer side's DB-canonical advisory key — proven via pg_locks same-tuple witness)
       // + explicit READ COMMITTED pin for the freeze-lock transactions, proven against a
@@ -348,6 +612,9 @@ export default defineConfig({
       // DATABASE_URL-gated; excluded so the no-DB job cannot skip-green; whole-file wired into
       // the approval real-DB step (both points self-asserted inside the suite).
       'tests/integration/directory-activation-source-lock.db.test.ts',
+      // Sign-in integration coverage runs as a whole file in the approval real-DB step.
+      'tests/integration/dingtalk-container-login.db.test.ts',
+      'tests/integration/dingtalk-identity-boundaries.db.test.ts',
       // D3 Rev 4.3 evidence-ledger migration: isolated-schema upgrade, replay with evidence,
       // fail-before-DDL weak-data guard, FK/trigger invariants, and ownership-safe down.
       // DATABASE_URL-gated; excluded here and wired as a whole file into the approval real-DB
@@ -619,6 +886,11 @@ export default defineConfig({
       // .github/workflows/approval-realdb-projection-key-parity.yml lane (NOT plugin-tests.yml — see
       // that lane's own header for the s6a sha256-pinned-provenance rationale), which arms EXPECT_DB=1.
       'tests/integration/approval-projection-key-parity.db.test.ts',
+      // GET /context read verdict: the sheet verdict, sibling list and capability block come from the
+      // shared fenced resolvers. Requires real PostgreSQL (real approval provisioning). Excluded from the
+      // no-DB default job so `describeIfDatabase` cannot skip-green it; wired as a WHOLE FILE into the
+      // standalone .github/workflows/multitable-realdb-context-read-verdict.yml lane, which arms EXPECT_DB=1.
+      'tests/integration/multitable-context-read-verdict.db.test.ts',
       // RP-1: route-preview shared substrate goldens (preview===create, zero-write, whitelist gate).
       'tests/integration/approval-route-preview-substrate.db.test.ts',
       'tests/integration/approval-route-preview-api.db.test.ts',
@@ -928,6 +1200,24 @@ export default defineConfig({
       // wired whole-file into the attendance real-DB step in plugin-tests.yml (two-point
       // wiring).
       'tests/integration/attendance-w4c2-sweep-call-through.db.test.ts',
+      // Attendance settlement coordination (P1-1): dedicated key + credential, S1 / S2 handover
+      // snapshot and lock semantics, and cleanup of unknown results, each against a REAL
+      // PostgreSQL. DATABASE_URL-gated; excluded here so the no-DB job cannot skip-green them;
+      // wired whole-file into the attendance real-DB step in plugin-tests.yml (two-point wiring).
+      'tests/integration/attendance-coordination-key-credential.db.test.ts',
+      'tests/integration/attendance-coordination-s1s2-snapshot.db.test.ts',
+      'tests/integration/attendance-coordination-cleanup.db.test.ts',
+      // P1-1 S2: the coordinator (quota, prober, connect race, restart) on a real pool; same two-point wiring.
+      'tests/integration/attendance-coordination-acquire.db.test.ts',
+      'tests/integration/attendance-coordination-approval-handover.db.test.ts',
+      // P1-1 S3: the coordinated-transaction port, the handed-over runner and the class-00 re-entry; same two-point wiring.
+      'tests/integration/attendance-coordination-port.db.test.ts',
+      // P1-1 S4: every W4 runner-connection releaser destroys on the uncertainty mark (A05 / A06); same two-point wiring.
+      'tests/integration/attendance-w4-release-destroy.db.test.ts',
+      // P1-1 S5: production inertness from the real composition root (A01) and the hot-path measurement (A12); same two-point wiring.
+      'tests/integration/attendance-p11-hotpath-compare.db.test.ts',
+      'tests/integration/attendance-p11-inertness-baseline.db.test.ts',
+      'tests/integration/attendance-p11-inertness-head.db.test.ts',
       // W4C-3a durable legacy-plan migration: exact manifest/chunk/terminal
       // constraints, V1 frozen idempotency, direct-corruption congruence, and
       // guarded down. DATABASE_URL-gated; excluded here so the no-DB lane
@@ -1066,6 +1356,17 @@ export default defineConfig({
       // meaningless without real PostgreSQL.
       // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
       'tests/integration/attendance-org-resolution-shadow.db.test.ts',
+      // AOI-0 shadow v2 carrier (attendance org isolation): the decision route's AsyncLocalStorage
+      // slot end to end (row org against the session org, on commit and on rollback, a forced
+      // serialization retry counted once), the core cancel-round entry reaching the cancel adapter
+      // without a session, and the run-marker heartbeat across processes killed without
+      // deactivate. Boots a real MetaSheetServer; meaningless without real PostgreSQL.
+      // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
+      'tests/integration/attendance-session-org-shadow.db.test.ts',
+      'tests/integration/attendance-self-service-session-org.db.test.ts',
+      'tests/integration/attendance-report-session-org.db.test.ts',
+      'tests/integration/attendance-admin-config-session-org.db.test.ts',
+      'tests/integration/attendance-cancel-round-decision-session-org.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the
@@ -1150,12 +1451,37 @@ export default defineConfig({
       // plugin-tests.yml executes the complete file with ATTENDANCE_TEST_DATABASE_URL.
       'tests/integration/attendance-result-edit.test.ts',
       'tests/integration/attendance-report-cleaning-proposal.db.test.ts',
+      // Multi-timezone D1 requires a real database and must not enter the no-DB lane.
+      'tests/integration/attendance-timezone-policy-routes.db.test.ts',
+      'tests/integration/attendance-business-trip.db.test.ts',
+      'tests/integration/attendance-multitimezone-browser.db.test.ts',
+      'tests/integration/attendance-timezone-display-browser.db.test.ts',
+      'tests/integration/attendance-timezone-policy-write-routes.db.test.ts',
+      'tests/integration/attendance-timezone-target-routes.db.test.ts',
+      'tests/integration/attendance-timezone-read-context.db.test.ts',
+      'tests/integration/attendance-timezone-default-recovery.db.test.ts',
+      'tests/integration/attendance-timezone-legacy-repair.db.test.ts',
+      'tests/integration/attendance-timezone-policy-preview.db.test.ts',
+      'tests/integration/attendance-timezone-runtime-locks.db.test.ts',
+      'tests/integration/attendance-timezone-runtime.db.test.ts',
+      'tests/integration/attendance-timezone-scheduled.db.test.ts',
+      'tests/integration/attendance-trip-context-transition-dates.db.test.ts',
+      'tests/integration/attendance-timezone-policy-store.db.test.ts',
+      'tests/integration/attendance-daily-calendar.db.test.ts',
       'tests/integration/attendance-comp-time-expiry-reminder.test.ts',
       'tests/integration/attendance-expiry-service.test.ts',
       'tests/integration/attendance-notification-deliveries.test.ts',
       'tests/integration/attendance-outdoor-punch.test.ts',
       'tests/integration/attendance-plugin.test.ts',
+      // Real HTTP/PG rollback and raw-event immutability; runs in the required attendance DB lane.
+      'tests/integration/attendance-live-punch-order.db.test.ts',
+      'tests/integration/attendance-approval-center-access.db.test.ts',
+      'tests/integration/attendance-online-punch-server-time.db.test.ts',
+      'tests/integration/attendance-online-punch-replay.db.test.ts',
+      'tests/integration/attendance-approval-todo.db.test.ts',
       'tests/integration/attendance-schedule-dispatch.test.ts',
+      // Real PostgreSQL; whole-file arg of the approval real-DB step, so the no-DB job must not collect it.
+      'tests/integration/attendance-self-service-revocation-atomicity.db.test.ts',
       'tests/integration/attendance-shift-swap.test.ts',
       'tests/integration/attendance-unscheduled-reminder.test.ts',
       // OBS-1 completeness sweep (2026-08-07): four more non-.db attendance suites in the same
@@ -1168,6 +1494,8 @@ export default defineConfig({
       'tests/integration/attendance-csv-export-bom.test.ts',
       'tests/integration/attendance-files-acl.test.ts',
       'tests/integration/attendance-import-template-prefs.test.ts',
+      // Actual identifier SQL, optional alias schema and strict membership filters require PostgreSQL.
+      'tests/integration/attendance-import-user-identity.db.test.ts',
       'tests/integration/attendance-makeup-punch-policy.test.ts',
       // comment-reactions.api.test.ts needs setup.integration.ts + a live DB (real
       // MetaSheetServer on an ephemeral port + rbacGuard). It is excluded from the
@@ -1316,6 +1644,20 @@ export default defineConfig({
       // status='pending' single-writer guard): real Postgres only — excluded HERE so it cannot skip-green in
       // the no-DB lane, whole-file wired into `Run multitable real-DB integration` in plugin-tests.yml.
       'tests/integration/multitable-automation-outbound-intent-realdb.test.ts',
+      // R-69 1b-ii job lease (fence-CAS claim/renew/release, FOR UPDATE linearization, dead-holder takeover,
+      // migration down refusal): real Postgres only, two connections — excluded HERE so it cannot skip-green in
+      // the no-DB lane, whole-file wired into `Run multitable real-DB integration` in plugin-tests.yml.
+      'tests/integration/multitable-automation-job-lease-realdb.test.ts',
+      // R-69 1b-ii run_integration_job on the real executor + real ledgers (T3 restart / same-identity replay,
+      // T10 takeover by a different execution root while the holder is paused, live authority on real auth
+      // tables): real Postgres only — excluded HERE so it cannot skip-green, whole-file wired into
+      // `Run multitable real-DB integration` in plugin-tests.yml. Two-point wiring.
+      'tests/integration/multitable-automation-run-integration-job-realdb.test.ts',
+      // Delivery-result truthfulness: the real EmailNotificationChannel driven through the executor's two-phase
+      // send_email path against the REAL outbound-intent ledger + AutomationLogService.getStats — real Postgres
+      // only (EXPECT_DB sentinel throws at import without it), excluded HERE so it cannot skip-green in the
+      // no-DB lane, whole-file wired into `Run multitable real-DB integration` in plugin-tests.yml.
+      'tests/integration/notification-delivery-result.db.test.ts',
       // FWB-1 slice ③ write_approval_form_values same-txn composition — real-DB. Two-point wiring.
       'tests/integration/multitable-fwb-write-action-realdb.test.ts',
       // FWB activation — production write_approval_form_values wiring (save gate + real trigger chain +
@@ -1569,6 +1911,12 @@ export default defineConfig({
       // (zero assertions, reported green). Both points are now present.
       'tests/integration/multitable-webhook-retry-tick.test.ts',
       'tests/integration/multitable-webhook-durable-dedup.test.ts',
+      // Subscription webhook delivery-rule suites (floor, switch-on, permission matrix): DATABASE_URL-gated
+      // (describeIfDatabase) with an EXPECT_DB sentinel. Excluded from the no-DB default job so they cannot
+      // skip-green; they belong in the multitable real-DB integration step as WHOLE FILES.
+      'tests/integration/multitable-webhook-floor-realdb.test.ts',
+      'tests/integration/multitable-webhook-switch-on-realdb.test.ts',
+      'tests/integration/multitable-webhook-scoping-realdb.test.ts',
       // R1 (DT-HARDEN-08 follow-up) dingtalk_group_deliveries retention sweep: DATABASE_URL-gated
       // (describeIfDatabase). Excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run multitable real-DB integration` step in plugin-tests.yml where
@@ -1638,6 +1986,11 @@ export default defineConfig({
       // how it went un-run entirely) and wired as a WHOLE FILE into plugin-tests.yml's multitable
       // real-DB step, where DATABASE_URL is set and the in-suite sentinel fails-not-skips.
       'tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts',
+      'tests/integration/stock-preparation-row-handoffs.db.test.ts',
+      // Executes in the migrated multitable DB lane, never as a no-DB skipped suite.
+      'tests/integration/stock-preparation-handoff-flow.db.test.ts',
+      'tests/integration/stock-preparation-row-handoff-migration.db.test.ts',
+      'tests/integration/stock-preparation-request-record-approval.db.test.ts',
       // multitable-view-config.api.test.ts uses an in-file MOCK pool (no live DB) and
       // self-contains its RBAC mocking — it runs under the default config + setup.ts, so
       // it stays IN the standard `test` job (runs on every PR, Node 18 + 20). Excluding it
@@ -1888,6 +2241,25 @@ export default defineConfig({
       'tests/integration/task-m4-list-items.db.test.ts',
       'tests/integration/task-m4-groups.db.test.ts',
       'tests/integration/task-m4-org-members.db.test.ts',
+      'tests/integration/task-member-access.db.test.ts',
+      'tests/integration/task-p2-source-links.db.test.ts',
+      'tests/integration/task-people.db.test.ts',
+      // The enablement walk: its own trust-off step in tasks-realdb.yml (vitest.tasks-enablement.config.ts).
+      'tests/integration/task-enablement-http.db.test.ts',
+      'tests/integration/task-m4-outbox.db.test.ts',
+      'tests/integration/task-m4-delivery.db.test.ts',
+      'tests/integration/task-m4-scheduler.db.test.ts',
+      'tests/integration/task-m4-dingtalk.db.test.ts',
+      'tests/integration/task-m4-realtime.db.test.ts',
+      // G2-core status filter on GET /api/tasks: real DB, same lane as the files above.
+      'tests/integration/task-g2-status-filter.db.test.ts',
+      // Two-session task page snapshots use the migrated database in tasks-realdb.yml.
+      'tests/integration/task-page-snapshots.db.test.ts',
+      // The todo center's task source under the production wiring: real DB, same lane.
+      'tests/integration/task-todo-source.db.test.ts',
+      // Draft attachments bound on write (create-form uploads kept by the draft sweep): real DB, its own step in
+      // tasks-realdb.yml, so a missing DATABASE_URL cannot skip-green it here.
+      'tests/integration/multitable-form-draft-attachment-bind.db.test.ts',
       // E-learning V0.1 M1 media stale-row claim. Requires real PostgreSQL (FOR UPDATE
       // SKIP LOCKED across two connections). Excluded from the no-DB job so a missing
       // DATABASE_URL cannot skip-green it; wired as a WHOLE FILE into plugin-tests.yml
@@ -2123,6 +2495,9 @@ export default defineConfig({
       // `approval-template-groups-backfill-down-guard-ci-wiring.test.mjs` guard (same convention
       // as the five sibling backfill suites' own guards).
       'tests/integration/approval-template-groups-backfill-down-guard.db.test.ts',
+      // Session tokens and the invite lifecycle against real PostgreSQL. DATABASE_URL-gated; excluded
+      // here so the no-DB job cannot skip-green it. Runs whole-file in the approval real-DB step.
+      'tests/integration/session-token-invite-lifecycle.db.test.ts',
       // Playwright E2E suites run through their own harness, not Vitest.
       'tests/e2e/**',
     ],

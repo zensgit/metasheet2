@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive, type App as VueApp } from 'vue'
+import { createApp, h, nextTick, ref, reactive, type App as VueApp } from 'vue'
 
 const apiFetchMock = vi.fn()
 vi.mock('../src/utils/api', async (importOriginal) => {
@@ -17,6 +17,7 @@ vi.mock('../src/utils/api', async (importOriginal) => {
   return { ...actual, apiFetch: (...args: unknown[]) => apiFetchMock(...args) }
 })
 
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import AttendanceCancelRoundApproverPanel from '../src/views/attendance/AttendanceCancelRoundApproverPanel.vue'
 import { useLocale } from '../src/composables/useLocale'
 
@@ -365,35 +366,59 @@ describe('decisions go through the attendance route naming the listed round (pha
   })
 })
 
-describe('AttendanceView wiring', () => {
-  const source = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
-
-  it('mounted once, as its own overview card before (not inside) the collapsed request tools', () => {
-    const tagIndex = source.indexOf('<AttendanceCancelRoundApproverPanel')
-    expect(tagIndex).toBeGreaterThan(-1)
-    expect(source.indexOf('<AttendanceCancelRoundApproverPanel', tagIndex + 1)).toBe(-1)
-    const toolsIndex = source.indexOf('data-attendance-request-tools')
-    expect(toolsIndex).toBeGreaterThan(tagIndex)
-    // not nested in any <details>: every <details> opened before the tag is closed before it
-    const before = source.slice(0, tagIndex)
-    expect(before.split('<details').length).toBe(before.split('</details>').length)
-    const tag = source.slice(tagIndex, source.indexOf('/>', tagIndex))
-    expect(tag).toContain('v-if="showOverview"')
-    expect(tag).toContain(':can-decide="cancelRoundApproverVisible"')
-    expect(tag).toContain(':focus-request-id="focusedAttendanceRequestId"')
-    expect(tag).toContain('@focused-row-shown="cancelRoundApproverLandedFor = $event"')
+describe('Approval center wiring', () => {
+  it('mounts AttendanceCancelRoundApproverPanel on the workbench while center handling is disabled', () => {
+    const center = readFileSync(resolve(__dirname, '../src/views/approval/AttendanceApprovalWorkspace.vue'), 'utf8')
+    const workbench = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
+    expect(center.split('<AttendanceCancelRoundApproverPanel')).toHaveLength(2)
+    expect(workbench.match(/<AttendanceCancelRoundApproverPanel\s+v-if="([^"]+)"/)?.[1]).toContain('!centerEnabled')
   })
+})
 
-  it('the deep-link section scroll leaves the approver row in view once the list has shown it', () => {
-    const fn = source.slice(source.indexOf('async function focusInitialAttendanceSection('), source.indexOf('\nfunction ', source.indexOf('async function focusInitialAttendanceSection(')))
-    expect(fn).toContain('cancelRoundApproverLandedFor.value === props.initialRequestId.trim()')
-    expect(fn).toContain("if (!approverRowShown) target.scrollIntoView({ behavior: 'auto', block: 'start' })")
-    expect(fn.match(/scrollIntoView\(/g)).toHaveLength(1)
+describe('current organization list routing', () => {
+  it('passes the explicit organization selector without creating a second seat predicate', async () => {
+    apiFetchMock.mockImplementation(async (path: string) => {
+      expect(path).toBe('/api/attendance/cancel-rounds/pending?orgId=org-current')
+      return jsonResponse(200, listBody([]))
+    })
+    await mountPanel({ orgId: 'org-current' })
+    expect(calls()).toEqual([['GET', '/api/attendance/cancel-rounds/pending?orgId=org-current', null]])
+    expect(posts()).toEqual([])
   })
+})
 
-  it('the grant predicate is the shared canDecideCancelRoundWith over the session access snapshot', () => {
-    const decl = source.slice(source.indexOf('const cancelRoundApproverVisible'), source.indexOf('))', source.indexOf('const cancelRoundApproverVisible')) + 2)
-    expect(decl).toContain("typeof auth.getAccessSnapshot === 'function'")
-    expect(decl).toContain('canDecideCancelRoundWith(auth.getAccessSnapshot())')
+
+describe('pending cancellation async scope', () => {
+  it('an obsolete organization response cannot replace the new empty list', async () => {
+    let finish!: (response: Response) => void
+    apiFetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {finish=resolve}))
+    apiFetchMock.mockImplementationOnce(async () => jsonResponse(200,{ok:true,data:{items:[],total:0}}))
+    const orgId = ref('org-one')
+    const root = document.createElement('div');document.body.appendChild(root)
+    const app = createApp({render:()=>h(AttendanceCancelRoundApproverPanel,{canDecide:true,orgId:orgId.value})})
+    app.mount(root);apps.push(app)
+    orgId.value = 'org-two'
+    await flushUi()
+    finish(jsonResponse(503,{ok:false,error:{code:'SYNTHETIC_OLD_FAILURE'}}))
+    await flushUi()
+    expect($(root,'data-cancel-round-pending-unavailable')).toBeNull()
+    expect(root.textContent).toBe('')
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
   })
+})
+
+
+it('a decision completing after a principal switch sends no follow-up list read', async () => {
+  const root = await mountPanel()
+  await click(root,'data-cancel-round-pending-approve')
+  let finish!: (response: Response) => void
+  apiFetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {finish=resolve}))
+  $(root,'data-cancel-round-pending-confirm-submit')!.click()
+  await flushUi()
+  expect(apiFetchMock).toHaveBeenCalledTimes(2)
+  notifyAuthPrincipalChange()
+  finish(jsonResponse(200,{ok:true,data:{roundId:'round-1'}}))
+  await flushUi()
+  expect(apiFetchMock).toHaveBeenCalledTimes(2)
+  expect($(root,'data-cancel-round-pending-notice')).toBeNull()
 })

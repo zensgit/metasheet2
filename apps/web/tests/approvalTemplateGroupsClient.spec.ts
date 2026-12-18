@@ -56,6 +56,26 @@ afterEach(() => {
 })
 
 describe('approval template group client (design lock v2.13 §6 phase 1)', () => {
+  it.each([
+    ['list', (guard: () => void) => listApprovalTemplateGroups(guard)],
+    ['create', (guard: () => void) => createApprovalTemplateGroup('Finance', guard)],
+    ['rename', (guard: () => void) => renameApprovalTemplateGroup('sample', 'Finance', guard)],
+    ['archive', (guard: () => void) => archiveApprovalTemplateGroup('sample', guard)],
+    ['unarchive', (guard: () => void) => unarchiveApprovalTemplateGroup('sample', guard)],
+  ] as const)('%s checks the supplied session before sending and before using the response', async (_name, request) => {
+    const guard = vi.fn()
+    let finish!: (response: Response) => void
+    const transport = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
+    vi.stubGlobal('fetch', transport)
+    const pending = request(guard)
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(transport).toHaveBeenCalledOnce()
+    guard.mockImplementation(() => { throw new Error('Session changed') })
+    finish(jsonResponse(200, { groups: [SAMPLE_GROUP], group: SAMPLE_GROUP }))
+    await expect(pending).rejects.toThrow('Session changed')
+    expect(guard).toHaveBeenCalledTimes(2)
+  })
+
   it('listApprovalTemplateGroups: GETs the list endpoint and unwraps { groups }', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { groups: [SAMPLE_GROUP] }))
     vi.stubGlobal('fetch', fetchMock)

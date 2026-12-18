@@ -8,6 +8,7 @@
  *
  * Uses the same Element Plus stub pattern as `approval-center.spec.ts`.
  */
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createApp,
@@ -434,6 +435,13 @@ async function flushUi(cycles = 4): Promise<void> {
     await Promise.resolve()
     await nextTick()
   }
+}
+
+async function chooseOrganization(select: HTMLSelectElement, orgId: string): Promise<void> {
+  select.value = orgId
+  select.dispatchEvent(new Event('change', { bubbles: true }))
+  await nextTick()
+  await vi.waitFor(() => expect(select.isConnected && select.disabled).toBe(false))
 }
 
 function buildTemplate(overrides: Record<string, unknown>) {
@@ -904,9 +912,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
       '[data-testid="session-org-switcher"] select[name="sessionOrgId"]',
     ) as HTMLSelectElement
     expect(select).not.toBeNull()
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(8)
+    await chooseOrganization(select, 'org-b')
 
     expect(listApprovalTemplateGroupsSpy.mock.calls.length).toBeGreaterThan(readsBeforeSwitch)
   })
@@ -1025,9 +1031,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
       const readsBeforeSwitch = listApprovalTemplateGroupsSpy.mock.calls.length
 
       const select = selects[index]
-      select.value = 'org-b'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-      await flushUi(10)
+      await chooseOrganization(select, 'org-b')
 
       // The entry survives the switch no matter which instance performed it.
       expect(container!.querySelectorAll('[data-testid="session-org-switcher"]').length).toBe(1)
@@ -1065,9 +1069,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
       expect(selects.length).toBe(instanceCount)
 
       const select = selects[index]
-      select.value = 'org-b'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-      await flushUi(10)
+      await chooseOrganization(select, 'org-b')
 
       expect(container!.querySelectorAll('[data-testid="session-org-switcher"]').length).toBe(1)
       // Both hosted surfaces came back: the sections view renders and the panel's list is no
@@ -1510,9 +1512,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     const groupsBefore = listApprovalTemplateGroupsSpy.mock.calls.length
 
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(10)
+    await chooseOrganization(select, 'org-b')
 
     // The grouped surfaces were already re-read before this round; the flat ones are the fix.
     expect(listApprovalTemplateGroupsSpy.mock.calls.length).toBeGreaterThan(groupsBefore)
@@ -1564,9 +1564,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     )
 
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(10)
+    await chooseOrganization(select, 'org-b')
     await enterFlatView()
 
     // The store still physically holds org A's row (nothing else re-reads it), so this is exactly
@@ -1739,9 +1737,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     })
 
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(12)
+    await chooseOrganization(select, 'org-b')
     await enterFlatView()
 
     // THE regression: rows present, not an empty table sitting on top of rows the store holds.
@@ -1779,9 +1775,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     })
 
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(12)
+    await chooseOrganization(select, 'org-b')
     await enterFlatView()
 
     // org A's rows are STILL what the store physically holds — and they are not org B's answer,
@@ -1846,9 +1840,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     await flushUi(2)
 
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(12)
+    await chooseOrganization(select, 'org-b')
     await enterFlatView()
     expect(container!.querySelectorAll('[data-el-row]').length).toBe(0)
 
@@ -1930,9 +1922,8 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(4)
     // The window really is open — otherwise this case would be testing nothing.
-    expect(releaseSwitchPost).not.toBeNull()
+    await vi.waitFor(() => expect(releaseSwitchPost).not.toBeNull())
 
     // A transition this page did NOT perform, through the real `useAuth` funnel: the same producer
     // as an invite acceptance, a DingTalk callback, a forced password change or a dev-token
@@ -1983,8 +1974,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(4)
-    expect(releaseSwitchPost).not.toBeNull()
+    await vi.waitFor(() => expect(releaseSwitchPost).not.toBeNull())
 
     // First external transition: a bare token swap, no organization marker ⇒ plainly external.
     useAuth().setToken(jwtFor('actor', 'org-x', 5))
@@ -2036,8 +2026,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(4)
-    expect(releaseSwitchPost).not.toBeNull()
+    await vi.waitFor(() => expect(releaseSwitchPost).not.toBeNull())
 
     // Somebody else switches THIS session to the very organization this page is asking for, marker
     // preserved. At the listener the two are genuinely the same event, and the page credits it to
@@ -2054,7 +2043,10 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     // issued under is gone). THIS is where the page learns the transition it credited to itself was
     // not its own — and it must recover rather than return into a blank table.
     releaseSwitchPost!()
-    await flushUi(16)
+    await vi.waitFor(() => {
+      const switcher = container!.querySelector<HTMLSelectElement>('select[name="sessionOrgId"]')
+      expect(switcher?.disabled).toBe(false)
+    })
 
     expect(loadTemplatesSpy.mock.calls.length - readsBefore).toBe(1)
     expect(sessionOrgsCalls).toBe(2)
@@ -2213,8 +2205,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(4)
-    expect(releaseSwitchPost).not.toBeNull()
+    await vi.waitFor(() => expect(releaseSwitchPost).not.toBeNull())
 
     // Somebody else moves this session to org-z, with a fully valid `state:'ready'` marker. The
     // signature half (a) is SATISFIED — nothing has moved the session since this page issued its
@@ -2231,7 +2222,10 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     // The page's own POST now lands and is refused by `useSessionOrg`'s own guard. The listener
     // never credited anything to this page, so the `!ok` fallback must NOT fire a second re-read.
     releaseSwitchPost!()
-    await flushUi(16)
+    await vi.waitFor(() => {
+      const switcher = container!.querySelector<HTMLSelectElement>('select[name="sessionOrgId"]')
+      expect(switcher?.disabled).toBe(false)
+    })
     expect(loadTemplatesSpy.mock.calls.length - readsBefore).toBe(1)
     expect(sessionOrgsCalls).toBe(2)
 
@@ -2270,8 +2264,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(4)
-    expect(releaseSwitchPost).not.toBeNull()
+    await vi.waitFor(() => expect(releaseSwitchPost).not.toBeNull())
 
     // First foreign switch: valid marker, WRONG organization ⇒ (b) rejects, claim NOT consumed.
     expect(useAuth().setExplicitSessionOrg(jwtFor('actor', 'org-z', 9), 'org-z', localStorage.getItem('auth_token')!)).toBe(true)
@@ -2323,9 +2316,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
 
     // The page asks and is REFUSED: no principal change, nothing to clear, nothing to re-read.
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(16)
+    await chooseOrganization(select, 'org-b')
     expect(loadTemplatesSpy.mock.calls.length - readsBefore).toBe(0)
     expect(sessionOrgsCalls).toBe(1)
 
@@ -2369,9 +2360,7 @@ describe('TemplateCenterView — P2-5: persistent session-org entry in the group
     const groupsBefore = listApprovalTemplateGroupsSpy.mock.calls.length
 
     const select = container!.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
-    select.value = 'org-b'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi(14)
+    await chooseOrganization(select, 'org-b')
 
     // A page-owned switch has TWO things that both want to re-read: the principal-change listener
     // (which fires for it, because the switch remints the token) and `onPageSessionOrgChange`'s own

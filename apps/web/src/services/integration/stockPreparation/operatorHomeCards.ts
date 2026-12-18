@@ -2,7 +2,7 @@
 // renders, and deciding which of the home empty states (§4.3) applies. Pure, so every branch is
 // a unit test rather than something only visible by mounting the component.
 import type { StockPreparationOperatorProject } from './confirmationQueue'
-import { stockPrepPosture, type StockPrepPosture, type StockPrepPostureKey } from './projectPosture'
+import { stockPrepPosture, type StockPrepPosture, type StockPrepPostureInput, type StockPrepPostureKey } from './projectPosture'
 import type { StockPrepRecentProjectEntry } from './operatorHomeMemory'
 
 export type StockPrepHomeCardSource = 'directory' | 'memory'
@@ -44,16 +44,35 @@ function registryCountOf(value: unknown): number | null {
  * pre-S3 merge (this browser's memory, else 「看不到进度」) rather than guess. `archived` and a live
  * pending count decide on their own; a known missing-parts count > 0 does too.
  */
+/**
+ * Pre-pilot fix batch 8(c) (register R-91): the registry row's server-derived refresh state, as the posture inputs the
+ * shared `stockPrepPosture` already ranks (after the two count badges, before 「可以导出」 / 「还没拉过」 — the server's
+ * `projectOverviewPosture` order). `unsettled` is a complete-but-never-settled state; any other non-null token IS the
+ * status. `undefined` = the row does not say (absent key) — the caller then keeps its pre-8(c) behaviour.
+ */
+function registryRefreshInputOf(project: StockPreparationOperatorProject): Pick<StockPrepPostureInput, 'refreshStatus' | 'refreshSettled' | 'refreshPendingConfirmCount'> | undefined {
+  if (!Object.prototype.hasOwnProperty.call(project, 'refreshBlocked')) return undefined
+  const token = project.refreshBlocked
+  const holds = registryCountOf(project.openRefreshHoldCount) ?? 0
+  if (token === null) return {}
+  if (typeof token !== 'string' || token === '') return { refreshStatus: 'unknown', refreshPendingConfirmCount: holds }
+  if (token === 'unsettled') return { refreshStatus: 'complete', refreshSettled: false, refreshPendingConfirmCount: holds }
+  return { refreshStatus: token, refreshPendingConfirmCount: holds }
+}
+
 function registryPosture(project: StockPreparationOperatorProject, pending: number): StockPrepPosture | null {
   if (typeof project.archived !== 'boolean') return null
   const missing = registryCountOf(project.missingComponentsCount)
   const pulled = registryCountOf(project.pulledRowCount)
-  if (project.archived !== true && pending <= 0 && !(missing !== null && missing > 0) && pulled === null) return null
+  const refresh = registryRefreshInputOf(project)
+  const blocked = refresh !== undefined && typeof refresh.refreshStatus === 'string'
+  if (project.archived !== true && pending <= 0 && !(missing !== null && missing > 0) && pulled === null && !blocked) return null
   return stockPrepPosture({
     archived: project.archived === true,
     pendingDecisionCount: pending,
     missingComponentsCount: missing ?? 0,
     pulledRowCount: pulled ?? 0,
+    ...(refresh ?? {}),
   })
 }
 
@@ -112,6 +131,9 @@ function memoryPosture(key: StockPrepPostureKey): StockPrepPosture {
   // Never stored (operatorHomeMemory.ts admits no `archived` — it is a live registry fact), handled
   // so a hand-written value cannot reach an undefined branch.
   if (key === 'archived') return stockPrepPosture({ archived: true })
+  // PR-5: a remembered blocked refresh state keeps its key; the state token itself is not stored, so the
+  // generic wording (「刷新未完成」) renders until the live board says which state it is.
+  if (key === 'blocked_pull_state') return stockPrepPosture({ refreshStatus: 'unknown' })
   return stockPrepPosture({})
 }
 
@@ -168,16 +190,28 @@ export function buildOperatorHomeCards(
     if (hiddenSet && hiddenSet.has(no) && !live) continue
     const memoryKey = remembered.get(no) ?? null
     // S3: a registry row speaks for itself when its counts can (see `registryPosture`).
-    const fromRegistry = registryPosture(project, pending)
+    const registry = registryPosture(project, pending)
+    // PR-7 (R-62 ⑥) — FAIL-CLOSED FOLD: a registry row derives 「可以导出」 from `pulledRowCount` alone, but the
+    // directory row carries no refresh state; when THIS browser last saw the live board say the refresh is
+    // unfinished (`blocked_pull_state`), that outranks a registry-derived 「可以导出」. Dormant for every
+    // not-governed project (memory never holds the key for one). Never the other way: a remembered 「可以导出」 does
+    // not override a registry 「刷新未完成」 (the registry never produces it).
+    // 8(c): a registry row that CARRIES the server's refresh state (the `refreshBlocked` key) speaks for itself — the
+    // live server answer outranks this browser's memory in both directions; the fold stays for a row that does not say.
+    const serverSaysRefresh = Object.prototype.hasOwnProperty.call(project, 'refreshBlocked')
+    const foldBlocked = !serverSaysRefresh && registry !== null && registry.key === 'ready' && memoryKey === 'blocked_pull_state'
+    const fromRegistry = foldBlocked ? null : registry
     cards.push({
       projectNo: no,
       projectName: project.projectName,
       source: 'directory',
       posture: fromRegistry
-        ?? (live
-          ? stockPrepPosture({ pendingDecisionCount: pending })
-          : (memoryKey ? memoryPosture(memoryKey) : stockPrepPosture({ progressUnknown: true }))),
-      postureFromMemory: !fromRegistry && !live && memoryKey !== null,
+        ?? (foldBlocked
+          ? memoryPosture('blocked_pull_state')
+          : (live
+            ? stockPrepPosture({ pendingDecisionCount: pending })
+            : (memoryKey ? memoryPosture(memoryKey) : stockPrepPosture({ progressUnknown: true })))),
+      postureFromMemory: foldBlocked || (!fromRegistry && !live && memoryKey !== null),
       pendingDecisionCount: pending,
       archived,
     })
@@ -219,12 +253,14 @@ export function partitionOperatorHomeCards(cards: readonly StockPrepHomeCard[]):
 const CARD_RANK: Record<StockPrepPostureKey, number> = {
   pending_decision: 0,
   blocked: 1,
-  running: 2,
-  ready: 3,
-  unknown: 4,
-  not_pulled: 5,
-  not_yours: 6,
-  archived: 7,
+  // PR-5: an unfinished refresh state sits with the two action-needing badges, above 正在跑 / 可以导出.
+  blocked_pull_state: 2,
+  running: 3,
+  ready: 4,
+  unknown: 5,
+  not_pulled: 6,
+  not_yours: 7,
+  archived: 8,
 }
 
 export function sortOperatorHomeCards(cards: readonly StockPrepHomeCard[]): StockPrepHomeCard[] {

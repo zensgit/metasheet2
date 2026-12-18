@@ -2262,7 +2262,26 @@ async function theIdentifierExemptionIsByLeafValueAndStaysNarrow() {
 
 // ---------------------------------------------------------------------------
 
+async function declaredBomPositionsAreMeasuredWithoutPublishingIds() {
+  const base = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  const readPlan = { ...base, bomDetail: { ...base.bomDetail, relationshipIdField: 'LineId', relationshipConfigField: 'LineCfg' } }
+  const catalog = orderModuleSource()
+  const details = catalog.DN_PDM_BomDetailsInfo
+  for (const [index, row] of details.entries()) Object.assign(row, { LineId: 'private-position-' + index, LineCfg: 'private-config-' + index })
+  const { report: ok } = await preflight(catalog, { readPlan })
+  assert.deepEqual(checkOf(ok, 'bomData').positionSample, { examined: details.length, incompleteRows: 0, repeatedRows: 0 })
+  assert.equal(ok.verdict, 'go')
+  details[3].LineCfg = details[0].LineCfg
+  delete details[1].LineId
+  const { report } = await preflight(catalog, { readPlan })
+  const blocker = report.blockers.find(item => item.code === SOURCE_PREFLIGHT_BLOCKER_CODES.BOM_POSITION_IDENTITIES_UNVERIFIED)
+  assert.deepEqual(blocker?.detail, { examined: details.length, incompleteRows: 1, repeatedRows: 1 })
+  assert.equal(report.verdict, 'no-go')
+  assert.ok(!JSON.stringify(report).includes('private-position-') && !JSON.stringify(report).includes('private-config-'))
+}
+
 async function main() {
+  await declaredBomPositionsAreMeasuredWithoutPublishingIds()
   await healthyOrderModuleSource()
   console.log('  ✓ S-01 a healthy order-module source reads as go, and the node-type count is measured')
   await incidentAIsDetectedAndBlocked()
@@ -2352,4 +2371,6 @@ async function main() {
   console.log('stock-preparation-source-preflight: OK')
 }
 
-main()
+// S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test
+// under the exit sentinel and the whole-suite timeout, so a check that hangs can never end this suite with exit 0.
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('stock-preparation-source-preflight.test.cjs', main)

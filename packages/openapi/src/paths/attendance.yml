@@ -1,8 +1,202 @@
 paths:
+  /api/attendance/groups/{groupId}/fixed-schedule/editor:
+    x-plugin: plugin-attendance
+    get:
+      summary: Read fixed schedule editor configuration and candidate reference eligibility
+      description: >-
+        Uses the existing fixed schedule preview actor, organization and group-manager authorization.
+        The authenticated organization is authoritative. Eligibility is advisory and does not grant write
+        permission; apply and rebuild recheck their existing authorization and canonical posture.
+        An absent shiftId selects the saved desired shift, or returns null eligibility when unconfigured.
+        No coverage counts or raw member identifiers are returned. Unreadable segment or posture state fails closed.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: groupId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: shiftId, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Desired configuration, old managed sets and candidate reference eligibility
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/AttendanceFixedScheduleEditor' }
+        '400': { description: Invalid group or candidate shift identifier }
+        '401': { description: Authentication required }
+        '403': { description: Actor, organization selector or group preview authority rejected }
+        '404': { description: Group or selected shift not found in authenticated organization }
+        '503': { description: Fixed schedule, persisted segment or canonical posture state unavailable }
+  /api/attendance/groups/{groupId}/fixed-schedule/config:
+    x-plugin: plugin-attendance
+    put:
+      summary: Save fixed schedule desired configuration
+      description: >-
+        Requires existing fixed schedule dispatch authorization. This saves configuration only and does
+        not create assignments. expectedConfigRevision=0 requires absence; a positive value requires
+        that exact saved revision. A stale expectation returns ATTENDANCE_FIXED_SCHEDULE_CONFIG_CHANGED
+        with no configuration or assignment change. Omission retains legacy unconditional save behavior.
+        A no-op save retains revision and timestamps.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: groupId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AttendanceFixedScheduleConfigSave' }
+      responses:
+        '200':
+          description: Saved desired configuration and authoritative revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/AttendanceFixedScheduleSavedConfig' }
+        '400': { description: Invalid date window, identifier or revision }
+        '401': { description: Authentication required }
+        '403': { description: Actor, organization or dispatch authority rejected }
+        '404': { description: Group or shift not found in authenticated organization }
+        '409': { description: ATTENDANCE_FIXED_SCHEDULE_CONFIG_CHANGED; reload before retry }
+        '503': { description: Attendance tables unavailable }
+  /api/attendance/groups/{groupId}/fixed-schedule/config/update:
+    x-plugin: plugin-attendance
+    post:
+      summary: Save fixed schedule desired configuration through the POST update alias
+      description: Uses the identical handler, authorization, validation, revision checks and response as PUT config.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: groupId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AttendanceFixedScheduleConfigSave' }
+      responses:
+        '200':
+          description: Saved desired configuration and authoritative revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/AttendanceFixedScheduleSavedConfig' }
+        '400': { description: Invalid date window, identifier or revision }
+        '401': { description: Authentication required }
+        '403': { description: Actor, organization or dispatch authority rejected }
+        '404': { description: Group or shift not found in authenticated organization }
+        '409': { description: ATTENDANCE_FIXED_SCHEDULE_CONFIG_CHANGED; reload before retry }
+        '503': { description: Attendance tables unavailable }
+  /api/attendance/effective-calendar:
+    x-plugin: plugin-attendance
+    get:
+      summary: Read effective attendance calendar dates
+      description: >-
+        Provide from and to and exactly one selector: userId, groupId, or orgOnly=true.
+        The inclusive range is limited to 366 days. Cross-user and group selectors
+        require the existing attendance administration permissions.
+        User dates carry individual timezone contexts; a mixed-zone result has
+        timezone=null and timezoneMode=per_day. Stored historical dates are not
+        reinterpreted through current policy or trips.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: query, name: from, required: true, schema: { type: string, format: date } }
+        - { in: query, name: to, required: true, schema: { type: string, format: date } }
+        - { in: query, name: userId, schema: { type: string } }
+        - { in: query, name: groupId, schema: { type: string } }
+        - { in: query, name: orgOnly, schema: { type: boolean } }
+        - { in: query, name: includePending, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Calendar with individual timezone identity in user mode
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [mode, from, to, timezone, items]
+                    properties:
+                      mode: { type: string, enum: [userId, groupId, orgOnly] }
+                      from: { type: string, format: date }
+                      to: { type: string, format: date }
+                      timezone: { type: string, nullable: true }
+                      timezoneMode:
+                        type: string
+                        enum: [single, per_day]
+                        description: Present in userId mode.
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/AttendanceEffectiveCalendarDay' }
+        '400': { description: Invalid selectors or date range }
+        '401': { description: Authentication required }
+        '403': { description: Attendance permission or active organization membership required }
+        '409': { description: Conflicting target or stored timezone context }
+        '422': { description: Missing or invalid timezone configuration }
+        '503': { description: Authoritative calendar context unavailable }
+  /api/attendance/rules/me:
+    x-plugin: plugin-attendance
+    get:
+      summary: Read the authenticated employee's attendance rules and current timezone
+      description: >-
+        The employee and organization come from the authenticated session.
+        asOf selects schedule rules; attendanceTimeContext is resolved independently
+        for one captured server instant, which also supplies resolvedAt.
+        A missing or conflicting timezone source fails explicitly.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - in: query
+          name: asOf
+          required: false
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Schedule rules plus current server-instant timezone
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [userId, orgId, resolvedAt, resolvedForDate, attendanceTimeContext]
+                    properties:
+                      userId: { type: string }
+                      orgId: { type: string }
+                      resolvedAt: { type: string, format: date-time }
+                      resolvedForDate: { type: string, format: date }
+                      attendanceTimeContext: { $ref: '#/components/schemas/AttendanceCurrentTimeContext' }
+                      assignment: { type: object }
+                      runtimeRule: { type: object }
+                      configuredGroupRule: { type: object, nullable: true }
+                      punchPolicy: { type: object, nullable: true }
+                      warnings: { type: array, items: { type: object } }
+        '401': { description: Authentication required }
+        '403': { description: Active organization membership and attendance read permission required }
+        '409': { description: Current timezone context is ambiguous }
+        '422': { description: Invalid date or missing timezone configuration }
+        '503': { description: Timezone authority unavailable }
   /api/attendance/punch:
     x-plugin: plugin-attendance
     post:
       summary: Punch attendance (check in/out)
+      description: >-
+        Ordinary online punches use one server-generated instant. Supplying occurredAt
+        or occurred_at, including null, returns 400 PUNCH_CLIENT_TIMESTAMP_FORBIDDEN
+        with message "The server determines online punch time". Historical timestamps
+        require the separately governed import or correction workflow.
       security: [ { bearerAuth: [] } ]
       requestBody:
         required: true
@@ -10,18 +204,14 @@ paths:
           application/json:
             schema:
               type: object
+              not:
+                anyOf:
+                  - required: [occurredAt]
+                  - required: [occurred_at]
               properties:
                 eventType:
                   type: string
                   enum: [check_in, check_out]
-                occurredAt:
-                  type: string
-                  format: date-time
-                  description: Preferred punch timestamp in ISO 8601 format.
-                occurred_at:
-                  type: string
-                  format: date-time
-                  description: Compatibility alias for occurredAt.
                 timezone:
                   type: string
                 source:
@@ -282,6 +472,14 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Create attendance adjustment request
+      description: |
+        Supplied timestamps on a fresh request must identify an absolute instant with Z or an explicit UTC offset.
+        Local times without an offset, DST gaps, and unresolved DST folds are rejected.
+        The server resolves and freezes the target shift context; a client fingerprint is an optional
+        optimistic concurrency check, never an authority to select a timezone.
+        Existing sealed idempotent requests replay before fresh-input validation.
+        The organization write posture determines whether an operation identifier is required or rejected;
+        a null-ID request follows the legacy path only where that posture allows it.
       security: [ { bearerAuth: [] } ]
       requestBody:
         required: true
@@ -290,6 +488,8 @@ paths:
             schema:
               type: object
               properties:
+                operationId: { type: string, format: uuid, description: Stable identifier for retries of one create operation. }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
                 workDate:
                   type: string
                   format: date
@@ -338,6 +538,10 @@ paths:
                   type: string
                   format: date-time
                   description: Compatibility alias for requestedOutAt.
+                expectedTimezoneContextFingerprint:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  description: Optional target-context fingerprint from the target-timezone-context endpoint. A changed context returns 409.
                 reason:
                   type: string
                 leaveTypeId:
@@ -450,6 +654,13 @@ paths:
                   data:
                     type: object
                     properties:
+                      requestSnapshot:
+                        description: Present when the write produced a calculation snapshot.
+                        type: object
+                        required: [version, fingerprint]
+                        properties:
+                          version: { type: integer, minimum: 1 }
+                          fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
                       request: { $ref: '#/components/schemas/AttendanceRequest' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -517,6 +728,49 @@ paths:
                       pageSize: { type: integer }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /api/attendance/approval-inbox:
+    x-plugin: plugin-attendance
+    get:
+      summary: List attendance requests for the employee, approval seat, administrator, or dispatch scope
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: query, name: tab, required: true, schema: { type: string, enum: [pending, processed, mine, dispatch] } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { in: query, name: orgId, schema: { type: string }, description: Must match the authenticated organization. }
+      responses:
+        '200':
+          description: One page of attendance requests in the authenticated organization
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    required: [items, total]
+                    properties:
+                      total: { type: integer }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, request_type, work_date, user_id, user_name]
+                          properties:
+                            id: { type: string, format: uuid }
+                            request_type: { type: string }
+                            work_date: { type: string, format: date }
+                            user_id: { type: string }
+                            user_name: { type: string, nullable: true, description: Display name of the employee on this request. }
+                            delegate_id: { type: string, nullable: true }
+                            delegate_name: { type: string, nullable: true }
+        '400': { description: Invalid inbox tab or pagination }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { description: Attendance inbox or effective permissions temporarily unavailable }
   /api/attendance/requests/{id}:
     x-plugin: plugin-attendance
     get:
@@ -539,12 +793,27 @@ paths:
                   data:
                     type: object
                     properties:
+                      requestSnapshot:
+                        type: object
+                        required: [version, fingerprint]
+                        properties:
+                          version: { type: integer }
+                          fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                      canWithdrawDispatch: { type: boolean, description: Current viewer has dispatch scope on this pending request. }
+                      approvalStep: { type: integer, minimum: 1 }
+                      approvalCursor:
+                        type: object
+                        required: [version, node]
+                        properties:
+                          version: { type: integer }
+                          node: { type: string }
                       request: { $ref: '#/components/schemas/AttendanceRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
     put:
       summary: Update a pending attendance request
+      description: With operationId, the current request snapshot version and fingerprint are required. Reuse the same identifier and body for a retry.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
@@ -558,6 +827,12 @@ paths:
             schema:
               type: object
               properties:
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedSnapshotVersion: { type: integer, minimum: 1 }
+                expected_snapshot_version: { type: integer, minimum: 1 }
+                expectedSnapshotFingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                expected_snapshot_fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
                 workDate:
                   type: string
                   format: date
@@ -609,6 +884,13 @@ paths:
                   data:
                     type: object
                     properties:
+                      requestSnapshot:
+                        description: Present when the write produced a calculation snapshot.
+                        type: object
+                        required: [version, fingerprint]
+                        properties:
+                          version: { type: integer, minimum: 1 }
+                          fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
                       request: { $ref: '#/components/schemas/AttendanceRequest' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -641,6 +923,21 @@ paths:
           name: id
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedSnapshotVersion: { type: integer, minimum: 0 }
+                expected_snapshot_version: { type: integer, minimum: 0 }
+                expectedSnapshotFingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                expected_snapshot_fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                comment: { type: string }
+                metadata: { type: object }
       responses:
         '200':
           description: OK
@@ -665,6 +962,7 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Approve attendance request
+      description: When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
@@ -672,18 +970,20 @@ paths:
           required: true
           schema: { type: string }
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
               type: object
               properties:
-                comment:
-                  type: string
-                  minLength: 1
-                  description: Required rejection note shown back to the requester.
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedApprovalVersion: { type: integer, minimum: 0 }
+                expected_approval_version: { type: integer, minimum: 0 }
+                expectedApprovalNode: { type: string }
+                expected_approval_node: { type: string, minLength: 1, maxLength: 128 }
+                comment: { type: string }
                 metadata: { type: object }
-              required: [comment]
       responses:
         '200':
           description: OK
@@ -707,6 +1007,7 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Reject attendance request
+      description: When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
@@ -714,14 +1015,21 @@ paths:
           required: true
           schema: { type: string }
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
               type: object
               properties:
-                comment: { type: string }
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedApprovalVersion: { type: integer, minimum: 0 }
+                expected_approval_version: { type: integer, minimum: 0 }
+                expectedApprovalNode: { type: string }
+                expected_approval_node: { type: string, minLength: 1, maxLength: 128 }
+                comment: { type: string, minLength: 1 }
                 metadata: { type: object }
+              required: [comment]
       responses:
         '200':
           description: OK
@@ -749,6 +1057,7 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Cancel attendance request
+      description: Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
@@ -762,6 +1071,12 @@ paths:
             schema:
               type: object
               properties:
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedSnapshotVersion: { type: integer, minimum: 0 }
+                expected_snapshot_version: { type: integer, minimum: 0 }
+                expectedSnapshotFingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                expected_snapshot_fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
                 comment: { type: string }
                 metadata: { type: object }
       responses:
@@ -782,11 +1097,13 @@ paths:
                       userId: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Write posture or operation envelope rejected }
   /api/attendance/shift-swap-requests:
     x-plugin: plugin-attendance
     post:
       summary: Create a shift-swap request
-      description: Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice.
+      description: Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.
       security: [ { bearerAuth: [] } ]
       requestBody:
         required: true
@@ -794,7 +1111,16 @@ paths:
           application/json:
             schema:
               type: object
+              allOf:
+                - anyOf:
+                    - required: [requesterAssignmentId]
+                    - required: [requester_assignment_id]
+                - anyOf:
+                    - required: [counterpartyAssignmentId]
+                    - required: [counterparty_assignment_id]
               properties:
+                operationId: { type: string, format: uuid, description: Stable identifier for retries of one create operation. }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
                 requesterAssignmentId:
                   type: string
                   description: Published single-day manual assignment owned by the requester.
@@ -814,7 +1140,6 @@ paths:
                 approval_flow_id:
                   type: string
                   description: Compatibility snake_case alias for approvalFlowId.
-              required: [requesterAssignmentId, counterpartyAssignmentId]
       responses:
         '201':
           description: Created
@@ -827,6 +1152,13 @@ paths:
                   data:
                     type: object
                     properties:
+                      requestSnapshot:
+                        description: Present when the write produced a calculation snapshot.
+                        type: object
+                        required: [version, fingerprint]
+                        properties:
+                          version: { type: integer, minimum: 1 }
+                          fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
                       request: { $ref: '#/components/schemas/AttendanceRequest' }
                       shiftSwap: { $ref: '#/components/schemas/AttendanceShiftSwapRequest' }
         '400': { $ref: '#/components/responses/ValidationError' }
@@ -916,12 +1248,28 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Accept counterparty consent for a shift-swap request
+      description: Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
           name: id
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedApprovalVersion: { type: integer, minimum: 0 }
+                expected_approval_version: { type: integer, minimum: 0 }
+                expectedApprovalNode: { type: string, minLength: 1, maxLength: 128 }
+                expected_approval_node: { type: string, minLength: 1, maxLength: 128 }
+                comment: { type: string }
+                metadata: { type: object }
       responses:
         '200':
           description: OK
@@ -944,12 +1292,28 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Reject counterparty consent for a shift-swap request
+      description: Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
           name: id
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedApprovalVersion: { type: integer, minimum: 0 }
+                expected_approval_version: { type: integer, minimum: 0 }
+                expectedApprovalNode: { type: string, minLength: 1, maxLength: 128 }
+                expected_approval_node: { type: string, minLength: 1, maxLength: 128 }
+                comment: { type: string }
+                metadata: { type: object }
       responses:
         '200':
           description: OK
@@ -972,12 +1336,28 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Cancel a pending shift-swap request
+      description: Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
           name: id
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedSnapshotVersion: { type: integer, minimum: 0 }
+                expected_snapshot_version: { type: integer, minimum: 0 }
+                expectedSnapshotFingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                expected_snapshot_fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                comment: { type: string }
+                metadata: { type: object }
       responses:
         '200':
           description: OK
@@ -994,12 +1374,14 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Write posture or operation envelope rejected }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/attendance/schedule-dispatch-requests:
     x-plugin: plugin-attendance
     post:
       summary: Create a schedule-dispatch request
-      description: Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval.
+      description: Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.
       security: [ { bearerAuth: [] } ]
       requestBody:
         required: true
@@ -1022,6 +1404,8 @@ paths:
                     - required: [startDate]
                     - required: [start_date]
               properties:
+                operationId: { type: string, format: uuid, description: Stable identifier for retries of one create operation. }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
                 userId:
                   type: string
                   description: Dispatched employee user id.
@@ -1086,6 +1470,13 @@ paths:
                   data:
                     type: object
                     properties:
+                      requestSnapshot:
+                        description: Present when the write produced a calculation snapshot.
+                        type: object
+                        required: [version, fingerprint]
+                        properties:
+                          version: { type: integer, minimum: 1 }
+                          fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
                       request: { $ref: '#/components/schemas/AttendanceRequest' }
                       scheduleDispatch: { $ref: '#/components/schemas/AttendanceScheduleDispatchRequest' }
         '400': { $ref: '#/components/responses/ValidationError' }
@@ -1195,13 +1586,28 @@ paths:
     x-plugin: plugin-attendance
     post:
       summary: Cancel a pending schedule-dispatch request
-      description: Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2.
+      description: Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2. Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path
           name: id
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operationId: { type: string, format: uuid }
+                operation_id: { type: string, format: uuid, description: Alias for operationId; both aliases must match when supplied. }
+                expectedSnapshotVersion: { type: integer, minimum: 0 }
+                expected_snapshot_version: { type: integer, minimum: 0 }
+                expectedSnapshotFingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                expected_snapshot_fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                comment: { type: string }
+                metadata: { type: object }
       responses:
         '200':
           description: OK
@@ -1218,6 +1624,8 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Write posture or operation envelope rejected }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/attendance/rules/default:
     x-plugin: plugin-attendance
@@ -1868,6 +2276,333 @@ paths:
                       id: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /api/attendance/timezone-context/me:
+    x-plugin: plugin-attendance
+    get:
+      summary: Preview the authenticated employee target shift timezone
+      description: Requires attendance:read and active organization membership. Accepts only workDate; user, organization, group, and timezone query overrides are rejected. Reads frozen context first, otherwise resolves the actual target context in the same transaction. Does not create attendance or configuration records. Submission must recheck context identity.
+      security:
+      - bearerAuth: []
+      parameters:
+      - in: query
+        name: workDate
+        required: true
+        schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Actual target context preview
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttendanceTimezoneTargetResponse' }
+        '400': { description: Invalid date or extra query fields }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Organization selector mismatch }
+        '409': { description: Conflicting contexts or incomplete historical freeze }
+        '422': { description: Invalid timezone, required source, or ambiguous wall time }
+        '503': { description: Trusted runtime unavailable or unbound result }
+  /api/attendance/timezone-context/employees/{userId}:
+    x-plugin: plugin-attendance
+    get:
+      summary: Preview an administrator selected employee target shift timezone
+      description: Requires attendance:admin plus actual transaction-bound management authorization and active actor and target memberships in the authenticated organization. Accepts only workDate query and the path subject. Uses the same trusted target resolution as the employee self preview.
+      security:
+      - bearerAuth: []
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema: { type: string }
+      - in: query
+        name: workDate
+        required: true
+        schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Actual target context preview
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttendanceTimezoneTargetResponse' }
+        '400': { description: Invalid date or extra query fields }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Organization selector mismatch }
+        '409': { description: Conflicting contexts or incomplete historical freeze }
+        '422': { description: Invalid timezone, required source, or ambiguous wall time }
+        '503': { description: Trusted runtime unavailable or unbound result }
+  /api/attendance/timezone-policy/preview:
+    x-plugin: plugin-attendance
+    post:
+      summary: Preview attendance timezone policy impact without saving
+      description: Requires attendance:admin and actual transaction-bound management authority. Runs in a read-only transaction and compares the supplied policy revision with the current row. Counts active organization members, changes to their prospective current context, and conflicts with started or frozen shifts and remaining approved trips. Does not reserve a change or guarantee all future calendar dates; saving revalidates authority and source contexts. Invalid default sources and stale revisions return errors without partial counts.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AttendanceTimezonePolicyWrite' }
+      responses:
+        '200':
+          description: Actual version-bound save-admission impact counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttendanceTimezonePolicyImpactResponse' }
+        '400': { description: Unknown fields, invalid boolean, or invalid safe-integer revision }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Organization selector mismatch }
+        '409': { description: Stale policy revision }
+        '422': { description: Required default source or timezone is invalid }
+        '503': { description: Trusted preview unavailable or counts do not bind to the proposal }
+  /api/attendance/timezone-policy/default-rule-preview:
+    x-plugin: plugin-attendance
+    post:
+      summary: Count active members who would block saving the default attendance rule
+      description: Requires attendance:admin and management authority in the authenticated organization. Tries the replacement rule and rolls back. Omitted fields use the PUT defaults. The save rechecks guards at its own server instant.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string }
+                timezone: { type: string, description: Strict IANA timezone identifier }
+                workStartTime: { type: string }
+                workEndTime: { type: string }
+                lateGraceMinutes: { type: integer, minimum: 0 }
+                earlyGraceMinutes: { type: integer, minimum: 0 }
+                severeLateThresholdMinutes: { type: integer, minimum: 0 }
+                absenceLateThresholdMinutes: { type: integer, minimum: 0 }
+                roundingMinutes: { type: integer, minimum: 0 }
+                workingDays: { type: array, items: { type: integer, minimum: 0, maximum: 6 } }
+                orgId: { type: string, description: Ignored. The authenticated organization is used. }
+      responses:
+        '200':
+          description: Each conflicting member contributes to exactly one conflict count.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [evaluatedUsers, conflictingUsers, conflictCounts]
+                    properties:
+                      evaluatedUsers: { type: integer, minimum: 0 }
+                      conflictingUsers: { type: integer, minimum: 0 }
+                      conflictCounts: { $ref: '#/components/schemas/AttendanceTimezoneConflictCounts' }
+        '400':
+          description: VALIDATION_ERROR for an unknown field, invalid field value or invalid threshold order. The absence threshold must be at least the severe threshold, which must be at least the late grace period.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Header or query organization selector mismatch
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Invalid organization context
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: Preview unavailable due to a missing default, an unexpired trip outside the active membership, a time budget overrun, or a source failure.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /api/attendance/timezone-policy:
+    x-plugin: plugin-attendance
+    get:
+      summary: Read organization attendance timezone policy
+      description: Requires attendance:admin and active membership in the authenticated
+        organization. An absent policy is OFF with version 0. The organization must
+        have one valid default attendance rule; no global fallback is used. This read
+        does not enable the feature or select a target shift.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - ok
+                - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                    - true
+                  data:
+                    $ref: '#/components/schemas/AttendanceTimezonePolicyRead'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Organization selector differs from the authenticated organization
+        '409':
+          description: Ambiguous persisted timezone configuration
+        '422':
+          description: Required timezone configuration is missing or invalid
+        '503':
+          description: Timezone configuration store unavailable
+    put:
+      summary: Set the organization attendance timezone policy
+      description: Requires attendance:admin and transaction-bound management authorization. Organization and actor come from the authenticated session; client selectors are rejected. Enabling validates the unique organization default in the same transaction. Disabling does not require a valid default, but still preserves already started shifts and approved trip boundaries. All source writes and audit share the guarded transaction.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceTimezonePolicyWrite'
+      responses:
+        '200':
+          description: Saved at the returned revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceTimezonePolicyWriteResponse'
+        '400': { description: Unknown fields or malformed strict input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Organization selector mismatch or unavailable override }
+        '409': { description: Stale revision, overlapping interval, or changed started-shift context }
+        '422': { description: Required default, timezone, revision, or interval is invalid }
+        '503': { description: Trusted management authorizer, combined source guard, or store unavailable }
+  /api/attendance/timezone-policy/employees/{userId}:
+    x-plugin: plugin-attendance
+    get:
+      summary: Read current effective employee attendance timezone override
+      description: Requires attendance:admin and active administrator and target employee
+        memberships in the authenticated organization. Uses the server instant and a
+        half-open effective interval. Null means inheritance, not a selected shift timezone.
+      security:
+      - bearerAuth: []
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - ok
+                - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                    - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - override
+                    properties:
+                      override:
+                        $ref: '#/components/schemas/AttendanceEmployeeTimezoneOverrideRead'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Organization selector differs from the authenticated organization
+        '409':
+          description: Ambiguous persisted timezone configuration
+        '422':
+          description: Required timezone configuration is missing or invalid
+        '503':
+          description: Timezone configuration store unavailable
+    post:
+      summary: Create an employee attendance timezone interval
+      description: Requires attendance:admin and active same-organization administrator and target employee membership. The half-open UTC interval cannot overlap another override. Source guards preserve started and frozen shift contexts and remaining approved trip boundaries. An override does not enable multiple timezones.
+      security:
+      - bearerAuth: []
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceEmployeeTimezoneOverrideCreate'
+      responses:
+        '201':
+          description: Saved at the returned revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceEmployeeTimezoneOverrideWriteResponse'
+        '400': { description: Unknown fields or malformed strict input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Organization selector mismatch or unavailable override }
+        '409': { description: Stale revision, overlapping interval, or changed started-shift context }
+        '422': { description: Required default, timezone, revision, or interval is invalid }
+        '503': { description: Trusted management authorizer, combined source guard, or store unavailable }
+  /api/attendance/timezone-policy/employees/{userId}/{referenceId}/close:
+    x-plugin: plugin-attendance
+    post:
+      summary: Shorten an employee attendance timezone interval
+      description: Requires attendance:admin and transaction-bound management authorization. Only the named employee override in the authenticated organization may be shortened at its expected revision; history is retained. Started shifts and approved trips remain guarded.
+      security:
+      - bearerAuth: []
+      parameters:
+      - in: path
+        name: userId
+        required: true
+        schema: { type: string, minLength: 1 }
+      - in: path
+        name: referenceId
+        required: true
+        schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceEmployeeTimezoneOverrideClose'
+      responses:
+        '200':
+          description: Saved at the returned revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceEmployeeTimezoneOverrideWriteResponse'
+        '400': { description: Unknown fields or malformed strict input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Organization selector mismatch or unavailable override }
+        '409': { description: Stale revision, overlapping interval, or changed started-shift context }
+        '422': { description: Required default, timezone, revision, or interval is invalid }
+        '503': { description: Trusted management authorizer, combined source guard, or store unavailable }
   /api/attendance/settings:
     x-plugin: plugin-attendance
     get:
@@ -1968,6 +2703,13 @@ paths:
             type: string
             enum: [csv, json]
             default: csv
+        - in: query
+          name: header
+          description: CSV column header mode. label uses the Chinese column name. code uses the export key. Ignored for JSON.
+          schema:
+            type: string
+            enum: [label, code]
+            default: label
       responses:
         '200':
           description: Export result
@@ -1992,9 +2734,20 @@ paths:
                             user_id: { type: string }
                             org_id: { type: string }
                             work_date: { type: string, format: date }
-                            timezone: { type: string }
-                            first_in_at: { type: string }
-                            last_out_at: { type: string }
+                            punch_in_1:
+                              type: string
+                              description: Local clock-in time with a numeric offset computed for that instant, for example 2026-12-14T09:00:00+07:00. Empty when the record has no clock-in.
+                            punch_out_1:
+                              type: string
+                              description: Local clock-out time with a numeric offset computed for that instant, for example 2026-12-14T18:05:00+07:00. Empty when the record has no clock-out.
+                            attendance_timezone:
+                              type: string
+                              nullable: true
+                              description: Offset and place for this row, for example "+07:00 · 曼谷". Differing punch offsets are written before→after, for example "-04:00→-05:00 · 纽约". A zone id containing UTC, UCT, GMT, Zulu, Universal or Greenwich shows the offset only, for example "+00:00". Null when the row has no attendance zone.
+                            attendance_timezone_source:
+                              type: string
+                              nullable: true
+                              description: Chinese label for the stored zone source (系统默认, 已批准出差, 员工配置, 考勤组, or 历史记录（来源版本未知）). Unknown codes pass through. Null on overtime-only rows.
                             work_minutes: { type: integer }
                             late_minutes: { type: integer }
                             early_leave_minutes: { type: integer }
@@ -2379,6 +3132,48 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: >
+            The batch is not an active member of the authenticated organization.
+            details are values-free: error code, rejected count, and request indexes.
+            They do not echo userId.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, error]
+                properties:
+                  ok:
+                    type: boolean
+                    enum: [false]
+                  error:
+                    type: object
+                    required: [code, message, details]
+                    properties:
+                      code:
+                        type: string
+                        enum: [USER_NOT_IN_ORG]
+                      message:
+                        type: string
+                      details:
+                        type: array
+                        minItems: 1
+                        items:
+                          type: object
+                          required: [code, rejectedCount, indexes]
+                          additionalProperties: false
+                          properties:
+                            code:
+                              type: string
+                              enum: [USER_NOT_IN_ORG]
+                            rejectedCount:
+                              type: integer
+                              minimum: 1
+                            indexes:
+                              type: array
+                              items:
+                                type: integer
+                                minimum: 0
   /api/attendance/groups/{id}/members/{userId}:
     x-plugin: plugin-attendance
     delete:
@@ -4802,3 +5597,53 @@ paths:
             Unknown, cross-org, or inaccessible group, including a delegated
             admin without active target-org membership; one shared values-free
             shape (red line W6-R3).
+  /api/attendance/business-trip-requests:
+    x-plugin: plugin-attendance
+    post:
+      summary: Create a business trip approval request
+      description: Requires attendance:write. Only this dedicated route creates a business_trip request. Pending requests do not change attendance timezone or create attendance entitlements. Only final approval may publish a destination arrangement, subject to whole-shift boundaries and one context per work date. Multiple timezones remain disabled unless separately configured.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceBusinessTripCreate'
+      responses:
+        '201':
+          description: Created or replayed with the original operation identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceBusinessTripResponse'
+        '400': { description: Invalid strict input, timezone, interval or reference }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Organization selector differs from the authenticated organization }
+        '409': { description: Operation identity or approval configuration conflict }
+        '503': { description: Canonical write boundary unavailable }
+  /api/attendance/business-trip-requests/{id}:
+    x-plugin: plugin-attendance
+    get:
+      summary: Read a business trip request and its effective arrangement
+      description: Requires attendance:read and same-organization ownership or attendance access to other employees. A cancelled request may retain an arrangement through an already started shift boundary; effectiveEndAt determines eligibility.
+      security:
+      - bearerAuth: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceBusinessTripResponse'
+        '400': { description: Invalid request reference }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Unknown or cross-organization business trip request }
+        '503': { description: Business trip store unavailable }

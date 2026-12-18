@@ -26,7 +26,7 @@ status=$(val "$CUR_JSON" '.summary.overall_status')
 gen_at=$(val "$CUR_JSON" '.generated_at // .timestamp')
 
 http_succ=$(val "$CUR_JSON" '.counters.http_success_rate')
-cache_hit=$(val "$CUR_JSON" '.counters.cache_hit_rate')
+cache_hit=$(val "$CUR_JSON" 'select(.counters.cache_total != 0) | .counters.cache_hit_rate')
 fallback_eff=$(val "$CUR_JSON" '.counters.fallback_effective_ratio')
 mem_mb=$(val "$CUR_JSON" '.counters.memory_rss_mb')
 
@@ -65,7 +65,7 @@ fi
 
 # Baseline values for deltas
 base_http_succ=$(val "$BASE_JSON" '.counters.http_success_rate')
-base_cache_hit=$(val "$BASE_JSON" '.counters.cache_hit_rate')
+base_cache_hit=$(val "$BASE_JSON" 'select(.counters.cache_total != 0) | .counters.cache_hit_rate')
 base_snap_restore_p95=$(val "$BASE_JSON" '.percentiles["metasheet_snapshot_operation_duration_seconds{operation=\"restore\"}"].p95')
 base_snap_create_p95=$(val "$BASE_JSON" '.percentiles["metasheet_snapshot_operation_duration_seconds{operation=\"create\"}"].p95')
 base_plugin_p95=$(val "$BASE_JSON" '.percentiles["metasheet_plugin_reload_duration_seconds{plugin_name=\"example-plugin\"}"].p95')
@@ -77,7 +77,14 @@ delta_pct() { # percentage point difference
 delta_ms() { local a="$1" b="$2"; if [[ -z "$a" || -z "$b" ]]; then echo ""; return; fi; awk -v cur="$a" -v base="$b" 'BEGIN{printf("%.0f", (cur-base)*1000)}'; }
 
 http_succ_delta=$(delta_pct "$http_succ" "$base_http_succ")
-cache_hit_delta=$(delta_pct "$cache_hit" "$base_cache_hit")
+cache_display="N/A"
+if [[ -n "$cache_hit" ]]; then
+  cache_delta="N/A"
+  if [[ -n "$base_cache_hit" ]]; then
+    cache_delta="$(delta_pct "$cache_hit" "$base_cache_hit")pp"
+  fi
+  cache_display="${cache_hit}% (Δ ${cache_delta})"
+fi
 snap_restore_p95_delta_ms=$(delta_ms "$snap_restore_p95" "$base_snap_restore_p95")
 snap_create_p95_delta_ms=$(delta_ms "$snap_create_p95" "$base_snap_create_p95")
 plugin_p95_delta_ms=$(delta_ms "$plugin_p95" "$base_plugin_p95")
@@ -136,7 +143,7 @@ fi
 
 cat <<EOF
 ${status_emoji} Phase 5 SLO Validation ${norm_status} (${passed}/${passed}+${failed}+${na}) @ ${gen_at}
-HTTP Success: $(norm "$http_succ")% (Δ $(norm "$http_succ_delta")pp) | Cache Hit: $(norm "$cache_hit")% (Δ $(norm "$cache_hit_delta")pp)
+HTTP Success: $(norm "$http_succ")% (Δ $(norm "$http_succ_delta")pp) | Cache Hit: ${cache_display}
 Fallback Effective: $(norm "$fallback_eff")% | Memory RSS: $(norm "$mem_mb")MB
 Snapshot p95 create=$(norm "$snap_create_p95")s (Δ $(fmt_ms "$snap_create_p95_delta_ms")ms) restore=$(norm "$snap_restore_p95")s (Δ $(fmt_ms "$snap_restore_p95_delta_ms")ms)
 Plugin p95=$(norm "$plugin_p95")s (Δ $(fmt_ms "$plugin_p95_delta_ms")ms)

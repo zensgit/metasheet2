@@ -97,7 +97,7 @@ describe('ElearningPracticeAdminSection', () => {
       requestId: REQUEST_A,
       paperId: PAPER,
       title: 'Safety practice',
-    })
+    }, expect.any(Function))
     expect(view.querySelector('[data-testid="elearning-practice-admin-list"]')?.textContent)
       .toContain('Safety practice')
   })
@@ -128,6 +128,14 @@ describe('ElearningPracticeAdminSection', () => {
     button.click()
     await flush()
     expect(h.create.mock.calls[2]?.[0].requestId).toBe(REQUEST_B)
+  })
+
+  it('explains ORG_CONTEXT_REQUIRED on load instead of printing the raw code', async () => {
+    h.list.mockReset().mockRejectedValue(new ElearningApiError('ORG_CONTEXT_REQUIRED', 403))
+    const view = await mount()
+    const text = view.querySelector('[data-testid="elearning-practice-admin-status"]')?.textContent ?? ''
+    expect(text).toContain('does not have exactly one active organization')
+    expect(text).not.toContain('ORG_CONTEXT_REQUIRED')
   })
 
   it('fails locally for invalid paper identity without calling the API', async () => {

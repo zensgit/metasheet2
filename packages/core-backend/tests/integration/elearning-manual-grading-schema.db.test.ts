@@ -20,6 +20,8 @@ import {
   down,
   up,
 } from '../../src/db/migrations/zzzz20260826235930_prepare_elearning_manual_grading'
+import * as privateGradeTables from '../../src/db/migrations/zzzz20261215154000_create_elearning_private_grade_tables'
+import * as gradeTableMembers from '../../src/db/migrations/zzzz20261216150000_create_elearning_grade_table_members'
 
 const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) {
@@ -58,7 +60,7 @@ function migrationProvider(): MigrationProvider {
   }
 }
 
-async function createHarness(): Promise<Harness> {
+async function createHarness(provider: MigrationProvider = migrationProvider()): Promise<Harness> {
   const schema = safeSchemaName()
   await adminPool.query(`CREATE SCHEMA ${schema}`)
   const pool = new Pool({
@@ -70,7 +72,7 @@ async function createHarness(): Promise<Harness> {
   const migrator = new Migrator({
     db,
     migrationTableSchema: schema,
-    provider: migrationProvider(),
+    provider,
   })
   return {
     schema,
@@ -712,6 +714,177 @@ describe('e-learning manual-grading migration (isolated real PostgreSQL schema)'
       expect(row.rows).toEqual([{ manual_score: '0', total_score: '5' }])
     } finally {
       await harness.close()
+    }
+  })
+})
+
+describe('e-learning private grade table migration', () => {
+  it('isolates private columns and cells by org, teacher and attempt and refuses a nonempty rollback', async () => {
+    const { pool, migrator, close } = await createHarness({
+      async getMigrations() { return { zzzz20261215154000_create_elearning_private_grade_tables: privateGradeTables } },
+    })
+    try {
+      await pool.query(`
+        CREATE TABLE user_orgs (
+          user_id text NOT NULL, org_id text NOT NULL, PRIMARY KEY (user_id, org_id)
+        );
+        CREATE TABLE elearning_course_versions (
+          id uuid PRIMARY KEY, org_id text NOT NULL, UNIQUE (org_id, id)
+        );
+        CREATE TABLE elearning_exam_attempts (
+          id uuid PRIMARY KEY, org_id text NOT NULL, UNIQUE (org_id, id)
+        );
+        INSERT INTO user_orgs VALUES ('teacher-a', 'org-a'), ('teacher-b', 'org-a'), ('teacher-c', 'org-b');
+      `)
+      const version = randomUUID()
+      await pool.query('INSERT INTO elearning_course_versions VALUES ($1, $2)', [version, 'org-a'])
+      expect((await migrator.migrateToLatest()).error).toBeUndefined()
+      const columns = async (table: string) => (await pool.query(`
+        SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = $1
+         ORDER BY ordinal_position
+      `, [table])).rows
+      expect(await columns('elearning_private_grade_tables')).toEqual([
+        { column_name: 'id', data_type: 'uuid', is_nullable: 'NO', column_default: 'gen_random_uuid()' },
+        { column_name: 'org_id', data_type: 'text', is_nullable: 'NO', column_default: null },
+        { column_name: 'owner_id', data_type: 'text', is_nullable: 'NO', column_default: null },
+        { column_name: 'course_version_id', data_type: 'uuid', is_nullable: 'NO', column_default: null },
+        { column_name: 'revision', data_type: 'integer', is_nullable: 'NO', column_default: '0' },
+        { column_name: 'columns', data_type: 'jsonb', is_nullable: 'NO', column_default: "'[]'::jsonb" },
+        { column_name: 'created_at', data_type: 'timestamp with time zone', is_nullable: 'NO', column_default: 'now()' },
+      ])
+      expect(await columns('elearning_private_grade_rows')).toEqual([
+        { column_name: 'org_id', data_type: 'text', is_nullable: 'NO', column_default: null },
+        { column_name: 'table_id', data_type: 'uuid', is_nullable: 'NO', column_default: null },
+        { column_name: 'attempt_id', data_type: 'uuid', is_nullable: 'NO', column_default: null },
+        { column_name: 'cells', data_type: 'jsonb', is_nullable: 'NO', column_default: "'{}'::jsonb" },
+      ])
+      const insert = (org: string, owner: string) => pool.query(
+        'INSERT INTO elearning_private_grade_tables (org_id, owner_id, course_version_id) VALUES ($1,$2,$3) RETURNING id',
+        [org, owner, version],
+      )
+      await expect(insert('org-a', 'teacher-c')).rejects.toMatchObject({
+        code: '23503', constraint: 'elearning_private_grade_tables_owner_fk',
+      })
+      await expect(insert('org-b', 'teacher-c')).rejects.toMatchObject({
+        code: '23503', constraint: 'elearning_private_grade_tables_version_fk',
+      })
+      const first = await insert('org-a', 'teacher-a')
+      const second = await insert('org-a', 'teacher-b')
+      expect(first.rows[0].id).not.toBe(second.rows[0].id)
+      await expect(insert('org-a', 'teacher-a')).rejects.toMatchObject({
+        code: '23505', constraint: 'elearning_private_grade_tables_owner_version_key',
+      })
+      const attempt = randomUUID()
+      const outside = randomUUID()
+      await pool.query("INSERT INTO elearning_exam_attempts VALUES ($1, 'org-a'), ($2, 'org-b')", [attempt, outside])
+      const addRow = (org: string, tableId: string, attemptId: string) => pool.query(
+        'INSERT INTO elearning_private_grade_rows (org_id, table_id, attempt_id) VALUES ($1,$2,$3)',
+        [org, tableId, attemptId],
+      )
+      const tableA = first.rows[0].id
+      const tableB = second.rows[0].id
+      await expect(addRow('org-a', tableA, outside)).rejects.toMatchObject({
+        code: '23503', constraint: 'elearning_private_grade_rows_attempt_fk',
+      })
+      await expect(addRow('org-b', tableA, outside)).rejects.toMatchObject({
+        code: '23503', constraint: 'elearning_private_grade_rows_table_fk',
+      })
+      await addRow('org-a', tableA, attempt)
+      await addRow('org-a', tableB, attempt)
+      await expect(addRow('org-a', tableA, attempt)).rejects.toMatchObject({
+        code: '23505', constraint: 'elearning_private_grade_rows_pkey',
+      })
+      await pool.query('UPDATE elearning_private_grade_rows SET cells = $1 WHERE table_id = $2', [{ note: 'review' }, tableB])
+      const saved = async () => (await pool.query('SELECT table_id, cells FROM elearning_private_grade_rows')).rows
+      const rollback = await migrator.migrateDown()
+      expect(rollback.error).toBeInstanceOf(Error)
+      expect((rollback.error as Error).message).toContain('Cannot drop nonempty elearning_private_grade_tables')
+      const remaining = async () => (await pool.query('SELECT id FROM elearning_private_grade_tables ORDER BY owner_id')).rows
+      expect(await remaining()).toEqual([...first.rows, ...second.rows])
+      expect(await saved()).toHaveLength(2)
+      await pool.query("DELETE FROM user_orgs WHERE user_id = 'teacher-a'")
+      expect(await remaining()).toEqual(second.rows)
+      expect(await saved()).toEqual([{ table_id: tableB, cells: { note: 'review' } }])
+      await pool.query('DELETE FROM elearning_exam_attempts WHERE id = $1', [attempt])
+      expect(await saved()).toEqual([])
+      expect((await migrator.migrateDown()).error).toBeInstanceOf(Error)
+      await pool.query("INSERT INTO elearning_exam_attempts VALUES ($1, 'org-a')", [attempt])
+      await addRow('org-a', tableB, attempt)
+      await pool.query('DELETE FROM elearning_course_versions WHERE id = $1', [version])
+      expect(await remaining()).toEqual([])
+      expect(await saved()).toEqual([])
+      expect((await migrator.migrateDown()).error).toBeUndefined()
+      const dropped = await pool.query(`
+        SELECT to_regclass('elearning_private_grade_tables') AS tables, to_regclass('elearning_private_grade_rows') AS rows
+      `)
+      expect(dropped.rows).toEqual([{ tables: null, rows: null }])
+      expect((await migrator.migrateToLatest()).error).toBeUndefined()
+      expect(await remaining()).toEqual([])
+    } finally {
+      await close()
+    }
+  })
+})
+
+describe('e-learning grade table member migration', () => {
+  it('binds grants to one table and an organization member and refuses a nonempty rollback', async () => {
+    const { pool, migrator, close } = await createHarness({
+      async getMigrations() { return { zzzz20261216150000_create_elearning_grade_table_members: gradeTableMembers } },
+    })
+    try {
+      await pool.query(`
+        CREATE TABLE user_orgs (user_id text NOT NULL, org_id text NOT NULL, PRIMARY KEY (user_id, org_id));
+        CREATE TABLE elearning_private_grade_tables (id uuid PRIMARY KEY, org_id text NOT NULL, UNIQUE (org_id, id));
+        INSERT INTO user_orgs VALUES ('member', 'org-a'), ('other', 'org-b');
+      `)
+      const first = randomUUID()
+      const second = randomUUID()
+      await pool.query("INSERT INTO elearning_private_grade_tables VALUES ($1, 'org-a'), ($2, 'org-a')", [first, second])
+      expect((await migrator.migrateToLatest()).error).toBeUndefined()
+      const indexes = await pool.query(`
+        SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()
+          AND indexname = 'elearning_grade_table_members_org_user_idx'
+      `)
+      expect(indexes.rows).toEqual([{ indexdef: expect.stringContaining('(org_id, user_id)') }])
+      const grant = (org: string, table: string, user: string, role: string, global: boolean | null) => pool.query(
+        'INSERT INTO elearning_grade_table_members (org_id, table_id, user_id, role, owner_global) VALUES ($1,$2,$3,$4,$5)',
+        [org, table, user, role, global],
+      )
+      await expect(grant('org-a', first, 'other', 'viewer', false)).rejects.toMatchObject({
+        code: '23503', constraint: 'elearning_grade_table_members_user_fk',
+      })
+      await expect(grant('org-b', first, 'other', 'viewer', false)).rejects.toMatchObject({
+        code: '23503', constraint: 'elearning_grade_table_members_table_fk',
+      })
+      await expect(grant('org-a', first, 'member', 'admin', true)).rejects.toMatchObject({
+        code: '23514', constraint: 'elearning_grade_table_members_role_check',
+      })
+      await expect(grant('org-a', first, 'member', 'viewer', null)).rejects.toMatchObject({
+        code: '23502', column: 'owner_global',
+      })
+      await grant('org-a', first, 'member', 'viewer', false)
+      await grant('org-a', second, 'member', 'editor', true)
+      await expect(grant('org-a', first, 'member', 'editor', true)).rejects.toMatchObject({
+        code: '23505', constraint: 'elearning_grade_table_members_pkey',
+      })
+      const grants = async () => (await pool.query(
+        'SELECT table_id, role, owner_global FROM elearning_grade_table_members ORDER BY role',
+      )).rows
+      const rollback = await migrator.migrateDown()
+      expect((rollback.error as Error).message).toContain('Cannot drop nonempty elearning_grade_table_members')
+      const editor = { table_id: second, role: 'editor', owner_global: true }
+      expect(await grants()).toEqual([editor, { table_id: first, role: 'viewer', owner_global: false }])
+      await pool.query('DELETE FROM elearning_private_grade_tables WHERE id = $1', [first])
+      expect(await grants()).toEqual([editor])
+      await pool.query("DELETE FROM user_orgs WHERE user_id = 'member'")
+      expect(await grants()).toEqual([])
+      expect((await migrator.migrateDown()).error).toBeUndefined()
+      expect((await pool.query("SELECT to_regclass('elearning_grade_table_members') AS members")).rows).toEqual([{ members: null }])
+      expect((await migrator.migrateToLatest()).error).toBeUndefined()
+      expect(await grants()).toEqual([])
+    } finally {
+      await close()
     }
   })
 })

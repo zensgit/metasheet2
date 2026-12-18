@@ -31,7 +31,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-async function setup() {
+async function setup(extra: { holdsHistory?: () => boolean } = {}) {
   const patchFetch = vi.fn(async (_init?: RequestInit): Promise<Response> => response(success))
   const client = new MultitableApiClient({
     fetchFn: vi.fn(async (input: string, init?: RequestInit) => {
@@ -49,7 +49,7 @@ async function setup() {
   const patchRecords = vi.spyOn(client, 'patchRecords')
   const sheetId = ref('s1')
   const viewId = ref('v1')
-  const grid = useMultitableGrid({ sheetId, viewId, client })
+  const grid = useMultitableGrid({ sheetId, viewId, client, ...extra })
   await vi.waitFor(() => expect(grid.loading.value).toBe(false))
   grid.editHistory.value = [
     { recordId: 'r1', fieldId: 'f1', oldValue: 'older', newValue: 'old', version: 4 },
@@ -59,6 +59,84 @@ async function setup() {
   grid.lastBatchId.value = 'previous-batch'
   return { grid, client, sheetId, viewId, patchRecords, patchFetch }
 }
+
+// A cell patch joins the undo history only once it succeeds (after its await): an undo or redo while one
+// is in flight would step over it and replay an earlier, unrelated edit to the server instead.
+describe('useMultitableGrid undo/redo while a cell patch is in flight', () => {
+  beforeEach(() => useLocale().setLocale('en'))
+
+  it('does nothing until the patch settles; then undo reverts that very patch', async () => {
+    const { grid, patchFetch, patchRecords } = await setup()
+    // mid-history: both an undo and a redo are available while the patch is in flight
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.canRedo.value).toBe(true)
+    const pending = deferred<Response>()
+    patchFetch.mockReturnValueOnce(pending.promise)
+    const commit = grid.patchCell('r2', 'f1', 'renamed', 8)
+    await grid.undo()
+    await grid.redo()
+    expect(patchRecords).toHaveBeenCalledTimes(1)
+    expect(grid.historyIndex.value).toBe(0)
+    pending.resolve(response({ ...success, updated: [{ recordId: 'r2', version: 9 }] }))
+    await commit
+    expect(grid.editHistory.value.at(-1)).toMatchObject({ recordId: 'r2', fieldId: 'f1', newValue: 'renamed' })
+    await grid.undo()
+    expect(patchRecords).toHaveBeenCalledTimes(2)
+    expect(patchRecords.mock.calls[1][0].changes).toEqual([expect.objectContaining({ recordId: 'r2', fieldId: 'f1', value: 'old too' })])
+  })
+
+  it('two undos in a row still both run (an undo\'s own replay does not block the next one)', async () => {
+    const { grid, patchRecords } = await setup()
+    grid.historyIndex.value = 1
+    const first = grid.undo()
+    const second = grid.undo()
+    await Promise.all([first, second])
+    expect(patchRecords).toHaveBeenCalledTimes(2)
+    expect(grid.historyIndex.value).toBe(-1)
+  })
+
+  it('a patch the server refused, or one that never reached it, releases the guard: undo runs again', async () => {
+    for (const failure of ['refused (422)', 'network error'] as const) {
+      const { grid, patchFetch, patchRecords } = await setup()
+      if (failure === 'network error') patchFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      else patchFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'bad' } }), { status: 422 }))
+      expect(await grid.patchCell('r2', 'f1', 'x', 8), failure).not.toBeNull()
+      expect(patchRecords).toHaveBeenCalledTimes(1)
+      await grid.undo()
+      expect(patchRecords, failure).toHaveBeenCalledTimes(2)
+      expect(patchRecords.mock.calls[1][0].changes).toEqual([expect.objectContaining({ recordId: 'r1', fieldId: 'f1', value: 'older' })])
+    }
+  })
+
+  it('a write held outside patchCell (holdsHistory: an attachment upload or delete) stops undo and redo until it is released', async () => {
+    let held = true
+    const { grid, patchRecords } = await setup({ holdsHistory: () => held })
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.canRedo.value).toBe(true)
+    await grid.undo()
+    await grid.redo()
+    expect(patchRecords).toHaveBeenCalledTimes(0)
+    expect(grid.historyIndex.value).toBe(0)
+    held = false
+    await grid.undo()
+    expect(patchRecords).toHaveBeenCalledTimes(1)
+    expect(patchRecords.mock.calls[0][0].changes).toEqual([expect.objectContaining({ recordId: 'r1', fieldId: 'f1', value: 'older' })])
+    await grid.redo()
+    expect(patchRecords).toHaveBeenCalledTimes(2)
+  })
+
+  it('a local refusal (the row cannot be edited; nothing is sent) never holds the guard: undo and redo still run', async () => {
+    const { grid, patchRecords } = await setup()
+    // only r2 is refused (refusing every row would stop the undo of r1 for another reason)
+    grid.rowActionOverrides.value = { r2: { canEdit: false, canDelete: false, canComment: true } }
+    expect(await grid.patchCell('r2', 'f1', 'x', 8)).toBeNull()
+    expect(patchRecords).toHaveBeenCalledTimes(0)
+    await grid.undo()
+    expect(patchRecords).toHaveBeenCalledTimes(1)
+    await grid.redo()
+    expect(patchRecords).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('useMultitableGrid patchRange', () => {
   beforeEach(() => useLocale().setLocale('en'))
@@ -670,4 +748,81 @@ describe('range canonical read-back lock state', () => {
     expect(grid.rows.value[0].lockedAt).toBeUndefined()
     expect(grid.rows.value[0].canUnlock).toBeUndefined()
   })
+})
+
+describe('range read-back ownership', () => {
+  it.each([
+    ['account', 'ack'], ['organization', 'ack'], ['renewal', 'ack'],
+    ['account', 'read'], ['organization', 'read'], ['renewal', 'read'],
+  ])(
+    'binds the range read to its submitter when %s changes before %s', async (change, phase) => {
+      const token = (sub: string, serial: number) => 'test.' + btoa(JSON.stringify({ sub, serial })) + '.test'
+      const initial = token('account-a', 1)
+      const next = change === 'account' ? token('account-b', 1) : change === 'renewal' ? token('account-a', 2) : initial
+      const tenant = change === 'organization' ? 'org-b' : 'org-a'
+      localStorage.setItem('auth_token', initial)
+      localStorage.setItem('tenantId', 'org-a')
+      const ack = deferred<Response>()
+      const detail = deferred<Response>()
+      const submitted: boolean[] = []
+      const reads: boolean[] = []
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers)
+        const as = (account: string, org: string) =>
+          headers.get('Authorization') === 'Bearer ' + account && headers.get('x-tenant-id') === org
+        const path = url.split('?')[0]
+        if (path.endsWith('/api/multitable/view')) return response({
+          fields: [{ id: 'f1', name: 'Person', type: 'person', property: { limitSingleRecord: false } }],
+          rows: [{ id: 'r1', version: 5, data: { f1: [] } }],
+          meta: { permissions: { rowActions: { canEdit: true, canDelete: false, canComment: true } } },
+        })
+        if (path.endsWith('/api/multitable/patch')) {
+          submitted.push(as(initial, 'org-a'))
+          return ack.promise
+        }
+        if (path.endsWith('/api/multitable/records/r1')) {
+          reads.push(phase === 'ack' ? as(next, tenant) : as(initial, 'org-a'))
+          return detail.promise
+        }
+        throw new Error('Unexpected request')
+      })
+      const snapshot = response(recordContext({ id: 'r1', version: 7, data: { f1: ['member'], detail: true } }, {
+        personSummaries: { f1: [{ id: 'member', display: 'Synthetic' }] },
+      }))
+      try {
+        const grid = useMultitableGrid({ sheetId: ref('s1'), viewId: ref('v1'), client: new MultitableApiClient() })
+        await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+        const original = grid.captureWriteIdentity()
+        expect(grid.isWriteIdentityCurrent(original)).toBe(true)
+        const write = grid.patchRange([{ recordId: 'r1', fieldId: 'f1', value: ['member'], expectedVersion: 5 }])
+        await vi.waitFor(() => expect(submitted).toEqual([true]))
+        const acknowledge = () => ack.resolve(response({ updated: [{ recordId: 'r1', version: 6 }] }))
+        if (phase === 'read') {
+          acknowledge()
+          await vi.waitFor(() => expect(reads).toEqual([true]))
+        }
+        localStorage.setItem('auth_token', next)
+        localStorage.setItem('tenantId', tenant)
+        const renewed = change === 'renewal'
+        expect(grid.isWriteIdentityCurrent(original)).toBe(renewed)
+        if (phase === 'ack') acknowledge()
+        detail.resolve(snapshot)
+        expect((await write).updated).toEqual([{ recordId: 'r1', version: 6 }])
+        expect({
+          originalRowsOwner: grid.isRowsIdentity(original),
+          reads,
+          installedDetail: grid.rows.value[0].data.detail === true,
+          installedVersion: grid.rows.value[0].version,
+          installedSummary: !!grid.personSummaries.value.r1?.f1?.length,
+        }).toEqual({
+          originalRowsOwner: true, reads: renewed || phase === 'read' ? [true] : [],
+          installedDetail: renewed, installedVersion: renewed ? 7 : phase === 'read' ? 6 : 5, installedSummary: renewed,
+        })
+      } finally {
+        vi.unstubAllGlobals()
+        localStorage.removeItem('auth_token')
+        localStorage.removeItem('tenantId')
+      }
+    },
+  )
 })

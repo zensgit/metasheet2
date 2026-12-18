@@ -8,6 +8,16 @@ OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/output/releases/multitable-onprem}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 BUILD_WEB="${BUILD_WEB:-0}"
 BUILD_BACKEND="${BUILD_BACKEND:-0}"
+# Multitable range fill (select / drag-fill / copy range / paste range) is a BUILD-TIME web switch,
+# default OFF everywhere else (Dockerfile.frontend, build-dingtalk-staging-images.sh). The offline
+# package builds it ON by default: owner decision 2026-10-18 (#6079). Only the literal strings true
+# and false are accepted; an unset variable means true, an empty or any other value stops the build
+# before anything runs. The value must also match what the PACKAGED web dist actually carries --
+# assert_packaged_web_range_fill reads the bytes, because the CI lanes build the web app in an
+# earlier step and call this script with BUILD_WEB=0.
+VITE_MULTITABLE_RANGE_FILL_ENABLED="${VITE_MULTITABLE_RANGE_FILL_ENABLED-true}"
+RANGE_FILL_PROBE="${ROOT_DIR}/scripts/ops/multitable-onprem-web-range-fill-probe.mjs"
+RANGE_FILL_IN_PACKAGED_DIST=""
 PACKAGE_PREFIX="${PACKAGE_PREFIX:-metasheet-multitable-onprem}"
 PACKAGE_VERSION="${PACKAGE_VERSION:-$(node -p "require('./package.json').version" 2>/dev/null || echo unknown)}"
 PACKAGE_TAG="${PACKAGE_TAG:-$(date +%Y%m%d-%H%M%S)}"
@@ -33,6 +43,8 @@ METADATA_JSON_TMP_PATH="${TMP_OUTPUT_DIR}/${PACKAGE_NAME}.json"
 CHECKSUM_FILE="${OUTPUT_DIR}/SHA256SUMS"
 checksum_tmp=""
 PACKAGE_RUN_LABEL="${PACKAGE_TAG%%-*}"
+windows_yida_push=true
+if [[ "$PACKAGE_RUN_LABEL" =~ ^[rR]88$ ]]; then windows_yida_push=false; fi
 
 REQUIRED_PATHS=(
   "apps/web/dist"
@@ -42,10 +54,9 @@ REQUIRED_PATHS=(
   "packages/core-backend/scripts/smoke-sqlserver.ts"
   "packages/mssql-readonly-utils"
   "packages/openapi/dist-sdk"
-  # The packaged migration runner loads SQL migrations from
-  # packages/core-backend/migrations via migration-provider.ts. Keep this
-  # source directory in the package so Windows/on-prem installs apply
-  # post-build SQL schema changes such as users.must_change_password.
+  # The compiled runner also loads live SQL from src/db/migrations. Preserve
+  # those names for existing Kysely migration histories, not only fresh installs.
+  "packages/core-backend/src/db/migrations"
   "packages/core-backend/migrations"
   "plugins/plugin-attendance"
   "plugins/plugin-integration-core"
@@ -54,6 +65,11 @@ REQUIRED_PATHS=(
   "scripts/ops/attendance-onprem-bootstrap-admin.sh"
   "scripts/ops/attendance-onprem-env-check.sh"
   "scripts/ops/attendance-onprem-update.sh"
+  "scripts/ops/attendance-onprem-publish-web-dist.sh"
+  "scripts/ops/attendance-onprem-publish-web-dist.ps1"
+  "scripts/ops/web-dist-retain-assets.mjs"
+  "scripts/ops/metasheet-r88-test-package.mjs"
+  "scripts/ops/multitable-onprem-yida.mjs"
   "scripts/ops/attendance-onprem-deploy-easy.sh"
   "scripts/ops/attendance-onprem-package-install.sh"
   "scripts/ops/attendance-onprem-package-upgrade.sh"
@@ -73,7 +89,13 @@ REQUIRED_PATHS=(
   "scripts/ops/multitable-onprem-package-install.sh"
   "scripts/ops/multitable-onprem-package-upgrade.sh"
   "scripts/ops/multitable-onprem-healthcheck.sh"
+  # Network/security-gateway self-check (issue #6868): an operator runs it from the client
+  # LAN. Pure PowerShell 5.1 and pure bash+curl, no Node on the customer terminal.
+  "scripts/ops/multitable-onprem-network-selfcheck.sh"
+  "scripts/ops/multitable-onprem-network-selfcheck.ps1"
   "scripts/ops/multitable-onprem-package-verify.sh"
+  # The verifier's range-fill provenance check calls this probe beside itself, so it ships with it.
+  "scripts/ops/multitable-onprem-web-range-fill-probe.mjs"
   # K3 WISE PoC operator tooling — preflight (C1/C2), live PoC packet builder
   # (C3), evidence compiler (C10), delivery readiness compiler, postdeploy
   # smoke + summary, the #1542 metadata seed helper, mock fixtures, and the
@@ -83,6 +105,9 @@ REQUIRED_PATHS=(
   # /api/integration/* routes and the offline mock chain can resolve its
   # adapter imports from the package root.
   "scripts/ops/integration-k3wise-onprem-preflight.mjs"
+  # YiDa L4 preflight: the read-only, values-free pre-start server checks an operator
+  # runs from the deploy root before the one-time YiDa local initialization (L4).
+  "scripts/ops/integration-yida-l4-preflight.mjs"
   "scripts/ops/integration-k3wise-live-poc-preflight.mjs"
   "scripts/ops/integration-k3wise-live-poc-evidence.mjs"
   "scripts/ops/integration-k3wise-delivery-readiness.mjs"
@@ -94,6 +119,11 @@ REQUIRED_PATHS=(
   "scripts/ops/stock-preparation-onprem-acceptance.ps1"
   "scripts/ops/stock-preparation-s6a-onprem-acceptance.ps1"
   "scripts/ops/stock-preparation-pm2-sample.mjs"
+  # Batch identifier (R-65): the per-sheet pull-batch install client (BI-2) and the scheduled
+  # PLM-pull client. Both are plain HTTP clients over node built-ins; the install client imports
+  # a helper from the scheduled-pull client by relative path, so the two always ship together.
+  "scripts/ops/stock-preparation-pull-batch-install.mjs"
+  "scripts/ops/stock-preparation-scheduled-pull.mjs"
   "scripts/ops/multitable-permission-lists-postdeploy-smoke.mjs"
   "scripts/ops/fixtures/integration-k3wise"
   # Legacy SQL readonly Bridge Agent tooling. BA-M0.5 proves the approved
@@ -106,6 +136,7 @@ REQUIRED_PATHS=(
   "scripts/ops/bridge-agent-readonly-scheduled-task.ps1"
   "scripts/ops/fixtures/bridge-agent-readonly"
   "docs/operations/k3-poc-onprem-preflight-runbook.md"
+  "docs/operations/multitable-batch-configuration-reuse.md"
   "docs/operations/integration-k3wise-onprem-operator-handoff-checklist.md"
   "docs/operations/integration-k3wise-internal-trial-runbook.md"
   "docs/operations/integration-k3wise-live-gate-execution-package.md"
@@ -181,9 +212,12 @@ REQUIRED_PATHS=(
   "package.json"
   "pnpm-lock.yaml"
   "pnpm-workspace.yaml"
+  "vendor/xlsx-0.20.3.tgz"
   "docs/deployment/multitable-windows-onprem-easy-start-20260319.md"
+  "docs/deployment/R89-Windows.zh-CN.md"
   "docs/deployment/multitable-onprem-package-layout-20260319.md"
   "docs/deployment/multitable-platform-rc-notes-20260404.md"
+  "docs/deployment/tasks-enablement.md"
 )
 
 function info() {
@@ -284,7 +318,7 @@ function write_windows_entrypoints() {
 @echo off
 setlocal
 if "%~1"=="" (
-  echo Usage: deploy.bat ^<package.zip^|package.tgz^>
+  echo Usage: deploy.bat ^<package.zip^|package.tgz^> ^<approved-plan.json^>
   exit /b 64
 )
 REM Call the self-bootstrapping launcher so the FIRST apply on an upgrade uses
@@ -292,7 +326,7 @@ REM the freshest apply helper from inside the supplied package, not the stale
 REM helper sitting in the installed root. The launcher extracts to a staging
 REM temp dir, locates the staged apply helper, and invokes it with this
 REM installed root as -RootDir. See multitable-onprem-deploy-launcher.ps1.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\ops\multitable-onprem-deploy-launcher.ps1" -RootDir "%~dp0." -PackageArchive "%~1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\ops\multitable-onprem-deploy-launcher.ps1" -RootDir "%~dp0." -PackageArchive "%~1" -MigrationPlan "%~2"
 set "APPLY_EXIT=%ERRORLEVEL%"
 echo [multitable-onprem-deploy] apply exit=%APPLY_EXIT%
 exit /b %APPLY_EXIT%
@@ -310,11 +344,11 @@ EOF
 @echo off
 setlocal
 if "%~1"=="" (
-  echo Usage: deploy-remote.bat ^<package.zip^|package.tgz^>
+  echo Usage: deploy-remote.bat ^<package.zip^|package.tgz^> ^<approved-plan.json^>
   exit /b 64
 )
 if not exist "%~dp0output\logs" mkdir "%~dp0output\logs"
-call "%~dp0deploy.bat" "%~1" >> "%~dp0output\logs\deploy-remote.log" 2>&1
+call "%~dp0deploy.bat" "%~1" "%~2" >> "%~dp0output\logs\deploy-remote.log" 2>&1
 set "APPLY_EXIT=%ERRORLEVEL%"
 >> "%~dp0output\logs\deploy-remote.log" echo [multitable-onprem-deploy-remote] apply exit=%APPLY_EXIT%
 echo [multitable-onprem-deploy-remote] apply exit=%APPLY_EXIT%. See output\logs\deploy-remote.log
@@ -324,7 +358,7 @@ EOF
   cat > "${PACKAGE_ROOT}/deploy-${PACKAGE_RUN_LABEL}.bat" <<'EOF'
 @echo off
 setlocal
-call "%~dp0deploy.bat" "%~1"
+call "%~dp0deploy.bat" "%~1" "%~2"
 set "APPLY_EXIT=%ERRORLEVEL%"
 echo [multitable-onprem-deploy-label] apply exit=%APPLY_EXIT%
 exit /b %APPLY_EXIT%
@@ -360,7 +394,7 @@ function write_windows_first_hop_bootstrap_assets() {
 @echo off
 setlocal
 if "%~1"=="" (
-  echo Usage: ${PACKAGE_NAME}-deploy-bootstrap.bat ^<package.zip^|package.tgz^> [installed-root] [install-deps:0^|1] [run-migrations:0^|1]
+  echo Usage: ${PACKAGE_NAME}-deploy-bootstrap.bat ^<package.zip^|package.tgz^> [installed-root] [install-deps:0^|1] [run-migrations:0^|1] [approved-plan.json]
   exit /b 64
 )
 set "INSTALL_ROOT=%~2"
@@ -373,7 +407,7 @@ REM First-hop bootstrap sidecar. Use this from a release download when the
 REM already-installed deploy.bat/launcher is too old to stage the new package
 REM under C:\ms-tmp. It intentionally bypasses the installed launcher and runs
 REM the fresh launcher sidecar next to this .bat file.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "%INSTALL_ROOT%" -PackageArchive "%~1" -InstallDeps "%INSTALL_DEPS%" -RunMigrations "%RUN_MIGRATIONS%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "%INSTALL_ROOT%" -PackageArchive "%~1" -InstallDeps "%INSTALL_DEPS%" -RunMigrations "%RUN_MIGRATIONS%" -MigrationPlan "%~5"
 set "APPLY_EXIT=%ERRORLEVEL%"
 echo [multitable-onprem-deploy-bootstrap] apply exit=%APPLY_EXIT%
 exit /b %APPLY_EXIT%
@@ -404,25 +438,38 @@ What this archive is not:
   It is not direct-replace-safe for a running installation without the apply
   helper or documented install flow.
 
-Fresh install:
-  Extract the archive into a new deploy root, create docker/app.env from the
-  template, then follow:
-    docs/deployment/multitable-windows-onprem-easy-start-20260319.md
+Fresh Windows install:
+  Extract a reference copy in a separate directory for documentation and the
+  docker/app.env.multitable-onprem.template file. Never extract into RootDir.
+  Create an empty RootDir and copy only the template to RootDir/docker/app.env.
+  Complete the configuration, then follow INSTALL.txt (First-hop bootstrap)
+  and docs/deployment/multitable-windows-onprem-easy-start-20260319.md.
+  Use the original archive with the matching sidecar for BOTH plan and apply.
+  Keep the plan outside RootDir. An existing backend must remain online.
+
+R89 and later Windows installs (new sites and upgrades):
+  Apply enables the seven YiDa switches in the selected -EnvFile by default.
+  Pass -NoYidaPush to the matching PS1 sidecar for both calls to set all seven
+  to false. Planning is read-only. A change first saves a verified copy under
+  output/yida-backup and prints a rollback ID. Follow docs/deployment/R89-Windows.zh-CN.md
+  to restore the selected file and re-plan. Installation never sends forms.
+  Authorization and sending are separate actions.
 
 Upgrade / corrective reroll:
-  Copy the downloaded package archive to the target host. From the existing
-  deploy root, run:
-    deploy.bat <downloaded-package.zip>
+  Generate and confirm a migration plan using the matching bootstrap sidecar.
+  Keep the same -EnvFile on both calls. Only for default config and proxy,
+  from an existing root with a plan-aware launcher, you may apply with:
+    deploy.bat <downloaded-package.zip> <approved-plan.json>
 
   Windows deploy defaults staging to C:\ms-tmp when no override is supplied, so
   .zip and .tgz applies avoid deep %TEMP% / MAX_PATH failures by default. You
   can still pin a different short local root before running deploy.bat:
     mkdir C:\ms-tmp 2>NUL
     set "METASHEET_ONPREM_STAGING_ROOT=C:\ms-tmp"
-    deploy.bat <downloaded-package.zip>
+    deploy.bat <downloaded-package.zip> <approved-plan.json>
 
   Or run the PowerShell helper directly:
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\multitable-onprem-apply-package.ps1 -RootDir . -PackageArchive <downloaded-package.zip> -StagingRoot C:\ms-tmp
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\multitable-onprem-apply-package.ps1 -RootDir . -PackageArchive <downloaded-package.zip> -MigrationPlan <approved-plan.json> -StagingRoot C:\ms-tmp
 
 Dependency policy:
   node_modules are intentionally not bundled. The apply helper defaults to
@@ -431,7 +478,9 @@ Dependency policy:
   successful preflight may enter the live-root overlay/dependency transaction;
   a live dependency activation failure restores both package files and the
   previous workspace node_modules before migrations or restart. Do not bypass
-  this contract with --no-frozen-lockfile.
+  this contract with --no-frozen-lockfile. The SheetJS (xlsx 0.20.3) tarball
+  ships inside the package at vendor/xlsx-0.20.3.tgz, so the staging preflight
+  needs only the npm registry.
 
 Verification:
   A valid delivery asset passes:
@@ -444,6 +493,7 @@ EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
+  "windowsYidaPush": ${windows_yida_push},
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,
@@ -452,6 +502,9 @@ EOF
   "dependencyPreflight": "staging-full-install-before-live-overlay",
   "dependencyFailureRollback": true,
   "windowsEntryPoint": "deploy.bat <package.zip|package.tgz>",
+  "windowsApplyCommand": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsMigrationPlanRequired": true,
+  "windowsFreshInstall": "bootstrap with a configuration-only target; extract reference files separately",
   "windowsFirstHopBootstrap": "release sidecar: ${PACKAGE_NAME}-deploy-bootstrap.ps1",
   "windowsFirstHopBootstrapWrapper": "release sidecar: ${PACKAGE_NAME}-deploy-bootstrap.bat",
   "windowsStagingRootEnv": "METASHEET_ONPREM_STAGING_ROOT",
@@ -520,6 +573,10 @@ function write_build_provenance() {
   "ciRunId": "${GITHUB_RUN_ID:-local}",
   "ciRunAttempt": "${GITHUB_RUN_ATTEMPT:-local}",
   "builtAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
+  "webBuildFlags": {
+    "VITE_MULTITABLE_RANGE_FILL_ENABLED": "${VITE_MULTITABLE_RANGE_FILL_ENABLED}",
+    "rangeFillInPackagedDist": "${RANGE_FILL_IN_PACKAGED_DIST}"
+  },
   "fixMarkers": {
     "issue1912": {
       "title": "K3 WISE M1 Material Save-only backend fix",
@@ -530,6 +587,28 @@ function write_build_provenance() {
   }
 }
 EOF
+}
+
+function assert_packaged_web_range_fill() {
+  # Reads the web dist that is about to ship (the staged copy) and requires its baked range-fill
+  # switch to equal VITE_MULTITABLE_RANGE_FILL_ENABLED. The probe answers on|off|unknown; unknown
+  # (a toolchain change moved the minified shape, or the dist has no range toolbar) fails too.
+  local expected observed
+  expected="off"
+  if [[ "${VITE_MULTITABLE_RANGE_FILL_ENABLED}" == "true" ]]; then
+    expected="on"
+  fi
+  observed="$(node "$RANGE_FILL_PROBE" "${PACKAGE_ROOT}/apps/web/dist")" \
+    || die "range-fill probe could not read the packaged web dist"
+  if [[ "$observed" == "unknown" ]]; then
+    # Not a switch problem: changing VITE_MULTITABLE_RANGE_FILL_ENABLED cannot fix this.
+    die "range-fill probe cannot read the switch from the packaged web dist (answer: unknown). The probe no longer matches what this build emits (range toolbar text missing, or not exactly one baked default of the grid-range-fill-flags.ts shape) -- a toolchain upgrade or a source change moved it. Update RANGE_FILL_TOOLBAR_TEXT / RANGE_FILL_BAKED_DEFAULT_SHAPE in scripts/ops/multitable-onprem-web-range-fill-probe.mjs; do not change VITE_MULTITABLE_RANGE_FILL_ENABLED. Reproduce locally: VITE_MULTITABLE_RANGE_FILL_ENABLED=true pnpm --filter @metasheet/web build && node scripts/ops/multitable-onprem-web-range-fill-probe.mjs apps/web/dist (prints the reason on stderr); node --test scripts/ops/__tests__/multitable-onprem-package-range-fill.test.mjs checks the source binding"
+  fi
+  if [[ "$observed" != "$expected" ]]; then
+    die "packaged web dist has range fill '${observed}' but VITE_MULTITABLE_RANGE_FILL_ENABLED=${VITE_MULTITABLE_RANGE_FILL_ENABLED} requires '${expected}'; rebuild apps/web with VITE_MULTITABLE_RANGE_FILL_ENABLED=true (or BUILD_WEB=1), or set VITE_MULTITABLE_RANGE_FILL_ENABLED=false to package an OFF build on purpose"
+  fi
+  RANGE_FILL_IN_PACKAGED_DIST="$observed"
+  info "Packaged web dist range fill: ${observed}"
 }
 
 function cleanup() {
@@ -564,12 +643,21 @@ fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`, 'utf8')
 EOF
 }
 
+[[ "${VITE_MULTITABLE_RANGE_FILL_ENABLED}" == "true" || "${VITE_MULTITABLE_RANGE_FILL_ENABLED}" == "false" ]] \
+  || die "VITE_MULTITABLE_RANGE_FILL_ENABLED must be literal true or false"
+
 if [[ "$INSTALL_DEPS" == "1" ]]; then
   run pnpm install --frozen-lockfile
 fi
 
 if [[ "$BUILD_WEB" == "1" ]]; then
-  run pnpm --filter @metasheet/web build
+  # Only the literal true reaches Vite; false builds with the variable removed, which is the
+  # front end's own default (grid-range-fill-flags.ts enables on the exact string 'true' only).
+  web_build_env=(env -u VITE_MULTITABLE_RANGE_FILL_ENABLED)
+  if [[ "${VITE_MULTITABLE_RANGE_FILL_ENABLED}" == "true" ]]; then
+    web_build_env=(env VITE_MULTITABLE_RANGE_FILL_ENABLED=true)
+  fi
+  run "${web_build_env[@]}" pnpm --filter @metasheet/web build
 fi
 
 if [[ "$BUILD_BACKEND" == "1" ]]; then
@@ -592,6 +680,8 @@ for rel in "${REQUIRED_PATHS[@]}"; do
   copy_path "$rel"
 done
 prune_node_modules "$PACKAGE_ROOT"
+
+assert_packaged_web_range_fill
 
 stamp_packaged_version "package.json"
 stamp_packaged_version "packages/core-backend/package.json"
@@ -616,8 +706,14 @@ Important:
   It intentionally preserves workspace-style runtime paths because the backend,
   frontend, plugins, migrations, and ops scripts are resolved from those
   locations. Do not hand-copy selected directories into a running installation.
-  For upgrades, run deploy.bat <package.zip|package.tgz> from the existing
-  deploy root, or use scripts/ops/multitable-onprem-apply-package.ps1.
+  For Windows use the matching bootstrap sidecar for planning and applying.
+  For new sites extract a reference copy in a separate directory. Never extract into RootDir.
+  Create an empty RootDir with only the completed docker/app.env from the template.
+  For upgrades leave the existing backend online. Keep the plan outside RootDir.
+
+  R89+ Windows: new installs and upgrades enable seven YiDa switches by default.
+  Use -NoYidaPush on the PS1 sidecar to disable all seven. See DEPLOYMENT.txt
+  and docs/deployment/R89-Windows.zh-CN.md for backup and rollback.
 
 Install quickstart:
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md
@@ -626,9 +722,9 @@ Package layout guide:
   docs/deployment/multitable-onprem-package-layout-20260319.md
 
 Server-side apply helpers:
-  deploy.bat <package.zip|package.tgz>
-  deploy-remote.bat <package.zip|package.tgz>
-  deploy-${PACKAGE_RUN_LABEL}.bat <package.zip|package.tgz>
+  deploy.bat <package.zip|package.tgz> <approved-plan.json>
+  deploy-remote.bat <package.zip|package.tgz> <approved-plan.json>
+  deploy-${PACKAGE_RUN_LABEL}.bat <package.zip|package.tgz> <approved-plan.json>
   bootstrap-admin.bat <admin-email> <admin-password> [admin-name]
   bootstrap-admin-${PACKAGE_RUN_LABEL}.bat <admin-email> <admin-password> [admin-name]
 
@@ -638,16 +734,17 @@ apply helper *from inside the new package*. This avoids the prior
 "first apply uses the stale installed helper" issue on upgrades.
 
 First-hop bootstrap sidecar:
-  If an existing Windows install still has an old deploy.bat / launcher that
-  fails before the new package can take over, download the release sidecar
-  ${PACKAGE_NAME}-deploy-bootstrap.ps1 (or the .bat wrapper) next to the package
-  archive and run it from the existing install root:
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip
-  A no-dependency repair must explicitly disable migrations as the same atomic
-  mode; either of these forms preserves existing node_modules and uses the
-  rollback-protected package overlay:
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip -InstallDeps 0 -RunMigrations 0
-    .\${PACKAGE_NAME}-deploy-bootstrap.bat .\${PACKAGE_NAME}.zip . 0 0
+  In the release directory, replace placeholders with absolute paths and the
+  configured backend port. Keep the original ZIP beside the matching PS1.
+  Generate a new plan, check the target fingerprint, migration list and backups.
+  After approval run the second command with the same ZIP, root, file and plan.
+    powershell -NoProfile -ExecutionPolicy Bypass -File ".\\${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "<install-root>" -PackageArchive ".\\${PACKAGE_NAME}.zip" -EnvFile "<config-file>" -BackendPort <port> -PlanMigrations -MigrationPlan "<plan.json>"
+    powershell -NoProfile -ExecutionPolicy Bypass -File ".\\${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "<install-root>" -PackageArchive ".\\${PACKAGE_NAME}.zip" -EnvFile "<config-file>" -BackendPort <port> -MigrationPlan "<plan.json>"
+  -BackendPort checks /health and /api/plugins directly on the local backend.
+  Omit it only for the default local reverse proxy. The batch wrappers assume
+  that proxy and default configuration. Use PowerShell for a selected -EnvFile.
+  Existing sites only: an approved file-only repair requires both -InstallDeps 0
+  and -RunMigrations 0. Never skip either phase for a new installation.
   The sidecar uses the current launcher logic immediately, defaults staging to
   C:\ms-tmp on Windows, and invokes the staged package's fresh apply helper.
 
@@ -658,6 +755,15 @@ Multitable permission-list closeout smoke (#3408):
   the script considers only token-visible bases with an explicit perf/smoke/test
   name and fails closed before mutation if no safe reusable base exists. It
   deletes its temporary sheet and emits values-free evidence only.
+
+Stock-preparation batch identifier and scheduled pull clients (Node 18+ only):
+  node scripts/ops/stock-preparation-pull-batch-install.mjs --help
+    -> per-sheet pull-batch install client. The default is a values-free
+       dry-run; install and abort act on one project and each run needs its
+       own owner approval.
+  node scripts/ops/stock-preparation-scheduled-pull.mjs --help
+    -> scheduled PLM pull client for the OS timer; dry-run unless --apply.
+  Both read their API address and token from the environment (see --help).
 
 K3 WISE PoC operator tools (Node only; no Docker needed to run these):
   Runtime plugin:
@@ -709,8 +815,24 @@ Windows staging root:
   before running deploy.bat:
     mkdir C:\ms-tmp 2>NUL
     set "METASHEET_ONPREM_STAGING_ROOT=C:\ms-tmp"
-    deploy.bat <downloaded-package.zip>
+    deploy.bat <downloaded-package.zip> <approved-plan.json>
 EOF
+
+# Check the rendered instructions, including Bash heredoc expansion of the sidecar name.
+for guide in "${PACKAGE_ROOT}/DEPLOYMENT.txt" "${PACKAGE_ROOT}/INSTALL.txt" \
+  "${PACKAGE_ROOT}/docs/deployment/multitable-windows-onprem-easy-start-20260319.md" \
+  "${PACKAGE_ROOT}/docs/deployment/multitable-onprem-package-layout-20260319.md"; do
+  [[ -s "$guide" ]] || die "Missing Windows guide: $guide"
+  if grep -Fq '${PACKAGE_NAME}' "$guide"; then die "Unexpanded name in $guide"; fi
+  if grep -E 'deploy(-[^ ]+)?[.]bat <[^>]+>' "$guide" | grep -Fv '<approved-plan.json>'; then
+    die "Missing approved plan in $guide"
+  fi
+done
+for guide in "${PACKAGE_ROOT}/DEPLOYMENT.txt" "${PACKAGE_ROOT}/INSTALL.txt"; do
+  grep -Fq 'Never extract into RootDir' "$guide" || die "Missing Windows fresh-install separation in $guide"
+done
+grep -Fq -- '-PlanMigrations -MigrationPlan' "${PACKAGE_ROOT}/INSTALL.txt" || die "Missing Windows plan command"
+grep -Fq -- "${PACKAGE_NAME}-deploy-bootstrap.ps1" "${PACKAGE_ROOT}/INSTALL.txt" || die "Missing Windows sidecar"
 
 run rm -f "$ARCHIVE_TGZ_TMP_PATH" "$ARCHIVE_ZIP_TMP_PATH" "$ARCHIVE_TGZ_SHA_TMP_PATH" "$ARCHIVE_ZIP_SHA_TMP_PATH" "$BOOTSTRAP_PS1_TMP_PATH" "$BOOTSTRAP_BAT_TMP_PATH" "$BOOTSTRAP_PS1_SHA_TMP_PATH" "$BOOTSTRAP_BAT_SHA_TMP_PATH" "$METADATA_JSON_TMP_PATH"
 write_windows_first_hop_bootstrap_assets
@@ -747,6 +869,7 @@ cat > "${METADATA_JSON_TMP_PATH}" <<EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
+  "windowsYidaPush": ${windows_yida_push},
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,
@@ -754,6 +877,9 @@ cat > "${METADATA_JSON_TMP_PATH}" <<EOF
   "dependencyPreflight": "staging-full-install-before-live-overlay",
   "dependencyFailureRollback": true,
   "windowsEntryPoint": "deploy.bat <package.zip|package.tgz>",
+  "windowsApplyCommand": "deploy.bat <package.zip|package.tgz> <approved-plan.json>",
+  "windowsMigrationPlanRequired": true,
+  "windowsFreshInstall": "bootstrap with a configuration-only target; extract reference files separately",
   "windowsFirstHopBootstrap": "$(basename "$BOOTSTRAP_PS1_PATH")",
   "windowsFirstHopBootstrapWrapper": "$(basename "$BOOTSTRAP_BAT_PATH")",
   "windowsStagingRootEnv": "METASHEET_ONPREM_STAGING_ROOT",

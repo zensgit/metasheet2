@@ -53,6 +53,7 @@
  * throws back into this path and owns no ledger/engine access, so a failed card update can never
  * roll back a committed action (lock §B-4 row 6).
  */
+import { checkCardConnectionBeforeDispatch } from '../../auth/dingtalk-legacy-resource-scope'
 import { createHmac } from 'crypto'
 
 import { Logger } from '../../core/logger'
@@ -133,6 +134,7 @@ export type DingTalkApprovalCardCallbackResult =
         | 'corp_anchor_conflict'
         | 'delivery_corp_unresolved'
         | 'corp_mismatch'
+        | 'source_unavailable'
     }
   | { outcome: 'link_secret_unavailable'; deliveryId: string }
   | { outcome: 'executed'; deliveryId: string; summary: ApprovalCardDeliverySummary }
@@ -182,6 +184,27 @@ interface CallbackCorpAnchor {
   value: string
 }
 
+type CallbackCorpGateResult =
+  | 'matched'
+  | 'corp_anchor_conflict'
+  | 'corp_anchor_absent'
+  | 'delivery_corp_unresolved'
+  | 'corp_mismatch'
+
+type CallbackCompletionEvidence = {
+  deliveryId: string
+  headerEventCorpIdPresent: boolean
+  bodyCorpIdPresent: boolean
+  corpGateResult: CallbackCorpGateResult
+}
+
+type ResolvedCallbackOutcome = {
+  integrationId?: string
+  result: DingTalkApprovalCardCallbackResult
+  operatorDisplayName: string | null
+  completionEvidence: CallbackCompletionEvidence | null
+}
+
 function readCallbackCorpAnchor(payload: unknown): CallbackCorpAnchor {
   const record = asRecord(payload)
   if (!record) return { headerPresent: false, bodyPresent: false, conflict: false, value: '' }
@@ -216,7 +239,8 @@ function readCallbackCorpAnchor(payload: unknown): CallbackCorpAnchor {
  */
 async function resolveIntegrationCorpId(query: QueryFn, integrationId: string): Promise<string> {
   const result = await query(
-    `SELECT corp_id FROM directory_integrations WHERE id = $1::uuid AND provider = 'dingtalk' LIMIT 1`,
+    `SELECT corp_id FROM directory_integrations WHERE id = $1::uuid AND provider = 'dingtalk'
+        AND (config->'connectionDisabled') IS DISTINCT FROM 'true'::jsonb LIMIT 1`,
     [integrationId],
   )
   const row = (result.rows[0] ?? null) as { corp_id?: unknown } | null
@@ -350,6 +374,8 @@ export function parseDingTalkApprovalCardCallback(payload: unknown): DingTalkApp
 export type DingTalkApprovalCardCallbackDeps = {
   query: QueryFn
   approvals: Pick<ApprovalProductService, 'dispatchAction'>
+  /** Scope checks and action authorization must use the same backing database. */
+  transaction?: <T>(work: (client: { query: QueryFn }) => Promise<T>) => Promise<T>
   /**
    * B-4 card-update sender override (tests / alternate transports). Omitted → the production
    * sender behind the SAME env gate as the B-2 send (`resolveDingTalkInteractiveCardStreamConfig`);
@@ -420,7 +446,8 @@ async function resolveOperatorLocalUser(
 /**
  * Full B-3 execution: parse → ledger-only delivery resolve → fail-closed operator mapping →
  * same-source token threading → A-4 wrapper — then the B-4 terminal card update at outcome
- * production. Returns the typed outcome; never logs (callers own values-free logging).
+ * production. Returns the typed outcome and emits one values-free completion-evidence record only
+ * after the terminal-update attempt has completed; transport callers retain their existing outcome log.
  *
  * The B-4 follow-up is failure-isolated by construction: `applyDingTalkApprovalCardTerminalUpdate`
  * never throws and holds no query/engine access, so the committed action and the returned outcome
@@ -430,8 +457,17 @@ export async function executeDingTalkApprovalCardCallback(
   deps: DingTalkApprovalCardCallbackDeps,
   payload: unknown,
 ): Promise<DingTalkApprovalCardCallbackResult> {
-  const { result, operatorDisplayName } = await resolveDingTalkApprovalCardCallbackOutcome(deps, payload)
-  await applyDingTalkApprovalCardTerminalUpdate(result, { operatorDisplayName }, deps.cardUpdateSender)
+  const { result, operatorDisplayName, completionEvidence, integrationId } = await resolveDingTalkApprovalCardCallbackOutcome(deps, payload)
+  await applyDingTalkApprovalCardTerminalUpdate(result, { operatorDisplayName, integrationId }, deps.cardUpdateSender)
+  if (completionEvidence) {
+    // One atomic, values-free record binds the corp-anchor result and terminal callback outcome to
+    // the same completed invocation. UAT must consume this record instead of joining independent
+    // anchor/handled log lines that could belong to different callbacks.
+    logger.info('DingTalk interactive-card callback completed evidence', {
+      ...completionEvidence,
+      callbackOutcome: result.outcome,
+    })
+  }
   return result
 }
 
@@ -443,7 +479,7 @@ export async function executeDingTalkApprovalCardCallback(
 async function resolveDingTalkApprovalCardCallbackOutcome(
   deps: DingTalkApprovalCardCallbackDeps,
   payload: unknown,
-): Promise<{ result: DingTalkApprovalCardCallbackResult; operatorDisplayName: string | null }> {
+): Promise<ResolvedCallbackOutcome> {
   const parsed = parseDingTalkApprovalCardCallback(payload)
   if (parsed.ok === false) {
     return {
@@ -451,13 +487,16 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
         ? { outcome: 'rejected', reason: parsed.reason }
         : { outcome: 'ignored_unsupported_action', outTrackId: parsed.outTrackId },
       operatorDisplayName: null,
+      completionEvidence: null,
     }
   }
   const { outTrackId, operatorDingTalkUserId } = parsed.callback
 
   // LEDGER-ONLY resolution (§2): the delivery row is the sole delivery → instance anchor.
   const delivery = await findDingTalkApprovalCardDeliveryById(deps.query, outTrackId)
-  if (!delivery) return { result: { outcome: 'delivery_not_found', outTrackId }, operatorDisplayName: null }
+  if (!delivery) {
+    return { result: { outcome: 'delivery_not_found', outTrackId }, operatorDisplayName: null, completionEvidence: null }
+  }
 
   // Owner hard gate (2026-07-10): operator identity may only resolve inside the delivery's own
   // DingTalk corp. An unpinned delivery (integration_id NULL) refuses OUTRIGHT — never a global
@@ -466,6 +505,7 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
     return {
       result: { outcome: 'operator_unresolved', deliveryId: delivery.id, reason: 'integration_unpinned' },
       operatorDisplayName: null,
+      completionEvidence: null,
     }
   }
 
@@ -514,10 +554,19 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
           : anchor.value !== deliveryCorpId ? 'corp_mismatch'
             : null
 
+  const completionEvidence: CallbackCompletionEvidence = {
+    deliveryId: delivery.id,
+    headerEventCorpIdPresent: anchor.headerPresent,
+    bodyCorpIdPresent: anchor.bodyPresent,
+    corpGateResult: corpRefusal ?? 'matched',
+  }
+
   if (corpRefusal) {
     return {
       result: { outcome: 'operator_unresolved', deliveryId: delivery.id, reason: corpRefusal },
       operatorDisplayName: null,
+      completionEvidence,
+      integrationId: delivery.integration_id,
     }
   }
 
@@ -526,6 +575,8 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
     return {
       result: { outcome: 'operator_unresolved', deliveryId: delivery.id, reason: operator.reason },
       operatorDisplayName: null,
+      completionEvidence,
+      integrationId: delivery.integration_id,
     }
   }
 
@@ -534,12 +585,17 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
   // unreachable here by the owner gate above (P2 landing discipline: do NOT re-add it).
   const linkSecret = await resolveApprovalCardLinkSecretForIntegration(delivery.integration_id, deps.query)
   if (!linkSecret) {
-    return { result: { outcome: 'link_secret_unavailable', deliveryId: delivery.id }, operatorDisplayName: operator.userName }
+    return {
+      result: { outcome: 'link_secret_unavailable', deliveryId: delivery.id },
+      operatorDisplayName: operator.userName,
+      completionEvidence,
+      integrationId: delivery.integration_id,
+    }
   }
   const token = createHmac('sha256', linkSecret).update(delivery.id).digest('hex').slice(0, 32)
 
-  const outcome = await executeApprovalActionFromCardDelivery(
-    { query: deps.query, approvals: deps.approvals },
+  const dispatch = (query: QueryFn) => executeApprovalActionFromCardDelivery(
+    { query, approvals: deps.approvals },
     {
       deliveryId: delivery.id,
       token,
@@ -556,12 +612,42 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
     },
   )
 
+  const connectionId = delivery.integration_id
+  const disposition = await checkCardConnectionBeforeDispatch(deps.query, connectionId, false)
+  // On an installed schema, hold the exact connection through the engine's decision and commit.
+  let outcome: Awaited<ReturnType<typeof dispatch>> | null = null
+  if (disposition === 'uninstalled') {
+    outcome = await dispatch(deps.query)
+  } else if (disposition === 'ordinary' && deps.transaction) {
+    outcome = await deps.transaction(async ({ query }) => {
+      if (await checkCardConnectionBeforeDispatch(query, connectionId, true) !== 'ordinary') return null
+      return dispatch(query)
+    })
+  }
+  if (!outcome) {
+    return {
+      result: { outcome: 'operator_unresolved', deliveryId: delivery.id, reason: 'source_unavailable' },
+      operatorDisplayName: null,
+      completionEvidence,
+    }
+  }
+
   const operatorDisplayName = operator.userName
   switch (outcome.status) {
     case 'ok':
-      return { result: { outcome: 'executed', deliveryId: delivery.id, summary: outcome.summary }, operatorDisplayName }
+      return {
+        result: { outcome: 'executed', deliveryId: delivery.id, summary: outcome.summary },
+        operatorDisplayName,
+        completionEvidence,
+        integrationId: delivery.integration_id,
+      }
     case 'stale':
-      return { result: { outcome: 'stale', deliveryId: delivery.id, summary: outcome.summary }, operatorDisplayName }
+      return {
+        result: { outcome: 'stale', deliveryId: delivery.id, summary: outcome.summary },
+        operatorDisplayName,
+        completionEvidence,
+        integrationId: delivery.integration_id,
+      }
     case 'engine_rejected':
       // Values-free: the engine's human-readable message may carry titles/names — only the stable
       // code and HTTP class cross this boundary. B-4 maps codes to reason-coded card copy.
@@ -574,9 +660,16 @@ async function resolveDingTalkApprovalCardCallbackOutcome(
           summary: outcome.summary,
         },
         operatorDisplayName,
+        completionEvidence,
+        integrationId: delivery.integration_id,
       }
     case 'not_found':
     default:
-      return { result: { outcome: 'wrapper_not_found', deliveryId: delivery.id }, operatorDisplayName }
+      return {
+        result: { outcome: 'wrapper_not_found', deliveryId: delivery.id },
+        operatorDisplayName,
+        completionEvidence,
+        integrationId: delivery.integration_id,
+      }
   }
 }

@@ -26,7 +26,11 @@ import {
 } from './client'
 import { resolveDingTalkInteractiveCardStreamConfig } from './interactive-card-stream'
 import type { DingTalkApprovalCardCallbackResult } from './interactive-card-callback'
-import type { ApprovalCardDeliverySummary } from '../../services/ApprovalCardDeliveryAction'
+import type {
+  ApprovalCardActionOutcome,
+  ApprovalCardDeliverySummary,
+} from '../../services/ApprovalCardDeliveryAction'
+import { CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE } from '../../approvals/approval-cancel-round-central-decision-gate'
 
 const logger = new Logger('DingTalkInteractiveCardUpdate')
 
@@ -39,19 +43,27 @@ export const DINGTALK_APPROVAL_CARD_NEUTRAL_UNPROCESSABLE_TEXT = '请先在网�
 export const DINGTALK_APPROVAL_CARD_NO_PERMISSION_TEXT = '当前账号无权处理该审批'
 /** Server-side inconsistency (missing link secret, wrapper row vanished): generic, values-free. */
 export const DINGTALK_APPROVAL_CARD_SYSTEM_UNAVAILABLE_TEXT = '暂时无法处理，请在网页端处理该审批'
+/**
+ * AOI-12: the engine refuses every decision on this approval that does not come from the owning
+ * application's own screens, so this card can never decide it. Values-free, and keyed on the one
+ * engine code that refusal carries.
+ */
+export const DINGTALK_APPROVAL_CARD_HANDLE_IN_APP_TEXT = '请在应用内处理'
 
 export type DingTalkApprovalCardTerminalUpdate = {
   /** The ledger delivery id — identical to the card's outTrackId (B-2 anchor). */
   outTrackId: string
   /** Terminal or retryable status copy. */
   statusText: string
-  /** False only when the approval/card state is genuinely terminal. */
+  /** False when the approval/card state is genuinely terminal, and when this card can never decide the approval. */
   actionsVisible?: false
 }
 
 export type DingTalkApprovalCardUpdateSender = (update: DingTalkApprovalCardTerminalUpdate) => Promise<void>
 
 export type DingTalkApprovalCardTerminalUpdateContext = {
+  /** Source from the authoritative delivery ledger, never callback payload. */
+  integrationId?: string
   /**
    * Operator display name resolved by the callback adapter from LOCAL user data (users.name).
    * Never sourced from callback payload display text (lock §B-4).
@@ -63,7 +75,7 @@ export type DingTalkApprovalCardTerminalUpdateContext = {
 
 export type DingTalkApprovalCardTerminalUpdateOutcome =
   | { status: 'updated'; outTrackId: string }
-  | { status: 'skipped'; reason: 'no_update_for_outcome' | 'stream_config_disabled' }
+  | { status: 'skipped'; reason: 'no_update_for_outcome' | 'stream_config_disabled' | 'source_integration_unresolved' }
   /** `reason` is the error class name only — values-free by construction. */
   | { status: 'failed'; outTrackId: string; reason: string }
 
@@ -151,6 +163,15 @@ export function buildDingTalkApprovalCardTerminalUpdate(
         actionsVisible: false,
       }
     case 'engine_rejected': {
+      if (result.code === CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE) {
+        // Not a retry and not this operator's permissions: no click on this card can ever decide the
+        // approval, so the buttons are hidden and the copy says where it is handled.
+        return {
+          outTrackId: result.deliveryId,
+          statusText: DINGTALK_APPROVAL_CARD_HANDLE_IN_APP_TEXT,
+          actionsVisible: false,
+        }
+      }
       const permissionDenied = result.httpStatus === 403 || result.code === 'APPROVAL_ASSIGNMENT_REQUIRED'
       return {
         outTrackId: result.deliveryId,
@@ -165,12 +186,44 @@ export function buildDingTalkApprovalCardTerminalUpdate(
 }
 
 /**
+ * Web deep-link convergence is deliberately narrower than the Stream callback mapping. It updates
+ * only the interactive card named by the authoritative delivery summary, and only after the
+ * approval engine reports a true reject/revoke terminal state. Replaying the same outcome produces
+ * the same update-by-key payload, so retries and stale deep-link submissions are idempotent.
+ */
+export function buildDingTalkApprovalCardWebTerminalUpdate(
+  outcome: ApprovalCardActionOutcome,
+): DingTalkApprovalCardTerminalUpdate | null {
+  if (outcome.status !== 'ok' && outcome.status !== 'stale') return null
+
+  const { summary } = outcome
+  if (summary.deliveryKind !== 'interactive_card') return null
+
+  if (summary.approval.status === 'revoked') {
+    return {
+      outTrackId: summary.deliveryId,
+      statusText: '审批已撤销',
+      actionsVisible: false,
+    }
+  }
+  if (summary.approval.status !== 'rejected') return null
+
+  const actedAt = summary.actedAction === 'reject' ? formatCardTime(summary.actedAt) : null
+  return {
+    outTrackId: summary.deliveryId,
+    statusText: actedAt ? `已驳回 · ${actedAt}` : '审批已拒绝',
+    actionsVisible: false,
+  }
+}
+
+/**
  * Production sender: same env-gated Stream credentials the B-2 send used (`resolve…StreamConfig`),
  * app-token via the shared cache, official update endpoint. Returns `null` when the stream gate is
  * off — with the flag off no card was ever sent by this channel, so there is nothing to update.
  */
 export function createDingTalkApprovalCardStreamUpdateSender(
   env: NodeJS.ProcessEnv = process.env,
+  integrationId?: string,
 ): DingTalkApprovalCardUpdateSender | null {
   const config = resolveDingTalkInteractiveCardStreamConfig(env)
   if (config.enabled === false) return null
@@ -179,8 +232,54 @@ export function createDingTalkApprovalCardStreamUpdateSender(
       appKey: config.clientId,
       appSecret: config.clientSecret,
     })
-    await updateDingTalkInteractiveApprovalCard(accessToken, update)
+    await updateDingTalkInteractiveApprovalCard(accessToken, update, { appKey: config.clientId, integrationId })
   }
+}
+
+async function applyBuiltDingTalkApprovalCardTerminalUpdate(
+  build: () => DingTalkApprovalCardTerminalUpdate | null,
+  fallbackOutTrackId: string,
+  sender?: DingTalkApprovalCardUpdateSender,
+  integrationId?: string,
+): Promise<DingTalkApprovalCardTerminalUpdateOutcome> {
+  try {
+    const update = build()
+    if (!update) return { status: 'skipped', reason: 'no_update_for_outcome' }
+
+    if (!sender && !integrationId) return { status: 'skipped', reason: 'source_integration_unresolved' }
+    const send = sender ?? createDingTalkApprovalCardStreamUpdateSender(process.env, integrationId)
+    if (!send) return { status: 'skipped', reason: 'stream_config_disabled' }
+
+    await send(update)
+    return { status: 'updated', outTrackId: update.outTrackId }
+  } catch (error) {
+    const reason = error instanceof Error ? error.name : 'UnknownError'
+    // Values-free: stable error class + ledger id only. Never log error messages, API bodies,
+    // comments, approval titles, or card parameter values.
+    logger.warn(`DingTalk approval-card terminal update failed (card_update_failed:${reason}) delivery=${fallbackOutTrackId}`)
+    return { status: 'failed', outTrackId: fallbackOutTrackId, reason }
+  }
+}
+
+/**
+ * Post-commit presentation hook for the `/m/approval-decision` web path. This function is total:
+ * DingTalk/config failures resolve to a typed failure and can never alter the committed approval or
+ * delivery ledger. The route intentionally ignores that typed result after recording the warning.
+ */
+export async function applyDingTalkApprovalCardWebTerminalUpdate(
+  outcome: ApprovalCardActionOutcome,
+  sender?: DingTalkApprovalCardUpdateSender,
+): Promise<DingTalkApprovalCardTerminalUpdateOutcome> {
+  const outTrackId =
+    outcome.status === 'ok' || outcome.status === 'stale' || outcome.status === 'engine_rejected'
+      ? outcome.summary.deliveryId
+      : 'unknown'
+  return applyBuiltDingTalkApprovalCardTerminalUpdate(
+    () => buildDingTalkApprovalCardWebTerminalUpdate(outcome),
+    outTrackId,
+    sender,
+    'summary' in outcome ? outcome.summary.integrationId : undefined,
+  )
 }
 
 /**
@@ -194,24 +293,11 @@ export async function applyDingTalkApprovalCardTerminalUpdate(
   context: DingTalkApprovalCardTerminalUpdateContext = {},
   sender?: DingTalkApprovalCardUpdateSender,
 ): Promise<DingTalkApprovalCardTerminalUpdateOutcome> {
-  // Review P3-1: the copy builder and sender resolution sit INSIDE the try so "never throws" is
-  // structural, not incidental — both are total functions today, but a future edit to either must
-  // not be able to break the no-rollback invariant.
-  try {
-    const update = buildDingTalkApprovalCardTerminalUpdate(result, context)
-    if (!update) return { status: 'skipped', reason: 'no_update_for_outcome' }
-
-    const send = sender ?? createDingTalkApprovalCardStreamUpdateSender()
-    if (!send) return { status: 'skipped', reason: 'stream_config_disabled' }
-
-    await send(update)
-    return { status: 'updated', outTrackId: update.outTrackId }
-  } catch (error) {
-    const reason = error instanceof Error ? error.name : 'UnknownError'
-    // Values-free (lock §5.3): reason class + ledger id only — API error bodies and card payloads
-    // never enter logs. The action itself is already committed and stays committed.
-    const outTrackId = 'deliveryId' in result ? result.deliveryId : ('outTrackId' in result ? result.outTrackId : 'unknown')
-    logger.warn(`DingTalk approval-card terminal update failed (card_update_failed:${reason}) delivery=${outTrackId}`)
-    return { status: 'failed', outTrackId, reason }
-  }
+  const outTrackId = 'deliveryId' in result ? result.deliveryId : ('outTrackId' in result ? result.outTrackId : 'unknown')
+  return applyBuiltDingTalkApprovalCardTerminalUpdate(
+    () => buildDingTalkApprovalCardTerminalUpdate(result, context),
+    outTrackId,
+    sender,
+    context.integrationId,
+  )
 }

@@ -142,6 +142,28 @@ function requiredLaneExecCommand(script: string): string {
 }
 
 describe('attendance web guard workflow contract', () => {
+  it('carries server clock and admin control specs in the classifiers and both test lanes', () => {
+    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+    const required = requiredLaneExecCommand(readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8')).split(/\s+/)
+    const targeted = targetedRunCommand(workflow).split(/\s+/)
+    for (const spec of [
+      'attendance-server-clock.spec.ts',
+      'attendance-server-clock-view.spec.ts',
+      'adminPageContentSearch.spec.ts',
+      'attendanceAdminGuide.spec.ts',
+      'attendanceAudienceChipField.spec.ts',
+      'attendanceLocaleControls.spec.ts',
+      'attendancePayrollHelp.spec.ts',
+      'recordReportPresentation.spec.ts',
+    ]) {
+      const path = `apps/web/tests/${spec}`
+      expect(doc.on.push.paths).toContain(path)
+      expect(workflow.split(path)).toHaveLength(3)
+      expect(required).toContain(spec)
+      expect(targeted).toContain(spec)
+    }
+  })
+
   it('parses the required lane as one exec logical line, not one physical line', () => {
     // Pins the parsing contract the assertion below depends on, and shows why it changed: the
     // physical-line form yields nothing usable against the current file.
@@ -344,6 +366,26 @@ describe('attendance web guard workflow contract', () => {
     }
   })
 
+  // Reviewer finding F4 (2026-10-08) and gate r3 P3-1 (2026-10-09): the eight cancel-round entry specs were
+  // wired into this guard at both registration points (push `paths` + the changed-file classifier) and
+  // the targeted run list; before this test nothing pinned them, so dropping them again stayed green.
+  it('keeps the cancel-round entry specs in the classifier and targeted run list', () => {
+    const targetedRun = targetedRunCommand(workflow)
+    for (const spec of [
+      'cancelRoundEntryApproverList',
+      'cancelRoundEntryAttendancePanel',
+      'cancelRoundEntryCenterRoute',
+      'cancelRoundEntryContract',
+      'cancelRoundEntryCore',
+      'cancelRoundEntryDetailView',
+      'cancelRoundEntrySurfaces',
+      'cancelRoundEntryTodoCenter',
+    ]) {
+      expect(workflow.match(new RegExp(`apps/web/tests/${spec}\\.spec\\.ts`, 'g'))).toHaveLength(2)
+      expect(targetedRun).toMatch(new RegExp(`(?:^|\\s)${spec}(?:\\s|$)`))
+    }
+  })
+
   it('keeps employee 常用 icon specs in the classifier and targeted run list', () => {
     const targetedRun = targetedRunCommand(workflow)
     for (const spec of [
@@ -356,6 +398,25 @@ describe('attendance web guard workflow contract', () => {
     ]) {
       expect(workflow.match(new RegExp(`apps/web/tests/${spec}\\.spec\\.ts`, 'g'))).toHaveLength(2)
       expect(targetedRun).toMatch(new RegExp(`(?:^|\\s)${spec}(?:\\s|$)`))
+    }
+  })
+
+  it('runs today and record-timeline regressions in both attendance and required lanes', () => {
+    const targeted = targetedRunCommand(workflow).trim().split(/\s+/)
+    const required = requiredLaneExecCommand(
+      readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'),
+    ).split(/\s+/)
+    for (const spec of [
+      'attendanceTodayWorkbench',
+      'attendanceRecordRequestPrefill',
+      'attendance-record-timeline',
+    ]) {
+      expect(workflow.match(new RegExp(`apps/web/tests/${spec}\\.spec\\.ts`, 'g'))).toHaveLength(2)
+      expect(targeted).toContain(spec)
+      expect(required).toContain(spec)
+    }
+    for (const module of ['attendanceTodayWorkbench', 'attendanceRecordRequestPrefill']) {
+      expect(workflow.match(new RegExp(`apps/web/src/views/attendance/${module}\\.ts`, 'g'))).toHaveLength(2)
     }
   })
 
@@ -385,5 +446,73 @@ describe('attendance web guard workflow contract', () => {
     ]) {
       expect(words).toContain(token)
     }
+  })
+
+  // DingTalk callback guidance (2026-11-13): the callback page, its fixed-guidance module and its mounted spec sit
+  // next to the directory and login specs already registered here — in push.paths and in the PR classifier (two
+  // occurrences of each path) — and the spec is an exact word of the targeted command AND of the required lane.
+  it('keeps the DingTalk callback page, its guidance module and its spec in both lanes and both classifiers', () => {
+    for (const path of [
+      'apps/web/src/views/DingTalkAuthCallbackView.vue',
+      'apps/web/src/utils/dingtalkLoginErrors.ts',
+      'apps/web/tests/dingtalk-auth-callback.spec.ts',
+    ]) {
+      expect(workflow.split(path)).toHaveLength(3)
+    }
+    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+    expect(doc.on.push.paths).toContain('apps/web/tests/dingtalk-auth-callback.spec.ts')
+    expect(targetedRunCommand(workflow).trim().split(/\s+/)).toContain('dingtalk-auth-callback')
+    const required = requiredLaneExecCommand(
+      readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'),
+    ).split(/\s+/)
+    expect(required).toContain('dingtalk-auth-callback')
+    // The directory and login specs already registered here stay registered.
+    for (const token of ['directoryManagementView', 'LoginView']) {
+      expect(targetedRunCommand(workflow).trim().split(/\s+/)).toContain(token)
+    }
+  })
+
+  it('runs the department member comparison spec in both lanes when directory code or its spec changes', () => {
+    const spec = 'apps/web/tests/directoryMemberComparison.spec.ts'
+    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+    expect(doc.on.push.paths).toContain('apps/web/src/components/directory/**')
+    expect(doc.on.push.paths).toContain(spec)
+    expect(workflow).toContain('apps/web/src/components/directory/*|')
+    expect(workflow).toContain(spec + '|')
+    expect(targetedRunCommand(workflow).trim().split(/\s+/)).toContain('directoryMemberComparison')
+    expect(requiredLaneExecCommand(readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'))
+      .split(/\s+/)).toContain('directoryMemberComparison')
+  })
+
+  // Attendance sections in the top bar (2026-12-05): the page's own row of section buttons is gone; the sections
+  // are entries of the application top bar, defined once in src/views/attendance/attendanceShellSections.ts. Its
+  // pure-module spec is registered here like any attendance spec (push.paths and the PR classifier: two occurrences
+  // of the path; an exact word of the targeted command) and in the required lane. The shell-side spec runs in the
+  // required lane only (App.vue is outside this lane's path filter), so it is not expected among this lane's words.
+  // The page-side behaviour is carried by two specs this lane already ran and nothing pinned by name until now:
+  // `attendance-experience-entrypoints` (no section row, ?tab=import still openable and still denied without the
+  // admin capability) and `attendance-setup-templates` (the three seams of the unsaved-prefill leave guard, the
+  // route-update one included). The latter runs in THIS lane only, so a silent drop from the targeted command would
+  // leave that guard with no test in CI at all.
+  it('keeps the attendance-sections specs in the classifiers and in both lanes', () => {
+    const path = 'apps/web/tests/attendanceShellSections.spec.ts'
+    expect(workflow.split(path)).toHaveLength(3)
+    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+    expect(doc.on.push.paths).toContain(path)
+    expect(doc.on.push.paths).toContain('apps/web/src/views/attendance/**')
+
+    const targeted = targetedRunCommand(workflow).trim().split(/\s+/)
+    for (const token of ['attendanceShellSections', 'attendance-experience-entrypoints', 'attendance-setup-templates']) {
+      expect(targeted).toContain(token)
+    }
+
+    const required = requiredLaneExecCommand(
+      readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'),
+    ).split(/\s+/)
+    expect(required).toContain('attendanceShellSections.spec.ts')
+    expect(required).toContain('shell-attendance-nav.spec.ts')
+    // The spec that read the removed row is gone from the tree and named by neither lane.
+    expect(workflow).not.toContain('apps/web/tests/attendance-experience-zh-tabs.spec.ts')
+    expect([...targeted, ...required].filter(word => word.includes('attendance-experience-zh-tabs'))).toEqual([])
   })
 })
