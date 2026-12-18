@@ -2126,6 +2126,28 @@ describe('TasksView detail — the parent picked by title', () => {
     expect(shown(el, 'task-picker-empty')?.textContent).toBe('没有匹配的任务')
   })
 
+  it('keeps focus in the picker when the last local page removes the load-more button, so Escape still closes it', async () => {
+    h_.getParentCandidates.mockResolvedValue({ kind: 'ok', items: Array.from({ length: 101 }, (_, i) => candidate(`p${i}`, `Alpha ${i}`)) })
+    const el = await mountAt('/tasks/t1')
+    await openParentPicker(el)
+    await search(el, 'alpha')
+    const loadMore = shown(el, 'task-picker-load-more') as HTMLButtonElement
+    loadMore.focus()
+    expect(document.activeElement).toBe(loadMore)
+    loadMore.click()
+    await flush()
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(100)
+    expect(document.activeElement).toBe(loadMore)
+    loadMore.click()
+    await flush()
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(101)
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(shown(el, 'task-picker')!.contains(document.activeElement)).toBe(true)
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(shown(el, 'task-picker')).toBeNull()
+  })
+
   it('disambiguates duplicate titles across local pages and keeps the original selection', async () => {
     h_.getParentCandidates.mockResolvedValue({ kind: 'ok', items: Array.from({ length: 51 }, (_, i) => candidate(`p${i}`, 'Same')) })
     const el = await mountAt('/tasks/t1')

@@ -2427,6 +2427,30 @@ describe('list page — a task picked by title', () => {
     ])
   })
 
+  it.each([0, 1])('keeps focus in the picker when a remote continuation disables and removes the button (click detail %i)', async (detail) => {
+    const late = deferred<Response>()
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      return page.cursor === 'after-c0' ? late.promise : cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    const loadMore = must(el, 'task-picker-load-more') as HTMLButtonElement
+    loadMore.focus()
+    expect(document.activeElement).toBe(loadMore)
+    loadMore.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+    await flush()
+    expect(loadMore.disabled).toBe(true)
+    expect(document.activeElement).not.toBe(loadMore)
+    expect(must(el, 'task-picker').contains(document.activeElement)).toBe(true)
+    late.resolve(cursorFound([item('c1', 'Created one')], null, 2))
+    await flush()
+    expect(pickerRowIds(el)).toEqual(['c0', 'c1'])
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(must(el, 'task-picker').contains(document.activeElement)).toBe(true)
+  })
+
   it('deduplicates and excludes ids across streams and pages by raw offsets', async () => {
     h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
       if (view === 'created') {
@@ -2555,6 +2579,60 @@ describe('list page — a task picked by title', () => {
     expect(shown(el, 'task-picker-load-more')).toBeNull()
     expect(shown(el, 'task-picker-load-more-error')).toBeNull()
     expect(disabled(el, 'task-picker-confirm')).toBe(true)
+  })
+
+  it('clears the rows and choice as soon as one continuation is denied, before the other stream settles', async () => {
+    const assignedContinuation = deferred<Response>()
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'created') {
+        return page.cursor === 'after-c0'
+          ? jsonResponse(403, { error: 'Insufficient permissions' })
+          : cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+      }
+      return page.offset === 1 ? assignedContinuation.promise : found([item('a0', 'Assigned zero')], 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    choose(el, 'c0')
+    await flush()
+    expect(disabled(el, 'task-picker-confirm')).toBe(false)
+    await click(el, 'task-picker-load-more')
+    expect(taskSearchPages().slice(2)).toEqual([
+      { view: 'created', cursor: 'after-c0', offset: null },
+      { view: 'assigned', cursor: null, offset: '1' },
+    ])
+    await click(el, 'task-picker-confirm')
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toHaveLength(0)
+    expect(text(el, 'task-picker-error')).toBe('您没有权限修改此任务')
+    expect(pickerRowIds(el)).toEqual([])
+    expect(disabled(el, 'task-picker-confirm')).toBe(true)
+    assignedContinuation.resolve(found([item('a1', 'Assigned one')], 2))
+    await flush()
+    expect(text(el, 'task-picker-error')).toBe('您没有权限修改此任务')
+    expect(pickerRowIds(el)).toEqual([])
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(shown(el, 'task-picker-load-more-error')).toBeNull()
+    expect(disabled(el, 'task-picker-confirm')).toBe(true)
+  })
+
+  it('a late continuation denial cannot clear the new query or its choice', async () => {
+    const late = deferred<Response>()
+    h_.tasksReply.mockImplementation((view: string, _status: string, query: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      if (query === 'Fresh') return found([item('fresh', 'Fresh')])
+      return page.cursor === 'after-c0' ? late.promise : cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Created')
+    await click(el, 'task-picker-load-more')
+    await searchTasks(el, 'Fresh')
+    choose(el, 'fresh')
+    late.resolve(jsonResponse(403, {}))
+    await flush()
+    expect(pickerRowIds(el)).toEqual(['fresh'])
+    expect(disabled(el, 'task-picker-confirm')).toBe(false)
   })
 
   it.each(['switch', 'logout'] as const)('drops a late continuation after a silent account %s', async (change) => {

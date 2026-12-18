@@ -363,25 +363,30 @@ async function loadMoreList(views: readonly ListView[]): Promise<void> {
   const query = taskSearchTerm(term.value)
   loadingMore.value = true
   loadMoreError.value = null
+  const denied: FailureReason[] = []
   const answers = await Promise.all(views.map(async (view): Promise<ListTasksResult | undefined> => {
+    let answer: ListTasksResult
     try {
-      return await listTasks(view, current.streams![view].nextPage, 'all', query)
+      answer = await listTasks(view, current.streams![view].nextPage, 'all', query)
     } catch {
       return undefined
     }
+    // Revoke the choice immediately, even while the other stream is still pending.
+    const reason = deniedFailure(answer)
+    if (reason !== null && mine === searchGeneration && !identityChanged()) {
+      denied.push(reason)
+      chosenId.value = null
+      loaded.value = {
+        kind: 'failed',
+        reason: denied.includes('forbidden') ? 'forbidden' : denied.includes('org_missing') ? 'org_missing' : 'error',
+      }
+    }
+    return answer
   }))
   if (mine !== searchGeneration) return
   if (identityChanged()) return
   const latest = loaded.value
   if (latest.kind !== 'ok' || !latest.streams) return
-  const denied = answers.map(deniedFailure).filter((reason): reason is FailureReason => reason !== null)
-  if (denied.length > 0) {
-    chosenId.value = null
-    loadMoreError.value = null
-    const reason = denied.includes('forbidden') ? 'forbidden' : denied.includes('org_missing') ? 'org_missing' : 'error'
-    loaded.value = { kind: 'failed', reason }
-    return
-  }
   const okAnswers: ListOk[] = []
   for (const answer of answers) {
     if (!answer || answer.kind !== 'ok') {
@@ -402,16 +407,18 @@ async function loadMoreList(views: readonly ListView[]): Promise<void> {
   loaded.value = { ...latest, rows: mergedRows(latest.rows, items), streams }
 }
 
-function onLoadMore(): void {
+function onLoadMore(event: MouseEvent): void {
   if (identityChanged()) return
   const state = loaded.value
   if (state.kind !== 'ok' || loadingMore.value) return
   loadMoreError.value = null
-  if (matchingLoadedRows.value.length > visibleCount.value) {
-    visibleCount.value += MAX_ROWS
-    return
+  const buffered = matchingLoadedRows.value.length > visibleCount.value
+  if (buffered) visibleCount.value += MAX_ROWS
+  // Keep focus on a reusable button, or move it before the button disappears or is disabled.
+  if (event.currentTarget === document.activeElement && (!buffered || !okView.value?.hasMore)) {
+    panelRef.value?.focus({ preventScroll: true })
   }
-  if (props.mode !== 'list-item' || !state.streams) return
+  if (buffered || props.mode !== 'list-item' || !state.streams) return
   const views = LIST_VIEWS.filter((view) => state.streams![view].nextPage !== undefined)
   if (views.length === 0) return
   visibleCount.value = Math.min(visibleCount.value, matchingLoadedRows.value.length) + MAX_ROWS

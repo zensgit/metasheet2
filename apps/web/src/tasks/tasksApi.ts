@@ -790,7 +790,7 @@ export async function getParentCandidates(id: string): Promise<ParentCandidatesR
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/parent-candidates`)
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/parent-candidates`, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }
