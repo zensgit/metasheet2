@@ -59,6 +59,9 @@ test('the rendered R88 upgrade rejects the R89 switch option before accessing th
     const cli = spawnSync(process.execPath, [installer, mode, root, '--enable-yida-push'], { encoding: 'utf8' })
     assert.equal(cli.status, 1)
     assert.match(cli.stderr, refused)
+    const off = spawnSync(process.execPath, [installer, mode, root, '--no-yida-push'], { encoding: 'utf8' })
+    assert.equal(off.status, 1)
+    assert.match(off.stderr, /R88 upgrades do not support --no-yida-push/)
   }
   const help = spawnSync(process.execPath, [installer], { encoding: 'utf8' })
   assert.match(help.stderr, /Usage:/)
