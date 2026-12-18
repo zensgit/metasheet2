@@ -88,6 +88,7 @@ describe('user access site ledger', () => {
       ['routes/admin-user-batch.ts', 2],
       ['routes/admin-users.ts', 6],
       ['routes/auth.ts', 2],
+      ['routes/elearning-assignment-results.ts', 1],
       ['routes/roles.ts', 3],
     ])
   })
@@ -168,6 +169,17 @@ describe('user access site ledger', () => {
     expect(order).toEqual([...order].sort((left, right) => left - right))
     // The declared users are the users whose rows are locked: one list feeds both.
     expect(text).toContain("const lockedUsers = await client.query('SELECT id FROM users WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE', [users])")
+  })
+
+  it('opens the assignment results reader through the user access transaction before the actor row locks', () => {
+    const runtime = fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/services/elearning-pilot-runtime.ts'), 'utf8')
+    const route = fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/routes/elearning-assignment-results.ts'), 'utf8')
+    expect(runtime).toContain("import { userAccessTransaction } from '../auth/user-access-transaction'")
+    expect(runtime).toContain('createElearningAssignmentResultsRouter({ db: { transaction: userAccessTransaction }, env })')
+    expect(route).toContain('return operation(tx, await readActor(tx, req, env), req)')
+    const declaration = route.indexOf('await declareUserAccess(tx, { shared: [actorId] })')
+    expect(declaration).toBeGreaterThan(-1)
+    expect(route.indexOf('FOR SHARE OF account, membership, session')).toBeGreaterThan(declaration)
   })
 
   it('the ordinary session issue takes the key of the account shared before it locks the row, and a writer that does not finish in time means signing in again', () => {
@@ -468,7 +480,7 @@ describe('a declaration is the first lock of its transaction', () => {
       return { file, declarations: found.length, registered: entry.sites.declaration, late: found.filter((one) => !one.opened || one.earlier !== null) }
     })
     expect(seen.filter((one) => one.declarations !== one.registered || one.late.length > 0)).toEqual([])
-    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(40)
+    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(41)
   })
 
   it('POSITIVE CONTROL — a declaration after a row lock, a lock helper, a table lock, an advisory lock or a write is found; after settings it is not', () => {
