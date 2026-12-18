@@ -12,12 +12,16 @@ import {
   ElearningApiError,
   enrollElearningCourse,
   getElearningCapabilities,
+  getElearningCourseScope,
   isElearningV01Ready,
   isElearningLearnerReady,
   issueElearningPlaybackTicket,
   listMyElearningCourses,
+  listElearningScopeCourses,
+  searchElearningScopeOptions,
   publishElearningCourse,
   sendElearningHeartbeat,
+  setElearningCourseScope,
   saveElearningExamAnswers,
   startElearningExam,
   startElearningWatch,
@@ -304,6 +308,82 @@ describe('elearning client transport', () => {
     expect(options.method).toBe('POST')
     expect(lastJson()).toEqual(body)
     assertNoIdentityOverrides(lastJson())
+  })
+
+  it('searches editable courses by title and writes only the scope revision the teacher read', async () => {
+    const courses = [{ courseId: COURSE, title: 'A&B / + 学习' }]
+    const rules = [{ subjectType: 'department' as const, subjectRef: MEMBER, includeChildren: true }]
+    const current = { courseId: COURSE, revision: 7, rules }
+    const result = { courseId: COURSE, scopeId: EXAM, revisionId: VERSION, revision: 8, ruleIds: [] }
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { items: courses }))
+      .mockResolvedValueOnce(jsonResponse(200, current))
+      .mockResolvedValueOnce(jsonResponse(200, result))
+
+    expect(await listElearningScopeCourses('A&B / + 学习')).toEqual(courses)
+    const url = new URL(lastCall().path, 'https://test.invalid')
+    expect(url.pathname).toBe('/api/elearning/admin/scope-courses')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ q: 'A&B / + 学习', limit: '20' })
+
+    expect(await getElearningCourseScope(COURSE)).toEqual(current)
+    expect(lastCall().path).toBe(`/api/elearning/courses/${COURSE}/scope?includeLabels=true`)
+    expect(lastCall().options.method).toBe('GET')
+
+    const closeScope = { expectedRevision: 7, reason: '关闭报名', rules: [] }
+    expect(await setElearningCourseScope(COURSE, closeScope)).toEqual(result)
+    expect(lastCall().path).toBe(`/api/elearning/courses/${COURSE}/scope`)
+    expect(lastCall().options.method).toBe('PUT')
+    expect(lastJson()).toEqual(closeScope)
+  })
+
+  it('routes every enrollment audience action through the supplied draft transport', async () => {
+    const send = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(200, { items: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, { courseId: COURSE, revision: 0, rules: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [], hasMore: false }))
+      .mockResolvedValueOnce(jsonResponse(200, { courseId: COURSE, scopeId: EXAM, revisionId: VERSION, revision: 1, ruleIds: [] }))
+    await listElearningScopeCourses('课', send)
+    await getElearningCourseScope(COURSE, send)
+    await searchElearningScopeOptions(COURSE, 'department', 'yf', 0, send)
+    await setElearningCourseScope(COURSE, { expectedRevision: 0, reason: '测试', rules: [] }, send)
+    expect(send.mock.calls.map(([path, init]) => [path.split('?')[0], init.method])).toEqual([
+      ['/api/elearning/admin/scope-courses', 'GET'],
+      [`/api/elearning/courses/${COURSE}/scope`, 'GET'],
+      [`/api/elearning/courses/${COURSE}/scope/options`, 'GET'],
+      [`/api/elearning/courses/${COURSE}/scope`, 'PUT'],
+    ])
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('looks up named options within the course and reads saved display labels', async () => {
+    const options = [{ id: MEMBER, label: '开发部', detail: '研发 / 开发部' }]
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { items: options }))
+    expect(await searchElearningScopeOptions(COURSE, 'department', 'kf')).toEqual(options)
+    const url = new URL(lastCall().path, 'https://test.invalid')
+    expect(url.pathname).toBe(`/api/elearning/courses/${COURSE}/scope/options`)
+    expect(url.searchParams.get('type')).toBe('department')
+    expect(url.searchParams.get('q')).toBe('kf')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { items: options, hasMore: false }))
+    expect(await searchElearningScopeOptions(COURSE, 'department', 'kf', 20)).toEqual({ items: options, hasMore: false })
+    expect(new URL(lastCall().path, 'https://test.invalid').searchParams.get('offset')).toBe('20')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { items: options }))
+    await expect(searchElearningScopeOptions(COURSE, 'department', 'kf', 0)).rejects.toThrow()
+    const current = {
+      courseId: COURSE, revision: 3,
+      rules: [{ subjectType: 'department', subjectRef: MEMBER, includeChildren: true }],
+      labels: [{ subjectType: 'department', subjectRef: MEMBER, label: '开发部', detail: '研发 / 开发部' }],
+    }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, current))
+    expect(await getElearningCourseScope(COURSE)).toEqual(current)
+  })
+
+  it.each([
+    { subjectType: 'unknown', subjectRef: null, includeChildren: false },
+    { subjectType: 'all', subjectRef: MEMBER, includeChildren: false },
+    { subjectType: 'user', subjectRef: MEMBER, includeChildren: true },
+  ])('rejects a persisted scope rule that cannot safely be edited: %j', async (rule) => {
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courseId: COURSE, revision: 3, rules: [rule] }))
+    await expect(getElearningCourseScope(COURSE)).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
   it('assigns with optional deadline only and no identity overrides', async () => {

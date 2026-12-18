@@ -499,6 +499,25 @@ describe('ElearningLearnerView', () => {
     vi.clearAllMocks()
   })
 
+  it.each([
+    ['elearning:write', true, true],
+    ['elearning:read', true, false],
+    ['elearning:write', false, false],
+  ] as const)('shows the enrollment scope editor for %s with enrollment=%s: %s', async (permission, enrollment, visible) => {
+    const previous = localStorage.getItem('user_permissions')
+    localStorage.setItem('user_permissions', JSON.stringify([permission]))
+    try {
+      h.capabilities.mockResolvedValue(v01Capabilities({}, { enrollment }))
+      const root = mountView()
+      await flushUi()
+      expect(Boolean(root.querySelector('[data-testid="elearning-scope-find"]'))).toBe(visible)
+      expect(root.querySelector('[data-testid="elearning-admin-publish"]')).toBeNull()
+    } finally {
+      if (previous === null) localStorage.removeItem('user_permissions')
+      else localStorage.setItem('user_permissions', previous)
+    }
+  })
+
   it('lists assigned courses and keeps exam disabled until the server reports video completed', async () => {
     const root = mountView()
     await flushUi()

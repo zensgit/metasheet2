@@ -1628,6 +1628,43 @@ describe('elearning V0.1 OpenAPI paths', () => {
     expect(schemas.ElearningLearnerContentCourse?.required).toContain('enrollment')
   })
 
+  it('keeps course scope routes, option paging, and revision guards aligned with the SDK', () => {
+    const doc = JSON.parse(readFileSync(join(here, '..', '..', 'dist', 'openapi.json'), 'utf8')) as {
+      paths: Record<string, { get: { parameters: Array<{ name: string; schema: JsonSchema }> } }>
+      components: { schemas: Record<string, JsonSchema> }
+    }
+    expectTypeOf<paths['/api/elearning/admin/scope-courses']['get']>().not.toBeNever()
+    expectTypeOf<paths['/api/elearning/courses/{courseId}/scope/assignees']['get']>().not.toBeNever()
+    expectTypeOf<paths['/api/elearning/courses/{courseId}/scope/options']['get']>().not.toBeNever()
+    expectTypeOf<paths['/api/elearning/courses/{courseId}/scope']['get']>().not.toBeNever()
+    expectTypeOf<paths['/api/elearning/courses/{courseId}/scope']['put']>().not.toBeNever()
+    type OptionQuery = paths['/api/elearning/courses/{courseId}/scope/options']['get']['parameters']['query']
+    expectTypeOf<OptionQuery['type']>().toEqualTypeOf<'user' | 'department' | 'position'>()
+    expectTypeOf<{ type: 'user'; offset: 0; limit: 50 }>().toMatchTypeOf<OptionQuery>()
+    expectTypeOf<{ type: 'all' }>().not.toMatchTypeOf<OptionQuery>()
+    const optionParameters = doc.paths['/api/elearning/courses/{courseId}/scope/options'].get.parameters
+    const optionSchemas = Object.fromEntries(optionParameters.map(
+      parameter => [parameter.name, parameter.schema],
+    )) as Record<string, JsonSchema>
+    expect(optionSchemas.type.enum).toEqual(['user', 'department', 'position'])
+    expect(optionSchemas.type.enum).not.toContain('all')
+    expect(optionSchemas.offset).toMatchObject({ type: 'integer', minimum: 0, maximum: 9007199254740991 })
+    expect(optionSchemas.limit).toMatchObject({ type: 'integer', minimum: 1, maximum: 50, default: 20 })
+    type ScopeQuery = paths['/api/elearning/courses/{courseId}/scope']['get']['parameters']['query']
+    expectTypeOf<{ includeLabels: true }>().toMatchTypeOf<NonNullable<ScopeQuery>>()
+    expectTypeOf<{ includeLabels: 'true' }>().not.toMatchTypeOf<NonNullable<ScopeQuery>>()
+    expect(doc.paths['/api/elearning/courses/{courseId}/scope'].get.parameters).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'includeLabels', schema: { type: 'boolean', default: false } }),
+    ]))
+    type ScopeUpdate = components['schemas']['ElearningScopeUpdateRequest']
+    expectTypeOf<paths['/api/elearning/courses/{courseId}/scope']['put']['requestBody']['content']['application/json']>().toEqualTypeOf<ScopeUpdate>()
+    expectTypeOf<{ expectedRevision: 0; reason: 'open'; rules: [] }>().toMatchTypeOf<ScopeUpdate>()
+    expectTypeOf<{ expectedRevision: '0'; reason: 'open'; rules: [] }>().not.toMatchTypeOf<ScopeUpdate>()
+    const update = doc.components.schemas.ElearningScopeUpdateRequest
+    expect(update.additionalProperties).toBe(false)
+    expect(update.properties?.expectedRevision).toMatchObject({ type: 'integer', minimum: 0 })
+  })
+
   it('keeps L3 assessment admin requests and responses closed', () => {
     expectTypeOf<QuestionBankCreateRequest>().toEqualTypeOf<{ title: string }>()
     expectTypeOf<QuestionBankResult>().toEqualTypeOf<{ bankId: string }>()

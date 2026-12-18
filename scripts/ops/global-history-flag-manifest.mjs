@@ -823,6 +823,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_GRADE_SHARING_ENABLED',
   },
   {
+    key: 'ELEARNING_ASSIGNEE_PINYIN_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Enables full pinyin and initials for names in the authorized e-learning assignee directory. Default OFF.',
+    source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_ASSIGNEE_PINYIN_ENABLED',
+  },
+  {
     key: 'ELEARNING_AUDIENCE_SCAN_TIMEOUT_MS',
     type: 'numeric',
     activationValue: 'numeric ms (default 5000; unset / blank / anything but a plain integer 0..2147483647 after trimming = 5000; 0 = no scan timeout; any other value is clamped to DB_QUERY_TIMEOUT (pool client-side query timeout, default 30000) minus 1000 ms, so the server cancels before the pg client timer does)',

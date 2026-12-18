@@ -24,7 +24,7 @@
       :model-value="sessionOrgSelectedId"
       :loading="sessionOrgLoading"
       :switching="sessionOrgSwitching"
-      :disabled="busy"
+      :disabled="busy || scopeBusy"
       :error-message="sessionOrgError"
       :has-usable-claim="Boolean(sessionOrgCurrentId)"
       @change="changeSessionOrg"
@@ -213,7 +213,15 @@
             :disabled="busy || published !== null"
           >
         </label>
+        <label v-if="enrollmentEnabled" class="elearning-field">
+          <span>{{ sessionOrgText('Course access', '参加方式') }}</span>
+          <select v-model="accessMode" data-testid="elearning-admin-access-mode" :disabled="busy || published !== null">
+            <option v-if="assignmentEnabled" value="assignment">{{ sessionOrgText('Direct assignment', '指定学员') }}</option>
+            <option value="enrollment">{{ sessionOrgText('Self-enrollment', '自主报名') }}</option>
+          </select>
+        </label>
         <ElearningAssigneePicker
+          v-if="accessMode === 'assignment'"
           v-model="targetUserId"
           class="elearning-field"
           :label="elearningLabel('admin.targetUser', isZh)"
@@ -222,7 +230,7 @@
           paste-test-id="elearning-admin-target"
           :disabled="busy || published !== null"
         />
-        <label class="elearning-field">
+        <label v-if="accessMode === 'assignment'" class="elearning-field">
           <span>{{ elearningLabel('admin.deadline', isZh) }}</span>
           <input
             v-model="deadlineLocal"
@@ -243,7 +251,7 @@
           {{ publishButtonLabel }}
         </button>
         <button
-          v-if="published !== null && !assigned"
+          v-if="accessMode === 'assignment' && published !== null && !assigned"
           class="elearning-btn elearning-btn--primary"
           type="button"
           data-testid="elearning-admin-retry"
@@ -279,6 +287,15 @@
     <ElearningContentAdminSection
       v-if="contentEnabled"
       :assignment-enabled="assignmentEnabled"
+      @published="selectCourseForScope"
+    />
+
+    <ElearningCourseScopeSection
+      v-if="enrollmentEnabled"
+      :is-zh="isZh"
+      :published-course="courseForScope"
+      @busy="scopeBusy = $event"
+      @saved="updatePublishedEnrollment"
     />
 
     <ElearningPortalAdminSection v-if="contentEnabled" />
@@ -318,6 +335,8 @@ import {
   ElearningApiError,
   getElearningCapabilities,
   isElearningContentReady,
+  isElearningLearnerReady,
+  type ElearningScopeCourse,
   isElearningV01Ready,
   publishElearningCourse,
   uploadElearningMedia,
@@ -330,6 +349,7 @@ import ElearningGradebookSection from './ElearningGradebookSection.vue'
 import { isElearningAssessmentAdminReady } from '../services/elearningAssessmentAdmin'
 import ElearningAnalyticsAdminSection from './ElearningAnalyticsAdminSection.vue'
 import ElearningAnalyticsPeriodSection from './ElearningAnalyticsPeriodSection.vue'
+import ElearningCourseScopeSection from './ElearningCourseScopeSection.vue'
 import ElearningContentAdminSection from './ElearningContentAdminSection.vue'
 import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
 import ElearningPortalAdminSection from './ElearningPortalAdminSection.vue'
@@ -403,6 +423,22 @@ const analyticsEnabled = ref(false)
 const contentEnabled = ref(false)
 const gradebookEnabled = ref(false)
 const assignmentEnabled = ref(false)
+const enrollmentEnabled = ref(false)
+const accessMode = ref<'assignment' | 'enrollment'>('assignment')
+const scopeBusy = ref(false)
+const courseForScope = ref<ElearningScopeCourse | null>(null)
+
+function selectCourseForScope(course: ElearningScopeCourse): void {
+  if (enrollmentEnabled.value) courseForScope.value = course
+}
+
+function updatePublishedEnrollment(courseId: string, isOpen: boolean): void {
+  if (!draftSession.isCurrent() || accessMode.value !== 'enrollment' || published.value?.courseId !== courseId) return
+  statusTone.value = 'info'
+  status.value = isOpen
+    ? sessionOrgText('Course published. Self-enrollment is open.', '课程已发布，自主报名已开放。')
+    : sessionOrgText('Course published. Self-enrollment is closed.', '课程已发布，自主报名已关闭。')
+}
 const practiceEnabled = ref(false)
 // F11: null until GET /api/elearning/capabilities answers (and again after it fails), then the
 // deployment's MEDIA capability under the master flag.
@@ -423,7 +459,11 @@ const operationStageLabel = computed(() => {
 
 const publishButtonLabel = computed(() => {
   const zh = isZh.value
-  if (!(busy.value && published.value === null)) return elearningLabel('admin.publish', zh)
+  if (!(busy.value && published.value === null)) {
+    return accessMode.value === 'enrollment'
+      ? sessionOrgText('Publish and set audience', '发布并设置报名范围')
+      : elearningLabel('admin.publish', zh)
+  }
   if (operationStage.value === 'uploading') return elearningLabel('admin.uploading', zh)
   if (operationStage.value === 'publishing') return elearningLabel('admin.publishingCourse', zh)
   return elearningLabel('admin.publishing', zh)
@@ -556,7 +596,7 @@ function validateForm(): string | null {
   if (title.value.trim() === '') return elearningLabel('validation.titleRequired', zh)
   if (!Number.isSafeInteger(passScore.value) || passScore.value < 0) return elearningLabel('validation.passScoreInteger', zh)
   if (!Number.isSafeInteger(maxAttempts.value) || maxAttempts.value < 1) return elearningLabel('validation.maxAttemptsInteger', zh)
-  if (targetUserId.value.trim() === '') return elearningLabel('validation.targetRequired', zh)
+  if (accessMode.value === 'assignment' && targetUserId.value.trim() === '') return elearningLabel('validation.targetRequired', zh)
   if (questions.value.length < 1) return elearningLabel('validation.questionRequired', zh)
   let total = 0
   for (const question of questions.value) {
@@ -606,7 +646,9 @@ async function ensureV01Ready(): Promise<void> {
   analyticsEnabled.value = capabilities.enabled === true
     && capabilities.capabilities.analytics === true
   practiceEnabled.value = isElearningPracticeReady(capabilities)
-  ready.value = isElearningV01Ready(capabilities)
+  enrollmentEnabled.value = contentEnabled.value && capabilities.capabilities.enrollment === true
+  if (enrollmentEnabled.value && !assignmentEnabled.value) accessMode.value = 'enrollment'
+  ready.value = isElearningV01Ready(capabilities) || (enrollmentEnabled.value && isElearningLearnerReady(capabilities))
   mediaEnabled.value = capabilities.enabled === true && capabilities.capabilities.media === true
   if (
     !ready.value
@@ -672,6 +714,12 @@ async function submitPublishAndAssign(): Promise<void> {
     }, draftSession.fetch)
     if (!draftSession.isCurrent()) return
     published.value = result
+    if (accessMode.value === 'enrollment') {
+      selectCourseForScope({ courseId: result.courseId, title: title.value.trim() })
+      statusTone.value = 'info'
+      status.value = sessionOrgText('Course published. Save its audience below to open enrollment.', '课程已发布，请在下方保存可见范围以开放报名。')
+      return
+    }
     frozenAssignment.value = Object.freeze(buildAssignmentPayload(result.courseVersionId))
     operationStage.value = 'assigning'
     await runAssign()

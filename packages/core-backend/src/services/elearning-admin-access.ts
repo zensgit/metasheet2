@@ -595,15 +595,9 @@ export async function lockElearningAdminAuthorization(
   }
 }
 
-async function loadElearningAdminScopeCoverage(
-  db: ElearningAdminAccessQueryable,
-  orgId: string,
-  actorId: string,
-  userIds: readonly string[],
-): Promise<{ scopeCount: number; targetCount: number; coveredCount: number }> {
-  const result = await db.query(
-    `/* elearning-admin-access:user-scope */
-     WITH RECURSIVE active_scopes AS (
+// Shared by scope validation and the course editor's paginated people lookup.
+export function elearningManagedUsersCtes(actorParameter: '$2' | '$5' | '$6'): string {
+  return `WITH RECURSIVE active_scopes AS (
        SELECT
          scope.id AS scope_id,
          scope.directory_integration_id AS integration_id,
@@ -620,7 +614,7 @@ async function loadElearningAdminScopeCoverage(
         AND department.integration_id = scope.directory_integration_id
         AND department.is_active = TRUE
        WHERE scope.org_id = $1
-         AND scope.user_id = $2
+         AND scope.user_id = ${actorParameter}
          AND scope.revoked_at IS NULL
      ),
      allowed_departments AS (
@@ -645,6 +639,29 @@ async function loadElearningAdminScopeCoverage(
        WHERE parent.include_children = TRUE
          AND NOT child.id = ANY(parent.path)
      ),
+     managed_users AS (
+       SELECT DISTINCT link.local_user_id AS user_id
+       FROM allowed_departments allowed
+       JOIN directory_account_departments member
+         ON member.directory_department_id = allowed.department_id
+       JOIN directory_accounts account
+         ON account.id = member.directory_account_id
+        AND account.integration_id = allowed.integration_id
+        AND account.is_active = TRUE
+       JOIN directory_account_links link
+         ON link.directory_account_id = account.id AND link.link_status = 'linked'
+     )`
+}
+
+async function loadElearningAdminScopeCoverage(
+  db: ElearningAdminAccessQueryable,
+  orgId: string,
+  actorId: string,
+  userIds: readonly string[],
+): Promise<{ scopeCount: number; targetCount: number; coveredCount: number }> {
+  const result = await db.query(
+    `/* elearning-admin-access:user-scope */
+     ${elearningManagedUsersCtes('$2')},
      target_users AS (
        SELECT DISTINCT user_id
        FROM unnest($3::text[]) AS target(user_id)
@@ -659,17 +676,7 @@ async function loadElearningAdminScopeCoverage(
          ON membership.user_id = platform_user.id
         AND membership.org_id = $1
         AND membership.is_active = TRUE
-       JOIN directory_account_links link
-         ON link.local_user_id = platform_user.id
-        AND link.link_status = 'linked'
-       JOIN directory_accounts account
-         ON account.id = link.directory_account_id
-        AND account.is_active = TRUE
-       JOIN directory_account_departments account_department
-         ON account_department.directory_account_id = account.id
-       JOIN allowed_departments allowed
-         ON allowed.department_id = account_department.directory_department_id
-        AND allowed.integration_id = account.integration_id
+       JOIN managed_users managed ON managed.user_id = target.user_id
      )
      SELECT
        (SELECT count(*)::bigint FROM active_scopes) AS scope_count,
@@ -684,6 +691,16 @@ async function loadElearningAdminScopeCoverage(
     targetCount: asSafeCount(row.target_count),
     coveredCount: asSafeCount(row.covered_count),
   }
+}
+
+// Closing registration creates no audience, but still requires an active delegation.
+export async function assertElearningAdminHasScope(
+  db: ElearningAdminAccessQueryable,
+  orgId: string,
+  actorId: string,
+): Promise<void> {
+  const coverage = await loadElearningAdminScopeCoverage(db, orgId, actorId, [])
+  if (coverage.scopeCount === 0) fail('scope_required')
 }
 
 export async function assertElearningUsersWithinAdminScope(
