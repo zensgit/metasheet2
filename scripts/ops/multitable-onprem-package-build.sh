@@ -43,6 +43,8 @@ METADATA_JSON_TMP_PATH="${TMP_OUTPUT_DIR}/${PACKAGE_NAME}.json"
 CHECKSUM_FILE="${OUTPUT_DIR}/SHA256SUMS"
 checksum_tmp=""
 PACKAGE_RUN_LABEL="${PACKAGE_TAG%%-*}"
+windows_yida_push=true
+if [[ "$PACKAGE_RUN_LABEL" =~ ^[rR]88$ ]]; then windows_yida_push=false; fi
 
 REQUIRED_PATHS=(
   "apps/web/dist"
@@ -66,6 +68,8 @@ REQUIRED_PATHS=(
   "scripts/ops/attendance-onprem-publish-web-dist.sh"
   "scripts/ops/attendance-onprem-publish-web-dist.ps1"
   "scripts/ops/web-dist-retain-assets.mjs"
+  "scripts/ops/metasheet-r88-test-package.mjs"
+  "scripts/ops/multitable-onprem-yida.mjs"
   "scripts/ops/attendance-onprem-deploy-easy.sh"
   "scripts/ops/attendance-onprem-package-install.sh"
   "scripts/ops/attendance-onprem-package-upgrade.sh"
@@ -210,6 +214,7 @@ REQUIRED_PATHS=(
   "pnpm-workspace.yaml"
   "vendor/xlsx-0.20.3.tgz"
   "docs/deployment/multitable-windows-onprem-easy-start-20260319.md"
+  "docs/deployment/R89-Windows.zh-CN.md"
   "docs/deployment/multitable-onprem-package-layout-20260319.md"
   "docs/deployment/multitable-platform-rc-notes-20260404.md"
   "docs/deployment/tasks-enablement.md"
@@ -442,6 +447,14 @@ Fresh Windows install:
   Use the original archive with the matching sidecar for BOTH plan and apply.
   Keep the plan outside RootDir. An existing backend must remain online.
 
+R89 and later Windows installs (new sites and upgrades):
+  Apply enables the seven YiDa switches in the selected -EnvFile by default.
+  Pass -NoYidaPush to the matching PS1 sidecar for both calls to set all seven
+  to false. Planning is read-only. A change first saves a verified copy under
+  output/yida-backup and prints a rollback ID. Follow docs/deployment/R89-Windows.zh-CN.md
+  to restore the selected file and re-plan. Installation never sends forms.
+  Authorization and sending are separate actions.
+
 Upgrade / corrective reroll:
   Generate and confirm a migration plan using the matching bootstrap sidecar.
   Keep the same -EnvFile on both calls. Only for default config and proxy,
@@ -480,6 +493,7 @@ EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
+  "windowsYidaPush": ${windows_yida_push},
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,
@@ -697,6 +711,10 @@ Important:
   Create an empty RootDir with only the completed docker/app.env from the template.
   For upgrades leave the existing backend online. Keep the plan outside RootDir.
 
+  R89+ Windows: new installs and upgrades enable seven YiDa switches by default.
+  Use -NoYidaPush on the PS1 sidecar to disable all seven. See DEPLOYMENT.txt
+  and docs/deployment/R89-Windows.zh-CN.md for backup and rollback.
+
 Install quickstart:
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md
 
@@ -851,6 +869,7 @@ cat > "${METADATA_JSON_TMP_PATH}" <<EOF
   "version": "${PACKAGE_VERSION}",
   "tag": "${PACKAGE_TAG}",
   "artifactKind": "deployable-onprem-app-package",
+  "windowsYidaPush": ${windows_yida_push},
   "deployMode": "fresh-extract-or-existing-root-apply",
   "directReplaceSafe": false,
   "nodeModulesBundled": false,

@@ -74,7 +74,7 @@ function addRuntime(stage) {
 // Keep the v15 tool and installer source intact. Only adapt the pinned template,
 // including both the initial check and the second check under the install lock.
 export function renderInstaller(template, manifestHash) {
-  if (hashFile(template) !== 'a893961025c472745e80ad6749f717cc00e5ed8181873aa044e4412bee086115') {
+  if (hashFile(template) !== 'da7d188959232a50d5c61726e426d61ef66a062d2df4332908639906861b1fc8') {
     throw new Error('Unexpected installer template')
   }
   const source = read(template)
@@ -82,6 +82,7 @@ export function renderInstaller(template, manifestHash) {
     "import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, verifyBaseline } from './r88-yida-upgrade-contract.mjs'",
     'export { FROZEN_COMMIT, MIGRATIONS_NOT_RUN }',
     'const allowYidaPush = false',
+    'const defaultYidaPush = false',
     '',
   ].join('\n')
   const policy = [

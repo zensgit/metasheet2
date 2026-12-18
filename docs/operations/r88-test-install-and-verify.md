@@ -421,7 +421,7 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
 
 ### 9.6 R89 配套安装器的宜搭开关
 
-R88 继续按 9.2 操作，R88 离线升级包不支持 `--enable-yida-push`。以下步骤仅适用于与 R89 全量部署配套、支持 `--env-file` 的宜搭工具。先确认后端在线，使用全量部署时的安装根目录、后端端口和 `-EnvFile` 对应的配置文件。示例端口为 8900。
+R88 继续按 9.2 操作，R88 离线升级包不支持 `--enable-yida-push`。R89 起所有 Windows 新装和升级默认打开七项。全量安装显式关闭用 `-NoYidaPush`，配套工具显式关闭用 `--no-yida-push`，位于 `--dry-run` 之前。重启和确认授权均不会自动发送。以下步骤仅适用于与 R89 全量部署配套、支持 `--env-file` 的宜搭工具。先确认后端在线，使用全量部署时的安装根目录、后端端口和 `-EnvFile` 对应的配置文件。示例端口为 8900。
 
 在工具目录中先检查和预演。两步都不会修改现场文件或重启后端。
 
@@ -430,18 +430,18 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Read-Host '输入安装根目录')).ProviderPath
 $envFile = (Resolve-Path -LiteralPath (Read-Host '输入全量部署时选用的配置文件路径')).ProviderPath
 $port = 8900
-node .\metasheet-r88-test-package.mjs check $root $port --env-file $envFile --enable-yida-push
+node .\metasheet-r88-test-package.mjs check $root $port --env-file $envFile
 if ($LASTEXITCODE) { throw '宜搭配置检查失败' }
-node .\metasheet-r88-test-package.mjs install $root $port --env-file $envFile --enable-yida-push --dry-run
+node .\metasheet-r88-test-package.mjs install $root $port --env-file $envFile --dry-run
 if ($LASTEXITCODE) { throw '宜搭开关预演失败' }
 ```
 
-核对 `yidaPush.appEnv`、`willSet` 和 `runningNow`，获得本次开关授权后，才可去掉 `install` 末尾的 `--dry-run` 执行。执行后核对退出码、`verifiedInBackendProcess` 和服务健康状态。
+核对 `yidaPush.appEnv`、`willSet` 和 `runningNow`，全量安装后无需另行开启。仅在复验配套工具时才去掉 `install` 末尾的 `--dry-run` 执行。执行后核对退出码、`verifiedInBackendProcess` 和服务健康状态。
 
 - **按启动配置选择文件。** `--env-file` 必须是绝对路径，并与 PM2 记录的启动配置一致。根目录和 `docker` 下的两份 `app.env` 可以并存，也可以使用外置配置。工具只处理选定的文件。没有绑定或绑定不符时，先核对全量部署记录，停止本轮操作。安装期间避免并行修改或重启服务。
 - **配置文件先检查键名。** Windows 启动脚本按行读取配置，后面的同名键会覆盖前面的值。若这 7 个键有小写或混合大小写的有效配置行，`check` 和 `install` 会在写入前停止并列出键名。先核对并统一为标准大写写法。注释行不受影响。
 - **Windows 回退保留运行实例的原值。** 安装器核对 PM2 的应用环境和进程环境。以标准大写键为准，只有其他写法时保留它们共同的值。没有标准键且多个写法取值冲突，或 PM2 对同一键给出矛盾记录时，安装器在写入前停止。安装和回退可能需要额外重启，以便逐一校正 PM2 中不同写法的值。早期备份若未记录原值，安装器无法从空值还原，回退前应先核对原始运行记录。
-- **只改这 7 个键。** 生效配置里只改写或补上这 7 行（字面值 `true`），其余每一行、每个字节（含注释、其它开关和换行符）都不动；再装一次不改任何东西。重启后端时，带给 PM2 的只有运行实例自己原有的环境加这 7 个键：操作员终端里的变量、配置文件里其它键（包括数据库连接）都不会进入后端。重启后核对：除这 7 个键外运行环境与装前完全一致，这 7 个键在后端进程里都是 `true`，否则自动回退。
+- **只改这 7 个键。** 生效配置里只改写或补上这 7 行（默认 `true`，显式关闭为 `false`），其余每一行、每个字节（含注释、其它开关和换行符）都不动；再装一次不改任何东西。重启后端时，带给 PM2 的只有运行实例自己原有的环境加这 7 个键：操作员终端里的变量、配置文件里其它键（包括数据库连接）都不会进入后端。重启后核对：除这 7 个键外运行环境与装前完全一致，这 7 个键在后端进程里都与本次选择一致，否则自动回退。
 - **先备份、后改。** 改配置之前，先把原文件原样复制到 `output\r88-test-backup\<包摘要>\app-env\app.env`，并写好记录 `app-env.json`（是哪份文件、原文件哈希、要写入内容的哈希、这 7 个键装前在运行实例里的值、其它每个键装前取值的哈希——只存哈希，不另存取值），落盘后读回校验。任何一步失败，安装停止并报「nothing on site was changed」，现场文件、配置和运行中的后端都没有被动过。
 - **自动回退保留本轮开始时的版本。** 重装失败后，安装器恢复本轮改过的程序文件，保留上一次可用的前端入口，并恢复本轮开始时的后端开关。只有本轮写入过且内容仍与写入时一致的配置文件才会恢复。若程序或配置在写入后被其他人修改，安装器保留这些修改并报告回退未完成。
 - **`rollback` 回到第一次安装之前。** 配置文件逐字节恢复为装前文件，7 个键恢复为运行实例装前的值；装前就没有的键，PM2 删不掉，会被设为 `false`（等于关闭）。装后若有人手改过配置文件，回退在动手前拒绝。

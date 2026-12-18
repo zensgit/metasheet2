@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -663,7 +665,7 @@ test('setEnvFlags sets exactly the push keys to the literal true and keeps every
   assert.equal(lines[5], 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED=true')
   assert.equal(lines[6], 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED=false') // not a push key: untouched
   assert.equal(lines[7], 'OTHER=1')
-  assert.match(lines[8], /^# metasheet installer: YiDa formal-form push opened with --enable-yida-push/)
+  assert.match(lines[8], /^# metasheet installer: YiDa formal-form push switches/)
   assert.deepEqual(lines.slice(9, -1).sort(), ['INTEGRATION_YIDA_MULTI_TARGET_ENABLED=true', 'INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED=true',
     'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED=true', 'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED=true'])
   assert.deepEqual([...changed].sort(), YIDA_PUSH_FLAGS.filter(key => key !== 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED').sort())
@@ -695,6 +697,55 @@ function yidaFixture(t, appEnvText = 'DATABASE_URL=postgres://file-says@db.inval
   const record = backup => JSON.parse(fs.readFileSync(path.join(backup, 'app-env', 'app-env.json'), 'utf8'))
   return { ...ctx, go, appEnv, record, restarts, original, running: () => running, setRunning: value => { running = value } }
 }
+
+test('R89 default, explicit off, explicit on and rollback share a single original backup', async t => {
+  const ctx = yidaFixture(t)
+  const original = ctx.appEnv()
+  const bundle = path.join(path.dirname(ctx.root), 'R89-YiDa')
+  buildWindowsCompanion(path.join(ctx.bundle, 'payload'), bundle, 'b'.repeat(40), [])
+  const script = path.join(bundle, 'metasheet-r88-test-package.mjs')
+  const installer = await import(pathToFileURL(script))
+  assert.equal(installer.verifyPackage(bundle).verified, true)
+  const envFile = ctx.original.METASHEET_ONPREM_ENV_FILE
+  const run = (mode, options = {}) => installer.applyPackage({
+    mode, root: ctx.root, bundle, envFile,
+    pm2: () => JSON.stringify([ctx.instance({ appEnv: ctx.running() })]),
+    prepareRestart: () => async ({ env } = {}) => {
+      ctx.restarts.push(env)
+      ctx.setRunning({ ...ctx.running(), ...env })
+    },
+    ...options,
+  })
+  await assert.rejects(run('install', { envFile: undefined }), /absolute --env-file/)
+  const check = await run('check')
+  assert.deepEqual(check.yidaPush, (await run('install', { dryRun: true, yidaPush: true })).yidaPush)
+  assert.equal(check.yidaPush.enabled, true)
+  assert.equal(ctx.appEnv(), original)
+  const first = await run('install')
+  assert.deepEqual(ctx.running(), { ...ctx.original, ...allTrue })
+  const enabled = ctx.appEnv()
+  const offPlan = await run('check', { noYidaPush: true })
+  assert.equal(offPlan.yidaPush.enabled, false)
+  assert.deepEqual(offPlan.yidaPush.alreadyFalse, [])
+  await run('install', { noYidaPush: true })
+  for (const key of YIDA_PUSH_FLAGS) {
+    assert.equal(parseEnvText(ctx.appEnv())[key], 'false')
+    assert.equal(ctx.running()[key], 'false')
+  }
+  await run('install', { yidaPush: true })
+  assert.equal(ctx.appEnv(), enabled)
+  assert.equal(fs.readFileSync(path.join(first.backup, 'app-env/app.env'), 'utf8'), original)
+  await run('rollback', { dryRun: true })
+  assert.equal(ctx.appEnv(), enabled)
+  await run('rollback')
+  assert.equal(ctx.appEnv(), original)
+  for (const key of YIDA_PUSH_FLAGS) assert.equal(ctx.running()[key], 'false')
+  for (const args of [['install', '--enable-yida-push', '--no-yida-push'], ['rollback', '--no-yida-push']]) {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /at most one|check and install only/)
+  }
+})
 
 test('install --enable-yida-push changes only the seven keys in the running backend; rollback puts them back', async t => {
   const ctx = yidaFixture(t)

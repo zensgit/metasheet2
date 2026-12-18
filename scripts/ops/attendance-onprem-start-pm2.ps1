@@ -6,7 +6,13 @@ param(
   [string]$ExpectedEnvHash = '',
   [switch]$VerifyUpgradeConfig,
   [switch]$ReadUpgradeBackendPid,
-  [switch]$VerifyStartedConfig
+  [switch]$VerifyStartedConfig,
+  [ValidateSet('new', 'upgrade', 'rollback')]
+  [string]$YidaActivation,
+  [switch]$RestoreYidaDefaults,
+  [int]$ExpectedBackendPid,
+  [string]$RollbackYidaPush,
+  [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -442,9 +448,16 @@ function Get-VerifiedPm2Target {
 }
 
 function Assert-Pm2UpgradeConfiguration {
-  param([switch]$RequireOnline)
+  param([switch]$RequireOnline, [switch]$BeforeActivation)
 
   $app = Get-VerifiedPm2Target
+  if ($BeforeActivation -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
+    throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before PM2 activation'
+  }
+  if ($BeforeActivation -and $YidaActivation -eq 'new') {
+    if ($null -ne $app) { throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 app already exists for a fresh installation' }
+    return
+  }
   if (!$RequireOnline -and !$ReadUpgradeBackendPid -and !(Test-Path -LiteralPath $expectedScriptPath -PathType Leaf)) {
     if ($null -ne $app) { throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 app already exists for a fresh installation' }
     return
@@ -453,7 +466,12 @@ function Assert-Pm2UpgradeConfiguration {
     throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: expected one online backend bound to the install root'
   }
 
+  if ($BeforeActivation -and $ExpectedBackendPid -and $app.pid -ne $ExpectedBackendPid) {
+    throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend changed since the selected configuration was verified'
+  }
   foreach ($key in $UpgradeConfigKeys) {
+    # Only the seven approved values can differ between preflight and activation.
+    if ($BeforeActivation -and $YidaSwitchKeys -contains $key) { continue }
     $fileValue = [Environment]::GetEnvironmentVariable($key, 'Process')
     $properties = @($app.pm2_env.PSObject.Properties[$key])
     if ($null -ne $app.pm2_env.env) { $properties += $app.pm2_env.env.PSObject.Properties[$key] }
@@ -477,6 +495,7 @@ function Assert-Pm2UpgradeConfiguration {
       ($bound -ine $envFile -or ($null -ne $top -and $top -ine $envFile))) {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
   }
+  if ($BeforeActivation) { return $app }
   Write-Host '[attendance-onprem-start-pm2] verified database configuration and seven YiDa settings against PM2'
   if ($ReadUpgradeBackendPid) {
     $backendPid = 0
@@ -487,6 +506,26 @@ function Assert-Pm2UpgradeConfiguration {
   }
 }
 
+if ($DryRun -and !$RollbackYidaPush) { throw '-DryRun requires -RollbackYidaPush' }
+if ($RollbackYidaPush) {
+  if (!$envFile -or $VerifyUpgradeConfig -or $ReadUpgradeBackendPid) {
+    throw 'YiDa rollback requires the original -EnvFile and a separate invocation'
+  }
+  $ExpectedEnvHash = (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash
+  # Require the running instance to confirm the exact selected file before restoring.
+  $ExpectedBackendPid = & $PSCommandPath -RootDir $resolvedRoot -EnvFile $envFile -ExpectedEnvHash $ExpectedEnvHash -Pm2AppName $Pm2AppName -VerifyUpgradeConfig -VerifyStartedConfig -ReadUpgradeBackendPid
+  $mode = if ($DryRun) { 'preview' } else { 'rollback' }
+  $receipt = node (Join-Path $PSScriptRoot 'multitable-onprem-yida.mjs') $mode $resolvedRoot $envFile $ExpectedEnvHash $RollbackYidaPush
+  if ($LASTEXITCODE -ne 0) { throw 'PACKAGE_YIDA_ROLLBACK_FAILED' }
+  if ($DryRun) {
+    Write-Host 'YiDa rollback checked; no files or processes changed'
+    return
+  }
+  $ExpectedEnvHash = ($receipt | ConvertFrom-Json).hash
+  $YidaActivation = 'rollback'
+  $RestoreYidaDefaults = $true
+  $VerifyStartedConfig = $true
+}
 if (!$envFile) { $envFile = Resolve-AppEnvFile -BaseDir $resolvedRoot }
 if ($ExpectedEnvHash -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
   throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before PM2 configuration was read'
@@ -524,8 +563,15 @@ if ($VerifyUpgradeConfig) {
   # Before the first dependency install, PM2 itself may not be available.
   if (!$ReadUpgradeBackendPid -and !(Test-Path -LiteralPath $expectedScriptPath -PathType Leaf) -and
       !(Get-Command -Name $pm2Command -ErrorAction SilentlyContinue)) { return }
-  Assert-Pm2UpgradeConfiguration
+  Assert-Pm2UpgradeConfiguration -RequireOnline:$VerifyStartedConfig
   return
+}
+# PM2 merges --update-env. A key missing before install must become
+# effectively off again, even when PM2 retained the installed value.
+if ($RestoreYidaDefaults) {
+  foreach ($key in $YidaSwitchKeys) {
+    if (!$envFileKeys.ContainsKey($key)) { Set-Item -LiteralPath "Env:$key" -Value 'false' }
+  }
 }
 # Override inherited/configured values only after resolving the actual startup file.
 $env:METASHEET_ONPREM_ENV_FILE = (Resolve-Path -LiteralPath $envFile).ProviderPath
@@ -539,7 +585,9 @@ $pm2Command = Resolve-Pm2Command -BaseDir $resolvedRoot
 $expectedScriptPath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js'
 # Check the binding again before any verified restart or deletion. Ordinary
 # startup retains its recovery path for stale or uninspectable definitions.
-$existingApp = if ($VerifyStartedConfig) {
+$existingApp = if ($YidaActivation) {
+  Assert-Pm2UpgradeConfiguration -BeforeActivation -RequireOnline:($YidaActivation -eq 'rollback')
+} elseif ($VerifyStartedConfig) {
   Get-VerifiedPm2Target
 } else {
   Get-Pm2AppProcess -Pm2Command $pm2Command -AppName $Pm2AppName

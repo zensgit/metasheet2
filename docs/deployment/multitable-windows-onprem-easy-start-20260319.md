@@ -38,6 +38,13 @@ For a fresh install, check that the selected PM2 home has no existing
 If verification reports a conflicting app, check the PM2 home and installation
 directory before retrying. Leave the other installation running.
 
+R89 and later enable the seven YiDa switches on every Windows install and
+upgrade. Add `-NoYidaPush` to both PS1 commands below to set all seven to
+`false`. Planning only reports the choice. Apply backs up the selected file
+before changing it and prints the rollback ID. Installation does not send
+forms. Approval and sending are separate actions. See [Windows verification
+and rollback](R89-Windows.zh-CN.md).
+
 From the release directory set `$boot` and `$zip` to the matching PS1 sidecar
 and original ZIP, `$root` to the target, `$envFile` to the selected configuration,
 `$port` to its local backend port, and `$plan` to a new file outside the target.

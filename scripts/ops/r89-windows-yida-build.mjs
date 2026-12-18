@@ -24,6 +24,7 @@ export function buildWindowsCompanion(source, out, frozenCommit, migrations) {
   const profile = [
     'export const FROZEN_COMMIT = ' + JSON.stringify(frozenCommit),
     'const allowYidaPush = true',
+    'const defaultYidaPush = true',
     'export const MIGRATIONS_NOT_RUN = ' + JSON.stringify(migrations, null, 2),
     '',
   ].join('\n')
