@@ -150,6 +150,7 @@ paths:
       description: |
         Requires a live organization-bound session and learning management authority.
         A delegated manager needs tracking access and scope over every learner.
+        Versions with exams also require assessment to be enabled and grade management authority.
         A page may be empty while nextCursor points to more assignments.
       security: [ { bearerAuth: [] } ]
       parameters:
@@ -181,6 +182,7 @@ paths:
         Exports one row for every learner in the selected assignment. Results reflect
         current attainment for the assigned course version. Repeating the same export
         preserves the sheet and row identities. The caller must confirm the roster count.
+        Versions with exams also require assessment to be enabled and grade management authority.
       security: [ { bearerAuth: [] } ]
       parameters:
         - name: assignmentId
@@ -228,6 +230,7 @@ paths:
       description: |
         Returns saved native rows after checking the caller's current authority
         over the assignment and every stored learner.
+        Versions with exams also require assessment to be enabled and grade management authority.
       security: [ { bearerAuth: [] } ]
       parameters:
         - name: sheetId

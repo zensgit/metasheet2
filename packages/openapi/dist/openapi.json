@@ -39576,7 +39576,7 @@
       "get": {
         "operationId": "listElearningAssignmentResultCohorts",
         "summary": "List learning assignments whose complete roster the caller may export",
-        "description": "Requires a live organization-bound session and learning management authority.\nA delegated manager needs tracking access and scope over every learner.\nA page may be empty while nextCursor points to more assignments.\n",
+        "description": "Requires a live organization-bound session and learning management authority.\nA delegated manager needs tracking access and scope over every learner.\nVersions with exams also require assessment to be enabled and grade management authority.\nA page may be empty while nextCursor points to more assignments.\n",
         "security": [
           {
             "bearerAuth": []
@@ -39633,7 +39633,7 @@
       "post": {
         "operationId": "exportElearningAssignmentResults",
         "summary": "Create or refresh the caller's private learning results sheet",
-        "description": "Exports one row for every learner in the selected assignment. Results reflect\ncurrent attainment for the assigned course version. Repeating the same export\npreserves the sheet and row identities. The caller must confirm the roster count.\n",
+        "description": "Exports one row for every learner in the selected assignment. Results reflect\ncurrent attainment for the assigned course version. Repeating the same export\npreserves the sheet and row identities. The caller must confirm the roster count.\nVersions with exams also require assessment to be enabled and grade management authority.\n",
         "security": [
           {
             "bearerAuth": []
@@ -39727,7 +39727,7 @@
       "get": {
         "operationId": "getElearningAssignmentResultAnalysis",
         "summary": "Read the caller's private learning results sheet",
-        "description": "Returns saved native rows after checking the caller's current authority\nover the assignment and every stored learner.\n",
+        "description": "Returns saved native rows after checking the caller's current authority\nover the assignment and every stored learner.\nVersions with exams also require assessment to be enabled and grade management authority.\n",
         "security": [
           {
             "bearerAuth": []

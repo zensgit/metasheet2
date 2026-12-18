@@ -11,6 +11,7 @@ export interface ElearningAssignmentResultContext {
   orgId: string
   actorId: string
   isGlobalAdmin: boolean
+  canExportExamResults: boolean
   assignmentId: string
 }
 
@@ -61,6 +62,16 @@ export async function authorizeElearningAssignmentResultsInTransaction(
   await lockElearningAdminAuthorization(tx, access)
   await authorizeElearningObjectAction(tx, access)
   await assertElearningUsersWithinAdminScope(tx, { ...input, userIds: target.userIds })
+  if (!input.canExportExamResults) {
+    // Check the pinned version even before the first submission, including when reopening a snapshot.
+    const { rows } = await tx.query(
+      `SELECT 1 FROM elearning_assignments a
+         JOIN elearning_course_version_items i ON i.org_id = a.org_id AND i.course_version_id = a.course_version_id
+        WHERE a.org_id = $1 AND a.id = $2 AND i.item_type = 'exam' LIMIT 1`,
+      [input.orgId, input.assignmentId],
+    )
+    if (rows.length) throw new ElearningAdminAccessError('forbidden')
+  }
   const roster = new Set(target.userIds)
   if (storedUserIds.some((userId) => !roster.has(userId))) {
     throw new ElearningAdminAccessError('forbidden')

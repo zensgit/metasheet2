@@ -176,7 +176,7 @@ describe('user access site ledger', () => {
     const route = fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/routes/elearning-assignment-results.ts'), 'utf8')
     expect(runtime).toContain("import { userAccessTransaction } from '../auth/user-access-transaction'")
     expect(runtime).toContain('createElearningAssignmentResultsRouter({ db: { transaction: userAccessTransaction }, env })')
-    expect(route).toContain('return operation(tx, await readActor(tx, req), req)')
+    expect(route).toContain('return operation(tx, await readActor(tx, req, env), req)')
     const declaration = route.indexOf('await declareUserAccess(tx, { shared: [actorId] })')
     expect(declaration).toBeGreaterThan(-1)
     expect(route.indexOf('FOR SHARE OF account, membership, session')).toBeGreaterThan(declaration)

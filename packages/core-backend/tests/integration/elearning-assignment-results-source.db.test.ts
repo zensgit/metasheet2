@@ -115,7 +115,7 @@ async function assignment(courseVersionId: string, users: string[], org = orgId)
 }
 
 function context(assignmentId: string, global = true): ElearningAssignmentResultContext {
-  return { orgId, actorId: manager, assignmentId, isGlobalAdmin: global }
+  return { orgId, actorId: manager, assignmentId, isGlobalAdmin: global, canExportExamResults: true }
 }
 
 type Course = Awaited<ReturnType<typeof assessment>>
@@ -321,7 +321,7 @@ describe('assignment result source against live Postgres migrations', () => {
     )
     const childId = child.rows[0]!.assignment_id
     await expect(auth(childId)).rejects.toMatchObject({ code: 'forbidden' })
-    const selector = { orgId, actorId: manager, isGlobalAdmin: false }
+    const selector = { orgId, actorId: manager, isGlobalAdmin: false, canExportExamResults: true }
     let page = await listExportableAssignmentCohortsInTransaction(tx, { ...selector, limit: 1 })
     const seen = [...page.cohorts]
     const cursors = new Set<string>()

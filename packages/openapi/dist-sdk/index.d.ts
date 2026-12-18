@@ -10447,6 +10447,7 @@ export interface paths {
          * List learning assignments whose complete roster the caller may export
          * @description Requires a live organization-bound session and learning management authority.
          *     A delegated manager needs tracking access and scope over every learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
          *     A page may be empty while nextCursor points to more assignments.
          */
         get: operations["listElearningAssignmentResultCohorts"];
@@ -10472,6 +10473,7 @@ export interface paths {
          * @description Exports one row for every learner in the selected assignment. Results reflect
          *     current attainment for the assigned course version. Repeating the same export
          *     preserves the sheet and row identities. The caller must confirm the roster count.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
          */
         post: operations["exportElearningAssignmentResults"];
         delete?: never;
@@ -10491,6 +10493,7 @@ export interface paths {
          * Read the caller's private learning results sheet
          * @description Returns saved native rows after checking the caller's current authority
          *     over the assignment and every stored learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
          */
         get: operations["getElearningAssignmentResultAnalysis"];
         put?: never;

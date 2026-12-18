@@ -3,6 +3,7 @@ import { authService } from '../auth/AuthService'
 import { classifyVerifiedSessionPayload } from '../auth/strict-dingtalk-entry'
 import { declareUserAccess } from '../auth/user-access-lock'
 import { isElearningAssignmentResultsExportEnabled } from '../elearning/assignment-results-export-flag'
+import { isElearningAssessmentSurfaceEnabled } from '../elearning/feature-flags'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { isAssignmentResultsSheetId } from '../multitable/elearning-assignment-results-identity'
 import { strictGuardLookups } from '../rbac/strict-guard-lookups'
@@ -54,7 +55,7 @@ function parseJson(req: Request, res: Response, next: NextFunction): void {
   })
 }
 
-async function readActor(tx: AssignmentResultTransaction, req: Request): Promise<Actor> {
+async function readActor(tx: AssignmentResultTransaction, req: Request, env: NodeJS.ProcessEnv): Promise<Actor> {
   const actorId = req.user?.id
   const orgId = req.authenticatedTenantId
   const header = req.headers.authorization
@@ -90,7 +91,7 @@ async function readActor(tx: AssignmentResultTransaction, req: Request): Promise
   if (!isGlobalAdmin && !await lookups.hasPermission(actorId, 'elearning:write')) {
     throw new ExportRequestError(403, 'forbidden')
   }
-  return { orgId, actorId, isGlobalAdmin }
+  return { orgId, actorId, isGlobalAdmin, canExportExamResults: isGlobalAdmin && isElearningAssessmentSurfaceEnabled(env) }
 }
 
 function sendError(res: Response, error: unknown): void {
@@ -122,7 +123,7 @@ export function createElearningAssignmentResultsRouter(
     try {
       const result = await db.transaction(async tx => {
         await tx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-        return operation(tx, await readActor(tx, req), req)
+        return operation(tx, await readActor(tx, req, env), req)
       })
       res.status(200).json(result)
     } catch (error) {

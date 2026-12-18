@@ -28476,6 +28476,9 @@ paths:
 
         A delegated manager needs tracking access and scope over every learner.
 
+        Versions with exams also require assessment to be enabled and grade
+        management authority.
+
         A page may be empty while nextCursor points to more assignments.
       security:
         - bearerAuth: []
@@ -28520,6 +28523,9 @@ paths:
 
         preserves the sheet and row identities. The caller must confirm the
         roster count.
+
+        Versions with exams also require assessment to be enabled and grade
+        management authority.
       security:
         - bearerAuth: []
       parameters:
@@ -28581,9 +28587,13 @@ paths:
     get:
       operationId: getElearningAssignmentResultAnalysis
       summary: Read the caller's private learning results sheet
-      description: |
+      description: >
         Returns saved native rows after checking the caller's current authority
+
         over the assignment and every stored learner.
+
+        Versions with exams also require assessment to be enabled and grade
+        management authority.
       security:
         - bearerAuth: []
       parameters:

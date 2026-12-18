@@ -9,6 +9,7 @@ import {
   replaceElearningAdminScopes, replaceElearningObjectAcl, type ElearningAdminAccessDb,
 } from '../../src/services/elearning-admin-access'
 import { publishElearningContentCourse } from '../../src/services/elearning-content-course-publish'
+import { publishElearningCourse } from '../../src/services/elearning-course-publish'
 import { storeElearningContentRevision } from '../../src/services/elearning-content-revision-postgres'
 import { recordElearningOpenCompletion } from '../../src/services/elearning-open-completion-postgres'
 import type { readAssignmentResultsAnalysis } from '../../src/services/elearning-assignment-results-analysis'
@@ -33,6 +34,7 @@ const env = {
   ELEARNING_ENABLED: 'true',
   ELEARNING_CONTENT_ENABLED: 'true',
   ELEARNING_ASSIGNMENT_ENABLED: 'true',
+  ELEARNING_ASSESSMENT_ENABLED: 'true',
   ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED: 'true',
   MULTITABLE_BUSINESS_TIMEZONE: 'America/Chicago',
 }
@@ -281,6 +283,45 @@ describe('assignment result HTTP with ordinary JWT sessions and native PG record
     expect(await open(tokens.get(learningAdmin)!, saved.sheetId, 403)).toEqual({ error: 'forbidden' })
     await client.query("UPDATE user_sessions SET expires_at=clock_timestamp()-interval '1 minute' WHERE user_id=$1", [admin])
     expect(await open(tokens.get(admin)!, sheetId, 401)).toEqual({ error: 'unauthenticated' })
+  })
+
+  it('requires grade management for exam rosters even before an attempt and rechecks saved bookmarks', async () => {
+    const mediaId = randomUUID()
+    await client.query(
+      `INSERT INTO elearning_media(id,org_id,storage_key,mime_type,magic_mime_type,size_bytes,sha256,duration_ms,status,created_by)
+       VALUES ($1,$2,$3,'video/mp4','video/mp4',1024,$4,60000,'ready',$5)`,
+      [mediaId, org, randomUUID(), 'b'.repeat(64), admin],
+    )
+    const exam = await publishElearningCourse(db, {
+      orgId: org, actorId: admin, requestId: randomUUID(), title: 'Exam roster', mediaId,
+      passScore: 6, maxAttempts: 1, questions: [{
+        questionType: 'single_choice', prompt: 'Pick one',
+        options: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }], correctOptionIds: ['a'], points: 10,
+      }],
+    })
+    assignmentId = randomUUID()
+    await client.query(
+      `INSERT INTO elearning_assignments(id,org_id,course_version_id,assigned_by,source_key,request_hash,request_hash_version)
+       VALUES($1,$2,$3,$4,$5,$6,1)`, [assignmentId, org, exam.courseVersionId, admin, randomUUID(), 'e'.repeat(64)],
+    )
+    await client.query(
+      `INSERT INTO elearning_assignment_members(org_id,assignment_id,course_version_id,user_id,source,assigned_at)
+       VALUES ($1,$2,$3,$4,'manual',$5)`, [org, assignmentId, exam.courseVersionId, a, assignedAt],
+    )
+    await replaceElearningObjectAcl(db, { orgId: org, actorId: admin, isGlobalAdmin: true, object: { courseId: exam.courseId },
+      granteeUserId: manager, actions: ['track'], reason: 'fixture' })
+    expect((await list(manager)).cohorts).toEqual([])
+    expect(await post(manager, 1, 403)).toEqual({ error: 'forbidden' })
+    const { sheetId } = await post(learningAdmin, 1)
+    expect((await open(tokens.get(learningAdmin)!, sheetId)).total).toBe(1)
+    env.ELEARNING_ASSESSMENT_ENABLED = 'TRUE'
+    try {
+      expect((await list(learningAdmin)).cohorts.map(row => row.courseVersionId)).toEqual([course.courseVersionId])
+      expect(await post(learningAdmin, 1, 403)).toEqual({ error: 'forbidden' })
+      expect(await open(tokens.get(learningAdmin)!, sheetId, 403)).toEqual({ error: 'forbidden' })
+    } finally {
+      env.ELEARNING_ASSESSMENT_ENABLED = 'true'
+    }
   })
 
   it('denies a partial manager, admits the complete team, and revokes the saved sheet with the scope', async () => {
