@@ -223,7 +223,8 @@
 // Both clear the rendered state synchronously on transition so the departing principal's list never
 // lingers for the width of the new read.
 //
-// The list refreshes on a count signal and after a reconnect. It has no pending selection to erase.
+// The list refreshes on a count signal and after a reconnect. Final complete task reads retire absent
+// or ineligible pre-submit quick actions; partial reads preserve them.
 // Permission or account changes invalidate the list and the socket subscription.
 // Block pushes until the auth funnel has finished writing the new session.
 //
@@ -371,7 +372,7 @@ function hasSession(): boolean {
 const { isZh } = useLocale()
 const auth = useAuth()
 const features = useFeatureFlags()
-const { activeId, confirmId, notice, complete, reset } = useQuickTask(refresh)
+const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(refresh)
 let listSession = readAuthSessionSignature()
 
 function canFinish(item: RenderableItem): boolean {
@@ -517,6 +518,14 @@ function isQuickApprovalEligible(item: RenderableItem): boolean {
     && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
 }
 
+function retireIneligibleQuickTask(): void {
+  retireUnlessEligible(id => {
+    const taskGroup = groups.value.find(group => group.source === 'task')
+    if (!taskGroup || taskGroup.status !== 'ok') return false
+    return taskGroup.items.some(item => item.id === id && canFinish(item))
+  })
+}
+
 function retireIneligibleQuickApproval(): void {
   decision.value?.retireUnlessEligible(id => {
     const approvalGroup = groups.value.find(group => group.source === 'approval')
@@ -568,6 +577,8 @@ async function refresh(): Promise<void> {
       applyResult(result)
     }
     if (!filters.value.includes(source.value)) chooseSource('all')
+    // Only the final unfiltered list can establish that a later-page task has disappeared.
+    if (!incomplete.value) retireIneligibleQuickTask()
     page.value = Math.min(restore?.page ?? page.value, totalPages.value)
     loading.value = false
     if (restore && countFor(source.value) !== null) {

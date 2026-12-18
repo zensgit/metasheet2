@@ -1253,6 +1253,122 @@ describe('todo center view', () => {
       expect(groupOf(root, 'task')).toBeNull()
     })
 
+    it.each(['absent', 'no longer actionable'])('retires the confirmation when the task is %s after reconnect', async state => {
+      vi.useFakeTimers()
+      quick.get.mockResolvedValue({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(confirm(root)).not.toBeNull()
+
+      const items = state === 'absent' ? [] : [{ ...item, actionable: false }]
+      getTodoItemsSpy.mockResolvedValueOnce({ items, sources: { task: 'ok' } })
+        .mockResolvedValueOnce(list)
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(root.querySelectorAll('a[href="/tasks/tsk_1"]')).toHaveLength(items.length)
+      expect(confirm(root)).toBeNull()
+
+      capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+      await flushUi(10)
+      expect(confirm(root)).toBeNull()
+      expect(button(root)).not.toBeNull()
+
+      button(root).click()
+      await flushUi(10)
+      expect(quick.get).toHaveBeenCalledTimes(2)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(confirm(root)).not.toBeNull()
+    })
+
+    it('retires a late pre-submit detail read when a complete reconnect read omits the row', async () => {
+      vi.useFakeTimers()
+      let finish!: (value: unknown) => void
+      quick.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const root = await mountView()
+      button(root).click()
+      await flushUi()
+      expect(quick.get).toHaveBeenCalledTimes(1)
+
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { task: 'ok' } })
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(button(root)).toBeNull()
+
+      // Reassignment can restore exactly the same ID and version before the old GET returns.
+      getTodoItemsSpy.mockResolvedValueOnce(list)
+      capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+      await flushUi(10)
+      finish({ kind: 'ok', task: detail })
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(notice(root)).toBeNull()
+      expect(button(root).disabled).toBe(false)
+      expect(confirm(root)).toBeNull()
+    })
+
+    it.each(['loaded', 'interrupted'])('keeps a hidden confirmation during pagination when the next page is %s', async state => {
+      vi.useFakeTimers()
+      quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(confirm(root)).not.toBeNull()
+      await search(root, 'Review 2')
+
+      const tasks = Array.from({ length: 101 }, (_, index) => index === 100 ? item : {
+        ...item,
+        id: `tsk_${index + 2}`,
+        title: `Review ${index + 2}`,
+        href: `/tasks/tsk_${index + 2}`,
+      })
+      let finish!: (value: unknown) => void
+      getTodoItemsSpy.mockResolvedValueOnce({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+      getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(getTaskPageSpy).toHaveBeenCalledWith(99)
+
+      finish({ items: state === 'loaded' ? tasks.slice(99) : [], total: 101 })
+      await flushUi(12)
+      if (state === 'interrupted') {
+        expect(root.querySelector('[data-testid="todo-more-failed"]')).not.toBeNull()
+        capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+        await flushUi(10)
+      }
+      await search(root, '')
+      if (state === 'loaded') root.querySelector<HTMLElement>('[data-testid="todo-next"]')!.click()
+      await flushUi()
+      expect(confirm(root)).not.toBeNull()
+      expect(quick.post).not.toHaveBeenCalled()
+    })
+
+    it('keeps an already-sent POST alive through an empty authoritative refresh and shows its result', async () => {
+      vi.useFakeTimers()
+      let release!: (value: unknown) => void
+      quick.post.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+
+      const empty = { items: [], sources: { task: 'ok' } }
+      getTodoItemsSpy.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty)
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(notice(root)).toBeNull()
+
+      release({ kind: 'ok', done: false })
+      await flushUi(12)
+      expect(quick.notify).toHaveBeenCalledTimes(1)
+      expect(notice(root)?.textContent).toContain('已完成')
+      expect(quick.post).toHaveBeenCalledTimes(1)
+    })
+
     it('keeps details separate and reloads personal pending even if the team is not done', async () => {
       const root = await mountView()
       expect(button(root).closest('a')).toBeNull()
