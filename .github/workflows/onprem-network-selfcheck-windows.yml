@@ -1,0 +1,76 @@
+name: On-prem network self-check (Windows)
+
+# #6868: the on-prem network/gateway self-check must run on Windows PowerShell 5.1 — that is the
+# shell a customer terminal has, and it is where HttpClient assembly loading and header-shape
+# quirks differ from pwsh 7. The shared node:test suite
+# (scripts/ops/__tests__/multitable-onprem-network-selfcheck.test.mjs) runs its three shell
+# runners (bash, pwsh 7, Windows PowerShell 5.1); on the ubuntu lane in plugin-tests.yml the 5.1
+# leg SKIPs, so this windows-latest lane exists to execute it for real. TARGETED + PATH-FILTERED
+# on purpose (same policy as windows-pm2-startup.yml): Windows runners cost more minutes, so it
+# triggers only when the self-check, its fixture, its test, or this workflow changes.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'scripts/ops/multitable-onprem-network-selfcheck.sh'
+      - 'scripts/ops/multitable-onprem-network-selfcheck.ps1'
+      - 'scripts/ops/fixtures/multitable-onprem-network-selfcheck/**'
+      - 'scripts/ops/__tests__/multitable-onprem-network-selfcheck.test.mjs'
+      - '.github/workflows/onprem-network-selfcheck-windows.yml'
+  push:
+    branches: [main, develop]
+    paths:
+      - 'scripts/ops/multitable-onprem-network-selfcheck.sh'
+      - 'scripts/ops/multitable-onprem-network-selfcheck.ps1'
+      - 'scripts/ops/fixtures/multitable-onprem-network-selfcheck/**'
+      - 'scripts/ops/__tests__/multitable-onprem-network-selfcheck.test.mjs'
+      - '.github/workflows/onprem-network-selfcheck-windows.yml'
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  network-selfcheck:
+    name: Network self-check (bash + pwsh 7 + Windows PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      # Fail loudly when the legacy shells are missing: a green run must mean the 5.1 leg ran,
+      # not that it quietly degraded into a skip.
+      - name: Confirm bash and Windows PowerShell 5.1 are on PATH
+        shell: pwsh
+        run: |
+          bash --version | Select-Object -First 1
+          $powershell51 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          if (-not (Test-Path $powershell51)) { throw 'Windows PowerShell 5.1 not found at the expected location' }
+          & $powershell51 -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run the self-check test suite (all three shells)
+        shell: pwsh
+        run: |
+          $tap = @(node --test --test-reporter=tap scripts/ops/__tests__/multitable-onprem-network-selfcheck.test.mjs)
+          $testCode = $LASTEXITCODE
+          $tap
+          if ($testCode -ne 0) { exit $testCode }
+          if ($tap -notcontains '# tests 60' -or $tap -notcontains '# skipped 0') {
+            throw 'the network self-check suite must run all 60 subtests on windows-latest with none skipped'
+          }
+

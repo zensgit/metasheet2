@@ -45,7 +45,7 @@ function json(data: unknown) {
 // people sheet below. The differently-spelled-base case is kept as a resolver-agnostic regression
 // guard on the composable (the URL slug is caller data; nothing in this file may assume the server
 // hands the active triple back unchanged).
-function makeClient(opts: { contextBaseId: string; sheetId: string; viewIds: string[] }) {
+function makeClient(opts: { contextBaseId: string; sheetId: string; viewIds: string[]; businessAssistantFollowUpViewId?: string }) {
   const counters = { context: 0, fields: 0 }
   const fetchFn = vi.fn(async (input: string) => {
     if (input.startsWith('/api/multitable/context')) {
@@ -70,6 +70,7 @@ function makeClient(opts: { contextBaseId: string; sheetId: string; viewIds: str
         fieldPermissions: {},
         viewPermissions: {},
         personalOverrideViewIds: [],
+        businessAssistantFollowUpViewId: opts.businessAssistantFollowUpViewId,
       })
     }
     if (input.startsWith('/api/multitable/fields')) {
@@ -129,6 +130,18 @@ function makeRaceClient() {
 describe('#5750 external context sync converges on identical host re-sends', () => {
   beforeEach(() => {
     useLocale().setLocale('en')
+  })
+
+  it('clears the authorized follow-up view marker when refreshed context stops providing it', async () => {
+    const opts = { contextBaseId: 'base_ops', sheetId: 'sheet_follow_up', viewIds: ['view_grid'], businessAssistantFollowUpViewId: 'view_grid' as string | undefined }
+    const { client } = makeClient(opts)
+    const wb = useMultitableWorkbench({ client })
+    expect(await wb.loadSheetMeta('sheet_follow_up')).toBe(true)
+    expect(wb.businessAssistantFollowUpViewId.value).toBe('view_grid')
+
+    opts.businessAssistantFollowUpViewId = undefined
+    expect(await wb.loadSheetMeta('sheet_follow_up')).toBe(true)
+    expect(wb.businessAssistantFollowUpViewId.value).toBeNull()
   })
 
   it('converges when the requested base id equals the context base id and the view exists', async () => {
@@ -331,6 +344,30 @@ describe('#5750 external context sync converges on identical host re-sends', () 
     // ...and from there it converges again.
     expect(await wb.syncExternalContext({ baseId: 'base_ops', sheetId: 'sheet_orders', viewId: 'view_grid' })).toBe(true)
     expect(counters.context).toBe(contextBefore + 1)
+  })
+
+  it('does not apply a base open whose fields arrive after its session changed', async () => {
+    const { client, releaseFields } = makeRaceClient()
+    let account = 'a'
+    const wb = useMultitableWorkbench({
+      client,
+      captureSession: () => {
+        const startedAs = account
+        return () => account === startedAs
+      },
+    })
+    const target = { baseId: 'base_ops', sheetId: 'sheet_orders', viewId: 'view_grid' }
+    const oldOpen = wb.syncExternalContext(target)
+    await vi.waitFor(() => expect(releaseFields.pending()).toBe(true))
+    account = 'b'
+    releaseFields.flush()
+
+    expect(await oldOpen).toBe(false)
+    expect(wb.activeBaseId.value).toBe('')
+    expect(wb.activeSheetId.value).toBe('')
+    expect(wb.fields.value).toEqual([])
+    expect(await wb.syncExternalContext(target)).toBe(true)
+    expect(wb.activeSheetId.value).toBe('sheet_orders')
   })
 
   it('does not memoize a state a second overlapping sync produced', async () => {

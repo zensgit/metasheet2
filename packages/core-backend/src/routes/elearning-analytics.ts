@@ -15,6 +15,7 @@ import {
   getElearningAnalyticsExport,
   type ElearningAnalyticsExportDb,
 } from '../services/elearning-analytics-export'
+import { isElearningAnalyticsExportStorageAvailable } from '../services/elearning-analytics-export-storage'
 import {
   ElearningDepartmentStatsError,
   getElearningDepartmentStats,
@@ -26,12 +27,28 @@ import {
   getElearningDepartmentStatsDaily,
   type ElearningStatsDailyReadDb,
 } from '../services/elearning-stats-daily-read'
+import {
+  ElearningStatsMultitableProjectionError,
+  type projectElearningStatsToMultitable,
+} from '../services/elearning-stats-multitable-projection'
+import { syncElearningDailyReport } from '../services/elearning-stats-multitable-sync'
 
 const QUERY_KEYS = new Set(['periodStart', 'periodEnd'])
 const EXPORT_BODY_KEYS = new Set(['requestId', 'departmentId', 'periodStart', 'periodEnd'])
-const jsonParser = json({ limit: 16 * 1024 })
+const jsonParser = json({
+  limit: 16 * 1024,
+  verify: (_req, _res, bytes) => {
+    // Express otherwise treats an absent JSON payload as the explicit empty object.
+    if (!bytes.length) throw new Error('invalid_input')
+  },
+})
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/**
+ * Answered before an export task is created when this deployment has no export
+ * storage, so the request never turns into a task that can only fail.
+ */
+export const ANALYTICS_EXPORT_STORAGE_UNAVAILABLE = 'ANALYTICS_EXPORT_STORAGE_UNAVAILABLE' as const
 
 export interface ElearningAnalyticsRouteDeps {
   db: ElearningDepartmentStatsDb & ElearningStatsDailyReadDb & ElearningAnalyticsExportDb
@@ -41,10 +58,13 @@ export interface ElearningAnalyticsRouteDeps {
   orgId(req: Request): string | null
   isGlobalAdmin(req: Request): boolean
   getElearningDepartmentStats?: typeof getElearningDepartmentStats
+  projectElearningStatsToMultitable?: typeof projectElearningStatsToMultitable
   getElearningDepartmentStatsDaily?: typeof getElearningDepartmentStatsDaily
   createElearningAnalyticsExport?: typeof createElearningAnalyticsExport
   getElearningAnalyticsExport?: typeof getElearningAnalyticsExport
   downloadElearningAnalyticsExport?: typeof downloadElearningAnalyticsExport
+  /** Test seam; defaults to the same predicate the export storage factory uses. */
+  isAnalyticsExportStorageAvailable?: () => boolean
 }
 
 function queryText(value: unknown): string | null {
@@ -110,6 +130,7 @@ function sendError(res: Response, error: unknown): void {
   if (
     !(error instanceof ElearningDepartmentStatsError)
     && !(error instanceof ElearningStatsDailyReadError)
+    && !(error instanceof ElearningStatsMultitableProjectionError)
     && !(error instanceof ElearningAnalyticsExportError)
   ) {
     res.status(500).json({ error: 'internal_error' })
@@ -141,6 +162,10 @@ export function createElearningAnalyticsRouter(
   const readExport = deps.getElearningAnalyticsExport ?? getElearningAnalyticsExport
   const downloadExport = deps.downloadElearningAnalyticsExport
     ?? downloadElearningAnalyticsExport
+  // The worker materializes through getElearningAnalyticsExportStorage() with
+  // the process environment, so the default reads the process environment too.
+  const exportStorageAvailable = deps.isAnalyticsExportStorageAvailable
+    ?? (() => isElearningAnalyticsExportStorageAvailable())
 
   const requireContext: RequestHandler = (req, res, next) => {
     if (!deps.viewerId(req)) {
@@ -154,6 +179,23 @@ export function createElearningAnalyticsRouter(
     next()
   }
 
+  router.get(
+    '/api/elearning/admin/analytics/export-availability',
+    requireContext,
+    deps.statsGuard,
+    (req, res): void => {
+      if (Object.keys(req.query as Record<string, unknown>).length !== 0) {
+        res.status(400).json({ error: 'invalid_input' })
+        return
+      }
+      res.status(200).json(
+        exportStorageAvailable()
+          ? { available: true }
+          : { available: false, reason: 'storage_unavailable' },
+      )
+    },
+  )
+
   router.post(
     '/api/elearning/admin/analytics/exports',
     requireContext,
@@ -166,6 +208,12 @@ export function createElearningAnalyticsRouter(
         const orgId = deps.orgId(req)
         if (!body || !actorId || !orgId) {
           res.status(400).json({ error: 'invalid_input' })
+          return
+        }
+        // Pre-check only: the worker still marks a task STORAGE_UNAVAILABLE if
+        // storage disappears after this point.
+        if (!exportStorageAvailable()) {
+          res.status(409).json({ error: ANALYTICS_EXPORT_STORAGE_UNAVAILABLE })
           return
         }
         try {
@@ -247,6 +295,37 @@ export function createElearningAnalyticsRouter(
       })().catch(() => {
         if (!res.headersSent) res.status(500).json({ error: 'internal_error' })
       })
+    },
+  )
+
+  router.post(
+    '/api/elearning/admin/analytics/departments/:departmentId/daily/:statsDate/multitable',
+    requireContext,
+    deps.statsGuard,
+    parseJson,
+    (req, res): void => {
+      if (!isElearningAnalyticsSurfaceEnabled(deps.env ?? process.env)) {
+        res.status(404).json({ error: 'feature_disabled' })
+        return
+      }
+      const orgId = deps.orgId(req)
+      const actorId = deps.viewerId(req)
+      const departmentId = departmentParam(req)
+      const statsDate = req.params.statsDate
+      if (
+        !orgId || !actorId || !departmentId || typeof statsDate !== 'string'
+        || Object.keys(req.query).length !== 0
+        || !req.is('application/json') || !req.body || Array.isArray(req.body)
+        || typeof req.body !== 'object' || Object.keys(req.body).length !== 0
+      ) {
+        res.status(400).json({ error: 'invalid_input' })
+        return
+      }
+      void syncElearningDailyReport(deps.db, {
+        orgId, actorId, departmentId, statsDate, isGlobalAdmin: deps.isGlobalAdmin(req),
+      }, deps.env ?? process.env, deps.projectElearningStatsToMultitable)
+        .then((result) => res.status(200).json(result))
+        .catch((error: unknown) => sendError(res, error))
     },
   )
 

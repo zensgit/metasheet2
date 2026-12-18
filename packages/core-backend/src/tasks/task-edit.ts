@@ -285,6 +285,20 @@ function sameInstant(left: Date | null, right: Date | null): boolean {
   return left.getTime() === right.getTime()
 }
 
+/** Called for a validated due change with no explicit reminder. An absent result keeps the
+ * stored reminder and its existing scheduler floor. Null is a change that clears the reminder. */
+export function rescheduleDefaultTaskReminder(
+  current: TaskEditableState,
+  next: TaskEditableState,
+  policy: TaskRemindPolicy,
+): Date | null | undefined {
+  const defaultFor = (task: TaskEditableState) =>
+    resolveCreateRemindAt({ dates: task, dueAt: task.dueAt, remindAt: undefined, policy })
+  if (!sameInstant(current.remindAt, defaultFor(current))) return undefined
+  const reminder = defaultFor(next)
+  return sameInstant(reminder, current.remindAt) ? undefined : reminder
+}
+
 function codePointLength(value: string): number {
   let n = 0
   for (const _ of value) n += 1
@@ -294,9 +308,8 @@ function codePointLength(value: string): number {
 // ASSUMPTION(task-m4): [own-31] `description` is stored exactly as sent (no NFC normalization,
 // no trimming); U+0000 and lone surrogates are INVALID_DESCRIPTION, the same storable-text rule as
 // titles and comment bodies.
-// ASSUMPTION(task-m4): [own-06] PATCH never derives `remind_at`: an absent key leaves it, `null`
-// clears it, an instant sets it. Moving the due date without `remindAt` leaves the reminder where
-// it was (design §12-Q2).
+// This first pass handles explicit reminders. Once it identifies a due change the service can
+// read the creator's policy and resolve an omitted reminder in the same transaction.
 // ASSUMPTION(task-m4): [own-18] one event per changed surface, payload `{}`; a zone change counts
 // for `due_changed` / `start_changed` only when the task has that date; a zone-only change on a
 // task with no dates is a change (version + 1) with no event.

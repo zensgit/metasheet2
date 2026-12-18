@@ -64,6 +64,11 @@ const path = require('node:path')
 const LIB = path.join(__dirname, '..', 'lib')
 
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
+// Batch-refresh step 4 PR-5: the TERMINAL hop is a formal handover and consults the REAL refresh governance (over
+// the kit's empty step-4 tables => not governed: the hop completes as before). Required by name (501) on that hop
+// only, so the mount wires it with a lock for the reader's generation read.
+const { createInMemoryProjectWriteLock } = require('./support/stock-preparation-project-write-lock-kit.cjs')
+const { withRefreshGovernance } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
 const { STOCK_PREP_OPERATE, STOCK_PREP_READ, STOCK_PREP_WORKBENCH_CAPABILITIES } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const { STOCK_PREP_AUDIT_ACTIONS, __internals: auditInternals } = require(path.join(LIB, 'stock-preparation-audit-store.cjs'))
 const {
@@ -400,12 +405,13 @@ function mount({
   })
   services.stockPreparationHandoffNotifier = notifier
   services.tenantPrincipalDirectory = tenantPrincipalDirectory
+  services.stockPreparationProjectWriteLock = createInMemoryProjectWriteLock({ timers: 'real' }).lock
   httpRoutes.registerIntegrationRoutes({
     context,
-    services,
+    services: withRefreshGovernance(services),
     logger: { info() {}, warn() {}, error() {} },
   })
-  return { routes, auditAppends, auditCalls, notifier, db, records, tenantPrincipalDirectory }
+  return { routes, auditAppends, auditCalls, notifier, db, records, tenantPrincipalDirectory, services }
 }
 
 function createResponse() {
@@ -2970,7 +2976,14 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
   const scope = read('lib', 'stock-preparation-operator-scope.cjs')
   const migrationsDir = path.join(__dirname, '..', '..', '..', 'packages', 'core-backend', 'migrations')
   const migration = fs.readFileSync(path.join(migrationsDir, '084_create_integration_stock_prep_handoff.sql'), 'utf8')
-  const vocabulary = fs.readFileSync(path.join(migrationsDir, '085_extend_stock_prep_audit_handoff_action.sql'), 'utf8')
+  const vocabulary085 = fs.readFileSync(path.join(migrationsDir, '085_extend_stock_prep_audit_handoff_action.sql'), 'utf8')
+  // Pre-pilot fix batch 8(d) (R-91): 085 is shipped and never edited, so a mode added after it is documented in the
+  // audit store's addendum block instead — the mode vocabulary is 085's header PLUS that block, nothing else.
+  const auditStoreSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'stock-preparation-audit-store.cjs'), 'utf8')
+  const addendumStart = auditStoreSource.indexOf('HANDOFF MODES ADDED AFTER 085')
+  const addendumEnd = auditStoreSource.indexOf('END HANDOFF MODES ADDED AFTER 085')
+  assert.ok(addendumStart >= 0 && addendumEnd > addendumStart, 'J7: the audit store carries the post-085 handoff mode addendum')
+  const vocabulary = `${vocabulary085}\n${auditStoreSource.slice(addendumStart, addendumEnd)}`
 
   // (a) the scope key, in the file that routes 23505 on it
   assert.ok(!store.includes("COALESCE(workspace_id,'')"), 'G9: the store no longer documents a column 084 does not create')
@@ -3006,7 +3019,7 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
   // yields three on one line; `notification_lost` is its own.
   assert.ok(modes.size >= 4, `J7: the mode derivation found only ${[...modes].join(',')}`)
   for (const mode of modes) {
-    assert.ok(vocabulary.includes(mode), `J7: migration 085 names the '${mode}' audit mode it documents`)
+    assert.ok(vocabulary.includes(mode), `J7: migration 085 (or the audit store's post-085 addendum) names the '${mode}' audit mode it documents`)
   }
   assert.ok(!vocabulary.includes('advanced|replayed|completed;'), 'J7: and no longer names only three')
   // The two real detail shapes, keyed off what the route actually writes.
@@ -3055,8 +3068,33 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
   // tenant's staging project is where it creates the read-only overview.
   // S5b (R-39) added ONE — the members project-sheet add (section E, item E1): the registry rows it may
   // name and the staging project its G1 grants address are the proven tenant's.
-  assert.equal(callSites, 20, 'G9: twenty call sites — if this changes, the header list must too')
-  for (const marker of ['stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets']) {
+  // The G1 field defect (R67) added ONE — the options-sync REPAIR leg (section D, item 20): the registry
+  // row it patches and the staging project the patch addresses are the proven tenant's.
+  // R67 ④ added ONE — the background dry-run's poll (section A, item 5b): a value-bearing job's result
+  // is (5)'s missing-component list, so its poll proves the scope exactly as (5) does.
+  // 备料分批拉取第一期 step 3 PR B (R-53 / R-54) added TWO — the pilot GET and ENABLE (section D, items
+  // 21–22): the registry row the read describes and the enable marks is keyed by the proven tenant.
+  // 备料分批拉取第一期 step 4 PR-4 (R-59) added ONE call site for SIX routes — the shared decision context
+  // `stockPreparationRefreshDecisionContext` (section D, items 23–28): the hold page, the evidence, the
+  // relationship detail, confirm / keep / end all resolve the PULL-tier scope there, before any host work.
+  // 备料分批拉取第一期 step 5 PR-8 (R-63) added NO call site — the change-plan page, confirm and review (section D,
+  // items 29–31) resolve the PULL-tier scope through that same shared context.
+  // 人工补充行 B4 (R-68) added TWO — the per-sheet switch's GET and POST (section D, items 32–33): the registry row whose
+  // key column carries the switch, and the staging project the provisioning port is addressed to, are the proven tenant's.
+  // 批次标识 BI-1b (R-65) added ONE — the pull-batch status GET (section D, item 34): the sheet it reads and the staging
+  // project it reads it through are the proven tenant's.
+  // 批次标识 BI-7 (R-65) added THREE — the pull-batch settings GET, the tenant-default POST and the per-sheet POST
+  // (section D, items 35–37): the settings row and the sheet ledger rows they read or write are the proven tenant's.
+  // 批次标识 BI-2 (R-65) added ONE — the per-sheet pull-batch install POST (section D, item 38): the sheet it writes and the
+  // staging project it writes it through are the proven tenant's.
+  // Batch-refresh step 6d-1b (S6-5, R-91) added FOUR — the tenant-wide census, the project census, the remnant
+  // acknowledgement and its revoke (section D, items 39–42): the registry rows and sheets they read and the ruling ledger
+  // rows they write are the proven tenant's.
+  // 备料分批拉取第一期 step 6d-2a (R-91) added ONE call site for THREE routes — the shared context of the doubled-sheet repair,
+  // `stockPreparationSheetRepairContext` (section D, items 43–45): the sheet a retire / restore writes, the fills it
+  // reads and the repair ledger rows are the proven tenant's.
+  assert.equal(callSites, 37, 'G9: thirty-seven call sites — if this changes, the header list must too')
+  for (const marker of ['stockPreparationSheetCensusList', 'stockPreparationProjectSheetCensusGet', 'stockPreparationProjectRemnantAcknowledge', 'stockPreparationProjectRemnantAcknowledgementRevoke', 'stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'tableActionDryRunJobGet', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets', 'repairProjectSheetContractOptions', 'stockPreparationProjectPilotGet', 'stockPreparationProjectPilotEnable', 'stockPreparationRefreshDecisionContext', 'stockPreparationRefreshContinuationConfirm', 'stockPreparationRefreshChangePlanConfirm', 'stockPreparationRefreshChangeReviewComplete', 'stockPreparationProjectManualRowsGet', 'stockPreparationProjectManualRowsSet', 'stockPreparationProjectPullBatchGet', 'stockPreparationPullBatchSettingsGet', 'stockPreparationPullBatchSettingsSet', 'stockPreparationProjectPullBatchSettingsSet', 'stockPreparationProjectPullBatchInstall', 'stockPreparationProjectSheetRepair', 'stockPreparationProjectSheetRepairFillsReport', 'stockPreparationProjectSheetRepairRuns']) {
     assert.ok(scope.includes(marker), `G9: the header enumerates ${marker}`)
   }
   // ...and the entry that went with the deleted call site is GONE from the header. Dropping a name
@@ -3404,8 +3442,41 @@ async function j5TheInertStatusPayloadCarriesEveryDeclaredKey() {
   )
 }
 
+function nativeFlowConfigurationIsStrictAndOptional() {
+  const config = chainConfig()
+  const original = parseStockPreparationHandoffConfig(config)
+  assert.equal(Object.hasOwn(original, 'entryFlow'), false)
+  assert.equal(Object.hasOwn(original, 'completionCc'), false)
+  const entryFlow = { templateId: '00000000-0000-4000-8000-000000000001', releaseOn: 'human_approved', nodeKey: 'review', formDataMapping: { summary: '{{batch.summary}}' } }
+  const completionCc = { templateId: '00000000-0000-4000-8000-000000000002', formDataMapping: { reference: '{{batch.url}}' } }
+  const parsed = parseStockPreparationHandoffConfig({
+    ...config,
+    [HANDOFF_CONFIG_KEY]: { ...config[HANDOFF_CONFIG_KEY], entryFlow, completionCc },
+  })
+  assert.deepEqual(parsed.entryFlow, entryFlow)
+  assert.deepEqual(parsed.completionCc, completionCc)
+  assert.ok(Object.isFrozen(parsed.entryFlow))
+  assert.ok(Object.isFrozen(parsed.entryFlow.formDataMapping))
+  for (const [field, value] of [
+    ['entryFlow', null],
+    ['entryFlow', { ...entryFlow, releaseOn: 'automatic' }],
+    ['entryFlow', { ...entryFlow, nodeKey: '' }],
+    ['entryFlow', { ...entryFlow, bypass: true }],
+    ['entryFlow', { ...entryFlow, formDataMapping: { summary: 1 } }],
+    ['entryFlow', { ...entryFlow, templateId: 'not-a-uuid' }],
+    ['completionCc', { ...completionCc, nodeKey: 'review' }],
+    ['completionCc', { ...completionCc, templateId: '' }],
+    ['completionCc', { ...completionCc, templateId: 'not-a-uuid' }],
+  ]) {
+    assert.throws(() => parseStockPreparationHandoffConfig({
+      ...config, [HANDOFF_CONFIG_KEY]: { ...config[HANDOFF_CONFIG_KEY], [field]: value },
+    }), { code: 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID' })
+  }
+}
+
 async function main() {
   const tests = [
+    ['native flow configuration stays optional and validates the closed shape', nativeFlowConfigurationIsStrictAndOptional],
     ['G1 absent config leaves every observable surface untouched', g1AbsentConfigLeavesEveryObservableSurfaceUntouched],
     ['G1 absent config refuses before touching the store', g1AbsentConfigRefusesBeforeTouchingTheStore],
     ['G2 a non-current handler (incl. platform admin) is refused', g2NonCurrentHandlerIsRefused],
@@ -3511,7 +3582,6 @@ async function main() {
   console.log('stock-preparation-handoff: 通知下一步 turn state, advance route and notification guards passed')
 }
 
-main().catch((error) => {
-  console.error(error)
-  process.exit(1)
-})
+// S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test
+// under the exit sentinel and the whole-suite timeout, so a check that hangs can never end this suite with exit 0.
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('stock-preparation-handoff.test.cjs', main)

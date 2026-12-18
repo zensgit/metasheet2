@@ -415,6 +415,7 @@ describe('exportApprovalsCsv (F3-E1)', () => {
       templateId: 'tpl_7',
       createdFrom: '2026-05-01T00:00:00Z',
       createdTo: '2026-06-30T23:59:59Z',
+      workflowKey: 'attendance.request',
     }
 
     it.each(['zh', 'en'] as const)('{ header: label, lang: %s } adds exactly those two keys, with those values, beside every filter and format', async (lang) => {
@@ -516,6 +517,7 @@ describe('exportApprovalsCsv (F3-E1)', () => {
       templateId: 'tpl_9',
       createdFrom: '2026-01-01T00:00:00Z',
       createdTo: '2026-01-31T23:59:59Z',
+      workflowKey: 'attendance.request',
     }
     const { response } = csvResponse(FULL_HEADERS)
     const fetchMock = vi.fn(async (rawUrl: string) => (

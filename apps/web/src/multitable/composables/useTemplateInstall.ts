@@ -10,6 +10,7 @@ import { useRouter } from 'vue-router'
 import { multitableClient } from '../api/client'
 import type { MetaSheet, MetaTemplate, MetaView } from '../types'
 import { AppRouteNames } from '../../router/types'
+import { installNavigationQuery } from '../utils/batch-config-reuse'
 
 export interface TemplateInstallSuccess {
   baseId: string
@@ -29,7 +30,7 @@ export function useTemplateInstall() {
 
   async function installAndOpen(
     template: MetaTemplate,
-    opts?: { baseName?: string },
+    opts?: { baseName?: string; isCurrent?: () => boolean },
   ): Promise<TemplateInstallOutcome | null> {
     if (installingTemplateId.value) return null
     installingTemplateId.value = template.id
@@ -38,6 +39,7 @@ export function useTemplateInstall() {
       const result = await multitableClient.installTemplate(template.id, {
         baseName: opts?.baseName ?? `${template.name} Base`,
       })
+      if (opts?.isCurrent?.() === false) return null
       const sheet = result.sheets[0]
       const view = sheet ? result.views.find((v) => v.sheetId === sheet.id) ?? result.views[0] : null
       if (!sheet || !view) {
@@ -47,13 +49,15 @@ export function useTemplateInstall() {
       await router.push({
         name: AppRouteNames.MULTITABLE,
         params: { sheetId: sheet.id, viewId: view.id },
-        query: { baseId: result.base.id },
+        // batchSetup=1 only for the sheet we actually open, and only when that install stored a proposal.
+        query: installNavigationQuery(result.base.id, sheet),
       })
       return {
         status: 'installed-and-opened',
         success: { baseId: result.base.id, sheet, view },
       }
     } catch (error) {
+      if (opts?.isCurrent?.() === false) return null
       const message = error instanceof Error ? error.message : '模板创建失败'
       errorMessage.value = message
       return { status: 'failed', error: message }

@@ -32,11 +32,12 @@
 /**
  * @typedef {Object} FlagSpec
  * @property {string} key
- * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = comma-separated allowlist; like 'numeric'/'enum'
+ * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = an allowlist (comma-separated by default); like 'numeric'/'enum'
  *   it is NOT a boolean, so isActivated()/isMisconfiguredTruthy() return false for it by construction and it
  *   can never participate in a dependsOn/conflicts rule (those evaluate activation).
+ * @property {'json-array'} [listEncoding] - count structured entries without printing their identifiers
  * @property {string} activationValue - exact string that activates a boolean flag (ignored for numeric/enum)
- * @property {boolean} [caseInsensitive] - true only for the three flags (PIT_RESET/PIT_UNDELETE/SHEET_REVERT) whose source call site lowercases+trims
+ * @property {boolean} [caseInsensitive] - true only for flags whose source call site lowercases+trims (e.g. PIT_RESET/PIT_UNDELETE/SHEET_REVERT)
  * @property {string[]} dependsOn - other flag keys that MUST also be active for this flag's gated effect to be safe/whole
  * @property {string[]} conflictsWith - other flag keys that MUST NOT be active at the same time as this one
  * @property {'low'|'medium'|'high'} danger
@@ -47,6 +48,202 @@
 
 /** @type {FlagSpec[]} */
 export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
+  {
+    key: 'ATTENDANCE_APPROVAL_CENTER_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Routes attendance handling to the approval center. The workbench handles requests by default.',
+    source: 'packages/core-backend/src/routes/auth.ts#buildFeaturePayload',
+  },
+  {
+    key: 'BUSINESS_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Enables the multitable business assistant; each source sheet may further restrict its use.',
+    source: 'packages/core-backend/src/multitable/business-assistant-policy.ts#isBusinessAssistantEnabled',
+  },
+  {
+    key: 'STOCK_PREP_BOARD_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Offer fixed project-board questions on successful authorized board reads.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationOperatorProjectBoard',
+  },
+  {
+    key: 'QIAN_STOCK_REVIEW_TARGETS',
+    type: 'list',
+    listEncoding: 'json-array',
+    activationValue: 'JSON array of BOM review mappings, empty by default',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Maps a review to a specific BOM occurrence. The count describes configured entries, not validated targets.',
+    source: 'packages/core-backend/src/multitable/stock-preparation-bom-occurrence.ts#findBomOccurrenceTarget',
+  },
+  {
+    key: 'STOCK_PREPARATION_PROJECT_DELETE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Allows a current-tenant platform administrator to preview and confirm permanent local stock-preparation project cleanup.',
+    source: 'plugins/plugin-integration-core/lib/stock-preparation-project-delete-routes.cjs#isProjectDeleteEnabled',
+  },
+  {
+    key: 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    caseInsensitive: true, // `.trim().toLowerCase() === 'true'` at the single reader, so ' TRUE ' also turns it on
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      '备料存档 (table-action MVP persist): default OFF. Read per request by POST /api/integration/table-actions/:actionId/mvp-persist (handler tableActionMvpPersist), which re-runs the approved read-only table action and commits its expansion into the MetaSheet-internal MVP snapshot tables: the import flow’s archive step; no external system is written. While off, that route answers 403 STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED right after the admin check and before any read or write, the web import reports the step as SKIP (BATCH_ARCHIVE_DISABLED), and the project-writer fence hands the request straight to that refusal. Danger=high: when on it writes snapshot rows in the deployment database. Registration only; turning it on at a site needs separate owner approval.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled',
+  },
+  {
+    key: 'ACCOUNT_CENTER_READ_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Default OFF; exact true enables the read-only account center.',
+    source: 'packages/core-backend/src/account-center/read-flag.ts#isAccountCenterReadEnabled',
+  },
+  {
+    key: 'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true enables the reviewed owner-only Yida single-target manual CREATE flow. Draft/preview/approval/submit refuse while off; local history and revoke remain owner/admin gated and perform no remote IO. Token HTTP and form HTTP also recheck this literal. This switch is not a grant: current owner plus live integration-admin, tenant-level null workspace, immutable plan/material/target evidence, one confirmed admission and the permanent CREATE fence are mandatory. No bulk, UPDATE, Automation sender or automatic retry. Turning off cannot recall admitted requests already in flight; unknown is never retried. Real customer access, token exchange, Yida sending and deployment require separate owner authorization.',
+    source: 'packages/core-backend/src/index.ts#yidaOwnerRuntime; packages/core-backend/src/integration/yida-owner-runtime.ts; plugins/plugin-integration-core/lib/yida-owner-send-port.mjs',
+  },
+  {
+    key: 'INTEGRATION_YIDA_CONNECTION_TEST_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true enables only the owner-run token-only 测试连接 before local initialization (one POST to the fixed DingTalk OAuth endpoint with the pasted appKey/appSecret, token discarded inside the plugin, nothing persisted, no form IO). Not a grant: anchor owner + live integration admin are re-proved in an RC transaction on every call, before a per-process limiter (one in flight, 5 s cooldown) that only authorized callers reach; the switch is read before any DB work and again right before the exchange. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Turning it on means customer credentials may leave the box on the owner click: enabling on a deployed machine (a backend restart on-prem) and using real credentials are separate owner decisions (R-50, R-64, AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaConnectionTestRuntime; packages/core-backend/src/integration/yida-connection-test-runtime.ts; plugins/plugin-integration-core/lib/yida-connection-probe.cjs',
+  },
+  {
+    key: 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the owner-run 测试连接 (which itself still needs INTEGRATION_YIDA_CONNECTION_TEST_ENABLED) also name one form: after its single token exchange succeeds, the plugin spends that token on exactly one GET of the fixed DingTalk endpoint 获取表单组件定义列表 (/v1.0/yida/forms/definitions/{appType}/{formUuid}, permission 宜搭表单数据读权限) with the pasted systemToken/userId, then drops the token. The reply carries field IDs, labels and component names only (at most 256), nothing is persisted, no form instance is read or written. Same authority as the test: anchor owner + live integration admin re-proved per call, one in flight, 5 s cooldown; the switch is read before any DB work and again right before the exchange. While OFF the connection-test body keeps its original closed key set (a form key is a 400) and the initialization reply has no formFieldsReadEnabled key. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. It reads the customer YiDa form definition: enabling on a deployed machine and using real credentials are separate owner decisions (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaConnectionTestRuntime; packages/core-backend/src/integration/yida-connection-test-runtime.ts; plugins/plugin-integration-core/lib/yida-connection-probe.cjs',
+  },
+  {
+    key: 'INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the anchor owner, after a read-only 测试连接 that also read one form of a YiDa application, save that application connection under a name (the four pasted values encrypted by the host security service into one local row), list the tenant\'s active connections (id, name, appType, organizationId and two masked hints only — never a credential), replace its material with a freshly tested set (version + 1) or revoke it (material erased). With it on, 测试连接 accepts mode saved (connection id + appType/formUuid: the server resolves and decrypts the connection, refuses another application with APP_MISMATCH and a revoked/unknown/other-tenant one with CONNECTION_REVOKED before any network), and 保存启用 accepts a connectionId instead of the four values (organization and executor come from the connection). Saving or replacing needs the host\'s own evidence that the same owner just tested exactly that material with a form read (VERIFY_REQUIRED otherwise); it also needs the host encryption material to pass the same permanent-seal checks as initialization (ENCRYPTION_NOT_READY). No send authority: sealing a target still copies the material into that target\'s generation-1 record, sending keeps INTEGRATION_YIDA_OWNER_SEND_ENABLED and its approvals, every test stays read-only. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Saving customer credentials at rest on a deployed machine, and using real credentials, are separate owner decisions (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaSavedConnectionRuntime; packages/core-backend/src/integration/yida-saved-connection-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the anchor owner\'s 宜搭表单配置 panel autosave its unfinished inputs (issue #7066, refresh and continue) into one local row per tenant, admin and target form (the slot\'s initialization command), encrypted by the host security service, and offer to continue or discard them after a refresh. The closed payload holds appType, formUuid, organizationId, the id of a saved connection, the field mapping (controls and options), the preview rows, the allocation and the review reference; it has no key for appKey, appSecret, systemToken, userId or any token, and a saved connection is restored only while it is an active connection of the tenant. Every call re-proves the 测试连接 authority (live integration admin + slot-1 anchor owner and tenant), so another account, tenant or an admin who lost the permission reads nothing. A draft grants nothing: restoring it re-runs the test, field read and preview and never occupies a slot, attests, authorizes or writes to YiDa; a saved and enabled slot keeps no draft and a draft untouched for 30 days is deleted. While OFF the draft paths are the generic 404 and the initialization reply has no setupDraftsEnabled key. No network. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Keeping customer preview rows at rest on a deployed machine is a separate owner decision (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaSetupDraftRuntime; packages/core-backend/src/integration/yida-setup-draft-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204180000_create_integration_yida_setup_drafts.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_MULTI_TARGET_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the anchor owner register MORE THAN ONE owner-attested YiDa target (slots 2..16, each with its own attestation, sealed app/form identifiers and generation-1 credential material) and prepare drafts from a multitable sheet or view (with the read and export permissions of the owner, bounded to 2000 scanned records, 100 rows, 128 KiB) instead of pasted rowsText. Every draft, preview, approval and delivery stays bound to exactly one target_ref; the CREATE fence is per target. Not a grant and never the send switch: sending still requires INTEGRATION_YIDA_OWNER_SEND_ENABLED plus the unchanged owner/live-admin/one-attempt rules. While OFF every route body, SQL statement and reply is the original single-target slot-1 behaviour and /targets answers the generic 404. Amends R-50 decision 1 (one permanent target slot per deployment) only when ON: enabling it on any deployed machine is a separate owner decision (R-50, AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaOwnerRuntime+yidaInitializationRuntime; packages/core-backend/src/integration/yida-send-approval-service.ts; packages/core-backend/src/integration/yida-sheet-source.ts; packages/core-backend/src/routes/integration-yida-owner.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'D17 b of the YiDa standardization design baseline v2.3 (owner 2026-11-07, R-88: an open question gets a configurable default). Default OFF = D17 a, today\'s coupling: a draft can come from a multitable sheet or view (and so carry a server-read source binding) only while INTEGRATION_YIDA_MULTI_TARGET_ENABLED is ON. Byte-exact true makes the same owner-run sheet/view source available on the single-target path too, for slot 1 only: no targetRef, no second target, no slot registration. The read keeps every existing rule (the owner\'s own read and export permissions, 2000 scanned records, 100 rows, 128 KiB; plain stored scalar columns only), the D21 re-authorization at approval and admission, and the creation-identity fence. Not a grant and never the send switch: sending still requires INTEGRATION_YIDA_OWNER_SEND_ENABLED and the unchanged owner/live-admin/one-attempt rules; with multi-target ON this switch changes nothing. Danger=high because ON lets customer sheet rows enter a YiDa draft without the multi-target decision: enabling it on any deployed machine is a separate owner decision (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaOwnerRuntime; packages/core-backend/src/integration/yida-owner-runtime.ts#sheetSourceOn; packages/core-backend/src/integration/yida-send-approval-service.ts#sheetSource; packages/core-backend/src/routes/integration-yida-owner.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "YiDa 发料确认日期回写 (design baseline v2.3 §7.3, frozen ⑦.4 plan §2.2, slice Y9a). Default OFF; exact literal 'true' only (no trim, no case folding), read on EVERY call before any dependency is touched. On: after a YiDa issue-confirm CREATE is acknowledged (2xx + instance id; never outcome_unknown, prepared, dispatching or not_sent), the write-back fills the registered project sheet's machine column issueConfirmDate with the acknowledgement audit's calendar day in the MULTITABLE_BUSINESS_TIMEZONE captured at ACK (older ACKs default to Asia/Shanghai), only for rows whose target_ref is listed in INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS and whose source_record_digest is bound; an existing date is never overwritten; decision D14: it writes only registered project sheets and also reads MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED (exact 'true', per row and again right before the patch) — off, every selected row is skipped and counted as project_sheets_disabled with no registry read and no trace row, so it is decided again once that switch is on (not modeled as dependsOn: the project-sheets switch is the 備料 line's own, and this skip is the D14 behaviour, not a requires rule); one version-conditional, host-fenced patch under the sheet write lease (purpose issue_confirm_writeback); one append-only trace row per ledger row (migration zzzz20261106093100). It never constructs a runner, transport or token client, so it can never cause a second form submission. WRITES THE CUSTOMER'S PRODUCTION SHEET: an O-level owner decision. Turning it on on a deployed machine, filling the target list and running the backfill are each separately approved. Wired in slice Y9: the host owner runtime calls it best-effort once, as a run of its own after an acknowledged CREATE's submit has returned (never in the send transaction), and the owner recovery entry POST /api/integration/yida-owner-send/issue-confirm-writeback runs it on demand; that route answers the generic 404 while this switch is off, through this same predicate (no second reader of the variable).",
+    source: 'plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs#issueConfirmWritebackEnabled',
+  },
+  {
+    key: 'INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS',
+    type: 'list',
+    activationValue:
+      'comma-separated issue-confirm target_ref UUIDs (trimmed, exact lowercase match, de-duplicated); UNSET/EMPTY => nothing is selected (zero reads, zero writes)',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "YiDa 发料确认日期回写 target list (decision D7, slice Y9a): the formal issue-confirm targets whose acknowledged CREATEs may write the local issueConfirmDate. A test copy is never listed, so its confirmations never reach a production row. Only read while INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED is on, but NOT modeled as dependsOn: isActivated() is false for every non-boolean spec, so a requires rule keyed off this list would never fire. Danger=high: listing a target authorises machine writes to the customer's production sheets (O-level, owner-approved per target).",
+    source: 'plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs#parseIssueConfirmTargetRefs',
+  },
+  {
+    key: 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'R-71 ⑦.5 cut-over reconciliation (design baseline v2.3 §8). Default OFF; byte-exact true enables only the owner-run, per-project, read-only paginated SEARCH of one approved YiDa target (fixed POST /v1.0/yida/forms/instances/advances/query, with the sealed credential material of that target) and local insert-only evidence: a legacy record already in the form is registered in the delivery ledger as reconciled_existing (it occupies the seven-key create fence, so the send path never creates it again), with a reconcile(legacy_readback) audit and its own run/page/observation tables. Zero YiDa writes: the reconciliation port has no form transport. Not a grant: anchor owner + live integration admin are re-proved on every call; while OFF both /reconciliations routes answer the generic 404 and the switch is read again before every page. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED, so it runs while sending stays off. Turning it on means sealed customer credentials and project numbers leave the box on the owner click: enabling it on a deployed machine and each per-project run (count first, then register) are separate owner decisions (R-71, AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaReconciliationRuntime; packages/core-backend/src/integration/yida-reconciliation-runtime.ts; plugins/plugin-integration-core/lib/yida-reconciliation-port.mjs',
+  },
+  {
+    key: 'INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS',
+    type: 'list',
+    activationValue:
+      'comma-separated YiDa target refs (UUIDs, byte-exact, no trim); UNSET/EMPTY/malformed ⇒ no listed target, only slot 1 takes unbound rows',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'D20 of the YiDa standardization design baseline v2.3 (§3.3, §7.2; R-71 decision 1): a FORMAL YiDa target takes only rows that carry a server-read source binding (sheet, record, key column, key value, project, field map; their two digests travel with the draft row, the grant and the ledger row, and the creation-identity fence keys on one of them). Slot 1 is the material TEST copy and may still take unbound pasted rows, fenced by the seven-key reservation alone; this list names the OTHER test-copy targets (slots 2..16) allowed the same. Every target not slot 1 and not listed refuses an unbound row at approval and at admission (409 CONFLICT, no grant, no ledger row, no send). Read per run by the owner runtime; a malformed value is the empty list, so a typo can only make formal targets stricter. Danger=high because a listed target ref admits rows that no identity fence covers: listing a production form is exactly what D20 forbids. Values-free: refusals never echo the list or the target.',
+    source: 'packages/core-backend/src/index.ts#yidaOwnerRuntime; packages/core-backend/src/integration/yida-owner-runtime.ts#unboundTestTargetRefs; packages/core-backend/src/integration/yida-send-approval-service.ts#assertBindingRequired',
+  },
   {
     key: 'MULTITABLE_LEGACY_WRITE_IMPLIES_MANAGE_SCHEMA',
     type: 'boolean',
@@ -616,6 +813,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_ENROLLMENT_ENABLED',
   },
   {
+    key: 'ELEARNING_GRADE_SHARING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED', 'ELEARNING_ASSESSMENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allow grade table owners to grant named organization members viewer or editor access.',
+    source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_GRADE_SHARING_ENABLED',
+  },
+  {
     key: 'ELEARNING_AUDIENCE_SCAN_TIMEOUT_MS',
     type: 'numeric',
     activationValue: 'numeric ms (default 5000; unset / blank / anything but a plain integer 0..2147483647 after trimming = 5000; 0 = no scan timeout; any other value is clamped to DB_QUERY_TIMEOUT (pool client-side query timeout, default 30000) minus 1000 ms, so the server cancels before the pg client timer does)',
@@ -630,11 +837,12 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     key: 'DINGTALK_TODO_MIRROR_ENABLED',
     type: 'boolean',
     activationValue: 'true',
+    caseInsensitive: true, // isDingTalkTodoMirrorEnabled(): `String(env[...] ?? '').trim().toLowerCase() === 'true'`
     dependsOn: [],
     conflictsWith: [],
     danger: 'medium',
     purpose:
-      'Master gate for the DingTalk approval-todo ONE-WAY mirror (plan B, #5772/#5768). Default OFF; exact literal \'true\' only (isDingTalkTodoMirrorEnabled: String(env).trim().toLowerCase() === \'true\'). The sink (both the live eventBus leg and the durable consumer leg) checks this flag FIRST and writes nothing to dingtalk_todo_mirrors when it is off — both legs stay inert. The delivery WORKER (the only code that talks to the DingTalk API) is additionally gated: it is only ever constructed/started in index.ts when this flag is on AND NODE_ENV!==\'test\' AND !VITEST. Danger=medium, not high: an outbound convenience with its own idempotent ledger (ON CONFLICT DO NOTHING on org_id+source_key) — a missing/misconfigured mirror loses no platform state (the durable consumer keeps ACKing regardless).',
+      'Master gate for the DingTalk approval-todo ONE-WAY mirror (plan B, #5772/#5768). Default OFF; \'true\' after trimming, case-insensitive (isDingTalkTodoMirrorEnabled: String(env).trim().toLowerCase() === \'true\'), so \'TRUE\', \'True\' and \' true \' are ON too, while unset, blank, \'false\', \'1\' and \'yes\' stay OFF. The sink (both the live eventBus leg and the durable consumer leg) checks this flag FIRST and writes nothing to dingtalk_todo_mirrors when it is off — both legs stay inert. The delivery WORKER (the only code that talks to the DingTalk API) is additionally gated: it is only ever constructed/started in index.ts when this flag is on AND NODE_ENV!==\'test\' AND !VITEST. Danger=medium, not high: an outbound convenience with its own idempotent ledger (ON CONFLICT DO NOTHING on org_id+source_key) — a missing/misconfigured mirror loses no platform state (the durable consumer keeps ACKing regardless).',
     source: 'packages/core-backend/src/integrations/dingtalk/todo-mirror-flag.ts:20,23; packages/core-backend/src/services/dingtalk-todo-mirror-service.ts:15; packages/core-backend/src/services/dingtalk-todo-mirror-worker.ts:25; packages/core-backend/src/index.ts:3924,3943,3959',
   },
   {
@@ -647,6 +855,61 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       'Poll interval for the DingTalk todo-mirror delivery worker\'s setInterval tick (runBatch). Number(process.env...) || 30_000 then Math.max(5_000, ...): an unset/blank/non-numeric value falls back to the 30s default, and any in-range or larger value is honoured verbatim — only a value below 5000 gets clamped up to the 5s floor. No-op unless DINGTALK_TODO_MIRROR_ENABLED is active (the worker is never constructed otherwise).',
     source: 'packages/core-backend/src/index.ts:3948',
+  },
+  {
+    key: 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "DingTalk work-notification credential resolution anchored to the recipient's directory integration (work-notification-settings.ts readDingTalkMessageConfigFromRuntime; callers: the attendance notification delivery worker, the automation executor's DingTalk person-message and approval-card sends, the todo-mirror worker). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). Off: resolution is byte-identical to before the switch existed — a complete env triple (DINGTALK_APP_KEY|DINGTALK_CLIENT_ID, DINGTALK_APP_SECRET|DINGTALK_CLIENT_SECRET, DINGTALK_AGENT_ID|DINGTALK_NOTIFY_AGENT_ID) is used without reading the integration row, otherwise each field is env-then-stored, and failures keep their text and ledger position. On, for a call that names an integration: the row is always read and must be active; when the env app key equals the row's app key the env values override field by field (the pre-switch per-field behaviour) and an env Agent ID that is used must be 1-32 digits; otherwise the row's own appKey/appSecret/workNotificationAgentId are used as a whole; a missing, inactive or incomplete row, or a malformed env Agent ID, raises a typed values-free DingTalkMessageConfigError instead of borrowing fields from the other source; baseUrl follows the chosen source. On, for a call that names no integration: unchanged apart from the same env Agent ID shape check. On, in the automation executor: a person message resolves the configuration of every recipient group before the first send (a configuration failure sends to nobody; a later network failure is still a partial delivery); the approval card is not sent at all (no claim, no card-delivery row, no DingTalk call, interactive or OA path, env URL set or not) when the assignee's integration is missing or not active, and otherwise reads its public URL from env or the assignee's own active integration (never another integration's stored URL), after the assignee is known, and resolves the work-notification card credentials before the outbound claim and the card-delivery row. The admin test/save Agent ID path and the runtime-status face do not read this switch. danger=high: ON changes which DingTalk app sends work notifications to a recipient whose integration app differs from the env app, and turns some mixed configurations that send today into explicit failures (attendance: non-retryable, row failed; todo mirror: retried then failed; automation: the step fails).",
+    source: 'packages/core-backend/src/integrations/dingtalk/integration-scoped-credentials-flag.ts#isDingTalkIntegrationScopedCredentialsEnabled',
+  },
+  {
+    key: 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose:
+      "Directory integration capability surface: GET and PATCH /api/admin/directory/integration-capabilities/:integrationId and the capability services behind them. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). Off: both routes answer 404 after the administrator check and the services issue no statement. On: the two capability tables are read after a non-throwing existence probe, GET shows each capability's stored state, governance and reason, and PATCH lets a platform administrator change the stored state under a revision check, with a history row in the same transaction. PATCH can turn a capability on only where the provider registry governs it as gated; the production registry governs every capability of its one provider as legacy, so every request to turn one on is refused, turning one off changes nothing, and both tables stay empty. Apply the migration before turning it on; every replica must carry the same value. danger=low: no existing path reads the capability tables, so the switch changes what an administrator can see and nothing else, and under the production registry PATCH stores nothing; it is not an authorization input.",
+    source: 'packages/core-backend/src/integrations/directory-integration-capabilities-flag.ts#isDirectoryIntegrationCapabilitiesEnabled',
+  },
+  {
+    key: 'USER_NOTIFICATION_PREFERENCES_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "User notification endpoints and preferences: GET/POST/DELETE /api/me/notification-endpoints and GET/PATCH /api/me/notification-preferences, and the reads and writes of user_notification_endpoints and user_notification_preferences. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF); read on every call. Off: every route answers 404 after authentication and the two tables are not queried. On: a user can make an endpoint from a proof they already hold (a directory link on a named connection; a request carries no recipient identifier, and the address is derived again whenever it is needed and never stored), revoke it, and set a preference per topic (on or off, a primary and a backup endpoint, quiet hours). This switch alone sends nothing. The delivery components additionally require EXTERNAL_NOTIFICATION_DELIVERY_ENABLED, effective connection capability and current verification evidence; the user test-send route and the administrator verification wrapper are available only behind their gates. Business notification consumers do not read these preferences yet. Apply the migration before turning it on; every replica must carry the same value. danger=medium: the routes write rows that belong to the caller and widen no authorization.",
+    source: 'packages/core-backend/src/notifications/notification-flags.ts#isUserNotificationPreferencesEnabled',
+  },
+  {
+    key: 'EXTERNAL_NOTIFICATION_DELIVERY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "External notification test sends for an active endpoint owned by the authenticated user, and administrator send-level notification verification. POST /api/me/notification-endpoints/:id/test requires confirm and an idempotency key. POST /api/admin/directory/notification-verification records token/send verification evidence. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). The service refuses OFF with 409 NOTIFICATION_DELIVERY_DISABLED and invokes no sender. User test sending also requires USER_NOTIFICATION_PREFERENCES_ENABLED, DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED and TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED, effective connection capability, current verification evidence and a configured adapter. Administrator token verification does not send a message; its send level additionally requires this delivery switch. Apply the notification verification/test-send migration first. The service applies per-user and per-connection limits and a durable idempotency key; an interrupted send is never automatically sent again. Existing notification consumers do not read this switch. danger=high: outbound test messages to the caller's proven address; every replica must carry the same value.",
+    source: 'packages/core-backend/src/notifications/notification-flags.ts#isExternalNotificationDeliveryEnabled',
+  },
+  {
+    key: 'APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Approval-routing source requirement for organisations that have two or more active pull-type directory sources (provider other than 'local', status 'active', de-duplicated by provider and corp id; the local directory is never counted) and no approval_routing policy. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF); read on every call. Off: routing resolution and the legacy integration write paths (creating an integration, the generic integration save) are byte-identical to before the switch existed. Two rules do not depend on this switch: an approval_routing policy cannot be cleared while the organisation has two or more active pull sources, and an entry that adds a pull source of a further provider is always checked. Turning the switch off again leaves both in force. On: for a requester with a linked directory account in such an organisation the routing resolution does not pick a source and fails closed with a typed, values-free error instead of choosing one, and the legacy integration write paths (creating a second pull source, setting a non-active pull source active) refuse until the organisation has a policy. danger=high: ON changes the outcome of approval creation for organisations that are already in the multi-source, no-policy state; run the read-only census for such organisations and set their policies before turning it on. Before turning it on, two read-only counts must be zero in the environment: linked active accounts under pull-type sources that are not active, and groups of rows of one external enterprise in which a row is unverified or the applications differ. Take both again right after turning it on, and after every manual sync, link or admission on a pull-type source that is not active, every second row created for one enterprise, and every policy clear.",
+    source: 'packages/core-backend/src/directory/pull-source-rule.ts#isApprovalRoutingRequirePolicyEnabled',
   },
   {
     key: 'MULTITABLE_BUSINESS_TIMEZONE',
@@ -678,7 +941,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "一个项目一张备料表 (ADR adr-stock-prep-project-sheets-20261008, register R-35, slice S1): the operator switch for per-project stock-preparation sheets. Default OFF; exact literal 'true' only (no trim, no case folding), read PER REQUEST (no restart). Off: the three project-sheet routes (GET/POST …/projects/:projectNo/target, GET …/project-targets) answer 404 STOCK_PREPARATION_PROJECT_SHEETS_DISABLED with zero IO, and every table-action route resolves the deployment env `action.target` byte for byte as before S1. On: (1) a 拉取人员 (stock-prep:pull) may CREATE one managed sheet per business project from the frozen template through the POST route — the named R-11 exception — with the objectId and sheet id derived server-side, an empty closed body, a 200-row-per-tenant cap and an audit row; (2) every stock-prep read and write (dry-run, apply, large-BOM, reconcile, mvp-persist, conflict-policies, carry, export, handoff advance, board) resolves its SHEET from the project registry (migration 087) by projectNo instead of from the env target — an unregistered project is 409 STOCK_PREPARATION_PROJECT_ABSENT, an archived one 409 STOCK_PREPARATION_PROJECT_ARCHIVED on writes, and conflict-policies without ?projectNo= is 400; (3) the tenant wall runs on the resolved sheet on routes that never ran it before; (4) the apply sandbox gate admits the registered project sheet only while the deployment's own env target objectId is already allowlisted (Q6: inherits the sandbox authorization, cannot widen it). Danger=high: it CREATES managed tables on the customer's instance (one per project, capped) and it CHANGES WHERE PULLS WRITE. Switching it off again does NOT restore pre-S1 behaviour for a deployment whose projects were pulled into project sheets: every route goes back to the old mixed env sheet, where #5860's one-sheet-one-project guard refuses every project but one (ADR §8: 关开关 = 停用拉取). The project sheets and their data stay; switching back on restores them. PRECONDITION (fix round 1, 2026-10-09): the switch must NOT be turned on before slice S2 — the customer-pack reinstall onto the project sheets and the manifest controls for the three routes — is merged; four known limitations are recorded in register R-35.",
+      "一个项目一张备料表 (ADR adr-stock-prep-project-sheets-20261008, register R-35, slice S1): the operator switch for per-project stock-preparation sheets. Default OFF; exact literal 'true' only (no trim, no case folding), read PER REQUEST (no restart). Off: the three project-sheet routes (GET/POST …/projects/:projectNo/target, GET …/project-targets) answer 404 STOCK_PREPARATION_PROJECT_SHEETS_DISABLED with zero IO, and every table-action route resolves the deployment env `action.target` byte for byte as before S1. On: (1) a 拉取人员 (stock-prep:pull) may CREATE one managed sheet per business project from the frozen template through the POST route — the named R-11 exception — with the objectId and sheet id derived server-side, an empty closed body, a 200-row-per-tenant cap and an audit row; (2) every stock-prep read and write (dry-run, apply, large-BOM, reconcile, mvp-persist, conflict-policies, carry, export, handoff advance, board) resolves its SHEET from the project registry (migration 087) by projectNo instead of from the env target — an unregistered project is 409 STOCK_PREPARATION_PROJECT_ABSENT, an archived one 409 STOCK_PREPARATION_PROJECT_ARCHIVED on writes, and conflict-policies without ?projectNo= is 400; (3) the tenant wall runs on the resolved sheet on routes that never ran it before; (4) the apply sandbox gate admits the registered project sheet only while the deployment's own env target objectId is already allowlisted (Q6: inherits the sandbox authorization, cannot widen it). The HOST reads it too, per request with the same exact literal (packages/core-backend/src/multitable/stock-preparation-manual-rows-gate.ts#stockPrepProjectSheetsEnabledForManualRows; ADR adr-stock-prep-manual-rows-20261030 §3.2 condition 5): off, the manual-row create routes (POST …/sheets/:sheetId/manual-rows, POST …/records/:recordId/manual-copy) refuse with 409 STOCK_PREP_MANUAL_ROWS_UNAVAILABLE reason project_sheets_off before any write, and /context reports the manual-row block as unavailable/project_sheets_off — editing, deleting and restoring an existing manual row do not read it. Danger=high: it CREATES managed tables on the customer's instance (one per project, capped) and it CHANGES WHERE PULLS WRITE. Switching it off again does NOT restore pre-S1 behaviour for a deployment whose projects were pulled into project sheets: every route goes back to the old mixed env sheet, where #5860's one-sheet-one-project guard refuses every project but one (ADR §8: 关开关 = 停用拉取). The project sheets and their data stay; switching back on restores them. PRECONDITION (fix round 1, 2026-10-09): the switch must NOT be turned on before slice S2 — the customer-pack reinstall onto the project sheets and the manifest controls for the three routes — is merged; four known limitations are recorded in register R-35.",
     source: 'plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs#stockPreparationProjectSheetsEnabled',
   },
   {
@@ -714,8 +977,58 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     // migration that is not applied yet. The purpose names all four route prefixes it mounts.
     danger: 'medium',
     purpose:
-      'Mounts the task routes: /api/tasks (P0-A/P0-B), /api/task-settings, /api/task-lists and /api/task-groups (M4). Default OFF; the router factory returns null unless the value is the exact string true, so disabled mode registers none of them. An identical exact-true predicate (packages/core-backend/src/tasks/feature-flag.ts#isTasksEnabled, pinned equal to the mount check by tests/unit/tasks-feature-flag.test.ts) sets the session feature `tasks`: while OFF the web client shows no 任务 top-bar entry or pending badge, /tasks redirects to the home path, and the web client issues no /api/tasks request (with the build-time development feature override off, as in production builds). Since M4 PR-3a the task routes read task_list_items, task_list_members and task_user_settings, so any environment that sets this to true must have the M4 migration (zzzz20261009130000_create_task_m4_tables) applied; without it the task routes answer 500.',
+      'Mounts the task routes: /api/tasks (P0-A/P0-B), /api/task-settings, /api/task-lists and /api/task-groups (M4). Default OFF; the router factory returns null unless the value is the exact string true, so disabled mode registers none of them. An identical exact-true predicate (packages/core-backend/src/tasks/feature-flag.ts#isTasksEnabled, pinned equal to the mount check by tests/unit/tasks-feature-flag.test.ts) sets the session feature `tasks`: while OFF the web client shows no 任务 top-bar entry or pending badge, /tasks redirects to the home path, and the web client issues no /api/tasks request (with the build-time development feature override off, as in production builds). Since M4 PR-3a the task routes read task_list_items, task_list_members and task_user_settings, so any environment that sets this to true must have the M4 migration (zzzz20261009130000_create_task_m4_tables) applied; without it the task routes answer 500. Since M4 PR-3b it is also a prerequisite of the task scheduler and its notification delivery worker (TASKS_SCHEDULER_ENABLED, TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED): while this is not the exact string true neither of them starts, whatever their own values.',
     source: 'packages/core-backend/src/routes/tasks.ts#tasksRouter; packages/core-backend/src/tasks/feature-flag.ts#isTasksEnabled',
+  },
+  // M4 PR-3b (design docs/development/task-m4-pr3b-backend-design-20261001.md §9.2; design lock §10 P1
+  // flags, gate 18). The three entries carry `dependsOn` as documentation only and no `rules`
+  // (ASSUMPTION(task-m4): [own-3b-22]); whether they become `requires` rules is owner question §13-Q19.
+  // Items the owner ruled on 2026-10-07 read RULED(2026-10-07); the rest stay ASSUMPTION(task-m4).
+  // Items are cited by id only. Draft PR: not merged, not on staging.
+  {
+    key: 'TASKS_SCHEDULER_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['TASKS_ENABLED'],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Task scheduler loop (M4 PR-3b design §6). Default OFF; exact literal 'true' only (no trim, no case folding). The scheduler is constructed and started only when this flag AND TASKS_ENABLED are both the exact string true and the database pool exists. Each tick takes the tasks-scheduler:leader advisory lock in a dedicated transaction; the tick that holds it runs the single-task reminder scan and the daily digest scan, and after that transaction commits runs the delivery loop when TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED is on. Both scans write outbox rows only while this flag, the worker flag and the DingTalk channel flag are all on (ASSUMPTION(task-m4): [own-3b-01]) and only for orgs that have an active DingTalk integration row ([own-3b-13]); otherwise the loop runs and writes nothing. Tick interval: TASKS_SCHEDULER_INTERVAL_MS, a numeric knob (default 60000 ms, clamped to 5000..3600000 ms) and not a switch. Prerequisites wherever this is on: TASKS_ENABLED on and the M4 migration (zzzz20261009130000_create_task_m4_tables) applied. M4 has no hard delete and no purge job, so outbox rows are kept; the retention period is decided later (RULED(2026-10-07): [R13]). Not a session feature; not read by the web client.",
+    source: 'packages/core-backend/src/services/task-notification-flags.ts#isTasksSchedulerEnabled',
+  },
+  {
+    key: 'TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['TASKS_ENABLED', 'TASKS_SCHEDULER_ENABLED'],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Task notification delivery worker (M4 PR-3b design §7). Default OFF; exact literal 'true' only. Registers the delivery job with the task scheduler; the job runs only after a tick's leader transaction has committed, so it runs only where TASKS_SCHEDULER_ENABLED (and TASKS_ENABLED) are on. The worker claims due outbox rows whose channel is registered (FOR UPDATE SKIP LOCKED, batch lease), writes a row to `sending` immediately before its single external send, and ends each claimed row as sent, retrying, failed, skipped or outcome_unknown; a `sending` row whose lease expires is swept to outcome_unknown and is never re-sent (ASSUMPTION(task-m4): [own-3b-04]). With no channel flag on the registered channel list is empty and a claim selects zero rows. Every lookup is bound to the delivery row's org_id; there is no default org. Prerequisites wherever this is on: TASKS_ENABLED on and the M4 migration (zzzz20261009130000_create_task_m4_tables) applied. M4 has no hard delete and no purge job, so outbox rows are kept; the retention period is decided later (RULED(2026-10-07): [R13]).",
+    source: 'packages/core-backend/src/services/task-notification-flags.ts#isTaskNotificationDeliveryWorkerEnabled',
+  },
+  {
+    key: 'TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['TASKS_ENABLED', 'TASKS_SCHEDULER_ENABLED', 'TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "DingTalk work-notification channel for task notifications (M4 PR-3b design §8), the only code in the task line that sends to an external service. Default OFF; exact literal 'true' only. Registers the channel `dingtalk_work_notification`. The producer and the two scheduler scans write outbox rows only while this flag, TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED and TASKS_SCHEDULER_ENABLED are all on (ASSUMPTION(task-m4): [own-3b-01]), and only for orgs that have an active DingTalk integration row ([own-3b-13]). The recipient's DingTalk identity is resolved through the org-bound directory tables of the delivery row's org, and the app credentials for the send are read from that same integration row only ([own-3b-19]); the integration's baseUrl must be https with host oapi.dingtalk.com or a .dingtalk.com subdomain ([own-3b-21]). Outbox rows hold ids and enum values only; title and body are rendered at send time. Prerequisites wherever this is on: TASKS_ENABLED on and the M4 migration (zzzz20261009130000_create_task_m4_tables) applied. danger=high: outbound messages to employees.",
+    source: 'packages/core-backend/src/services/task-notification-flags.ts#isTaskDingTalkWorkNotificationEnabled',
+  },
+  {
+    key: 'TASKS_SCHEDULER_INTERVAL_MS',
+    type: 'numeric',
+    activationValue:
+      'numeric ms (default 60000 = 60s; unset / blank / anything but a plain non-negative integer after trimming = 60000; otherwise clamped to [5000, 3600000] = [5s, 1h = half the reminder scan window])',
+    dependsOn: ['TASKS_SCHEDULER_ENABLED'],
+    conflictsWith: [],
+    danger: 'low',
+    purpose:
+      'Tick interval of the task scheduler loop (M4 PR-3b design §6.6, §9.1). Read once at start-up through resolveTaskSchedulerIntervalMs: the value must be a plain digit string after trimming and a safe integer; unset, blank, signed, decimal, exponent, hex or unit-suffixed values fall back to 60000. The result is clamped to [5000, 3600000]; the ceiling is half the reminder scan window W, which keeps W >= 2 x interval so that one missed tick plus timer lateness still lands inside W (design §6.2), so 0 reads as 5000 and 86400000 as 3600000. The scheduler constructor validates the value it receives against the same range instead of clamping it. Not a gate: nothing turns on or off, and the default is the intended state. Inert unless TASKS_SCHEDULER_ENABLED (with TASKS_ENABLED) constructs the scheduler. Registered as a numeric knob although the PR-3b design (§9.1, ASSUMPTION(task-m4): [D3]) left it out of this manifest: AGENTS.md registers every new env knob here, and the other numeric knobs in this file follow the same rule.',
+    source: 'packages/core-backend/src/services/task-notification-flags.ts#resolveTaskSchedulerIntervalMs',
   },
   {
     key: 'APPROVAL_CC_UNREAD_BADGE_ENABLED',
@@ -747,8 +1060,53 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "备料「成员与权限」(ADR adr-stock-prep-project-sheets-20261008 §11.4–11.6, slice S5b, register R-39): the operator switch for the /stock-prep workbench's members page. Default OFF; exact literal 'true' only (no trim, no case folding), read PER REQUEST by the four plugin routes (…/stock-preparation/members, …/members/custom-roles, …/members/custom-roles/:roleId, …/members/custom-roles/:roleId/project-targets) AND by the host's narrow members port (packages/core-backend/src/services/stock-preparation-members.ts#stockPrepMembersPageEnabled), each of which answers 404 STOCK_PREP_MEMBERS_PAGE_DISABLED before any IO while it is off — after the plugin's WORKBENCH_ADMIN gate. Off, the web hides the 「成员与权限」 rail item and guards its ?tab=members deep link (both follow the read's answer), so the page is invisible. On: a platform admin or the ADMITTED stock-prep delegated admin (role stock-prep_admin with a stock-prep department / member-group scope; otherwise 403, or 403 ROLE_DELEGATION_SCOPE_REQUIRED) may create and edit server-generated stock-prep_c_<8 hex> roles carrying only stock-prep:read / :operate / :pull (any other code 400; never stock-prep:admin; never an _admin id or a built-in), within the grantor's own current codes (and, for a delegated admin, only while every member of the role is inside their delegated scope; at most 100 custom roles), and add project sheets of their own tenant to such a role through the G1 grant port (add-only, spreadsheet:write, only sheets the grantor can fully write; the project-sheet add also needs MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED, not modeled as dependsOn because the other three routes do not need it). Every change writes an audit row in the admin-users delegation shape. Appoint / revoke / admission use the existing /api/admin/role-delegation routes regardless of this switch. Danger=high: authorization writes (roles, role_permissions, sheet grants) by a non-platform administrator. Side effect while ON: every custom-role write takes LOCK TABLE user_roles IN SHARE MODE for its whole transaction (including up to 50 G1 sheet grants), stalling every user_roles INSERT/DELETE platform-wide for that duration — must be narrowed (row-level FOR SHARE) or explicitly accepted by the owner before the switch is turned on.",
+      "备料「成员与权限」(ADR adr-stock-prep-project-sheets-20261008 §11.4–11.6, slice S5b, register R-39): the operator switch for the /stock-prep workbench's members page. Default OFF; exact literal 'true' only (no trim, no case folding), read PER REQUEST by the four plugin routes (…/stock-preparation/members, …/members/custom-roles, …/members/custom-roles/:roleId, …/members/custom-roles/:roleId/project-targets) AND by the host's narrow members port (packages/core-backend/src/services/stock-preparation-members.ts#stockPrepMembersPageEnabled), each of which answers 404 STOCK_PREP_MEMBERS_PAGE_DISABLED before any IO while it is off — after the plugin's WORKBENCH_ADMIN gate. Off, the web hides the 「成员与权限」 rail item and guards its ?tab=members deep link (both follow the read's answer), so the page is invisible. On: a platform admin or the ADMITTED stock-prep delegated admin (role stock-prep_admin with a stock-prep department / member-group scope; otherwise 403, or 403 ROLE_DELEGATION_SCOPE_REQUIRED) may create and edit server-generated stock-prep_c_<8 hex> roles carrying only stock-prep:read / :operate / :pull (any other code 400; never stock-prep:admin; never an _admin id or a built-in), within the grantor's own current codes (and, for a delegated admin, only while every member of the role is inside their delegated scope; at most 100 custom roles), and add project sheets of their own tenant to such a role through the G1 grant port (add-only, spreadsheet:write, only sheets the grantor can fully write; the project-sheet add also needs MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED, not modeled as dependsOn because the other three routes do not need it). Every change writes an audit row in the admin-users delegation shape. Appoint / revoke / admission use the existing /api/admin/role-delegation routes regardless of this switch. Danger=high: authorization writes (roles, role_permissions, sheet grants) by a non-platform administrator. Locking while ON (owner ruling 2026-10-10, lock only the role being written): there is NO table lock — a custom-role write locks the custom role's own row FOR UPDATE (a create takes a stock-prep-only advisory lock instead, for the 100-role cap) plus FOR SHARE on the grantor's own authority rows (memberships, role codes, direct codes, member groups, admission, delegation scope and, for a project-sheet add, their existing grants on the named sheets); every in-lock check runs on the transaction's own connection, and the 5 s lock_timeout bounds only THIS port's own waits (409 STOCK_PREP_MEMBERS_BUSY on expiry), never the wait it imposes on another session. What other sessions see: a write that touches neither the role being written nor the grantor's own authority rows is not blocked directly by this write's locks (it can still queue behind a blocked session or on the connection pool); while a write holds the written role X's row lock (at most about the in-lock reads, plus for a project-sheet add up to the 15 s budget and one more G1 call), each of these waits on it holding a pool connection: other writes of this port on X (each takes its connection first and then waits, bounded by its own 5 s lock_timeout; an update or rename does not go through the one-add-per-process slot, so about 20 of them fill the default 20-connection pool — measured in review: an unrelated SELECT 1 waited up to about 5.3 s and the add's next G1 call about 3.3 s for a connection), and, with no bound from this port, delegation-route appointments to X and any session acting as a member of X that locks all of that user's roles FOR SHARE (submitting an approval, an approval write-back (FWB) automation, writing a record link); a record-link session first holds the sheet rows it reads FOR SHARE, so a third party that needs one of those sheet rows (e.g. a sheet-permission PUT) is blocked indirectly, and if that sheet is on the add's list only the G1 call's 5 s lock_timeout ends it (409 BUSY); together these waiters can fill the pool, and then every pool user of the server process waits for a connection; a delegated appointment to the role being written waits for that write and then reviews its committed codes; revoking ANY of the grantor's own authority (any role they hold, stock-prep_admin included, whether by a platform admin, a batch unassign or a protected-role delete; any code on a role they hold; a direct code; a member-group membership; their admission or delegation scope; for a project-sheet add, their grant on a named sheet) waits for the in-flight write with no bound from this port — for a project-sheet add that is the in-lock reads, up to the 15 s budget and one more G1 call, and a grantor who keeps overlapping writes can hold such a revoke off until the revoker's own statement timeout. A revoke through the sheet-permission routes (sheet row locked first) on a named sheet the add has not reached is broken only by the G1 call's 5 s lock_timeout: the add answers 409 BUSY, sheets granted before it stay granted, then the revoke lands. That holds only when the revoke deletes an existing grant row of the grantor's (the row lock holds existing rows only): an insert-only downgrade of the grantor (a lower direct level on a named sheet for a grantor with no direct row there, which is what the sheet-permission page's standard PUT does when the grantor's write comes from a role or member group, or a new membership in a member group holding a lower level on that sheet) waits on nothing, and a named sheet the add has not reached yet may still be granted after it (the same outcome as granting first and downgrading second). A G1 call waiting for a pool connection is not a lock wait and no lock_timeout bounds it: if the waiters queued on the same role row (above) fill the pool, the add waits up to the pool connect timeout (10 s by default) and ends in 500, and every other pool user of the server process waits for that time too. Two edits of different custom roles whose grantors each hold the other's role can deadlock; the server breaks it and the losing edit re-runs once (a second deadlock is 409 BUSY). A project-sheet add runs its G1 calls under those locks, each with the same 5 s lock_timeout, starts no further call after a 15 s budget (409 STOCK_PREP_MEMBERS_BUSY, retryable — the grant is idempotent), runs one at a time per server process, and uses more pool connections while its locks are held (each G1 call's own transaction, the plugin's ownership hooks and audit row). OWNER ACCEPTANCE REQUIRED: turning this switch ON is an owner decision that accepts these waits — on revoking the grantor's own authority, on other writes and appointments to the role being written, on approval submissions, FWB automations and record-link writes by its members (and the third parties queued behind them), and on the connection pool they can fill; nothing in this entry records that acceptance.",
     source: 'plugins/plugin-integration-core/lib/stock-preparation-members.cjs#stockPrepMembersPageEnabled',
+  },
+  {
+    key: 'STOCK_PREP_PULL_BATCH_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "批次标识 (pull batch; register R-65; design §7.1): the switch that lets stock-prep pulls stamp the two machine columns 首次批次 / 本次拉取 on a project sheet's NEW rows. Default OFF; exact literal 'true' only (no trim, no case folding), read PER REQUEST by the plugin routes through the lanes helper (plugins/plugin-integration-core/lib/stock-preparation-pull-batch-lanes.cjs#stockPrepPullBatchEnabled), never by the libraries. OFF: zero ledger IO (migration 105's four tables are never read or written), no pull answer carries a pullBatch key (dry-run, apply, large plan / approve / chunk, board), rows created while off land blank and are labelled later by an owner-approved gap pass, the reader still strips both band cells onto a Symbol (hash-neutral: a token minted before an install and an apply after it hash the same rows), and the ADMIN status read …/projects/:projectNo/target/pull-batch still answers from host reads only. ON: on a project sheet whose two band columns are proven present in db mode and whose pull-batch ledger row is resolved (born_empty / backfilled) with no gap rows, the small apply and every large chunk open or join ONE batch per logical pull lazily at the first create and write both cells on created rows only (an ADD that finds its row, an UPDATE, an INACTIVE never write them); a sheet being installed refuses every pull lane 409 STOCK_PREP_PULL_BATCH_INSTALL_IN_PROGRESS; a ledger failure is 503 STOCK_PREP_PULL_BATCH_STORE_FAILED before the first create (a run stop); previews, the board stanza and pilot readiness v3 report the state. ON also admits the owner-gated per-sheet install POST …/projects/:projectNo/target/pull-batch (BI-2; modes install / abort; the typed project number, the plan digest, the attested pull count and an approvalRef; the plan persisted before the first cell write; fill-blank only; a sheet being installed refuses every pull lane; every real run is owner gate O-BI-1 per sheet) and makes NEW project sheets born ready at create (band + landing + a born_empty ledger row, only while the sheet is still empty). OFF: install / abort answer 409 STOCK_PREP_PULL_BATCH_DISABLED before any IO, the install dry_run answers from host reads only, and new sheets are created in the legacy shape (the create answer carries no pullBatchBand key). BI-7 (landed): the three stock-prep:admin settings routes (GET / POST …/pull-batch/settings, the tenant default; POST …/projects/:projectNo/target/pull-batch/settings, one captured sheet's rule / format) answer 404 STOCK_PREP_PULL_BATCH_SETTINGS_DISABLED after their gate and before any IO unless this switch AND MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED are both exactly 'true' (ruling C6: off, the 数据来源与体检 settings panel is invisible); on, they write only the plugin ledger's settings rows, each with its project_fields_update audit row in the same transaction. The host's 人工补充 stamp on manual rows does NOT read it (ruling C10). Danger=high: ON writes two machine columns on customer production sheets; flipping it on a customer host is owner gate O-BI-7.",
+    source: 'plugins/plugin-integration-core/lib/stock-preparation-pull-batch-lanes.cjs#stockPrepPullBatchEnabled',
+  },
+  {
+    key: 'MULTITABLE_STOCK_PREP_SHEET_REPAIR_WRITE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "备料分批拉取第一期 step 6d-2a — doubled-sheet repair (step-6 design §6.6; register R-91): the operator switch for the repair of a project sheet that holds a component twice (its own root subtree AND a copy nested under another parent). Default OFF; exact literal 'true' only (no trim, no case folding), read PER REQUEST by the plugin routes through the repair library (plugins/plugin-integration-core/lib/stock-preparation-sheet-repair.cjs#stockPrepSheetRepairWriteEnabled), never by the host. OFF: the three stock-prep:admin routes (POST …/projects/:projectNo/target/sheet-repair, GET …/target/sheet-repair/fills-report, GET …/target/sheet-repair/runs) answer 404 STOCK_PREP_SHEET_REPAIR_DISABLED after their gate and before any IO — preview, fills report and run list included — so the whole repair surface is invisible and the repair routes never read or write migration 108's two tables. Pilot readiness v7 (no_open_sheet_repair_run, S6-5b) and the pilot enable's in-lease re-read READ integration_stock_prep_sheet_repair_run whatever this switch says: a run left open while the switch was on still refuses the enable after it is off, and without 108 readiness fails for every project. No other existing route or answer changes. They are also 404 while MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED is off (not modeled as dependsOn: the combination is inert, not illegal). ON: stock-prep:admin (or a platform admin) may preview a retire of a superseded root subtree or the restore of one earlier retire run, read the values-free fills report, and EXECUTE a previewed plan; and may close a run left open after its rows were written with the continuation verify_and_close_run, which verifies every planned row against the run's own backup and writes NO row (its own preview digest and approvalRef). An execute of a recipe is a production write of four machine cells (有效 as the boolean false / true and three RUN stamps; never a human cell, never a batch column) on rows of a customer sheet and needs, each refused before the first write: the typed project number, the preview's planDigest echoed and still equal after the recompute INSIDE the sheet write lease (purpose sheet_repair), an approvalRef, a project that is not governed, and a one-shot claim of that digest (migration 108, PRIMARY KEY: an approved plan runs at most once — 409 STOCK_PREP_SHEET_REPAIR_ALREADY_CONSUMED). Every row is backed up in the run row before the first patch; each patch is host-fenced and version-conditional, and a row that moved stops the run. A sheet whose batch columns are being installed, or whose aborted install still holds its persisted plan or its settings lock, is refused (409 STOCK_PREP_SHEET_REPAIR_INSTALL_IN_PROGRESS) whatever the pull-batch switch says: the repair reads that one row of the batch ledger (migration 105) on every preview and execute of a recipe, and an unwired or unreadable batch ledger is 503 — repair and install windows never interleave. Danger=medium: it writes customer production sheets, bounded by the gates above and undone byte-identically by the restore recipe; turning it ON is owner gate ② per sheet (O6-6: one approvalRef per approved preview digest, the project's pulls paused for the window) and it is turned OFF again when the window closes. The switch is not the approval: an approvalRef is recorded, not verified, so the owner's window is what authorizes a run.",
+    source: 'plugins/plugin-integration-core/lib/stock-preparation-sheet-repair.cjs#stockPrepSheetRepairWriteEnabled',
+  },
+  {
+    key: 'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
+    type: 'boolean',
+    activationValue: 'true',
+    caseInsensitive: true, // `.trim().toLowerCase() === 'true'` (http-routes.cjs stockPreparationTenantClaimRequired)
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "W4 tenant-claim hard door of the integration plugin (registered 2026-11-11 under register R-91; it predates this registry). Default OFF; the ONE reader is plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTenantClaimRequired (trimmed, case-folded 'true'), asked per request. OFF: byte-for-byte today's behaviour except the unconditional F3 fix on the confirmation-decisions confirm route (see the reader's comment) — including requireTableActionAccess's legacy integration:* branch, which lets a tenantless platform admin name a tenant (query / params tenantId) and preview AND apply a stock-prep pull into it. ON: assertVerifiedTenantClaim refuses every request whose tenant does not come from the verified token claim — 403 OPERATOR_SCOPE_TENANT_REQUIRED for a claimless token (a tenantless platform admin included, on every carrier), and the contradiction / mismatch refusals — on the three shared entries (the table-action legacy branch, resolveTenantId, resolveAuthUserTenantId) plus the source-preflight route, i.e. the WHOLE integration plugin surface, not only stock-prep. Owner ruling 2026-11-11 (R-91, option A): this flag being on is a PILOT-ENABLE PRECONDITION — pilot readiness v6's check tenant_claim_required (plugins/plugin-integration-core/lib/stock-preparation-pilot-readiness.cjs) passes only while the reader answers true, so no batch-refresh pilot can be enabled while it is off. It gates the enable only: after an enable nothing refuses at run time (only the pilot GET re-lists the id), so removing the flag while a pilot is enabled reopens the legacy path on that pilot sheet (the pilot runbook's stop condition forbids it). Danger=high: turning it on refuses every claimless caller at once — the order is customer-delivery-guide-20260904.md §5-5 (user_orgs, re-issued tenant-bound tokens incl. the daily scheduled pull's, everyone signs in again, then the env line); flipping it on a customer host is a separate owner gate at install time. Rollback is not deleting the line (pm2 keeps a removed key in the running process): set it to =false, restart with scripts/ops/attendance-onprem-start-pm2.ps1, check the key in pm2 env, then delete the line (a list or path key is emptied as a double-quoted single space, never a bare KEY=, which PS 5.1 treats as a deleted line); nothing persists. Steps: customer-delivery-guide-20260904.md §5-5.",
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTenantClaimRequired',
+  },
+  {
+    key: 'INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH',
+    type: 'enum',
+    activationValue: "a path to a deploy-local JSON object file (trimmed); unset / blank = no pilot declarations (today's behaviour); set but unreadable / not JSON / not an object = the plugin fails to load (logged), never 'nothing declared'",
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "备料分批拉取 pilot declarations (pre-pilot fix batch 8(f), batch-refresh pre-flip; register R-91): a DEPLOY-FILE key — the env names a JSON object file on the deployment's own machine, read once at plugin activation by readDeployJsonObjectFile into config.stockPreparationPilot, the same reader and fail-closed posture as the customer-pack, ext-field-mapping, B2a-registry and handoff path keys. Default OFF: unset (or blank) omits the key, both declarations read null and pilot readiness answers exactly as before this key existed. The plugin honours two keys of that object and only as the EXACT literal 'not_applicable' (anything else declares nothing): specReadPlanSlot — this deployment's source has no 规格 column to read (readiness spec_read_plan_slot then passes without part.specField); customerPack — this deployment runs without a customer pack (readiness pack_columns_installed then passes only while no ext_ column is declared or installed). It enables nothing by itself: the pilot is still the admin POST behind every readiness check and CONTINUATION_SUPPORT_VERSION. Danger=medium: a declaration is a SITE FACT the owner states (never guessed, O-8 / B-M8); declaring the 规格 slot not applicable on a site whose source does have the column means that column is never read for a pilot project. The four sibling _PATH deploy-file keys are not registered here (pre-existing).",
+    source: 'packages/core-backend/src/plugin-runtime-config.ts#resolvePluginRuntimeConfig',
   },
   {
     key: 'VITE_MULTITABLE_RANGE_FILL_ENABLED',
@@ -758,8 +1116,280 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'low',
     purpose:
-      'Opt-in UI gate for multitable rectangular copy and fill. Default OFF; enabled only by the exact build-time string true.',
+      'Opt-in UI gate for multitable rectangular copy and fill (range select, drag-fill, copy range, paste range; range writes cannot be undone, at most 1,000 cells). Enabled only by the exact build-time string true. Default OFF in Dockerfile.frontend and scripts/ops/build-dingtalk-staging-images.sh. The offline (on-prem) package builds it ON by default (owner decision 2026-10-18, #6079): scripts/ops/multitable-onprem-package-build.sh defaults it to true, accepts only the literal strings true and false, refuses to package a web dist whose baked value differs, and records the value in BUILD_PROVENANCE.json webBuildFlags.',
     source: 'apps/web/src/multitable/utils/grid-range-fill-flags.ts#isGridRangeFillEnabled',
+  },
+  {
+    key: 'ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    // PROPOSED, pending the owner's choice (reviewer finding F3, 2026-10-08): medium because ON lets an
+    // employee start a cancellation that, once approved, cancels the leave and returns its balance.
+    danger: 'medium',
+    purpose:
+      "Leave cancel-round product entry (approval change-request lock C v5.9, entry addendum P-1…P-11): the LAUNCH gate of POST /api/attendance/requests/:id/cancel-round, read by the attendance plugin (not by packages/core-backend/src). Default OFF; exact literal 'true' only (no trim, no case folding; '1' / 'yes' / 'TRUE' stay OFF — unlike the plugin's older env flags, it does NOT go through parseBoolean). Off: the launch answers the same 404 body as a never-existing request id, before any read or write. It gates ONLY the launch: the summary read (which reports this flag's state as entryEnabled), the approver decision, the requester's withdraw and the attendance-side pending list are not flag-gated, so a round launched while ON can still be read, decided and withdrawn after it is switched OFF. Read on every call, never cached at module load. danger=medium (PROPOSED, owner to confirm): ON lets an employee start a cancellation of their own approved leave; once the original approvers approve it, the leave is cancelled and its leave balance returned.",
+    source: 'plugins/plugin-attendance/index.cjs#isAttendanceCancelRoundEntryEnabled',
+  },
+  // Attendance org isolation (ADR census-and-adr v3.1 §3.4, slice AOI-0): three switches, all read once at
+  // attendance plugin activation. The shadow switch predates this registry (#5064/#5073) and is registered here
+  // for the first time; the other two are new.
+  {
+    key: 'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
+    type: 'enum',
+    activationValue: "'shadow' turns shadow v2 on; unset, blank or 'off' = off; any other value, including the reserved 'enforce', makes plugin activation fail",
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Attendance org isolation shadow v2 (AOI-0): off|shadow, trimmed, enum-strict. Off (default) does nothing at all: no classification, no timer, no run marker, no SQL. Shadow classifies each request on the wired route families in memory (POST /api/attendance/punch and the request approve/reject routes in AOI-0), flushes closed-category counters and a per-activation heartbeat to attendance_session_org_shadow_counters / _runs every 60 s, and tries at most one values-free sample per user x route family x day x category fingerprint x row/subject relation, written to attendance_session_org_shadow_samples on its own connection (never inside a business transaction; no org id is stored; stored rows are unique on the closed membership words, and a sample the unique index absorbs is counted as duplicate, not written). Shadow work never queues for a pool connection: with a waiter queued, any pool occupancy figure unreadable, or fewer than two spare connections it drops the sample or skips the beat; it holds at most two connections at once (one sample, one beat); and every shadow transaction sets a 1 s lock timeout and a 4 s statement timeout, each bounding one statement (worst case about 16 s of bounded statements per shadow transaction). The old attendance_org_resolution_shadow table is no longer written. 'enforce' stays reserved and rejected so ATTENDANCE_SESSION_ORG_ENFORCE_V1 is the only way to enforce. The parse error never repeats the value. danger=medium: shadow adds out-of-band writes and stores user ids in sample rows (reading them is owner gate G8).",
+    source: 'plugins/plugin-attendance/index.cjs#activate (parseAttendanceOrgResolutionShadowModeV1 in plugins/plugin-attendance/lib/attendance-org-resolution-shadow.cjs)',
+  },
+  {
+    key: 'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance org isolation enforcement (AOI-0 registers it; AOI-1..13 wire it; AOI-10 seals it). Default OFF; exact literal 'true' only (no trim, no case folding: ' true' and 'TRUE' stay off). Read once at attendance plugin activation. While the build-complete constant ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE is false (every build before the sealing slice), switching it on makes the attendance plugin refuse to activate, so every attendance route is unavailable; the refusal message names the switch, never its value. Orthogonal to the shadow switch. Core also reads it once when constructing attendance notification jobs. When enabled, reminder and digest enqueues and DingTalk/WeCom deliveries require active membership in the row's org. Add later core readers from AOI-8, AOI-9, AOI-12 and AOI-13 to source as each lands. danger=high: once sealed, it replaces today's selector-or-'default' org resolution with the verified session org and refuses requests without one.",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceSessionOrgEnforceFlagV1; packages/core-backend/src/attendance/notification-membership.ts#readAttendanceSessionOrgEnforceFlagV1',
+  },
+  {
+    key: 'ATTENDANCE_JOB_ORG_FANOUT_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance scheduled-job org fan-out (ADR §2.6, owner gate G9). Defaults off. The plugin reads the exact literal 'true' once at activation, independently of session-org enforcement. Off limits auto-shift auto-write and the report digest to 'default'. On makes every organization with a rule row eligible. Each enabled job takes the first five orgs in org-id order each tick, with no rotation. Orgs past the fifth go unserved, which can include 'default'. An empty list falls back to 'default'. Both jobs use deployment-wide settings that an attendance admin in any organization can change.",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceJobOrgFanoutFlagV1',
+  },
+  {
+    key: 'AUTOMATION_CLASSB_OUTBOUND_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "#4196 Class-B outbound two-phase intent/outcome ledger (packages/core-backend/src/multitable/automation-outbound-intent.ts, read by the automation executor's send_webhook / send_email / send_dingtalk_* and by automation-retry-eligibility). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). Off: every send path is byte-identical to pre-slice (no intent row, no classification, no outcome write). On: a rule-driven send first commits a `pending` intent row in meta_automation_outbound_intent with an attempt token and a lease, attempts the send ONCE, then the same attempt records sent / failed / outcome_unknown (token-fenced); a replay of the same identity never resends a sent or ambiguous attempt, never declares a live in-flight attempt dead, re-arms only a definite pre-dispatch failure with exactly one winner, and reports outcome_unknown as a failed step that stops dependents until reconciliation. Requires the zzzz20260716110000 table plus the zzzz20261103120000 attempt-token/lease/target_key migration. danger=high: ON changes which automation sends happen on retry (fail-closed, never a duplicate external effect); it does not by itself enable any external write — the DingTalk/webhook/email transports keep their own gates.",
+    source: 'packages/core-backend/src/multitable/automation-outbound-intent.ts#isClassBOutboundEnabled',
+  },
+  {
+    key: 'USER_RECYCLE_SWEEPER_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "User recycle sweeper (packages/core-backend/src/admin/user-recycle-scheduler.ts). Default OFF on purpose: a tick anonymizes identity and the sweeper has no leader election, so it must not start just because the retention window defaults to 30 days. Exact literal 'true' only (no trim, no case folding; unset, false, 1, TRUE, and trailing space stay OFF). Off: startUserRecycleSweeper returns false before any tick, interval, or database call, and the admin UI must not promise automatic purge. On: USER_RECYCLE_SWEEPER_DISABLED=1 and the test-runtime helper remain additional kill switches. A tick anonymizes recycle-bin accounts whose purge_after has passed. Tick failure logs are values-free and do not include Error.message.",
+    source: 'packages/core-backend/src/admin/user-recycle-scheduler.ts#startUserRecycleSweeper',
+  },
+  // ── Automation runtime (AGENTS.md: every env flag is registered here; iPaaS follow-up 2026-11-03) ──
+  // Read under packages/core-backend/src/multitable/. AUTOMATION_CLASSB_OUTBOUND_ENABLED is registered by
+  // its own PR (#6715) and is deliberately not duplicated here.
+  {
+    key: 'AUTOMATION_DURABLE_DELIVERY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    caseInsensitive: true, // isDurableDeliveryEnabled(): `String(env ?? '').trim().toLowerCase() === 'true'`
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "P2 durable-delivery master gate: the automation completion→delivery chain runs on the transactional outbox (meta_automation_outbox, migration zzzz20260715120000_create_automation_outbox) drained by the durable dispatch loop. Default OFF; activates on 'true' after trim + lowercase (so ' TRUE ' is ON; '1' / 'yes' stay OFF). Off: the outbox tables are never read or written, no dispatch loop starts, producers emit on the legacy event bus. On: producers of the routed event families (record events, approval completion and task-created events) enqueue in the source-write transaction and SUPPRESS their legacy post-commit emit; the dispatch loop delivers to the consumer adapters booted in index.ts, which call the same handlers the legacy bus subscribers call. The write_approval_form_values automation action fails unless this is on. Startup is fail-closed while ON: if the dispatch loop or the webhook retry scheduler cannot boot, the backend aborts startup instead of running degraded (a loop-less process would strand every outbox row). Which leg delivers is decided by the PRODUCING process's own value. danger=high: ON replaces the delivery path of approval and automation events.",
+    source: 'packages/core-backend/src/multitable/automation-durable-delivery.ts#isDurableDeliveryEnabled',
+  },
+  {
+    key: 'AUTOMATION_CLASSA_CLAIM_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "#4196 Class-A same-transaction claim gate for the automation record actions create_record / update_record / delete_record / lock_record. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). Off: every Class-A path is byte-identical to pre-slice (no claim INSERT, no in-transaction probe, no skip), real-fire test runs of rules with a Class-A action refuse TEST_RUN_CLASS_A_PROTECTION_DISABLED, and the Class-A ledger is not consulted as retry evidence. On (and only when the executor has a real transaction): each Class-A action first claims (root execution, action key) in meta_automation_action_applied (migration zzzz20260716100000_create_automation_action_applied) inside the action's own transaction; a duplicate claim rolls back and reports already_applied instead of writing again. ON also lifts the real-fire test-run refusal above, so a test run of such a rule writes live records. danger=high: ON changes whether a replayed automation writes records.",
+    source: 'packages/core-backend/src/multitable/automation-execution-ledger.ts#isClassAExecutionClaimEnabled',
+  },
+  {
+    key: 'AUTOMATION_WEBHOOK_TIMEOUT_MS',
+    type: 'numeric',
+    activationValue: 'numeric ms (default 5000; clamped to [1000, 30000]; unset or non-integer = default)',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose:
+      "Per-attempt timeout of the automation send_webhook action. Parsed with Number.parseInt(raw, 10) on every send: unset or a value that does not start with an integer uses the default 5000; anything else is clamped to [1000, 30000] (so '500' becomes 1000 and '60000' becomes 30000). DingTalk group/person sends keep their own fixed 5000 ms timeout and do not read this.",
+    source: 'packages/core-backend/src/multitable/automation-executor.ts#webhookTimeoutMs',
+  },
+  {
+    key: 'AUTOMATION_WEBHOOK_MAX_RETRIES',
+    type: 'numeric',
+    activationValue: 'numeric (default 2; capped at 5; unset, non-integer or negative = default)',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Extra attempts of the automation send_webhook action's legacy send loop (attempts = retries + 1). Parsed with Number.parseInt(raw, 10) on every send: unset, a value that does not start with an integer, or a negative value uses the default 2; larger values are capped at 5; '0' means a single attempt. Not read on the Class-B two-phase path (AUTOMATION_CLASSB_OUTBOUND_ENABLED on and an execution identity present), which sends once. danger=medium: every retry re-sends the request to the external URL, so a receiver that is not idempotent can see the same call up to 6 times.",
+    source: 'packages/core-backend/src/multitable/automation-executor.ts#maxWebhookRetries',
+  },
+  {
+    key: 'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose:
+      "C1/S2 first slice (iPaaS baseline v2.3 §10.3.1): the MANUAL, SYNTHETIC multitable-automation integration preview (POST /api/multitable/sheets/:sheetId/automations/:ruleId/integration-preview and its catalog GET). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF), read on every run and at every admission checkpoint. Off: both routes answer a fixed 404 INTEGRATION_PREVIEW_DISABLED after the existing authentication and sheet-capability gate, before any catalog, provider, compiler or database read, and the panel stays hidden. On: an owner of the rule with canManageAutomation on the sheet scope and live integration authority can run one fixed plan: a host-registered synthetic provider (no network, database, file, env or credential) pages repo fixtures, values pass only through a per-run in-memory store, and the YiDa consumer calls the pure compileYidaLocalDraft in memory; one values-free summary row is written to multitable_automation_executions (triggered_by integration_preview, not retryable). It never sends, prepares/approves/submits a YiDa draft, issues a token or writes a business row, and it is not coupled to any other switch: AUTOMATION_DURABLE_DELIVERY_ENABLED, AUTOMATION_CLASSA_CLAIM_ENABLED, AUTOMATION_CLASSB_OUTBOUND_ENABLED and the INTEGRATION_YIDA_* switches neither open nor widen it (no prefix matching). danger=low: synthetic data only; real reads or sends need separate owner approval.",
+    source: 'packages/core-backend/src/integration/automation-synthetic-preview.ts#isSyntheticIntegrationPreviewEnabled',
+  },
+  // ── R-69 1b-ii (ADR adr-automation-pipeline-bridge-20261103 §7): the four run_integration_job switches. R-69
+  // is OPEN; every path they gate is dry-run only; only the first has a read point in 1b-ii.
+  {
+    key: 'INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "R-69 1b-ii Bridge 1 — the run_integration_job automation action (packages/core-backend/src/multitable/automation-run-integration-job.ts, read by AutomationService.assertRunIntegrationJobAtSave at save and by the executor on EVERY trigger). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). Off: saving a rule that carries the action is refused 403 RUN_ACTION_DISABLED, and an already-saved rule's trigger records skipped(action_disabled) — never a silent success. On: a schedule.cron rule (IANA timezone required) whose creator is bound to exactly one active tenant may run the stock-prep pull DRY RUN per project through the plugin-registered IntegrationRunPort, under a per-project outbound-intent row and a fenced heartbeat job lease (meta_automation_job_leases, migration zzzz20261106111100; action CHECK zzzz20261106111300). Only dry-run jobs exist on this path: applyMode apply_when_ready and the pipeline kind are refused at save whatever any switch says. It does not read, imply or require AUTOMATION_CLASSB_OUTBOUND_ENABLED (the action always writes its intent row) or any other switch. danger=high: ON lets a saved automation rule read the bound tenant's PLM source through the plugin's governed dry-run chain on a schedule (a read, never a write; R-69 must be ruled before it is turned on).",
+    source: 'packages/core-backend/src/multitable/automation-run-integration-job.ts#isIntegrationAutomationRunActionEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "R-69 1c Bridge 2 — the integration.run_finished trigger (packages/core-backend/src/core/integration-run-events.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at the three points the ADR names: the run_integration_job action layer before it emits its per-project summaries (automation-executor.ts), core on receipt (publishIntegrationRunFinished, and again when AutomationService dispatches), and the plugin before it publishes a pipeline-run summary (plugins/plugin-integration-core/lib/integration-run-events.cjs). Off: nothing is published or received; integration.run_finished rules can be saved (trigger CHECK zzzz20261106111500) but never fire. On: one values-free summary per job (one project of a stock-prep pull, one api/manual/replay pipeline run) is routed — inside the run's tenant, by job — to the enabled integration.run_finished rules, whose default alert set has skipped and not held; with AUTOMATION_DURABLE_DELIVERY_ENABLED it rides routing manifest v4 (consumer integration-run-trigger). It does not read, imply or require INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED or any other switch. danger=medium: ON routes job summaries into automation rules (alerts: outbound messages to the configured destinations).",
+    source: 'packages/core-backend/src/core/integration-run-events.ts#isIntegrationAutomationRunEventEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_RUN_APPLY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "R-69 unattended stock-prep APPLY (ADR Q12a; owner layer O ②). REGISTERED, NOT READ in 1b-ii: applyMode 'apply_when_ready' is refused at save (400) WHATEVER this switch says, so an early flip can never create a saveable-but-unimplemented rule (automation-run-integration-job.ts validateRunIntegrationJobConfig). Default OFF; exact literal 'true' only. A later, owner-approved slice adds the read points (save validation and the action after a ready dry run, before the dry-run token is consumed). danger=high: once read, ON lets an automation rule APPLY a stock-prep plan to a customer table unattended — a production write.",
+    source: 'packages/core-backend/src/multitable/automation-run-integration-job.ts#INTEGRATION_AUTOMATION_RUN_FLAGS_NOT_READ_IN_1B_II',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_RUN_PIPELINE_WRITE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "R-69 unattended NON-DRY pipeline runs (ADR Q12b; owner layer O ②/③). REGISTERED, NOT READ in 1b-ii: the pipeline job kind is refused at save in this slice and the port only ever calls the dry-run path (dryRun: true, no C6 write-lifecycle marker), so no code consults this switch (automation-run-integration-job.ts). Default OFF; exact literal 'true' only. A later, owner-approved slice adds the read points (save validation of dryRun:false and the trigger-time check). danger=high: once read, ON lets an automation rule run a pipeline that writes its target (multitable rows, or an allow-listed HTTP target) unattended.",
+    source: 'packages/core-backend/src/multitable/automation-run-integration-job.ts#INTEGRATION_AUTOMATION_RUN_FLAGS_NOT_READ_IN_1B_II',
+  },
+  {
+    key: 'ENABLE_SCHEDULER_LEADER_LOCK',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Automation scheduler leader lock. Default OFF; exact literal 'true' only (no trim, no case folding). Read once at startup by resolveAutomationSchedulerLeaderOptions. Off, or ON but Redis unreachable: no leader lock, every backend process runs its own automation scheduler timers (the legacy behaviour). On with Redis: only the process holding the Redis leader lock runs the scheduled automation timers. danger=medium: in a multi-process deployment ON changes which process fires scheduled rules; if Redis is unavailable at startup the process silently falls back to running its own timers.",
+    source: 'packages/core-backend/src/multitable/automation-service.ts#resolveAutomationSchedulerLeaderOptions',
+  },
+  {
+    key: 'SCHEDULER_LEADER_LOCK_TTL_MS',
+    type: 'numeric',
+    activationValue: 'numeric ms (default 30000; any value with Number(raw) > 0 overrides, else the default)',
+    dependsOn: ['ENABLE_SCHEDULER_LEADER_LOCK'],
+    conflictsWith: [],
+    danger: 'low',
+    purpose:
+      "TTL of the automation scheduler's Redis leader lock. Read only when ENABLE_SCHEDULER_LEADER_LOCK is 'true' and Redis is reachable. Parsed with Number(raw): a positive result is used as-is (no upper bound, fractions accepted), unset / '' / non-numeric / zero / negative uses the default 30000. The attendance scheduler has its own ATTENDANCE_SCHEDULER_LEADER_LOCK_TTL_MS and does not read this.",
+    source: 'packages/core-backend/src/multitable/automation-service.ts#resolveAutomationSchedulerLeaderOptions',
+  },
+  {
+    key: 'SECURITY_ACTION_PROOF_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF; exact literal 'true' only, byte-identical (no trim, no case folding; unset, '', false, TRUE, ' true', 'true ', 1 and yes stay OFF). While OFF the router factory returns null, so POST /api/auth/security-actions/verify is not mounted, and every action-proof service entry point refuses before any SQL statement. Turn it on only after `migrate.js --confirm zzzz20261106120000_create_security_action_challenges` exits 0. While ON, the route issues a 300-second single-use proof only for a purpose whose own prerequisites are delivered; in this revision no purpose is, so every verify request is refused before any data is read and the table receives no row. Not a grant: it enables no binding, login grant or session change. Deploying and enabling are separate owner decisions.",
+    source: 'packages/core-backend/src/auth/security-action-proof-flag.ts#isSecurityActionProofEnabled; packages/core-backend/src/routes/security-actions.ts#securityActionsRouter',
+  },
+  {
+    key: 'DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF. Only the byte-exact env string 'true' enables persisting an exact department scope (includeChildren false); no trim and no case folding. Unset, '', false, 0, TRUE, True, ' true', 'true ', ' true ', 1, yes and on stay OFF. Gates three write sinks before any scope or template mutation: template department assign, direct delegated-admin scope assign, and template apply in both merge and replace. A refusal is HTTP 403 DELEGATED_SCOPE_EXACT_DEPARTMENT_DISABLED with no audit and no permission invalidation, and replace does not delete first. Readers are not gated. Rollback: turning the flag off does not rewrite a stored false and does not change reader semantics; explicit true and unassign remain available; an omitted includeChildren on an existing false is preserved; a new omitted assign still defaults to true. Enabling a deployed process is a separate owner decision.",
+    source: 'packages/core-backend/src/admin/delegated-scope-rollout.ts#isDelegatedScopeExactDepartmentEnabled',
+  },
+  {
+    key: 'DELEGATED_SCOPE_ACTIVATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF; only exact literal 'true' exposes explicit delegation lifecycle writes and makes a new scope configuration inactive until enabled. Upgrade or drain every previous permission reader and writer before enabling. Turning OFF prevents new activation changes and still enforces all stored stops. A stopped subject's range remains editable. This switch is independent of DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED.",
+    source: 'packages/core-backend/src/admin/delegated-scope-activation.ts#isDelegatedScopeActivationEnabled',
+  },
+  {
+    key: 'EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS',
+    type: 'numeric',
+    activationValue: 'An exact integer string in [300, 2592000]. No default.',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Absolute lifetime bound for strict external sessions. Absent or invalid values refuse session issuance. This does not enable login, grant admission, container login, or autoprovision. Setting a deployed value is a separate owner decision.',
+    source: 'packages/core-backend/src/auth/strict-dingtalk-entry.ts#readConfiguredStrictSessionMaxAgeSeconds',
+  },
+  {
+    key: 'DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF; only the byte-exact literal 'true' enables the credential-chain selector's session and API-token revocation legs. No trim or case folding. The selected legs still depend on the operation's persisted user, grant and remaining-login-method facts; this flag does not enable login or grant issuance. Requires EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED to be exactly 'true' as well: a revoked credential must also stop on connections that are already established. Setting a deployed value is a separate owner decision.",
+    source: 'packages/core-backend/src/auth/strict-credential-chain.ts#credentialRevocationFlagOn',
+    rules: [
+      {
+        kind: 'requires-exact',
+        id: 'credential-chain-without-realtime-revalidation',
+        description:
+          "DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED is active ('true') but EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED is not exactly 'true' — established realtime connections of a revoked credential would not be re-checked. Turn realtime revalidation on first.",
+      },
+    ],
+  },
+  {
+    key: 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF; only the byte-exact literal 'true' enables continuous authorization of established realtime connections (the default collaboration channel and the /yjs namespace). No trim or case folding. On: every protected receive and delivery is re-checked against the committed session, watermark and membership facts of the session the connection is bound to; a connection whose session is no longer current is closed and a new handshake with the same credential is refused; each serving process holds one dedicated database session for invalidation notices, outside its pool; while that session or the authoritative read is unavailable the instance serves no protected realtime traffic. Off, with no committed login scope and no enablement record in the database: ordinary collaboration behaves as before with no extra statement and no listening session. Off while the database carries a committed login scope: protected realtime handshakes are refused. The switch is not an authorization input and never restores a revoked session. Every process that serves realtime traffic must carry the same value. Setting a deployed value is a separate owner decision.",
+    source: 'packages/core-backend/src/realtime-authz/revalidation-flag.ts#isRealtimeRevalidationEnabled',
   },
 ])
 
@@ -799,7 +1429,7 @@ export function isMisconfiguredTruthy(spec, rawValue) {
 /**
  * Parse a `list`-typed flag value into its ENTRY COUNT — never into the entries themselves.
  *
- * Semantics are deliberately identical to the in-process parser these flags are read by:
+ * JSON arrays report their length only. For comma-separated lists the semantics are deliberately identical to the in-process parser these flags are read by:
  * `resolveTrustCheckpointSheetAllowlist` (packages/core-backend/src/multitable/trust-checkpoint-activation-authz.ts)
  * — split on `,`, trim each entry, drop empty entries. So `''`, `','`, `' , , '` and an absent
  * variable all count 0 (the fail-closed "nothing designated" state), while `'a,,b'` and `' a , b '`
@@ -807,8 +1437,16 @@ export function isMisconfiguredTruthy(spec, rawValue) {
  * the TypeScript parser's unit suite uses; if the two ever diverge, the operator's count would stop
  * describing what the route actually honours.
  */
-export function countListEntries(rawValue) {
+export function countListEntries(rawValue, encoding) {
   if (typeof rawValue !== 'string') return 0
+  if (encoding === 'json-array') {
+    try {
+      const entries = JSON.parse(rawValue)
+      return Array.isArray(entries) ? entries.length : 0
+    } catch {
+      return 0
+    }
+  }
   return rawValue
     .split(',')
     .map((entry) => entry.trim())
@@ -834,7 +1472,7 @@ export function countListEntries(rawValue) {
  * pre-existing `(absent)` marker.
  */
 export function renderFlagValueForOperator(spec, rawValue) {
-  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue)})`
+  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue, spec.listEncoding)})`
   return rawValue ?? '(absent)'
 }
 

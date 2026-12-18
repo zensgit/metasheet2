@@ -7,6 +7,8 @@ import jwt from 'jsonwebtoken'
 import { acquireTaskStructureLock } from '../../src/db/task-advisory-locks'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { createTask } from '../../src/services/task-records'
+import { runTaskReminderScan } from '../../src/services/task-scheduler'
+import { isTaskReminderDue } from '../../src/tasks/task-reminders'
 import { viewerNextMidnight } from '../../src/tasks/task-dates'
 import { TASK_DESCRIPTION_MAX_CODEPOINTS } from '../../src/tasks/task-edit'
 import { dropTaskM4Fixtures, runSourceMutant, seedOrgMembers, seedTaskActor, signTaskToken, type SeededTaskActor } from '../helpers/task-m4-fixtures'
@@ -14,10 +16,11 @@ import { startTasksListener, tasksClient, type TasksClient, type TasksListener }
 
 /**
  * M4 PR-3a S4 (design task-m4-pr3a-backend-design-20260930.md §5, §10.5, §10.6).
+ * The PATCH reminder rule replacing [own-06] is in task-default-reminder-rescheduling-design-20261207.md.
  * RULED(2026-10-07): [R03] POST accepts the date keys, `timeZone` and `remindAt`;
  * `PATCH /api/tasks/:id` edits them with a required `expectedVersion` (stale ⇒ 409 with
  * `currentVersion`); complete / reopen answer with `version`; the stored zone is the canonical name.
- * ASSUMPTION(task-m4): [own-05] [own-06] [own-07] [own-08] [own-18] [own-29] [own-30] [own-31]
+ * ASSUMPTION(task-m4): [own-05] [own-07] [own-08] [own-18] [own-29] [own-30] [own-31]
  * [own-38] are the values the cells below pin.
  * The gate 8 cells are candidates for the `M4|8` row (design §10.0), not scored.
  * HTTP goes through `tasksRouter()` on one express listener per file (tests/helpers/tasks-http-harness.ts;
@@ -331,7 +334,7 @@ describe('PATCH /api/tasks/:id version', () => {
     const f = await fixture('vstale', SCHEDULED)
     const first = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, title: '第二版' })
     expect(first.status).toBe(200)
-    expect(first.body).toEqual({ id: f.id, version: 2 })
+    expect(first.body).toEqual({ id: f.id, version: 2, remindAt: SCHEDULED_REMIND_AT })
     const before = await snapshot(f.id)
     for (const body of [
       { expectedVersion: 1, title: '第三版' },
@@ -359,11 +362,11 @@ describe('PATCH /api/tasks/:id version', () => {
       remindAt: '2031-03-15T09:30:00+08:00', description: '', unknownKey: { nested: true },
     })
     expect(same.status).toBe(200)
-    expect(same.body).toEqual({ id: f.id, version: 2 })
+    expect(same.body).toEqual({ id: f.id, version: 2, remindAt: SCHEDULED_REMIND_AT })
     expect(await snapshot(f.id)).toBe(before)
     const empty = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 2 })
     expect(empty.status).toBe(200)
-    expect(empty.body).toEqual({ id: f.id, version: 2 })
+    expect(empty.body).toEqual({ id: f.id, version: 2, remindAt: SCHEDULED_REMIND_AT })
     expect(await snapshot(f.id)).toBe(before)
   })
 
@@ -374,15 +377,15 @@ describe('PATCH /api/tasks/:id version', () => {
       expectedVersion: 1, title: '第二版', description: '  说明\n第二行  ', dueDate: '2031-03-20', timeZone: SHANGHAI,
     })
     expect(response.status).toBe(200)
-    expect(response.body).toEqual({ id: f.id, version: 2 })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: '2031-03-20T01:30:00.000Z' })
     const after = await taskRow(f.id)
     expect(after).toMatchObject({
       title: '第二版', description: '  说明\n第二行  ', version: 2, due_date: '2031-03-20', due_time: '10:00:00',
-      due_at: '2031-03-20T02:00:00.000Z', time_zone: SHANGHAI, remind_at: SCHEDULED_REMIND_AT,
+      due_at: '2031-03-20T02:00:00.000Z', time_zone: SHANGHAI, remind_at: '2031-03-20T01:30:00.000Z',
     })
     expect(String(after.updated_at) > String(before.updated_at)).toBe(true)
     const written = (await events(f.id)).filter((event) => event.type !== 'created')
-    expect(written.map((event) => event.type).sort()).toEqual(['description_changed', 'due_changed', 'title_changed'])
+    expect(written.map((event) => event.type).sort()).toEqual(['description_changed', 'due_changed', 'remind_changed', 'title_changed'])
     expect(new Set(written.map((event) => event.actor))).toEqual(new Set([f.me.userId]))
     expect(new Set(written.map((event) => event.at)).size).toBe(1)
     for (const event of written) expect(event.payload).toEqual({})
@@ -408,7 +411,7 @@ describe('PATCH /api/tasks/:id version', () => {
       holderAt = String((await holder.query('SELECT clock_timestamp()::text AS at')).rows[0].at)
       await holder.query('COMMIT')
       const response = await pending
-      expect(response.body).toEqual({ id: f.id, version: 2 })
+      expect(response.body).toEqual({ id: f.id, version: 2, remindAt: SCHEDULED_REMIND_AT })
     } finally {
       await holder.end()
     }
@@ -426,17 +429,18 @@ describe('PATCH /api/tasks/:id version', () => {
 
   it('m4dates|patch|two concurrent requests with the same expectedVersion: exactly one 200 and one 409', async () => {
     const f = await fixture('vrace', SCHEDULED)
-    const send = (title: string) => f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, title })
-    const [left, right] = await Promise.all([send('甲'), send('乙')])
+    const send = (dueTime: string) => f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, dueTime, timeZone: SHANGHAI })
+    const [left, right] = await Promise.all([send('11:00'), send('12:00')])
     expect([left.status, right.status].sort()).toEqual([200, 409])
     const winner = left.status === 200 ? left : right
     const loser = left.status === 200 ? right : left
-    expect(winner.body).toEqual({ id: f.id, version: 2 })
+    expect(winner.body).toEqual({ id: f.id, version: 2, remindAt: left.status === 200 ? '2031-03-15T02:30:00.000Z' : '2031-03-15T03:30:00.000Z' })
     expect(loser.body).toEqual({ error: { code: 'VERSION_CONFLICT' }, currentVersion: 2 })
     const row = await taskRow(f.id)
     expect(row.version).toBe(2)
-    expect(row.title).toBe(left.status === 200 ? '甲' : '乙')
-    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'title_changed'])
+    expect(row.remind_at).toBe(winner.body.remindAt)
+    expect(row.due_time).toBe(left.status === 200 ? '11:00:00' : '12:00:00')
+    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'remind_changed'])
   })
 })
 
@@ -454,23 +458,183 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     expect(ok.status).toBe(200)
   })
 
-  it('m4dates|patch|moving the due date without remindAt leaves remind_at where it was and writes no remind_changed', async () => {
+  it.each([
+    ['spring gap', SCHEDULED, { dueDate: '2026-03-08', dueTime: '02:10', timeZone: 'America/New_York' }, '2026-03-08T06:40:00.000Z'],
+    ['fall overlap', SCHEDULED, { dueDate: '2026-11-01', dueTime: '01:10', timeZone: 'America/New_York' }, '2026-11-01T05:40:00.000Z'],
+    ['timed to all-day', SCHEDULED, { dueTime: null, timeZone: SHANGHAI }, '2031-03-15T10:00:00.000Z'],
+    ['all-day to timed', { ...SCHEDULED, dueTime: null }, { dueTime: '08:00', timeZone: SHANGHAI }, '2031-03-14T23:30:00.000Z'],
+    ['undated to all-day', {}, { dueDate: '2031-03-15', timeZone: SHANGHAI }, '2031-03-15T10:00:00.000Z'],
+    ['manual value at old default', { ...SCHEDULED, remindAt: '2031-03-15T09:30:00+08:00' }, { dueTime: '11:00', timeZone: SHANGHAI }, '2031-03-15T02:30:00.000Z'],
+  ] as const)('m4dates|reschedule|%s moves the stored default and records one event', async (_label, initial, changes, expected) => {
+    const f = await fixture('defaultmove', initial)
+    const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, ...changes })
+    expect(response.status).toBe(200)
+    expect((await taskRow(f.id)).remind_at).toBe(expected)
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected })
+    expect((await events(f.id)).map((e) => [e.type, e.actor])).toEqual([
+      ['created', f.me.userId], ['due_changed', f.me.userId], ['remind_changed', f.me.userId],
+    ])
+  })
+
+  it.each([
+    {
+      scenario: 'spring DST change', dueDate: '2027-03-13', oldDefault: '2027-03-13T23:00:00.000Z',
+      changes: { dueDate: '2027-03-14', timeZone: 'America/New_York' }, newDefault: '2027-03-14T22:00:00.000Z',
+    },
+    {
+      scenario: 'fall DST change', dueDate: '2027-11-06', oldDefault: '2027-11-06T22:00:00.000Z',
+      changes: { dueDate: '2027-11-07', timeZone: 'America/New_York' }, newDefault: '2027-11-07T23:00:00.000Z',
+    },
+    {
+      scenario: 'time zone change alone', dueDate: '2027-07-10', oldDefault: '2027-07-10T22:00:00.000Z',
+      changes: { timeZone: 'America/Los_Angeles' }, newDefault: '2027-07-11T01:00:00.000Z',
+    },
+  ])('m4dates|reschedule|all-day $scenario moves local 18:00 and preserves a custom reminder', async ({
+    dueDate, oldDefault, changes, newDefault,
+  }) => {
+    const initial = { dueDate, timeZone: 'America/New_York' }
+    const custom = new Date(Date.parse(oldDefault) - 60_000).toISOString()
+    for (const [body, before, after] of [
+      [initial, oldDefault, newDefault],
+      [{ ...initial, remindAt: custom }, custom, custom],
+    ] as const) {
+      const f = await fixture('alldaymove', body)
+      expect((await taskRow(f.id)).remind_at).toBe(before)
+      const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, ...changes })
+      expect(response.status).toBe(200)
+      expect(response.body).toEqual({ id: f.id, version: 2, remindAt: after })
+      expect((await taskRow(f.id)).remind_at).toBe(after)
+    }
+  })
+
+  it.each([null, '2031-03-14T00:30:00.000Z'])('m4dates|reschedule|preserves a manual reminder (%s)', async (remindAt) => {
+    const f = await fixture('manual', { ...SCHEDULED, remindAt })
+    const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, dueTime: '08:00', timeZone: SHANGHAI })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt })
+    expect((await taskRow(f.id)).remind_at).toBe(remindAt)
+    expect((await events(f.id)).map((e) => e.type)).toEqual(['created', 'due_changed'])
+  })
+
+  it('m4dates|reschedule|a disabled reminder becomes eligible after clearing and restoring the deadline', async () => {
+    const f = await fixture('cleared', { ...SCHEDULED, remindAt: null })
+    const edit = (expectedVersion: number, body: object) =>
+      f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion, ...body })
+    expect((await edit(1, { dueDate: null, dueTime: null })).body).toEqual({ id: f.id, version: 2, remindAt: null })
+    expect((await edit(2, SCHEDULED)).body).toEqual({ id: f.id, version: 3, remindAt: SCHEDULED_REMIND_AT })
+    expect((await events(f.id)).map((e) => e.type)).toEqual(['created', 'due_changed', 'due_changed', 'remind_changed'])
+  })
+
+  it.each([
+    ['creator default, assignee none', 'default', 'none', false, '2031-03-15T02:30:00.000Z', true],
+    ['creator none, assignee default', 'none', 'default', false, null, false],
+    ['creator changed to none', 'default', 'default', true, SCHEDULED_REMIND_AT, false],
+  ] as const)('m4dates|reschedule|%s uses the current creator policy for an assignee edit', async (_label, before, peerPolicy, changed, expected, moved) => {
+    const stamp = stampOf()
+    const orgId = orgOf('policy', stamp)
+    const creator = await actor('owner', stamp, orgId)
+    const assignee = await actor('peer', stamp, orgId)
+    const server = app()
+    const set = async (who: SeededTaskActor, mode: string) => {
+      expect((await server.patch('/api/task-settings').set(auth(who.bearer)).send({ defaultRemindPolicy: { mode } })).status).toBe(200)
+    }
+    await set(creator, before)
+    await set(assignee, peerPolicy)
+    const created = await server.post('/api/tasks').set(auth(creator.bearer)).send({ title: 'Reminder', ...SCHEDULED, assignees: [assignee.userId] })
+    expect(created.status).toBe(200)
+    if (changed) await set(creator, 'none')
+    const id = created.body.id
+    const response = await server.patch(`/api/tasks/${id}`).set(auth(assignee.bearer)).send({ expectedVersion: 1, dueTime: '11:00', timeZone: SHANGHAI })
+    expect((await taskRow(id)).remind_at).toBe(expected)
+    expect(response.body).toEqual({ id, version: 2, remindAt: expected })
+    expect((await events(id)).filter((e) => e.type === 'remind_changed').map((e) => e.actor)).toEqual(moved ? [assignee.userId] : [])
+  })
+
+  it('m4dates|reschedule|a competing edit with the same version cannot move the reminder or its floor again', async () => {
+    const f = await fixture('remrace', SCHEDULED)
+    const edit = (dueTime: string) => f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, dueTime, timeZone: SHANGHAI })
+    const first = await edit('11:00')
+    expect(first.body).toEqual({ id: f.id, version: 2, remindAt: '2031-03-15T02:30:00.000Z' })
+    const before = await snapshot(f.id)
+    const stale = await edit('12:00')
+    expect(stale.status).toBe(409)
+    expect(stale.body).toEqual({ error: { code: 'VERSION_CONFLICT' }, currentVersion: 2 })
+    expect(await snapshot(f.id)).toBe(before)
+  })
+
+  it('m4dates|reschedule|a reminder moved into the current scan window before the edit is not backfilled', async () => {
+    const f = await fixture('rempast', SCHEDULED)
+    const db = poolManager.get()
+    const now = new Date((await db.query('SELECT clock_timestamp() AS at')).rows[0].at)
+    const due = new Date(Math.floor(now.getTime() / 60_000) * 60_000 + 20 * 60_000)
+    const expected = new Date(due.getTime() - 30 * 60_000)
+    // This task existed before that reminder. Only the edit event can suppress catch-up.
+    await db.query("UPDATE task_events SET occurred_at = $2 WHERE task_id = $1 AND event_type = 'created'", [f.id, new Date(expected.getTime() - 60_000)])
+    const isoDue = due.toISOString()
+    const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({
+      expectedVersion: 1, dueDate: isoDue.slice(0, 10), dueTime: isoDue.slice(11, 16), timeZone: 'UTC',
+    })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected.toISOString() })
+    const history = await events(f.id)
+    const floors = history.filter((e) => e.type === 'created' || e.type === 'remind_changed')
+    expect(floors.map((e) => e.type)).toEqual(['created', 'remind_changed'])
+    const scannedAt = new Date((await db.query('SELECT clock_timestamp() AS at')).rows[0].at)
+    expect(isTaskReminderDue(expected, scannedAt, new Date(floors[0].at!))).toBe(true)
+    expect(isTaskReminderDue(expected, scannedAt, new Date(floors[1].at!))).toBe(false)
+    const scan = await db.transaction(async (client) => {
+      // Give the real cross-org scanner only this fixture on its connection. The event table and
+      // scheduler SQL stay live, and concurrent test files keep their own tasks.
+      await client.query('CREATE TEMP TABLE tasks ON COMMIT DROP AS SELECT * FROM tasks WHERE id = $1', [f.id])
+      return runTaskReminderScan({ now: () => scannedAt, stopping: () => false, leaderLost: () => false }, {
+        query: (sql, params) => client.query(sql, params),
+        env: {
+          TASKS_ENABLED: 'true', TASKS_SCHEDULER_ENABLED: 'true',
+          TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED: 'true', TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED: 'true',
+        },
+      })
+    })
+    expect(scan).toEqual({ ran: true, pages: 1, candidates: 1, due: 0, written: 0 })
+  })
+
+  it('m4dates|patch|moving the due date without remindAt moves a matching default reminder', async () => {
     const f = await fixture('dremind', SCHEDULED)
     const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, dueDate: '2031-04-01', dueTime: '18:00', timeZone: SHANGHAI })
     expect(response.status).toBe(200)
-    expect(await taskRow(f.id)).toMatchObject({ due_at: '2031-04-01T10:00:00.000Z', remind_at: SCHEDULED_REMIND_AT, version: 2 })
-    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed'])
+    expect(await taskRow(f.id)).toMatchObject({ due_at: '2031-04-01T10:00:00.000Z', remind_at: '2031-04-01T09:30:00.000Z', version: 2 })
+    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'remind_changed'])
+  })
+
+  it.each([
+    {
+      label: 'clear the reminder while moving the deadline into the spring gap',
+      dueDate: '2026-03-08', dueTime: '02:10', dueAt: '2026-03-08T07:10:00.000Z',
+      remindAt: null, storedReminder: null,
+    },
+    {
+      label: 'select the earlier offset for the reminder while moving the deadline into the fall overlap',
+      dueDate: '2026-11-01', dueTime: '01:10', dueAt: '2026-11-01T06:10:00.000Z',
+      remindAt: '2026-11-01T01:05:00-04:00', storedReminder: '2026-11-01T05:05:00.000Z',
+    },
+  ])('m4dates|patch|$label', async ({ dueDate, dueTime, dueAt, remindAt, storedReminder }) => {
+    const f = await fixture('reminddst', SCHEDULED)
+    const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({
+      expectedVersion: 1, dueDate, dueTime, timeZone: 'America/New_York', remindAt,
+    })
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: storedReminder })
+    const saved = await taskRow(f.id)
+    expect([saved.due_at, saved.remind_at, saved.version]).toEqual([dueAt, storedReminder, 2])
+    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'remind_changed'])
   })
 
   it('m4dates|patch|remindAt: an instant sets it, null clears it, each writes one remind_changed; the same instant is a no-op', async () => {
     const f = await fixture('dremset', SCHEDULED)
     const set = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, remindAt: '2031-03-14T20:00:00+08:00' })
-    expect(set.body).toEqual({ id: f.id, version: 2 })
+    expect(set.body).toEqual({ id: f.id, version: 2, remindAt: '2031-03-14T12:00:00.000Z' })
     expect(await taskRow(f.id)).toMatchObject({ remind_at: '2031-03-14T12:00:00.000Z', due_at: SCHEDULED_DUE_AT })
     const same = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 2, remindAt: '2031-03-14T12:00:00Z' })
-    expect(same.body).toEqual({ id: f.id, version: 2 })
+    expect(same.body).toEqual({ id: f.id, version: 2, remindAt: '2031-03-14T12:00:00.000Z' })
     const cleared = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 2, remindAt: null })
-    expect(cleared.body).toEqual({ id: f.id, version: 3 })
+    expect(cleared.body).toEqual({ id: f.id, version: 3, remindAt: null })
     expect((await taskRow(f.id)).remind_at).toBeNull()
     const written = await events(f.id)
     expect(written.map((event) => event.type).sort()).toEqual(['created', 'remind_changed', 'remind_changed'])
@@ -481,17 +645,17 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     const f = await fixture('dzonly', SCHEDULED)
     const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, timeZone: 'utc' })
     expect(response.status).toBe(200)
-    expect(response.body).toEqual({ id: f.id, version: 2 })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: '2031-03-15T09:30:00.000Z' })
     expect(await taskRow(f.id)).toMatchObject({
-      due_date: '2031-03-15', due_time: '10:00:00', time_zone: 'UTC', due_at: '2031-03-15T10:00:00.000Z', remind_at: SCHEDULED_REMIND_AT,
+      due_date: '2031-03-15', due_time: '10:00:00', time_zone: 'UTC', due_at: '2031-03-15T10:00:00.000Z', remind_at: '2031-03-15T09:30:00.000Z',
     })
-    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed'])
+    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'remind_changed'])
   })
 
   it('m4dates|patch|a timeZone-only request on a task with no dates moves version and writes no event', async () => {
     const f = await fixture('dznodate')
     const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, timeZone: SHANGHAI })
-    expect(response.body).toEqual({ id: f.id, version: 2 })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: null })
     expect(await taskRow(f.id)).toMatchObject({ time_zone: SHANGHAI, due_at: null, version: 2 })
     expect((await events(f.id)).map((event) => event.type)).toEqual(['created'])
   })
@@ -507,14 +671,14 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     expect(noZone.body).toEqual({ error: { code: 'TIME_ZONE_REQUIRED' } })
     expect(await snapshot(f.id)).toBe(before)
     const both = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, dueDate: null, dueTime: null, timeZone: SHANGHAI })
-    expect(both.body).toEqual({ id: f.id, version: 2 })
+    expect(both.body).toEqual({ id: f.id, version: 2, remindAt: null })
     expect(await taskRow(f.id)).toMatchObject({
-      due_date: null, due_time: null, due_at: null, start_date: '2031-03-14', time_zone: SHANGHAI, remind_at: SCHEDULED_REMIND_AT,
+      due_date: null, due_time: null, due_at: null, start_date: '2031-03-14', time_zone: SHANGHAI, remind_at: null,
     })
     const rest = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 2, startDate: null, timeZone: null })
-    expect(rest.body).toEqual({ id: f.id, version: 3 })
+    expect(rest.body).toEqual({ id: f.id, version: 3, remindAt: null })
     expect(await taskRow(f.id)).toMatchObject({ start_date: null, time_zone: null, due_at: null })
-    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'start_changed'])
+    expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'remind_changed', 'start_changed'])
   })
 
   // S4-T2 / S4-T3: an absent key keeps the stored column.
@@ -527,12 +691,12 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
       due_time: '10:00:00', start_date: '2031-03-14', start_time: '08:30:00', remind_at: '2031-03-14T12:00:00.000Z', description: null,
     })
     const first = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, description: '说明' })
-    expect(first.body).toEqual({ id: f.id, version: 2 })
+    expect(first.body).toEqual({ id: f.id, version: 2, remindAt: '2031-03-14T12:00:00.000Z' })
     const afterDescription = await taskRow(f.id)
     expect(afterDescription.description).toBe('说明')
     expect(strip(afterDescription, 'description', 'version', 'updated_at')).toEqual(strip(before, 'description', 'version', 'updated_at'))
     const second = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 2, title: '第二版' })
-    expect(second.body).toEqual({ id: f.id, version: 3 })
+    expect(second.body).toEqual({ id: f.id, version: 3, remindAt: '2031-03-14T12:00:00.000Z' })
     const afterTitle = await taskRow(f.id)
     expect(afterTitle.title).toBe('第二版')
     expect(strip(afterTitle, 'title', 'version', 'updated_at')).toEqual(strip(afterDescription, 'title', 'version', 'updated_at'))
@@ -556,7 +720,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     const f = await fixture('ddesc')
     const limit = '😀'.repeat(TASK_DESCRIPTION_MAX_CODEPOINTS)
     const set = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, description: limit })
-    expect(set.body).toEqual({ id: f.id, version: 2 })
+    expect(set.body).toEqual({ id: f.id, version: 2, remindAt: null })
     expect((await taskRow(f.id)).description).toBe(limit)
     const before = await snapshot(f.id)
     const over = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 2, description: `${limit}a` })
@@ -564,10 +728,10 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     expect(over.body).toEqual({ error: { code: 'INVALID_DESCRIPTION' } })
     expect(await snapshot(f.id)).toBe(before)
     const emptied = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 2, description: '' })
-    expect(emptied.body).toEqual({ id: f.id, version: 3 })
+    expect(emptied.body).toEqual({ id: f.id, version: 3, remindAt: null })
     expect((await taskRow(f.id)).description).toBeNull()
     const again = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 3, description: null })
-    expect(again.body).toEqual({ id: f.id, version: 3 })
+    expect(again.body).toEqual({ id: f.id, version: 3, remindAt: null })
     const detail = await f.server.get(`/api/tasks/${f.id}`).set(auth(f.me.bearer))
     expect(detail.body).toMatchObject({ description: null, startDate: null, startTime: null, remindAt: null, version: 3 })
   })
@@ -577,7 +741,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({
       expectedVersion: 1, description: '说明', startDate: '2031-03-14', startTime: '08:30', timeZone: SHANGHAI, remindAt: '2031-03-14T00:00:00Z',
     })
-    expect(response.body).toEqual({ id: f.id, version: 2 })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: '2031-03-14T00:00:00.000Z' })
     const detail = await f.server.get(`/api/tasks/${f.id}`).set(auth(f.me.bearer))
     expect(detail.body).toMatchObject({
       description: '说明', startDate: '2031-03-14', startTime: '08:30:00', remindAt: '2031-03-14T00:00:00.000Z',
@@ -683,7 +847,7 @@ describe('PATCH /api/tasks/:id row-level 404', () => {
     const created = await createTask({ orgId, creatorId: `usrO_nassg_${stamp}`, title: '备料复核', assignees: [assignee.userId] })
     const response = await app().patch(`/api/tasks/${created.id}`).set(auth(assignee.bearer)).send({ expectedVersion: created.version, title: '第二版' })
     expect(response.status).toBe(200)
-    expect(response.body).toEqual({ id: created.id, version: 2 })
+    expect(response.body).toEqual({ id: created.id, version: 2, remindAt: null })
     expect((await events(created.id)).filter((event) => event.type === 'title_changed').map((event) => event.actor)).toEqual([assignee.userId])
   })
 
@@ -773,7 +937,7 @@ describe('complete / reopen answer with version (design §5.4)', () => {
     expect(stale.status).toBe(409)
     expect(stale.body).toEqual({ error: { code: 'VERSION_CONFLICT' }, currentVersion: 2 })
     const edited = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: done.body.version, title: '第二版' })
-    expect(edited.body).toEqual({ id: f.id, version: 3 })
+    expect(edited.body).toEqual({ id: f.id, version: 3, remindAt: null })
     const reopened = await f.server.post(`/api/tasks/${f.id}/reopen`).set(auth(f.me.bearer)).send({ scope: 'all' })
     expect(reopened.body).toEqual({ ok: true, version: 4 })
     expect((await taskRow(f.id)).version).toBe(4)

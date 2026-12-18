@@ -118,6 +118,7 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
   const createdApprovalIds = new Set<string>()
   const createdRequestIds = new Set<string>()
   const createdLeaveTypeIds = new Set<string>()
+  let createdDefaultRuleId: string | undefined
   // Phase D A3: fixture-only leave-balance lots (their events cascade with them).
   const createdLeaveBalanceIds = new Set<string>()
   const seededUserIds = new Set<string>()
@@ -370,6 +371,14 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
     // A2 OFF case removes it explicitly.
     process.env[ENTRY_FLAG] = 'true'
     await ensureApprovalSchemaReady()
+    // Fresh request admission requires an explicit organization default, even with multi-timezone OFF.
+    const defaultRule = await pool().query<{ id: string }>(
+      `INSERT INTO attendance_rules (id, org_id, name, timezone, is_default)
+       VALUES ($1, 'default', $2, 'UTC', TRUE)
+       ON CONFLICT DO NOTHING RETURNING id`,
+      [randomUUID(), `g4a-entry-timezone-${TS}`],
+    )
+    createdDefaultRuleId = defaultRule.rows[0]?.id
     passwordHash = await bcrypt.hash(password, 4)
     const repoRoot = path.resolve(__dirname, '../../../..')
     server = new MetaSheetServer({
@@ -439,15 +448,25 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
       const userIds = [...new Set([...seededUserIds, ...devTokenUserIds])]
       if (userIds.length > 0) {
         // The LEAVE ONLY case approves a real missed_check_in through the plugin, which writes the
-        // punch-side rows below. Their append-only revision history row is left in place by design
-        // (direct mutation is refused by its guard).
+        // punch-side rows below. Append-only revision history and timezone companion rows remain;
+        // records referenced by immutable companions must remain with them.
         await pool().query('DELETE FROM attendance_events WHERE user_id = ANY($1::text[])', [userIds])
-        await pool().query('DELETE FROM attendance_records WHERE user_id = ANY($1::text[])', [userIds])
+        await pool().query(
+          `DELETE FROM attendance_records r WHERE r.user_id = ANY($1::text[])
+             AND NOT EXISTS (
+               SELECT 1 FROM attendance_timezone_context_companions c
+                WHERE c.record_id = r.id AND c.org_id = r.org_id
+             )`,
+          [userIds],
+        )
         await pool().query('DELETE FROM user_roles WHERE user_id = ANY($1::text[])', [userIds])
         await pool().query('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [userIds])
         await pool().query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [userIds])
         await pool().query('DELETE FROM user_sessions WHERE user_id = ANY($1::text[])', [userIds]).catch(() => undefined)
         await pool().query('DELETE FROM users WHERE id = ANY($1::text[])', [[...seededUserIds]])
+      }
+      if (createdDefaultRuleId) {
+        await pool().query("DELETE FROM attendance_rules WHERE id = $1 AND org_id = 'default'", [createdDefaultRuleId])
       }
       const roleIds = [...createdRoleIds]
       if (roleIds.length > 0) {
@@ -475,6 +494,38 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
     const malformed = await http('GET', entryPath('not-a-uuid'), token)
     expect(malformed.status).toBe(400)
     expect(malformed.json?.error?.code).toBe('VALIDATION_ERROR')
+  })
+
+  it('fresh attendance request without an organization default remains 422 with no business writes', async () => {
+    const employee = `g4a-no-default-${TS}`
+    const orgId = `g4a-no-default-${randomUUID()}`
+    await seedLoginUser(employee, { roles: ['attendance_employee'] })
+    await pool().query(
+      'INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)',
+      [employee, orgId],
+    )
+    const token = await loginToken(employee)
+    const create = await http('POST', '/api/attendance/requests', token, {
+      orgId,
+      workDate: new Date().toISOString().slice(0, 10),
+      requestType: 'missed_check_in',
+      requestedInAt: new Date().toISOString(),
+    })
+    expect({ status: create.status, body: create.json }).toEqual({
+      status: 422,
+      body: { ok: false, error: {
+        code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+        message: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+      } },
+    })
+    const counts = await pool().query<{ requests: number; events: number; records: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM attendance_requests WHERE org_id = $1 AND user_id = $2) AS requests,
+         (SELECT count(*)::int FROM attendance_events WHERE org_id = $1 AND user_id = $2) AS events,
+         (SELECT count(*)::int FROM attendance_records WHERE org_id = $1 AND user_id = $2) AS records`,
+      [orgId, employee],
+    )
+    expect(counts.rows).toEqual([{ requests: 0, events: 0, records: 0 }])
   })
 
   it('P-10 + P-1: an employee REAL token (attendance_employee only, no approvals:*) — read 200 (none) → launch 201 → read 200; duplicate launch 409 ALREADY_PENDING', async () => {
@@ -1918,7 +1969,7 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
           const count = await http('GET', '/api/todo/count', approverToken)
           expect(items.status, items.text).toBe(200)
           expect(count.status, count.text).toBe(200)
-          expect(items.json.sources).toEqual({ approval: 'ok' })
+          expect(items.json.sources).toEqual({ approval: 'ok', handler: 'ok' })
           expect(count.json.count).toBe(items.json.items.length)
           const item = items.json.items.find((entry: { id: string }) => entry.id === fixture.roundInstanceId)
           expect(item).toEqual({
@@ -2409,6 +2460,71 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
         }
       })
 
+      it('T6 (affected user, user_roles role arm): a seat holder whose role comes ONLY from a non-admin user_roles row is pushed, when the REQUESTER launches and withdraws, the same count their own GET /api/todo/count answers — the user_roles-seated item included', async () => {
+        const rowRole = `g4dc_t6_urole_${TS}`
+        const rowItemId = await seedRoleArmItem('user-roles-row', rowRole)
+        const readGrant = await pool().query(
+          `INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read') ON CONFLICT DO NOTHING`,
+          [approverId],
+        )
+        const roleRow = await pool().query(
+          `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+          [approverId, rowRole],
+        )
+        const recorder = recordPushes()
+        try {
+          invalidateUserPerms(approverId)
+          const approverToken = await loginToken(approverId)
+          const countOf = async (): Promise<number> => {
+            const response = await http('GET', '/api/todo/count', approverToken)
+            expect(response.status, response.text).toBe(200)
+            return response.json.count as number
+          }
+          // Precondition: the holder's own read includes the user_roles-seated item, and the role is
+          // not their users.role column (so only the user_roles row can carry it).
+          const column = (await pool().query<{ role: string }>('SELECT role FROM users WHERE id = $1', [approverId])).rows[0].role
+          expect(column).not.toBe(rowRole)
+          const items = await http('GET', '/api/todo/items', approverToken)
+          expect(items.status, items.text).toBe(200)
+          expect(items.json.items.some((entry: { id: string }) => entry.id === rowItemId)).toBe(true)
+          const before = await countOf()
+
+          const employee = `g4dc-t6-urole-${TS}`
+          await seedLoginUser(employee, { roles: ['attendance_employee'] })
+          const employeeToken = await loginToken(employee)
+          const { requestId } = await seedApprovedLeave({ documentRequesterId: employee })
+
+          recorder.pushes.length = 0
+          const launch = await http('POST', entryPath(requestId), employeeToken, {})
+          expect(launch.status, launch.text).toBe(201)
+          const afterLaunch = await countOf()
+          expect(afterLaunch).toBe(before + 1)
+          expect(todoPushesFor(recorder.pushes, approverId)).toHaveLength(1)
+          expect(todoPushesFor(recorder.pushes, approverId).at(-1)?.payload?.count).toBe(afterLaunch)
+
+          recorder.pushes.length = 0
+          const withdrawn = await http('POST', withdrawPath(requestId), employeeToken, {})
+          expect(withdrawn.status, withdrawn.text).toBe(200)
+          const afterWithdraw = await countOf()
+          expect(afterWithdraw).toBe(before)
+          expect(todoPushesFor(recorder.pushes, approverId)).toHaveLength(1)
+          expect(todoPushesFor(recorder.pushes, approverId).at(-1)?.payload?.count).toBe(afterWithdraw)
+        } finally {
+          recorder.stop()
+          await pool().query('UPDATE approval_assignments SET is_active = FALSE WHERE instance_id = $1', [rowItemId])
+          if ((roleRow.rowCount ?? 0) > 0) {
+            await pool().query('DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2', [approverId, rowRole])
+          }
+          if ((readGrant.rowCount ?? 0) > 0) {
+            await pool().query(
+              `DELETE FROM user_permissions WHERE user_id = $1 AND permission_code = 'approvals:read'`,
+              [approverId],
+            )
+          }
+          invalidateUserPerms(approverId)
+        }
+      })
+
       it('P-11 (c), lock §14.1 fence: every seat a launch writes is a person arm (user / role, never source_queue); a creation that would seat any other arm is refused with the registered code before ANY write', async () => {
         const fixture = await launchedRound('fence')
         const arms = await pool().query<{ assignment_type: string }>(
@@ -2660,6 +2776,21 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
             launchedAt: await launchedAtOf(roundA.roundId),
           },
         ])
+
+        // A requester who is no longer a member of this organization is listed by id only.
+        await pool().query("DELETE FROM user_orgs WHERE user_id = $1 AND org_id = 'default'", [employeeA])
+        try {
+          const departed = await listPending(seated.token)
+          expect(departed.status, departed.text).toBe(200)
+          expect(departed.json.data.items.map((item: { requesterUserId: string; requesterName: string | null }) =>
+            [item.requesterUserId, item.requesterName])).toEqual([[employeeB, null], [employeeA, null]])
+        } finally {
+          await pool().query(
+            `INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, 'default', TRUE)
+             ON CONFLICT (user_id, org_id) DO UPDATE SET is_active = TRUE`,
+            [employeeA],
+          )
+        }
 
         const firstPage = await listPending(seated.token, '?pageSize=1')
         expect(firstPage.json.data.total).toBe(2)

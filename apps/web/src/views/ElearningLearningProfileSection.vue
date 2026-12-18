@@ -39,13 +39,16 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
+import { formatElearningDate } from './elearningLabels'
 import { ElearningApiError } from '../services/elearning'
 import {
   getMyElearningLearningProfile,
   type ElearningLearningProfileCourse,
 } from '../services/elearningProfile'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const summary = ref({ completedCourses: 0, assessmentCourses: 0, contentCourses: 0 })
 const courses = ref<ElearningLearningProfileCourse[]>([])
@@ -58,10 +61,7 @@ function text(en: string, zh: string): string {
 }
 
 function formatDate(value: string): string {
-  return new Intl.DateTimeFormat(isZh.value ? 'zh-CN' : 'en', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(value))
+  return formatElearningDate(value, isZh.value)
 }
 
 function errorText(value: unknown): string {
@@ -77,11 +77,13 @@ async function load(cursor: string | null): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await getMyElearningLearningProfile(cursor)
+    const result = await getMyElearningLearningProfile(cursor, undefined, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     summary.value = result.summary
     courses.value = cursor === null ? result.courses : [...courses.value, ...result.courses]
     nextCursor.value = result.nextCursor
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = errorText(value)
   } finally {
     loading.value = false

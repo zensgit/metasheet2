@@ -255,6 +255,7 @@ afterEach(() => {
   container?.remove()
   document.body.innerHTML = ''
   localStorage.removeItem('user_permissions')
+  localStorage.removeItem('user_roles')
   app = null
   container = null
   vi.clearAllMocks()
@@ -283,7 +284,8 @@ describe('ApprovalCenterView — cancel-round approver path', () => {
     await flushUi()
     expect(dispatchActionSpy).not.toHaveBeenCalled()
     expect(getApprovalMock).toHaveBeenCalledWith('apv_orig_1')
-    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-1/cancel-round/actions', { action: 'approve' }]])
+    // F1: the decision names the round the pre-read confirmed (the row's own instance)
+    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-1/cancel-round/actions', { action: 'approve', expectedRoundId: 'round-of-cr_1' }]])
     expect(elSuccessSpy).toHaveBeenCalledWith('审批已通过')
   })
 
@@ -299,7 +301,7 @@ describe('ApprovalCenterView — cancel-round approver path', () => {
     ;(container!.querySelector('[data-testid="approval-row-reject-confirm"]') as HTMLButtonElement).click()
     await flushUi()
     expect(dispatchActionSpy).not.toHaveBeenCalled()
-    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-2/cancel-round/actions', { action: 'reject', comment: '时间冲突' }]])
+    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-2/cancel-round/actions', { action: 'reject', comment: '时间冲突', expectedRoundId: 'round-of-cr_2' }]])
   })
 
   it('a no-seat 403 keeps the server message (same as the approval side); an unresolvable leave never falls back', async () => {
@@ -317,12 +319,15 @@ describe('ApprovalCenterView — cancel-round approver path', () => {
     await flushUi()
     ;(document.querySelector('[data-el-popconfirm-confirm$="cr_9」？"]') as HTMLButtonElement).click()
     await flushUi()
-    expect(elErrorSpy).toHaveBeenLastCalledWith(expect.stringContaining('无法定位这条撤销申请对应的请假'))
+    expect(elErrorSpy).toHaveBeenLastCalledWith(expect.stringContaining('无法定位这条撤销申请对应的原申请'))
     expect(dispatchActionSpy).not.toHaveBeenCalled()
     expect(attendanceCalls()).toHaveLength(1)
   })
 
   it('batch 通过 splits: cancel-round rows → attendance route, ordinary rows → dispatchAction', async () => {
+    // Mixed batch: the ordinary rows decide through the generic route (`approvals:act`), the cancel-round
+    // row through the attendance route (`attendance:approve`), so this approver holds both.
+    localStorage.setItem('user_permissions', JSON.stringify(['attendance:approve', 'approvals:act']))
     mockPendingApprovals.value = [pendingRow({ id: 'apv_plain' }), cancelRow('cr_1', 'apv_orig_1')]
     await mountView()
     ;(container!.querySelector('[data-testid="test-select-all-rows"]') as HTMLButtonElement).click()
@@ -331,7 +336,7 @@ describe('ApprovalCenterView — cancel-round approver path', () => {
     await flushUi()
     expect(dispatchActionSpy).toHaveBeenCalledTimes(1)
     expect(dispatchActionSpy).toHaveBeenCalledWith('apv_plain', { action: 'approve' })
-    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-1/cancel-round/actions', { action: 'approve' }]])
+    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-1/cancel-round/actions', { action: 'approve', expectedRoundId: 'round-of-cr_1' }]])
   })
 })
 
@@ -350,6 +355,24 @@ describe('ApprovalCenterView — a stale cancel-round row is never decided', () 
     expect(elSuccessSpy).not.toHaveBeenCalled()
     expect(elErrorSpy).toHaveBeenLastCalledWith(expect.stringContaining('未执行任何操作'))
     // the stale row is not left on screen: the list is reloaded
+    expect(loadPendingSpy).toHaveBeenCalled()
+  })
+
+  it('inline 通过: the pre-read matched, but the SERVER refuses the named round as no longer current (409) — 「未执行任何操作」, never the withdraw copy, and the list reloads', async () => {
+    actionResponses.push(() =>
+      jsonResponse(409, { ok: false, error: { code: 'INVALID_STATUS_TRANSITION', message: 'Approval is already in a terminal status' } }))
+    mockPendingApprovals.value = [cancelRow('cr_1', 'apv_orig_1')]
+    await mountView()
+    ;(container!.querySelector('[data-testid="approval-row-approve-cr_1"]') as HTMLButtonElement).click()
+    await flushUi()
+    loadPendingSpy.mockClear()
+    ;(document.querySelector('[data-el-popconfirm-confirm^="确认通过"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-1/cancel-round/actions', { action: 'approve', expectedRoundId: 'round-of-cr_1' }]])
+    expect(dispatchActionSpy).not.toHaveBeenCalled()
+    expect(elSuccessSpy).not.toHaveBeenCalled()
+    expect(elErrorSpy).toHaveBeenLastCalledWith(expect.stringContaining('未执行任何操作'))
+    expect(elErrorSpy).not.toHaveBeenCalledWith(expect.stringContaining('已有审批人处理过'))
     expect(loadPendingSpy).toHaveBeenCalled()
   })
 
@@ -411,6 +434,9 @@ describe('ApprovalCenterView — a stale cancel-round row is never decided', () 
       if (id === 'apv_bad') throw new Error('冲突：状态已变更')
       return {}
     })
+    // Mixed batch: the ordinary rows decide through the generic route (`approvals:act`), the cancel-round
+    // row through the attendance route (`attendance:approve`), so this approver holds both.
+    localStorage.setItem('user_permissions', JSON.stringify(['attendance:approve', 'approvals:act']))
     mockPendingApprovals.value = [
       cancelRow('cr_1', 'apv_orig_1'),
       pendingRow({ id: 'apv_ok', requestNo: 'AP-OK' }),
@@ -456,6 +482,9 @@ describe('ApprovalCenterView — a stale cancel-round row is never decided', () 
       if (id === 'apv_bad') throw new Error('冲突：状态已变更')
       return {}
     })
+    // Mixed batch: the ordinary rows decide through the generic route (`approvals:act`), the cancel-round
+    // row through the attendance route (`attendance:approve`), so this approver holds both.
+    localStorage.setItem('user_permissions', JSON.stringify(['attendance:approve', 'approvals:act']))
     mockPendingApprovals.value = [cancelRow('cr_1', 'apv_orig_1'), pendingRow({ id: 'apv_bad', requestNo: 'AP-BAD' })]
     await mountView()
     ;(container!.querySelector('[data-testid="test-select-all-rows"]') as HTMLButtonElement).click()
@@ -508,5 +537,111 @@ describe('ApprovalCenterView — cancel-round affordances follow the attendance 
     await mountView()
     expect(container!.querySelector('[data-testid="approval-row-approve-cr_1"]')).not.toBeNull()
     expect(container!.querySelector('[data-testid="approval-row-reject-cr_1"]')).not.toBeNull()
+  })
+})
+
+describe('ApprovalCenterView — platform-row affordances follow approvals:act (as the detail view does)', () => {
+  const selectAllThenBatchApprove = async () => {
+    ;(container!.querySelector('[data-testid="test-select-all-rows"]') as HTMLButtonElement).click()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="approval-batch-approve"]') as HTMLButtonElement).click()
+    await flushUi()
+  }
+
+  it('a reader (approvals:read, no approvals:act) keeps the row but gets no inline 通过/驳回 and cannot batch-decide it', async () => {
+    localStorage.setItem('user_permissions', JSON.stringify(['approvals:read']))
+    mockPendingApprovals.value = [pendingRow({ id: 'apv_plain' })]
+    await mountView()
+    expect(container!.querySelector('[data-el-row="apv_plain"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="approval-row-approve-apv_plain"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-row-reject-apv_plain"]')).toBeNull()
+    await selectAllThenBatchApprove()
+    expect((container!.querySelector('[data-testid="approval-batch-approve"]') as HTMLButtonElement).disabled).toBe(true)
+    expect((container!.querySelector('[data-testid="approval-batch-reject"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(container!.querySelector('[data-testid="approval-selection-count"]')).toBeNull()
+    expect(dispatchActionSpy).not.toHaveBeenCalled()
+    expect(attendanceCalls()).toHaveLength(0)
+  })
+
+  it('an actor (approvals:read + approvals:act) gets the inline 通过/驳回 and batch-decides the row (positive control)', async () => {
+    localStorage.setItem('user_permissions', JSON.stringify(['approvals:read', 'approvals:act']))
+    mockPendingApprovals.value = [pendingRow({ id: 'apv_plain' })]
+    await mountView()
+    expect(container!.querySelector('[data-testid="approval-row-approve-apv_plain"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="approval-row-reject-apv_plain"]')).not.toBeNull()
+    await selectAllThenBatchApprove()
+    expect(dispatchActionSpy).toHaveBeenCalledTimes(1)
+    expect(dispatchActionSpy).toHaveBeenCalledWith('apv_plain', { action: 'approve' })
+  })
+
+  it('attendance:approve alone decides the cancel-round row but not the ordinary one (each row follows its own route grant)', async () => {
+    // beforeEach grants attendance:approve only.
+    mockPendingApprovals.value = [pendingRow({ id: 'apv_plain' }), cancelRow('cr_1', 'apv_orig_1')]
+    await mountView()
+    expect(container!.querySelector('[data-testid="approval-row-approve-apv_plain"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-row-approve-cr_1"]')).not.toBeNull()
+    await selectAllThenBatchApprove()
+    expect(dispatchActionSpy).not.toHaveBeenCalled()
+    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-1/cancel-round/actions', { action: 'approve', expectedRoundId: 'round-of-cr_1' }]])
+  })
+
+  it('an administrator (role only, neither approvals:act nor attendance:approve) gets the inline 通过 on the platform AND the cancel-round row and batch-decides both', async () => {
+    // The admin bypass behind canAct / canDecideCancelRoundWith: without this positive control,
+    // dropping `access.isAdmin ||` hides every 通过/驳回 from administrators with the suite green.
+    // The reader case above is the matching negative control (same codes, no admin role).
+    localStorage.setItem('user_roles', JSON.stringify(['admin']))
+    localStorage.setItem('user_permissions', JSON.stringify(['approvals:read']))
+    mockPendingApprovals.value = [pendingRow({ id: 'apv_plain' }), cancelRow('cr_1', 'apv_orig_1')]
+    await mountView()
+    expect(container!.querySelector('[data-testid="approval-row-approve-apv_plain"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="approval-row-approve-cr_1"]')).not.toBeNull()
+    await selectAllThenBatchApprove()
+    expect(dispatchActionSpy).toHaveBeenCalledTimes(1)
+    expect(dispatchActionSpy).toHaveBeenCalledWith('apv_plain', { action: 'approve' })
+    expect(attendanceCalls()).toEqual([['/api/attendance/requests/req-1/cancel-round/actions', { action: 'approve', expectedRoundId: 'round-of-cr_1' }]])
+  })
+
+  it('an actor still gets no inline 通过/驳回 on a row whose canDecideCurrentNode is false', async () => {
+    localStorage.setItem('user_permissions', JSON.stringify(['approvals:read', 'approvals:act']))
+    mockPendingApprovals.value = [pendingRow({ id: 'apv_noseat', canDecideCurrentNode: false }), pendingRow({ id: 'apv_plain' })]
+    await mountView()
+    expect(container!.querySelector('[data-testid="approval-row-approve-apv_noseat"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-row-approve-apv_plain"]')).not.toBeNull()
+    await selectAllThenBatchApprove()
+    expect(dispatchActionSpy.mock.calls.map((c) => c[0])).toEqual(['apv_plain'])
+  })
+})
+
+// Preload after all eager mock dependencies initialize; keep mount imports unchanged.
+await import('../src/views/approval/ApprovalCenterView.vue')
+
+describe('attendance original request withdrawal boundary', () => {
+  it('selects the matching withdrawal route', async () => {
+    const { withdrawalResource } = await import('../src/views/approval/attendanceRequestWithdrawal')
+    expect(['leave', 'shift_swap', 'schedule_dispatch'].map(withdrawalResource)).toEqual([
+      'requests', 'shift-swap-requests', 'schedule-dispatch-requests',
+    ])
+  })
+
+  it('reuses the negotiated envelope after an uncertain response', async () => {
+    const { createAttendanceOperationSender } = await import('../src/views/attendance/attendanceOperation')
+    const submit = createAttendanceOperationSender()
+    const send = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'W4C0_OPERATION_ID_REQUIRED' } }, { status: 422 }))
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+    const path = '/api/attendance/requests/request/cancel'
+    const snapshot = { expectedSnapshotVersion: 2, expectedSnapshotFingerprint: 'a'.repeat(64) }
+    await expect(submit(send, path, {}, snapshot)).rejects.toThrow('connection lost')
+    await submit(send, path, {}, snapshot)
+    const bodies = send.mock.calls.map(([, init]) => JSON.parse(init.body))
+    expect(bodies).toEqual([{}, { ...snapshot, operationId: expect.any(String) }, bodies[1]])
+  })
+
+  it('represents an absent snapshot as the boundary zero token and rejects malformed tokens', async () => {
+    const { parseWithdrawalSnapshot } = await import('../src/views/approval/attendanceRequestWithdrawal')
+    expect(parseWithdrawalSnapshot(undefined)).toEqual({ version: 0, fingerprint: '0'.repeat(64) })
+    expect(parseWithdrawalSnapshot({ version: 2, fingerprint: 'bad' })).toBeNull()
+    expect(parseWithdrawalSnapshot({ version: 0, fingerprint: '0'.repeat(64) })).toBeNull()
   })
 })

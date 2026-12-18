@@ -81,7 +81,7 @@ describe('useYjsDocument invalidation event', () => {
     await flushUi()
     expect(api.connected.value).toBe(true)
 
-    handlers.get('yjs:invalidated')?.({ recordId: 'rec_1', reason: 'rest-write' })
+    handlers.get('yjs:invalidated')?.({ recordId: 'rec_1', reason: 'refused' })
     await flushUi()
 
     expect(emitMock).toHaveBeenCalledWith('yjs:unsubscribe', { recordId: 'rec_1' })
@@ -99,7 +99,7 @@ describe('useYjsDocument invalidation event', () => {
     handlers.get('connect')?.()
     await flushUi()
 
-    handlers.get('yjs:invalidated')?.({ recordId: 'rec_other', reason: 'rest-write' })
+    handlers.get('yjs:invalidated')?.({ recordId: 'rec_other', reason: 'refused' })
     await flushUi()
 
     expect(disconnectMock).not.toHaveBeenCalled()
@@ -133,7 +133,7 @@ describe('useYjsDocument invalidation event', () => {
 
     handlers.get('connect')?.()
     await flushUi()
-    expect(emitMock).toHaveBeenCalledWith('yjs:subscribe', { recordId: 'rec_1' })
+    expect(emitMock).toHaveBeenCalledWith('yjs:subscribe', { recordId: 'rec_1', protocol: 1, generation: null })
 
     const Y = await import('yjs')
     const syncProtocol = await import('y-protocols/sync')

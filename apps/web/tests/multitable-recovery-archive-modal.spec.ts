@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 
 import RecoveryArchiveModal from '../src/multitable/components/RecoveryArchiveModal.vue'
+import { createGatewayInterferenceError } from '../src/utils/networkErrors'
 import ManualArchiveCapture from '../src/multitable/components/ManualArchiveCapture.vue'
 import type { RecoveryArchiveCaptureStatus } from '../src/multitable/api/client'
 import type {
@@ -334,6 +335,30 @@ describe('RecoveryArchiveModal', () => {
     mount({ listJobs: vi.fn().mockRejectedValue({ status, code: 'RECOVERY_ARCHIVE_CATALOG_DISABLED' }) })
     await flush()
     expect(q('[data-test="archive-recovery-discovery-error"]')?.textContent).toBe(expected)
+  })
+
+  it('#6867: a gateway-rewritten failure keeps the modal copy and adds the interception notice with time and request id', async () => {
+    const at = new Date(2026, 11, 5, 8, 30, 0)
+    const rewritten = createGatewayInterferenceError({
+      status: 500, reason: 'nul-padded-body', requestId: 'web-req-1', at, isZh: false,
+    })
+    mount({ isZh: true, listJobs: vi.fn().mockRejectedValue(rewritten) })
+    await flush()
+    expect(q('[data-test="archive-recovery-discovery-error"]')?.textContent).toBe(
+      '归档恢复请求失败。 请求可能被网络安全设备拦截，请联系网络管理员（时间：2026-12-05 08:30:00；请求 ID：web-req-1）',
+    )
+  })
+
+  it('#6867: a gateway-rewritten 404 is not reported as a missing recovery point', async () => {
+    const rewritten = createGatewayInterferenceError({
+      status: 404, reason: 'rewritten-error-page', requestId: 'web-req-2', responseRequestId: 'waf-9', isZh: false,
+    })
+    mount({ listJobs: vi.fn().mockRejectedValue(rewritten) })
+    await flush()
+    const text = q('[data-test="archive-recovery-discovery-error"]')?.textContent ?? ''
+    expect(text.startsWith('Archive recovery request failed. The request may have been blocked by a network security device.')).toBe(true)
+    expect(text).toContain('Request ID: web-req-2; ID returned by the network device: waf-9')
+    expect(text).not.toContain('was not found')
   })
 
   it('does not classify arbitrary code substrings as archive readiness facts', async () => {

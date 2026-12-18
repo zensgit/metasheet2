@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, inject, nextTick, provide, ref, type App as VueApp, type InjectionKey } from 'vue'
 import TemplateAuthoringView from '../src/views/approval/TemplateAuthoringView.vue'
-import type { ApprovalNodeConfig, ApprovalTemplateDetailDTO, AutoApprovalPolicy } from '../src/types/approval'
+import type { ApprovalNodeConfig, ApprovalTemplateDetailDTO, AutoApprovalPolicy, RuntimePolicy } from '../src/types/approval'
 import { APPROVAL_ROLE_CONFIGURE_SENTINEL } from '../src/types/approval'
 import {
+  APPROVAL_STEP_HIDDEN_BLOCK_NEUTRALIZERS,
+  approvalNodeEditHiddenBlockLiveErrors,
   buildApprovalGraph,
   buildCreateTemplatePayload,
   buildFormSchema,
@@ -16,12 +18,27 @@ import {
   createEmptyTemplateDraft,
   draftFromTemplate,
   graphReadOnlyReason,
+  setStepSamePersonChoice,
+  stepHiddenBlockLiveErrors,
+  stepOmitsAssigneeSources,
+  stepSamePersonControlState,
   unsupportedTemplateAuthoringReason,
   validateTemplateApprovalFlow,
   validateTemplateDraft,
   validateTemplateFormFields,
   validateTemplateBasicInfo,
+  buildVisibilityRule,
+  visibilityDraftForDependencyChange,
+  visibilityDraftWithListText,
+  visibilityDraftWithOperator,
+  visibilityDraftWithScalar,
+  visibilityDraftWithScalarText,
+  type FieldVisibilityDraft,
 } from '../src/approvals/templateAuthoring'
+import { CONDITION_VALUE_COPY_EN, STALE_OPTION_KEY, conditionValueIssueText } from '../src/approvals/conditionValueTyping'
+import { getVisibleFormFields } from '../src/approvals/fieldVisibility'
+import { describeRoutePreviewError, ROUTE_PREVIEW_REQUIRED_COPY_EN } from '../src/approvals/routePreviewErrors'
+import { useLocale } from '../src/composables/useLocale'
 
 const pushSpy = vi.fn().mockResolvedValue(undefined)
 const replaceSpy = vi.fn().mockResolvedValue(undefined)
@@ -78,6 +95,9 @@ const dryRunApprovalConditionFormulaSpy = vi.fn()
 // observe both "the endpoint was called" (C1 first conjunct) and "a fetched candidate renders"
 // without each test having to configure it individually.
 const listTemplateCategoriesSpy = vi.fn()
+// R-43 follow-up (a): the 试运行 button calls previewTemplateRoute; the mock module previously had
+// no such export (no test here clicked the button).
+const previewTemplateRouteSpy = vi.fn()
 
 vi.mock('../src/approvals/api', () => ({
   // The real class, not a stand-in: templateAuthoringErrors.ts does `instanceof ApprovalApiError`
@@ -115,6 +135,7 @@ vi.mock('../src/approvals/api', () => ({
   },
   dryRunApprovalConditionFormula: (payload: unknown) => dryRunApprovalConditionFormulaSpy(payload),
   listTemplateCategories: () => listTemplateCategoriesSpy(),
+  previewTemplateRoute: (id: string, body: unknown) => previewTemplateRouteSpy(id, body),
 }))
 
 // T2 (record-link target pickers on the default Designer 2.0 surface): the record-link catalog is
@@ -160,11 +181,22 @@ const ElInput = defineComponent({
   props: { modelValue: [String, Number], disabled: Boolean, type: String, rows: Number, placeholder: String, size: String },
   emits: ['update:modelValue'],
   render() {
-    return h('input', {
+    // R-43 (B) stub fidelity: a real `type="textarea"` el-input renders a <textarea>, which keeps
+    // newlines (a jsdom <input> strips them). Placeholder is rendered so a test can find an
+    // otherwise unlabelled textarea; reads/writes still go through `.value` + `input`.
+    return h(this.type === 'textarea' ? 'textarea' : 'input', {
+      placeholder: this.placeholder,
       value: this.modelValue ?? '',
       disabled: this.disabled,
       'data-testid': (this.$attrs as any)?.['data-testid'],
-      onInput: (event: Event) => this.$emit('update:modelValue', (event.target as HTMLInputElement).value),
+      // R-43 gate r3 (F3-1) stub fidelity: Element Plus 2.11.8 `ElInput.handleInput` emits nothing
+      // when the typed text equals the text it already shows (`String(modelValue ?? '')`), so
+      // re-entering a value exactly as displayed is NOT an edit. The stub must not paper over that.
+      onInput: (event: Event) => {
+        const text = (event.target as HTMLInputElement).value
+        if (text === String(this.modelValue ?? '')) return
+        this.$emit('update:modelValue', text)
+      },
     })
   },
 })
@@ -179,7 +211,11 @@ const ElInputNumber = defineComponent({
       value: this.modelValue ?? '',
       disabled: this.disabled,
       'data-testid': (this.$attrs as any)?.['data-testid'],
-      onInput: (event: Event) => this.$emit('update:modelValue', Number((event.target as HTMLInputElement).value)),
+      // Gate r1 P3-8 stub fidelity: a cleared real el-input-number emits null (not Number('') = 0).
+      onInput: (event: Event) => {
+        const raw = (event.target as HTMLInputElement).value
+        this.$emit('update:modelValue', raw.trim() === '' ? null : Number(raw))
+      },
     })
   },
 })
@@ -193,8 +229,18 @@ const ElSelect = defineComponent({
       value: this.modelValue ?? '',
       disabled: this.disabled,
       'data-testid': (this.$attrs as any)?.['data-testid'],
+      // R-43 (B): a `multiple` select's DOM selection does not survive re-render (the stub patches
+      // `value` with the array's string form), so tests read the bound model back from here.
+      'data-model-value': JSON.stringify(this.modelValue ?? null),
       onChange: (event: Event) => {
-        const value = (event.target as HTMLSelectElement).value
+        const target = event.target as HTMLSelectElement
+        // W1-1a stub fidelity (test-only; mirrors approval-template-authoring-canvas-inspector.spec.ts's
+        // P1-B/P2(b) fix): a real el-select `multiple` emits an ARRAY via `update:model-value`, not the
+        // native single string. Gated on the `multiple` DOM attribute (fallthrough from the real
+        // template binding), so every single-value select in this file is unaffected. No test in this
+        // file drove a multi-select's change event before (the linear setters would have thrown on a
+        // string), so no prior assertion depended on the old single-string behavior.
+        const value = target.multiple ? Array.from(target.selectedOptions).map((option) => option.value) : target.value
         this.$emit('update:modelValue', value)
         this.$emit('change', value)
       },
@@ -204,9 +250,9 @@ const ElSelect = defineComponent({
 
 const ElOption = defineComponent({
   name: 'ElOption',
-  props: { label: String, value: String },
+  props: { label: String, value: String, disabled: Boolean },
   render() {
-    return h('option', { value: this.value }, this.label)
+    return h('option', { value: this.value, disabled: this.disabled }, this.label)
   },
 })
 
@@ -451,6 +497,63 @@ function setInput(testId: string, value: string) {
   const input = container!.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement
   input.value = value
   input.dispatchEvent(new Event('input'))
+}
+
+// W1-1a gate r2 (P2-1 / P2-2) — the directory seam for the typed fallback pickers.
+// `useApprovalDirectory` is NOT mocked in this file, so its loaders reach the real `apiFetch` and
+// then the global `fetch`. `searchUsers` REPLACES the shared user list only on a successful
+// response; a failed fetch leaves the list untouched, so a "a search dropped the chip" pin would
+// pass against nothing. These helpers stub `fetch` and route by URL: the users page is served
+// verbatim, the roles list only when a test asks for it, and every other directory loader gets a
+// non-ok response, so a late mount-time load cannot replace a list under the test. The response is
+// the minimal ok/status/json shape (as in approvalTemplateCenterCategory.spec.ts). The shared
+// afterEach of the view suite undoes the stub.
+// W1-1a gate r2 P3-1 — the transfer hint, restated verbatim (Lock-4 L4:130-132: 空审批人策略 applies
+// only if the node then has no assignee at all).
+const W11A_SAME_PERSON_TRANSFER_HINT_TEXT =
+  '若发起人没有直属上级/部门负责人（或该负责人就是发起人本人），本节点不会生成这位审批人；若本节点因此没有任何审批人，按「空审批人策略」处理，不会退回由发起人本人审批。'
+
+const DIRECTORY_USERS_PATH = '/api/approval-templates/directory/users'
+function stubDirectoryFetch(options: {
+  users: Array<{ id: string; name: string; email: string }>
+  roles?: Array<{ id: string; name: string }>
+}) {
+  const fetchSpy = vi.fn(async (input: unknown) => {
+    const url = String(input)
+    if (url.includes(DIRECTORY_USERS_PATH)) {
+      return { ok: true, status: 200, json: async () => ({ users: options.users }) }
+    }
+    if (options.roles && /\/api\/approval-templates\/directory\/roles(?:\?|$)/.test(url)) {
+      return { ok: true, status: 200, json: async () => ({ roles: options.roles }) }
+    }
+    return { ok: false, status: 503, json: async () => null }
+  })
+  vi.stubGlobal('fetch', fetchSpy)
+  return fetchSpy
+}
+
+function directoryUserSearchCount(fetchSpy: ReturnType<typeof stubDirectoryFetch>): number {
+  return fetchSpy.mock.calls.filter(([input]) => String(input).includes(DIRECTORY_USERS_PATH)).length
+}
+
+// Opening a real el-select dropdown emits `visible-change(true)`, which the view's pickers answer with
+// `onUserSearch('')`. The ElSelect stub above does not declare that event, so the view's listener falls
+// through to the native <select> as a DOM listener of the same name; dispatching it runs the view's own
+// handler (the Event object is truthy). The fetch spy's call count is the positive control that it did.
+function openUserPicker(select: HTMLSelectElement): void {
+  select.dispatchEvent(new Event('visible-change'))
+}
+
+/** Text of the picker's `<option value=…>`, or null when the picker has no option for that value. */
+function optionText(select: HTMLSelectElement, value: string): string | null {
+  const option = Array.from(select.options).find((candidate) => candidate.value === value)
+  return option ? option.textContent : null
+}
+
+/** Pick exactly `values` in a `multiple` stub select (the stub emits the selected values as an array). */
+function pickOptions(select: HTMLSelectElement, values: string[]): void {
+  for (const option of Array.from(select.options)) option.selected = values.includes(option.value)
+  select.dispatchEvent(new Event('change'))
 }
 
 // P1-A0 — typed basic-info issue model (master §4 UI-0; Lock-0 L0-3 typed-issue-record delta,
@@ -1271,29 +1374,114 @@ describe('approval template authoring helpers', () => {
     expect(reason).toContain('暂不支持')
   })
 
-  // T7/T8 — P2-1 fix: the LINEAR branch checked only top-level config keys, so a node carrying
-  // `autoApprovalPolicy.samePersonPolicy` (F4-C; not in `BACKEND_AUTO_APPROVAL_POLICY_KEYS`, so
-  // backend `normalizeAutoApprovalPolicy` silently re-synthesizes `mergeWithRequester:true` from it
-  // on every save) looked editable. The complex path already ran the nested
-  // `hasKeyOutside(config.autoApprovalPolicy, BACKEND_AUTO_APPROVAL_POLICY_KEYS)` check (:1067); the
-  // linear path now runs the SAME check, so both editors agree.
-  it('T7: samePersonPolicy carrier forces the linear editor read-only (was wrongly editable)', () => {
-    const autoSkip = unsupportedTemplateAuthoringReason(
-      buildAutoApprovalTemplate({ mergeWithRequester: true, samePersonPolicy: 'auto_skip' } as AutoApprovalPolicy),
-    )
-    expect(autoSkip).not.toBeNull()
-    expect(autoSkip).toContain('暂不支持')
+  // T7/T8 — history: the P2-1 fix made a linear node carrying `autoApprovalPolicy.samePersonPolicy`
+  // READ-ONLY, because the shipped 自审合并 checkbox owned only `mergeWithRequester` and could not
+  // clear a persisted `auto_skip`/`transfer_*` (backend `normalizeAutoApprovalPolicy` re-synthesizes
+  // `mergeWithRequester:true` from 'auto_skip' on every save — the self-revert class). W1-1a
+  // (Lock-4 F4-C, RATIFIED) INVERTS T7: the four-value control now owns BOTH carriers, so the key
+  // joins the nested allowlist and such a template opens EDITABLE. Only an OFF-ENUM value stays
+  // read-only (T7b, gate X-3). T8 stays as the bare-carrier control.
+  it('T7 (inverted by W1-1a): a samePersonPolicy carrier opens the linear editor EDITABLE for every ratified value', () => {
+    for (const policy of [
+      { mergeWithRequester: true, samePersonPolicy: 'auto_skip' },
+      { samePersonPolicy: 'self_approve' },
+      { samePersonPolicy: 'transfer_direct_manager' },
+      { samePersonPolicy: 'transfer_dept_head', actorMode: 'system' },
+    ] as AutoApprovalPolicy[]) {
+      expect(unsupportedTemplateAuthoringReason(buildAutoApprovalTemplate(policy)), JSON.stringify(policy)).toBeNull()
+    }
+  })
 
-    const transfer = unsupportedTemplateAuthoringReason(
-      buildAutoApprovalTemplate({ samePersonPolicy: 'transfer_direct_manager' } as AutoApprovalPolicy),
+  it('T7b (gate X-3): an OFF-ENUM samePersonPolicy still forces the linear editor read-only — positive control: T7 above, same fixture, known value', () => {
+    const reason = unsupportedTemplateAuthoringReason(
+      buildAutoApprovalTemplate({ samePersonPolicy: 'transfer_to_ceo' } as unknown as AutoApprovalPolicy),
     )
-    expect(transfer).not.toBeNull()
+    expect(reason).not.toBeNull()
+    expect(reason).toContain('暂不支持')
   })
 
   it('T8: a bare mergeWithRequester carrier (no samePersonPolicy) stays editable — negative control for T7', () => {
     // Guards against a T7 fix that over-widens hasKeyOutside and traps the T3 baseline too.
     const reason = unsupportedTemplateAuthoringReason(buildAutoApprovalTemplate({ mergeWithRequester: true }))
     expect(reason).toBeNull()
+  })
+
+  // ── W1-1a (Lock-4 §2 F4-C) — the LINEAR half of the four-value control. ──────────────────────
+  function rebuiltPolicy(draft: ReturnType<typeof draftFromTemplate>): AutoApprovalPolicy | undefined {
+    return (buildApprovalGraph(draft).nodes[1]?.config as ApprovalNodeConfig).autoApprovalPolicy
+  }
+
+  it('T9: hydrate keeps BOTH raw carriers and the displayed choice is derived from them (runtime-faithful)', () => {
+    const cases: Array<[AutoApprovalPolicy, string]> = [
+      [{ mergeWithRequester: true }, 'auto_skip'],
+      [{ mergeWithRequester: true, samePersonPolicy: 'auto_skip' }, 'auto_skip'],
+      [{ samePersonPolicy: 'self_approve' }, 'self_approve'],
+      [{ samePersonPolicy: 'transfer_direct_manager' }, 'transfer_direct_manager'],
+      [{ samePersonPolicy: 'transfer_dept_head' }, 'transfer_dept_head'],
+      [{ samePersonPolicy: 'self_approve', mergeWithRequester: true }, 'auto_skip'],
+      [{ mergeAdjacentApprover: true }, 'default'],
+    ]
+    for (const [policy, expected] of cases) {
+      const step = draftFromTemplate(buildAutoApprovalTemplate(policy)).steps[0]
+      expect(step.mergeWithRequester, JSON.stringify(policy)).toBe(policy.mergeWithRequester === true)
+      expect(step.samePersonPolicy, JSON.stringify(policy)).toBe(policy.samePersonPolicy)
+      expect(stepSamePersonControlState(step), JSON.stringify(policy)).toEqual({ kind: 'editable', choice: expected })
+    }
+  })
+
+  it('T10: an UNTOUCHED step re-saves byte-identical for every shape — a bare legacy carrier never gains samePersonPolicy (lock: "no existing graph changes shape")', () => {
+    for (const policy of [
+      { mergeWithRequester: true },
+      { mergeWithRequester: true, samePersonPolicy: 'auto_skip' },
+      { samePersonPolicy: 'self_approve' },
+      { samePersonPolicy: 'transfer_direct_manager', mergeAdjacentApprover: true, actorMode: 'system' },
+      { samePersonPolicy: 'self_approve', mergeWithRequester: true },
+    ] as AutoApprovalPolicy[]) {
+      expect(rebuiltPolicy(draftFromTemplate(buildAutoApprovalTemplate(policy))), JSON.stringify(policy)).toEqual(policy)
+    }
+  })
+
+  it("T11: picks write BOTH carriers — 'auto_skip' adds samePersonPolicy + mergeWithRequester (default (a)); leaving it DELETES mergeWithRequester", () => {
+    const draft = draftFromTemplate(buildAutoApprovalTemplate({ mergeWithRequester: true }))
+    setStepSamePersonChoice(draft.steps[0], 'self_approve')
+    // The discriminating case: with only `samePersonPolicy` written, the backend would keep
+    // mergeWithRequester:true and the merge cascade would still auto-skip while the UI says 本人审批.
+    expect(rebuiltPolicy(draft)).toEqual({ samePersonPolicy: 'self_approve' })
+    setStepSamePersonChoice(draft.steps[0], 'transfer_dept_head')
+    expect(rebuiltPolicy(draft)).toEqual({ samePersonPolicy: 'transfer_dept_head' })
+    setStepSamePersonChoice(draft.steps[0], 'auto_skip')
+    expect(rebuiltPolicy(draft)).toEqual({ mergeWithRequester: true, samePersonPolicy: 'auto_skip' })
+  })
+
+  it("T12: '默认' OMITS both keys (default (b)) — the whole autoApprovalPolicy is dropped when nothing else is left, siblings survive otherwise", () => {
+    const bare = draftFromTemplate(buildAutoApprovalTemplate({ mergeWithRequester: true, samePersonPolicy: 'auto_skip' }))
+    setStepSamePersonChoice(bare.steps[0], 'default')
+    expect(bare.steps[0].samePersonPolicy).toBeUndefined()
+    expect(bare.steps[0].mergeWithRequester).toBe(false)
+    expect('autoApprovalPolicy' in (buildApprovalGraph(bare).nodes[1]?.config as ApprovalNodeConfig)).toBe(false)
+
+    const withSiblings = draftFromTemplate(buildAutoApprovalTemplate({ samePersonPolicy: 'transfer_direct_manager', mergeAdjacentApprover: true, actorMode: 'system' }))
+    setStepSamePersonChoice(withSiblings.steps[0], 'default')
+    expect(rebuiltPolicy(withSiblings)).toEqual({ mergeAdjacentApprover: true, actorMode: 'system' })
+  })
+
+  it("T13: an explicit 'self_approve' is written ONLY when picked — a fresh step stays absent (no node policy, so the template-level policy still applies there)", () => {
+    const draft = createEmptyTemplateDraft()
+    expect(stepSamePersonControlState(draft.steps[0])).toEqual({ kind: 'editable', choice: 'default' })
+    expect('autoApprovalPolicy' in (buildApprovalGraph(draft).nodes[1]?.config as ApprovalNodeConfig)).toBe(false)
+    setStepSamePersonChoice(draft.steps[0], 'self_approve')
+    expect((buildApprovalGraph(draft).nodes[1]?.config as ApprovalNodeConfig).autoApprovalPolicy).toEqual({ samePersonPolicy: 'self_approve' })
+  })
+
+  it('T14: re-picking the current projection is a no-op, and an off-enum persisted value is never overwritten by the setter (X-3)', () => {
+    const legacy = draftFromTemplate(buildAutoApprovalTemplate({ mergeWithRequester: true }))
+    setStepSamePersonChoice(legacy.steps[0], 'auto_skip')
+    expect(rebuiltPolicy(legacy)).toEqual({ mergeWithRequester: true })
+
+    const unknown = draftFromTemplate(buildAutoApprovalTemplate({ samePersonPolicy: 'transfer_to_ceo' } as unknown as AutoApprovalPolicy))
+    expect(stepSamePersonControlState(unknown.steps[0])).toEqual({ kind: 'unknown' })
+    setStepSamePersonChoice(unknown.steps[0], 'default')
+    expect(unknown.steps[0].samePersonPolicy).toBe('transfer_to_ceo')
   })
 })
 
@@ -1308,6 +1496,7 @@ describe('TemplateAuthoringView', () => {
     getTemplateSpy.mockReset()
     dryRunApprovalConditionFormulaSpy.mockReset()
     listTemplateCategoriesSpy.mockReset()
+    previewTemplateRouteSpy.mockReset()
     listTemplateCategoriesSpy.mockResolvedValue(['差旅', '采购'])
     pushSpy.mockClear()
     replaceSpy.mockClear()
@@ -1339,6 +1528,8 @@ describe('TemplateAuthoringView', () => {
     container?.remove()
     app = null
     container = null
+    // W1-1a gate r2: undo `stubDirectoryFetch` (a no-op for every test that did not stub).
+    vi.unstubAllGlobals()
     if (originalScrollIntoView) {
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView)
     } else {
@@ -1998,7 +2189,7 @@ describe('TemplateAuthoringView', () => {
     }
   }
 
-  it('combined view A1: a static_user + self-approver step renders the directory picker (A) and the self-approver toggle (E) together, editable', async () => {
+  it('combined view A1: a static_user + self-approver step renders the directory picker (A) and the same-person control (E) together, editable', async () => {
     setRouteParams({ id: 'tpl_combo' })
     getTemplateSpy.mockResolvedValue(buildTemplate({
       approvalGraph: buildComboGraph({ assigneeSources: [{ kind: 'static_user', userIds: ['u1'] }], approvalMode: 'single', emptyAssigneePolicy: 'error', autoApprovalPolicy: { mergeWithRequester: true } }),
@@ -2007,7 +2198,12 @@ describe('TemplateAuthoringView', () => {
     await flushUi()
 
     expect(container!.querySelector('[data-testid="approval-step-user-picker"]')).not.toBeNull() // A renders
-    expect(container!.querySelector('[data-testid="approval-step-merge-with-requester"]')).not.toBeNull() // E renders, same step
+    // E renders, same step — W1-1a: the four-value control replaced the 自审合并 checkbox and projects
+    // the persisted bare carrier { mergeWithRequester: true } as 自动通过 ('auto_skip').
+    const samePerson = container!.querySelector('[data-testid="approval-step-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson).not.toBeNull()
+    expect(samePerson.value).toBe('auto_skip')
+    expect(samePerson.disabled).toBe(false)
     expect(container!.querySelector('[data-testid="approval-template-unsupported-alert"]')).toBeNull() // editable, not fail-closed
     expect((container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).disabled).toBe(false)
   })
@@ -2702,9 +2898,11 @@ describe('TemplateAuthoringView', () => {
     const mode = container!.querySelector('[data-testid="approval-node-mode"]') as HTMLSelectElement
     mode.value = 'all'
     mode.dispatchEvent(new Event('change'))
-    const merge = container!.querySelector('[data-testid="approval-node-merge-with-requester"]') as HTMLInputElement
-    merge.checked = true
-    merge.dispatchEvent(new Event('change'))
+    // W1-1a: the four-value same-person control replaced the 自审合并 checkbox on the canvas path too.
+    const samePerson = container!.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.value).toBe('default')
+    samePerson.value = 'auto_skip'
+    samePerson.dispatchEvent(new Event('change'))
     const fieldAccess = container!.querySelector('[data-testid="approval-node-field-access-amount"]') as HTMLSelectElement
     fieldAccess.value = 'hidden'
     fieldAccess.dispatchEvent(new Event('change'))
@@ -2713,8 +2911,479 @@ describe('TemplateAuthoringView', () => {
     const graph = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph
     const approval = graph.nodes.find((candidate: any) => candidate.key === 'approval_1')
     expect(approval.config.approvalMode).toBe('all')
-    expect(approval.config.autoApprovalPolicy).toEqual({ mergeWithRequester: true })
+    // Implementer default (a): 'auto_skip' writes samePersonPolicy AND keeps the shipped carrier in sync.
+    expect(approval.config.autoApprovalPolicy).toEqual({ mergeWithRequester: true, samePersonPolicy: 'auto_skip' })
     expect(approval.config.fieldPermissions).toEqual([{ fieldId: 'amount', access: 'hidden' }])
+  })
+
+  // ── W1-1a (Lock-4 F4-B / F4-C) — the CANVAS-path node config editor (flag-off structured list
+  // mounts the same ApprovalGraphNodeConfigEditor the Canvas inspector hosts). Directory fetches are
+  // not mocked in this file, so picker options come from the view's own placeholder synthesis for the
+  // persisted ids (`ensure*OptionVisible`) — the same mechanism the shipped static_role picker uses.
+  it('W1-1a canvas: designated targets + the four-value same-person control hydrate, edit and save through the node config editor', async () => {
+    setRouteParams({ id: 'tpl_w11a_canvas' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: buildG5ComplexGraph({
+        assigneeSources: [{ kind: 'direct_manager' }],
+        approvalMode: 'single',
+        emptyAssigneePolicy: 'designated',
+        emptyAssigneeFallback: { userIds: ['u-fallback'], roleIds: ['approval-admin'] },
+        autoApprovalPolicy: { mergeWithRequester: true },
+      }),
+    }))
+    await mountView()
+    await flushUi()
+
+    const emptyPolicy = container!.querySelector('[data-testid="approval-node-empty-policy"]') as HTMLSelectElement
+    expect(emptyPolicy.value).toBe('designated')
+    expect(Array.from(emptyPolicy.options).map((option) => option.value)).toEqual(['error', 'auto-approve', 'designated'])
+    const userPicker = container!.querySelector('[data-testid="approval-node-empty-fallback-user-picker"]') as HTMLSelectElement
+    const rolePicker = container!.querySelector('[data-testid="approval-node-empty-fallback-role-picker"]') as HTMLSelectElement
+    expect(userPicker.value).toBe('u-fallback')
+    expect(rolePicker.value).toBe('approval-admin')
+    // C7 raw-id census spirit: a hydrated target the directory page has not loaded renders a business
+    // placeholder label, never the raw id.
+    expect(userPicker.textContent).not.toContain('u-fallback')
+    expect(rolePicker.textContent).not.toContain('approval-admin')
+    expect(container!.querySelector('[data-testid="approval-node-empty-fallback-hint"]')).not.toBeNull()
+
+    const samePerson = container!.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.value).toBe('auto_skip')
+    expect(container!.querySelector('[data-testid="approval-node-same-person-transfer-hint"]')).toBeNull()
+    samePerson.value = 'transfer_direct_manager'
+    samePerson.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-node-same-person-transfer-hint"]')!.textContent)
+      .toBe(W11A_SAME_PERSON_TRANSFER_HINT_TEXT)
+
+    // Drop the user target, keep the role (one side at a time).
+    for (const option of Array.from(userPicker.options)) option.selected = false
+    userPicker.dispatchEvent(new Event('change'))
+    await flushUi()
+
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+    const graph = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph
+    const approval = graph.nodes.find((candidate: any) => candidate.key === 'approval_1')
+    expect(approval.config.emptyAssigneePolicy).toBe('designated')
+    expect(approval.config.emptyAssigneeFallback).toEqual({ roleIds: ['approval-admin'] })
+    // INVARIANT (default (a)): leaving 自动通过 deleted the shipped carrier — no co-present merge flag.
+    expect(approval.config.autoApprovalPolicy).toEqual({ samePersonPolicy: 'transfer_direct_manager' })
+  })
+
+  it('W1-1a canvas: clearing every designated target blocks 保存草稿 with the B-s10 preview (nothing reaches the server)', async () => {
+    setRouteParams({ id: 'tpl_w11a_canvas_bs10' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: buildG5ComplexGraph({
+        assigneeSources: [{ kind: 'direct_manager' }],
+        approvalMode: 'single',
+        emptyAssigneePolicy: 'designated',
+        emptyAssigneeFallback: { roleIds: ['approval-admin'] },
+      }),
+    }))
+    await mountView()
+    await flushUi()
+
+    const rolePicker = container!.querySelector('[data-testid="approval-node-empty-fallback-role-picker"]') as HTMLSelectElement
+    for (const option of Array.from(rolePicker.options)) option.selected = false
+    rolePicker.dispatchEvent(new Event('change'))
+    await flushUi()
+
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).toHaveBeenCalledTimes(0)
+    const summary = container!.querySelector('[data-testid="approval-template-validation-summary"]')
+    expect(summary).not.toBeNull()
+    expect(summary!.textContent).toContain('转交指定人员')
+    expect(summary!.textContent).not.toContain('approval-admin')
+  })
+
+  // ── W1-1a — the LINEAR step editor (flag off, linear template). ─────────────────────────────
+  it('W1-1a linear: a persisted designated role + transfer_dept_head hydrate; 默认 drops the node policy; the fallback re-saves verbatim', async () => {
+    setRouteParams({ id: 'tpl_w11a_linear' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', name: '发起', config: {} },
+          {
+            key: 'approval_1',
+            type: 'approval',
+            name: '审批人 1',
+            config: {
+              assigneeSources: [{ kind: 'form_field_user', fieldId: 'reviewer' }],
+              approvalMode: 'single',
+              emptyAssigneePolicy: 'designated',
+              emptyAssigneeFallback: { userIds: ['u-fallback'], roleIds: ['approval-admin'] },
+              autoApprovalPolicy: { samePersonPolicy: 'transfer_dept_head' },
+            },
+          },
+          { key: 'end', type: 'end', name: '结束', config: {} },
+        ],
+        edges: [
+          { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+          { key: 'edge-approval_1-end', source: 'approval_1', target: 'end' },
+        ],
+      },
+    }))
+    await mountView()
+    await flushUi()
+
+    expect(container!.querySelector('[data-testid="approval-template-unsupported-alert"]')).toBeNull()
+    const emptyPolicy = container!.querySelector('[data-testid="approval-step-empty-policy"]') as HTMLSelectElement
+    expect(emptyPolicy.value).toBe('designated')
+    const rolePicker = container!.querySelector('[data-testid="approval-step-empty-fallback-role-picker"]') as HTMLSelectElement
+    expect(rolePicker.value).toBe('approval-admin')
+    const userPicker = container!.querySelector('[data-testid="approval-step-empty-fallback-user-picker"]') as HTMLSelectElement
+    expect(userPicker.value).toBe('u-fallback')
+    // C7 raw-id census spirit (the lexical census does not scan `:label` bindings): hydrated targets
+    // the directory page has not loaded render a business placeholder label, never the raw id.
+    expect(userPicker.textContent).not.toContain('u-fallback')
+    expect(rolePicker.textContent).not.toContain('approval-admin')
+    const samePerson = container!.querySelector('[data-testid="approval-step-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.value).toBe('transfer_dept_head')
+    expect(Array.from(samePerson.options).map((option) => option.value))
+      .toEqual(['default', 'self_approve', 'auto_skip', 'transfer_direct_manager', 'transfer_dept_head'])
+    // Gate r2 P3-1 (Lock-4 L4:130-132): the empty-assignee fallback is CONDITIONAL on the node having no
+    // assignee left. Restated here, not imported, so reverting the copy reddens this pin.
+    expect(container!.querySelector('[data-testid="approval-step-same-person-transfer-hint"]')!.textContent)
+      .toBe(W11A_SAME_PERSON_TRANSFER_HINT_TEXT)
+
+    samePerson.value = 'default'
+    samePerson.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-step-same-person-transfer-hint"]')).toBeNull()
+
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+    const config = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph.nodes[1].config
+    expect('autoApprovalPolicy' in config).toBe(false)
+    expect(config.emptyAssigneePolicy).toBe('designated')
+    expect(config.emptyAssigneeFallback).toEqual({ userIds: ['u-fallback'], roleIds: ['approval-admin'] })
+  })
+
+  // Gate r2 P2-2: the blocked half alone was an absence assertion without a positive control (Lock-4
+  // §3, L4:285-286), and it stayed green with the linear picker write-through removed (mutation E1e).
+  // The test now also CHOOSES a role and a user through the typed pickers and asserts the save goes
+  // through carrying exactly those targets. The directory is served through the fetch seam: roles by
+  // the mount-time load, users by the picker's own search.
+  it("W1-1a linear: choosing 转交指定人员 renders the typed pickers and blocks save until a target is chosen", async () => {
+    const fetchSpy = stubDirectoryFetch({
+      users: [{ id: 'u-pick', name: '目录用户', email: '' }],
+      roles: [{ id: 'role-pick', name: '审批管理员' }],
+    })
+    await mountView()
+    setInput('approval-template-name', '报销审批')
+    const emptyPolicy = container!.querySelector('[data-testid="approval-step-empty-policy"]') as HTMLSelectElement
+    expect(container!.querySelector('[data-testid="approval-step-empty-fallback-role-picker"]')).toBeNull()
+    emptyPolicy.value = 'designated'
+    emptyPolicy.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-step-empty-fallback-user-picker"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="approval-step-empty-fallback-role-picker"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="approval-step-empty-fallback-hint"]')).not.toBeNull()
+
+    const saveButton = container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement
+    saveButton.click()
+    await flushUi()
+    expect(createTemplateSpy).toHaveBeenCalledTimes(0)
+    expect(container!.querySelector('[data-testid="approval-template-validation-summary"]')!.textContent).toContain('转交指定人员')
+
+    // Positive control: choose a role and a user through the typed pickers, then save again.
+    const rolePicker = container!.querySelector('[data-testid="approval-step-empty-fallback-role-picker"]') as HTMLSelectElement
+    await vi.waitFor(() => expect(optionText(rolePicker, 'role-pick')).toBe('审批管理员'))
+    pickOptions(rolePicker, ['role-pick'])
+    await flushUi()
+    const userPicker = container!.querySelector('[data-testid="approval-step-empty-fallback-user-picker"]') as HTMLSelectElement
+    openUserPicker(userPicker)
+    await vi.waitFor(() => expect(optionText(userPicker, 'u-pick')).toBe('目录用户'))
+    expect(directoryUserSearchCount(fetchSpy)).toBe(1)
+    pickOptions(userPicker, ['u-pick'])
+    await flushUi()
+
+    saveButton.click()
+    await flushUi()
+    expect(createTemplateSpy).toHaveBeenCalledTimes(1)
+    const config = (createTemplateSpy.mock.calls[0]?.[0] as any).approvalGraph.nodes
+      .find((node: any) => node.key === 'approval_1').config
+    expect({ emptyAssigneePolicy: config.emptyAssigneePolicy, emptyAssigneeFallback: config.emptyAssigneeFallback })
+      .toStrictEqual({ emptyAssigneePolicy: 'designated', emptyAssigneeFallback: { userIds: ['u-pick'], roleIds: ['role-pick'] } })
+  })
+
+  // ── W1-1a gate r2 P2-1 (C7: a fallback chip never shows a raw id). `searchUsers` REPLACES the shared
+  // user list with the new page, and Element Plus labels a selected value that has no option with the
+  // raw value (`useSelect.getOption`). The fallback ids are re-ensured into the list only while the
+  // policy is 'designated': after a search (`onUserSearch`), on hydrate / pick (`syncStepOptions`,
+  // `syncApprovalNodeOptions`), and, since this round, on every empty-assignee-policy change. The stub
+  // renders NOTHING for an option-less value, so these pins assert that the `<option value=id>` is
+  // present and reads 未知用户 — never the mere absence of the id from the picker text.
+  function buildW11aLinearTemplate(config: Record<string, unknown>) {
+    return buildTemplate({
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', name: '发起', config: {} },
+          { key: 'approval_1', type: 'approval', name: '审批人 1', config: config as ApprovalNodeConfig },
+          { key: 'end', type: 'end', name: '结束', config: {} },
+        ],
+        edges: [
+          { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+          { key: 'edge-approval_1-end', source: 'approval_1', target: 'end' },
+        ],
+      },
+    })
+  }
+
+  // Pins the `onUserSearch` designated loop (mutation X7c): the picker stays mounted, so only that loop
+  // can put the hydrated target back after the page replaced the list.
+  it('W1-1a linear (gate r2 P2-1): a user search while 转交指定人员 stays selected keeps the hydrated fallback target as a 未知用户 option', async () => {
+    const fetchSpy = stubDirectoryFetch({ users: [{ id: 'u-page', name: '页面用户', email: '' }] })
+    setRouteParams({ id: 'tpl_w11a_c7_linear_search' })
+    getTemplateSpy.mockResolvedValue(buildW11aLinearTemplate({
+      assigneeSources: [{ kind: 'form_field_user', fieldId: 'reviewer' }],
+      approvalMode: 'single',
+      emptyAssigneePolicy: 'designated',
+      emptyAssigneeFallback: { userIds: ['u-fallback'] },
+    }))
+    await mountView()
+    await flushUi()
+    const userPicker = () => container!.querySelector('[data-testid="approval-step-empty-fallback-user-picker"]') as HTMLSelectElement
+    expect(optionText(userPicker(), 'u-fallback')).toBe('未知用户')
+
+    openUserPicker(userPicker())
+    // Positive control: the search ran and its page replaced the list (the page user is labelled).
+    await vi.waitFor(() => expect(optionText(userPicker(), 'u-page')).toBe('页面用户'))
+    expect(directoryUserSearchCount(fetchSpy)).toBe(1)
+    expect(optionText(userPicker(), 'u-fallback')).toBe('未知用户')
+  })
+
+  // Pins the policy-change re-sync (the linear select's @change): switching away unmounts the pickers
+  // while the draft keeps the target (default (g)); a search in between drops its placeholder option;
+  // only a re-sync on the switch back restores it.
+  it('W1-1a linear (gate r2 P2-1): switching 空审批人策略 away, searching, and back re-syncs the retained fallback target as a 未知用户 option', async () => {
+    const fetchSpy = stubDirectoryFetch({ users: [{ id: 'u-page', name: '页面用户', email: '' }] })
+    setRouteParams({ id: 'tpl_w11a_c7_linear_switch' })
+    getTemplateSpy.mockResolvedValue(buildW11aLinearTemplate({
+      assigneeSources: [{ kind: 'static_user', userIds: ['u-page'] }],
+      approvalMode: 'single',
+      emptyAssigneePolicy: 'designated',
+      emptyAssigneeFallback: { userIds: ['u-fallback'] },
+    }))
+    await mountView()
+    await flushUi()
+    const fallbackPicker = () => container!.querySelector('[data-testid="approval-step-empty-fallback-user-picker"]') as HTMLSelectElement | null
+    const emptyPolicy = () => container!.querySelector('[data-testid="approval-step-empty-policy"]') as HTMLSelectElement
+    expect(optionText(fallbackPicker()!, 'u-fallback')).toBe('未知用户')
+
+    emptyPolicy().value = 'error'
+    emptyPolicy().dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(fallbackPicker()).toBeNull()
+
+    // A search through the step's own source picker; the page omits the retained target.
+    const sourcePicker = container!.querySelector('[data-testid="approval-step-user-picker"]') as HTMLSelectElement
+    openUserPicker(sourcePicker)
+    await vi.waitFor(() => expect(optionText(sourcePicker, 'u-page')).toBe('页面用户'))
+    expect(directoryUserSearchCount(fetchSpy)).toBe(1)
+    // Precondition that makes the last assertion discriminating: the search really dropped the
+    // retained target's option (it is re-ensured only while the policy is 'designated').
+    expect(optionText(sourcePicker, 'u-fallback')).toBeNull()
+
+    emptyPolicy().value = 'designated'
+    emptyPolicy().dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(fallbackPicker()).not.toBeNull()
+    expect(optionText(fallbackPicker()!, 'u-fallback')).toBe('未知用户')
+  })
+
+  // Canvas twin of the search pin: `onUserSearch` re-syncs every approval node through
+  // `syncApprovalNodeOptions`, whose designated branch puts the hydrated target back.
+  it('W1-1a canvas (gate r2 P2-1): a user search while 转交指定人员 stays selected keeps the hydrated fallback target as a 未知用户 option', async () => {
+    const fetchSpy = stubDirectoryFetch({ users: [{ id: 'u-page', name: '页面用户', email: '' }] })
+    setRouteParams({ id: 'tpl_w11a_c7_canvas_search' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: buildG5ComplexGraph({
+        assigneeSources: [{ kind: 'direct_manager' }],
+        approvalMode: 'single',
+        emptyAssigneePolicy: 'designated',
+        emptyAssigneeFallback: { userIds: ['u-fallback'] },
+      }),
+    }))
+    await mountView()
+    await flushUi()
+    const userPicker = () => container!.querySelector('[data-testid="approval-node-empty-fallback-user-picker"]') as HTMLSelectElement
+    expect(optionText(userPicker(), 'u-fallback')).toBe('未知用户')
+
+    openUserPicker(userPicker())
+    await vi.waitFor(() => expect(optionText(userPicker(), 'u-page')).toBe('页面用户'))
+    expect(directoryUserSearchCount(fetchSpy)).toBe(1)
+    expect(optionText(userPicker(), 'u-fallback')).toBe('未知用户')
+  })
+
+  // Pins the canvas policy-change re-sync (`setApprovalNodeEmptyPolicy` → `syncApprovalNodeOptions`).
+  it('W1-1a canvas (gate r2 P2-1): switching 空审批人策略 away, searching, and back re-syncs the retained fallback target as a 未知用户 option', async () => {
+    const fetchSpy = stubDirectoryFetch({ users: [{ id: 'u-page', name: '页面用户', email: '' }] })
+    setRouteParams({ id: 'tpl_w11a_c7_canvas_switch' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: buildG5ComplexGraph({
+        assigneeSources: [{ kind: 'static_user', userIds: ['u-page'] }],
+        approvalMode: 'single',
+        emptyAssigneePolicy: 'designated',
+        emptyAssigneeFallback: { userIds: ['u-fallback'] },
+      }),
+    }))
+    await mountView()
+    await flushUi()
+    const fallbackPicker = () => container!.querySelector('[data-testid="approval-node-empty-fallback-user-picker"]') as HTMLSelectElement | null
+    const emptyPolicy = () => container!.querySelector('[data-testid="approval-node-empty-policy"]') as HTMLSelectElement
+    expect(optionText(fallbackPicker()!, 'u-fallback')).toBe('未知用户')
+
+    emptyPolicy().value = 'error'
+    emptyPolicy().dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(fallbackPicker()).toBeNull()
+
+    const sourcePicker = container!.querySelector('[data-testid="approval-node-source-user-picker"]') as HTMLSelectElement
+    openUserPicker(sourcePicker)
+    await vi.waitFor(() => expect(optionText(sourcePicker, 'u-page')).toBe('页面用户'))
+    expect(directoryUserSearchCount(fetchSpy)).toBe(1)
+    expect(optionText(sourcePicker, 'u-fallback')).toBeNull()
+
+    emptyPolicy().value = 'designated'
+    emptyPolicy().dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(fallbackPicker()).not.toBeNull()
+    expect(optionText(fallbackPicker()!, 'u-fallback')).toBe('未知用户')
+  })
+
+  it('W1-1a linear (gate X-3): an off-enum persisted samePersonPolicy opens read-only, the control shows an honest label — never the raw value', async () => {
+    setRouteParams({ id: 'tpl_w11a_x3' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', name: '发起', config: {} },
+          {
+            key: 'approval_1',
+            type: 'approval',
+            name: '审批人 1',
+            config: {
+              assigneeSources: [{ kind: 'form_field_user', fieldId: 'reviewer' }],
+              approvalMode: 'single',
+              emptyAssigneePolicy: 'error',
+              autoApprovalPolicy: { samePersonPolicy: 'transfer_to_ceo' },
+            },
+          },
+          { key: 'end', type: 'end', name: '结束', config: {} },
+        ],
+        edges: [
+          { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+          { key: 'edge-approval_1-end', source: 'approval_1', target: 'end' },
+        ],
+      },
+    }))
+    await mountView()
+    await flushUi()
+
+    expect(container!.querySelector('[data-testid="approval-template-unsupported-alert"]')).not.toBeNull()
+    const samePerson = container!.querySelector('[data-testid="approval-step-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.disabled).toBe(true)
+    expect(samePerson.value).toBe('__unknown__')
+    expect(samePerson.textContent).not.toContain('transfer_to_ceo')
+    expect((container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  // Gate r1 P3-1 — X-3 says read-only "on BOTH the linear and canvas paths"; the linear test above is
+  // the mounted linear pin, this is the mounted CANVAS pin (flag-off structured list hosting the same
+  // ApprovalGraphNodeConfigEditor the Canvas inspector hosts). The component's own belt (an unknown
+  // value disables the control even under an editable host) is pinned separately by a direct mount
+  // with `readOnly: false` in approval-template-authoring-canvas-inspector.spec.ts.
+  it('W1-1a canvas (gate X-3): an off-enum persisted samePersonPolicy opens the complex template read-only, the node control shows an honest label — never the raw value', async () => {
+    setRouteParams({ id: 'tpl_w11a_canvas_x3' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: buildG5ComplexGraph({
+        assigneeSources: [{ kind: 'direct_manager' }],
+        approvalMode: 'single',
+        emptyAssigneePolicy: 'error',
+        autoApprovalPolicy: { samePersonPolicy: 'transfer_to_ceo' },
+      }),
+    }))
+    await mountView()
+    await flushUi()
+
+    expect(container!.querySelector('[data-testid="approval-template-unsupported-alert"]')).not.toBeNull()
+    const samePerson = container!.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson).not.toBeNull()
+    expect(samePerson.disabled).toBe(true)
+    expect(samePerson.value).toBe('__unknown__')
+    expect(samePerson.textContent).not.toContain('transfer_to_ceo')
+    expect((container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('W1-1a canvas (gate X-3 positive control): the same complex fixture with a KNOWN samePersonPolicy opens editable', async () => {
+    setRouteParams({ id: 'tpl_w11a_canvas_x3_known' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: buildG5ComplexGraph({
+        assigneeSources: [{ kind: 'direct_manager' }],
+        approvalMode: 'single',
+        emptyAssigneePolicy: 'error',
+        autoApprovalPolicy: { samePersonPolicy: 'transfer_dept_head' },
+      }),
+    }))
+    await mountView()
+    await flushUi()
+
+    expect(container!.querySelector('[data-testid="approval-template-unsupported-alert"]')).toBeNull()
+    const samePerson = container!.querySelector('[data-testid="approval-node-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.disabled).toBe(false)
+    expect(samePerson.value).toBe('transfer_dept_head')
+    expect((container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  // Gate r1 NIT-1 / NIT-2 on the LINEAR path: a node that already carries another node-level
+  // auto-approval key (API-authored; allowlisted, so the template stays editable) overrides the
+  // template tier whatever the same-person control shows — the 默认 label and the hint say so, and
+  // an untouched save keeps the sibling (no flatten).
+  it('W1-1a linear (gate r1 NIT-1/NIT-2): a node with a sibling auto-approval key shows the neutral 默认 label + the already-overrides hint, and re-saves the sibling untouched', async () => {
+    setRouteParams({ id: 'tpl_w11a_linear_sibling' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', name: '发起', config: {} },
+          {
+            key: 'approval_1',
+            type: 'approval',
+            name: '审批人 1',
+            config: {
+              assigneeSources: [{ kind: 'form_field_user', fieldId: 'reviewer' }],
+              approvalMode: 'single',
+              emptyAssigneePolicy: 'error',
+              autoApprovalPolicy: { dedupeHistoricalApprover: true },
+            },
+          },
+          { key: 'end', type: 'end', name: '结束', config: {} },
+        ],
+        edges: [
+          { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+          { key: 'edge-approval_1-end', source: 'approval_1', target: 'end' },
+        ],
+      },
+    }))
+    await mountView()
+    await flushUi()
+
+    expect(container!.querySelector('[data-testid="approval-template-unsupported-alert"]')).toBeNull()
+    const samePerson = container!.querySelector('[data-testid="approval-step-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.disabled).toBe(false)
+    expect(samePerson.value).toBe('default')
+    expect(samePerson.options[0]!.textContent).toBe('默认（本节点已有单独的自动审批设置）')
+    expect(container!.querySelector('[data-testid="approval-step-same-person-hint"]')!.textContent)
+      .toBe('本节点已有单独的自动审批设置，模板级「审批人去重」不作用于本节点。')
+
+    ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+    const config = (updateTemplateSpy.mock.calls[0]?.[1] as any).approvalGraph.nodes[1].config
+    expect(config.autoApprovalPolicy).toEqual({ dedupeHistoricalApprover: true })
   })
 
   it('FC-2 wiring: switching a condition branch to formula writes formula to the save payload while topology stays byte-identical', async () => {
@@ -2802,6 +3471,80 @@ describe('TemplateAuthoringView', () => {
     expect(datetimePickers[0].getAttribute('placeholder')).toBe('请选择日期和时间')
     // An author-written placeholder still wins.
     expect(datetimePickers[1].getAttribute('placeholder')).toBe('请填写航班落地时间')
+  })
+
+  // R-43 follow-up (a): the server validates the 试运行 sample against the WHOLE form. A visible
+  // required field left empty used to surface as the raw English "Approval form data is invalid";
+  // it now gets the localized hint naming the field (name only — no value, no raw id). Any other
+  // validation failure keeps its text. The test locale is en unless a case switches it (and restores en).
+  async function runTryRunWithRejection(error: unknown): Promise<string> {
+    setRouteParams({ id: 'tpl_tryrun_required' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      formSchema: {
+        fields: [
+          { id: 'amount', type: 'number', label: '金额', required: true },
+          { id: 'reviewer', type: 'user', label: '审批人', required: true },
+          { id: 'remark_field', type: 'text', label: '备注', required: true },
+        ],
+      } as any,
+    }))
+    previewTemplateRouteSpy.mockRejectedValue(error)
+    await mountView()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="approval-template-section-review"]') as HTMLButtonElement).click()
+    await flushUi()
+    const amountSample = container!.querySelector(
+      '[data-testid="approval-template-tryrun-panel"] input[type="number"]',
+    ) as HTMLInputElement
+    expect(amountSample).not.toBeNull()
+    amountSample.value = '6000'
+    amountSample.dispatchEvent(new Event('input'))
+    await flushUi()
+    const button = container!.querySelector('button[data-testid="approval-template-tryrun-button"]') as HTMLButtonElement
+    expect(button).not.toBeNull()
+    expect(button.disabled).toBe(false)
+    button.click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(1)
+    expect(previewTemplateRouteSpy.mock.calls[0]?.[0]).toBe('tpl_tryrun_required')
+    return (container!.querySelector('[data-testid="approval-template-tryrun-error"]')?.textContent ?? '').trim()
+  }
+
+  it('follow-up (a): an empty required sample field shows the localized hint with the field NAME (no server English, no id, no value)', async () => {
+    const { ApprovalApiError } = await import('../src/approvals/api')
+    const error = new ApprovalApiError('Approval form data is invalid', 400, 'VALIDATION_ERROR', { errors: ['remark_field is required'] })
+    const text = await runTryRunWithRejection(error)
+    expect(text).toBe(describeRoutePreviewError(error, undefined, { isZh: false, fieldLabel: (id) => (id === 'remark_field' ? '备注' : null) }))
+    expect(text).toContain('"备注"')
+    expect(text).toContain(ROUTE_PREVIEW_REQUIRED_COPY_EN.cannotFillHint)
+    expect(text).not.toContain('Approval form data is invalid')
+    expect(text).not.toContain('remark_field')
+    expect(text).not.toContain('6000')
+  })
+
+  // FU gate r1 P2-1: the zh side of the view wiring (`isZh: tryRunIsZh.value`) is otherwise only
+  // locked through the pure function; a constant `isZh: false` would pass every other case.
+  it('follow-up (a): under zh-CN the try-run hint is Chinese', async () => {
+    const { setLocale } = useLocale()
+    setLocale('zh-CN')
+    try {
+      const { ApprovalApiError } = await import('../src/approvals/api')
+      const error = new ApprovalApiError('Approval form data is invalid', 400, 'VALIDATION_ERROR', { errors: ['remark_field is required'] })
+      const text = await runTryRunWithRejection(error)
+      expect(text).toBe(describeRoutePreviewError(error, undefined, { isZh: true, fieldLabel: (id) => (id === 'remark_field' ? '备注' : null) }))
+      expect(text).toContain('「备注」')
+      expect(text).not.toContain('Approval form data is invalid')
+      expect(text).not.toContain('remark_field')
+      expect(text).not.toContain('6000')
+    } finally {
+      setLocale('en')
+    }
+  })
+
+  it('follow-up (a): any other validation failure keeps the server message', async () => {
+    const { ApprovalApiError } = await import('../src/approvals/api')
+    const error = new ApprovalApiError('Approval form data is invalid', 400, 'VALIDATION_ERROR', { errors: ['amount must be a number'] })
+    expect(await runTryRunWithRejection(error)).toBe('Approval form data is invalid')
   })
 
   it('FC-5 wiring: formula dry-run calls the dry-run endpoint with typed 试运行 sample values and does not change the saved graph payload', async () => {
@@ -3309,7 +4052,11 @@ describe('TemplateAuthoringView', () => {
     operatorSelect.value = 'eq'
     operatorSelect.dispatchEvent(new Event('change'))
     await flushUi()
-    const valueInput = inRow('approval-field-visibility-value') as HTMLInputElement
+    // R-43 (B): `amount` is a NUMBER field, so the value control is the number input and the saved
+    // rule value is the number 1000. (This test used to pin `value: '1000'` — a string the
+    // evaluator's `===` never matches against the number the requester submits.)
+    expect(inRow('approval-field-visibility-value')).toBeNull()
+    const valueInput = inRow('approval-field-visibility-number-value') as HTMLInputElement
     valueInput.value = '1000'
     valueInput.dispatchEvent(new Event('input'))
     await flushUi()
@@ -3319,7 +4066,7 @@ describe('TemplateAuthoringView', () => {
 
     expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
     const payload = updateTemplateSpy.mock.calls[0]?.[1] as any
-    expect(payload.formSchema.fields[1].visibilityRule).toEqual({ fieldId: 'amount', operator: 'eq', value: '1000' })
+    expect(payload.formSchema.fields[1].visibilityRule).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 1000 })
   })
 
   it('clearing the dependency in the mounted view drops the rule from the saved payload', async () => {
@@ -3606,6 +4353,19 @@ describe('TemplateAuthoringView', () => {
       radios.forEach((radio) => expect(radio.disabled).toBe(false))
     })
 
+    // Gate r1 P3-2: the W1-1a slice corrected this sentence (the old copy said the tier applied to
+    // nodes without their own DEDUP rule; the backend `getEffectiveAutoApprovalPolicy` skips the
+    // template tier at ANY node carrying a node-level `autoApprovalPolicy` key). Pinned verbatim so the
+    // precedence copy cannot silently regress; whether it ships in this slice stays an owner call.
+    it('M8: the dedup-tier hint states the node-over-template precedence exactly', async () => {
+      await mountView()
+      ;(container!.querySelector('[data-testid="approval-template-section-more-settings"]') as HTMLButtonElement).click()
+      await flushUi()
+      const hint = container!.querySelector('[data-testid="approval-template-dedup-tier-hint"]')
+      expect(hint).not.toBeNull()
+      expect(hint!.textContent!.trim()).toBe('同一审批人在流程中再次出现时按所选规则自动通过该节点，无需重复处理；审批节点单独设置了自动审批规则（例如「审批人与发起人为同一人时」选择了默认以外的选项）时，该节点不再沿用本设置；返回上一节点后该节点重新计入本轮去重历史。')
+    })
+
     it('defaults to 不去重 (none) for a brand-new template — §2.2 no shipped default may change', async () => {
       await mountView()
       ;(container!.querySelector('[data-testid="approval-template-section-more-settings"]') as HTMLButtonElement).click()
@@ -3774,9 +4534,10 @@ describe('TemplateAuthoringView', () => {
 
       ;(container!.querySelector('[data-testid="approval-template-section-flow"]') as HTMLButtonElement).click()
       await flushUi()
-      const nodeSelfApproverCheckbox = container!.querySelector('[data-testid="approval-step-merge-with-requester"]') as HTMLInputElement
-      expect(nodeSelfApproverCheckbox).not.toBeNull()
-      expect(nodeSelfApproverCheckbox.checked).toBe(true)
+      // W1-1a: the node-level four-value control still projects the untouched bare carrier as 自动通过.
+      const nodeSamePersonControl = container!.querySelector('[data-testid="approval-step-same-person-policy"]') as HTMLSelectElement
+      expect(nodeSamePersonControl).not.toBeNull()
+      expect(nodeSamePersonControl.value).toBe('auto_skip')
 
       ;(container!.querySelector('[data-testid="approval-template-publish-button"]') as HTMLButtonElement).click()
       await flushUi()
@@ -3787,16 +4548,90 @@ describe('TemplateAuthoringView', () => {
       const payload = publishTemplateSpy.mock.calls.at(-1)?.[1] as { policy: { autoApproval?: Record<string, unknown> } }
       expect(payload.policy.autoApproval).toEqual({ mergeAdjacentApprover: true })
       // The template-level tier switch must never have written into the node's own config.
+      // W1-1a (Lock-4 F4-C: "no existing graph changes shape"): the persisted bare carrier reaches
+      // the server EXACTLY as it was — the four-value control never adds samePersonPolicy to an
+      // untouched node (publish persists the draft through updateTemplate first).
+      const saved = updateTemplateSpy.mock.calls.at(-1)?.[1] as { approvalGraph: { nodes: Array<{ key: string; config: Record<string, unknown> }> } }
+      expect(saved.approvalGraph.nodes.find((node) => node.key === 'approval_1')?.config.autoApprovalPolicy).toEqual({ mergeWithRequester: true })
     })
   })
 
-  it('T7: wires the self-approver toggle through the mounted view into the saved payload', async () => {
+  describe('More-settings handler deduplication', () => {
+    it('offers three enabled choices in its own group and publishes the independently selected settings', async () => {
+      await mountView()
+      setInput('approval-template-name', '办理去重配置')
+      ;(container!.querySelector('[data-testid="approval-template-section-more-settings"]') as HTMLButtonElement).click()
+      await flushUi()
+      const group = container!.querySelector('[data-testid="approval-template-handler-dedup"]')!
+      expect(group.closest('[style]')?.getAttribute('style')).not.toContain('display: none')
+      const radios = Array.from(group.querySelectorAll('input[type="radio"]')) as HTMLInputElement[]
+      expect(radios.map((radio) => radio.disabled)).toEqual([false, false, false])
+      expect(group.textContent).toContain('每步分别办理')
+      expect(group.textContent).toContain('仅连续节点办理一次')
+      expect(group.textContent).toContain('同一人仅办理一次')
+      expect((container!.querySelector('[data-testid="approval-template-handler-dedup-none"]') as HTMLInputElement).checked).toBe(true)
+
+      const pick = async (testid: string) => {
+        const input = container!.querySelector(`[data-testid="${testid}"]`) as HTMLInputElement
+        input.checked = true
+        input.dispatchEvent(new Event('change'))
+        await flushUi()
+      }
+      await pick('approval-template-dedup-tier-merge-adjacent')
+      await pick('approval-template-handler-dedup-adjacent')
+      await pick('approval-template-handler-dedup-historical')
+      expect((container!.querySelector('[data-testid="approval-template-dedup-tier-merge-adjacent"]') as HTMLInputElement).checked).toBe(true)
+      ;(container!.querySelector('[data-testid="approval-template-publish-button"]') as HTMLButtonElement).click()
+      await flushUi()
+      ;(container!.querySelector('[data-testid="approval-publish-checklist-confirm"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(publishTemplateSpy).toHaveBeenCalledWith('tpl_created', {
+        policy: { allowRevoke: true, autoApproval: { mergeAdjacentApprover: true }, handlerDedup: 'historical' },
+      })
+    })
+
+    it.each(['none', 'adjacent', 'historical'] as const)('hydrates the saved %s handler setting', async (handlerDedup) => {
+      setRouteParams({ id: 'tpl_handler_hydrate' })
+      getTemplateSpy.mockResolvedValue(buildTemplate({
+        id: 'tpl_handler_hydrate',
+        policy: { allowRevoke: true, handlerDedup },
+      }))
+      await mountView()
+      const selected = container!.querySelector(`[data-testid="approval-template-handler-dedup-${handlerDedup}"]`) as HTMLInputElement
+      expect(selected.checked).toBe(true)
+      expect(selected.disabled).toBe(false)
+    })
+
+    it('keeps an unknown saved handler setting read-only and preserves it on publish', async () => {
+      setRouteParams({ id: 'tpl_handler_unknown' })
+      const policy = { allowRevoke: true, handlerDedup: 'future-mode' } as unknown as RuntimePolicy
+      getTemplateSpy.mockResolvedValue(buildTemplate({ id: 'tpl_handler_unknown', policy }))
+      updateTemplateSpy.mockImplementation(async (id: string, payload: Record<string, unknown>) => ({
+        ...buildTemplate({ id, policy }),
+        ...payload,
+      }))
+      await mountView()
+      const group = container!.querySelector('[data-testid="approval-template-handler-dedup"]')!
+      const radios = Array.from(group.querySelectorAll('input[type="radio"]')) as HTMLInputElement[]
+      expect(radios.every((radio) => radio.disabled)).toBe(true)
+      expect(container!.querySelector('[data-testid="approval-template-handler-dedup-locked-hint"]')).not.toBeNull()
+      expect((container!.querySelector('[data-testid="approval-template-dedup-tier-none"]') as HTMLInputElement).disabled).toBe(false)
+      ;(container!.querySelector('[data-testid="approval-template-publish-button"]') as HTMLButtonElement).click()
+      await flushUi()
+      ;(container!.querySelector('[data-testid="approval-publish-checklist-confirm"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(publishTemplateSpy).toHaveBeenCalledWith('tpl_handler_unknown', { policy })
+    })
+  })
+
+  it('T7: wires the same-person control (自动通过) through the mounted view into the saved payload', async () => {
     await mountView()
 
     setInput('approval-template-name', '请假审批')
-    const mergeToggle = container!.querySelector('[data-testid="approval-step-merge-with-requester"]') as HTMLInputElement
-    mergeToggle.checked = true
-    mergeToggle.dispatchEvent(new Event('change'))
+    const samePerson = container!.querySelector('[data-testid="approval-step-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson.value).toBe('default')
+    samePerson.value = 'auto_skip'
+    samePerson.dispatchEvent(new Event('change'))
     await flushUi()
 
     ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
@@ -3804,7 +4639,8 @@ describe('TemplateAuthoringView', () => {
 
     expect(createTemplateSpy).toHaveBeenCalledTimes(1)
     const payload = createTemplateSpy.mock.calls[0]?.[0] as any
-    expect(payload.approvalGraph.nodes[1].config.autoApprovalPolicy).toEqual({ mergeWithRequester: true })
+    // Implementer default (a): both carriers, exactly the shape the backend persists for 'auto_skip'.
+    expect(payload.approvalGraph.nodes[1].config.autoApprovalPolicy).toEqual({ mergeWithRequester: true, samePersonPolicy: 'auto_skip' })
   })
 
   it('G-1: opens a complex (parallel) graph READ-ONLY but save-able — preserves the graph on save, never flattens', async () => {
@@ -3888,9 +4724,9 @@ describe('TemplateAuthoringView', () => {
 
     await mountView()
 
-    const mergeToggle = container!.querySelector('[data-testid="approval-step-merge-with-requester"]') as HTMLInputElement
-    expect(mergeToggle).not.toBeNull()
-    expect(mergeToggle.disabled).toBe(true)
+    const samePerson = container!.querySelector('[data-testid="approval-step-same-person-policy"]') as HTMLSelectElement
+    expect(samePerson).not.toBeNull()
+    expect(samePerson.disabled).toBe(true)
   })
 
   it('B1-07: dirty-draft tracking arms the browser leave protection, and only when dirty', async () => {
@@ -4764,6 +5600,1383 @@ describe('TemplateAuthoringView', () => {
       })
     })
   })
+
+  // ── Lock-4 §1 F4-A — 审批类型 (approvalType) through the REAL mounted view ───────────────────────
+  // docs/development/approval-lock4-flow-policies-20260817.md §1 F4-A / §2.3 / OD-L4-2(a). The
+  // template is LOADED THROUGH THE API SEAM (getTemplate) and SAVED through the real button, so
+  // these also exercise the read-only door and the save gating the pure helpers cannot see. Before
+  // this slice every one of these templates opened read-only with save disabled. `JSON.stringify`
+  // equality pins key order (`toEqual` would not); fixtures are in the backend-normalized shape.
+  describe('Lock-4 §1 F4-A — 审批类型 authoring and the via-API round-trip (mounted)', () => {
+    const f4aLinear = (config: Record<string, unknown>) => ({
+      nodes: [
+        { key: 'start', type: 'start', name: '发起', config: {} },
+        { key: 'approval_1', type: 'approval', name: '审批人 1', config },
+        { key: 'end', type: 'end', name: '结束', config: {} },
+      ],
+      edges: [
+        { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+        { key: 'edge-approval_1-end', source: 'approval_1', target: 'end' },
+      ],
+    })
+    // The cc node forces the preserved-graph path (the canvas edit model; flag OFF renders it in the
+    // structured list with the SAME ApprovalGraphNodeConfigEditor the canvas inspector hosts).
+    const f4aComplex = (config: Record<string, unknown>) => ({
+      nodes: [
+        { key: 'start', type: 'start', name: '发起', config: {} },
+        { key: 'approval_1', type: 'approval', name: '主管', config },
+        { key: 'cc_1', type: 'cc', name: '抄送', config: { targetType: 'role', targetIds: ['finance'] } },
+        { key: 'end', type: 'end', name: '结束', config: {} },
+      ],
+      edges: [
+        { key: 'e1', source: 'start', target: 'approval_1' },
+        { key: 'e2', source: 'approval_1', target: 'cc_1' },
+        { key: 'e3', source: 'cc_1', target: 'end' },
+      ],
+    })
+    const SOURCELESS_AUTO = { approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'error' }
+    const AUTO_WITH_SOURCE = { assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'error' }
+    const EXPLICIT_MANUAL = { assigneeSources: [{ kind: 'requester' }], approvalMode: 'single', approvalType: 'manual', emptyAssigneePolicy: 'error' }
+    const CASES: Array<[string, string, Record<string, unknown>]> = [
+      ['sourceless', 'a sourceless auto_approve node', SOURCELESS_AUTO],
+      ['withsource', 'an auto_approve node that still carries a source', AUTO_WITH_SOURCE],
+      ['manual', "an explicit 'manual' node", EXPLICIT_MANUAL],
+    ]
+    const q = <T extends Element = HTMLElement>(testId: string) => container!.querySelector(`[data-testid="${testId}"]`) as T | null
+
+    async function loadEditable(id: string, graph: unknown): Promise<void> {
+      setRouteParams({ id })
+      getTemplateSpy.mockResolvedValue(buildTemplate({ approvalGraph: graph as any }))
+      await mountView()
+      await flushUi()
+      expect(q('approval-template-unsupported-alert')).toBeNull()
+      expect(q<HTMLButtonElement>('approval-template-save-button')!.disabled).toBe(false)
+    }
+
+    async function saveAndTakePayload(callIndex: number): Promise<any> {
+      q<HTMLButtonElement>('approval-template-save-button')!.click()
+      await flushUi()
+      expect(updateTemplateSpy).toHaveBeenCalledTimes(callIndex + 1)
+      return updateTemplateSpy.mock.calls[callIndex]?.[1]
+    }
+
+    for (const [slug, label, config] of CASES) {
+      it(`LINEAR editor: ${label}, loaded through the API, is editable and saves its approvalGraph byte-for-byte`, async () => {
+        const graph = f4aLinear(config)
+        await loadEditable(`tpl_f4a_linear_${slug}`, graph)
+        expect(container!.querySelectorAll('[data-testid="approval-template-step-row"]')).toHaveLength(1)
+        const payload = await saveAndTakePayload(0)
+        expect(JSON.stringify(payload.approvalGraph)).toBe(JSON.stringify(graph))
+      })
+
+      it(`CANVAS edit model: ${label}, loaded through the API, is editable and saves its approvalGraph byte-for-byte`, async () => {
+        const graph = f4aComplex(config)
+        await loadEditable(`tpl_f4a_complex_${slug}`, graph)
+        expect(container!.querySelector('[data-approval-node="approval_1"]')).not.toBeNull()
+        const payload = await saveAndTakePayload(0)
+        expect(JSON.stringify(payload.approvalGraph)).toBe(JSON.stringify(graph))
+      })
+    }
+
+    it('LINEAR: each step gets a two-option 审批类型 radiogroup (人工审批 / 自动通过, no 自动拒绝 — OD-L4-2(a)) with a per-step radio name', async () => {
+      const graph = f4aLinear({ assigneeSources: [{ kind: 'requester' }], approvalMode: 'single', emptyAssigneePolicy: 'error' })
+      graph.nodes.splice(2, 0, { key: 'approval_2', type: 'approval', name: '审批人 2', config: { assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' } })
+      graph.edges = [
+        { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+        { key: 'edge-approval_1-approval_2', source: 'approval_1', target: 'approval_2' },
+        { key: 'edge-approval_2-end', source: 'approval_2', target: 'end' },
+      ]
+      await loadEditable('tpl_f4a_linear_two_steps', graph)
+      const groups = Array.from(container!.querySelectorAll('[data-testid="approval-step-approval-type"]'))
+      expect(groups).toHaveLength(2)
+      const names = groups.map((group) => {
+        const radios = Array.from(group.querySelectorAll('input[type="radio"]')) as HTMLInputElement[]
+        expect(radios.map((radio) => radio.value)).toEqual(['manual', 'auto_approve'])
+        expect(Array.from(group.querySelectorAll('label')).map((labelEl) => labelEl.textContent?.trim())).toEqual(['人工审批', '自动通过'])
+        expect(radios[0]!.checked).toBe(true)
+        expect(new Set(radios.map((radio) => radio.name)).size).toBe(1)
+        return radios[0]!.name
+      })
+      expect(new Set(names).size).toBe(2)
+      expect(container!.textContent).not.toContain('自动拒绝')
+    })
+
+    it('LINEAR: 自动通过 hides the person-only controls and saves approvalType with NO assigneeSources', async () => {
+      const graph = f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'all', emptyAssigneePolicy: 'error' })
+      await loadEditable('tpl_f4a_linear_toggle', graph)
+      expect(q('approval-step-source-kind')).not.toBeNull()
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+      expect(q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.checked).toBe(true)
+      expect(q('approval-step-source-kind')).toBeNull()
+      expect(q('approval-step-same-person-policy')).toBeNull()
+      expect(q('approval-step-timeout-section')).toBeNull()
+      expect(q('approval-step-approval-type-auto-hint')).not.toBeNull()
+      expect(q('approval-step-approval-type-live-sources-hint')).toBeNull()
+      expect(Array.from(container!.querySelectorAll('[data-testid="approval-spine-chip-step"]')).map((chip) => chip.textContent)).toEqual([
+        expect.stringContaining('自动通过'),
+      ])
+      let payload = await saveAndTakePayload(0)
+      expect(JSON.stringify(payload.approvalGraph.nodes[1].config)).toBe(
+        JSON.stringify({ approvalMode: 'all', approvalType: 'auto_approve', emptyAssigneePolicy: 'error' }),
+      )
+
+      // The save re-hydrates the draft from the server response, which carries NO source: the scratch
+      // lived only in the unsaved session, so 人工审批 now starts from the zero-config requester
+      // default (owner-visible consequence, recorded in the slice note).
+      q<HTMLInputElement>('approval-step-approval-type-manual')!.click()
+      await flushUi()
+      expect(q('approval-step-source-kind')).not.toBeNull()
+      payload = await saveAndTakePayload(1)
+      expect(JSON.stringify(payload.approvalGraph.nodes[1].config)).toBe(
+        JSON.stringify({ assigneeSources: [{ kind: 'requester' }], approvalMode: 'all', emptyAssigneePolicy: 'error' }),
+      )
+    })
+
+    it('LINEAR: 自动通过 then 人工审批 BEFORE saving restores the configured source — the traversal is lossless and the save is byte-for-byte the original', async () => {
+      const graph = f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'all', emptyAssigneePolicy: 'error' })
+      await loadEditable('tpl_f4a_linear_traversal', graph)
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+      expect(q('approval-step-source-kind')).toBeNull()
+      q<HTMLInputElement>('approval-step-approval-type-manual')!.click()
+      await flushUi()
+      expect(q('approval-step-source-kind')).not.toBeNull()
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+      const payload = await saveAndTakePayload(0)
+      expect(JSON.stringify(payload.approvalGraph)).toBe(JSON.stringify(graph))
+    })
+
+    it('LINEAR: an auto_approve step that still carries a source keeps it VISIBLE with a notice (it is saved); the notice action drops it', async () => {
+      await loadEditable('tpl_f4a_linear_live_source', f4aLinear(AUTO_WITH_SOURCE))
+      expect(q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.checked).toBe(true)
+      expect(q('approval-step-source-kind')).not.toBeNull()
+      expect(q('approval-step-approval-type-live-sources-hint')).not.toBeNull()
+
+      q<HTMLButtonElement>('approval-step-approval-type-drop-sources')!.click()
+      await flushUi()
+      expect(q('approval-step-source-kind')).toBeNull()
+      expect(q('approval-step-approval-type-live-sources-hint')).toBeNull()
+      const payload = await saveAndTakePayload(0)
+      expect(JSON.stringify(payload.approvalGraph.nodes[1].config)).toBe(JSON.stringify(SOURCELESS_AUTO))
+    })
+
+    it('CANVAS edit model: a sourceless auto_approve node renders an editor (seeded) with 自动通过 checked and no cards / policy / timeout; 人工审批 lands on one requester card and saves it', async () => {
+      await loadEditable('tpl_f4a_complex_seeded', f4aComplex(SOURCELESS_AUTO))
+      const editor = container!.querySelector('[data-approval-node="approval_1"]') as HTMLElement
+      expect(editor).not.toBeNull()
+      expect((editor.querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).checked).toBe(true)
+      expect(editor.querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+      expect(editor.querySelector('[data-testid="approval-node-source-add"]')).toBeNull()
+      expect(editor.querySelector('[data-testid="approval-node-mode"]')).toBeNull()
+      expect(editor.querySelector('[data-testid="approval-node-timeout-section"]')).toBeNull()
+      expect(editor.querySelector('[data-testid="approval-node-approval-type-auto-hint"]')).not.toBeNull()
+
+      ;(editor.querySelector('[data-testid="approval-node-approval-type-manual"]') as HTMLInputElement).click()
+      await flushUi()
+      const cards = editor.querySelectorAll('[data-testid="approval-node-source-card"]')
+      expect(cards).toHaveLength(1)
+      expect((cards[0]!.querySelector('[data-testid="approval-node-source-kind-requester"]') as HTMLInputElement).checked).toBe(true)
+      expect(editor.querySelector('[data-testid="approval-node-mode"]')).not.toBeNull()
+      const payload = await saveAndTakePayload(0)
+      const config = payload.approvalGraph.nodes.find((n: any) => n.key === 'approval_1').config
+      expect(config).toEqual({ approvalMode: 'single', emptyAssigneePolicy: 'error', assigneeSources: [{ kind: 'requester' }] })
+    })
+
+    // ── Lock-4 §1 F4-A HIDDEN-BLOCK GUARD — a hidden block that is saved AND validated must not stay
+    // hidden while it fails: the block is rendered again with a notice naming the error, the author
+    // can fix or clear it, and then the save proceeds. Both editors, one mechanism.
+    const select = (el: HTMLSelectElement | null, value: string) => {
+      el!.value = value
+      el!.dispatchEvent(new Event('change'))
+    }
+    const hiddenErrors = (testId: string) =>
+      Array.from(container!.querySelectorAll(`[data-testid="${testId}"]`)).map((item) => item.textContent?.trim())
+
+    it('HIDDEN-BLOCK GUARD (LINEAR): an enabled-but-empty timeout switched to 自动通过 stays VISIBLE with a notice naming the errors and blocks save; filling it clears the notice, the section stays until the save completes', async () => {
+      await loadEditable('tpl_f4a_linear_hidden_timeout', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      const enable = q<HTMLInputElement>('approval-step-timeout-enabled')!
+      enable.checked = true
+      enable.dispatchEvent(new Event('change'))
+      await flushUi()
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+
+      expect(q('approval-step-source-kind')).toBeNull()
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+      expect(q('approval-step-timeout-after-minutes')).not.toBeNull()
+      expect(q('approval-step-approval-type-hidden-errors-hint')).not.toBeNull()
+      expect(hiddenErrors('approval-step-approval-type-hidden-error')).toEqual([
+        expect.stringContaining('超时时长'),
+        expect.stringContaining('超时后的处理方式'),
+      ])
+      q<HTMLButtonElement>('approval-template-save-button')!.click()
+      await flushUi()
+      expect(updateTemplateSpy).not.toHaveBeenCalled()
+      const summary = q('approval-template-validation-summary')!.textContent ?? ''
+      for (const message of hiddenErrors('approval-step-approval-type-hidden-error')) expect(summary).toContain(message)
+
+      const minutes = q<HTMLInputElement>('approval-step-timeout-after-minutes')!
+      minutes.value = '30'
+      minutes.dispatchEvent(new Event('input'))
+      await flushUi()
+      // Still failing (no effect yet) ⇒ still visible.
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+      expect(hiddenErrors('approval-step-approval-type-hidden-error')).toEqual([expect.stringContaining('超时后的处理方式')])
+      select(q<HTMLSelectElement>('approval-step-timeout-effect'), 'remind')
+      await flushUi()
+      // Valid ⇒ the notice goes, but the revealed section STAYS (sticky reveal, gate r2 P3-1) so the
+      // author is never unmounted mid-edit; the value is preserved verbatim.
+      expect(q('approval-step-approval-type-hidden-errors-hint')).toBeNull()
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+      const payload = await saveAndTakePayload(0)
+      const config = payload.approvalGraph.nodes[1].config
+      expect(config.approvalType).toBe('auto_approve')
+      expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+      expect(config.timeout).toEqual({ afterMinutes: 30, effect: 'remind' })
+      // Save completed ⇒ re-baselined ⇒ the valid hidden timeout (inert: an auto_approve step never
+      // waits) is hidden again.
+      expect(q('approval-step-timeout-section')).toBeNull()
+    })
+
+    it('HIDDEN-BLOCK GUARD (LINEAR): 关闭超时 on the notice is the one-click author action — the section hides and the save carries no timeout', async () => {
+      await loadEditable('tpl_f4a_linear_hidden_timeout_clear', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      const enable = q<HTMLInputElement>('approval-step-timeout-enabled')!
+      enable.checked = true
+      enable.dispatchEvent(new Event('change'))
+      await flushUi()
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+      q<HTMLButtonElement>('approval-step-approval-type-clear-timeout')!.click()
+      await flushUi()
+      expect(q('approval-step-timeout-section')).toBeNull()
+      expect(q('approval-step-approval-type-hidden-errors-hint')).toBeNull()
+      const payload = await saveAndTakePayload(0)
+      expect(JSON.stringify(payload.approvalGraph.nodes[1].config)).toBe(JSON.stringify(SOURCELESS_AUTO))
+    })
+
+    it('HIDDEN-BLOCK GUARD (LINEAR policy rows): a failing hidden threshold reveals ONLY the policy rows (the source rows stay hidden — they are really omitted); a valid N clears the notice and the rows stay until the save completes', async () => {
+      // Reached here through the input stub (Element Plus clamps to min=1 in a real browser); this pins
+      // the policy block's wiring and the source/policy split, which a later policy rule (e.g. a
+      // designated empty-assignee fallback) will rely on.
+      await loadEditable('tpl_f4a_linear_hidden_policy', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'threshold', approvalThreshold: 3, emptyAssigneePolicy: 'error' }))
+      const threshold = q<HTMLInputElement>('approval-step-threshold')!
+      threshold.value = '0'
+      threshold.dispatchEvent(new Event('input'))
+      await flushUi()
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+
+      expect(q('approval-step-source-kind')).toBeNull()
+      expect(q('approval-step-threshold')).not.toBeNull()
+      expect(q('approval-step-same-person-policy')).not.toBeNull()
+      expect(q('approval-step-timeout-section')).toBeNull()
+      expect(hiddenErrors('approval-step-approval-type-hidden-error')).toEqual([expect.stringContaining('门槛会签人数')])
+      expect(q('approval-step-approval-type-clear-timeout')).toBeNull()
+
+      const fixed = q<HTMLInputElement>('approval-step-threshold')!
+      fixed.value = '2'
+      fixed.dispatchEvent(new Event('input'))
+      await flushUi()
+      // Sticky reveal (gate r2 P3-1): notice gone, rows still mounted, source rows still hidden.
+      expect(q('approval-step-approval-type-hidden-errors-hint')).toBeNull()
+      expect(q('approval-step-threshold')).toBe(fixed)
+      expect(q('approval-step-source-kind')).toBeNull()
+      const payload = await saveAndTakePayload(0)
+      expect(JSON.stringify(payload.approvalGraph.nodes[1].config)).toBe(
+        JSON.stringify({ approvalMode: 'threshold', approvalThreshold: 2, approvalType: 'auto_approve', emptyAssigneePolicy: 'error' }),
+      )
+      expect(q('approval-step-threshold')).toBeNull()
+    })
+
+    // Shared setup for the sticky / read-only / duplicate pins below: tick 启用超时处理 (left empty) on
+    // every linear step, then switch every step to 自动通过 ⇒ each step's hidden timeout is failing.
+    async function brokenTimeoutAutoSteps(): Promise<void> {
+      for (const enable of Array.from(container!.querySelectorAll<HTMLInputElement>('[data-testid="approval-step-timeout-enabled"]'))) {
+        enable.checked = true
+        enable.dispatchEvent(new Event('change'))
+      }
+      await flushUi()
+      for (const radio of Array.from(container!.querySelectorAll<HTMLInputElement>('[data-testid="approval-step-approval-type-auto-approve"]'))) radio.click()
+      await flushUi()
+    }
+
+    it('HIDDEN-BLOCK GUARD (LINEAR) STICKY REVEAL (gate r2 P3-1): typing into the revealed minutes field never unmounts it — the keystroke that makes the step valid keeps the field, the save carries the full value', async () => {
+      await loadEditable('tpl_f4a_linear_sticky_typing', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      await brokenTimeoutAutoSteps()
+      // 提醒 first (the order that used to unmount), then type 6 … 60 into the SAME input element.
+      select(q<HTMLSelectElement>('approval-step-timeout-effect'), 'remind')
+      await flushUi()
+      const minutes = q<HTMLInputElement>('approval-step-timeout-after-minutes')!
+      minutes.value = '6'
+      minutes.dispatchEvent(new Event('input'))
+      await flushUi()
+      // The step is valid now (notice gone) — the field the author is typing in is still mounted.
+      expect(q('approval-step-approval-type-hidden-errors-hint')).toBeNull()
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+      expect(q('approval-step-timeout-after-minutes')).toBe(minutes)
+      minutes.value = '60'
+      minutes.dispatchEvent(new Event('input'))
+      await flushUi()
+      expect(q('approval-step-timeout-after-minutes')).toBe(minutes)
+      const payload = await saveAndTakePayload(0)
+      expect(payload.approvalGraph.nodes[1].config.timeout).toEqual({ afterMinutes: 60, effect: 'remind' })
+      expect(q('approval-step-timeout-section')).toBeNull()
+    })
+
+    it('HIDDEN-BLOCK GUARD (LINEAR) STICKY REVEAL releases on a 审批类型 change: 人工审批 then back to 自动通过 with valid values hides the timeout section again', async () => {
+      await loadEditable('tpl_f4a_linear_sticky_release', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      await brokenTimeoutAutoSteps()
+      select(q<HTMLSelectElement>('approval-step-timeout-effect'), 'remind')
+      await flushUi()
+      const minutes = q<HTMLInputElement>('approval-step-timeout-after-minutes')!
+      minutes.value = '45'
+      minutes.dispatchEvent(new Event('input'))
+      await flushUi()
+      expect(q('approval-step-timeout-section')).not.toBeNull() // sticky
+      q<HTMLInputElement>('approval-step-approval-type-manual')!.click()
+      await flushUi()
+      // While the radio says 人工审批 the step keeps its sources ⇒ the section renders anyway.
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+      // Back on 自动通过 with a VALID timeout ⇒ released, not re-revealed.
+      expect(q('approval-step-source-kind')).toBeNull()
+      expect(q('approval-step-timeout-section')).toBeNull()
+      expect(q('approval-step-approval-type-hidden-errors-hint')).toBeNull()
+    })
+
+    it('HIDDEN-BLOCK GUARD (LINEAR) two SAME-NAMED sourceless auto steps with broken timeouts are BOTH revealed (call-site multiset, gate r2 P2-1)', async () => {
+      const node = (key: string) => ({ key, type: 'approval', name: '审批', config: { assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' } })
+      await loadEditable('tpl_f4a_dup_names', {
+        nodes: [{ key: 'start', type: 'start', name: '发起', config: {} }, node('approval_1'), node('approval_2'), { key: 'end', type: 'end', name: '结束', config: {} }],
+        edges: [
+          { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+          { key: 'edge-approval_1-approval_2', source: 'approval_1', target: 'approval_2' },
+          { key: 'edge-approval_2-end', source: 'approval_2', target: 'end' },
+        ],
+      })
+      await brokenTimeoutAutoSteps()
+      expect(container!.querySelectorAll('[data-testid="approval-step-timeout-section"]')).toHaveLength(2)
+      expect(container!.querySelectorAll('[data-testid="approval-step-approval-type-hidden-errors-hint"]')).toHaveLength(2)
+      expect(container!.querySelectorAll('[data-testid="approval-step-approval-type-hidden-error"]')).toHaveLength(4)
+    })
+
+    it('HIDDEN-BLOCK GUARD (LINEAR) 关闭超时 is inert when read-only (gate r2 P3-2): disabled, and a forced click leaves the draft untouched', async () => {
+      await loadEditable('tpl_f4a_linear_hidden_timeout_readonly', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      await brokenTimeoutAutoSteps()
+      canManageTemplates.value = false
+      await flushUi()
+      const clear = q<HTMLButtonElement>('approval-step-approval-type-clear-timeout')!
+      expect(clear.disabled).toBe(true)
+      // Simulate a neutered :disabled — the handler's own readOnly guard must still refuse.
+      clear.removeAttribute('disabled')
+      clear.click()
+      await flushUi()
+      expect(q<HTMLInputElement>('approval-step-timeout-enabled')!.checked).toBe(true)
+      expect(hiddenErrors('approval-step-approval-type-hidden-error')).toHaveLength(2)
+    })
+
+    it('HIDDEN-BLOCK GUARD (CANVAS edit model): a 转交他人 timeout with no target switched to 自动通过 stays VISIBLE with a notice and blocks save; choosing 提醒 hides it and the save proceeds', async () => {
+      await loadEditable('tpl_f4a_complex_hidden_timeout', f4aComplex({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      const editor = () => container!.querySelector('[data-approval-node="approval_1"]') as HTMLElement
+      const enable = editor().querySelector('[data-testid="approval-node-timeout-enabled"]') as HTMLInputElement
+      enable.checked = true
+      enable.dispatchEvent(new Event('change'))
+      await flushUi()
+      select(editor().querySelector('[data-testid="approval-node-timeout-effect"]'), 'transfer')
+      await flushUi()
+      ;(editor().querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).click()
+      await flushUi()
+
+      expect(editor().querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+      expect(editor().querySelector('[data-testid="approval-node-mode"]')).toBeNull()
+      expect(editor().querySelector('[data-testid="approval-node-timeout-section"]')).not.toBeNull()
+      expect(editor().querySelector('[data-testid="approval-node-timeout-transfer-target"]')).not.toBeNull()
+      expect(editor().querySelector('[data-testid="approval-node-approval-type-hidden-errors-hint"]')).not.toBeNull()
+      expect(hiddenErrors('approval-node-approval-type-hidden-error')).toEqual(['审批节点 approval_1 的超时转交需要选择接收人'])
+      q<HTMLButtonElement>('approval-template-save-button')!.click()
+      await flushUi()
+      expect(updateTemplateSpy).not.toHaveBeenCalled()
+      expect(q('approval-template-validation-summary')!.textContent).toContain('审批节点 approval_1 的超时转交需要选择接收人')
+
+      select(editor().querySelector('[data-testid="approval-node-timeout-effect"]'), 'remind')
+      await flushUi()
+      expect(editor().querySelector('[data-testid="approval-node-timeout-section"]')).toBeNull()
+      expect(editor().querySelector('[data-testid="approval-node-approval-type-hidden-errors-hint"]')).toBeNull()
+      const payload = await saveAndTakePayload(0)
+      const config = payload.approvalGraph.nodes.find((n: any) => n.key === 'approval_1').config
+      expect(config.approvalType).toBe('auto_approve')
+      expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+      expect(config.timeout).toEqual({ afterMinutes: 60, effect: 'remind' })
+    })
+
+    it('HIDDEN-BLOCK GUARD (CANVAS edit model): 关闭超时 on the notice clears the timeout (author action) and the save carries none', async () => {
+      await loadEditable('tpl_f4a_complex_hidden_timeout_clear', f4aComplex({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      const editor = () => container!.querySelector('[data-approval-node="approval_1"]') as HTMLElement
+      const enable = editor().querySelector('[data-testid="approval-node-timeout-enabled"]') as HTMLInputElement
+      enable.checked = true
+      enable.dispatchEvent(new Event('change'))
+      await flushUi()
+      select(editor().querySelector('[data-testid="approval-node-timeout-effect"]'), 'transfer')
+      await flushUi()
+      ;(editor().querySelector('[data-testid="approval-node-approval-type-auto-approve"]') as HTMLInputElement).click()
+      await flushUi()
+      ;(editor().querySelector('[data-testid="approval-node-approval-type-clear-timeout"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(editor().querySelector('[data-testid="approval-node-timeout-section"]')).toBeNull()
+      expect(editor().querySelector('[data-testid="approval-node-approval-type-hidden-errors-hint"]')).toBeNull()
+      const payload = await saveAndTakePayload(0)
+      const config = payload.approvalGraph.nodes.find((n: any) => n.key === 'approval_1').config
+      expect(Object.prototype.hasOwnProperty.call(config, 'timeout')).toBe(false)
+      expect(config.approvalType).toBe('auto_approve')
+      expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+    })
+
+    it("an approvalType outside the FE union ('auto_reject') opens READ-ONLY with save disabled — never silently dropped (gate X-3 analog)", async () => {
+      setRouteParams({ id: 'tpl_f4a_auto_reject' })
+      getTemplateSpy.mockResolvedValue(buildTemplate({
+        approvalGraph: f4aLinear({ assigneeSources: [{ kind: 'requester' }], approvalMode: 'single', approvalType: 'auto_reject', emptyAssigneePolicy: 'error' }) as any,
+      }))
+      await mountView()
+      await flushUi()
+      expect(q('approval-template-unsupported-alert')).not.toBeNull()
+      const save = q<HTMLButtonElement>('approval-template-save-button')!
+      expect(save.disabled).toBe(true)
+      save.click()
+      await flushUi()
+      expect(updateTemplateSpy).not.toHaveBeenCalled()
+    })
+
+    // Gate r3 P3-1: the linear sticky reveal is per step and per block. X1/X2 pin step isolation
+    // (a reveal or a 审批类型 change on one step never touches another); X3 pins that 关闭超时 releases only `timeout`.
+    const gateR3TwoSteps = () => ({
+      nodes: [
+        { key: 'start', type: 'start', name: '发起', config: {} },
+        { key: 'approval_1', type: 'approval', name: '审批人 1', config: { assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' } },
+        { key: 'approval_2', type: 'approval', name: '审批人 2', config: { approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'error', timeout: { afterMinutes: 30, effect: 'remind' } } },
+        { key: 'end', type: 'end', name: '结束', config: {} },
+      ],
+      edges: [
+        { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+        { key: 'edge-approval_1-approval_2', source: 'approval_1', target: 'approval_2' },
+        { key: 'edge-approval_2-end', source: 'approval_2', target: 'end' },
+      ],
+    })
+    const gateR3Rows = () => Array.from(container!.querySelectorAll<HTMLElement>('[data-testid="approval-template-step-row"]'))
+    const gateR3In = <T extends Element = HTMLElement>(row: HTMLElement | undefined, testId: string) => row!.querySelector(`[data-testid="${testId}"]`) as T | null
+
+    async function gateR3BreakThenFixStep1(): Promise<HTMLInputElement> {
+      expect(gateR3Rows()).toHaveLength(2)
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-timeout-section')).not.toBeNull()
+      expect(gateR3In(gateR3Rows()[1], 'approval-step-timeout-section')).toBeNull()
+      const enable = gateR3In<HTMLInputElement>(gateR3Rows()[0], 'approval-step-timeout-enabled')!
+      enable.checked = true
+      enable.dispatchEvent(new Event('change'))
+      await flushUi()
+      gateR3In<HTMLInputElement>(gateR3Rows()[0], 'approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-approval-type-hidden-errors-hint')).not.toBeNull()
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-timeout-section')).not.toBeNull()
+      expect(gateR3In(gateR3Rows()[1], 'approval-step-timeout-section')).toBeNull()
+      select(gateR3In<HTMLSelectElement>(gateR3Rows()[0], 'approval-step-timeout-effect'), 'remind')
+      await flushUi()
+      const minutes = gateR3In<HTMLInputElement>(gateR3Rows()[0], 'approval-step-timeout-after-minutes')!
+      minutes.value = '45'
+      minutes.dispatchEvent(new Event('input'))
+      await flushUi()
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-approval-type-hidden-errors-hint')).toBeNull()
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-timeout-after-minutes')).toBe(minutes)
+      return minutes
+    }
+
+    it('GATE-R3 X1: a sticky reveal on step 1 never reveals step 2 (valid hidden timeout stays hidden)', async () => {
+      await loadEditable('tpl_gate_r3_x1', gateR3TwoSteps())
+      await gateR3BreakThenFixStep1()
+      expect(container!.querySelectorAll('[data-testid="approval-step-timeout-section"]')).toHaveLength(1)
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-timeout-section')).not.toBeNull()
+      expect(gateR3In(gateR3Rows()[1], 'approval-step-timeout-section')).toBeNull()
+    })
+
+    it('GATE-R3 X2: a 审批类型 change on step 2 never releases step 1 (the field being edited stays mounted)', async () => {
+      await loadEditable('tpl_gate_r3_x2', gateR3TwoSteps())
+      const minutes = await gateR3BreakThenFixStep1()
+      gateR3In<HTMLInputElement>(gateR3Rows()[1], 'approval-step-approval-type-manual')!.click()
+      await flushUi()
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-timeout-after-minutes')).toBe(minutes)
+      gateR3In<HTMLInputElement>(gateR3Rows()[1], 'approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+      expect(gateR3In(gateR3Rows()[0], 'approval-step-timeout-after-minutes')).toBe(minutes)
+      expect(gateR3In(gateR3Rows()[1], 'approval-step-timeout-section')).toBeNull()
+      const payload = await saveAndTakePayload(0)
+      const approvals = payload.approvalGraph.nodes.filter((n: any) => n.type === 'approval')
+      expect(approvals.map((n: any) => n.config.timeout)).toEqual([{ afterMinutes: 45, effect: 'remind' }, { afterMinutes: 30, effect: 'remind' }])
+      expect(container!.querySelectorAll('[data-testid="approval-step-timeout-section"]')).toHaveLength(0)
+    })
+
+    it('GATE-R3 X3: 关闭超时 releases only the timeout block; a sticky policy block stays mounted', async () => {
+      await loadEditable('tpl_gate_r3_x3', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'threshold', approvalThreshold: 3, emptyAssigneePolicy: 'error' }))
+      const threshold = q<HTMLInputElement>('approval-step-threshold')!
+      threshold.value = '0'
+      threshold.dispatchEvent(new Event('input'))
+      await flushUi()
+      const enable = q<HTMLInputElement>('approval-step-timeout-enabled')!
+      enable.checked = true
+      enable.dispatchEvent(new Event('change'))
+      await flushUi()
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+      expect(q('approval-step-threshold')).not.toBeNull()
+      expect(q('approval-step-timeout-section')).not.toBeNull()
+      const fixed = q<HTMLInputElement>('approval-step-threshold')!
+      fixed.value = '2'
+      fixed.dispatchEvent(new Event('input'))
+      await flushUi()
+      expect(q('approval-step-threshold')).toBe(fixed)
+      q<HTMLButtonElement>('approval-step-approval-type-clear-timeout')!.click()
+      await flushUi()
+      expect(q('approval-step-timeout-section')).toBeNull()
+      expect(q('approval-step-threshold')).toBe(fixed)
+    })
+
+    // ── W1-1a × F4-A, owner ruling 2026-10-10 「F1 选 b」: 转交指定人员 with no target on a sourceless
+    // auto_approve step / node is covered by the HIDDEN-BLOCK GUARD. The error is attributed to the
+    // `policy` block, that block is revealed WITH the fallback pickers inside it, and the save is blocked
+    // with a named cause; picking a target unblocks it and the save carries the fallback with NO assignee
+    // sources. The backend B-s10 rejects the untargeted state on every write, so the block is required.
+    const F1B_LINEAR_MSG = '审批人 1 的空审批人策略为「转交指定人员」，需要至少指定一位用户或一个角色'
+    const F1B_CANVAS_MSG = '审批节点 approval_1 的空审批人策略为「转交指定人员」，需要至少指定一位用户或一个角色'
+
+    it('W1-1a F1(b) pure: designated-without-target on a sourceless auto_approve step / node is attributed to the POLICY block only; the linear policy neutralizer also resets samePersonPolicy (B1)', () => {
+      const linear = draftFromTemplate(buildTemplate({
+        approvalGraph: f4aLinear({ approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'designated' }) as any,
+      }))
+      const step = linear.steps[0]!
+      expect(stepOmitsAssigneeSources(step)).toBe(true)
+      expect(step.emptyAssigneePolicy).toBe('designated')
+      expect(validateTemplateApprovalFlow(linear)).toContain(F1B_LINEAR_MSG)
+      expect(stepHiddenBlockLiveErrors(linear, step)).toEqual({ policy: [F1B_LINEAR_MSG] })
+
+      const complex = draftFromTemplate(buildTemplate({
+        approvalGraph: f4aComplex({ approvalMode: 'single', approvalType: 'auto_approve', emptyAssigneePolicy: 'designated' }) as any,
+      }))
+      expect(validateTemplateApprovalFlow(complex)).toContain(F1B_CANVAS_MSG)
+      expect(approvalNodeEditHiddenBlockLiveErrors(complex, 'approval_1')).toEqual({ policy: [F1B_CANVAS_MSG] })
+
+      // B1: every policy-row draft field is reset by the policy neutralizer. Behaviourally inert today
+      // (no validator rule reads samePersonPolicy), so the neutralizer's output is pinned directly.
+      const neutral = APPROVAL_STEP_HIDDEN_BLOCK_NEUTRALIZERS.policy({ ...step, samePersonPolicy: 'auto_skip' })
+      expect(neutral.samePersonPolicy).toBeUndefined()
+      expect(neutral.emptyAssigneePolicy).toBe('error')
+    })
+
+    it('W1-1a F1(b) LINEAR: 转交指定人员 with no target, switched to 自动通过, REVEALS the policy rows with the pickers (source rows stay hidden), names the error and blocks save; a picked role clears the notice, the rows stay (sticky) and the save carries designated + fallback with NO assigneeSources', async () => {
+      stubDirectoryFetch({ users: [], roles: [{ id: 'role-pick', name: '审批管理员' }] })
+      await loadEditable('tpl_w11a_f1b_linear', f4aLinear({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      select(q<HTMLSelectElement>('approval-step-empty-policy'), 'designated')
+      await flushUi()
+      expect(q('approval-step-empty-fallback-role-picker')).not.toBeNull()
+      expect(q('approval-step-approval-type-hidden-errors-hint')).toBeNull()
+      q<HTMLInputElement>('approval-step-approval-type-auto-approve')!.click()
+      await flushUi()
+
+      expect(q('approval-step-source-kind')).toBeNull()
+      expect(q<HTMLSelectElement>('approval-step-empty-policy')!.value).toBe('designated')
+      expect(q('approval-step-empty-fallback-user-picker')).not.toBeNull()
+      expect(q('approval-step-empty-fallback-role-picker')).not.toBeNull()
+      expect(q('approval-step-same-person-policy')).not.toBeNull()
+      expect(q('approval-step-timeout-section')).toBeNull()
+      expect(q('approval-step-approval-type-hidden-errors-hint')).not.toBeNull()
+      expect(hiddenErrors('approval-step-approval-type-hidden-error')).toEqual([F1B_LINEAR_MSG])
+      expect(q('approval-step-approval-type-clear-timeout')).toBeNull()
+      q<HTMLButtonElement>('approval-template-save-button')!.click()
+      await flushUi()
+      expect(updateTemplateSpy).not.toHaveBeenCalled()
+      expect(q('approval-template-validation-summary')!.textContent).toContain(F1B_LINEAR_MSG)
+
+      const rolePicker = q<HTMLSelectElement>('approval-step-empty-fallback-role-picker')!
+      await vi.waitFor(() => expect(optionText(rolePicker, 'role-pick')).toBe('审批管理员'))
+      pickOptions(rolePicker, ['role-pick'])
+      await flushUi()
+      expect(q('approval-step-approval-type-hidden-errors-hint')).toBeNull()
+      expect(q('approval-step-empty-fallback-role-picker')).toBe(rolePicker)
+      expect(q('approval-step-source-kind')).toBeNull()
+      const payload = await saveAndTakePayload(0)
+      const config = payload.approvalGraph.nodes.find((n: any) => n.type === 'approval').config
+      expect(config.approvalType).toBe('auto_approve')
+      expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+      expect(config.emptyAssigneePolicy).toBe('designated')
+      expect(config.emptyAssigneeFallback).toStrictEqual({ roleIds: ['role-pick'] })
+      // The completed save re-baselines the draft: the sticky reveal is released and the rows hide again.
+      expect(q('approval-step-empty-policy')).toBeNull()
+    })
+
+    it('W1-1a F1(b) CANVAS: 转交指定人员 with no target, switched to 自动通过, REVEALS the policy grid with the pickers (cards stay hidden), names the error and blocks save; a picked role clears the notice, the grid STAYS mounted (sticky, train r3 F9) and the save carries designated + fallback with NO assigneeSources', async () => {
+      stubDirectoryFetch({ users: [], roles: [{ id: 'role-pick', name: '审批管理员' }] })
+      await loadEditable('tpl_w11a_f1b_canvas', f4aComplex({ assigneeSources: [{ kind: 'direct_manager' }], approvalMode: 'single', emptyAssigneePolicy: 'error' }))
+      const editor = () => container!.querySelector('[data-approval-node="approval_1"]') as HTMLElement
+      const inEditor = <T extends Element = HTMLElement>(testId: string) => editor().querySelector(`[data-testid="${testId}"]`) as T | null
+      select(inEditor<HTMLSelectElement>('approval-node-empty-policy'), 'designated')
+      await flushUi()
+      expect(inEditor('approval-node-empty-fallback-role-picker')).not.toBeNull()
+      expect(inEditor('approval-node-approval-type-hidden-errors-hint')).toBeNull()
+      inEditor<HTMLInputElement>('approval-node-approval-type-auto-approve')!.click()
+      await flushUi()
+
+      expect(editor().querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+      expect(inEditor('approval-node-mode')).not.toBeNull()
+      expect(inEditor<HTMLSelectElement>('approval-node-empty-policy')!.value).toBe('designated')
+      expect(inEditor('approval-node-empty-fallback-user-picker')).not.toBeNull()
+      expect(inEditor('approval-node-empty-fallback-role-picker')).not.toBeNull()
+      expect(inEditor('approval-node-same-person-policy')).not.toBeNull()
+      expect(inEditor('approval-node-timeout-section')).toBeNull()
+      expect(inEditor('approval-node-approval-type-hidden-errors-hint')).not.toBeNull()
+      expect(hiddenErrors('approval-node-approval-type-hidden-error')).toEqual([F1B_CANVAS_MSG])
+      expect(inEditor('approval-node-approval-type-clear-timeout')).toBeNull()
+      q<HTMLButtonElement>('approval-template-save-button')!.click()
+      await flushUi()
+      expect(updateTemplateSpy).not.toHaveBeenCalled()
+      expect(q('approval-template-validation-summary')!.textContent).toContain(F1B_CANVAS_MSG)
+
+      const rolePicker = inEditor<HTMLSelectElement>('approval-node-empty-fallback-role-picker')!
+      await vi.waitFor(() => expect(optionText(rolePicker, 'role-pick')).toBe('审批管理员'))
+      pickOptions(rolePicker, ['role-pick'])
+      await flushUi()
+      expect(inEditor('approval-node-approval-type-hidden-errors-hint')).toBeNull()
+      // STICKY: the pick made the block valid, and the picker being edited stays mounted (same element).
+      expect(inEditor('approval-node-empty-fallback-role-picker')).toBe(rolePicker)
+      expect(editor().querySelectorAll('[data-testid="approval-node-source-card"]')).toHaveLength(0)
+      const payload = await saveAndTakePayload(0)
+      const config = payload.approvalGraph.nodes.find((n: any) => n.key === 'approval_1').config
+      expect(config.approvalType).toBe('auto_approve')
+      expect(Object.prototype.hasOwnProperty.call(config, 'assigneeSources')).toBe(false)
+      expect(config.emptyAssigneePolicy).toBe('designated')
+      expect(config.emptyAssigneeFallback).toStrictEqual({ roleIds: ['role-pick'] })
+      // The completed save re-baselines the draft: the sticky reveal is released and the grid hides again.
+      expect(inEditor('approval-node-empty-policy')).toBeNull()
+    })
+  })
+
+  // R-43 (B) — condition values by field type, mounted. Branch rules are edited in BOTH hosts of the
+  // shared condition editor (the flag-off structured list and the Canvas inspector); visibility rules
+  // here go through the flag-off legacy inline editor (Designer 2.0 is covered by
+  // approval-form-field-inspector.spec.ts). The test locale is en, so new copy is the EN table.
+  describe('R-43 (B) typed condition values (mounted)', () => {
+    type Rule = { fieldId: string; operator: string; value?: unknown }
+    const OPTION_FIELDS = [
+      { id: 'amount', type: 'number', label: '金额', required: true },
+      { id: 'kind', type: 'select', label: '类型', options: [{ label: '出差', value: 'opt_trip' }, { label: '其他', value: 'opt_other' }] },
+      { id: 'tags', type: 'multi-select', label: '标签', options: [{ label: '加急', value: 'opt_urgent' }, { label: '普通', value: 'opt_normal' }] },
+      { id: 'reason', type: 'text', label: '事由' },
+      { id: 'reviewer', type: 'user', label: '审批人', required: true },
+    ]
+    function typedTemplate(rules: Rule[], extraFields: unknown[] = []) {
+      return buildTemplate({
+        formSchema: { fields: [...OPTION_FIELDS, ...extraFields] } as any,
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', name: '发起', config: {} },
+            { key: 'cond_1', type: 'condition', name: '判断', config: { branches: [{ edgeKey: 'e-a', rules }], defaultEdgeKey: 'e-b' } },
+            { key: 'app_a', type: 'approval', name: 'A', config: { assigneeSources: [{ kind: 'dept_head' }], approvalMode: 'single', emptyAssigneePolicy: 'error' } },
+            { key: 'end', type: 'end', name: '结束', config: {} },
+          ],
+          edges: [
+            { key: 'e-start-c', source: 'start', target: 'cond_1' },
+            { key: 'e-a', source: 'cond_1', target: 'app_a' },
+            { key: 'e-b', source: 'cond_1', target: 'end' },
+            { key: 'e-a-end', source: 'app_a', target: 'end' },
+          ],
+        } as any,
+      })
+    }
+    async function mountTyped(rules: Rule[], canvas = false, extraFields: unknown[] = []): Promise<ParentNode> {
+      approvalCanvasV2.value = canvas
+      setRouteParams({ id: 'tpl_typed' })
+      getTemplateSpy.mockResolvedValue(typedTemplate(rules, extraFields))
+      await mountView()
+      await flushUi()
+      if (!canvas) return container!
+      ;(container!.querySelector(
+        '[data-testid="approval-canvas-node"][data-node-type="condition"] [data-testid="approval-canvas-node-select"]',
+      ) as HTMLButtonElement).click()
+      await flushUi()
+      const inspector = container!.querySelector('[data-testid="approval-canvas-inspector"]')
+      expect(inspector).not.toBeNull()
+      return inspector!
+    }
+    const rows = (scope: ParentNode) => Array.from(scope.querySelectorAll('[data-testid="approval-condition-rule"]')) as HTMLElement[]
+    const inRule = (scope: ParentNode, index: number, testId: string) =>
+      rows(scope)[index]?.querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement & HTMLTextAreaElement | null
+    async function choose(el: HTMLSelectElement | null, value: string) {
+      expect(el).not.toBeNull()
+      el!.value = value
+      el!.dispatchEvent(new Event('change'))
+      await flushUi()
+    }
+    async function type(el: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
+      expect(el).not.toBeNull()
+      el!.value = value
+      el!.dispatchEvent(new Event('input'))
+      await flushUi()
+    }
+    async function saveRules(): Promise<Rule[]> {
+      ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+      const payload = updateTemplateSpy.mock.calls[0]?.[1] as any
+      return payload.approvalGraph.nodes.find((node: any) => node.key === 'cond_1').config.branches[0].rules
+    }
+    async function saveFields(): Promise<any[]> {
+      ;(container!.querySelector('[data-testid="approval-template-save-button"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(updateTemplateSpy).toHaveBeenCalledTimes(1)
+      return (updateTemplateSpy.mock.calls[0]?.[1] as any).formSchema.fields
+    }
+    const branchHead = (scope: ParentNode) =>
+      (scope.querySelector('[data-testid="approval-condition-branch"]')?.textContent ?? '')
+
+    it('marks every rule that can never take effect, and an unedited save keeps all of them byte-identical (no rewrite, no blocker)', async () => {
+      const rules: Rule[] = [
+        { fieldId: 'kind', operator: 'eq', value: 'opt_gone' },
+        { fieldId: 'tags', operator: 'eq', value: 'opt_urgent' },
+        { fieldId: 'amount', operator: 'eq', value: '5000' },
+        { fieldId: 'reason', operator: 'in', value: 'a' },
+        { fieldId: 'amount', operator: 'gt', value: '5000' },
+        // Gate r1 F1: a LIST under a single-value operator (eq never matches, neq always matches).
+        { fieldId: 'kind', operator: 'eq', value: ['opt_trip'] },
+        { fieldId: 'reason', operator: 'neq', value: ['a', 'b'] },
+        { fieldId: 'amount', operator: 'gte', value: [1, 2] },
+      ]
+      const scope = await mountTyped(rules)
+      const issue = (index: number) => inRule(scope, index, 'approval-condition-rule-issue')?.textContent ?? ''
+      expect(issue(0)).toBe(conditionValueIssueText(['value-not-option'], false))
+      expect(issue(1)).toBe(conditionValueIssueText(['operator-not-effective'], false))
+      expect(issue(2)).toBe(conditionValueIssueText(['not-number'], false))
+      expect(issue(3)).toBe(conditionValueIssueText(['in-not-list'], false))
+      expect(inRule(scope, 4, 'approval-condition-rule-issue')).toBeNull() // gt normalises '5000': in effect today
+      // …and its number box shows that number (display only), while eq's ineffective string shows empty.
+      expect((inRule(scope, 4, 'approval-condition-rule-number-value') as unknown as HTMLInputElement).value).toBe('5000')
+      expect((inRule(scope, 2, 'approval-condition-rule-number-value') as unknown as HTMLInputElement).value).toBe('')
+      const tagOperator = inRule(scope, 1, 'approval-condition-rule-operator')!
+      const eqChoice = Array.from(tagOperator.options).find((option) => option.value === 'eq')
+      expect(eqChoice?.disabled).toBe(true)
+      expect(eqChoice?.textContent).toContain(CONDITION_VALUE_COPY_EN.notApplicableSuffix.trim())
+      for (const index of [5, 6, 7]) expect(issue(index)).toBe(conditionValueIssueText(['list-not-scalar'], false))
+      // Gate r3 F3-1: a marked value in a free-text box shows EMPTY; the saved value is a read-only note.
+      const storedNote = (index: number) => inRule(scope, index, 'approval-condition-rule-stored-value-text')?.textContent ?? null
+      expect(inRule(scope, 3, 'approval-condition-rule-values')!.value).toBe('')
+      expect(storedNote(3)).toBe('a')
+      expect((inRule(scope, 6, 'approval-condition-rule-value') as unknown as HTMLInputElement).value).toBe('')
+      expect(storedNote(6)).toBe('["a","b"]')
+      // gate r4 NIT-f: the number box left empty by eq's string shows the saved value read-only too
+      expect(storedNote(2)).toBe('5000')
+      expect(storedNote(7)).toBe('[1,2]')
+      // option pickers keep their own placeholders (no note); an unmarked rule has none
+      for (const index of [0, 1, 4, 5]) expect(storedNote(index)).toBeNull()
+      // The single-option picker shows the invalid placeholder for the list (never an option picked).
+      const listPicker = inRule(scope, 5, 'approval-condition-rule-option-value')!
+      expect(listPicker.getAttribute('data-model-value')).toBe(JSON.stringify(STALE_OPTION_KEY))
+      expect(Array.from(listPicker.options).find((option) => option.value === STALE_OPTION_KEY)?.disabled).toBe(true)
+      expect(await saveRules()).toStrictEqual(rules)
+    })
+
+    for (const canvas of [false, true]) {
+      const host = canvas ? 'Canvas inspector' : 'structured list'
+      it(`${host}: a select rule picks an option NAME and saves the option VALUE; the branch summary shows the name`, async () => {
+        const scope = await mountTyped([{ fieldId: 'kind', operator: 'eq', value: 'opt_other' }], canvas)
+        const select = inRule(scope, 0, 'approval-condition-rule-option-value')!
+        expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['出差', '其他'])
+        expect(select.textContent).not.toContain('opt_')
+        expect(inRule(scope, 0, 'approval-condition-rule-value')).toBeNull()
+        await choose(select, 'opt_trip')
+        expect(branchHead(scope)).toContain('出差')
+        expect(branchHead(scope)).not.toContain('opt_trip')
+        expect(await saveRules()).toStrictEqual([{ fieldId: 'kind', operator: 'eq', value: 'opt_trip' }])
+      })
+
+      it(`${host}: multi-select offers only in / isEmpty; in saves an ARRAY of option values in option order (select too)`, async () => {
+        const scope = await mountTyped([
+          { fieldId: 'tags', operator: 'eq', value: 'opt_urgent' },
+          { fieldId: 'kind', operator: 'eq', value: 'opt_trip' },
+        ], canvas)
+        const operator = inRule(scope, 0, 'approval-condition-rule-operator')!
+        expect(Array.from(operator.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['in', 'isEmpty'])
+        await choose(operator, 'in')
+        const tagValues = inRule(scope, 0, 'approval-condition-rule-option-values')!
+        expect(JSON.parse(tagValues.getAttribute('data-model-value')!)).toEqual(['opt_urgent'])
+        pickOptions(tagValues, ['opt_normal', 'opt_urgent'])
+        await flushUi()
+        expect(JSON.parse(inRule(scope, 0, 'approval-condition-rule-option-values')!.getAttribute('data-model-value')!)).toEqual(['opt_urgent', 'opt_normal'])
+        await choose(inRule(scope, 1, 'approval-condition-rule-operator'), 'in')
+        pickOptions(inRule(scope, 1, 'approval-condition-rule-option-values')!, ['opt_trip', 'opt_other'])
+        await flushUi()
+        expect(await saveRules()).toStrictEqual([
+          { fieldId: 'tags', operator: 'in', value: ['opt_urgent', 'opt_normal'] },
+          { fieldId: 'kind', operator: 'in', value: ['opt_trip', 'opt_other'] },
+        ])
+      })
+
+      it(`${host}: in → isEmpty → eq/gt keeps the FIRST entry (never a list under a single-value operator)`, async () => {
+        const scope = await mountTyped([
+          { fieldId: 'reason', operator: 'in', value: ['a', 'b'] },
+          { fieldId: 'kind', operator: 'in', value: ['opt_trip', 'opt_other'] },
+          { fieldId: 'amount', operator: 'in', value: [1, 2] },
+          { fieldId: 'amount', operator: 'in', value: [3, 4] },
+        ], canvas)
+        for (const [index, next] of [[0, 'eq'], [1, 'eq'], [2, 'eq'], [3, 'gt']] as const) {
+          await choose(inRule(scope, index, 'approval-condition-rule-operator'), 'isEmpty')
+          await choose(inRule(scope, index, 'approval-condition-rule-operator'), next)
+        }
+        expect((inRule(scope, 0, 'approval-condition-rule-value') as unknown as HTMLInputElement).value).toBe('a')
+        expect(inRule(scope, 1, 'approval-condition-rule-option-value')!.getAttribute('data-model-value')).toBe('"opt_trip"')
+        expect((inRule(scope, 2, 'approval-condition-rule-number-value') as unknown as HTMLInputElement).value).toBe('1')
+        expect(rows(scope).some((row) => row.querySelector('[data-testid="approval-condition-rule-issue"]'))).toBe(false)
+        expect(branchHead(scope)).toContain('事由 = 「a」 且 类型 = 「出差」 且 金额 = 1 且 金额 > 3')
+        expect(branchHead(scope)).not.toContain('、')
+        expect(await saveRules()).toStrictEqual([
+          { fieldId: 'reason', operator: 'eq', value: 'a' },
+          { fieldId: 'kind', operator: 'eq', value: 'opt_trip' },
+          { fieldId: 'amount', operator: 'eq', value: 1 },
+          { fieldId: 'amount', operator: 'gt', value: 3 },
+        ])
+      })
+
+      it(`${host}: in → isEmpty → in keeps the WHOLE list (isEmpty leaves the value untouched)`, async () => {
+        const rules: Rule[] = [
+          { fieldId: 'reason', operator: 'in', value: ['a', 'b'] },
+          { fieldId: 'tags', operator: 'in', value: ['opt_urgent', 'opt_normal'] },
+          { fieldId: 'amount', operator: 'in', value: [1, 2] },
+        ]
+        const scope = await mountTyped(rules.map((rule) => ({ ...rule })), canvas)
+        for (const index of [0, 1, 2]) {
+          await choose(inRule(scope, index, 'approval-condition-rule-operator'), 'isEmpty')
+          await choose(inRule(scope, index, 'approval-condition-rule-operator'), 'in')
+        }
+        expect(inRule(scope, 0, 'approval-condition-rule-values')!.value).toBe('a\nb')
+        expect(JSON.parse(inRule(scope, 1, 'approval-condition-rule-option-values')!.getAttribute('data-model-value')!)).toEqual(['opt_urgent', 'opt_normal'])
+        expect(inRule(scope, 2, 'approval-condition-rule-values')!.value).toBe('1\n2')
+        expect(await saveRules()).toStrictEqual(rules)
+      })
+
+      it(`${host}: number rules save NUMBERS (eq and in); text in saves a list and keeps the typed newlines`, async () => {
+        const scope = await mountTyped([
+          { fieldId: 'amount', operator: 'eq', value: 1 },
+          { fieldId: 'amount', operator: 'in', value: [1] },
+          { fieldId: 'reason', operator: 'in', value: ['x'] },
+        ], canvas)
+        expect(inRule(scope, 0, 'approval-condition-rule-value')).toBeNull()
+        await type(inRule(scope, 0, 'approval-condition-rule-number-value'), '5000')
+        const numbers = inRule(scope, 1, 'approval-condition-rule-values')!
+        expect(numbers.tagName).toBe('TEXTAREA')
+        await type(numbers, '1000\n2000\n')
+        expect(inRule(scope, 1, 'approval-condition-rule-values')!.value).toBe('1000\n2000\n')
+        await type(inRule(scope, 2, 'approval-condition-rule-values'), 'a\nb')
+        expect(inRule(scope, 2, 'approval-condition-rule-values')!.value).toBe('a\nb')
+        const saved = await saveRules()
+        expect(saved).toStrictEqual([
+          { fieldId: 'amount', operator: 'eq', value: 5000 },
+          { fieldId: 'amount', operator: 'in', value: [1000, 2000] },
+          { fieldId: 'reason', operator: 'in', value: ['a', 'b'] },
+        ])
+        expect(typeof saved[0].value).toBe('number')
+      })
+
+      // Gate r3 F3-1: Element Plus emits nothing when the typed text equals what the box shows (the
+      // ElInput stub above is faithful to that), so a marked value is shown EMPTY — re-entering it
+      // exactly as it was saved is then a real edit that stores the working shape.
+      it(`${host}: gate r3 F3-1 — re-entering a marked value as it was saved corrects it (box empty, saved value shown read-only)`, async () => {
+        const rules: Rule[] = [
+          { fieldId: 'reason', operator: 'in', value: 'a' }, // scalar `in` (pre-R-43 shape)
+          { fieldId: 'amount', operator: 'in', value: 5 }, // scalar `in` on a number field
+          { fieldId: 'reason', operator: 'eq', value: ['a'] }, // one-entry list under eq
+          { fieldId: 'reason', operator: 'eq', value: 5 }, // number on a text field
+          { fieldId: 'reason', operator: 'in', value: [1, 2] }, // numbers in a text `in`
+          { fieldId: 'reason', operator: 'gt', value: 3 }, // control: in effect, never marked
+        ]
+        const scope = await mountTyped(rules.map((rule) => ({ ...rule })), canvas)
+        const box = (index: number) => (
+          inRule(scope, index, 'approval-condition-rule-values') ?? inRule(scope, index, 'approval-condition-rule-value')
+        ) as HTMLInputElement | HTMLTextAreaElement
+        const storedNote = (index: number) => inRule(scope, index, 'approval-condition-rule-stored-value-text')?.textContent ?? null
+        const issue = (index: number) => inRule(scope, index, 'approval-condition-rule-issue')?.textContent ?? null
+        expect(issue(0)).toBe(conditionValueIssueText(['in-not-list'], false))
+        expect(issue(1)).toBe(conditionValueIssueText(['in-not-list'], false))
+        expect(issue(2)).toBe(conditionValueIssueText(['list-not-scalar'], false))
+        expect(issue(3)).toBe(conditionValueIssueText(['not-text'], false))
+        expect(issue(4)).toBe(conditionValueIssueText(['not-text'], false))
+        expect(issue(5)).toBeNull()
+        expect([0, 1, 2, 3, 4].map((index) => box(index).value)).toEqual(['', '', '', '', ''])
+        expect([0, 1, 2, 3, 4].map(storedNote)).toEqual(['a', '5', '["a"]', '5', '[1,2]'])
+        expect(inRule(scope, 0, 'approval-condition-rule-stored-value')!.textContent)
+          .toBe(`${CONDITION_VALUE_COPY_EN.storedValuePrefix}a`)
+        expect(box(5).value).toBe('3')
+        expect(storedNote(5)).toBeNull()
+
+        // re-enter each value exactly as it was saved
+        for (const [index, text] of [[0, 'a'], [1, '5'], [2, 'a'], [3, '5'], [4, '1\n2'], [5, '3']] as const) {
+          await type(box(index), text)
+        }
+        expect(rows(scope).some((row) => row.querySelector('[data-testid="approval-condition-rule-issue"]'))).toBe(false)
+        expect(rows(scope).some((row) => row.querySelector('[data-testid="approval-condition-rule-stored-value"]'))).toBe(false)
+        expect(await saveRules()).toStrictEqual([
+          { fieldId: 'reason', operator: 'in', value: ['a'] },
+          { fieldId: 'amount', operator: 'in', value: [5] },
+          { fieldId: 'reason', operator: 'eq', value: 'a' },
+          { fieldId: 'reason', operator: 'eq', value: '5' },
+          { fieldId: 'reason', operator: 'in', value: ['1', '2'] },
+          // the unmarked gt box showed '3': re-typing it is no edit, so the number stays as saved
+          { fieldId: 'reason', operator: 'gt', value: 3 },
+        ])
+      })
+
+      it(`${host}: gate r3 F3-1 — loading a marked rule never rewrites it (an untouched save is byte-identical)`, async () => {
+        const rules: Rule[] = [
+          { fieldId: 'reason', operator: 'in', value: 'a' },
+          { fieldId: 'reason', operator: 'eq', value: ['a'] },
+          { fieldId: 'reason', operator: 'eq', value: 5 },
+        ]
+        await mountTyped(rules.map((rule) => ({ ...rule })), canvas)
+        expect(await saveRules()).toStrictEqual(rules)
+      })
+
+      // Gate r5 P3-j: the「saved value」note follows what the `in` textarea actually SHOWS — never
+      // the author's unsaved lines, never a duplicate of text already in the box.
+      it(`${host}: gate r5 P3-j — typing a non-number line into a valid number list marks it but shows no saved-value note`, async () => {
+        const scope = await mountTyped([{ fieldId: 'amount', operator: 'in', value: [1, 2] }], canvas)
+        const box = () => inRule(scope, 0, 'approval-condition-rule-values')!
+        const issue = () => inRule(scope, 0, 'approval-condition-rule-issue')?.textContent ?? null
+        const storedNote = () => inRule(scope, 0, 'approval-condition-rule-stored-value')
+        expect(box().value).toBe('1\n2')
+        expect(issue()).toBeNull()
+        await type(box(), '1\nabc')
+        // positive control: the line is kept in the box and marked
+        expect(box().value).toBe('1\nabc')
+        expect(issue()).toBe(conditionValueIssueText(['not-number'], false))
+        expect(storedNote()).toBeNull()
+        await type(box(), '1\n2')
+        expect(issue()).toBeNull()
+        expect(storedNote()).toBeNull()
+        expect(await saveRules()).toStrictEqual([{ fieldId: 'amount', operator: 'in', value: [1, 2] }])
+      })
+
+      it(`${host}: gate r5 P3-j — a number list stored as digit STRINGS shows an empty box plus the saved value; untouched it saves unchanged`, async () => {
+        const rules: Rule[] = [{ fieldId: 'amount', operator: 'in', value: ['1', '2'] }]
+        const scope = await mountTyped(rules.map((rule) => ({ ...rule, value: [...(rule.value as string[])] })), canvas)
+        expect(inRule(scope, 0, 'approval-condition-rule-values')!.value).toBe('')
+        expect(inRule(scope, 0, 'approval-condition-rule-issue')?.textContent).toBe(conditionValueIssueText(['not-number'], false))
+        expect(inRule(scope, 0, 'approval-condition-rule-stored-value-text')?.textContent).toBe('["1","2"]')
+        expect(await saveRules()).toStrictEqual(rules)
+      })
+
+      // R-43 follow-up (b), owner Q2: single select drops gt/gte/lt/lte; a multi-person picker only
+      // gets in / isEmpty. A stored rule using a removed operator is MARKED, never rewritten.
+      const SIGNERS = { id: 'signers', type: 'user', label: '会签人', props: { selection: 'multi', maxSelections: 3 } }
+      const enabledOperators = (el: HTMLSelectElement) =>
+        Array.from(el.options).filter((option) => !option.disabled).map((option) => option.value)
+
+      it(`${host}: follow-up (b) — a select rule offers only eq / neq / in / isEmpty; a stored gt is marked (advisory), shown disabled and saved unchanged`, async () => {
+        const rules: Rule[] = [
+          { fieldId: 'kind', operator: 'eq', value: 'opt_trip' },
+          { fieldId: 'kind', operator: 'gt', value: 'opt_trip' },
+        ]
+        const scope = await mountTyped(rules.map((rule) => ({ ...rule })), canvas)
+        expect(enabledOperators(inRule(scope, 0, 'approval-condition-rule-operator')!)).toEqual(['eq', 'neq', 'in', 'isEmpty'])
+        expect(inRule(scope, 0, 'approval-condition-rule-issue')).toBeNull()
+        const stored = inRule(scope, 1, 'approval-condition-rule-operator')!
+        expect(stored.value).toBe('gt')
+        expect(Array.from(stored.options).find((option) => option.value === 'gt')?.disabled).toBe(true)
+        expect(enabledOperators(stored)).toEqual(['eq', 'neq', 'in', 'isEmpty'])
+        expect(inRule(scope, 1, 'approval-condition-rule-issue')?.textContent).toBe(conditionValueIssueText(['operator-option-order'], false))
+        expect(inRule(scope, 1, 'approval-condition-rule-option-value')!.getAttribute('data-model-value')).toBe('"opt_trip"')
+        expect(await saveRules()).toStrictEqual(rules)
+      })
+
+      it(`${host}: follow-up (b) — a multi-person rule offers only in / isEmpty; a stored eq is marked, shown disabled and saved unchanged`, async () => {
+        const rules: Rule[] = [
+          { fieldId: 'signers', operator: 'eq', value: 'u1' },
+          { fieldId: 'reviewer', operator: 'eq', value: 'u1' },
+        ]
+        const scope = await mountTyped(rules.map((rule) => ({ ...rule })), canvas, [SIGNERS])
+        const stored = inRule(scope, 0, 'approval-condition-rule-operator')!
+        expect(stored.value).toBe('eq')
+        expect(Array.from(stored.options).find((option) => option.value === 'eq')?.disabled).toBe(true)
+        expect(enabledOperators(stored)).toEqual(['in', 'isEmpty'])
+        expect(inRule(scope, 0, 'approval-condition-rule-issue')?.textContent).toBe(conditionValueIssueText(['operator-multi-person'], false))
+        // a single person keeps every operator and is not marked
+        expect(enabledOperators(inRule(scope, 1, 'approval-condition-rule-operator')!)).toEqual(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'isEmpty'])
+        expect(inRule(scope, 1, 'approval-condition-rule-issue')).toBeNull()
+        expect(await saveRules()).toStrictEqual(rules)
+      })
+
+      it(`${host}: follow-up (b) — switching a single-person eq rule to the multi-person field moves it to in and keeps the person as a one-entry list`, async () => {
+        const scope = await mountTyped([{ fieldId: 'reviewer', operator: 'eq', value: 'u1' }], canvas, [SIGNERS])
+        await choose(inRule(scope, 0, 'approval-condition-rule-field'), 'signers')
+        expect(inRule(scope, 0, 'approval-condition-rule-operator')!.value).toBe('in')
+        expect(inRule(scope, 0, 'approval-condition-rule-issue')).toBeNull()
+        expect(await saveRules()).toStrictEqual([{ fieldId: 'signers', operator: 'in', value: ['u1'] }])
+      })
+    }
+
+    it('gate r3 F3-2: a scalar in on a MULTI-person field takes effect (not marked); on a single-person field it is', async () => {
+      const rules: Rule[] = [
+        { fieldId: 'signers', operator: 'in', value: 'u1' },
+        { fieldId: 'reviewer', operator: 'in', value: 'u1' },
+      ]
+      const scope = await mountTyped(rules.map((rule) => ({ ...rule })), false, [
+        { id: 'signers', type: 'user', label: '会签人', props: { selection: 'multi', maxSelections: 3 } },
+      ])
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')).toBeNull()
+      expect(inRule(scope, 0, 'approval-condition-rule-values')!.value).toBe('u1')
+      expect(inRule(scope, 1, 'approval-condition-rule-issue')?.textContent).toBe(conditionValueIssueText(['in-not-list'], false))
+      expect(inRule(scope, 1, 'approval-condition-rule-values')!.value).toBe('')
+      expect(await saveRules()).toStrictEqual(rules)
+    })
+
+    it('gate r3 F3-3: gt on a DATE field with a non-date value is marked; re-typing the number keeps the mark, a date clears it', async () => {
+      const scope = await mountTyped([
+        { fieldId: 'due', operator: 'gt', value: 3 },
+        { fieldId: 'due', operator: 'lte', value: '2026-01-01' },
+      ], false, [{ id: 'due', type: 'date', label: '截止日期' }])
+      const notDate = conditionValueIssueText(['not-date'], false)
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')?.textContent).toBe(notDate)
+      expect(inRule(scope, 1, 'approval-condition-rule-issue')).toBeNull()
+      const box = inRule(scope, 0, 'approval-condition-rule-value') as unknown as HTMLInputElement
+      // not a shape problem: the box shows what is saved (no read-only note)
+      expect(box.value).toBe('3')
+      expect(inRule(scope, 0, 'approval-condition-rule-stored-value')).toBeNull()
+      await type(box, '3')
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')?.textContent).toBe(notDate)
+      await type(box, '20260101')
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')?.textContent).toBe(notDate)
+      await type(box, '2026-01-01')
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')).toBeNull()
+      expect(await saveRules()).toStrictEqual([
+        { fieldId: 'due', operator: 'gt', value: '2026-01-01' },
+        { fieldId: 'due', operator: 'lte', value: '2026-01-01' },
+      ])
+    })
+
+    it('gate r2 P3-b: an EMPTY list stored under eq/neq is marked and saved unchanged', async () => {
+      const rules: Rule[] = [
+        { fieldId: 'kind', operator: 'neq', value: [] },
+        { fieldId: 'reason', operator: 'eq', value: [] },
+      ]
+      const scope = await mountTyped(rules)
+      for (const index of [0, 1]) {
+        expect(inRule(scope, index, 'approval-condition-rule-issue')?.textContent).toBe(conditionValueIssueText(['list-not-scalar'], false))
+      }
+      expect(await saveRules()).toStrictEqual(rules)
+    })
+
+    it('switching the rule field clears a value that means nothing for the new field and picks an effective operator', async () => {
+      const scope = await mountTyped([{ fieldId: 'amount', operator: 'eq', value: 5000 }])
+      await choose(inRule(scope, 0, 'approval-condition-rule-field'), 'kind')
+      expect(inRule(scope, 0, 'approval-condition-rule-option-value')!.getAttribute('data-model-value')).toBe('""')
+      expect(inRule(scope, 0, 'approval-condition-rule-operator')!.value).toBe('eq')
+      await choose(inRule(scope, 0, 'approval-condition-rule-field'), 'tags')
+      expect(inRule(scope, 0, 'approval-condition-rule-operator')!.value).toBe('in')
+      expect(await saveRules()).toStrictEqual([{ fieldId: 'tags', operator: 'in' }])
+    })
+
+    it('renaming an option shows the new name with the stored value unchanged; deleting it marks the rule', async () => {
+      const scope = await mountTyped([{ fieldId: 'kind', operator: 'eq', value: 'opt_trip' }])
+      const kindRow = container!.querySelectorAll('[data-testid="approval-template-field-row"]')[1] as HTMLElement
+      const optionsBox = () => kindRow.querySelector('textarea[placeholder="每行一个选项，格式：显示名:值"]') as HTMLTextAreaElement
+      await type(optionsBox(), '差旅:opt_trip\n其他:opt_other')
+      const select = inRule(scope, 0, 'approval-condition-rule-option-value')!
+      expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['差旅', '其他'])
+      expect(select.getAttribute('data-model-value')).toBe('"opt_trip"')
+      expect(branchHead(scope)).toContain('差旅')
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')).toBeNull()
+      await type(optionsBox(), '其他:opt_other')
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')?.textContent).toBe(conditionValueIssueText(['value-not-option'], false))
+      expect(await saveRules()).toStrictEqual([{ fieldId: 'kind', operator: 'eq', value: 'opt_trip' }])
+    })
+
+    // ── default (flag-on) Designer 2.0 surface: the PRODUCTION builder wiring (ApprovalFormBuilder
+    // passes the dependency's type + options to the inspector) and the live option names reaching
+    // the Canvas branch editor ──
+    it('Designer 2.0 (flag on): a select dependency picks an option name and saves the option value; renaming the option in the inspector renames it in the Canvas branch editor', async () => {
+      const scope = await mountTyped([{ fieldId: 'kind', operator: 'eq', value: 'opt_trip' }], true, [{ id: 'note', type: 'text', label: '备注' }])
+      const card = (fieldId: string) => {
+        const index = [...OPTION_FIELDS.map((field) => field.id), 'note'].indexOf(fieldId)
+        return container!.querySelectorAll('[data-testid="approval-form-builder-card"]')[index] as HTMLElement
+      }
+      const inInspector = (testId: string) =>
+        container!.querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement & HTMLInputElement | null
+      card('note').click()
+      await flushUi()
+      await choose(inInspector('approval-form-field-inspector-visibility-depends'), 'kind')
+      const valueSelect = inInspector('approval-form-field-inspector-visibility-option-value')!
+      expect(Array.from(valueSelect.options).map((option) => option.textContent?.trim()))
+        .toEqual([CONDITION_VALUE_COPY_EN.chooseOption, '出差', '其他'])
+      expect(inInspector('approval-form-field-inspector-visibility-value')).toBeNull()
+      await choose(valueSelect, 'opt_trip')
+
+      card('kind').click()
+      await flushUi()
+      const label = inInspector('approval-form-field-inspector-option-label-0')!
+      label.value = '差旅'
+      label.dispatchEvent(new Event('input'))
+      label.dispatchEvent(new Event('blur'))
+      await flushUi()
+      const branchSelect = inRule(scope, 0, 'approval-condition-rule-option-value')!
+      expect(Array.from(branchSelect.options).map((option) => option.textContent)).toEqual(['差旅', '其他'])
+      expect(branchSelect.getAttribute('data-model-value')).toBe('"opt_trip"')
+
+      const fields = await saveFields()
+      expect(fields.find((field: any) => field.id === 'note').visibilityRule).toStrictEqual({ fieldId: 'kind', operator: 'eq', value: 'opt_trip' })
+      expect(fields.find((field: any) => field.id === 'kind').options).toEqual([
+        { label: '差旅', value: 'opt_trip' },
+        { label: '其他', value: 'opt_other' },
+      ])
+    })
+
+    // ── legacy (flag-off) form designer: visibility rules ──
+    const NOTE = { id: 'note', type: 'text', label: '备注' }
+    const noteRow = () => {
+      const rowsList = container!.querySelectorAll('[data-testid="approval-template-field-row"]')
+      return rowsList[rowsList.length - 1] as HTMLElement
+    }
+    const inNote = (testId: string) => noteRow().querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement & HTMLTextAreaElement | null
+    const noteRule = (fields: any[]) => fields.find((field) => field.id === 'note').visibilityRule
+
+    it('legacy designer: a select dependency picks an option name (eq) and several names (in); saved as option values', async () => {
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [NOTE])
+      await choose(inNote('approval-field-visibility-depends'), 'kind')
+      const single = inNote('approval-field-visibility-option-value')!
+      expect(Array.from(single.options).map((option) => option.textContent)).toEqual(['出差', '其他'])
+      expect(inNote('approval-field-visibility-value')).toBeNull()
+      await choose(single, 'opt_trip')
+      await choose(inNote('approval-field-visibility-operator'), 'in')
+      const multiple = inNote('approval-field-visibility-option-values')!
+      expect(JSON.parse(multiple.getAttribute('data-model-value')!)).toEqual(['opt_trip'])
+      pickOptions(multiple, ['opt_other', 'opt_trip'])
+      await flushUi()
+      expect(JSON.parse(inNote('approval-field-visibility-option-values')!.getAttribute('data-model-value')!)).toEqual(['opt_trip', 'opt_other'])
+      expect(noteRule(await saveFields())).toStrictEqual({ fieldId: 'kind', operator: 'in', values: ['opt_trip', 'opt_other'] })
+    })
+
+    it('legacy designer: a number dependency saves a NUMBER for eq and numbers for in; a text dependency in keeps one value per line', async () => {
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [NOTE, { ...NOTE, id: 'note_text', label: '说明' }])
+      const rowsList = () => Array.from(container!.querySelectorAll('[data-testid="approval-template-field-row"]')) as HTMLElement[]
+      const textRow = () => rowsList()[rowsList().length - 1]
+      const numberRow = () => rowsList()[rowsList().length - 2]
+      const inRow = (row: HTMLElement, testId: string) => row.querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement & HTMLTextAreaElement | null
+      await choose(inRow(numberRow(), 'approval-field-visibility-depends'), 'amount')
+      await type(inRow(numberRow(), 'approval-field-visibility-number-value'), '1500')
+      await choose(inRow(textRow(), 'approval-field-visibility-depends'), 'reason')
+      await choose(inRow(textRow(), 'approval-field-visibility-operator'), 'in')
+      await type(inRow(textRow(), 'approval-field-visibility-values'), 'a\nb\n')
+      expect(inRow(textRow(), 'approval-field-visibility-values')!.value).toBe('a\nb\n')
+      let fields = await saveFields()
+      expect(noteRule(fields)).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 1500 })
+      expect(fields.find((field: any) => field.id === 'note_text').visibilityRule).toStrictEqual({ fieldId: 'reason', operator: 'in', values: ['a', 'b'] })
+
+      updateTemplateSpy.mockClear()
+      await choose(inRow(numberRow(), 'approval-field-visibility-operator'), 'in')
+      await type(inRow(numberRow(), 'approval-field-visibility-values'), '1\n2')
+      expect(inRow(numberRow(), 'approval-field-visibility-values')!.value).toBe('1\n2')
+      fields = await saveFields()
+      expect(noteRule(fields)).toStrictEqual({ fieldId: 'amount', operator: 'in', values: [1, 2] })
+    })
+
+    it('legacy designer: a non-string value on a select dependency shows the invalid placeholder (not the look-alike option); re-picking fixes it', async () => {
+      const LEVEL = { id: 'level', type: 'select', label: '级别', options: [{ label: '一级', value: '1' }, { label: '二级', value: '2' }] }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [LEVEL, { ...NOTE, visibilityRule: { fieldId: 'level', operator: 'eq', value: 1 } }])
+      const picker = inNote('approval-field-visibility-option-value')!
+      expect(picker.getAttribute('data-model-value')).toBe(JSON.stringify(STALE_OPTION_KEY))
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(conditionValueIssueText(['value-not-option'], false))
+      await choose(picker, '1')
+      expect(inNote('approval-field-visibility-option-value')!.getAttribute('data-model-value')).toBe('"1"')
+      expect(inNote('approval-field-visibility-issue')).toBeNull()
+      expect(noteRule(await saveFields())).toStrictEqual({ fieldId: 'level', operator: 'eq', value: '1' })
+    })
+
+    it('gate r4 P3-h legacy designer: a LIST stored under eq on a select dependency is marked with the picker placeholder — never a raw option-code note', async () => {
+      // API-only shape; the option picker has its own invalid-value placeholder, so no「stored value」note.
+      const LEVEL = { id: 'level', type: 'select', label: '级别', options: [{ label: '一级', value: 'opt_lv_one' }, { label: '二级', value: 'opt_lv_two' }] }
+      const visibilityRule = { fieldId: 'level', operator: 'eq', value: ['opt_lv_one'] }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [LEVEL, { ...NOTE, visibilityRule }])
+      // positive controls first: the rule loaded, is marked, and the picker shows the placeholder
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(conditionValueIssueText(['list-not-scalar'], false))
+      expect(inNote('approval-field-visibility-option-value')!.getAttribute('data-model-value')).toBe(JSON.stringify(STALE_OPTION_KEY))
+      expect(inNote('approval-field-visibility-stored-value')).toBeNull()
+      expect(noteRow().textContent).not.toContain('opt_lv_one')
+      // loading never rewrites it
+      expect(noteRule(await saveFields())).toStrictEqual(visibilityRule)
+    })
+
+    it('gate r4 NIT-f legacy designer: a numeric STRING under eq on a number dependency shows an empty box plus the saved value; entering the number fixes it', async () => {
+      const visibilityRule = { fieldId: 'amount', operator: 'eq', value: '5000' }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [{ ...NOTE, visibilityRule }])
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(conditionValueIssueText(['not-number'], false))
+      expect((inNote('approval-field-visibility-number-value') as unknown as HTMLInputElement).value).toBe('')
+      expect(inNote('approval-field-visibility-stored-value-text')?.textContent).toBe('5000')
+      expect(noteRule(await saveFields())).toStrictEqual(visibilityRule)
+      updateTemplateSpy.mockClear()
+      await type(inNote('approval-field-visibility-number-value') as unknown as HTMLInputElement, '5000')
+      expect(inNote('approval-field-visibility-issue')).toBeNull()
+      expect(inNote('approval-field-visibility-stored-value')).toBeNull()
+      expect(noteRule(await saveFields())).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 5000 })
+    })
+
+    it('gate r5 P3-j legacy designer: typing a non-number line into a valid number list marks it but shows no saved-value note', async () => {
+      const visibilityRule = { fieldId: 'amount', operator: 'in', values: [1, 2] }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [{ ...NOTE, visibilityRule }])
+      expect(inNote('approval-field-visibility-values')!.value).toBe('1\n2')
+      expect(inNote('approval-field-visibility-issue')).toBeNull()
+      await type(inNote('approval-field-visibility-values'), '1\nabc')
+      // positive control: the line is kept in the box and marked
+      expect(inNote('approval-field-visibility-values')!.value).toBe('1\nabc')
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(conditionValueIssueText(['not-number'], false))
+      expect(inNote('approval-field-visibility-stored-value')).toBeNull()
+      await type(inNote('approval-field-visibility-values'), '1\n2')
+      expect(inNote('approval-field-visibility-issue')).toBeNull()
+      expect(inNote('approval-field-visibility-stored-value')).toBeNull()
+      expect(noteRule(await saveFields())).toStrictEqual(visibilityRule)
+    })
+
+    it('gate r5 P3-j legacy designer: a number list stored as digit STRINGS shows an empty box plus the saved value; untouched it saves unchanged', async () => {
+      const visibilityRule = { fieldId: 'amount', operator: 'in', values: ['1', '2'] }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [{ ...NOTE, visibilityRule: { ...visibilityRule, values: [...visibilityRule.values] } }])
+      expect(inNote('approval-field-visibility-values')!.value).toBe('')
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(conditionValueIssueText(['not-number'], false))
+      expect(inNote('approval-field-visibility-stored-value-text')?.textContent).toBe('["1","2"]')
+      expect(noteRule(await saveFields())).toStrictEqual(visibilityRule)
+    })
+
+    it('legacy designer: in → isEmpty → eq on a text dependency keeps the first line (never the joined list)', async () => {
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [{ ...NOTE, visibilityRule: { fieldId: 'reason', operator: 'in', values: ['a', 'b'] } }])
+      await choose(inNote('approval-field-visibility-operator'), 'isEmpty')
+      await choose(inNote('approval-field-visibility-operator'), 'eq')
+      expect(inNote('approval-field-visibility-issue')).toBeNull()
+      expect(noteRule(await saveFields())).toStrictEqual({ fieldId: 'reason', operator: 'eq', value: 'a' })
+    })
+
+    it('gate r2 F2-1 legacy designer: retyping a referenced NUMBER field to text marks the number values (visibility + branch), saves them unchanged, and re-entering saves strings that match', async () => {
+      const branchRules: Rule[] = [
+        { fieldId: 'amount', operator: 'eq', value: 5 },
+        { fieldId: 'amount', operator: 'in', value: [1, 2] },
+        { fieldId: 'amount', operator: 'gt', value: 3 },
+      ]
+      const visibilityRule = { fieldId: 'amount', operator: 'eq', value: 5 }
+      const scope = await mountTyped(branchRules.map((rule) => ({ ...rule })), false, [{ ...NOTE, visibilityRule }])
+      expect(inNote('approval-field-visibility-issue')).toBeNull()
+      const amountRow = container!.querySelectorAll('[data-testid="approval-template-field-row"]')[0] as HTMLElement
+      await choose(amountRow.querySelector('[data-testid="approval-field-type"]') as HTMLSelectElement, 'text')
+
+      const notText = conditionValueIssueText(['not-text'], false)
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(notText)
+      // shown empty (like a non-number on a number field): what is stored never matches a text value
+      expect((inNote('approval-field-visibility-value') as unknown as HTMLInputElement).value).toBe('')
+      expect(inRule(scope, 0, 'approval-condition-rule-issue')?.textContent).toBe(notText)
+      expect(inRule(scope, 1, 'approval-condition-rule-issue')?.textContent).toBe(notText)
+      // gt/gte/lt/lte normalise both sides in the executor — still in effect, never marked
+      expect(inRule(scope, 2, 'approval-condition-rule-issue')).toBeNull()
+      // Gate r3 F3-1 / NIT-e: the branch boxes show EMPTY too (aligned with the visibility box), and
+      // every marked value is shown read-only next to its box.
+      expect((inRule(scope, 0, 'approval-condition-rule-value') as unknown as HTMLInputElement).value).toBe('')
+      expect(inRule(scope, 1, 'approval-condition-rule-values')!.value).toBe('')
+      expect(inRule(scope, 0, 'approval-condition-rule-stored-value-text')?.textContent).toBe('5')
+      expect(inRule(scope, 1, 'approval-condition-rule-stored-value-text')?.textContent).toBe('[1,2]')
+      expect((inRule(scope, 2, 'approval-condition-rule-value') as unknown as HTMLInputElement).value).toBe('3')
+      expect(inRule(scope, 2, 'approval-condition-rule-stored-value')).toBeNull()
+      expect(inNote('approval-field-visibility-stored-value-text')?.textContent).toBe('5')
+      // Gate r3 NIT-c: no 「比较值留空表示等于空值」 while the empty box stands for a marked saved value.
+      expect(noteRow().textContent).not.toContain('比较值留空')
+
+      let fields = await saveFields()
+      expect(fields.find((field: any) => field.id === 'amount').type).toBe('text')
+      expect(noteRule(fields)).toStrictEqual(visibilityRule)
+      let payload = updateTemplateSpy.mock.calls[0]?.[1] as any
+      expect(payload.approvalGraph.nodes.find((node: any) => node.key === 'cond_1').config.branches[0].rules).toStrictEqual(branchRules)
+      // negative control: the unchanged number rule never shows the field for the text value '5'
+      expect(getVisibleFormFields({ fields } as any, { amount: '5' }).map((field) => field.id)).not.toContain('note')
+
+      updateTemplateSpy.mockClear()
+      await type(inNote('approval-field-visibility-value') as unknown as HTMLInputElement, '5')
+      await type(inRule(scope, 0, 'approval-condition-rule-value') as unknown as HTMLInputElement, '5')
+      await type(inRule(scope, 1, 'approval-condition-rule-values'), '1\n2')
+      expect(inNote('approval-field-visibility-issue')).toBeNull()
+      expect(rows(scope).some((row) => row.querySelector('[data-testid="approval-condition-rule-issue"]'))).toBe(false)
+      expect(container!.querySelector('[data-testid="approval-condition-rule-stored-value"]')).toBeNull()
+      expect(inNote('approval-field-visibility-stored-value')).toBeNull()
+      // NIT-c control: the hint is back once the rule is a working text comparison
+      expect(noteRow().textContent).toContain('比较值留空')
+      fields = await saveFields()
+      expect(noteRule(fields)).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: '5' })
+      payload = updateTemplateSpy.mock.calls[0]?.[1] as any
+      expect(payload.approvalGraph.nodes.find((node: any) => node.key === 'cond_1').config.branches[0].rules).toStrictEqual([
+        { fieldId: 'amount', operator: 'eq', value: '5' },
+        { fieldId: 'amount', operator: 'in', value: ['1', '2'] },
+        { fieldId: 'amount', operator: 'gt', value: 3 },
+      ])
+      // positive control: the re-entered string rule now shows the field
+      expect(getVisibleFormFields({ fields } as any, { amount: '5' }).map((field) => field.id)).toContain('note')
+    })
+
+    it('legacy designer: a stored multi-select eq rule is marked (operator shown disabled) and saved unchanged; retyping the dependency marks instead of clearing', async () => {
+      const legacyRule = { fieldId: 'tags', operator: 'eq', value: 'opt_urgent' }
+      const kindRule = { fieldId: 'kind', operator: 'eq', value: 'opt_trip' }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [
+        { ...NOTE, id: 'note_kind', visibilityRule: kindRule },
+        { ...NOTE, visibilityRule: legacyRule },
+      ])
+      const operator = inNote('approval-field-visibility-operator')!
+      expect(operator.value).toBe('eq')
+      expect(Array.from(operator.options).find((option) => option.value === 'eq')?.disabled).toBe(true)
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(conditionValueIssueText(['operator-not-effective'], false))
+
+      const kindRow = container!.querySelectorAll('[data-testid="approval-template-field-row"]')[1] as HTMLElement
+      await choose(kindRow.querySelector('[data-testid="approval-field-type"]') as HTMLSelectElement, 'number')
+      const rowsList = Array.from(container!.querySelectorAll('[data-testid="approval-template-field-row"]')) as HTMLElement[]
+      const kindDependent = rowsList[rowsList.length - 2]
+      expect(kindDependent.querySelector('[data-testid="approval-field-visibility-issue"]')?.textContent)
+        .toBe(conditionValueIssueText(['not-number'], false))
+      const fields = await saveFields()
+      expect(noteRule(fields)).toStrictEqual(legacyRule)
+      expect(fields.find((field: any) => field.id === 'note_kind').visibilityRule).toStrictEqual(kindRule)
+    })
+
+    it('follow-up (b) legacy designer: a multi-person dependency offers only in / isEmpty / notEmpty; a stored eq is marked (operator shown disabled) and saved unchanged', async () => {
+      const legacyRule = { fieldId: 'signers', operator: 'eq', value: 'u1' }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], false, [
+        { id: 'signers', type: 'user', label: '会签人', props: { selection: 'multi', maxSelections: 3 } },
+        { ...NOTE, visibilityRule: legacyRule },
+      ])
+      const operator = inNote('approval-field-visibility-operator')!
+      expect(operator.value).toBe('eq')
+      expect(Array.from(operator.options).find((option) => option.value === 'eq')?.disabled).toBe(true)
+      expect(Array.from(operator.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['in', 'isEmpty', 'notEmpty'])
+      expect(inNote('approval-field-visibility-issue')?.textContent).toBe(conditionValueIssueText(['operator-multi-person'], false))
+      expect(noteRule(await saveFields())).toStrictEqual(legacyRule)
+    })
+
+    // FU gate r2 P2-1: the default Designer 2.0 surface narrows through the PRODUCTION builder
+    // (ApprovalFormBuilder passes `listValued` with the dependency descriptor) — not a test-built prop.
+    it('follow-up (b) Designer 2.0 (flag on): through the PRODUCTION builder a multi-person dependency offers only in / isEmpty / notEmpty; a stored eq is marked and saved unchanged', async () => {
+      const legacyRule = { fieldId: 'signers', operator: 'eq', value: 'u1' }
+      await mountTyped([{ fieldId: 'amount', operator: 'gte', value: 1 }], true, [
+        { id: 'signers', type: 'user', label: '会签人', props: { selection: 'multi', maxSelections: 3 } },
+        { ...NOTE, visibilityRule: legacyRule },
+      ])
+      const cards = container!.querySelectorAll('[data-testid="approval-form-builder-card"]')
+      ;(cards[cards.length - 1] as HTMLElement).click()
+      await flushUi()
+      const operator = container!.querySelector('[data-testid="approval-form-field-inspector-visibility-operator"]') as HTMLSelectElement | null
+      expect(operator).not.toBeNull()
+      expect(operator!.value).toBe('eq')
+      expect(Array.from(operator!.options).find((option) => option.value === 'eq')?.disabled).toBe(true)
+      expect(Array.from(operator!.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['in', 'isEmpty', 'notEmpty'])
+      expect(container!.querySelector('[data-testid="approval-form-field-inspector-visibility-issue"]')?.textContent?.trim())
+        .toBe(conditionValueIssueText(['operator-multi-person'], false))
+      const fields = await saveFields()
+      expect(fields.find((field: any) => field.id === 'note').visibilityRule).toStrictEqual(legacyRule)
+    })
+  })
   })
 
 describe('L8-C: formatted-number authoring (docs/development/approval-lock8-field-vocabulary-20260817.md §1.3, OD-L8-6)', () => {
@@ -4902,5 +7115,119 @@ describe('L8-C: formatted-number authoring (docs/development/approval-lock8-fiel
       } as any,
     }))
     expect(unauthorable).not.toBeNull()
+  })
+})
+
+// R-43 (B) — typed visibility drafts. The draft keeps the three-key text shape for any value a
+// trimmed string expresses losslessly, and carries a typed value otherwise, so a number-field rule
+// saves a NUMBER and an API-authored typed rule survives an edit-and-save round trip.
+describe('R-43 (B) typed visibility drafts', () => {
+  const visibilityTemplate = (rules: Record<string, unknown>) => buildTemplate({
+    formSchema: {
+      fields: [
+        { id: 'amount', type: 'number', label: '金额' },
+        { id: 'kind', type: 'select', label: '类型', options: [{ label: '出差', value: 'opt_trip' }] },
+        ...Object.entries(rules).map(([id, visibilityRule]) => ({ id, type: 'text', label: id, visibilityRule })),
+      ],
+    } as any,
+  })
+
+  it('round-trips typed and string rules verbatim through draft → formSchema', () => {
+    const rules = {
+      n_eq: { fieldId: 'amount', operator: 'eq', value: 5000 },
+      n_in: { fieldId: 'amount', operator: 'in', values: [1, 2] },
+      null_eq: { fieldId: 'amount', operator: 'eq', value: null },
+      s_eq: { fieldId: 'kind', operator: 'eq', value: 'opt_trip' },
+      s_in: { fieldId: 'kind', operator: 'in', values: ['a', 'b'] },
+      padded: { fieldId: 'kind', operator: 'neq', value: ' a' },
+    }
+    const schema = buildFormSchema(draftFromTemplate(visibilityTemplate(rules)))
+    for (const [id, rule] of Object.entries(rules)) {
+      expect(schema.fields.find((field) => field.id === id)?.visibilityRule).toStrictEqual(rule)
+    }
+  })
+
+  it('a plain string rule hydrates to the three-key draft (no carrier keys)', () => {
+    const draft = draftFromTemplate(visibilityTemplate({
+      s_eq: { fieldId: 'kind', operator: 'eq', value: 'opt_trip' },
+      s_in: { fieldId: 'kind', operator: 'in', values: ['a', 'b'] },
+    }))
+    expect(draft.fields[2].visibility).toStrictEqual({ dependsOnFieldId: 'kind', operator: 'eq', valueText: 'opt_trip' })
+    expect(draft.fields[3].visibility).toStrictEqual({ dependsOnFieldId: 'kind', operator: 'in', valueText: 'a\nb' })
+  })
+
+  it('writers: list text parses numbers for a number dependency; scalar writes keep the type; text writes drop the carrier', () => {
+    const base: FieldVisibilityDraft = { dependsOnFieldId: 'amount', operator: 'in', valueText: '' }
+    expect(buildVisibilityRule(visibilityDraftWithListText(base, '1\n2\n', 'number'))).toEqual({ fieldId: 'amount', operator: 'in', values: [1, 2] })
+    expect(buildVisibilityRule(visibilityDraftWithListText(base, 'a\nb', 'text'))).toEqual({ fieldId: 'amount', operator: 'in', values: ['a', 'b'] })
+    const eq: FieldVisibilityDraft = { dependsOnFieldId: 'amount', operator: 'eq', valueText: '' }
+    expect(buildVisibilityRule(visibilityDraftWithScalar(eq, 1500))).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 1500 })
+    const typed = visibilityDraftWithScalar(eq, 5)
+    expect(buildVisibilityRule(visibilityDraftWithScalarText(typed, 'x'))).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 'x' })
+  })
+
+  it('operator and dependency changes carry or clear the value sensibly', () => {
+    const eqOption: FieldVisibilityDraft = { dependsOnFieldId: 'kind', operator: 'eq', valueText: 'opt_a' }
+    expect(buildVisibilityRule(visibilityDraftWithOperator(eqOption, 'in'))).toEqual({ fieldId: 'kind', operator: 'in', values: ['opt_a'] })
+    const inNumbers: FieldVisibilityDraft = { dependsOnFieldId: 'amount', operator: 'in', valueText: '1\n2', values: [1, 2] }
+    expect(buildVisibilityRule(visibilityDraftWithOperator(inNumbers, 'eq'))).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 1 })
+    const toEmpty = visibilityDraftWithOperator(eqOption, 'isEmpty')
+    expect(toEmpty.valueText).toBe('opt_a')
+    expect(buildVisibilityRule(toEmpty)).toStrictEqual({ fieldId: 'kind', operator: 'isEmpty' })
+
+    // Gate r1 P3-1: coming BACK from isEmpty/notEmpty shapes the kept value for the new operator —
+    // `in → isEmpty → eq` keeps the first entry (never the newline-joined list `===` cannot match).
+    const via = (draft: FieldVisibilityDraft, ...ops: FieldVisibilityDraft['operator'][]) =>
+      ops.reduce((acc, op) => visibilityDraftWithOperator(acc, op), draft)
+    const inText: FieldVisibilityDraft = { dependsOnFieldId: 'reason', operator: 'in', valueText: 'a\nb' }
+    expect(buildVisibilityRule(via(inText, 'isEmpty', 'eq'))).toStrictEqual({ fieldId: 'reason', operator: 'eq', value: 'a' })
+    expect(buildVisibilityRule(via(inText, 'notEmpty', 'neq'))).toStrictEqual({ fieldId: 'reason', operator: 'neq', value: 'a' })
+    expect(buildVisibilityRule(via(inNumbers, 'isEmpty', 'eq'))).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 1 })
+    const inOptions: FieldVisibilityDraft = { dependsOnFieldId: 'kind', operator: 'in', valueText: 'opt_a\nopt_b' }
+    expect(buildVisibilityRule(via(inOptions, 'isEmpty', 'eq'))).toStrictEqual({ fieldId: 'kind', operator: 'eq', value: 'opt_a' })
+    // …while a single value is untouched (a padded text keeps its padding; a number stays a number)…
+    const padded = visibilityDraftWithScalar({ dependsOnFieldId: 'reason', operator: 'neq', valueText: '' }, ' a')
+    expect(buildVisibilityRule(via(padded, 'isEmpty', 'neq'))).toStrictEqual({ fieldId: 'reason', operator: 'neq', value: ' a' })
+    const eqNumber = visibilityDraftWithScalar({ dependsOnFieldId: 'amount', operator: 'eq', valueText: '' }, 5)
+    expect(buildVisibilityRule(via(eqNumber, 'isEmpty', 'eq'))).toStrictEqual({ fieldId: 'amount', operator: 'eq', value: 5 })
+    // …and `eq → isEmpty → in` wraps the kept value (a number carrier is no longer dropped).
+    expect(buildVisibilityRule(via(eqNumber, 'isEmpty', 'in'))).toStrictEqual({ fieldId: 'amount', operator: 'in', values: [5] })
+    expect(buildVisibilityRule(via(eqOption, 'isEmpty', 'in'))).toStrictEqual({ fieldId: 'kind', operator: 'in', values: ['opt_a'] })
+    expect(buildVisibilityRule(via(inText, 'isEmpty', 'in'))).toStrictEqual({ fieldId: 'reason', operator: 'in', values: ['a', 'b'] })
+    // Gate r2 NIT-a: a stored eq value that itself contains a newline rides the carrier, so the
+    // isEmpty round trip never mistakes it for an `in` list and truncates it.
+    const multiline = draftFromTemplate(visibilityTemplate({ ml: { fieldId: 'kind', operator: 'eq', value: 'line1\nline2' } })).fields[2].visibility
+    expect(multiline.value).toBe('line1\nline2')
+    expect(buildVisibilityRule(via(multiline, 'isEmpty', 'eq'))).toStrictEqual({ fieldId: 'kind', operator: 'eq', value: 'line1\nline2' })
+
+    const text = { type: 'text' as const, options: [] }
+    const select = { type: 'select' as const, options: [{ label: '甲', value: 'opt_a' }] }
+    const multi = { type: 'multi-select' as const, options: [{ label: '甲', value: 'opt_a' }] }
+    const eqText: FieldVisibilityDraft = { dependsOnFieldId: 'a', operator: 'eq', valueText: 'keep' }
+    expect(visibilityDraftForDependencyChange(eqText, 'b', text, text)).toStrictEqual({ dependsOnFieldId: 'b', operator: 'eq', valueText: 'keep' })
+    expect(visibilityDraftForDependencyChange(eqText, 'b', text, select)).toStrictEqual({ dependsOnFieldId: 'b', operator: 'eq', valueText: '' })
+    expect(visibilityDraftForDependencyChange(eqText, 'b', text, multi)).toStrictEqual({ dependsOnFieldId: 'b', operator: 'in', valueText: '' })
+    expect(visibilityDraftForDependencyChange(eqText, '', text, null)).toStrictEqual({ dependsOnFieldId: '', operator: 'eq', valueText: '' })
+    // Follow-up (b): single person → multi-person picker forces eq ⇒ in, and the eq scalar does not
+    // ride along into the `in` rule (both are text kind, but the operator changed).
+    const person = { type: 'user' as const, options: [] }
+    const multiPerson = { type: 'user' as const, options: [], listValued: true }
+    const eqPerson: FieldVisibilityDraft = { dependsOnFieldId: 'a', operator: 'eq', valueText: 'u1', value: 'u1' }
+    expect(visibilityDraftForDependencyChange(eqPerson, 'b', person, multiPerson)).toStrictEqual({ dependsOnFieldId: 'b', operator: 'in', valueText: '' })
+    // an operator the multi-person picker offers keeps the text → text value
+    const inPerson: FieldVisibilityDraft = { dependsOnFieldId: 'a', operator: 'in', valueText: 'u1\nu2', values: ['u1', 'u2'] }
+    expect(visibilityDraftForDependencyChange(inPerson, 'b', person, multiPerson)).toStrictEqual({ dependsOnFieldId: 'b', operator: 'in', valueText: 'u1\nu2', values: ['u1', 'u2'] })
+    // back to a single person keeps eq-free `in` as it is
+    expect(visibilityDraftForDependencyChange(inPerson, 'b', multiPerson, person)).toStrictEqual({ dependsOnFieldId: 'b', operator: 'in', valueText: 'u1\nu2', values: ['u1', 'u2'] })
+  })
+
+  it('the "in needs a value" check reads the typed carrier (no new blocker added)', () => {
+    const draft = draftFromTemplate(visibilityTemplate({}))
+    const field = { ...draft.fields[0], id: 'dependent', visibility: { dependsOnFieldId: 'kind', operator: 'in' as const, valueText: '', values: [1] } }
+    const withCarrier = validateTemplateFormFields({ ...draft, fields: [...draft.fields, field] }, null, null)
+    expect(withCarrier.some((message) => message.includes('包含'))).toBe(false)
+    const emptyCarrier = { ...field, visibility: { ...field.visibility, values: [] } }
+    const withEmpty = validateTemplateFormFields({ ...draft, fields: [...draft.fields, emptyCarrier] }, null, null)
+    expect(withEmpty.some((message) => message.includes('包含'))).toBe(true)
   })
 })

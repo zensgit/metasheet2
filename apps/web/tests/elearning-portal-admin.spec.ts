@@ -104,7 +104,7 @@ describe('ElearningPortalAdminSection', () => {
         { label: 'My courses', href: '/elearning' },
         { label: 'My wallet', href: '/elearning/wallet' },
       ],
-    })
+    }, expect.any(Function))
     expect(view.querySelector('[data-testid="elearning-portal-admin-status"]')?.textContent)
       .toContain('v2')
   })

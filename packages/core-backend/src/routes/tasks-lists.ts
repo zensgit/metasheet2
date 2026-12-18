@@ -216,7 +216,7 @@ export function registerTaskListRoutes(router: Router): void {
         orgId: org,
         actorId: actorId(req),
         listId: req.params.id,
-        query: { limit: req.query.limit, offset: req.query.offset },
+        query: { limit: req.query.limit, offset: req.query.offset, cursor: req.query.cursor },
       }))
     } catch (err) {
       sendError(res, err)

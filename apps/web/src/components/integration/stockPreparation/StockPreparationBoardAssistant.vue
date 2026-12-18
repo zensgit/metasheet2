@@ -1,0 +1,883 @@
+<template>
+  <AssistantLauncher
+    ref="assistantTrigger"
+    :label="t(...assistantBrand.launcher)"
+    :aria-expanded="open"
+    :disabled="committing"
+    :aria-controls="panelId"
+    data-testid="open-stock-prep-assistant"
+    @click="toggle"
+  />
+  <AssistantSidePanel
+    v-if="open"
+    :id="panelId"
+    :title="t(...assistantBrand.name)"
+    :scope="`${t('项目', 'Project')} ${projectNo}`"
+    :close-label="t('关闭', 'Close')"
+    :return-focus="assistantTrigger?.button"
+    :busy="busy || committing"
+    :close-disabled="committing"
+    data-testid="stock-prep-assistant"
+    @close="close"
+  >
+    <div class="board-assistant">
+      <form ref="questionForm" class="board-assistant__form" @submit.prevent="submit">
+        <label>
+          {{ t('当前项目的问题', 'Question about this project') }}
+          <input v-model="question" :disabled="creating" maxlength="240" type="text" :placeholder="t('哪些外购项还没回复？', 'Which purchases are unfinished?')" />
+        </label>
+        <button type="submit" :disabled="busy || creating || !question.trim()">{{ t('查询', 'Ask') }}</button>
+      </form>
+      <div class="board-assistant__answer" role="status" aria-live="polite">
+        <p v-if="creating" data-testid="purchase-draft-hint">
+          {{ committing
+            ? t('正在提交，请等待结果。', 'Saving. Wait for confirmation.')
+            : t('请先完成或取消当前创建操作，再继续提问。', 'Finish or cancel the current draft before asking another question.') }}
+        </p>
+        <p v-if="followUpHint === 'query'">{{ t('请先查询当前项目的未回复或未完成采购项。', 'First, ask which purchases in this project are awaiting a reply or are unfinished.') }}</p>
+        <p v-else-if="followUpHint === 'nothing_to_undo'">{{ t('没有可以撤销的采购筛选。', 'There is no previous purchase filter to restore.') }}</p>
+        <p v-else-if="followUpHint === 'not_filtered'">{{ t('当前没有这个筛选条件，结果保持不变。', 'That filter is not applied. The results are unchanged.') }}</p>
+        <p v-else-if="followUpHint === 'no_overlap'" data-testid="purchase-no-overlap">
+          {{ t('新条件和当前条件没有交集。下方保留原结果。要替换条件，请用“改看”重新提问。', 'These filters do not overlap. The previous results are still shown. Use “switch to” to replace a filter.') }}
+        </p>
+        <p v-else-if="followUpHint === 'read_only'">{{ t('本次结果仅供查看，不能生成跟进表或保存共享视图。', 'This list is read-only. You cannot create a follow-up table or save a shared view from it.') }}</p>
+        <p v-else-if="followUpHint === 'choice'">{{ t('请先选择代表外购的选项，再继续。', 'Choose the option that means purchased before continuing.') }}</p>
+        <p v-else-if="followUpHint === 'empty'">{{ t('只有确定命中的采购项才能生成跟进表。请核对采购状态后重新查询。', 'A follow-up table needs confirmed matches. Check the purchase status and run the query again.') }}</p>
+        <p v-else-if="followUpHint === 'permission'">{{ t('保存共享筛选视图需要视图配置权限。你仍可查看本次查询结果。', 'Saving a shared filtered view requires permission to configure this view. You can still review these results.') }}</p>
+        <p v-else-if="followUpHint === 'deadline'" data-testid="purchase-deadline-hint">
+          {{ t('逾期按跟进截止日判断。请打开对应的跟进表，问小千“其中哪些已经逾期”。', 'Overdue items depend on the follow-up due date. Open the corresponding follow-up table and ask Qian “Which of these are overdue?”') }}
+          <strong v-if="procurement?.data.kind === 'answer'">{{ t('下方采购结果仍按原条件显示。', 'The purchase results below still use your previous filters.') }}</strong>
+        </p>
+        <p v-else-if="followUpHint === 'combined'">{{ t('未回复且未完成的组合条件暂不能保存为共享筛选视图。可以把命中项做成跟进表。', 'This combination cannot be saved as a shared view. Create a follow-up table from the matches instead.') }}</p>
+        <p v-if="busy">{{ t('正在读取项目看板…', 'Reading the project board…') }}</p>
+        <template v-else-if="suggestion && isProcurementQuestion(suggestion.item.id)">
+          <p><strong>{{ t('建议查询', 'Suggested filter') }} · {{ label(PURCHASE_CONDITIONS[suggestion.item.id]) }}</strong></p>
+          <p>{{ t('只查本项目中符合这个条件的可见外购项。原问题里的其他条件不会带入。', 'Only this filter applies to visible purchases in this project. Other conditions in your question won’t carry over.') }}</p>
+          <div class="board-assistant__questions" data-testid="purchase-suggestion">
+            <button type="button" @click="acceptInterpretation('list')">{{ t('查看清单', 'View list') }}</button>
+            <button type="button" @click="acceptInterpretation('count')">{{ t('统计数量', 'Show count') }}</button>
+          </div>
+        </template>
+        <template v-else-if="suggestion">
+          <p>{{ t('请确认要查询当前项目的这个问题：', 'Confirm this question about the current project:') }} {{ t(suggestion.item.zh, suggestion.item.en) }}</p>
+          <button type="button" @click="acceptInterpretation()">{{ t('按这个问题查询', 'Run this question') }}</button>
+        </template>
+        <p v-else-if="notice === 'batch'">
+          {{ t('“上一批”指归档快照还是现场拉取？请选择下方对应的变化问题。', 'Does the previous batch mean an archived snapshot or a live pull? Choose the corresponding change question below.') }}
+        </p>
+        <template v-else-if="purchaseRetry && !creating">
+          <p>{{ notice === 'interpretation-unavailable'
+            ? t('暂时无法解析输入的问题。', 'Free-text questions are temporarily unavailable.')
+            : t('我没能确定你想查哪些采购项。', 'I couldn’t tell which purchases you meant.') }}</p>
+          <p>{{ t('可重新统计本项目中可见的外购项。新查询不会沿用原来的筛选条件。', 'Start a new count of visible purchases in this project. Previous filters won’t carry over.') }}</p>
+          <div class="board-assistant__questions" data-testid="purchase-retry">
+            <button v-for="item in countQuestions" :key="item.id" type="button" @click="confirmPurchase(purchaseRetry, item, true)">
+              {{ t(item.zh, item.en) }}
+            </button>
+          </div>
+        </template>
+        <div v-else-if="notice === 'purchase-clarify'" data-testid="purchase-clarify">
+          <p>{{ t('未执行查询。请用双引号标出供应商全名，回复日期用年-月-日，多个条件取交集。', 'No query ran. Quote the full supplier name and use YYYY-MM-DD for reply dates. All filters must match.') }}</p>
+          <p>{{ purchaseExample }}</p>
+          <button v-if="restorable" type="button" data-testid="purchase-restore" :disabled="busy || creating" @click="restorePurchase">
+            {{ t('按上次筛选重新查询', 'Run previous filters again') }}
+          </button>
+        </div>
+        <p v-else-if="notice === 'unsupported'">
+          {{ t('请选择下方的常用问题，查询项目看板或核对采购跟进记录。', 'Choose a question below to read the project board or check purchase follow-ups.') }}
+        </p>
+        <p v-else-if="notice === 'interpretation-unavailable'">
+          {{ t('暂时无法解析输入的问题。你仍可选择下方的常用问题查询。', 'Free-text questions are temporarily unavailable. Choose a question below to continue.') }}
+        </p>
+        <p v-else-if="notice === 'unavailable'">{{ t('当前无法读取此项目的助理结果。', 'The assistant result for this project is unavailable.') }}</p>
+        <template v-else-if="operations">
+          <p v-for="(entry, index) in operations.data.lines" :key="index">{{ t(entry.zh, entry.en) }}</p>
+          <small>{{ t('来源', 'Source') }} · {{ t(operations.data.source.zh, operations.data.source.en) }} · {{ projectNo }}
+            · {{ t('读取于', 'Read at') }} {{ operations.readAt.toLocaleTimeString(locale) }}</small>
+        </template>
+        <template v-else-if="review">
+          <p>{{ t('对照 PLM 冻结基线中的变化行，输入子件在备料表使用的图号。', 'Check the changed line in the frozen PLM comparison and enter the child drawing number used on this sheet.') }}</p>
+          <form class="board-assistant__form" @submit.prevent="ask('bom_review_candidates', { code: drawing.trim() })">
+            <label>{{ t('子件图号', 'Child drawing number') }}
+              <input v-model="drawing" maxlength="240" required @input="review = { kind: 'input' }; evidenceChanged = false" />
+            </label>
+            <button :disabled="!drawing.trim()">{{ t('查找候选行', 'Find candidate rows') }}</button>
+          </form>
+          <p v-if="review.kind === 'missing'">{{ t('当前视图无法核实项目号、图号或有效状态。', 'This view cannot verify the project, drawing number or active status.') }}</p>
+          <template v-if="review.kind === 'answer'">
+            <p>{{ t('当前读取窗口中可见的候选行', 'Visible candidate rows in this read window') }} · {{ review.rows.length }}</p>
+            <small>{{ projectNo }} · {{ review.viewName }} · {{ review.code }}</small>
+            <p>{{ t('每次最多核对当前视图首批 200 行匹配记录。', 'Each read checks up to the first 200 matching rows in this view.') }}</p>
+            <p v-if="review.rows.length">{{ t('逐行核对父组件和装配位置，再决定是否调整备料。', 'Verify the parent and assembly position for each candidate before adjusting stock preparation.') }}</p>
+            <p v-if="evidenceChanged">{{ t('所选记录已不在当前结果中。', 'The selected record is no longer in the current results.') }}</p>
+            <ul>
+              <li v-for="row in review.rows" :key="row.id">
+                <button type="button" @click="ask('bom_review_candidates', { evidenceId: row.id, code: review.code })">
+                  {{ row.name || review.code }} · {{ row.id }}
+                </button>
+                <span v-if="row.parent"> · {{ t('父组件图号', 'Parent drawing') }} {{ row.parent }}</span>
+                <span v-if="row.path"> · {{ t('展开路径', 'BOM path') }} {{ row.path }}</span>
+                <span v-if="row.manual"> · {{ t('人工补充', 'Manual supplement') }}</span>
+              </li>
+            </ul>
+          </template>
+        </template>
+        <template v-else-if="changes">
+          <p v-for="(entry, index) in changes.data.lines" :key="index">{{ t(entry.zh, entry.en) }}</p>
+          <small>{{ t('来源', 'Source') }} · {{ t(changes.data.source.zh, changes.data.source.en) }} · {{ projectNo }}
+            · {{ t('读取于', 'Read at') }} {{ changes.readAt.toLocaleTimeString(locale) }}</small>
+          <p v-if="evidenceChanged">{{ t('所选记录已不在本次可核对的结果中。', 'The selected record is outside the results you can currently verify.') }}</p>
+          <div v-if="changes.data.evidence.length" class="board-assistant__questions">
+            <span>{{ t('本次计划和视图读取中可核对的记录', 'Records verified on the current plan and view pages') }}</span>
+            <button
+v-for="(item, index) in changes.data.evidence" :key="item.id" type="button"
+              @click="ask(changes.intent, { evidenceId: item.id })">
+              {{ item.label || t('查看记录', 'View record') + ' ' + (index + 1) }}
+              {{ item.manual ? t(' · 人工补充', ' · Manual supplement') : '' }}
+            </button>
+          </div>
+        </template>
+        <template v-else-if="procurement">
+          <div class="board-assistant__context">
+            <strong data-testid="purchase-context">
+              {{ t('当前条件', 'Current filters') }} · {{ label(PURCHASE_CONDITIONS[procurement.intent]) }}
+              <template v-if="purchaseOptionLabel"> · {{ purchaseOptionLabel }}</template>
+              <span v-if="procurement.filters.supplier" class="board-assistant__criterion">{{ t('供应商', 'Supplier') }} · {{ procurement.filters.supplier }}</span>
+              <span v-if="replyPeriod" class="board-assistant__criterion">{{ t('回复日期', 'Reply date') }} · {{ replyPeriod }}</span>
+            </strong>
+            <div class="board-assistant__context-actions">
+              <button
+                v-if="procurement.history.length" type="button" data-testid="purchase-undo" :disabled="creating"
+                @click="followUp(t('撤销上一步筛选', 'Undo last filter'))"
+              >{{ t('撤销筛选', 'Undo last filter') }}</button>
+              <button type="button" data-testid="purchase-context-reset" :disabled="creating" @click="!creating && reset()">{{ t('重新开始', 'Start over') }}</button>
+            </div>
+          </div>
+          <p v-if="evidenceChanged">{{ t('所选记录已不在本次可查看的结果中。', 'The selected record is outside the results you can currently view.') }}</p>
+          <p v-if="procurement.data.kind === 'missing'">
+            {{ t('当前视图缺少或无法读取所需字段', 'Required fields are missing or unreadable in this view') }} ·
+            {{ procurement.data.fields.map(key => label(PROCUREMENT_FIELDS[key])).join('、') }}
+          </p>
+          <p v-else-if="procurement.data.kind === 'dictionary'">{{ t('当前表没有可用的自制/外购选项字典。', 'The table has no usable make-or-buy dictionary.') }}</p>
+          <p v-else-if="procurement.data.kind === 'too_large'" data-testid="purchase-too-large">
+            {{ t('数据量超过助理的读取上限，无法核实完整结果。请缩小来源表范围后再查。', 'The source exceeds the assistant scan limit. Narrow the source table before requesting a total.') }}
+          </p>
+          <p v-else-if="procurement.data.kind === 'filter_unavailable'" data-testid="purchase-filter-unavailable">
+            {{ t('当前视图无法核实筛选条件。请确认已配置供应商或采购回复日期列，并且你有权查看。', 'The filter is unavailable. Check whether the supplier or purchase reply date field is configured and visible to you.') }}
+          </p>
+          <template v-else-if="procurement.data.kind === 'choose'">
+            <p>{{ t('本项目的哪个选项代表外购？', 'Which option means purchased for this project?') }}</p>
+            <div class="board-assistant__questions">
+              <button
+v-for="option in procurement.data.options" :key="option" type="button"
+                @click="confirmOption(option)">{{ option }}</button>
+            </div>
+          </template>
+          <template v-else-if="procurement.data.kind === 'answer'">
+            <p
+              :class="{ 'board-assistant__count': procurement.showCount }"
+              :data-testid="procurement.showCount ? 'purchase-count' : undefined">
+              {{ t('本次核对', 'Reviewed') }} {{ procurement.data.reviewed }} {{ t('行有效记录，命中', procurement.data.projectTotal ? 'active project rows, with' : 'active rows on this page, with') }}
+              <span class="board-assistant__matches"><strong>{{ procurement.data.matched }}</strong> {{ t('行。', procurement.data.matched === 1 ? 'match.' : 'matches.') }}</span>
+              <span v-if="procurement.data.distinctMaterials !== null" class="board-assistant__materials">
+                {{ t('命中记录涉及', 'Matching records cover') }} {{ procurement.data.distinctMaterials }} {{ t('种物料。', 'distinct materials.') }}
+              </span>
+            </p>
+            <small>{{ t('来源：项目备料视图', 'Source: stock-preparation view') }} · {{ projectNo }} · {{ procurement.data.viewName }}
+              · {{ t('读取于', 'Read at') }} {{ procurement.readAt.toLocaleTimeString(locale) }}</small>
+            <small v-if="procurement.data.projectTotal" data-testid="purchase-project-total">
+              {{ t('已统计当前视图中你可见的全部项目记录。', 'Counted all project rows visible to you in this view.') }}
+              <template v-if="procurement.data.truncated">
+                <span class="board-assistant__preview-note">{{ t('下方优先预览确定命中项，最多', 'Preview prioritizes confirmed matches, up to') }} {{ PROCUREMENT_PAGE_SIZE }} {{ t('行。', 'rows.') }}</span>
+              </template>
+            </small>
+            <p v-else-if="procurement.data.windowMayBePartial" class="board-assistant__partial" data-testid="purchase-partial">
+              {{ t('仅统计首批记录中你可见的行，最多读取', 'Counts cover only visible rows on the first page, up to') }}
+              {{ PROCUREMENT_PAGE_SIZE }} {{ t('行。项目中可能还有其他匹配项。', 'rows. The project may have more matches.') }}
+            </p>
+            <small v-else>{{ t('仅统计首个读取窗口内你可见的记录，最多', 'Counts cover only project rows visible to you in the first window, up to') }}
+              {{ PROCUREMENT_PAGE_SIZE }} {{ t('行。', 'rows.') }}</small>
+            <div v-if="followUpQuestions.length" class="board-assistant__questions">
+              <button v-for="prompt in followUpQuestions" :key="prompt" type="button" :disabled="creating" @click="followUp(prompt)">
+                {{ prompt }}
+              </button>
+            </div>
+            <section v-for="section in groupedRows" :key="section.key">
+              <strong>{{ label(FOLLOW_UP_GROUPS[section.key]) }} ({{ procurement.data.truncated ? t('预览 ', 'Preview ') : '' }}{{ section.rows.length }})</strong>
+              <ul>
+                <li v-for="(row, index) in section.rows" :key="row.id">
+                  <button type="button" :disabled="creating" @click="openEvidence(row.id)">{{ row.label || t('查看记录', 'View record') + ' ' + (index + 1) }}</button>
+                  <span v-if="row.manual"> · {{ t('人工补充', 'Manual supplement') }}</span>
+                  <span v-if="procurement.intent === 'unfinished_purchases'"> · {{ t('回复日期', 'Reply date') }} {{ row.replyDate || '—' }}</span>
+                </li>
+              </ul>
+            </section>
+            <StockPreparationFollowUpTable
+              v-if="followUpSource && procurement.data.matched > 0"
+              ref="followUpTable"
+              :disabled="sharedView?.open"
+              :source="followUpSource"
+              :match-count="procurement.data.matched"
+              :is-zh="locale === 'zh-CN'"
+              @created="target => emit('open-multitable', target)"
+              @access-changed="onDraftAccessChanged"
+            />
+            <p v-else-if="followUpSource && followUpHint !== 'empty'">{{ t('本次没有可生成跟进表的确定命中项。', 'This read found no confirmed matches for a follow-up table.') }}</p>
+            <StockPreparationSharedView
+              v-if="followUpSource && procurement.intent !== 'unanswered_unfinished_purchases' && procurement.data.canSaveView"
+              ref="sharedView"
+              :disabled="followUpTable?.open"
+              :source="followUpSource"
+              :is-zh="locale === 'zh-CN'"
+              @saved="target => emit('open-multitable', target)"
+              @access-changed="onDraftAccessChanged"
+            />
+          </template>
+        </template>
+        <template v-else-if="result">
+          <p>{{ answerBoardQuestion(result.intent, result.board, locale) }}</p>
+          <small>{{ t('来源：项目看板', 'Source: project board') }} · {{ result.board.projectNo }} ·
+            {{ t('读取于', 'Read at') }} {{ result.readAt.toLocaleTimeString(locale) }}</small>
+        </template>
+      </div>
+      <h3>{{ t('常用问题', 'Common questions') }}</h3>
+      <details class="board-assistant__help">
+        <summary>{{ t('如何按供应商和回复日期查询？', 'How do I filter by supplier and reply date?') }}</summary>
+        <p>{{ t('供应商全名要加双引号。日期按采购回复日期筛选，包含起止两天。', 'Put the full supplier name in double quotes. Both ends of the purchase reply date range are included.') }}</p>
+        <p>{{ purchaseExample }}</p>
+      </details>
+      <div class="board-assistant__shortcuts">
+        <button
+          type="button" data-testid="purchase-all" :disabled="busy || creating"
+          @click="followUp(t('全部外购件', 'Show all purchases'))"
+        >{{ t('查看全部外购件', 'Show all purchases') }}</button>
+        <button
+          v-for="item in BOARD_QUESTIONS" :key="item.id" type="button" :disabled="busy || creating"
+          @click="choose(item)">
+          {{ t(item.zh, item.en) }}
+        </button>
+      </div>
+    </div>
+  </AssistantSidePanel>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import AssistantLauncher, { assistantBrand } from '../../AssistantLauncher.vue'
+import AssistantSidePanel from '../../AssistantSidePanel.vue'
+import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
+import { useLocale } from '../../../composables/useLocale'
+import type { IntegrationScope } from '../../../services/integration/workbench'
+import {
+  BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, routeBoardQuestion, type PurchaseCommand,
+  type ProjectSummaryQuestionId, type ChangeQuestionId, type ProcurementQuestionId,
+} from '../../../services/integration/stockPreparation/boardAssistant'
+import { suggestsPurchaseCompletion } from '../../../services/integration/stockPreparation/purchaseEnglish'
+import { isPurchaseCountRequest } from '../../../services/integration/stockPreparation/purchaseLanguage'
+import { parsePurchaseQuery, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
+import { nextPurchaseRead, type PurchaseConversation } from '../../../services/integration/stockPreparation/purchaseConversation'
+import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
+import {
+  FOLLOW_UP_GROUPS, PROCUREMENT_FIELDS, PROCUREMENT_PAGE_SIZE, PURCHASE_CONDITIONS, readProcurementFollowUp,
+  type FollowUpGroup, type ProcurementFollowUp, type PurchaseChoice, type PurchaseReadIntent,
+} from '../../../services/integration/stockPreparation/procurementAssistant'
+
+import { readBomReviewCandidates, type BomReview } from '../../../services/integration/stockPreparation/bomReviewAssistant'
+import { multitableClient } from '../../../multitable/api/client'
+import { readOperationsAnswer } from '../../../services/integration/stockPreparation/operationsAssistant'
+import StockPreparationSharedView from './StockPreparationSharedView.vue'
+import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
+import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
+import { readChangeExplanation, type ChangeExplanation } from '../../../services/integration/stockPreparation/changeAssistant'
+
+const props = defineProps<{ projectNo: string; scope: IntegrationScope; target?: StockPreparationFillTarget | null; canReadPlan?: boolean }>()
+const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarget] }>()
+const { locale } = useLocale()
+const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
+const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
+const purchaseExample = computed(() => t(
+  '供应商“星河”，回复日期从2026-12-01到2026-12-13，未完成的外购件有几条？',
+  'How many unfinished purchases from supplier "Star" with reply date from 2026-12-01 to 2026-12-13?',
+))
+const countQuestions = [
+  { id: 'unanswered_purchases', zh: '有几条采购还没回复？', en: 'How many purchases have no reply?' },
+  { id: 'unfinished_purchases', zh: '有几条采购还没完成？', en: 'How many purchases are unfinished?' },
+] as const satisfies readonly { id: ProcurementQuestionId; zh: string; en: string }[]
+type Question = typeof BOARD_QUESTIONS[number] | typeof countQuestions[number]
+type QuestionSource = { question: string; session: string; tenantId: string; target: StockPreparationFillTarget }
+type Interpretation = QuestionSource & { item: Question }
+const suggestion = shallowRef<Interpretation | null>(null)
+const purchaseRetry = shallowRef<QuestionSource | null>(null)
+const operations = shallowRef<{ data: Extract<Awaited<ReturnType<typeof readOperationsAnswer>>, { kind: 'answer' }>; readAt: Date } | null>(null)
+const panelId = useId()
+const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null)
+const open = ref(false)
+const questionForm = ref<HTMLFormElement | null>(null)
+const question = ref('')
+const busy = ref(false)
+const evidenceChanged = ref(false)
+const notice = ref<'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'purchase-clarify' | 'batch' | null>(null)
+const followUpHint = ref<'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline'
+  | 'nothing_to_undo' | 'not_filtered' | 'read_only' | 'no_overlap' | null>(null)
+type ProcurementState = PurchaseConversation & {
+  tenantId: string
+  target: StockPreparationFillTarget
+  data: ProcurementFollowUp
+  readAt: Date
+}
+const changes = shallowRef<{ intent: ChangeQuestionId; data: ChangeExplanation; readAt: Date } | null>(null)
+const procurement = shallowRef<ProcurementState | null>(null)
+type PreviousFilters = PurchaseConversation & Pick<ProcurementState, 'tenantId' | 'target'> & { choice: PurchaseChoice }
+const restorable = shallowRef<PreviousFilters | null>(null)
+const replyPeriod = computed(() => {
+  const { replyDateFrom, replyDateTo } = procurement.value?.filters ?? {}
+  if (replyDateFrom === replyDateTo) return replyDateFrom
+  return [replyDateFrom, replyDateTo].join(' – ')
+})
+const purchaseOptionLabel = computed(() => {
+  const current = procurement.value
+  if (current?.data.kind !== 'answer') return ''
+  const value = current.data.choice.value
+  return current.intent === 'all_purchases' && value === '外购' ? '' : value
+})
+const followUpQuestions = computed(() => {
+  const current = procurement.value
+  if (current?.data.kind !== 'answer') return []
+  const prompts: string[] = []
+  if (current.intent === 'unanswered_purchases' || current.intent === 'all_purchases') {
+    prompts.push(t('其中哪些还没完成？', 'Which of these are unfinished?'))
+  }
+  if (current.intent === 'unfinished_purchases' || current.intent === 'all_purchases') {
+    prompts.push(t('其中哪些还没回复？', 'Which of these are awaiting a reply?'))
+  }
+  if (current.intent === 'unanswered_unfinished_purchases') {
+    prompts.push(t('去掉未完成条件', 'Remove the unfinished filter'), t('去掉未回复条件', 'Remove the unanswered filter'))
+  }
+  if (current.filters.supplier) prompts.push(t('去掉供应商条件', 'Remove the supplier filter'))
+  if (current.filters.replyDateFrom || current.filters.replyDateTo) prompts.push(t('去掉回复日期条件', 'Remove the reply date filter'))
+  if (!current.showCount) prompts.push(t('还有几条？', 'How many are left?'))
+  return prompts
+})
+const followUpTable = ref<InstanceType<typeof StockPreparationFollowUpTable> | null>(null)
+const sharedView = ref<InstanceType<typeof StockPreparationSharedView> | null>(null)
+const creating = computed(() => followUpTable.value?.open === true || sharedView.value?.open === true)
+const committing = computed(() => followUpTable.value?.committing === true || sharedView.value?.committing === true)
+const followUpSource = computed<AssistantPurchaseFollowUpSource | null>(() => {
+  const state = procurement.value
+  if (state?.data.kind !== 'answer' || state.intent === 'all_purchases' || state.data.canCreateFollowUp === false
+    || Object.keys(state.filters).length) return null
+  const { sheetId, viewId, value } = state.data.choice
+  return { projectNo: props.projectNo, sheetId, viewId, purchaseOption: value, intent: state.intent }
+})
+
+const groupedRows = computed(() => {
+  const data = procurement.value?.data
+  if (data?.kind !== 'answer') return []
+  return (Object.keys(FOLLOW_UP_GROUPS) as FollowUpGroup[])
+    .map(key => ({ key, rows: data.rows.filter(row => row.group === key) }))
+    .filter(group => group.rows.length)
+})
+const result = shallowRef<{ intent: ProjectSummaryQuestionId; board: StockPreparationProjectBoard; readAt: Date } | null>(null)
+const review = shallowRef<BomReview | null>(null)
+const drawing = ref('')
+let reviewTarget: StockPreparationFillTarget | null = null
+let generation = 0
+let questionVersion = 0
+let observedSession = readAuthSessionSignature()
+
+// One panel only. Cache a proposed filter, never a result, option or permission.
+// Fold courtesy wording only. Reject identifiers, numbers and quoted values.
+type SuggestedPurchase = 'unfinished_purchases' | 'unanswered_purchases'
+const recentSuggestions = new Map<string, { intent: SuggestedPurchase; expires: number }>()
+function suggestionKey(tenantId: string, input: string) {
+  if (!/^[a-zA-Z\p{Script=Han} ，,。.!！?？]+$/u.test(input) || input.length > 160) return
+  const text = input.trim().replace(/[。.!！?？]+$/, '')
+    .replace(/^(?:请问|麻烦你|请帮我)[，, ]*|^(?:(?:could|can|would) you )?(?:please )?(?=show |list |count )/i, '')
+    .replace(/ +/g, ' ')
+  if (!text || !/(?:采购|外购|\b(?:purchases?|purchasing|procurement|buyers?)\b)/i.test(text)) return
+  return JSON.stringify([tenantId, text])
+}
+
+function clearConversation() {
+  recentSuggestions.clear()
+  reset()
+}
+
+function reset() {
+  observedSession = readAuthSessionSignature()
+  generation++
+  operations.value = null
+  suggestion.value = null
+  purchaseRetry.value = null
+  restorable.value = null
+  review.value = null
+  drawing.value = ''
+  reviewTarget = null
+  evidenceChanged.value = false
+  changes.value = null
+  procurement.value = null
+  result.value = null
+  notice.value = null
+  followUpHint.value = null
+  busy.value = false
+  question.value = ''
+}
+
+watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], clearConversation, { flush: 'sync' })
+watch(question, () => {
+  questionVersion++
+  suggestion.value = null
+  purchaseRetry.value = null
+  restorable.value = null
+  followUpHint.value = null
+}, { flush: 'sync' })
+function sessionChanged() {
+  if (observedSession === readAuthSessionSignature()) return false
+  clearConversation()
+  return true
+}
+const onSessionStorage = () => { sessionChanged() }
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', onSessionStorage)
+  window.addEventListener('focus', onSessionStorage)
+}
+const stopSessionWatch = onAuthSessionSwitch(clearConversation)
+onBeforeUnmount(() => {
+  stopSessionWatch()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('storage', onSessionStorage)
+    window.removeEventListener('focus', onSessionStorage)
+  }
+  reset()
+})
+
+function close() {
+  if (committing.value) return
+  open.value = false
+  clearConversation()
+}
+
+function toggle() {
+  if (open.value) close()
+  else open.value = true
+}
+
+function choose(item: Question) {
+  if (creating.value) return
+  question.value = t(item.zh, item.en)
+  // A shortcut may be several screens below the answer on a short mobile viewport.
+  questionForm.value?.scrollIntoView?.({ block: 'nearest' })
+  void ask(item.id)
+}
+
+function onDraftAccessChanged() {
+  reset()
+  notice.value = 'unavailable'
+}
+
+function followUp(text: string) {
+  if (creating.value || busy.value || sessionChanged()) return
+  question.value = text
+  questionForm.value?.scrollIntoView?.({ block: 'nearest' })
+  submit()
+}
+
+// Resolve against the current filter definition. A follow-up never asks the model to
+// interpret a selection, and reads go through the same scope checks as the first turn.
+function handlePurchaseCommand(command: PurchaseCommand | PurchaseFilterCommand) {
+  if (command === 'reset') {
+    reset()
+    return
+  }
+  const prior = procurement.value
+  if (command === 'all_purchases' && prior?.data.kind !== 'answer') {
+    return void ask('all_purchases', { showCount: isPurchaseCountRequest(question.value) })
+  }
+  if (!prior) {
+    const submitted = question.value
+    reset()
+    question.value = submitted
+    followUpHint.value = command === 'deadline' ? 'deadline' : command === 'undo_filter' ? 'nothing_to_undo' : 'query'
+    return
+  }
+  if (prior.data.kind !== 'answer') {
+    if (command === 'deadline') followUpHint.value = 'deadline'
+    else if (prior.data.kind === 'choose') {
+      if (command === 'purchased' && prior.data.options.includes('外购')) confirmOption('外购')
+      else followUpHint.value = 'choice'
+    } else if (command === 'refresh' || command === 'purchased') void ask(prior.intent, { showCount: prior.showCount, filters: prior.filters })
+    else followUpHint.value = 'query'
+    return
+  }
+  if ((command === 'table' || command === 'share') && !followUpSource.value) {
+    followUpHint.value = 'read_only'
+    return
+  }
+  if (command === 'table') {
+    if (prior.data.matched === 0) followUpHint.value = 'empty'
+    else followUpTable.value?.start()
+    return
+  }
+  if (command === 'share') {
+    if (prior.intent === 'unanswered_unfinished_purchases') followUpHint.value = 'combined'
+    else if (!prior.data.canSaveView) followUpHint.value = 'permission'
+    else sharedView.value?.start()
+    return
+  }
+  const next = nextPurchaseRead(prior, command, isPurchaseCountRequest(question.value))
+  if (typeof next === 'string') {
+    followUpHint.value = next
+    return
+  }
+  void ask(next.intent, {
+    showCount: next.showCount, history: next.history, filters: next.filters, explainDeadline: command === 'deadline',
+  })
+}
+
+function submit() {
+  if (sessionChanged() || busy.value || creating.value) return
+  const route = routeBoardQuestion(question.value)
+  if (route.kind === 'command') return handlePurchaseCommand(route.command)
+  if (route.kind === 'question') {
+    const showCount = isProcurementQuestion(route.intent) && isPurchaseCountRequest(question.value)
+    return void ask(route.intent, { showCount })
+  }
+  const submitted = question.value
+  const purchase = route.kind === 'unrecognized' ? parsePurchaseQuery(submitted, !!procurement.value) : undefined
+  if (purchase?.kind === 'query') return void ask(purchase.intent, { filters: purchase.filters, showCount: purchase.showCount })
+  if (purchase?.kind === 'refine' || purchase?.kind === 'remove') return handlePurchaseCommand(purchase)
+  const prior = procurement.value
+  reset()
+  question.value = submitted
+  if (purchase?.kind === 'clarify') {
+    notice.value = 'purchase-clarify'
+    // Discard the rows. Retain only the previous definition until the input,
+    // principal, or board changes. Restoring always makes a new authorized read.
+    if (prior?.data.kind === 'answer') {
+      const { tenantId, target, intent, showCount, filters, history } = prior
+      restorable.value = { tenantId, target, intent, showCount, filters, history, choice: prior.data.choice }
+    }
+  } else if (route.kind === 'batch') notice.value = 'batch'
+  else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
+  else notice.value = 'unsupported'
+}
+
+function restorePurchase() {
+  if (sessionChanged() || busy.value || creating.value || !restorable.value) return
+  const previous = restorable.value
+  question.value = ''
+  void ask(previous.intent, {
+    choice: previous.choice, filters: previous.filters, history: previous.history,
+    showCount: previous.showCount, previousScope: previous,
+  })
+}
+
+function matchesInterpretationTarget(board: StockPreparationProjectBoard, target: StockPreparationFillTarget) {
+  return board.pullTargetReady === true && board.fillTarget?.sheetId === target.sheetId && board.fillTarget?.viewId === target.viewId
+}
+
+async function interpretQuestion(submitted: string) {
+  const current = ++generation
+  const session = readAuthSessionSignature()
+  const target = props.target
+  const submittedVersion = questionVersion
+  const isCurrent = () => current === generation && session === readAuthSessionSignature()
+    && submittedVersion === questionVersion && question.value === submitted
+  busy.value = true
+  try {
+    const board = await readStockPreparationProjectBoard({ ...props.scope, projectNo: props.projectNo }, { cache: 'no-store' }).catch(() => null)
+    if (!isCurrent()) return
+    if (!target || board?.assistantEnabled !== true || board.projectNo !== props.projectNo || !board.tenantId
+      || (props.scope.tenantId && props.scope.tenantId !== board.tenantId) || !matchesInterpretationTarget(board, target)) {
+      notice.value = 'unavailable'
+      return
+    }
+    const source = { tenantId: board.tenantId, target: { ...target } }
+    const key = suggestionKey(board.tenantId, submitted)
+    const cached = key && recentSuggestions.get(key)
+    if (cached && cached.expires > Date.now()) {
+      const item = BOARD_QUESTIONS.find(item => item.id === cached.intent)
+      if (item) {
+        suggestion.value = { item, question: submitted, session, ...source }
+        return
+      }
+    }
+    const local = suggestsPurchaseCompletion(submitted)
+    const result = local
+      ? { available: true, intent: 'unfinished_purchases' as const }
+      : await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted)
+    if (!isCurrent()) return
+    // A topic match can offer new questions, never select an intent or start a read.
+    if (result.intent === 'clarify' && typeof result.available === 'boolean'
+      && /采购|外购|外采|供应商|买料|\b(?:purchases?|purchasing|purchased|procurement|suppliers?|vendors?|buyers?)\b/i.test(submitted)) {
+      purchaseRetry.value = { question: submitted, session, ...source }
+    }
+    if (result.available !== true) {
+      notice.value = 'interpretation-unavailable'
+      return
+    }
+    const item = BOARD_QUESTIONS.find(item => item.id === result.intent)
+    if (key && !local && item && isProcurementQuestion(item.id)) {
+      recentSuggestions.delete(key)
+      if (recentSuggestions.size >= 16) recentSuggestions.delete(recentSuggestions.keys().next().value!)
+      recentSuggestions.set(key, { intent: item.id, expires: Date.now() + 120_000 })
+    }
+    if (item) suggestion.value = { item, question: submitted, session, ...source }
+    else notice.value = 'unsupported'
+  } catch {
+    if (isCurrent()) notice.value = 'interpretation-unavailable'
+  } finally {
+    if (current === generation) busy.value = false
+  }
+}
+
+function confirmPurchase(source: QuestionSource | null, item: Question, showCount: boolean) {
+  if (sessionChanged() || !source || busy.value || creating.value || source.question !== question.value
+    || source.session !== readAuthSessionSignature() || !isProcurementQuestion(item.id)) return
+  question.value = t(item.zh, item.en)
+  void ask({ ...source, question: question.value, item }, { showCount })
+}
+
+function acceptInterpretation(format?: 'list' | 'count') {
+  const selected = suggestion.value
+  // The interpretation API only supplies the intent. Let the user choose
+  // the presentation before running a fresh, scope-checked purchase read.
+  if (selected && isProcurementQuestion(selected.item.id)) {
+    if (!format) return
+    const item = format === 'count' ? countQuestions.find(row => row.id === selected.item.id) : selected.item
+    if (item) confirmPurchase(selected, item, format === 'count')
+    return
+  }
+  if (format) return
+  if (sessionChanged()) return
+  if (selected && selected.session !== readAuthSessionSignature()) { reset(); return }
+  if (!selected || selected.question !== question.value) return
+  void ask(selected)
+}
+
+function confirmOption(value: string) {
+  const state = procurement.value
+  if (state?.data.kind !== 'choose') return
+  void ask(state.intent, { choice: { ...state.data.source, value }, showCount: state.showCount, filters: state.filters })
+}
+
+function openEvidence(recordId: string) {
+  const state = procurement.value
+  if (state?.data.kind !== 'answer') return
+  void ask(state.intent, { evidenceId: recordId, showCount: state.showCount, history: state.history, filters: state.filters })
+}
+
+function navigateToRecord(target: StockPreparationFillTarget, id: string) {
+  const base = import.meta.env.BASE_URL.replace(/\/+$/, '')
+  window.location.assign(`${base}/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}#recordId=${encodeURIComponent(id)}`)
+}
+
+interface AskOptions {
+  choice?: PurchaseChoice
+  previousScope?: Pick<ProcurementState, 'tenantId' | 'target'>
+  filters?: PurchaseFilters
+  showCount?: boolean
+  history?: PurchaseConversation['history']
+  explainDeadline?: boolean
+  evidenceId?: string
+  code?: string
+}
+
+async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation, options: AskOptions = {}) {
+  const { evidenceId, code } = options
+  if (sessionChanged() || creating.value) return
+  const intent = typeof request === 'string' ? request : request.item.id
+  const previous = procurement.value
+  const previousScope = options.previousScope ?? previous
+  const priorTarget = reviewTarget
+  reviewTarget = null
+  review.value = null
+  if (!code) drawing.value = ''
+  const current = ++generation
+  const session = readAuthSessionSignature()
+  const projectNo = props.projectNo
+  const submittedVersion = questionVersion
+  const isCurrent = () => current === generation && session === readAuthSessionSignature() && submittedVersion === questionVersion
+  evidenceChanged.value = false
+  restorable.value = null
+  followUpHint.value = null
+  operations.value = null
+  suggestion.value = null
+  purchaseRetry.value = null
+  changes.value = null
+  procurement.value = null
+  result.value = null
+  notice.value = null
+  busy.value = true
+  try {
+    const board = await readStockPreparationProjectBoard({ ...props.scope, projectNo }, { cache: 'no-store' })
+    if (!isCurrent()) return
+    if (board?.assistantEnabled !== true || board.projectNo !== projectNo
+      || (typeof request !== 'string' && (board.tenantId !== request.tenantId || !matchesInterpretationTarget(board, request.target)))) {
+      notice.value = 'unavailable'
+      return
+    }
+    if (intent === 'missing_components' || intent === 'handoff_status' || intent === 'warehouse_status') {
+      const data = await readOperationsAnswer(intent, board, props.scope, isCurrent)
+      if (!isCurrent()) return
+      if (data.kind === 'unavailable') notice.value = 'unavailable'
+      else operations.value = { data, readAt: new Date() }
+      return
+    }
+    if (intent === 'bom_review_candidates') {
+      const target = board.fillTarget
+      if (!target || !board.pullTargetReady || (code && (priorTarget?.sheetId !== target.sheetId || priorTarget.viewId !== target.viewId))) {
+        notice.value = 'unavailable'
+        return
+      }
+      const data: BomReview = code ? await readBomReviewCandidates(target, projectNo, code, isCurrent) : { kind: 'input' }
+      if (!isCurrent()) return
+      if (data.kind === 'unavailable') {
+        notice.value = 'unavailable'
+        return
+      }
+      reviewTarget = target
+      review.value = data
+      if (evidenceId) {
+        if (data.kind === 'answer' && data.rows.some(row => row.id === evidenceId)) navigateToRecord(target, evidenceId)
+        else evidenceChanged.value = true
+      }
+      return
+    }
+    if (intent === 'all_purchases' || intent === 'unanswered_unfinished_purchases' || isProcurementQuestion(intent)) {
+      if (!board.fillTarget || !board.pullTargetReady || !board.tenantId
+        || (props.scope.tenantId && board.tenantId !== props.scope.tenantId)
+        || (props.target && !matchesInterpretationTarget(board, props.target))
+        || (previousScope && (previousScope.tenantId !== board.tenantId || !matchesInterpretationTarget(board, previousScope.target)))) {
+        notice.value = 'unavailable'
+        return
+      }
+      // Reuse only the confirmed dictionary choice. The service rechecks its field IDs,
+      // option membership and permissions against a fresh projection before counting.
+      const choice = options.choice ?? (previous?.data.kind === 'answer' ? previous.data.choice : undefined)
+      const filters = options.filters ?? {}
+      const data = await readProcurementFollowUp(intent, projectNo, board.fillTarget, choice, isCurrent, filters)
+      if (!isCurrent()) return
+      if (data.kind === 'unavailable') {
+        notice.value = 'unavailable'
+        return
+      }
+      procurement.value = {
+        intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
+        readAt: new Date(), showCount: options.showCount === true,
+        filters, history: data.kind === 'answer' ? options.history ?? [] : [],
+      }
+      if (options.explainDeadline) followUpHint.value = 'deadline'
+      if (evidenceId) {
+        if (data.kind !== 'answer' || !data.rows.some(row => row.id === evidenceId)) {
+          evidenceChanged.value = true
+          return
+        }
+        navigateToRecord(data.choice, evidenceId)
+      }
+      return
+    }
+    if (isChangeQuestion(intent)) {
+      const data = await readChangeExplanation(intent, board, props.scope, props.canReadPlan === true, isCurrent)
+      if (!isCurrent()) return
+      changes.value = { intent, data, readAt: new Date() }
+      if (evidenceId) {
+        if (board.fillTarget && data.evidence.some(record => record.id === evidenceId)) navigateToRecord(board.fillTarget, evidenceId)
+        else evidenceChanged.value = true
+      }
+      return
+    }
+    result.value = { intent, board, readAt: new Date() }
+  } catch {
+    if (isCurrent()) notice.value = 'unavailable'
+  } finally {
+    if (current === generation) busy.value = false
+  }
+}
+</script>
+
+<style scoped>
+.board-assistant { line-height: 1.5; overflow-wrap: anywhere; }
+.board-assistant__form, .board-assistant__questions, .board-assistant__context-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--ms-space-2);
+}
+.board-assistant__context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ms-space-2);
+}
+.board-assistant__context button {
+  font-size: 12px;
+  padding: var(--ms-space-1) var(--ms-space-2);
+}
+.board-assistant__criterion { display: block; font-weight: normal; }
+.board-assistant label { display: grid; gap: var(--ms-space-2); flex: 1 1 12rem; min-width: 0; }
+.board-assistant input { width: 100%; min-width: 0; box-sizing: border-box; }
+.board-assistant input, .board-assistant button {
+  font: inherit;
+  color: var(--ms-text-1);
+  background: var(--ms-bg-card);
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  padding: var(--ms-space-2) var(--ms-space-3);
+}
+.board-assistant button { cursor: pointer; }
+.board-assistant button:disabled { opacity: .55; cursor: default; }
+.board-assistant button:enabled:hover { border-color: var(--ms-color-primary); color: var(--ms-color-primary); }
+.board-assistant :is(input, button):focus-visible { outline: 2px solid var(--ms-color-primary); outline-offset: 2px; }
+.board-assistant__form button[type="submit"], .board-assistant__answer > button {
+  background: var(--ms-color-primary);
+  color: var(--ms-bg-card);
+  border-color: var(--ms-color-primary);
+}
+.board-assistant__form button:enabled:hover, .board-assistant__answer > button:enabled:hover {
+  color: var(--ms-bg-card);
+  background: var(--el-color-primary-dark-2);
+}
+.board-assistant__answer:not(:empty) {
+  margin-top: var(--ms-space-3);
+  padding: var(--ms-space-3);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-page);
+}
+.board-assistant__answer :where(p) { margin: 0; }
+.board-assistant__answer .board-assistant__partial {
+  font-weight: var(--ms-font-weight-title);
+  border-inline-start: 3px solid var(--ms-color-warning, #b7791f);
+  padding-inline-start: var(--ms-space-2);
+}
+.board-assistant__matches { white-space: nowrap; }
+.board-assistant__materials, .board-assistant__preview-note { display: block; }
+.board-assistant__help { margin-bottom: var(--ms-space-2); }
+.board-assistant__help summary { cursor: pointer; color: var(--ms-color-primary); }
+.board-assistant__help p { margin: var(--ms-space-2) 0; }
+.board-assistant__answer .board-assistant__count {
+  margin-block-start: var(--ms-space-2);
+  padding: var(--ms-space-2) var(--ms-space-3);
+  background: var(--ms-bg-card);
+  border-radius: var(--ms-radius-sm);
+}
+.board-assistant__count strong {
+  color: var(--ms-color-primary);
+  font-size: var(--ms-font-size-page-title);
+  font-variant-numeric: tabular-nums;
+}
+.board-assistant__answer > * + * { margin-top: var(--ms-space-2); }
+.board-assistant small { display: block; color: var(--ms-text-2); }
+.board-assistant h3 {
+  margin: var(--ms-space-4) 0 var(--ms-space-2);
+  font: inherit;
+  font-weight: var(--ms-font-weight-title);
+}
+.board-assistant__shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--ms-space-2);
+}
+.board-assistant__shortcuts button { text-align: start; border-color: var(--ms-border-light); }
+</style>

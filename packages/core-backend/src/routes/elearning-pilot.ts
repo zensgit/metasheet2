@@ -25,6 +25,7 @@ import {
   isElearningGlobalAdminRequest,
 } from './elearning-admin-access'
 import { createElearningAssessmentAdminRouter } from './elearning-assessment-admin'
+import { createElearningGradebookRouter } from './elearning-gradebook'
 import { createElearningManualGradingReadRouter } from './elearning-manual-grading-read'
 import { createElearningManualGradingRouter } from './elearning-manual-grading'
 import type { ElearningAdminAccessDb } from '../services/elearning-admin-access'
@@ -569,6 +570,8 @@ export function createElearningPilotRouter(
     getElearningManualGradingDetail: deps.getElearningManualGradingDetail,
   })
   if (manualGradingReadRouter) router.use(manualGradingReadRouter)
+  const gradebookRouter = createElearningGradebookRouter({ ...deps, isGlobalAdmin })
+  if (gradebookRouter) router.use(gradebookRouter)
 
   const asyncHandler =
     (fn: (req: Request, res: Response) => Promise<unknown>) =>

@@ -34,6 +34,7 @@
 
 const {
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
+  STOCK_PREPARATION_PROJECT_OVERVIEW_TABLE_TEMPLATE,
   normalizeStockPreparationTemplate,
 } = require('./stock-preparation-templates.cjs')
 const {
@@ -41,6 +42,7 @@ const {
   ensureStockPreparationCanonicalTarget,
   ensureStockPreparationTodoView,
   resolveFieldExistence,
+  reconcileFrozenTemplateColumnsOnObject,
   STOCK_PREPARATION_TODO_VIEW_LOGICAL_ID,
 } = require('./stock-preparation-target-provisioning.cjs')
 const {
@@ -59,6 +61,8 @@ const {
   preflightCustomerPackInstallCapabilities,
 } = require('./stock-preparation-customer-pack-installer.cjs')
 const { LIVE_STATUSES: PACK_INSTALL_LIVE_STATUSES } = require('./stock-preparation-pack-install-store.cjs')
+// G1 field defect (R67): the contract option sets (server-held), written onto THIS project sheet.
+const { syncStockPreparationContractOptionsForObject } = require('./stock-preparation-option-sync.cjs')
 
 const PROJECT_SHEETS_ENABLED_ENV = 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED'
 // G1: comma-separated role ids that receive `spreadsheet:write` on every project sheet at create
@@ -240,9 +244,23 @@ async function resolveProjectTargetForAction({
  * `permission: 'admin'` is the module's server-side capability constant (target-provisioning.cjs
  * `REQUIRED_PERMISSION`), passed by the ROUTE after its own `stock-prep:pull` gate — it says nothing
  * about the caller's tier. The route is the named exception to R-11 (register R-35).
+ *
+ * G1 FIELD DEFECT (R67): THE CONTRACT OPTION SETS. `ensureObject` lands the template's columns but no
+ * option list, and the only writer of the contract set (`syncStockPreparationOptionsForTarget`) always
+ * targets the DEPLOYMENT object — so every project sheet was born with an empty 最近刷新决定 select and
+ * every apply row failed `select_option_not_found`. The sync now runs here, on EVERY call (the create
+ * leg and an already-ready sheet alike: a retry after a failure later in the create re-runs it; it is
+ * idempotent), contract fields only, server-held sets only. A host without the field-metadata port is
+ * refused BEFORE anything is provisioned (a sheet that cannot carry the set is the defect itself); a
+ * patch that fails AFTER the ensure propagates as one typed code — the route registers nothing, and
+ * the same POST reuses the one table (ensure-if-absent by the derived objectId) and syncs again.
  */
 async function provisionProjectSheet({ context, projectId, tenantId, projectNo, env = process.env, locale } = {}) {
   const template = projectSheetTemplate({ tenantId, projectNo })
+  const provisioning = context && context.api && context.api.multitable && context.api.multitable.provisioning
+  if (!provisioning || typeof provisioning.patchObjectFieldProperty !== 'function') {
+    throw new StockPreparationProjectTargetError(503, 'STOCK_PREPARATION_PROJECT_TARGET_PROVISIONING_UNAVAILABLE', 'a project sheet needs its contract option sets; this host cannot write field metadata (multitable.provisioning.patchObjectFieldProperty)', { requiredMethods: ['patchObjectFieldProperty'] })
+  }
   const ensured = await ensureStockPreparationCanonicalTarget({
     context,
     projectId,
@@ -253,7 +271,6 @@ async function provisionProjectSheet({ context, projectId, tenantId, projectNo, 
     env,
     locale,
   })
-  const provisioning = context && context.api && context.api.multitable && context.api.multitable.provisioning
   const sheetId = ensured && ensured.target && ensured.target.sheetId ? String(ensured.target.sheetId) : null
   if (!sheetId) {
     throw new StockPreparationProjectTargetError(500, 'STOCK_PREPARATION_PROJECT_TARGET_SHEET_UNKNOWN', 'the project sheet was ensured but no sheet id came back', { objectId: template.objectId })
@@ -276,6 +293,11 @@ async function provisionProjectSheet({ context, projectId, tenantId, projectNo, 
       todoView = { created: false, skipped: 'ensure_failed', viewId: null }
     }
   }
+  const options = await syncProjectSheetContractOptions({ provisioning, projectId, objectId: template.objectId })
+  // B (awaiting the owner's A/B/C ruling): the PLM columns are read-only for people from the first moment
+  // the sheet can be opened — this runs before the route registers or grants anything. Every call, like the
+  // option sync above (idempotent; a retry re-runs it).
+  const plmColumnLock = await markProjectSheetPlmSystemColumns({ provisioning, projectId, objectId: template.objectId })
   return {
     created: ensured.mode === 'canonical_create',
     mode: ensured.mode,
@@ -285,6 +307,198 @@ async function provisionProjectSheet({ context, projectId, tenantId, projectNo, 
     fillView: ensured.fillView || null,
     todoView,
     ownBaseSource: ensured.evidence ? ensured.evidence.ownBaseSource : null,
+    options,
+    plmColumnLock,
+  }
+}
+
+// ── B (awaiting owner): the plm_system columns of a PROJECT sheet are read-only for people ────────────
+//
+// WHY. Field review on #6452: a project sheet is born with its PLM columns (项目号 / 唯一键 / PLM 物料ID /
+// BOM 路径 / 图号 / 名称 / 材料 / 用量 / 有效 / 刷新痕迹 …) editable, and the grid's range fill writes up to
+// 1,000 cells irreversibly. One fill over 唯一键 or 项目号 and the NEXT pull plans against corrupted keys.
+//
+// WHAT. Every `plm_system` column of the frozen main template gets `property.humanWriteLock = 'plm_system'`
+// through the host's own field-metadata port. The HOST does the refusing (core-backend
+// multitable/human-write-lock.ts): person writes — grid cell edit, range fill / paste, REST single and bulk
+// patch, REST create, xlsx import, the collab (Yjs) flush, form submit — are refused with
+// FIELD_READONLY_PLM_SYSTEM; the plugin's records SDK path (dry-run → apply, the background dry-run job, the
+// large-BOM lane, the repair/persist lanes) never consults the lock and keeps writing. `human_preserved`
+// columns are never marked. There is no administrator override.
+//
+// WHERE. Only a project's REGISTERED sheet: the create leg passes the derived `…_p_<digest>` object id, the
+// repair leg passes the REGISTRY ROW's object id (which may be an adopted older sandbox sheet — the runbook's
+// adopt path). Anything outside the stock-prep sandbox namespace, and the read-only overview, is refused
+// before any IO: the overview is already host-read-only for every person, and nothing else is a project
+// sheet. The deployment's env table is never passed by either caller (option B covers project sheets only).
+//
+// IDEMPOTENT. With the host's `getObjectField` read port (every current host) a column already carrying the
+// lock is not written again and a column the sheet does not have is skipped and COUNTED, never invented. On
+// a host without the read port every column is patched (the host merge is idempotent).
+const HUMAN_WRITE_LOCK_PROPERTY_KEY = 'humanWriteLock'
+const HUMAN_WRITE_LOCK_PLM_SYSTEM = 'plm_system'
+const PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS = Object.freeze(
+  STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter((field) => field.ownership === 'plm_system').map((field) => field.id),
+)
+
+// The stock-prep writable namespace every project sheet (derived or adopted) lives in. The overview's id
+// (`plm_stock_preparation_project_overview`) is outside it, and is named explicitly below as well.
+const STOCK_PREPARATION_SANDBOX_OBJECT_ID_PREFIX = 'plm_stock_preparation_sandbox_'
+const STOCK_PREPARATION_OVERVIEW_OBJECT_ID = STOCK_PREPARATION_PROJECT_OVERVIEW_TABLE_TEMPLATE.objectId
+
+function isPlmLockTargetObjectId(objectId) {
+  return typeof objectId === 'string'
+    && objectId.startsWith(STOCK_PREPARATION_SANDBOX_OBJECT_ID_PREFIX)
+    && objectId.length > STOCK_PREPARATION_SANDBOX_OBJECT_ID_PREFIX.length
+    && objectId !== STOCK_PREPARATION_OVERVIEW_OBJECT_ID
+}
+
+function hasPlmSystemLock(property) {
+  return Boolean(property) && typeof property === 'object' && property[HUMAN_WRITE_LOCK_PROPERTY_KEY] === HUMAN_WRITE_LOCK_PLM_SYSTEM
+}
+
+/**
+ * Mark ONE project sheet's plm_system columns read-only for people. Returns a values-free summary:
+ * `{ fieldCount, marked, alreadyMarked, missing, readBeforeWrite, markedFieldIds }` (logical template ids).
+ * Any host failure is ONE typed code, `STOCK_PREPARATION_PROJECT_TARGET_PLM_LOCK_FAILED`, naming the logical
+ * column it stopped at — the same request can be retried (columns already marked are skipped).
+ */
+/**
+ * PR B readiness: READ the PLM column lock of ONE project sheet — no write. `{ fieldCount, marked,
+ * missing, unmarked, readBeforeWrite }`; a host without `getObjectField` answers `readBeforeWrite: false`
+ * (nothing can be proven) and a host failure propagates to the caller (readiness reads it as not ok).
+ */
+async function readProjectSheetPlmSystemColumnLock({ provisioning, projectId, objectId } = {}) {
+  if (!isPlmLockTargetObjectId(objectId)) {
+    throw new StockPreparationProjectTargetError(500, 'STOCK_PREPARATION_PROJECT_TARGET_PLM_LOCK_OBJECT_REFUSED', 'only a project\'s registered stock-preparation sheet carries the PLM column lock', { objectIdShape: 'not_project_sheet' })
+  }
+  const fieldCount = PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS.length
+  if (!provisioning || typeof provisioning.getObjectField !== 'function') {
+    return { fieldCount, marked: 0, missing: fieldCount, unmarked: 0, readBeforeWrite: false }
+  }
+  let marked = 0
+  let missing = 0
+  let unmarked = 0
+  for (const fieldId of PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS) {
+    const current = await provisioning.getObjectField({ projectId, objectId, fieldId })
+    if (!current) { missing += 1; continue }
+    if (hasPlmSystemLock(current.property)) marked += 1
+    else unmarked += 1
+  }
+  return { fieldCount, marked, missing, unmarked, readBeforeWrite: true }
+}
+
+async function markProjectSheetPlmSystemColumns({ provisioning, projectId, objectId } = {}) {
+  if (!isPlmLockTargetObjectId(objectId)) {
+    throw new StockPreparationProjectTargetError(500, 'STOCK_PREPARATION_PROJECT_TARGET_PLM_LOCK_OBJECT_REFUSED', 'only a project\'s registered stock-preparation sheet carries the PLM column lock', { objectIdShape: 'not_project_sheet' })
+  }
+  if (!provisioning || typeof provisioning.patchObjectFieldProperty !== 'function') {
+    throw new StockPreparationProjectTargetError(503, 'STOCK_PREPARATION_PROJECT_TARGET_PROVISIONING_UNAVAILABLE', 'marking the PLM columns needs multitable.provisioning.patchObjectFieldProperty', { requiredMethods: ['patchObjectFieldProperty'] })
+  }
+  const readBeforeWrite = typeof provisioning.getObjectField === 'function'
+  const markedFieldIds = []
+  let alreadyMarked = 0
+  let missing = 0
+  for (const fieldId of PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS) {
+    try {
+      if (readBeforeWrite) {
+        const current = await provisioning.getObjectField({ projectId, objectId, fieldId })
+        if (!current) { missing += 1; continue }
+        if (hasPlmSystemLock(current.property)) { alreadyMarked += 1; continue }
+      }
+      await provisioning.patchObjectFieldProperty({
+        projectId,
+        objectId,
+        fieldId,
+        propertyPatch: { [HUMAN_WRITE_LOCK_PROPERTY_KEY]: HUMAN_WRITE_LOCK_PLM_SYSTEM },
+      })
+      markedFieldIds.push(fieldId)
+    } catch (error) {
+      const wrapped = new StockPreparationProjectTargetError(
+        error && Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500,
+        'STOCK_PREPARATION_PROJECT_TARGET_PLM_LOCK_FAILED',
+        'the project sheet\'s PLM columns could not all be marked read-only; the same request can be retried',
+        { objectId, fieldId },
+      )
+      wrapped.cause = error
+      throw wrapped
+    }
+  }
+  return {
+    fieldCount: PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS.length,
+    marked: markedFieldIds.length,
+    alreadyMarked,
+    missing,
+    readBeforeWrite,
+    markedFieldIds,
+  }
+}
+
+/**
+ * R-71 ⑦.4 PR-3: THE FROZEN TEMPLATE'S MISSING COLUMNS on ONE registered project sheet — the repair leg of
+ * `POST …/options/sync` with `projectNo` calls this with the REGISTRY ROW's objectId and sheetId, before the
+ * option sync and the PLM column lock, inside the same registry-row lock.
+ *
+ * `add: false` (the default) READS ONLY and reports `{ missingFieldIds, alreadyPresent, refusedFieldIds }`;
+ * `add: true` is the field-creating write (additive, atomic, frozen template only — see
+ * `reconcileFrozenTemplateColumnsOnObject`). Y7 review MEDIUM-1: this wrapper — and only this one — asks the
+ * helper to INSERT every missing `plm_system` column already carrying `humanWriteLock: 'plm_system'`, so the
+ * lock lands in the same statement that creates the column; the later `markProjectSheetPlmSystemColumns` then
+ * finds it already marked (read-before-write) and does not patch it again. The same project-sheet namespace guard as the PLM lock refuses
+ * the overview, the deployment's env object and anything outside the stock-prep sandbox namespace BEFORE
+ * any IO. A host failure that is not already a typed provisioning refusal is ONE typed code,
+ * `STOCK_PREPARATION_PROJECT_TARGET_COLUMNS_REPAIR_FAILED`, naming the object only.
+ */
+async function reconcileProjectSheetTemplateColumns({ provisioning, projectId, objectId, sheetId, add = false } = {}) {
+  if (!isPlmLockTargetObjectId(objectId)) {
+    throw new StockPreparationProjectTargetError(500, 'STOCK_PREPARATION_PROJECT_TARGET_COLUMNS_OBJECT_REFUSED', 'only a project\'s registered stock-preparation sheet can be given the template\'s missing columns here', { objectIdShape: 'not_project_sheet' })
+  }
+  try {
+    return await reconcileFrozenTemplateColumnsOnObject({ provisioning, projectId, objectId, expectedSheetId: sheetId, apply: add === true, lockPlmSystemColumns: true })
+  } catch (error) {
+    if (error instanceof StockPreparationTargetProvisioningError) throw error
+    const wrapped = new StockPreparationProjectTargetError(
+      error && Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500,
+      'STOCK_PREPARATION_PROJECT_TARGET_COLUMNS_REPAIR_FAILED',
+      'the project sheet\'s missing template columns could not be checked or added; nothing was kept, the same request can be retried',
+      { objectId },
+    )
+    wrapped.cause = error
+    throw wrapped
+  }
+}
+
+/**
+ * G1 field defect (R67): the contract option sets onto ONE project sheet — the create path above and
+ * the registry-resolved repair route. `objectId` is the caller's server-held handle (the derived id it
+ * just ensured, or the registry row's). Returns a values-free summary (`synced` = contract fields
+ * written, `skipped` = contract fields with no server-held set, `fieldIds`, `optionCount`) plus the
+ * kernel's own evidence; any failure is ONE typed code carrying the option-sync code, never a value.
+ */
+async function syncProjectSheetContractOptions({ provisioning, projectId, objectId } = {}) {
+  let result
+  try {
+    result = await syncStockPreparationContractOptionsForObject({ provisioning, projectId, objectId })
+  } catch (error) {
+    const status = error && Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500
+    const code = error && typeof error.code === 'string' && PROJECT_SHEET_PACK_INSTALL_CODE_PATTERN.test(error.code) ? error.code : 'OPTION_SYNC_FAILED'
+    const wrapped = new StockPreparationProjectTargetError(
+      status,
+      'STOCK_PREPARATION_PROJECT_TARGET_OPTIONS_SYNC_FAILED',
+      'the project sheet\'s contract option sets could not be written; the same request can be retried',
+      { objectId, optionSyncCode: code },
+    )
+    wrapped.cause = error
+    throw wrapped
+  }
+  const fields = result.evidence && Array.isArray(result.evidence.fields) ? result.evidence.fields : []
+  const skipped = result.evidence && Array.isArray(result.evidence.skipped) ? result.evidence.skipped : []
+  return {
+    synced: fields.length,
+    skipped: skipped.length,
+    fieldIds: fields.map((entry) => entry.field),
+    optionCount: fields.reduce((total, entry) => total + (Number.isInteger(entry.optionCount) ? entry.optionCount : 0), 0),
+    evidence: result.evidence,
   }
 }
 
@@ -605,6 +819,15 @@ module.exports = {
   buildProjectTargetBinding,
   resolveProjectTargetForAction,
   provisionProjectSheet,
+  syncProjectSheetContractOptions,
+  reconcileProjectSheetTemplateColumns,
+  markProjectSheetPlmSystemColumns,
+  readProjectSheetPlmSystemColumnLock,
+  // 批次标识 BI-2 (R-65): the install route refuses any object but a project sheet before any IO (the same predicate).
+  isPlmLockTargetObjectId,
+  PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS,
+  HUMAN_WRITE_LOCK_PROPERTY_KEY,
+  HUMAN_WRITE_LOCK_PLM_SYSTEM,
   grantProjectSheetRoles,
   PROJECT_SHEET_TENANT_CLAIM_REQUIRED_CODE,
   planProjectSheetCustomerPacks,

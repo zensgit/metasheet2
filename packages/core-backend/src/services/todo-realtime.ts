@@ -3,15 +3,8 @@
  * ("复用按用户 room,发 todo:counts-updated") and its §3 hard constraint ("只准一份" pending
  * predicate — the center "不得自己拼第二份 pending 谓词").
  *
- * B-1's own fix-round (`impl-gate-B-slice1-round2-20260918.md`'s P1-1 finding) REMOVED an earlier
- * version of this exact broadcast because that version wired `todo:counts-updated` onto
- * `approval-realtime.ts`'s `computeApprovalPendingCounts` — a pre-existing, KNOWN-DIVERGENT second
- * copy of the pending predicate (it hand-copies the three-arm assignee match but OMITS the
- * handler-node exclusion `approval-pending-query.ts` carries; see that module's own docblock for the
- * confirmed divergence). This module does not repeat that mistake: it calls
- * `pendingSourceRegistry.countPendingForUser` — the EXACT SAME registry method `GET /api/todo/count`
- * calls (`routes/todo.ts`) — so the realtime push and the REST endpoint can never read two different
- * queries. Nothing in this file re-derives a WHERE clause, a role set, or a permission set.
+ * This publisher uses the same registry as GET /api/todo/count. The approval publisher
+ * also uses the shared pending predicate, with an additional unread count per source.
  *
  * Known, PRE-EXISTING input gap this module inherits rather than introduces: the trigger call site
  * (`routes/approvals.ts`'s `publishApprovalCountsForUsers`, shared by every approval action handler)
@@ -29,7 +22,12 @@
 import type { Injector } from '@wendellhu/redi'
 import { ICollabService, type ICollabService as CollabServicePort, type ILogger } from '../di/identifiers'
 import { buildAuthenticatedUserRoom } from './CollabService'
-import { pendingSourceRegistry, type PendingCountResult, type PendingViewer } from './pending-source-registry'
+import {
+  pendingSourceRegistry,
+  type PendingCountResult,
+  type PendingSourceQueryOptions,
+  type PendingViewer,
+} from './pending-source-registry'
 
 export interface TodoCountsUpdatedPayload extends PendingCountResult {
   reason: string
@@ -39,10 +37,13 @@ export interface TodoCountsUpdatedPayload extends PendingCountResult {
 /** Injectable so tests can assert this module calls it with a `PendingViewer` and does no querying
  *  of its own — mirrors `approval-realtime.ts`'s injectable `ApprovalCountQuery` pattern. Defaults to
  *  the process-wide `pendingSourceRegistry` singleton (the same one `routes/todo.ts` reads). */
-export type TodoCountFetcher = (viewer: PendingViewer) => Promise<PendingCountResult>
+export type TodoCountFetcher = (
+  viewer: PendingViewer,
+  options?: PendingSourceQueryOptions,
+) => Promise<PendingCountResult>
 
-const defaultCountPendingForUser: TodoCountFetcher = (viewer) =>
-  pendingSourceRegistry.countPendingForUser(viewer)
+const defaultCountPendingForUser: TodoCountFetcher = (viewer, options) =>
+  options ? pendingSourceRegistry.countPendingForUser(viewer, options) : pendingSourceRegistry.countPendingForUser(viewer)
 
 export async function publishTodoCountsUpdate(input: {
   injector?: Injector
@@ -52,6 +53,9 @@ export async function publishTodoCountsUpdate(input: {
   roles?: string[]
   permissions?: string[]
   reason: string
+  /** Limits the push to these sources. A push has no request, so it has no organization and often no
+   *  permissions: a caller names the sources its event belongs to. */
+  sources?: readonly string[]
   countPendingForUser?: TodoCountFetcher
 }): Promise<void> {
   try {
@@ -63,7 +67,9 @@ export async function publishTodoCountsUpdate(input: {
       roles: input.roles ?? [],
       permissions: input.permissions ?? [],
     }
-    const { count, sources } = await countPendingForUser(viewer)
+    const { count, sources } = input.sources
+      ? await countPendingForUser(viewer, { sources: input.sources })
+      : await countPendingForUser(viewer)
     const payload: TodoCountsUpdatedPayload = {
       count,
       sources,

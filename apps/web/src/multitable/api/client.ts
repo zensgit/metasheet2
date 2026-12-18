@@ -1,3 +1,5 @@
+import type { AssistantPurchaseFollowUpSource, AssistantTableInput } from './businessAssistantDrafts'
+import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
  * Uses apiFetch from project utils; accepts optional fetchFn for tests.
@@ -5,6 +7,7 @@
 import { requireRecoveryArchiveCaptureStatus, requireRecoveryArchiveRequestId,
   type RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 import { setBusinessTimezone } from '../utils/business-timezone'
+import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate } from './stock-prep-row-handoffs'
 export type { RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 
 import type {
@@ -39,6 +42,9 @@ import type {
   PersonalViewConfigResponse,
   DeletePersonalViewConfigResponse,
   CreateRecordInput,
+  PatchManualRowFieldsInput,
+  MetaManualRowParentOptionsPage,
+  MetaManualParentRef,
   PatchRecordsInput,
   FormSubmitInput,
   MultitableComment,
@@ -52,6 +58,7 @@ import type {
   MetaCommentMentionSuggestion,
   MetaSheetPermissionAccessLevel,
   MetaSheetPermissionCandidate,
+  DingTalkPersonRecipientStatus,
   MetaSheetPermissionEntry,
   MetaFieldPermissionEntry,
   MetaViewPermissionEntry,
@@ -95,11 +102,15 @@ import type {
   MetaApprovalTemplateDetail,
   MetaApprovalFormField,
   MetaApprovalFormOption,
+  MetaApprovalFormVisibilityOperator,
+  MetaApprovalFormVisibilityRule,
   MetaRecordApprovalListPage,
   MetaRecordApprovalSubmission,
   MetaRecordApprovalDrift,
 } from '../types'
-import { apiFetch } from '../../utils/api'
+import { apiFetch, type ApiFetchOptions } from '../../utils/api'
+import { readAuthSessionSignature } from '../../composables/authPrincipal'
+import { notifyMultitableBeforeSend } from './beforeSend'
 import { apiCodeOwnedErrorMessage, apiDefaultErrorMessage, apiFieldValidationFallback } from '../utils/meta-api-error-labels'
 import type { ConditionalRuleDTO } from '../utils/conditional-rule-ops'
 // S3a (comments shared FE kit extraction): the comment normalizer family moved verbatim to
@@ -126,6 +137,19 @@ export {
   normalizeMultitableCommentFieldId,
   normalizeMultitableCommentMentions,
   normalizeMultitableCommentReactions,
+}
+
+export interface StockPrepDemandDate {
+  recordId: string
+  effectiveDemandDate: string | null
+  status: 'manual' | 'calculated' | 'needs_review'
+  valid: boolean
+}
+
+export interface StockPrepDemandDateResult {
+  available: boolean
+  manualDateFieldId: string | null
+  dates: StockPrepDemandDate[]
 }
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
@@ -640,8 +664,43 @@ function normalizeApprovalFormOptions(value: unknown): MetaApprovalFormOption[] 
   return options.length > 0 ? options : undefined
 }
 
+// The same five operators the server's stored-schema read accepts (ApprovalProductService
+// isVisibilityOperator / types/approval-product.ts FormFieldVisibilityOperator).
+const APPROVAL_VISIBILITY_OPERATORS: ReadonlySet<string> = new Set(['eq', 'neq', 'in', 'isEmpty', 'notEmpty'])
+
+// Carried VERBATIM: `value`/`values` are NOT coerced (a legacy string '5' on a number field stays the
+// string '5') — the dialog must evaluate exactly what the server evaluates. A shape the server would
+// never serve (its stored-schema read validates every rule) is dropped, which degrades to the
+// pre-existing "always shown" behaviour rather than inventing a rule.
+function normalizeApprovalFormVisibilityRule(value: unknown): MetaApprovalFormVisibilityRule | undefined {
+  if (!isPlainObject(value)) return undefined
+  const fieldId = typeof value.fieldId === 'string' ? value.fieldId.trim() : ''
+  const operator = typeof value.operator === 'string' ? value.operator : ''
+  if (!fieldId || !APPROVAL_VISIBILITY_OPERATORS.has(operator)) return undefined
+  return {
+    fieldId,
+    operator: operator as MetaApprovalFormVisibilityOperator,
+    ...(value.value !== undefined ? { value: value.value } : {}),
+    ...(Array.isArray(value.values) ? { values: [...value.values] } : {}),
+  }
+}
+
+// Mirror of the server's collectRuntimeGraphRequesterChoiceSources (ApprovalProductService): only
+// `approval` and `handler` nodes, only `config.assigneeSources[].kind === 'requester_choice'`. Boolean
+// only — the graph itself is not carried.
+function approvalGraphRequiresRequesterChoice(graph: unknown): boolean {
+  if (!isPlainObject(graph) || !Array.isArray(graph.nodes)) return false
+  return graph.nodes.some((node: unknown) => {
+    if (!isPlainObject(node) || (node.type !== 'approval' && node.type !== 'handler')) return false
+    const config = isPlainObject(node.config) ? node.config : undefined
+    const sources = config && Array.isArray(config.assigneeSources) ? config.assigneeSources : []
+    return sources.some((source: unknown) => isPlainObject(source) && source.kind === 'requester_choice')
+  })
+}
+
 // VALUES-FREE on purpose: `defaultValue` is deliberately NOT carried over — the submit dialog starts
-// empty and the actor types what they mean to submit.
+// empty and the actor types what they mean to submit. `visibilityRule` IS carried: it is schema
+// (template-authored constants), and the dialog needs it to hide exactly what the server prunes.
 function normalizeApprovalFormField(value: unknown): MetaApprovalFormField | null {
   if (!isPlainObject(value)) return null
   const id = optionalStringValue(value.id) ?? optionalStringValue(value.fieldId)
@@ -650,6 +709,7 @@ function normalizeApprovalFormField(value: unknown): MetaApprovalFormField | nul
   const label = optionalStringValue(value.label) ?? optionalStringValue(value.name) ?? id
   const placeholder = optionalStringValue(value.placeholder)
   const options = normalizeApprovalFormOptions(value.options)
+  const visibilityRule = normalizeApprovalFormVisibilityRule(value.visibilityRule)
   return {
     id,
     type,
@@ -657,6 +717,7 @@ function normalizeApprovalFormField(value: unknown): MetaApprovalFormField | nul
     ...(value.required === true ? { required: true } : {}),
     ...(placeholder ? { placeholder } : {}),
     ...(options ? { options } : {}),
+    ...(visibilityRule ? { visibilityRule } : {}),
   }
 }
 
@@ -687,15 +748,22 @@ function normalizeApprovalTemplateDetail(body: unknown, fallbackId: string): Met
   // unfixable 400. Fixing the read itself is a backend change, out of this surface's reach.
   const activeVersionId = optionalStringValue(record.activeVersionId) ?? optionalStringValue(record.active_version_id)
   const latestVersionId = optionalStringValue(record.latestVersionId) ?? optionalStringValue(record.latest_version_id)
+  const graph = isPlainObject(record.approvalGraph)
+    ? record.approvalGraph
+    : activeVersion && isPlainObject(activeVersion.approvalGraph)
+      ? activeVersion.approvalGraph
+      : undefined
   return {
     id: optionalStringValue(record.id) ?? fallbackId,
     ...(name ? { name } : {}),
     ...(status ? { status } : {}),
     ...(activeVersionId ? { activeVersionId } : {}),
     ...(latestVersionId ? { latestVersionId } : {}),
+    ...(optionalStringValue(record.servedVersionId) ? { servedVersionId: optionalStringValue(record.servedVersionId) } : {}),
     formFields: rawFields
       .map((entry: unknown) => normalizeApprovalFormField(entry))
       .filter((entry): entry is MetaApprovalFormField => entry !== null),
+    ...(approvalGraphRequiresRequesterChoice(graph) ? { servedGraphRequiresRequesterChoice: true as const } : {}),
   }
 }
 
@@ -746,6 +814,96 @@ function normalizeRecordApprovalSubmission(value: unknown): MetaRecordApprovalSu
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * One task dispatched from a record, as the record's 关联任务 panel lists it
+ * (`GET /api/multitable/sheets/:sheetId/records/:recordId/tasks`): ids, the title, the status and the
+ * dates. `isMine` is whether the viewer created it. No person and no record value.
+ */
+/** C1/S2 synthetic integration preview: fixed catalog ids only (no rows, no connection, no URL). */
+export interface AutomationIntegrationPreviewCatalog {
+  planId: string
+  operation: { id: string; version: number }
+  consumer: string
+  fixtureIds: string[]
+  mappingPresetIds: string[]
+  budget: { maxPages: number; maxRows: number; maxBytes: number; maxInFlight: number; deadlineMs: number }
+}
+
+export interface AutomationIntegrationPreviewRequest {
+  planId: string
+  fixtureId: string
+  mappingPresetId: string
+}
+
+export interface AutomationIntegrationPreviewRow {
+  index: number
+  status: string
+  businessKeyDigest: string
+  payloadDigest: string
+  fields: Record<string, string | number | boolean | null>
+}
+
+/** Synthetic preview result. It is never a send/apply authority: the four flags are always false. */
+export interface AutomationIntegrationPreviewResult {
+  ok: true
+  synthetic: true
+  summary: {
+    outcome: string
+    fixtureId: string
+    mappingPresetId: string
+    counts: { pages: number; rows: number; bytes: number }
+    durationMs: number
+    steps: Array<{ stepId: string; type: string; status: string; durationMs: number }>
+  }
+  preview: {
+    intent: string
+    rowCount: number
+    planDigest: string
+    keyDefinitionDigest: string
+    locatorDigest: string
+    rows: AutomationIntegrationPreviewRow[]
+  }
+  canSend: false
+  canApply: false
+  tokenIssued: false
+  externalWriteAttempted: false
+}
+
+export interface MetaRecordTaskItem {
+  id: string
+  title: string
+  status: string
+  completionMode: string | null
+  dueAt: string | null
+  dueDate: string | null
+  createdAt: string | null
+  isMine: boolean
+}
+
+/** One page of a record's tasks. `hasMore` is the server's own flag; `degraded` means the server
+ *  could not tell the session's org and answered no rows. */
+export interface MetaRecordTaskListPage {
+  items: MetaRecordTaskItem[]
+  hasMore: boolean
+  degraded: boolean
+}
+
+function normalizeRecordTaskItem(value: unknown): MetaRecordTaskItem | null {
+  if (!isPlainObject(value)) return null
+  const id = optionalStringValue(value.id)
+  if (!id) return null
+  return {
+    id,
+    title: typeof value.title === 'string' ? value.title : '',
+    status: typeof value.status === 'string' ? value.status : '',
+    completionMode: optionalStringValue(value.completionMode) ?? null,
+    dueAt: optionalStringValue(value.dueAt) ?? null,
+    dueDate: optionalStringValue(value.dueDate) ?? null,
+    createdAt: optionalStringValue(value.createdAt) ?? null,
+    isMine: value.isMine === true,
+  }
 }
 
 function stringValue(value: unknown, fallback = ''): string {
@@ -1262,7 +1420,11 @@ function normalizeRecordSubscriptionNotification(
   // record-less trigger (approval.completed / approval.task_created / schedule / webhook) persists a
   // row with recordId '' — the server's unread-count already counts it, so dropping it here made the
   // bell badge say "1" while the panel said "暂无通知" (#5745 §5.4).
-  if (!id || !sheetId || !userId || !eventType) return null
+  // sheetId follows the same rule: sheet-scoped writers (automations, buttons, submit receipts) always
+  // carry one, but an approval 催办 in-app notification has no sheet and no record (both ''). The
+  // unread-count does not filter by sheet, so dropping it here would bring the same badge/list mismatch back.
+  if (!id || !userId || !eventType) return null
+  if (!sheetId && eventType !== 'notification.sent') return null
   if (!recordId && eventType !== 'notification.sent') return null
   return {
     id,
@@ -2128,6 +2290,30 @@ export interface AiBulkJobCancelData {
 }
 
 /** A11: GET /api/multitable/ai/availability — one bit, nothing else. */
+export interface BusinessAssistantCapabilities {
+  enabled: boolean
+  canManage: boolean
+  mode: 'inherit' | 'disabled'
+  purchaseQuery?: boolean
+}
+
+export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'intent'> & {
+  intent: AssistantPurchaseFollowUpSource['intent'] | 'all_purchases'
+  fieldId: string
+  projectFieldId: string
+  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string }
+}
+
+export interface BusinessAssistantAiFieldsExplanation {
+  fields: Array<{ id: string; name: string; task: 'summarize' | 'classify' | 'extract' | 'translate'; targetType: string; editable: boolean }>
+  modelAvailable: boolean
+}
+
+export interface BusinessAssistantInterpretation {
+  intent: 'view_count' | 'blank_table' | 'clarify'
+  available: boolean
+}
+
 export interface AiAvailability {
   available: boolean
 }
@@ -2172,7 +2358,11 @@ function configRestoreConfirmForPreview(preview: ConfigRestorePreview): ConfigRe
 // removeReaction below already have this exact shape — `implements` only adds a compile-time
 // check, no runtime change).
 export class MultitableApiClient implements CommentsApiClient {
+  /** Every request goes through here: it tells the before-send listeners (api/beforeSend.ts), then
+   *  calls `rawFetch`. */
   private fetch: FetchFn
+  /** The transport itself (`apiFetch`, or a test's stub). Called only by `fetch` and `fetchPublic`. */
+  private readonly rawFetch: FetchFn
   private readonly isZhOption?: ApiErrorLocaleOption
   private readonly configRestoreConfirmByToken = new Map<string, ConfigRestoreExecuteConfirm>()
   // Catalog caches: the bases/templates lists are small and change rarely, but
@@ -2198,8 +2388,19 @@ export class MultitableApiClient implements CommentsApiClient {
   private readonly installTemplateInflight = new Map<string, Promise<InstallTemplateResult>>()
 
   constructor(opts?: { fetchFn?: FetchFn; isZh?: ApiErrorLocaleOption }) {
-    this.fetch = opts?.fetchFn ?? defaultFetchFn()
+    this.rawFetch = opts?.fetchFn ?? defaultFetchFn()
+    // Arguments are passed on exactly as given (a call with no init stays a call with no init).
+    this.fetch = (...args: Parameters<FetchFn>) => {
+      notifyMultitableBeforeSend()
+      return this.rawFetch(...args)
+    }
     this.isZhOption = opts?.isZh
+  }
+
+  /** The public-form path: `apiFetch` without the sign-in redirect, told to the listeners as well. */
+  private fetchPublic(path: string, init: RequestInit = {}): Promise<Response> {
+    notifyMultitableBeforeSend()
+    return apiFetch(path, { ...init, suppressUnauthorizedRedirect: true })
   }
 
   private resolveIsZh(): boolean {
@@ -2227,6 +2428,10 @@ export class MultitableApiClient implements CommentsApiClient {
     this.templatesCacheCustomUnavailable = false
     this.templatesGeneration++
     this.templatesInflight = null
+  }
+
+  async listBasesWithCounts(): Promise<{ bases: MetaBase[] }> {
+    return this.parseJson(await this.fetch('/api/multitable/bases?includeRecordCounts=true'))
   }
 
   async listBases(opts?: { force?: boolean }): Promise<{ bases: MetaBase[] }> {
@@ -2365,10 +2570,11 @@ export class MultitableApiClient implements CommentsApiClient {
   }
 
   /**
-   * 记录级送审 (design 5.2): ONE approval template plus its active version's form fields, for the
-   * generic record-drawer submit form. Same route the approval centre's own `getTemplate` uses
-   * (`approvals:read` guarded) — but normalized HERE, values-free, rather than importing anything from
-   * `src/approvals/**` (separate window; the multitable surface must not depend on its DTO churn).
+   * 记录级送审 (design 5.2): ONE approval template plus the served (latest) version's form fields,
+   * their 显示条件, and a values-free requester-choice flag, for the generic record-drawer submit form.
+   * Same route the approval centre's own `getTemplate` uses (`approvals:read` guarded) — but normalized
+   * HERE, values-free (the approval centre's DTO is not reused; the multitable surface must not depend
+   * on its DTO churn).
    * A template with no readable form schema normalizes to an EMPTY field list (the dialog then has
    * nothing required to enforce and submits `{}`), never a throw.
    */
@@ -2389,6 +2595,73 @@ export class MultitableApiClient implements CommentsApiClient {
    * dialog's whole job in that case is to point at the existing instance. Every other non-2xx keeps
    * the shared MultitableApiError shape (`.status`/`.code`) parseJson throws.
    */
+  async previewBatchPush(sheetId: string, body: { operationId: string; recordIds: string[]; groupFieldIds: string[] }): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-pushes/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
+  }
+
+  async listBatchPushes(sheetId: string): Promise<import('./batch-push').BatchPushSummary[]> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-pushes`))
+  }
+
+  async listBatchPushPage(sheetId: string, cursor?: string): Promise<import('./batch-push').BatchPushPage> {
+    const params = new URLSearchParams({ limit: '20' })
+    if (cursor) params.set('cursor', cursor)
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-pushes?${params}`))
+  }
+
+  async getBatchPush(pushId: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}`))
+  }
+
+  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }))
+  }
+
+  async refreshBatchPushGroup(pushId: string, groupId: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }))
+  }
+
+  async getBatchPushContext(instanceId: string): Promise<import('./batch-push').BatchPushContext | null> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-push-context/${encodeURIComponent(instanceId)}`))
+  }
+
+  async getBatchResultConfig(sheetId: string): Promise<import('./batch-push').BatchResultConfig> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-result-config`))
+  }
+
+  async saveBatchResultConfig(sheetId: string, body: { version: number; fields: Array<{ id: string; required: boolean }>; workflow?: Pick<import('./batch-push').BatchWorkflowConfig, 'templateId' | 'groupFieldIds' | 'ownerFieldId'>; handlerResults?: { definitionId: string; byNode: Record<string, Array<{ id: string; required: boolean }>> } | null; definitionId?: string | null }): Promise<import('./batch-push').BatchResultConfig> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-result-config`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
+  }
+
+  async getBatchWorkflowSettings(sheetId: string): Promise<import('./batch-push').BatchWorkflowConfig> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-push-settings`))
+  }
+
+  async getBatchWorkflowTemplate(sheetId: string, templateId: string): Promise<{ supportsOwners: boolean; definitionId: string; template: { name?: string; approvalGraph: { nodes: Array<{ key: string; name: string; type: string; config?: import('../../types/approval').ApprovalNodeConfig }> } } }> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-template/${encodeURIComponent(templateId)}`))
+  }
+
+  async previewBatchRoute(pushId: string, groupIds: string[], request: import('./batch-push').BatchPushRequest): Promise<Array<{ groupId: string; position: number; preview: import('../../approvals/api').ApprovalRoutePreview }>> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/route-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, groupIds }) }))
+  }
+
+  async getBatchWorkflowForm(sheetId: string, templateId: string): Promise<{ definitionId: string; template: MetaApprovalTemplateDetail; independentNodeKeys?: string[] }> {
+    const body = await this.getBatchWorkflowTemplate(sheetId, templateId)
+    const nodes = body.template?.approvalGraph?.nodes
+    const independentNodeKeys = Array.isArray(nodes) ? nodes
+      .filter(({ type, config }) => type === 'handler' && config && 'handlerWorkMode' in config && config.handlerWorkMode === 'independent')
+      .map(node => node.key) : []
+    return { definitionId: body.definitionId, template: normalizeApprovalTemplateDetail(body.template, templateId), independentNodeKeys }
+  }
+
+  async dryRunBatchWorkflow(sheetId: string, request: import('./batch-push').BatchWorkflowDryRunRequest): Promise<import('./batch-push').BatchWorkflowDryRun> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-dry-run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) }))
+  }
+
+  async saveBatchResults(instanceId: string, body: import('./batch-push').BatchResultSave): Promise<import('./batch-push').BatchResultOutcome> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-push-context/${encodeURIComponent(instanceId)}/results`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
+  }
+
   async submitRecordApproval(
     sheetId: string,
     recordId: string,
@@ -2476,6 +2749,46 @@ export class MultitableApiClient implements CommentsApiClient {
     // Strictly boolean-true: a string 'false' / a count / a missing field all mean "do not claim more".
     const hasMore = isPlainObject(body) && (body.hasMore === true || body.has_more === true)
     return { submissions, hasMore }
+  }
+
+  /**
+   * The tasks dispatched from this record that the viewer can open (package 2, the 关联任务 panel).
+   * The server answers only those, and never a count of the others. `limit` is the page size the
+   * panel asks for (the server clamps it to 1..100). With `dispatchKey` (the 派发任务 dialog resolving
+   * an attempt that got no readable answer) the server answers only the caller's own live task made
+   * from this record under that key: zero or one row. A 2xx whose body is not an object with an
+   * `items` list (a proxy's page, say) throws, like a refusal: it says nothing about the record's tasks,
+   * so it is not read as an empty list.
+   */
+  async listRecordTasks(
+    sheetId: string,
+    recordId: string,
+    options: { limit?: number; dispatchKey?: string } = {},
+  ): Promise<MetaRecordTaskListPage> {
+    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0
+      ? Math.trunc(options.limit)
+      : undefined
+    const dispatchKey = typeof options.dispatchKey === 'string' && options.dispatchKey !== '' ? options.dispatchKey : undefined
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/records/${encodeURIComponent(recordId)}/tasks${qs({ limit, dispatchKey })}`,
+    )
+    const raw = await this.parseJson<unknown>(res)
+    const body = isPlainObject(raw) && Array.isArray(raw.items) ? raw : null
+    if (body === null) {
+      const error = new Error('The record\'s tasks could not be read.') as Error & { status?: number }
+      error.name = 'MultitableApiError'
+      error.status = res.status
+      throw error
+    }
+    const items = (body.items as unknown[])
+      .map((row: unknown) => normalizeRecordTaskItem(row))
+      .filter((row): row is MetaRecordTaskItem => row !== null)
+    return {
+      items,
+      // Strictly boolean-true, as for the approvals list: anything else claims no more rows.
+      hasMore: body.hasMore === true,
+      degraded: body.degraded === true,
+    }
   }
 
   /**
@@ -2996,19 +3309,116 @@ export class MultitableApiClient implements CommentsApiClient {
     offset?: number
     includeLinkSummaries?: boolean
     search?: string
+    /** 备料 「查看子件」 / 「查看所有使用位置」: the grid's transient viewer filter (JSON), ANDed server-side for this read only. */
+    viewerFilter?: string
+    manualRowsOnly?: true
   }): Promise<MetaViewData> {
     const res = await this.fetch(`/api/multitable/view${qs(params as Record<string, string | number | boolean | undefined>)}`)
+    return this.parseJson(res)
+  }
+
+  private async fetchAssistant(path: string, init: RequestInit = {}): Promise<Response> {
+    const session = readAuthSessionSignature()
+    const assertSession = () => {
+      if (session === 'invalid' || readAuthSessionSignature() !== session) throw new Error('Assistant session changed')
+    }
+    const options: ApiFetchOptions = { ...init, cache: 'no-store', suppressUnauthorizedRedirect: true, assertSession }
+    const response = await this.fetch(path, options)
+    assertSession()
+    return response
+  }
+
+  async readBomOccurrence(reviewKey: string): Promise<{ projectNo: string; sheetId: string; viewId: string; recordId: string; code: string }> {
+    const response = await this.fetchAssistant('/api/multitable/view' + qs({ assistant: 'true', assistantDetail: 'bomOccurrence', reviewKey }))
+    return this.parseJson(response)
+  }
+
+  async loadAssistantView(params: {
+    assistantDetail?: 'bomReviewFields' | 'bomReviewRows'
+    sheetId: string
+    viewId: string
+    search?: string
+    viewerFilter?: string
+    limit?: number
+    offset?: number
+  }): Promise<MetaViewData> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ ...params, assistant: 'true' })}`)
+    return this.parseJson(res)
+  }
+
+  async queryAssistantPurchases(request: AssistantPurchaseQuery): Promise<unknown> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/purchase-query', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    })
+    return this.parseJson(res)
+  }
+
+  async businessAssistantCapabilities(sheetId: string): Promise<BusinessAssistantCapabilities> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant`)
+    return this.parseJson(res)
+  }
+
+  async setBusinessAssistantPolicy(sheetId: string, mode: BusinessAssistantCapabilities['mode']): Promise<BusinessAssistantCapabilities> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }),
+    })
+    return this.parseJson(res)
+  }
+
+  async countAssistantView(params: { sheetId: string; viewId: string; search?: string; viewerFilter?: string }): Promise<{ count: number }> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ ...params, assistant: 'true', assistantDetail: 'count' })}`)
+    return this.parseJson(res)
+  }
+
+  async explainAssistantAiFields(sheetId: string, viewId: string): Promise<BusinessAssistantAiFieldsExplanation> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ sheetId, viewId, assistant: 'true', assistantDetail: 'aiFields' })}`)
+    return this.parseJson(res)
+  }
+
+  async assistantSummarySources(sheetId: string, viewId: string): Promise<{ fields: Array<{ id: string; name: string }>; modelAvailable: boolean }> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ sheetId, viewId, assistant: 'true', assistantDetail: 'summarySources' })}`)
+    return this.parseJson(res)
+  }
+
+  async createAssistantSummaryField(input: { sheetId: string; viewId: string; name: string; sourceFieldIds: string[]; requestId: string }): Promise<{ fieldId: string; name: string }> {
+    const { sheetId, name, ...assistantSummary } = input
+    const res = await this.fetchAssistant('/api/multitable/fields', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sheetId, name, assistantSummary }),
+    })
+    return this.parseJson(res)
+  }
+
+  async suggestAssistantTableStructure(sheetId: string, question: string): Promise<{
+    structure: Pick<AssistantTableInput, 'name' | 'fields' | 'kanbanField'> | null
+  }> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/table-structure`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
+    return this.parseJson(res)
+  }
+
+  async interpretBusinessAssistant(sheetId: string, question: string): Promise<BusinessAssistantInterpretation> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/interpret`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
+    return this.parseJson(res)
+  }
+
+  async interpretStockPreparationAssistant(sheetId: string, question: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
     return this.parseJson(res)
   }
 
   // Footer aggregation (#4-3b-1): server aggregates over the full filtered set. On 413 (too large)
   // parseJson throws a MultitableApiError with code 'AGGREGATE_TOO_LARGE' — caller handles, never
   // falls back to local aggregation.
-  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; statsFields?: string[] }): Promise<ViewAggregateResult> {
+  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; viewerFilter?: string; manualRowsOnly?: true; statsFields?: string[] }): Promise<ViewAggregateResult> {
     const { sheetId, statsFields, ...rest } = params
     // A5: request full-column numeric min/max/count for the given fields (conditional-formatting scale).
     // Joined CSV → the server omits `stats` entirely when this is absent (byte-identical footer shape).
-    const query = qs({ ...(rest as Record<string, string | undefined>), statsFields: statsFields && statsFields.length ? statsFields.join(',') : undefined })
+    const query = qs({ ...rest, statsFields: statsFields && statsFields.length ? statsFields.join(',') : undefined })
     const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/view-aggregate${query}`)
     return this.parseJson(res)
   }
@@ -3252,8 +3662,8 @@ export class MultitableApiClient implements CommentsApiClient {
   // --- Form context ---
   async loadFormContext(params: { sheetId?: string; viewId?: string; recordId?: string; publicToken?: string }): Promise<MetaFormContext> {
     const path = `/api/multitable/form-context${qs(params)}`
-    const res = params.publicToken && this.fetch === apiFetch
-      ? await apiFetch(path, { suppressUnauthorizedRedirect: true })
+    const res = params.publicToken && this.rawFetch === apiFetch
+      ? await this.fetchPublic(path)
       : await this.fetch(path)
     const context = await this.parseJson<MetaFormContext>(res)
     // The (public) form never loads /context — it learns the business timezone here.
@@ -3641,6 +4051,106 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async listStockPrepHandoffs(sheetId: string): Promise<HandoffList> {
+    return this.parseJson(await this.fetch(handoffPath(sheetId)))
+  }
+
+  async getStockPrepHandoff(sheetId: string, batchId: string): Promise<HandoffBatch> {
+    return this.parseJson(await this.fetch(handoffPath(sheetId, batchId)))
+  }
+
+  async createStockPrepHandoff(sheetId: string, operationId: string, recordIds: string[]): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId), { operationId, recordIds })
+  }
+
+  async updateStockPrepHandoffRow(sheetId: string, batchId: string, recordId: string, update: HandoffUpdate): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId, batchId) + '/rows/' + encodeURIComponent(recordId), update)
+  }
+
+  async completeStockPrepHandoff(sheetId: string, batchId: string, operationId: string, expectedVersion: number): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId, batchId) + '/complete', { operationId, expectedVersion })
+  }
+
+  async retryStockPrepFlow(sheetId: string, batchId: string, operationId: string, expectedVersion: number, phase: HandoffFlowPhase, expectedFlowId: string): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId, batchId) + '/retry-flow', {
+      operationId, expectedVersion, phase, expectedFlowId,
+    })
+  }
+
+  async getStockPrepFlowContext(instanceId: string, signal?: AbortSignal): Promise<HandoffFlowContext | null> {
+    const path = '/api/multitable/stock-prep-flow-context/' + encodeURIComponent(instanceId)
+    const context = await this.parseJson<HandoffFlowContext | { data: null }>(await this.fetch(path, { signal }))
+    return !context || 'data' in context ? null : context
+  }
+
+  private async postStockPrepHandoff(path: string, body: object): Promise<HandoffBatch> {
+    return this.parseJson(await this.fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }))
+  }
+
+  async getStockPrepDemandDates(sheetId: string, recordIds: string[], signal?: AbortSignal): Promise<StockPrepDemandDateResult> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/stock-prep-effective-demand-dates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordIds }),
+      signal,
+    })
+    return this.parseJson(res)
+  }
+
+  // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4; host routes of #6664, session requests only).
+  // 新增: `data` is { <physical field id>: value }; the server stamps 项目号, the row's own `manual:v1:` key and 有效.
+  async createManualRow(sheetId: string, data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<{ record: MetaRecord }> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data, parentRef }),
+    })
+    return this.parseJson(res)
+  }
+
+  // 复制为新行: a NEW manual row from the whitelisted columns of `recordId` (the server picks the columns).
+  async copyAsManualRow(recordId: string, params?: {
+    sheetId?: string
+    expectedParent?: { code: string; name: string | null }
+  }): Promise<{ record: MetaRecord }> {
+    const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent }),
+    })
+    return this.parseJson(res)
+  }
+
+  // 修改: the six fillable columns of one manual row; every other column keeps going through `patchRecords`.
+  async patchManualRowFields(recordId: string, input: PatchManualRowFieldsInput): Promise<PatchResult> {
+    const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-fields`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+    return this.parseJson(res)
+  }
+
+  // 人工补充行的父组件 (ADR §12.6, host slice P1; session requests only). The picker's candidates: parents already used on
+  // the sheet first, then any row's own 图号 + 名称; values exactly as stored. `q` ≤ 200 characters, `limit` ≤ 50.
+  async listManualRowParentOptions(sheetId: string, params?: { q?: string; limit?: number }): Promise<MetaManualRowParentOptionsPage> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/parent-options${qs({
+      q: params?.q,
+      limit: params?.limit,
+    })}`)
+    return this.parseJson(res)
+  }
+
+  // ADR §12.7 ①: how many OTHER manual rows name this manual row's own 图号 as their 父组件图号 (a number, never a row).
+  async countManualRowParentDependents(recordId: string): Promise<{ count: number }> {
+    const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-parent-dependents`)
+    return this.parseJson(res)
+  }
+
   /**
    * Restore a record to a prior revision (Layer 1). On failure the thrown
    * MultitableApiError carries `.code` — VERSION_CONFLICT (409) / VERSION_EXPIRED (410) /
@@ -3737,8 +4247,8 @@ export class MultitableApiClient implements CommentsApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     }
-    const res = input.publicToken && this.fetch === apiFetch
-      ? await apiFetch(path, { ...requestInit, suppressUnauthorizedRedirect: true })
+    const res = input.publicToken && this.rawFetch === apiFetch
+      ? await this.fetchPublic(path, requestInit)
       : await this.fetch(path, requestInit)
     return this.parseJson(res)
   }
@@ -3902,13 +4412,44 @@ export class MultitableApiClient implements CommentsApiClient {
   // --- Comments (uses /api/comments) ---
   async listComments(params: { containerId: string; targetId: string; targetFieldId?: string | null } | MetaCommentsScope): Promise<{ comments: MultitableComment[] }> {
     const normalized = normalizeCommentsParams(params)
-    const res = await this.fetch(`/api/comments${qs({
-      spreadsheetId: normalized.containerId,
-      rowId: normalized.targetId,
-      fieldId: normalized.targetFieldId ?? undefined,
-    })}`)
-    const data = await this.parseJson<{ comments?: RawComment[]; items?: RawComment[] }>(res)
-    return normalizeCommentsList(data)
+    const session = readAuthSessionSignature()
+    if (session === 'invalid') return { comments: [] }
+    const readPage = async (limit?: number, offset?: number) => {
+      const res = await this.fetch(`/api/comments${qs({
+        spreadsheetId: normalized.containerId,
+        rowId: normalized.targetId,
+        fieldId: normalized.targetFieldId ?? undefined,
+        limit,
+        offset,
+      })}`)
+      return this.parseJson<{ comments?: RawComment[]; items?: RawComment[]; total?: number; limit?: number; offset?: number }>(res)
+    }
+
+    let page = await readPage()
+    if (readAuthSessionSignature() !== session) return { comments: [] }
+    if (page?.total === undefined) return normalizeCommentsList(page)
+    const { total, limit = total } = page
+    if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(limit) || limit <= 0) return { comments: [] }
+
+    // A row denial returns a successful empty page. Never publish a partial thread from
+    // before that denial, or join a reply to a parent from a different session or scope.
+    const comments: MultitableComment[] = []
+    const ids = new Set<string>()
+    while (true) {
+      const offset = comments.length
+      const batch = normalizeCommentsList(page).comments
+      if (page?.total !== total || (page.limit ?? total) !== limit || (page.offset ?? 0) !== offset
+        || batch.length !== Math.min(limit, total - offset)) return { comments: [] }
+      for (const item of batch) {
+        if (!item.id || ids.has(item.id) || item.containerId !== normalized.containerId || item.targetId !== normalized.targetId
+          || (normalized.targetFieldId && item.targetFieldId !== normalized.targetFieldId)) return { comments: [] }
+        ids.add(item.id)
+        comments.push(item)
+      }
+      if (comments.length === total) return { comments }
+      page = await readPage(limit, comments.length)
+      if (readAuthSessionSignature() !== session) return { comments: [] }
+    }
   }
 
   async createComment(input: {
@@ -4245,6 +4786,38 @@ export class MultitableApiClient implements CommentsApiClient {
     return data.deliveries ?? []
   }
 
+  /**
+   * 客户反馈 2026-10-21 item 1: the rule editor's DingTalk person-recipient preflight. The server reads the
+   * sender's own query and answers booleans per id (at most 200 ids per request; callers chunk).
+   */
+  async getDingTalkPersonRecipientStatus(
+    sheetId: string,
+    userIds: string[],
+    options: { signal?: AbortSignal } = {},
+  ): Promise<DingTalkPersonRecipientStatus[]> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/dingtalk-person-recipient-status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userIds }),
+        // Review round 2: the editor abandons a hung lookup after a timeout.
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+    )
+    const data = await this.parseJson<{ items?: unknown }>(res)
+    const items = Array.isArray(data?.items) ? data.items : []
+    return items
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .filter((item) => typeof item.userId === 'string')
+      .map((item) => ({
+        userId: item.userId as string,
+        exists: item.exists === true,
+        active: item.active === true,
+        dingtalkLinked: item.dingtalkLinked === true,
+      }))
+  }
+
   // --- Automation V1: test / logs / stats ---
   async testAutomationRule(sheetId: string, ruleId: string): Promise<AutomationExecution> {
     const res = await this.fetch(
@@ -4252,6 +4825,39 @@ export class MultitableApiClient implements CommentsApiClient {
       { method: 'POST' },
     )
     return this.parseJson<AutomationExecution>(res)
+  }
+
+  // --- C1/S2 synthetic integration preview (default OFF; its own endpoint, never simulate/real_fire) ---
+
+  /** Values-free catalog of fixed ids. Rejects (404 INTEGRATION_PREVIEW_DISABLED) while the switch is off. */
+  async getAutomationIntegrationPreviewCatalog(sheetId: string): Promise<AutomationIntegrationPreviewCatalog> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/integration-preview/catalog`,
+      { cache: 'no-store' },
+    )
+    const data = await this.parseJson<{ catalog?: AutomationIntegrationPreviewCatalog }>(res)
+    if (!data?.catalog) throw new Error('INTEGRATION_PREVIEW_CATALOG_UNAVAILABLE')
+    return data.catalog
+  }
+
+  /** Manual synthetic preview. The body is exactly the three fixed ids; the result stays in caller memory. */
+  async previewAutomationIntegration(
+    sheetId: string,
+    ruleId: string,
+    request: AutomationIntegrationPreviewRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AutomationIntegrationPreviewResult> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/integration-preview`,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ planId: request.planId, fixtureId: request.fixtureId, mappingPresetId: request.mappingPresetId }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+    )
+    return this.parseJson<AutomationIntegrationPreviewResult>(res)
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {
@@ -4328,9 +4934,15 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson<AutomationRunView>(res)
   }
 
-  async getAutomationDingTalkPersonDeliveries(sheetId: string, ruleId: string, limit?: number): Promise<DingTalkPersonDelivery[]> {
+  async getAutomationDingTalkPersonDeliveries(
+    sheetId: string,
+    ruleId: string,
+    limit?: number,
+    options: { status?: 'success' | 'failed' | 'skipped' | 'outcome_unknown' } = {},
+  ): Promise<DingTalkPersonDelivery[]> {
+    // Review round 2: `status` is filtered on the SERVER (before its LIMIT), not only in the viewer.
     const res = await this.fetch(
-      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/dingtalk-person-deliveries${qs({ limit })}`,
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/dingtalk-person-deliveries${qs({ limit, status: options.status })}`,
     )
     const data = await this.parseJson<{ deliveries: DingTalkPersonDelivery[] }>(res)
     return Array.isArray(data?.deliveries) ? data.deliveries : []

@@ -1,3 +1,4 @@
+import { useFeatureFlags } from '../stores/featureFlags'
 import type { RouteRecordRaw } from 'vue-router'
 import { AppRouteNames, ROUTE_PATHS } from './types'
 import { ATTENDANCE_RECORDS_PATH, ATTENDANCE_RECORDS_REDIRECT_TARGET } from './attendanceRecordsRedirect'
@@ -172,6 +173,20 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Multitable', titleZh: '多维表', requiresAuth: true },
   },
   {
+    path: '/multitable/my-grades',
+    name: 'multitable-my-grades',
+    component: () => import('../views/ElearningGradebookSection.vue'),
+    props: route => ({ workspace: true, initialTableId: typeof route.query.tableId === 'string' ? route.query.tableId : undefined }),
+    meta: { title: 'My grade tables', titleZh: '我的成绩表', requiresAuth: true, requiredFeature: 'elearning', permissions: ['elearning:admin'] },
+  },
+  {
+    path: '/multitable/shared-grades',
+    name: 'multitable-shared-grades',
+    component: () => import('../views/ElearningSharedGradeTable.vue'),
+    props: route => ({ tableId: typeof route.query.tableId === 'string' ? route.query.tableId : '' }),
+    meta: { title: 'Shared grade table', titleZh: '协作成绩表', requiresAuth: true, requiredFeature: 'elearning' },
+  },
+  {
     path: ROUTE_PATHS.MULTITABLE_TEMPLATES,
     name: AppRouteNames.MULTITABLE_TEMPLATES,
     component: () => import('../views/MultitableTemplateCenterView.vue'),
@@ -258,16 +273,28 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'My Sessions', titleZh: '我的会话', requiresAuth: true }
   },
   {
+    path: '/settings/notifications',
+    name: 'notification-preferences',
+    component: () => import('../views/NotificationPreferencesView.vue'),
+    meta: { title: 'Notification Settings', titleZh: '通知设置', requiresAuth: true }
+  },
+  {
     path: '/admin/users',
     name: 'user-management',
     component: () => import('../views/UserManagementView.vue'),
-    meta: { title: 'User Management', requiresAuth: true, requiresAdmin: true }
+    meta: { title: 'Members and Authorization', titleZh: '成员与授权', requiresAuth: true, requiresAdmin: true }
+  },
+  {
+    path: '/admin/org-profile',
+    name: 'org-profile',
+    component: () => import('../views/OrgProfileView.vue'),
+    meta: { title: 'Enterprise Profile', titleZh: '企业信息', requiresAuth: true, requiresAdmin: true }
   },
   {
     path: '/admin/role-delegation',
     name: 'role-delegation',
     component: () => import('../views/RoleDelegationView.vue'),
-    meta: { title: 'Role Delegation', titleZh: '角色委派', requiresAuth: true }
+    meta: { title: 'Management Scope', titleZh: '管理范围', requiresAuth: true }
   },
   {
     path: '/admin/directory',
@@ -279,13 +306,13 @@ export const appRoutes: RouteRecordRaw[] = [
     path: '/admin/roles',
     name: 'role-management',
     component: () => import('../views/RoleManagementView.vue'),
-    meta: { title: 'Role Management', requiresAuth: true, requiresAdmin: true }
+    meta: { title: 'Roles', titleZh: '角色', requiresAuth: true, requiresAdmin: true }
   },
   {
     path: '/admin/permissions',
     name: 'permission-management',
     component: () => import('../views/PermissionManagementView.vue'),
-    meta: { title: 'Permission Management', requiresAuth: true, requiresAdmin: true }
+    meta: { title: 'Permission Sources and Exceptions', titleZh: '权限来源与例外', requiresAuth: true, requiresAdmin: true }
   },
   {
     path: '/admin/automation-executions',
@@ -369,14 +396,24 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Approvals', titleZh: '审批中心', requiresAuth: true, permissions: ['approvals:read'] }
   },
   {
-    // B-2 (todo-center-design-lock v2.14 §4) — the cross-source aggregation page. Gated exactly
-    // like `GET /api/todo/items`/`GET /api/todo/count` (`rbacGuard('approvals','read')`, see
-    // `routes/todo.ts`'s docblock on why that is coextensive with today's ONE registered source
-    // and must widen alongside the backend gate once a second source is registered).
+    // B-2 (todo-center-design-lock v2.14 §4) — the cross-source aggregation page. Reachable with
+    // the read permission of any source it lists; the server decides per source which of them the
+    // viewer sees (`routes/todo.ts`).
     path: '/todo',
     name: 'todo-center',
     component: () => import('../todo/views/TodoCenterView.vue'),
-    meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissions: ['approvals:read'] }
+    meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
+  },
+  {
+    path: '/approvals/attendance',
+    name: 'approval-attendance',
+    beforeEnter: to => useFeatureFlags().hasFeature('attendanceApprovalCenter') || {
+      name: 'attendance',
+      query: { section: 'attendance-overview-requests', ...(to.query.requestId ? { requestId: to.query.requestId } : {}) },
+      replace: true,
+    },
+    component: () => import('../views/approval/AttendanceApprovalWorkspace.vue'),
+    meta: { title: 'Attendance approvals', titleZh: '考勤审批', requiresAuth: true, requiredFeature: 'attendance' },
   },
   {
     path: '/approvals/new/:templateId',
@@ -403,6 +440,11 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Approval Detail', titleZh: '审批详情', requiresAuth: true }
   },
   {
+    // Retain links already sent by the SLA breach notifier.
+    path: '/approval/:id',
+    redirect: ({ params, query, hash }) => ({ name: AppRouteNames.APPROVAL_DETAIL, params, query, hash })
+  },
+  {
     path: '/approval-templates',
     name: 'approval-template-list',
     component: () => import('../views/approval/TemplateCenterView.vue'),
@@ -427,6 +469,18 @@ export const appRoutes: RouteRecordRaw[] = [
     name: 'approval-template-create',
     component: () => import('../views/approval/TemplateAuthoringView.vue'),
     meta: { title: 'New Approval Template', titleZh: '新建审批表单', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/quick-start',
+    name: 'approval-simple-workflow',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Simple Workflow Setup', titleZh: '简易流程配置', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/:id/simple-edit',
+    name: 'approval-simple-workflow-edit',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Edit Simple Workflow', titleZh: '修改简易流程', requiresAuth: true, permissions: ['approval-templates:manage'] }
   },
   {
     path: '/approval-templates/:id/edit',
@@ -502,11 +556,30 @@ export const appRoutes: RouteRecordRaw[] = [
     component: () => import('../views/tasks/TasksView.vue'),
     meta: { title: 'Tasks', titleZh: '任务', requiresAuth: true, requiredFeature: 'tasks', permissions: ['tasks:read'] }
   },
+  // Task settings (M4 frontend design §2.1): the same gate as /tasks. Listed before /tasks/:id. The
+  // order is defensive: vue-router 4 ranks a static segment above a parameter wherever the records
+  // sit, and a task id never reads `settings` (task ids carry the `tsk_` prefix).
+  // RULED(2026-10-07): [R02] — the settings surface; the path is [fe-07].
+  {
+    path: '/tasks/settings',
+    name: 'tasks-settings',
+    component: () => import('../views/tasks/TasksSettingsView.vue'),
+    meta: { title: 'Task Settings', titleZh: '任务设置', requiresAuth: true, requiredFeature: 'tasks', permissions: ['tasks:read'] }
+  },
   {
     path: '/tasks/:id',
     name: 'task-detail',
     component: () => import('../views/tasks/TasksView.vue'),
     meta: { title: 'Tasks', titleZh: '任务', requiresAuth: true, requiredFeature: 'tasks', permissions: ['tasks:read'] }
+  },
+  // One task list (M4 frontend design §2.1): the same gate as /tasks. There is no /task-lists index
+  // page — the viewer's lists are the /tasks sidebar, which links here. The path, and the absence of
+  // an index page, are [fe-07] (design §12-Q2).
+  {
+    path: '/task-lists/:id',
+    name: 'task-list-detail',
+    component: () => import('../views/tasks/TaskListView.vue'),
+    meta: { title: 'Task Lists', titleZh: '任务清单', requiresAuth: true, requiredFeature: 'tasks', permissions: ['tasks:read'] }
   },
   {
     path: '/:pathMatch(.*)*',

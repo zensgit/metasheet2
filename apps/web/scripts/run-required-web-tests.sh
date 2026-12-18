@@ -470,6 +470,16 @@
 # workflow-scoped token; until that lands this always-on lane is the only one running the file.
 # Its sibling tests/multitable/export-sheet-client.test.ts remains unwired here (untouched, out of
 # scope for this change).
+#
+# Role delegation page (2026-10-10, #6310 follow-up): `roleDelegationView` — apps/web/tests/
+# roleDelegationView.spec.ts, RoleDelegationView.vue (the delegated-admin role page; its revoke
+# dropdown now reads the server's revocable `delegableRoles`, its assign dropdown the assignable
+# `roleCatalog`). It ran in NO workflow before: no token in this script, approval-web-guard.yml or
+# multitable-web-guard.yml is a substring of its path, so the file was laptop-only green. Bare
+# basename token, checked BOTH directions: none of the existing tokens is a substring of
+# `tests/roleDelegationView.spec.ts`, it is a substring of none of them (nearest: `myDelegationView`,
+# `roleManagementSave`), and among the vitest-collectable spec/test files under apps/web it matches
+# exactly one, its own (src/views/RoleDelegationView.vue is not collectable and differs in case).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Explicit organization sessions: a separate small process, retaining existing
@@ -498,12 +508,19 @@ npx vitest run tests/useAuth.spec.ts tests/useSessionOrg.spec.ts tests/Attendanc
 # retry and never on an HTTP status; override mode from the start; storage-less operation). Full-path
 # token per this block's convention; no web guard covers utils/api.ts's transport layer, so this
 # always-on lane is its only point. `tests/api.spec.ts` (already here) carries the apiFetch wiring leg.
+# On-prem gateway diagnostics (#6867): `tests/gateway-diagnostics.spec.ts` is the ONLY spec
+# pinning src/utils/gatewayDiagnostics.ts -- the "a security device intercepted this request"
+# classifier, the apiFetch wiring that throws it, and the false-positive arms (maintenance 503,
+# restart 502, timeout 504, upload 413, a server-stamped HTML 404 must NOT report interception).
+# Full-path token per this block; enrolment pinned by
+# packages/core-backend/tests/unit/network-unavailable-copy-ci-wiring.test.ts (same lane).
 npx vitest run \
   tests/AttendanceReportFieldsSection.spec.ts \
   tests/api.spec.ts \
   tests/delete-fallback.spec.ts \
   tests/attendance-rules-me-contract-sync.spec.ts \
   tests/network-unavailable-copy.spec.ts \
+  tests/gateway-diagnostics.spec.ts \
   approval-canvas-commands \
   approval-form-commands \
   approval-authoring-history \
@@ -563,10 +580,15 @@ npx vitest run tests/App.spec.ts attendance-date-only-format accountIdentityDisp
 # future sibling specs. The L3 pair (elearning-manual-grading-client.spec.ts,
 # elearning-manual-grading-view.spec.ts) covers the standalone elearning:grade
 # queue/detail/submit UI added over the pre-existing manual-grading endpoints.
+# Session binding (2026-12-10): `tests/elearning-session-fetch-callsites.spec.ts` is a static guard
+# that every call of a session-aware e-learning service function in apps/web/src passes a
+# session-bound fetch, so an organization switch in another tab cannot redirect a classroom write.
 npx vitest run \
   tests/elearning-client.spec.ts \
   tests/elearning-app-client.spec.ts \
   tests/elearning-app-installation-section.spec.ts \
+  tests/elearning-gradebook.spec.ts \
+  tests/elearning-shared-grade-table.spec.ts \
   tests/elearning-analytics-admin.spec.ts \
   tests/elearning-analytics-client.spec.ts \
   tests/elearning-analytics-period.spec.ts \
@@ -593,11 +615,12 @@ npx vitest run \
   tests/elearning-practice-client.spec.ts \
   tests/elearning-practice-learner.spec.ts \
   tests/elearning-title-admin.spec.ts \
+  tests/elearning-session-fetch-callsites.spec.ts \
   --reporter=dot
 # Attendance group list-detail closeout (#4354): these existing specs carry the
 # four-stage interaction and focused admin-rail behavior. Run them in an isolated
 # single fork because attendance-admin-regressions is intentionally a large mounted suite.
-NODE_OPTIONS=--max-old-space-size=8192 npx vitest run attendance-admin-regressions useAttendanceAdminRailNavigation attendance-experience-entrypoints --pool=forks --poolOptions.forks.singleFork=true --reporter=dot
+NODE_OPTIONS=--max-old-space-size=8192 npx vitest run attendance-admin-regressions attendance-group-fixed-schedule useAttendanceAdminRailNavigation attendance-experience-entrypoints --pool=forks --poolOptions.forks.singleFork=true --reporter=dot
 # Employee overview 常用 icons (PR #5146 P1-3): these four specs must run in the required
 # web-tests lane, not only locally. Tokens are exact basenames; none is a substring of
 # another token already in this script (verified against useAttendanceAdmin*).
@@ -925,6 +948,49 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 # token is a substring of `StockPreparationProjectArchive` (its neighbours `StockPreparationProjectBoard`
 # / `StockPreparationProjectQuery` diverge right after `StockPreparationProject`), it is not a substring
 # of any token, and it matches exactly one file on disk.
+#
+# 备料 values-free 500 (integration-layer audit, 2026-10-10): ONE token added, `StockPreparationRouteFailedPlain` —
+# the NEW spec (apps/web/tests/StockPreparationRouteFailedPlain.spec.ts) pinning that the fixed
+# STOCK_PREPARATION_ROUTE_FAILED 500 every stock-prep / table-action route now answers resolves to its own
+# plain-language entry (never the generic one) and that the admin workbench never shows its fixed English
+# sentence. Substring collision checked in BOTH directions: no existing token is a substring of
+# `StockPreparationRouteFailedPlain` (its neighbour `StockPreparationRail` diverges right after
+# `StockPreparationR`), it is not a substring of any token, and it matches exactly one file on disk.
+#
+# 备料分批拉取第一期 step 4 PR-7 (batch-refresh, register R-62, 2026-10-27): TWO tokens added,
+# `StockPreparationRefreshQueue` — the NEW spec (apps/web/tests/StockPreparationRefreshQueue.spec.ts) for the
+# puller's 「拉取待确认」 page (renderings, read receipt, allow-listed bodies parsed out of the plugin source,
+# end / keep / re-confirm, hold-id churn, values staying in the page), RQ-ALIGN through the real shell for the
+# six refresh controls the permission matrix defers to, and the board / sync-panel consumers of the refresh
+# stanza — and `StockPreparationRefreshState` — the NEW spec (apps/web/tests/StockPreparationRefreshState.spec.ts)
+# for the pure stanza module mirrored against the plugin's real derivation, the cross-side error-copy
+# tripwire, projectSync's `suspended` / 「核对」, rule 3b and the home memory fold. Substring collision checked
+# in BOTH directions: no existing token is a substring of either (their neighbours `StockPreparationRail` /
+# `StockPreparationRouteFailedPlain` diverge right after `StockPreparationR`), neither is a substring of any
+# token or of the other (they diverge right after `StockPreparationRefresh`), and each matches exactly one
+# file on disk. Case-insensitive order: …Rail < …RefreshQueue < …RefreshState < …RouteFailedPlain.
+#
+# 备料分批拉取第一期 step 5 PR-9 (batch-refresh, register R-77, 2026-11-06): ONE token added,
+# `StockPreparationRefreshChangePlan` — the NEW spec (apps/web/tests/StockPreparationRefreshChangePlan.spec.ts) for
+# 「拉取待确认」's 「变更计划」 / 「变更复核」 sections (fail-closed reads, allow-listed bodies parsed out of the plugin
+# source and fed to its real normalizers, the read receipt over every named hold and every written-plan page, C11 /
+# C12, values staying in the page) and CP-ALIGN through the real shell for the three change-plan controls the
+# permission matrix defers to. Substring collision checked in BOTH directions: no existing token is a substring of it
+# (`StockPreparationRefreshQueue` / `StockPreparationRefreshState` diverge right after `StockPreparationRefresh`,
+# `StockPreparationRail` right after `StockPreparationR`), it is a substring of no token, and it matches exactly one
+# file on disk. Case-insensitive order: …Rail < …RefreshChangePlan < …RefreshQueue.
+#
+# 备料分批拉取第一期 step 6a-3 (batch-refresh S6-3, register R-91, 2026-11-10): ONE token added,
+# `StockPreparationRefreshRecovery` — the NEW spec (apps/web/tests/StockPreparationRefreshRecovery.spec.ts) for
+# 「拉取待确认」's recovery card (dormancy outside 失败待恢复, verify / paged pending list / close echoing the last digest,
+# UNPROVABLE and the admin's runbook close, allow-listed bodies parsed out of the plugin source and fed to its real
+# normalizers, N-SWITCH by key presence, values staying in the page, the live-vocabulary words) and RC-ALIGN through the
+# real shell for the three recovery controls the permission matrix defers to. Substring collision checked in BOTH
+# directions: no existing token is a substring of it (`StockPreparationRefreshChangePlan` / `StockPreparationRefreshQueue`
+# / `StockPreparationRefreshState` diverge right after `StockPreparationRefresh`, `StockPreparationRail` right after
+# `StockPreparationR`), it is a substring of no token, and it matches exactly one test file on disk (the component
+# StockPreparationRefreshRecoveryCard.vue is not a test file). Case-insensitive order: …RefreshQueue <
+# …RefreshRecovery < …RefreshState.
 #
 # 一个项目一张备料表 S2 (ADR adr-stock-prep-project-sheets-20261008, register R-36, 2026-10-09): ONE
 # token added, `StockPreparationProjectTarget` — the NEW spec (apps/web/tests/
@@ -1473,6 +1539,10 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # substring scan against every token on this line: it contains none of them, and the only token that
 # contains it is the bare `approval-center`, which already incidentally collects every
 # `approval-center-*` spec — listed explicitly anyway, per this file's own discipline (see the UI-7 note).
+# Attendance approval entry in the approval center (2026-12-05, P1): ONE token added, `approval-center-attendance-entry`, for
+# apps/web/tests/approval-center-attendance-entry.spec.ts, paired with the same token on approval-web-guard.yml's targeted
+# run line. It matches exactly that one spec file; the only token that contains it is the bare `approval-center`, which
+# already incidentally collects every `approval-center-*` spec — listed explicitly anyway, per this file's own discipline.
 # Test report 2026-10-08 T4a (+E1): ONE token added, `approval-date-picker-values` — the real
 # Element Plus date/datetime picker -> submitted formData spec for ApprovalNewView
 # (apps/web/tests/approval-date-picker-values.spec.ts), paired with the same token on
@@ -1486,7 +1556,173 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # targeted run line. It matches exactly one spec file, and a bidirectional substring scan against
 # every token in this file finds no token that contains it or is contained by it (the
 # `approval-center*` and `approval-comments-*` tokens are the closest neighbours).
+# #5597 refresh (2026-10-09): FOUR tokens inserted at their case-insensitive alphabetical position —
+# `IntegrationK3WiseSetupView`, `IntegrationPipelineRunSection`, `IntegrationWorkbenchView`,
+# `integrationErrorCodeLabels`. They are the four specs that PR introduced on 2026-09-10 for the
+# 数据工厂 K3 write-back copy change (the K3 setup view, the pipeline run section, the workbench view,
+# and the human-readable error-code labels); none of them had been registered, so the lane never ran
+# them. Each token matches exactly one file under apps/web/tests (checked by listing the directory),
+# and a substring-collision check in BOTH directions over all 553 manifest tokens found none.
+# The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# 批次标识 BI-3 (2026-11-08; register R-65): ONE token inserted at its case-insensitive sorted position —
+# `StockPreparationPullBatchLines`, the new pure spec for the pull-batch lines on 项目备料页 and the sync panel
+# (apps/web/tests/StockPreparationPullBatchLines.spec.ts: parse, copy, the live server-list tripwire and the mirror over
+# the real server builders). It sits after `StockPreparationProjectWorkspaceView` and before `StockPreparationRail`
+# (and before BI-7's `StockPreparationPullBatchSettingsPanel`, which neither prefixes nor extends it). It matches
+# exactly one file under apps/web/tests, and a substring-collision check in BOTH directions over every manifest token
+# found none. The board / sync / target / large-BOM cases this PR adds ride the specs already registered here. The
+# manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# 批次标识 BI-7 (register R-65, 2026-11-08): ONE token added, `StockPreparationPullBatchSettingsPanel` — the NEW spec
+# (apps/web/tests/StockPreparationPullBatchSettingsPanel.spec.ts) for 数据来源与体检's pull-batch settings panel: the
+# vocabulary pinned live against the plugin's pure module and ledger store, the switch-off invisibility (any 404
+# renders nothing, ruling C6), the tenant default save, the per-sheet captured values / locks and their typed-confirm
+# edit, the scope / session straddle, the manifest alignment and the copy. Inserted at its alphabetical position
+# between `StockPreparationProjectWorkspaceView` and `StockPreparationRail`; it matches exactly one spec file, and a
+# substring check in BOTH directions finds no token that contains it or is contained by it (its neighbours diverge
+# right after `StockPreparationP` / `StockPreparation`). The manifest was regenerated with the same command.
+# DingTalk callback guidance (2026-11-13): ONE token added, `dingtalk-auth-callback` — the existing mounted spec of
+# the DingTalk sign-in / bind callback page (fixed guidance by stable code, the fallback for unknown / missing codes,
+# unreadable bodies and network failures, and the code-table key pin mirrored by the backend callback test), which no
+# CI entry ran before. Inserted at its case-insensitive position between `dataSourcesLoadFailedReseal` and
+# `dingtalk-internal-view-link-warnings`; it matches exactly one file under apps/web/tests, and a substring check in
+# BOTH directions over every manifest token and every attendance-web-guard targeted token finds none. The same spec is
+# registered in the domain guard (.github/workflows/attendance-web-guard.yml). The manifest was regenerated with the
+# same command.
+# Approval date filters on the viewer's day (2026-12-05): ONE token added, `approval-local-day-range` — the NEW
+# spec (apps/web/tests/approval-local-day-range.spec.ts) for the day bounds the approval center and approval
+# metrics filters now send: the picked YYYY-MM-DD day in the viewer's zone instead of the UTC day, east / west / at
+# UTC, month and year ends, a 23-hour DST day, invalid days, and the Date#getTimezoneOffset default the view specs
+# pin. Inserted at its case-insensitive alphabetical position between `approval-leave-preset-boundary-note` and
+# `approval-member-action-dialog-grammar`; it matches exactly one file under apps/web/tests, and a substring check
+# in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# Approval-time display (2026-12-05): TWO tokens added, both NEW pure-helper specs. `approval-instant-display`
+# (apps/web/tests/approval-instant-display.spec.ts) pins the shared approval-time formatter: the locale text plus
+# the zone it is shown in, per-instant DST offsets, and the empty / unparsable fallbacks, with every zone pinned
+# through the helper argument so the cases hold on any host zone. `attendanceRequestDecisionTime`
+# (apps/web/tests/attendanceRequestDecisionTime.spec.ts) pins which decision time an attendance request row shows
+# (metadata.resolution.resolvedAt first, the resolved_at column only as the fallback, cancelled-after-approval
+# rows keeping both). Each is inserted at its case-insensitive alphabetical position (after
+# `approval-handler-node-config`, and between `attendanceReportCalendar.spec.ts` and
+# `attendanceRequestReviewEntitlement`); each matches exactly one file under apps/web/tests, and a substring check in
+# BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Admin refusal texts (2026-11-22): TWO tokens added. `adminAccessRefusal` is the new spec of the shared module that
+# turns the refusal codes of the admin account pages into their texts (apps/web/tests/adminAccessRefusal.spec.ts; the
+# module apps/web/src/utils/adminAccessRefusal.ts is not a spec file and is never collected).
+# `userManagementAtomicAuthorization` is an existing spec that no token of this lane matched before: the gap was there
+# on main, and the cases the same change added to it (a refusal stays with the user and the request it belongs to, a
+# preview that arrives late is left unread) would otherwise not run here at all. Inserted at their case-insensitive
+# positions: after `adminAccess.spec.ts`, and between `usePlmExportActions` and `userManagementRoleMembership`. Each
+# matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token
+# finds none (`adminAccess.spec.ts` carries its suffix and does not match the new file; `roleMembers` matches
+# roleMembersAtomicAuthorization.spec.ts, not this one). Neither is mirrored into admin-users-web-guard.yml, whose run
+# line names three files. The manifest was regenerated with the same command.
+# Outdated page notice (2026-11-24): ONE token added, `yjs-client-outdated-notice.spec.ts` — the new spec of the notice
+# that realtime record editing was refused because the page is older than the server: said once per page load, kept
+# for the first listener, and shown by the workbench through its error toast. Inserted at its case-insensitive position
+# before `yjs-document-reopen.spec.ts`; it matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The manifest was regenerated with the same command.
+# Realtime record document specs (2026-11-24): TWO tokens added, `yjs-awareness-presence.spec.ts` and
+# `yjs-document-invalidation.spec.ts`. Both are existing specs that no token of this lane matched: the gap was there on
+# main. The change of the record document protocol (the subscription names a protocol version and a generation; the
+# notices are reopen, resync and refused) changed cases in both, and those would otherwise not run here. Inserted at
+# their case-insensitive positions, before `yjs-client-outdated-notice.spec.ts` and before `yjs-document-reopen.spec.ts`;
+# each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token
+# finds none. The manifest was regenerated with the same command.
+# Top-bar grouping and account menu (2026-12-05): THREE tokens added, each a new spec that no CI entry ran before.
+# `shell-nav-menu.spec.ts` is the dropdown component the shell's grouped entries and account menu use (open / close,
+# Escape and focus return, outside press, route change, active state, keyboard walk, viewport fit).
+# `shell-topbar-groups.spec.ts` mounts the real App.vue and re-derives the gate of every entry that moved into a menu
+# over all 256 gate combinations, plus which trigger a route highlights and the account menu's contents.
+# `localePreference.spec.ts` is the language decision (any Chinese tag, the browser's preference list, an explicit
+# choice winning) and that its three readers agree. Inserted at their case-insensitive positions: `localePreference`
+# between `lineDerivation` and `LoginView.spec.ts`; the two `shell-` tokens between `shared-comments-stub-client` and
+# `statusTag`. Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over
+# every manifest token finds none (`platform-shell-nav.spec.ts` neither contains nor is contained by either `shell-`
+# token). The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Top-bar refresh (2026-12-05): ONE token added, `accountAvatar.spec.ts`, the new spec of
+# src/utils/accountAvatar.ts (the account avatar's character and its colour tone), which no CI entry ran before.
+# Inserted at its case-insensitive position, before `accountCenterRead.spec.ts`. It matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest was
+# regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Attendance sections in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceShellSections.spec.ts` is the one definition of the attendance sections that the top bar and the
+# attendance page now share: which tabs a URL may open (import included, for an administrator), which of them the bar
+# offers (never import, never more than a URL may open), and that the entry the bar marks as current is the section
+# the page shows for the same location. `shell-attendance-nav.spec.ts` mounts the real App.vue on a REAL router (the
+# section entries are query-only links to one route, which the router's own active marking cannot tell apart) and
+# checks the entries per flag set on the platform bar's menu and on the attendance-focused bar's direct links, that
+# exactly one of them is marked current on every attendance location, and that the PLM-focused bar has none. Inserted
+# at their case-insensitive positions: `attendanceShellSections.spec.ts` between `AttendanceScheduledFeatureStatus`
+# and `attendanceTimezonePolicyPanel`; `shell-attendance-nav.spec.ts` between `shared-comments-stub-client` and
+# `shell-nav-menu.spec.ts`. Each matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The first is also registered in the domain guard
+# (.github/workflows/attendance-web-guard.yml); the second is not (App.vue is outside that lane's path filter, and
+# this lane runs on every pull request). The manifest was regenerated with the same command.
+# Attendance approval workspace and route (2026-12-09): TWO tokens added. `attendanceApprovalWorkspace` is the
+# approval-center attendance workspace spec (lists, detail, the decision form and who sees it, withdrawal, the
+# organization selector on both the attendance list and the platform list); until now only the path-filtered
+# approval-web-guard ran it. `attendanceApprovalRoute` is new: it drives the real `/approvals/attendance` route
+# record on a memory router and pins both states of its approval-center flag (off: back to the attendance
+# workbench request section, keeping the request id; on: the workspace). Inserted at their case-insensitive
+# positions between `attendanceApprovalRequestDetails` and `attendanceAudienceChipField.spec.ts`. Each matches
+# exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds
+# none. The manifest was regenerated with the same command.
+# 最近 / Recent menu in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
+# `shell-recent-menu.spec.ts` mounts the real App.vue and checks where the menu is (platform bar only, never the two
+# focused bars, signed out or on a public route), the empty state and the 查看全部 link, that nothing is fetched before
+# the first open and each list at most once after it, that rows resolve from live data with every gate applied, that
+# person B never sees person A's rows, and the width rule (stylesheet contract). `shellRecentOpens.spec.ts` is the
+# per-user, ids-only store, its route allowlist on a real router, and the row resolver. Inserted at their
+# case-insensitive positions: `shell-recent-menu.spec.ts` between `shell-nav-menu.spec.ts` and
+# `shell-topbar-groups.spec.ts`; `shellRecentOpens.spec.ts` between `shell-topbar-groups.spec.ts` and `statusTag`.
+# Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest
+# token finds none. The manifest was regenerated with the same command.
+# Enterprise profile navigation (2026-12-08): FOUR existing specs registered. None was selected by a
+# required-lane token before. `org-profile-view.spec.ts` is the mounted enterprise-profile page.
+# `orgProfileAdmin.spec.ts` is that page's admin client. `shell-org-chip.spec.ts` mounts the
+# enterprise chip. `shellOrgChipState.spec.ts` is the chip's pure state. Inserted at their
+# case-insensitive positions: `org-profile-view.spec.ts` then `orgProfileAdmin.spec.ts` between
+# `notificationPreferences.spec.ts` and `pageShell`; `shell-org-chip.spec.ts` between
+# `shell-nav-menu.spec.ts` and `shell-recent-menu.spec.ts`; `shellOrgChipState.spec.ts` between
+# `shell-topbar-groups.spec.ts` and `shellRecentOpens.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Enterprise logo (2026-12-10): TWO existing specs registered. Neither was selected by a required-lane
+# token before. `org-logo-editor.spec.ts` is the logo editor on the enterprise-profile page.
+# `org-logo-image.spec.ts` is the client check that decides whether a stored logo may become an
+# `<img src>`. Inserted at their case-insensitive positions, in that order, between
+# `notificationPreferences.spec.ts` and `org-profile-view.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with the same command.
+# `approval-center-remind-notify-summary` checks the toast shown after an approval reminder.
+# The approval web guard also selects this spec explicitly.
+# Default-rule pre-save check (2026-12-14): THREE tokens added, each a new spec that no CI entry ran before.
+# `attendanceDefaultRulePreflight.spec.ts` is the check itself (trusted counts only, single flight, stale form,
+# abort on leave, timeout); `attendanceDefaultRulePreflightNotice.spec.ts` the notice copy per conflict kind;
+# `attendanceDefaultRulePreflightSave.spec.ts` the mounted save path (no PUT when blocked or stale, PUT on clear
+# or unknown, session-guarded preview, thresholds kept). Inserted at their case-insensitive positions, in that
+# order, between `attendanceDayTimeContext` and `attendanceEmployeeLeaveRequestCard`. Each is the full file name
+# because `attendanceDefaultRulePreflight` alone would match all three. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest
+# was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Default-zone prefill and offset labels (2026-12-14): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceDefaultRuleTimezonePrefill.spec.ts` checks that an organization with no saved default rule is never
+# preset to UTC, that an unconfirmed zone stays empty, that Save refuses any unconfirmed UTC-like zone, and that
+# other forms keep their defaults; it goes right after `attendanceDefaultRulePreflightSave.spec.ts`.
+# `attendanceTimezoneLabelGuard.spec.ts` checks that attendance timezone labels read "+07:00 · place" with no
+# UTC/GMT letters; it goes between `attendanceShellSections.spec.ts` and `attendanceTimezonePolicyPanel`. Both are
+# full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
+# substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
+  accountAvatar.spec.ts \
+  accountCenterRead.spec.ts \
+  adminAccess.spec.ts \
+  adminAccessRefusal \
+  adminAuthorizationConfirm.spec.ts \
+  adminPageContentSearch.spec.ts \
+  adminUserBatch \
   amountAutoSum \
   approval-amount-in-words \
   approval-assignee-source \
@@ -1496,9 +1732,11 @@ exec npx vitest run \
   approval-attachment-upload-process \
   approval-canvas-viewport \
   approval-center \
+  approval-center-attendance-entry \
   approval-center-detail-pane-controller \
   approval-center-master-detail \
   approval-center-notify-badges \
+  approval-center-remind-notify-summary \
   approval-civil-date-tz-probe \
   approval-comments-client \
   approval-comments-panel \
@@ -1506,6 +1744,7 @@ exec npx vitest run \
   approval-condition-summary \
   approval-date-picker-values \
   approval-detail-field \
+  approval-detail-handler \
   approval-detail-record-table \
   approval-e2e-lifecycle \
   approval-e2e-permissions \
@@ -1516,7 +1755,9 @@ exec npx vitest run \
   approval-graph-topology-edit \
   approval-handler-node-authoring \
   approval-handler-node-config \
+  approval-instant-display \
   approval-leave-preset-boundary-note \
+  approval-local-day-range \
   approval-member-action-dialog-grammar \
   approval-member-identity-coverage-enumeration \
   approval-node-threshold-timeout-config \
@@ -1527,6 +1768,8 @@ exec npx vitest run \
   approval-record-link-picker \
   approval-route-preview-controller \
   approval-route-preview-summary \
+  approval-simple-workflow \
+  approval-simple-workflow-people \
   approval-template-authoring-approval-node-edit \
   approval-template-authoring-canvas-inspector \
   approval-template-authoring-cc-edit \
@@ -1581,34 +1824,73 @@ exec npx vitest run \
   asyncStateBlock \
   attendance-approval-option-hint \
   attendance-approval-option-wiring \
+  attendance-daily-calendar-copy \
+  attendance-record-timeline \
+  attendance-report-calendar-view.spec.ts \
+  attendance-report-date-range-view.spec.ts \
+  attendance-reports-analytics \
   attendance-scheduled-feature-status-wiring \
   attendance-scheduled-feature-status.spec.ts \
   attendance-selfservice-dashboard \
+  attendance-server-clock-view.spec.ts \
+  attendance-server-clock.spec.ts \
   attendanceAdminEndpointCompatibility \
+  attendanceAdminGuide.spec.ts \
+  attendanceApprovalRequestDetails \
+  attendanceApprovalRoute \
+  attendanceApprovalWorkspace \
+  attendanceAudienceChipField.spec.ts \
+  attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
+  attendanceCurrentTimeContext \
+  attendanceDayTimeContext \
+  attendanceDefaultRulePreflight.spec.ts \
+  attendanceDefaultRulePreflightNotice.spec.ts \
+  attendanceDefaultRulePreflightSave.spec.ts \
+  attendanceDefaultRuleTimezonePrefill.spec.ts \
   attendanceEmployeeLeaveRequestCard \
   attendanceEmployeeMakeupRequestCard \
   attendanceEmployeeQuickActionIcons \
   attendanceEmployeeWorkspaceCommonIcons \
   attendanceEmployeeWorkspacePresentation \
   attendanceFeatureOverride \
+  attendanceLegacyPermissionPayload \
+  attendanceLocaleControls.spec.ts \
   attendanceOverviewRequestReveal \
+  attendancePayrollHelp.spec.ts \
+  attendanceProvisionRoleTemplates.spec.ts \
+  attendanceRecordRequestPrefill \
+  attendanceReportCalendar.spec.ts \
+  attendanceRequestDecisionTime \
   attendanceRequestReviewEntitlement \
+  attendanceRequestTimezoneIntegration \
   AttendanceScheduledFeatureStatus \
+  attendanceSchedulingOperations \
+  attendanceShellSections.spec.ts \
+  attendanceTimezoneLabelGuard.spec.ts \
+  attendanceTimezonePolicyPanel \
+  attendanceTimezoneTarget \
+  attendanceTodayWorkbench \
   attendanceUserPickerEndpoint \
+  attendanceWallTime \
   automation-action-summary \
   automation-condition-legacy-person-picker \
   automation-condition-typing-editor \
   automation-condition-value-input \
   automation-condition-values \
+  automation-flow-history \
+  automation-flow-view \
   automation-log-redact \
   automation-log-support-packet \
   automation-recipes \
   automation-rerun-execution \
   automation-rule-concurrent-merge \
+  automation-rule-editor-flow-library \
+  automation-rule-editor-flow-mode \
   automation-save-block-reasons \
   automation-target-sheet-options \
   AutomationExecutionsView \
+  builtinCatalogPresentation \
   cancelRoundEntryApproverList \
   cancelRoundEntryAttendancePanel \
   cancelRoundEntryCenterRoute \
@@ -1618,21 +1900,36 @@ exec npx vitest run \
   cancelRoundEntrySurfaces \
   cancelRoundEntryTodoCenter \
   categoryCandidateInput \
+  clipboard-no-bare-navigator-clipboard \
   comment-affordance-color-consistency \
   conditional-formatting-dialog-i18n \
   data-sources-api-preview \
   data-sources-ui \
   dataSourcesLoadFailedReseal \
+  dingtalk-auth-callback \
   dingtalk-internal-view-link-warnings \
   dingtalk-public-form-link-warnings \
   dingtalk-recipient-field-warnings \
+  directoryConfigPickers \
   DirectoryDeprovisionEvidencePanel.spec.ts \
+  DirectoryIntegrationIdentityPanel.spec.ts \
   directoryManagementView \
+  directoryMemberComparison \
+  employeeCardOAuthFlow \
   featureFlagsApprovalMobile \
+  ForcePasswordChangeView.spec.ts \
   formViewValidation \
+  guardPolicy.managementScope.spec.ts \
+  integrationErrorCodeLabels \
+  IntegrationK3WiseSetupView \
+  IntegrationPipelineRunSection \
   IntegrationRunDetail \
   IntegrationStockPrepPanel \
+  IntegrationWorkbenchView \
   lineDerivation \
+  localePreference.spec.ts \
+  LoginView.spec.ts \
+  managementRouteGuardFailClosed.spec.ts \
   meta-ai-bulk-labels \
   meta-api-error-labels \
   meta-api-token-labels \
@@ -1680,6 +1977,8 @@ exec npx vitest run \
   multitable-api-token-manager \
   multitable-attachment-editor \
   multitable-attachment-list \
+  multitable-automation-integration-preview \
+  multitable-automation-interval-minutes \
   multitable-automation-manager \
   multitable-automation-manager-roundtrip \
   multitable-automation-rule-editor \
@@ -1687,8 +1986,13 @@ exec npx vitest run \
   multitable-b4-field-always-readonly \
   multitable-barcode-field \
   multitable-base-local-state \
+  multitable-batch-config-reuse \
+  multitable-batch-push \
+  multitable-batch-results \
+  multitable-batch-workflow-dry-run \
   multitable-build-chart-option \
   multitable-bulk-edit-dialog \
+  multitable-bulk-fill \
   multitable-button-field-config \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
@@ -1753,6 +2057,7 @@ exec npx vitest run \
   multitable-grid-cell-edit-commit-round2.spec.ts \
   multitable-grid-cell-edit-commit.spec.ts \
   multitable-grid-expand-record \
+  multitable-grid-manual-row-filter.spec.ts \
   multitable-hierarchy-view \
   multitable-history-center-ai-shortcut-label \
   multitable-history-center-inline-diff \
@@ -1762,6 +2067,7 @@ exec npx vitest run \
   multitable-import \
   multitable-import-create-fields-plan \
   multitable-import-modal \
+  multitable-integration-run-finished-trigger \
   multitable-kanban-view \
   multitable-link-picker \
   multitable-linked-record-chip \
@@ -1827,6 +2133,7 @@ exec npx vitest run \
   multitable-richtext-mention \
   multitable-richtext-wiring \
   multitable-rollup-aggregation-fe \
+  multitable-run-integration-job-editor \
   multitable-scoped-permissions \
   multitable-sheet-cursor-state \
   multitable-sheet-permission-manager \
@@ -1843,6 +2150,7 @@ exec npx vitest run \
   multitable-view-display-prefs-util \
   multitable-view-manager \
   multitable-view-switch-sort-filter \
+  multitable-webhook-target-ui \
   multitable-workbench-1672-1673 \
   multitable-workbench-ai-availability-wiring \
   multitable-workbench-bulk-delete \
@@ -1864,19 +2172,46 @@ exec npx vitest run \
   multitable-yjs-scalar-cell \
   myDelegationView \
   newTodoPill \
+  notificationApi.spec.ts \
+  notificationLabels.spec.ts \
+  notificationPreferences.spec.ts \
+  org-logo-editor.spec.ts \
+  org-logo-image.spec.ts \
+  org-profile-view.spec.ts \
+  orgProfileAdmin.spec.ts \
   pageShell \
   parallelBranchRunsView \
+  permissionChecker.spec.ts \
+  permissionExceptionSources.spec.ts \
+  permissionManagementView \
   personal-view-client \
+  platform-shell-nav.spec.ts \
   public-multitable-form \
+  quickApproval \
+  realtime-clients-reconnect.spec.ts \
+  realtime-reconnect.spec.ts \
+  recordReportPresentation.spec.ts \
   requesterPreviewFields \
+  roleDelegationView \
   roleManagementSave \
+  roleMemberAuthorization.spec.ts \
+  roleMembers \
   routePreviewErrors \
   run-required-web-tests-shape \
   searchApprovalDirectoryUsers \
   serverFormDraft \
+  sessionCenterView.spec.ts \
   SessionOrgSwitcher.spec.ts \
   shared-comments-stub-client \
+  shell-attendance-nav.spec.ts \
+  shell-nav-menu.spec.ts \
+  shell-org-chip.spec.ts \
+  shell-recent-menu.spec.ts \
+  shell-topbar-groups.spec.ts \
+  shellOrgChipState.spec.ts \
+  shellRecentOpens.spec.ts \
   statusTag \
+  stock-prep-flow-context.spec.ts \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \
   StockPreparationDashboardView \
@@ -1902,13 +2237,21 @@ exec npx vitest run \
   StockPreparationPrepLineView \
   StockPreparationProjectArchive \
   StockPreparationProjectBoard \
+  StockPreparationProjectDelete \
   StockPreparationProjectOverview \
   StockPreparationProjectQuery \
   StockPreparationProjectSync.spec.ts \
   StockPreparationProjectSyncPanel.spec.ts \
   StockPreparationProjectTarget \
   StockPreparationProjectWorkspaceView \
+  StockPreparationPullBatchLines \
+  StockPreparationPullBatchSettingsPanel \
   StockPreparationRail \
+  StockPreparationRefreshChangePlan \
+  StockPreparationRefreshQueue \
+  StockPreparationRefreshRecovery \
+  StockPreparationRefreshState \
+  StockPreparationRouteFailedPlain \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
@@ -1918,24 +2261,64 @@ exec npx vitest run \
   StockPreparationUnconfirmableHold \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
+  StockPreparationYidaOwnerSend \
+  StockPreparationYidaPreview \
+  StockPreparationYidaPushHistory \
+  StockPreparationYidaTargets \
   stockPrepPermissionMatrix \
   tasks-api-m3.spec.ts \
+  tasks-api-m4.spec.ts \
   tasks-api.spec.ts \
+  tasks-badge-m4.spec.ts \
   tasks-badge.spec.ts \
   tasks-context.spec.ts \
+  tasks-counts-realtime.spec.ts \
+  tasks-create-assignees.spec.ts \
   tasks-detail-m3.spec.ts \
+  tasks-detail-m4.spec.ts \
+  tasks-detail-people-access.spec.ts \
   tasks-detail-view.spec.ts \
+  tasks-dispatch-key.spec.ts \
+  tasks-groups.spec.ts \
+  tasks-labels.spec.ts \
+  tasks-list-detail.spec.ts \
+  tasks-list-members.spec.ts \
   tasks-list-view.spec.ts \
+  tasks-lists-sidebar.spec.ts \
   tasks-nav-badge.spec.ts \
   tasks-nav-feature-gate.spec.ts \
   tasks-nav-relogin.spec.ts \
+  tasks-pagination.spec.ts \
+  tasks-people-picker.spec.ts \
+  tasks-record-dispatch.spec.ts \
+  tasks-record-panel.spec.ts \
   tasks-routes.spec.ts \
+  tasks-settings-view.spec.ts \
+  tasks-status-filter.spec.ts \
   tasks-view-transitions.spec.ts \
   tasks-view.spec.ts \
   templateArchiveConfirm \
   templateCenterI18n \
   templateDetailI18n \
   templateGalleryFilter \
+  tests/adminAuditView.spec.ts \
+  tests/authorizationAuditFeed.spec.ts \
+  tests/multitable-assistant-follow-up.spec.ts \
+  tests/multitable-business-assistant.spec.ts \
+  tests/qian-nlu-board.spec.ts \
+  tests/qian-nlu-follow-up.spec.ts \
+  tests/qian-purchase-boundaries.spec.ts \
+  tests/qian-purchase-query-language.spec.ts \
+  tests/stock-prep-board-assistant-answers.spec.ts \
+  tests/stock-prep-board-assistant-interpret.spec.ts \
+  tests/stock-prep-bom-review.spec.ts \
+  tests/stock-prep-change-assistant.spec.ts \
+  tests/stock-prep-follow-up-client.spec.ts \
+  tests/stock-prep-follow-up-table.spec.ts \
+  tests/stock-prep-occurrence-review.spec.ts \
+  tests/stock-prep-operations-assistant.spec.ts \
+  tests/stock-prep-procurement-assistant.spec.ts \
+  tests/StockPreparationBoardAssistant.spec.ts \
   todoApi \
   TodoCenterView \
   todoCountsRealtime \
@@ -1946,10 +2329,24 @@ exec npx vitest run \
   useAttendanceAdminConfig \
   useAttendanceAdminProvisioning \
   useAttendanceAdminUsers \
+  useAttendanceRequestTimezone \
   useAutoSumTotal \
+  useDingTalkPersonRecipientStatus \
   usePlmExportActions \
+  userManagementAtomicAuthorization \
+  userManagementRoleMembership \
   userManagementView \
+  uuid-no-bare-randomuuid \
   view-manager-multitable-contract \
+  webhook-target-hint \
   workflowHubView \
   xlsx-mapping \
+  yidaInitializationClient \
+  yidaMappingCheck \
+  yidaTargetSettings \
+  yjs-awareness-presence.spec.ts \
+  yjs-client-outdated-notice.spec.ts \
+  yjs-document-invalidation.spec.ts \
+  yjs-document-reopen.spec.ts \
+  yjs-document-resync.spec.ts \
   --reporter=dot

@@ -24,9 +24,9 @@ const reviewed = (text: string): ViewMutationDisposition[] => sites(text).map(si
 describe('bounded recovery archive view mutation companion', () => {
   it('accounts for every current candidate/caller and exact count without stale dispositions', () => {
     expect(checkViewMutationLedger(actual, ledger)).toEqual([])
-    expect(actual.filter(site => site.kind === 'mutation')).toHaveLength(13)
-    expect(actual.filter(site => site.kind === 'mutation').reduce((sum, site) => sum + site.count, 0)).toBe(14)
-    expect(actual.filter(site => site.kind === 'caller')).toHaveLength(20)
+    expect(actual.filter(site => site.kind === 'mutation')).toHaveLength(14)
+    expect(actual.filter(site => site.kind === 'mutation').reduce((sum, site) => sum + site.count, 0)).toBe(15)
+    expect(actual.filter(site => site.kind === 'caller')).toHaveLength(39)
   })
 
   it('includes actual finite config restore, Kysely backfill and new-sheet copy', () => {
@@ -44,7 +44,10 @@ describe('bounded recovery archive view mutation companion', () => {
     expect(calls.filter(site => site.operation.endsWith('#dropFieldCascade'))).toHaveLength(2)
     expect(calls.filter(site => site.operation.endsWith('#recreateViewFromConfig'))).toHaveLength(1)
     expect(calls.filter(site => site.operation.endsWith('#runInstall'))).toHaveLength(2)
-    expect(calls.filter(site => site.operation.startsWith('callback:'))).toHaveLength(1)
+    expect(calls.filter(site => site.operation.startsWith('callback:')).map(site => site.operation).sort()).toEqual([
+      'callback:routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter',
+      'callback:routes/univer-meta.ts#install',
+    ])
   })
 
   it('discovers an unseeded new writer independently of unchanged holder metadata', () => {

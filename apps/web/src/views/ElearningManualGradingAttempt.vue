@@ -43,7 +43,7 @@
         <p data-testid="elearning-grading-attempt-learner">
           {{ elearningLabel('grading.learnerIdLabel', isZh) }}: {{ detail.userId }}
         </p>
-        <p>{{ detail.submittedAt }}</p>
+        <p>{{ formatElearningDate(detail.submittedAt, isZh) }}</p>
       </header>
 
       <p
@@ -151,7 +151,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
+import { randomUuid } from '../utils/uuid'
 import { ElearningApiError } from '../services/elearning'
 import {
   ELEARNING_MANUAL_GRADE_COMMENT_MAX,
@@ -165,6 +167,7 @@ import {
   elearningManualGradingErrorMessage,
   elearningManualGradingGradedLabel,
   elearningManualGradingScoreRangeError,
+  formatElearningDate,
 } from './elearningLabels'
 
 const props = defineProps<{ attemptId: string }>()
@@ -174,6 +177,7 @@ const emit = defineEmits<{
   conflict: [detailError: string | null]
 }>()
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 
 interface Draft {
@@ -224,11 +228,13 @@ async function loadDetail(): Promise<DetailLoadOutcome> {
   closed.value = false
   errorMessage.value = ''
   try {
-    const result = await getElearningManualGradingDetail(props.attemptId)
+    const result = await getElearningManualGradingDetail(props.attemptId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return 'closed'
     detail.value = result
     resetDrafts(result.questions)
     return 'loaded'
   } catch (error) {
+    if (!draftSession.isCurrent()) return 'closed'
     detail.value = null
     if (error instanceof ElearningApiError && error.status === 404) {
       closed.value = true
@@ -266,10 +272,7 @@ function validateDraft(question: ElearningManualGradingQuestionDetail, draft: Dr
 }
 
 function freshRequestId(): string {
-  if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
-    throw new Error('crypto.randomUUID unavailable')
-  }
-  return crypto.randomUUID()
+  return randomUuid()
 }
 
 function resolveSubmissionIntent(
@@ -293,7 +296,7 @@ function resolveSubmissionIntent(
 async function submitQuestion(question: ElearningManualGradingQuestionDetail): Promise<void> {
   // Handler-level guard (in addition to the template's :disabled) — closes the
   // window between a fast second click and Vue's next DOM patch.
-  if (submittingQuestionId.value !== null) return
+  if (submittingQuestionId.value !== null || !draftSession.isCurrent()) return
   const draft = drafts[question.questionRevisionId]
   if (!draft) return
   const score = validateDraft(question, draft)
@@ -320,7 +323,8 @@ async function submitQuestion(question: ElearningManualGradingQuestionDetail): P
       questionRevisionId: question.questionRevisionId,
       score: intent.score,
       comment: intent.comment,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (result.duplicate) {
       duplicateQuestions.value = new Set(duplicateQuestions.value).add(question.questionRevisionId)
     }
@@ -357,6 +361,7 @@ async function submitQuestion(question: ElearningManualGradingQuestionDetail): P
       await loadDetail()
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (error instanceof ElearningApiError && error.status === 409) {
       // The same question may have been graded concurrently, or the attempt
       // may already have finalized. Re-read the authoritative detail first,
@@ -365,6 +370,7 @@ async function submitQuestion(question: ElearningManualGradingQuestionDetail): P
       // final visible state is an explicit error rather than stale success.
       draft.pendingIntent = null
       const detailOutcome = await loadDetail()
+      if (!draftSession.isCurrent()) return
       emit('conflict', detailOutcome === 'failed' ? errorMessage.value : null)
       return
     }

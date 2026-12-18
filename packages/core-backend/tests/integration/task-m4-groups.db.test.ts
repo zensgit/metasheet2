@@ -17,6 +17,7 @@ import {
   type SeededTaskActor,
 } from '../helpers/task-m4-fixtures'
 import { rawRequest, startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S8 (design task-m4-pr3a-backend-design-20260930.md §3.5, §4.3, §4.4, §10.4 groups). The
@@ -273,6 +274,7 @@ async function groupStamps(groupId: string, type: string, after = '-infinity'): 
 async function readPlacements(listId: string, bearer: string, query = ''): Promise<{ rows: Array<[string, string, number]>; total: number }> {
   const response = await app().get(`/api/task-lists/${listId}/group-items${query}`).set(auth(bearer))
   expect(response.status).toBe(200)
+  assertTaskResponse('GET', '/api/task-lists/{id}/group-items', response.status, response.body)
   expect(Object.keys(response.body).sort()).toEqual(['items', 'total'])
   return {
     rows: response.body.items.map((item: { groupId: string; taskId: string; position: number }) => {
@@ -367,6 +369,7 @@ describe('list groups', () => {
     const expected = [`tgrp_y${stamp}`, z, m, B, a]
     const all = await app().get(`/api/task-lists/${listId}/groups`).set(auth(reader.bearer))
     expect(all.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-lists/{id}/groups', all.status, all.body)
     expect(all.body.total).toBe(5)
     expect(all.body.items.map((group: { id: string }) => group.id)).toEqual(expected)
     expect(all.body.items[0]).toEqual({ id: `tgrp_y${stamp}`, scope: 'list', name: TASK_DEFAULT_GROUP_NAME, position: 0, isDefault: true })
@@ -963,6 +966,7 @@ describe('personal groups', () => {
     }
     const all = await app().get('/api/task-groups').set(auth(me.bearer))
     expect(all.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-groups', all.status, all.body)
     expect(all.body.total).toBe(3)
     const items = all.body.items as Array<{ id: string; name: string }>
     expect(items.map((group) => group.name)).toEqual([TASK_DEFAULT_GROUP_NAME, '本周', '下周'])
@@ -1299,8 +1303,14 @@ describe('permission codes and missing org', () => {
     const right = await actor('codesright', stamp, orgId, [`tasks:${route.code}`])
     const listId = await listVia(owner, [[wrong.userId, 'edit'], [right.userId, 'edit']])
     const group = (await app().post(`/api/task-lists/${listId}/groups`).set(auth(owner.bearer)).send({ name: '组' })).body.id as string
-    // Each caller is an assignee of the task, an item of the list.
-    const taskId = await newTask(orgId, owner.userId, [owner.userId, wrong.userId, right.userId])
+    // Each caller is an assignee of the task, an item of the list. The two callers hold one task
+    // code each, so they cannot be named as assignees through the service: their rows are written
+    // with SQL.
+    const taskId = await newTask(orgId, owner.userId, [owner.userId])
+    await poolManager.get().query(
+      `INSERT INTO task_assignees (task_id, user_id, assigned_by) SELECT $1, u, $3 FROM unnest($2::text[]) AS u`,
+      [taskId, [wrong.userId, right.userId], owner.userId],
+    )
     await seedItem(listId, taskId, orgId)
     const mineGroup: Record<string, string> = {}
     for (const who of [wrong, right]) {

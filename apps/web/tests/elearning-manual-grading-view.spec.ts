@@ -20,8 +20,40 @@ vi.mock('../src/services/elearningManualGrading', async () => {
   }
 })
 
+// Session-org fake: the real composable is covered by useSessionOrg.spec.ts; here only the
+// e-learning page's use of it (visibility, switch, reload-after-switch) is under test.
+const sessionOrgFake = vi.hoisted(() => ({
+  orgs: [] as string[],
+  currentOrgId: null as string | null,
+  load: vi.fn(),
+  switch: vi.fn(),
+}))
+
+vi.mock('../src/composables/useSessionOrg', async () => {
+  const { computed, ref } = await import('vue')
+  return {
+    useSessionOrg: () => {
+      const orgs = ref<string[]>([...sessionOrgFake.orgs])
+      const currentOrgId = ref<string | null>(sessionOrgFake.currentOrgId)
+      return {
+        loading: ref(false),
+        switching: ref(false),
+        errorMessage: ref(''),
+        orgs,
+        currentOrgId,
+        selectedOrgId: computed(() => currentOrgId.value ?? ''),
+        hasMultipleOrgs: computed(() => orgs.value.length > 1),
+        loadSessionOrgs: sessionOrgFake.load,
+        switchSessionOrg: sessionOrgFake.switch,
+      }
+    },
+  }
+})
+
 import { ElearningApiError } from '../src/services/elearning'
+import { elearningSessionOrgPage } from '../src/composables/useElearningSessionOrg'
 import ElearningManualGradingView from '../src/views/ElearningManualGradingView.vue'
+import { formatElearningDate } from '../src/views/elearningLabels'
 
 const ATTEMPT = '88888888-8888-4888-8888-888888888888'
 const ATTEMPT_2 = '99999999-9999-4999-9999-999999999999'
@@ -179,6 +211,9 @@ describe('ElearningManualGradingView + ElearningManualGradingAttempt', () => {
     expect(q('elearning-grading-loading')).toBeFalsy()
     expect(q('elearning-grading-empty')).toBeFalsy()
     expect(q(`elearning-grading-row-${ATTEMPT}`)).toBeTruthy()
+    // F13: the submitted time goes through the shared formatter, never the raw ISO string.
+    expect(q(`elearning-grading-row-${ATTEMPT}`)?.textContent).toContain(formatElearningDate(SUBMITTED_AT, false))
+    expect(root.textContent).not.toContain(SUBMITTED_AT)
     expect((q('elearning-grading-previous') as HTMLButtonElement).disabled).toBe(true)
     expect((q('elearning-grading-next') as HTMLButtonElement).disabled).toBe(false)
 
@@ -192,9 +227,10 @@ describe('ElearningManualGradingView + ElearningManualGradingAttempt', () => {
     h.getDetail.mockResolvedValueOnce(detail({ attemptId: ATTEMPT_2 }))
     ;(q(`elearning-grading-open-${ATTEMPT_2}`) as HTMLButtonElement).click()
     await flushUi()
-    expect(h.getDetail).toHaveBeenCalledWith(ATTEMPT_2)
+    expect(h.getDetail).toHaveBeenCalledWith(ATTEMPT_2, expect.any(Function))
     expect(q('elearning-grading-attempt-learner')).toBeTruthy()
-    void root
+    expect(root.textContent).toContain(formatElearningDate(SUBMITTED_AT, false))
+    expect(root.textContent).not.toContain(SUBMITTED_AT)
   })
 
   it('renders an empty queue distinctly from a closed (404) or error (403/503) queue', async () => {
@@ -500,6 +536,27 @@ describe('ElearningManualGradingView + ElearningManualGradingAttempt', () => {
       expect(q('elearning-grading-attempt-error')?.textContent).toMatch(/temporarily unavailable/)
     })
 
+    it.each(['accepted', 'conflict'])('ignores a late %s after the grader returns to the queue', async (outcome) => {
+      await openAttempt()
+      const grade = deferred<ReturnType<typeof submitResult>>()
+      h.submitGrade.mockReturnValueOnce(grade.promise)
+      fillInput(q(`elearning-grading-score-${Q1}`) as HTMLInputElement, '5')
+      ;(q(`elearning-grading-submit-${Q1}`) as HTMLButtonElement).click()
+      await flushUi()
+      expect(h.submitGrade).toHaveBeenCalledTimes(1)
+      ;(q('elearning-grading-back') as HTMLButtonElement).click()
+      await flushUi()
+      const detailReads = h.getDetail.mock.calls.length
+      const queueReads = h.listQueue.mock.calls.length
+      if (outcome === 'accepted') grade.resolve(submitResult({ status: 'awaiting_manual' }))
+      else grade.reject(new ElearningApiError('conflict', 409))
+      await flushUi()
+      expect(h.getDetail).toHaveBeenCalledTimes(detailReads)
+      expect(h.listQueue).toHaveBeenCalledTimes(queueReads)
+      expect(q(`elearning-grading-row-${ATTEMPT}`)).toBeTruthy()
+      expect(q('elearning-grading-reconciled')).toBeFalsy()
+    })
+
     it('reconciles a 409 by reading detail first, then refreshing page 1 of the queue', async () => {
       h.listQueue
         .mockResolvedValueOnce({ items: [queueItem({ attemptId: ATTEMPT_2 })], page: 1, pageSize: 20, hasMore: true })
@@ -578,5 +635,75 @@ describe('ElearningManualGradingView + ElearningManualGradingAttempt', () => {
       expect(q('elearning-grading-error')?.textContent).toMatch(/temporarily unavailable/)
       expect(q('elearning-grading-complete')).toBeFalsy()
     })
+  })
+})
+
+describe('ElearningManualGradingView organization context', () => {
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement | null = null
+  const realReload = elearningSessionOrgPage.reload
+  const reload = vi.fn()
+
+  function mountView() {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(ElearningManualGradingView)
+    app.mount(container)
+    return container
+  }
+
+  beforeEach(() => {
+    elearningSessionOrgPage.reload = reload
+    reload.mockReset()
+    h.listQueue.mockReset()
+    sessionOrgFake.load.mockReset()
+    sessionOrgFake.switch.mockReset()
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    container?.remove()
+    app = null
+    container = null
+    elearningSessionOrgPage.reload = realReload
+    sessionOrgFake.orgs = []
+    sessionOrgFake.currentOrgId = null
+    useLocale().setLocale('en')
+    vi.clearAllMocks()
+  })
+
+  it('explains a 403 ORG_CONTEXT_REQUIRED instead of the grading-permission message', async () => {
+    useLocale().setLocale('zh-CN')
+    h.listQueue.mockRejectedValueOnce(new ElearningApiError('ORG_CONTEXT_REQUIRED', 403))
+    const root = mountView()
+    await flushUi()
+    const text = root.querySelector('[data-testid="elearning-grading-error"]')?.textContent?.trim()
+    expect(text).toBe('当前账号没有唯一的有效组织：没有组织请联系管理员加入组织；属于多个组织请先在上方选择组织。')
+    expect(text).not.toContain('您无权评阅该答卷')
+  })
+
+  it('offers the selector to a multi-organization grader, disabled while loading, reloading only from the banner', async () => {
+    sessionOrgFake.orgs = ['org-a', 'org-b']
+    let rejectQueue!: (reason: unknown) => void
+    h.listQueue.mockReturnValueOnce(new Promise((_, reject) => { rejectQueue = reject }))
+    const root = mountView()
+    await flushUi()
+    const select = root.querySelector('[data-testid="session-org-switcher"] select') as HTMLSelectElement
+    expect(select).not.toBeNull()
+    expect(select.disabled).toBe(true)
+    rejectQueue(new ElearningApiError('ORG_CONTEXT_REQUIRED', 403))
+    await flushUi()
+    expect(select.disabled).toBe(false)
+    expect(root.querySelector('[data-testid="elearning-grading-error"]')?.textContent).toContain('does not have exactly one active organization')
+
+    sessionOrgFake.switch.mockResolvedValueOnce(true)
+    select.value = 'org-b'
+    select.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(sessionOrgFake.switch).toHaveBeenCalledWith('org-b')
+    expect(reload).not.toHaveBeenCalled()
+    expect(root.querySelector('.grading-view')?.hasAttribute('inert')).toBe(true)
+    ;(root.querySelector('[data-testid="elearning-session-org-reload"]') as HTMLButtonElement).click()
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })

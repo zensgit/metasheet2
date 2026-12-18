@@ -6,8 +6,7 @@
 // of defaulting to the multitableClient singleton. That default-wiring moved to
 // multitable/composables/useMultitableComments.ts, which is now a thin wrapper supplying
 // `multitableClient` as the default — so multitable's own external call sites
-// (`useMultitableComments()` with zero args) are byte-identical in behavior. Every method body
-// below is unchanged.
+// (`useMultitableComments()` with zero args) still use the same client.
 import { ref } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import type { MultitableComment } from '../types'
@@ -26,29 +25,50 @@ export function useMultitableComments(api: CommentsApiClient) {
   const deletingIds = ref<string[]>([])
   // B6: in-flight reaction toggles keyed `${commentId}:${emoji}` (debounces double-clicks).
   const reactingKeys = ref<string[]>([])
+  let loadGeneration = 0
+  // An empty list can mean row access was revoked. Retire pending edits on that refresh or a 401/403.
+  let thread: Partial<CommentsTarget> = {}
 
   async function loadComments(params: CommentsTarget) {
+    if (thread.containerId !== params.containerId || thread.targetId !== params.targetId) {
+      thread = { containerId: params.containerId, targetId: params.targetId }
+      comments.value = []
+    }
+    const generation = ++loadGeneration
     loading.value = true
     error.value = null
     try {
       const data = await api.listComments(params)
-      comments.value = data.comments ?? []
+      if (generation === loadGeneration) {
+        comments.value = data.comments ?? []
+        if (comments.value.length === 0) thread = { ...thread }
+      }
     } catch (e: any) {
-      error.value = e.message ?? fallback('comment.errorLoad')
+      if (generation === loadGeneration) {
+        if (e.status === 401 || e.status === 403) {
+          thread = { ...thread }
+          comments.value = []
+        }
+        error.value = e.message ?? fallback('comment.errorLoad')
+      }
     } finally {
-      loading.value = false
+      if (generation === loadGeneration) loading.value = false
     }
   }
 
   async function addComment(input: CommentsTarget & { content: string; parentId?: string; mentions?: string[] }) {
+    const owner = thread
     error.value = null
     submitting.value = true
     try {
       const data = await api.createComment(input)
-      if (data.comment) comments.value.unshift(data.comment)
+      // The realtime read can finish before this POST and already contain a newer copy.
+      if (owner === thread && data.comment && !comments.value.some((item) => item.id === data.comment.id)) {
+        comments.value.unshift(data.comment)
+      }
       return data.comment ?? null
     } catch (e: any) {
-      error.value = e.message ?? fallback('comment.errorAdd')
+      if (owner === thread) error.value = e.message ?? fallback('comment.errorAdd')
       throw e
     } finally {
       submitting.value = false
@@ -73,16 +93,17 @@ export function useMultitableComments(api: CommentsApiClient) {
   }
 
   async function updateComment(commentId: string, input: { content: string; mentions?: string[] }) {
+    const owner = thread
     error.value = null
     if (!updatingIds.value.includes(commentId)) {
       updatingIds.value = [...updatingIds.value, commentId]
     }
     try {
       const data = await api.updateComment(commentId, input)
-      if (data.comment) upsertComment(data.comment)
+      if (owner === thread && data.comment) upsertComment(data.comment)
       return data.comment ?? null
     } catch (e: any) {
-      error.value = e.message ?? fallback('comment.errorUpdate')
+      if (owner === thread) error.value = e.message ?? fallback('comment.errorUpdate')
       throw e
     } finally {
       updatingIds.value = updatingIds.value.filter((id) => id !== commentId)
@@ -167,6 +188,9 @@ export function useMultitableComments(api: CommentsApiClient) {
   }
 
   function clearComments() {
+    loadGeneration++
+    thread = {}
+    loading.value = false
     comments.value = []
     error.value = null
     updatingIds.value = []

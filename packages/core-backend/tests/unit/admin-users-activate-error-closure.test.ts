@@ -260,7 +260,8 @@ describe('activate error closure — LAYER 3: static consistency, NOT a behaviou
       + `site, so their row is unreachable and untested: ${JSON.stringify(tableNotThrown)}`,
     ).toEqual([])
 
-    expect(reasons.size).toBe(14)
+    // 17: strict-connection activation refusal and ambiguous connection refusal.
+    expect(reasons.size).toBe(17)
   })
 
   it('mapActivateError reads ONLY `.code` off its error parameter — never `.message`', () => {
