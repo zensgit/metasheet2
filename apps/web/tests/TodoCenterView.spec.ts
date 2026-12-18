@@ -577,6 +577,36 @@ describe('todo center view', () => {
   // REALTIME (B-2 step 8) — see file header. `useTodoCountsRealtime` is mocked; its own
   // normalizer/socket lifecycle is exercised for real in `todoCountsRealtime.spec.ts`.
   // ───────────────────────────────────────────────────────────────────────────
+  it('keeps background loading out of the layout after rows have rendered', async () => {
+    let finishInitial!: (value: unknown) => void
+    getTodoItemsSpy.mockReturnValueOnce(new Promise(resolve => { finishInitial = resolve }))
+    const root = await mountView()
+    const initial = root.querySelector<HTMLElement>('[data-testid="todo-center-loading"]')!
+    expect(initial.textContent).toBe('加载中…')
+    expect(initial.classList).not.toContain('todo-center__status--background')
+
+    const response = { items: rows('approval', 1), sources: { approval: 'ok' } }
+    finishInitial(response)
+    await flushUi()
+    expect(root.querySelector('[data-testid="todo-center-item"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-loading"]')).toBeNull()
+
+    let finishRefresh!: (value: unknown) => void
+    getTodoItemsSpy.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve }))
+    capturedOnCountsUpdated!({ count: 1, sources: { approval: 'ok' } })
+    await flushUi()
+    const background = root.querySelector<HTMLElement>('[data-testid="todo-center-loading"]')!
+    expect(background.textContent).toBe('加载中…')
+    expect(background.getAttribute('role')).toBe('status')
+    expect(background.classList).toContain('todo-center__status--background')
+    expect(root.querySelector('[data-testid="todo-center-item"]')).not.toBeNull()
+
+    finishRefresh(response)
+    await flushUi()
+    expect(root.querySelector('[data-testid="todo-center-loading"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-item"]')).not.toBeNull()
+  })
+
   it('re-runs the same generation-guarded refresh on a todo:counts-updated push, rather than judging the pushed payload directly', async () => {
     getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { approval: 'ok' } })
     const root = await mountView()

@@ -51,7 +51,13 @@
           </select>
         </label>
       </div>
-      <p v-if="loading" class="todo-center__status" role="status">{{ isZh ? '加载中…' : 'Loading…' }}</p>
+      <p
+        v-if="loading"
+        class="todo-center__status"
+        :class="{ 'todo-center__status--background': groups.length > 0 }"
+        role="status"
+        data-testid="todo-center-loading"
+      >{{ isZh ? '加载中…' : 'Loading…' }}</p>
       <p v-else-if="incomplete" data-testid="todo-more-failed" role="status" class="todo-center__status todo-center__status--unavailable">
         {{ isZh ? '部分任务未能载入，当前仅显示已加载的待办。' : 'Some tasks could not be loaded. Only available items are shown.' }}
         <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
@@ -692,6 +698,7 @@ defineExpose({ refresh })
 
 <style scoped>
 .todo-center {
+  position: relative;
   padding: 16px 24px;
 }
 
@@ -720,6 +727,14 @@ defineExpose({ refresh })
 
 .todo-center__status--unavailable {
   color: var(--el-color-warning, #e6a23c);
+}
+
+/* Background reads must not move a row between pointer down and pointer up. */
+.todo-center__status--background {
+  position: absolute;
+  inset-inline-end: 24px;
+  top: 20px;
+  pointer-events: none;
 }
 
 .todo-center__toolbar,
