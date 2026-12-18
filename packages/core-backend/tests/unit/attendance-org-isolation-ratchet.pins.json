@@ -114,7 +114,7 @@
   "plugin": {
     "ix": {
       "getOrgId(": 3,
-      "resolveAttendanceGroupRouteActorContext": 49,
+      "resolveAttendanceGroupRouteActorContext": 52,
       "resolvePunchOrgIdV1": 2,
       "req.query.orgId": 22,
       "req.query?.orgId": 4,
@@ -217,7 +217,7 @@
       "request-org-member": 29,
       "request-org-binding": 0,
       "org-header-read": 4,
-      "helper-call": 75,
+      "helper-call": 76,
       "attendanceOrgId": 0
     },
     "lib": {
@@ -591,6 +591,26 @@
         "rule-set-preview"
       ],
       "reason": "AOI-8 round 1 pins the six existing direct lenient reads classified in ADR §2.7."
+    },
+    {
+      "cell": "plugin.ix|resolveAttendanceGroupRouteActorContext",
+      "from": 49,
+      "to": 52,
+      "lines": [
+        "GET /approval-inbox",
+        "GET /requests/:id (groupRoute legacy kind of the shared resolver)",
+        "__attendanceApprovalCenterForTests export"
+      ],
+      "reason": "PR #7134, reviewed before AOI-0, serves the approval-center attendance inbox and the request detail under the authenticated org of the group routes; the detail enters through the shared resolver as the groupRoute legacy kind, so enforcement takes the session org there."
+    },
+    {
+      "cell": "forms.ix|helper-call",
+      "from": 75,
+      "to": 76,
+      "lines": [
+        "GET /approval-inbox"
+      ],
+      "reason": "PR #7134, reviewed before AOI-0, adds the approval-center attendance inbox, which resolves its actor with the group-route guard like the other group routes."
     }
   ],
   "sealWaivers": []

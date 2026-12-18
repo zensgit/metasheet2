@@ -109,8 +109,11 @@ const ASSIGNEE_LIMIT_RE = /^[1-9][0-9]{0,2}$/
  * (1..ELEARNING_ASSIGNEE_SEARCH_MAX_LIMIT). Any other key, a repeated key, or a malformed
  * value is invalid_input; the org is never read from the request.
  */
-function readAssigneeSearchQuery(req: Request): { query: string; limit: number } | null {
-  const raw = req.query as Record<string, unknown>
+export function readElearningSearchQuery(req: Request): { query: string; limit: number } | null {
+  return parseElearningSearchParams(req.query)
+}
+
+export function parseElearningSearchParams(raw: Record<string, unknown>): { query: string; limit: number } | null {
   if (Object.keys(raw).some((key) => !ASSIGNEE_SEARCH_KEYS.has(key))) return null
   const q = raw.q === undefined ? '' : raw.q
   if (typeof q !== 'string') return null
@@ -276,7 +279,7 @@ export function createElearningContentRouter(
     asyncHandler(async (req, res) => {
       const ctx = context(req, res)
       if (!ctx) return
-      const parsed = readAssigneeSearchQuery(req)
+      const parsed = readElearningSearchQuery(req)
       if (!parsed) {
         res.status(400).json({ error: 'invalid_input' })
         return

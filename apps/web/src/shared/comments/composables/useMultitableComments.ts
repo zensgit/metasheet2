@@ -26,7 +26,7 @@ export function useMultitableComments(api: CommentsApiClient) {
   // B6: in-flight reaction toggles keyed `${commentId}:${emoji}` (debounces double-clicks).
   const reactingKeys = ref<string[]>([])
   let loadGeneration = 0
-  // Refreshing the same thread supersedes reads, but its pending edits still belong to it.
+  // An empty list can mean row access was revoked. Retire pending edits on that refresh or a 401/403.
   let thread: Partial<CommentsTarget> = {}
 
   async function loadComments(params: CommentsTarget) {
@@ -39,9 +39,18 @@ export function useMultitableComments(api: CommentsApiClient) {
     error.value = null
     try {
       const data = await api.listComments(params)
-      if (generation === loadGeneration) comments.value = data.comments ?? []
+      if (generation === loadGeneration) {
+        comments.value = data.comments ?? []
+        if (comments.value.length === 0) thread = { ...thread }
+      }
     } catch (e: any) {
-      if (generation === loadGeneration) error.value = e.message ?? fallback('comment.errorLoad')
+      if (generation === loadGeneration) {
+        if (e.status === 401 || e.status === 403) {
+          thread = { ...thread }
+          comments.value = []
+        }
+        error.value = e.message ?? fallback('comment.errorLoad')
+      }
     } finally {
       if (generation === loadGeneration) loading.value = false
     }
@@ -53,7 +62,10 @@ export function useMultitableComments(api: CommentsApiClient) {
     submitting.value = true
     try {
       const data = await api.createComment(input)
-      if (owner === thread && data.comment) comments.value.unshift(data.comment)
+      // The realtime read can finish before this POST and already contain a newer copy.
+      if (owner === thread && data.comment && !comments.value.some((item) => item.id === data.comment.id)) {
+        comments.value.unshift(data.comment)
+      }
       return data.comment ?? null
     } catch (e: any) {
       if (owner === thread) error.value = e.message ?? fallback('comment.errorAdd')

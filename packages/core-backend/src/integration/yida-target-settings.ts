@@ -1,0 +1,268 @@
+import type { Request } from 'express'
+import { lockSubjectAuthorizationVersionForAdmission } from '../multitable/authz-version-protocol'
+import { projectYidaHistory, type HistoryAction, type HistoryDependencies } from './yida-material-history'
+import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { assertAutomationIntegrationActor } from './automation-live-authority'
+import {
+  lockYidaInitializationSlot, YidaInitializationError, type YidaInitializationDatabase,
+  type YidaInitializationCode,
+} from './yida-initialization-bootstrap'
+import type { YidaInitializationActor as Actor, YidaInitializationInput, YidaTargetSummary } from './yida-initialization-runtime'
+import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
+import {
+  isKeyColumn, parseYidaSheetSourceInput, readYidaHistoryPage, readYidaSelectedRow, selectedSourceDigest, YIDA_SHEET_SOURCE_FIELD_TYPES,
+  type YidaSheetSourceDependencies, type YidaSheetSourceInput,
+} from './yida-sheet-source'
+
+type Row = Record<string, unknown>
+type Dependencies = HistoryDependencies & {
+  database: YidaInitializationDatabase
+  enabled(): boolean
+  resolveSavedConnection: YidaSavedConnectionResolver
+  verifyTargetConnection(actor: Actor, input: { targetRef: string; connectionId: string; config: unknown },
+    options: { signal: AbortSignal }): Promise<Readonly<{ connectionVersion: number }>>
+  hasVerifiedFormRead(actor: Actor, input: YidaInitializationInput): boolean
+}
+const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
+function fail(code: YidaInitializationCode = 'INPUT'): never { throw new YidaInitializationError(code) }
+function object(raw: unknown, keys: string[], optional: string[] = []): Row {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || keys.some(key => !Object.hasOwn(raw, key))
+    || Object.keys(raw).some(key => !keys.includes(key) && !optional.includes(key))) fail()
+  return raw as Row
+}
+function text(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)) fail()
+  return value
+}
+function identifier(value: unknown) {
+  const name = text(value)
+  if (!/^[\p{L}\p{N}_-]+$/u.test(name) || /__proto__|prototype|constructor|password|token|appkey|appsecret|authoritycode|credential|secret/iu.test(name)) fail()
+  return name
+}
+function list(value: unknown, max = 32): unknown[] {
+  if (!Array.isArray(value) || !value.length || value.length > max) fail()
+  return value
+}
+function required(value: unknown) { return typeof value === 'boolean' ? value : fail() }
+
+// Only a direct, typed create mapping may be stored. Never retain sample rows, remote replies or credentials.
+function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSourceInput) {
+  const raw = object(input, ['version', 'kind', 'intent', 'target', 'fieldCatalog', 'fieldMap', 'businessKey', 'emptyKeyFields'])
+  const locator = object(raw.target, ['appType', 'formUuid'])
+  if (locator.appType !== target.appType || locator.formUuid !== target.formUuid) fail('APP_MISMATCH')
+  if (raw.version !== 2 || raw.kind !== 'yida-form-protocol-static' || raw.intent !== 'create') fail()
+  const fieldCatalog = list(raw.fieldCatalog).map(item => {
+    const field = object(item, ['id', 'control', 'required'], ['options'])
+    const control = text(field.control)
+    if (!['text', 'number', 'select', 'radio'].includes(control)) fail()
+    const options = ['select', 'radio'].includes(control) ? list(field.options, 64).map(text) : undefined
+    if (options ? new Set(options).size !== options.length : Object.hasOwn(field, 'options')) fail()
+    return { id: identifier(field.id), control, required: required(field.required), ...(options ? { options } : {}) }
+  })
+  if (new Set(fieldCatalog.map(f => f.id)).size !== fieldCatalog.length) fail()
+  const fieldMap = list(raw.fieldMap).map(item => {
+    const m = object(item, ['source', 'target', 'required', 'type'])
+    const field = fieldCatalog.find(f => f.id === m.target)
+    if (!field || m.source === 'idempotencyKey' || !source.columns.some(c => c.source === m.source)) fail()
+    const type = field.control === 'number' ? 'number' : 'string'
+    if (m.type !== type) fail()
+    return { source: identifier(m.source), target: field.id, type, required: required(m.required) }
+  })
+  if (source.columns.length !== fieldMap.length || new Set(fieldMap.map(m => m.source)).size !== fieldMap.length
+    || new Set(fieldMap.map(m => m.target)).size !== fieldMap.length
+    || fieldCatalog.some(f => f.required && !fieldMap.some(m => m.target === f.id && m.required))) fail()
+  const businessKey = target.slot === 1 ? productKey : ['idempotencyKey']
+  const emptyKeyFields = target.slot === 1 && !fieldMap.find(m => m.source === 'parentCode')?.required ? ['parentCode'] : []
+  if (JSON.stringify(raw.businessKey) !== JSON.stringify(businessKey)
+    || JSON.stringify(raw.emptyKeyFields) !== JSON.stringify(emptyKeyFields)) fail()
+  if (target.slot === 1 && [...productKey, 'quantity'].some(key => !fieldMap.some(m => m.source === key
+    && m.type === (key === 'quantity' ? 'number' : 'string') && (m.required || key === 'parentCode')))) fail()
+  return { version: 2, kind: raw.kind, intent: raw.intent, target: { appType: target.appType, formUuid: target.formUuid },
+    fieldMap, fieldCatalog, businessKey, emptyKeyFields }
+}
+
+function definition(raw: unknown, sheetId: string, target: YidaTargetSummary) {
+  const item = object(raw, ['name', 'config', 'columns', 'connectionId'], ['viewId'])
+  const name = text(item.name)
+  if (Array.from(name).length > 64 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(text(item.connectionId))) fail()
+  const source = parseYidaSheetSourceInput({ kind: 'sheet', sheetId, columns: item.columns,
+    ...(Object.hasOwn(item, 'viewId') ? { viewId: item.viewId } : {}) })
+  return { name, connectionId: text(item.connectionId), config: mapping(item.config, target, source),
+    columns: source.columns, ...(source.viewId ? { viewId: source.viewId } : {}) }
+}
+type Definition = ReturnType<typeof definition>
+function setting(row: Row, sheetId: string, targets: readonly YidaTargetSummary[]) {
+  const target = targets.find(t => t.targetRef === row.target_ref)
+  if (!target || typeof row.version !== 'number' || !Number.isSafeInteger(row.version) || row.version < 1) fail('UNAVAILABLE')
+  return { ...definition(row.definition, sheetId, target), sheetId, targetRef: target.targetRef,
+    version: row.version, enabled: required(row.enabled) }
+}
+
+async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, config?: Definition) {
+  const rights = await sheet.resolveAccess(req, sheetId)
+  if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')
+  if (!await sheet.resolveProjectSheet?.(req, sheetId)) fail('DENIED')
+  if (!config) return
+  const fields = await sheet.loadFields(sheetId)
+  const allowed = await sheet.readableFieldIds(sheetId, actor.actorId, fields, rights.capabilities)
+  const keys = fields.filter(isKeyColumn)
+  if (keys.length !== 1 || !allowed.has(keys[0].id)) fail('DENIED')
+  for (const c of config.columns) {
+    const field = fields.find(f => f.id === c.fieldId)
+    if (!field || !allowed.has(c.fieldId) || field.id === keys[0].id) fail('DENIED')
+    const numeric = ['number', 'currency', 'percent', 'rating'].includes(field.type)
+    if (field.type === 'boolean' || !YIDA_SHEET_SOURCE_FIELD_TYPES.has(field.type)
+      || numeric !== (config.config.fieldMap.find(m => m.source === c.source)?.type === 'number')) fail()
+  }
+  if (config.viewId && (await sheet.loadView(config.viewId))?.sheetId !== sheetId) fail()
+}
+
+type Action = HistoryAction | { kind: 'list'; sheetId: string }
+  | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean; definition: unknown }
+  | { kind: 'state'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean }
+  | { kind: 'draft'; sheetId: string; targetRef: string; version: number; recordId: string }
+export function createYidaTargetSettings(deps: Dependencies) {
+  async function transaction<T>(actor: Actor, signal: AbortSignal, work: (trx: Queryable, command: string) => Promise<T>,
+    mode?: HistoryAction['kind']) {
+    const check = () => {
+      if (signal.aborted) fail('CANCELLED')
+      if (!deps.enabled()) fail('DISABLED')
+    }
+    check()
+    return deps.database.transaction(async trx => {
+      // As with draft previews, roll back any local permission-version initialization on reads.
+      if (mode === 'history') await trx.query('SAVEPOINT yida_history')
+      if (mode) await lockSubjectAuthorizationVersionForAdmission(trx, actor.actorId)
+      await assertAutomationIntegrationActor(trx, actor)
+      await lockYidaInitializationSlot(trx)
+      const anchor = await trx.query(`SELECT command_id FROM public.integration_yida_initialization_anchor
+        WHERE slot=1 AND tenant_id=$1 AND owner_id=$2 AND workspace_id IS NULL FOR SHARE`, [actor.tenantId, actor.actorId])
+      if (anchor.rows.length !== 1) fail('DENIED')
+      check()
+      const result = await work(trx, text(anchor.rows[0].command_id))
+      check()
+      if (mode === 'history') await trx.query('ROLLBACK TO SAVEPOINT yida_history')
+      return result
+    })
+  }
+  return {
+    async execute(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, targets: readonly YidaTargetSummary[],
+      action: Action, signal: AbortSignal, prepare: (input: { targetRef: string; config: unknown; rowsText: string;
+        allocation: { mode: 'original' }; sourceBinding: unknown }) => Promise<{ operationId: string }>) {
+      const sheetId = text(action.sheetId)
+      const target = action.kind !== 'list' ? targets.find(t => t.targetRef === action.targetRef) : undefined
+      if (action.kind !== 'list' && !target) fail('CONFLICT')
+      const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
+      await access(req, actor, sheet, sheetId, next)
+      // Verify the immutable send identity, application, executor and sealed key definition. A concurrent
+      // replacement between this check and the settings transaction must not silently redirect the form read.
+      const verified = next ? await deps.verifyTargetConnection(actor, {
+        targetRef: target!.targetRef, connectionId: next.connectionId, config: next.config,
+      }, { signal }) : null
+      const scope = [actor.tenantId, actor.actorId, sheetId]
+      const rows = await transaction(actor, signal, async (trx, command) => {
+        const prior = await trx.query(`SELECT target_ref,version,enabled,definition FROM public.integration_yida_target_settings
+          WHERE tenant_id=$1 AND owner_id=$2 AND sheet_id=$3 ORDER BY target_ref FOR UPDATE`, scope)
+        const settings = prior.rows.map(row => setting(row, sheetId, targets))
+        if (action.kind === 'list') return settings
+        const existing = settings.find(t => t.targetRef === action.targetRef)
+        if (action.kind === 'history' || action.kind === 'review') {
+          if (!existing || existing.version !== action.version) fail('CONFLICT')
+          return [existing]
+        }
+        if (action.kind === 'draft') {
+          if (!existing?.enabled || existing.version !== action.version) fail('CONFLICT')
+          return [existing]
+        }
+        if ((existing?.version ?? 0) !== action.expectedVersion || !existing && !next) fail('CONFLICT')
+        if (next) {
+          const connection = await deps.resolveSavedConnection(trx, actor.tenantId, next.connectionId)
+          if (!connection) fail('CONNECTION_REVOKED')
+          if (connection.appType !== target!.appType) fail('APP_MISMATCH')
+          if (connection.version !== verified?.connectionVersion) fail('CONFLICT')
+          if (!deps.hasVerifiedFormRead(actor, { commandId: command, material: connection.material,
+            draft: { config: next.config }, attestation: {} })) fail('FORM_READ_REQUIRED')
+        }
+        const written = existing
+          ? await trx.query(`UPDATE public.integration_yida_target_settings SET version=version+1,enabled=$5,
+              definition=COALESCE($6::jsonb,definition),updated_at=now()
+              WHERE tenant_id=$1 AND owner_id=$2 AND sheet_id=$3 AND target_ref=$4 AND version=$7
+              RETURNING target_ref,version,enabled,definition`, [...scope, action.targetRef, action.enabled,
+              next ? JSON.stringify(next) : null, existing.version])
+          : await trx.query(`INSERT INTO public.integration_yida_target_settings
+              (tenant_id,owner_id,sheet_id,target_ref,enabled,definition,version) VALUES($1,$2,$3,$4,$5,$6::jsonb,1)
+              ON CONFLICT DO NOTHING RETURNING target_ref,version,enabled,definition`,
+            [...scope, action.targetRef, action.enabled, JSON.stringify(next)])
+        if (written.rows.length !== 1) fail('CONFLICT')
+        return [setting(written.rows[0], sheetId, targets)]
+      })
+      if (action.kind === 'list') return { settings: rows }
+      if (action.kind === 'history' || action.kind === 'review') {
+        const current = rows[0]
+        const ids = action.kind === 'history' ? action.recordIds : [action.recordId]
+        // Pool-backed grid reads happen outside the lock transaction. Inside it we recheck
+        // the exact source, mapping, authority and filter before disclosing any delivery.
+        const reads = await readYidaHistoryPage(req, current, sheet, ids, current.version)
+        return transaction(actor, signal, trx =>
+          projectYidaHistory(trx, deps, actor, current, sheet.filter, action, reads), action.kind)
+      }
+      if (action.kind !== 'draft') return rows[0]
+      const current = rows[0]
+      const read = await readYidaSelectedRow(req, current, sheet, action.recordId, action.version)
+      if (!read) return { matched: false, draft: null }
+      if (!read.binding || !read.sourceDigest || read.binding.records.length !== 1) fail('CONFLICT')
+      const draft = await prepare({ targetRef: current.targetRef, config: current.config, allocation: { mode: 'original' },
+        rowsText: read.rowsText, sourceBinding: read.binding })
+      // Until this association is committed a managed sheet/target pair cannot be approved.
+      await transaction(actor, signal, async trx => {
+        await trx.query(`INSERT INTO public.integration_yida_setting_operations
+          (tenant_id,owner_id,sheet_id,target_ref,version,record_id,operation_id,source_digest)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+        [...scope, current.targetRef, current.version, action.recordId, draft.operationId, read.sourceDigest])
+        if (!await checkYidaSetting(trx, actor, current.targetRef, draft.operationId, { sheetId, recordId: action.recordId })) fail('CONFLICT')
+      })
+      return { matched: true, draft }
+    },
+  }
+}
+
+export type YidaTargetSettings = ReturnType<typeof createYidaTargetSettings>
+
+// Called inside the same target transaction as preview, approval, admission and execution. A repeated
+// draft must not attach a newer configuration to an older operation. Generic draft calls cannot
+// bypass an existing managed sheet/target pair by omitting the operation association.
+export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: string, operationId: string,
+  binding?: { sheetId: string; recordId: string } | null, requireManaged = false, beforeRecord?: () => Promise<void>): Promise<boolean> {
+  const scope = [actor.tenantId, actor.actorId, targetRef]
+  const result = await trx.query(`SELECT o.sheet_id,o.record_id,o.source_digest,o.version,s.enabled,
+      s.version AS current_version,s.definition->>'viewId' AS view_id
+    FROM public.integration_yida_setting_operations o JOIN public.integration_yida_target_settings s
+      USING(tenant_id,owner_id,sheet_id,target_ref)
+    WHERE o.tenant_id=$1 AND o.owner_id=$2 AND o.target_ref=$3 AND o.operation_id=$4 FOR SHARE OF s,o`,
+  [...scope, operationId])
+  if (!result.rows.length) {
+    if (requireManaged) return false
+    if (!binding) return true
+    const managed = await trx.query(`SELECT 1 FROM public.integration_yida_target_settings
+      WHERE tenant_id=$1 AND owner_id=$2 AND target_ref=$3 AND sheet_id=$4 FOR SHARE`, [...scope, binding.sheetId])
+    return managed.rows.length === 0
+  }
+  const row = result.rows[0]
+  if (result.rows.length !== 1 || row.enabled !== true || row.version !== row.current_version || binding === null
+    || (binding && (row.sheet_id !== binding.sheetId || row.record_id !== binding.recordId))) return false
+  let filter: unknown = null
+  if (row.view_id !== null) {
+    const view = await trx.query('SELECT filter_info FROM public.meta_views WHERE sheet_id=$1 AND id=$2 FOR SHARE',
+      [row.sheet_id, row.view_id])
+    if (view.rows.length !== 1) return false
+    // tryResolveView normalizes a stored NULL filter to {}. A missing view is still a conflict,
+    // and malformed stored values must never be normalized into a broader filter here.
+    filter = view.rows[0].filter_info ?? {}
+  }
+  // Approval paths take the D21 sheet-version and record locks here, after the
+  // filter has been locked. Draft association still validates its own snapshot.
+  await beforeRecord?.()
+  const values = await trx.query('SELECT data FROM public.meta_records WHERE sheet_id=$1 AND id=$2 FOR SHARE',
+    [row.sheet_id, row.record_id])
+  return values.rows.length === 1 && row.source_digest === selectedSourceDigest(values.rows[0].data, filter)
+}

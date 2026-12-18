@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useLocale } from '../src/composables/useLocale'
 import { useMultitableComments } from '../src/multitable/composables/useMultitableComments'
 import { MultitableApiClient } from '../src/multitable/api/client'
+import { beginExplicitSessionOrgChange, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg } from '../src/utils/explicitSessionOrg'
 
 function createMockClient() {
   return new MultitableApiClient({
@@ -24,6 +25,7 @@ describe('useMultitableComments', () => {
     const state = useMultitableComments(client)
     await state.loadComments({ containerId: 's1', targetId: 'r1' })
     expect(fetch).toHaveBeenCalledWith('/api/comments?spreadsheetId=s1&rowId=r1')
+    expect(fetch).toHaveBeenCalledTimes(1)
     expect(state.comments.value).toHaveLength(1)
     expect(state.comments.value[0].containerId).toBe('s1')
     expect(state.comments.value[0].targetId).toBe('r1')
@@ -42,6 +44,114 @@ describe('useMultitableComments', () => {
       targetFieldId: 'fld_notes',
     })
     expect(fetch).toHaveBeenCalledWith('/api/comments?spreadsheetId=sheet_scope&rowId=rec_scope&fieldId=fld_notes')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  describe('comment thread pages', () => {
+    const scope = { containerId: 's1', targetId: 'r1', targetFieldId: 'notes' }
+    const path = '/api/comments?spreadsheetId=s1&rowId=r1&fieldId=notes'
+    const root = { id: 'c0', spreadsheetId: 's1', rowId: 'r1', fieldId: 'notes', authorId: 'u1', content: 'Root' }
+    const reply = { ...root, id: 'c50', parentId: root.id, authorId: 'u2', authorName: 'Sam', content: 'Reply' }
+    const first = { items: [root], limit: 1, offset: 0, total: 2 }
+    const last = { ...first, items: [reply], offset: 1 }
+    const response = (data: unknown) => new Response(JSON.stringify({ ok: true, data }))
+
+    it('keeps the 51st comment with its parent and author, in order, across three field-scoped pages', async () => {
+      const items = Array.from({ length: 101 }, (_, i) => i === 50 ? reply : { ...root, id: `c${i}` })
+      const fetchFn = vi.fn()
+      for (const offset of [0, 50, 100]) {
+        fetchFn.mockResolvedValueOnce(response({ items: items.slice(offset, offset + 50), total: items.length, limit: 50, offset }))
+      }
+      const { comments } = await new MultitableApiClient({ fetchFn }).listComments(scope)
+      expect(fetchFn.mock.calls).toEqual([[path], [`${path}&limit=50&offset=50`], [`${path}&limit=50&offset=100`]])
+      expect(comments.map(item => item.id)).toEqual(items.map(item => item.id))
+      expect(comments[50]).toMatchObject({ ...reply, targetFieldId: scope.targetFieldId })
+    })
+
+    it('accepts a complete first response with total but no paging metadata', async () => {
+      const fetchFn = vi.fn().mockResolvedValueOnce(response({ items: [root], total: 1 }))
+      const { comments } = await new MultitableApiClient({ fetchFn }).listComments(scope)
+      expect(comments).toMatchObject([root])
+      expect(fetchFn.mock.calls).toEqual([[path]])
+    })
+
+    it.each([
+      ['row access revoked', { ...last, items: [], total: 0 }],
+      ['truncated last page', { ...last, items: [] }],
+      ['repeated offset', first],
+      ['repeated id', { ...last, items: [root] }],
+      ['different total', { ...last, total: 3 }],
+      ['different limit', { ...last, limit: 2 }],
+      ['different row', { ...last, items: [{ ...reply, rowId: 'r2' }] }],
+      ['different field', { ...last, items: [{ ...reply, fieldId: 'other' }] }],
+    ])('discards the entire thread on %s', async (_reason, page) => {
+      const fetchFn = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response(page))
+      expect(await new MultitableApiClient({ fetchFn }).listComments(scope)).toEqual({ comments: [] })
+      expect(fetchFn).toHaveBeenCalledTimes(2)
+    })
+
+    it.each(['account', 'organization'])('discards pages across an %s session change', async (change) => {
+      const keys = ['auth_token', 'jwt', EXPLICIT_SESSION_ORG_KEY]
+      const previous = keys.map(key => localStorage.getItem(key))
+      const claims = { sub: 'reader', tenantId: 'org', exp: Math.floor(Date.now() / 1000) + 3600 }
+      const token = `test.${btoa(JSON.stringify(claims))}.test`
+      try {
+        localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+        localStorage.setItem('auth_token', token)
+        localStorage.setItem('jwt', token)
+        const fetchFn = vi.fn()
+          .mockImplementationOnce(async () => {
+            if (change === 'account') localStorage.setItem('auth_token', 'another-reader')
+            return response(first)
+          })
+          .mockImplementationOnce(async () => {
+            const selection = beginExplicitSessionOrgChange(token)
+            expect(installExplicitSessionOrg(token, claims.tenantId, claims, selection!)).toBe(true)
+            return response(last)
+          })
+        expect(await new MultitableApiClient({ fetchFn }).listComments(scope)).toEqual({ comments: [] })
+        expect(fetchFn).toHaveBeenCalledTimes(change === 'account' ? 1 : 2)
+      } finally {
+        keys.forEach((key, i) => previous[i] === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous[i]!))
+      }
+    })
+
+    describe.each(['create', 'update'])('a pending %s response', (action) => {
+      it.each([401, 403, 'empty', 'offline', 'readable'])('respects a newer %s refresh of the same thread', async (refresh) => {
+        let finish!: (result: Response) => void
+        const pending = new Promise<Response>((resolve) => { finish = resolve })
+        const fetchFn = vi.fn().mockResolvedValueOnce(response({ items: [root] })).mockReturnValueOnce(pending)
+        if (refresh === 'offline') fetchFn.mockRejectedValueOnce(new Error('Offline'))
+        else if (refresh === 'readable') fetchFn.mockResolvedValueOnce(response({ items: [root] }))
+        else if (refresh === 'empty') fetchFn.mockResolvedValueOnce(response({ items: [], total: 0, limit: 50, offset: 0 }))
+        else fetchFn.mockResolvedValueOnce(new Response(null, { status: Number(refresh) }))
+
+        const state = useMultitableComments(new MultitableApiClient({ fetchFn }))
+        await state.loadComments(scope)
+        const saved = action === 'create' ? reply : { ...root, content: 'Edited', authorName: 'Sam' }
+        const saving = action === 'create'
+          ? state.addComment({ ...scope, content: saved.content, parentId: root.id })
+          : state.updateComment(root.id, { content: saved.content })
+        await state.loadComments(scope)
+        const visible = refresh === 'offline' || refresh === 'readable'
+        expect(state.comments.value).toMatchObject(visible ? [root] : [])
+        finish(response({ comment: saved }))
+        await saving
+        expect(state.comments.value).toMatchObject(visible ? (action === 'create' ? [reply, root] : [saved]) : [])
+      })
+    })
+
+    it.each([401, 403, 'offline'])('refreshing the same thread after %s keeps old text only when offline', async (failure) => {
+      const fetchFn = vi.fn().mockResolvedValueOnce(response({ items: [root] }))
+      if (failure === 'offline') fetchFn.mockRejectedValueOnce(new Error('Offline'))
+      else fetchFn.mockResolvedValueOnce(new Response(null, { status: Number(failure) }))
+      const state = useMultitableComments(new MultitableApiClient({ fetchFn }))
+      await state.loadComments(scope)
+      expect(state.comments.value).toMatchObject([root])
+      await state.loadComments(scope)
+      expect(state.error.value).toBeTruthy()
+      expect(state.comments.value).toMatchObject(failure === 'offline' ? [root] : [])
+    })
   })
 
   it('adds comment and prepends', async () => {
@@ -58,6 +168,29 @@ describe('useMultitableComments', () => {
     expect(state.comments.value[0].id).toBe('c2')
     expect(state.comments.value[0].containerId).toBe('s1')
     expect(state.comments.value[0].targetId).toBe('r1')
+  })
+
+  it('keeps the reloaded comment when its create response arrives after the realtime read', async () => {
+    const scope = { containerId: 's1', targetId: 'r1' }
+    const created = {
+      ...scope, id: 'c2', authorId: 'u1', content: 'new', mentions: ['u2'], resolved: false, createdAt: '2026-01-02',
+    }
+    const reloaded = { ...created, content: 'edited', authorName: 'Sam', mentionLabels: { u2: 'Lee' } }
+    vi.spyOn(client, 'listComments')
+      .mockResolvedValueOnce({ comments: [] })
+      .mockResolvedValueOnce({ comments: [structuredClone(reloaded)] })
+    let finishCreate!: () => void
+    const pending = new Promise<void>((resolve) => { finishCreate = resolve })
+    vi.spyOn(client, 'createComment').mockReturnValue(pending.then(() => ({ comment: created })))
+
+    const state = useMultitableComments(client)
+    await state.loadComments(scope)
+    const saving = state.addComment({ ...scope, content: 'new', mentions: ['u2'] })
+    await state.loadComments(scope)
+    finishCreate()
+    await saving
+
+    expect(state.comments.value).toEqual([reloaded])
   })
 
   it('passes targetFieldId when creating a comment from commentsScope', async () => {

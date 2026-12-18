@@ -94,6 +94,7 @@ function buildApp(userId: string, perms: string[]): Express {
 describeIfDatabase('W1-2 B4 G-8 — comments × sheet-visibility (real DB) — gate enforced (decision A), guards against regression', () => {
   beforeAll(async () => {
     await q("INSERT INTO users (id, password_hash) VALUES ($1,'x') ON CONFLICT (id) DO NOTHING", [ACTOR])
+    await q("INSERT INTO users (id, password_hash, name, is_active) VALUES ($1,'x','Private author',true)", [COMMENT_AUTHOR])
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [BASE_ID, 'B4 G8 Private Base'])
     await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [SHEET_ID, BASE_ID, 'B4 G8 Private Sheet'])
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [F_STATUS, SHEET_ID, 'Status', 'string', '{}', 1])
@@ -112,7 +113,7 @@ describeIfDatabase('W1-2 B4 G-8 — comments × sheet-visibility (real DB) — g
     await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID]).catch(() => {})
-    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[ACTOR]]).catch(() => {})
+    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[ACTOR, COMMENT_AUTHOR]]).catch(() => {})
   })
 
   test('sentinel: DATABASE_URL set', () => {
@@ -155,6 +156,9 @@ describeIfDatabase('W1-2 B4 G-8 — comments × sheet-visibility (real DB) — g
     const app = buildApp(ACTOR, ['comments:read'])
     const res = await request(app).get('/api/comments').query({ spreadsheetId: SHEET_ID })
     const body = JSON.stringify(res.body ?? {})
+    expect(res.status).toBe(403)
+    expect(body).not.toContain('Private author')
+    expect(body).not.toContain(COMMENT_AUTHOR)
     expect(body).not.toContain(COMMENT_CONTENT)
     expect(body).not.toContain(REC_ID)
     expect(body).not.toContain(F_STATUS)
@@ -172,11 +176,16 @@ describeIfDatabase('F1 — comments respect row-level read deny (real DB)', () =
   const deniedCommentId = `cmt_f1_denied_${ts}`
   const actor = `user_f1_actor_${ts}`
   const author = `user_f1_author_${ts}`
+  const deniedAuthor = `user_f1_denied_author_${ts}`
   const visibleContent = 'F1_VISIBLE_COMMENT_CONTENT'
   const deniedContent = 'F1_DENIED_COMMENT_CONTENT'
 
   beforeAll(async () => {
-    await q("INSERT INTO users (id, password_hash) VALUES ($1,'x'), ($2,'x') ON CONFLICT (id) DO NOTHING", [actor, author])
+    await q(
+      `INSERT INTO users (id, password_hash, name, is_active)
+       VALUES ($1,'x','Viewer',true), ($2,'x','Visible author',true), ($3,'x','Denied author',true)`,
+      [actor, author, deniedAuthor],
+    )
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [baseId, 'F1 Comments Base'])
     await q('INSERT INTO meta_sheets (id, base_id, name, row_level_read_permissions_enabled) VALUES ($1,$2,$3,TRUE)', [sheetId, baseId, 'F1 Comments Sheet'])
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [fieldId, sheetId, 'Status', 'string', '{}', 1])
@@ -199,7 +208,7 @@ describeIfDatabase('F1 — comments respect row-level read deny (real DB)', () =
        )
        VALUES
          ($1,$3,$4,$6,$3,$4,$6,$7,$8,$10::jsonb, now(), now()),
-         ($2,$3,$5,$6,$3,$5,$6,$7,$9,$10::jsonb, now(), now())`,
+         ($2,$3,$5,$6,$3,$5,$6,$11,$9,$10::jsonb, now(), now())`,
       [
         visibleCommentId,
         deniedCommentId,
@@ -211,6 +220,7 @@ describeIfDatabase('F1 — comments respect row-level read deny (real DB)', () =
         visibleContent,
         deniedContent,
         JSON.stringify([actor]),
+        deniedAuthor,
       ],
     )
   })
@@ -223,7 +233,7 @@ describeIfDatabase('F1 — comments respect row-level read deny (real DB)', () =
     await q('DELETE FROM meta_fields WHERE sheet_id = $1', [sheetId]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [sheetId]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [baseId]).catch(() => {})
-    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[actor, author]]).catch(() => {})
+    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[actor, author, deniedAuthor]]).catch(() => {})
   })
 
   function actorApp(): Express {
@@ -234,9 +244,14 @@ describeIfDatabase('F1 — comments respect row-level read deny (real DB)', () =
     const res = await request(actorApp()).get('/api/comments').query({ spreadsheetId: sheetId })
     expect(res.status).toBe(200)
     const body = JSON.stringify(res.body)
+    expect(res.body.data.items).toEqual([
+      expect.objectContaining({ id: visibleCommentId, authorId: author, authorName: 'Visible author' }),
+    ])
     expect(body).toContain(visibleContent)
     expect(body).toContain(visibleRecordId)
     expect(body).not.toContain(deniedContent)
+    expect(body).not.toContain(deniedAuthor)
+    expect(body).not.toContain('Denied author')
     expect(body).not.toContain(deniedRecordId)
 
     const deniedRow = await request(actorApp()).get('/api/comments').query({ spreadsheetId: sheetId, rowId: deniedRecordId })
@@ -316,6 +331,8 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
   const recordId = `rec_g10_inbox_${ts}`
   const viewerCommentId = `cmt_g10_viewer_${ts}` // unread, authored by someone else → appears in viewer's inbox
   const author = `user_g10_author_${ts}`
+  const inactive = `user_g10_inactive_${ts}`
+  const unnamed = `user_g10_unnamed_${ts}`
   const viewer = `user_g10_viewer_${ts}`
   const baseName = 'G10 Inbox Base'
   const sheetName = 'G10 Inbox Sheet'
@@ -337,7 +354,12 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
   const noViewCommentId = `cmt_g10_noview_${ts}`
 
   beforeAll(async () => {
-    await q("INSERT INTO users (id, password_hash) VALUES ($1,'x'), ($2,'x') ON CONFLICT (id) DO NOTHING", [author, viewer])
+    await q(
+      `INSERT INTO users (id, password_hash, name, is_active)
+       VALUES ($1,'x','Inbox author',true), ($2,'x','Viewer',true),
+              ($3,'x','Inactive author',false), ($4,'x','  ',true)`,
+      [author, viewer, inactive, unnamed],
+    )
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [baseId, baseName])
     await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [sheetId, baseId, sheetName])
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [fieldId, sheetId, fieldName, 'string', '{}', 1])
@@ -357,7 +379,7 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
     await q(
       `INSERT INTO meta_comments (id, spreadsheet_id, row_id, field_id, container_id, target_id, target_field_id, author_id, content, mentions, created_at, updated_at)
        VALUES ($1,$2,$3,NULL,$2,$3,NULL,$4,$5,$6::jsonb, now(), now())`,
-      [recordLevelCommentId, sheetId, recordId, author, 'G10_INBOX_RECORD_LEVEL_COMMENT', JSON.stringify([viewer])],
+      [recordLevelCommentId, sheetId, recordId, inactive, 'G10_INBOX_RECORD_LEVEL_COMMENT', JSON.stringify([viewer])],
     )
 
     // P3-2b: a wholly separate sheet, with a field-scoped comment, but zero meta_views rows.
@@ -367,7 +389,7 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
     await q(
       `INSERT INTO meta_comments (id, spreadsheet_id, row_id, field_id, container_id, target_id, target_field_id, author_id, content, mentions, created_at, updated_at)
        VALUES ($1,$2,$3,$4,$2,$3,$4,$5,$6,$7::jsonb, now(), now())`,
-      [noViewCommentId, noViewSheetId, noViewRecordId, noViewFieldId, author, 'G10_INBOX_NOVIEW_COMMENT', JSON.stringify([viewer])],
+      [noViewCommentId, noViewSheetId, noViewRecordId, noViewFieldId, unnamed, 'G10_INBOX_NOVIEW_COMMENT', JSON.stringify([viewer])],
     )
 
     // #5831 part B: the inbox lists only sheets the viewer may read — grant read on both sheets.
@@ -392,7 +414,7 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
     await q('DELETE FROM meta_sheets WHERE id = $1', [sheetId]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [noViewSheetId]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [baseId]).catch(() => {})
-    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[author, viewer]]).catch(() => {})
+    await q('DELETE FROM users WHERE id = ANY($1::text[])', [[author, viewer, inactive, unnamed]]).catch(() => {})
   })
 
   test('inbox item for a comment authored by someone else carries the projected base/sheet/view/field display names, ids unchanged (P3-1: viewName twin-consistent with viewId)', async () => {
@@ -402,6 +424,8 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
     const item = (res.body.data.items as Array<Record<string, unknown>>).find((i) => i.id === viewerCommentId)
     expect(item).toBeTruthy()
     // additive: existing id fields are untouched by the name projection (backward-compat contract)
+    expect(item?.authorId).toBe(author)
+    expect(item?.authorName).toBe('Inbox author')
     expect(item?.baseId).toBe(baseId)
     expect(item?.sheetId).toBe(sheetId)
     expect(item?.fieldId).toBe(fieldId)
@@ -421,6 +445,8 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
     const items = res.body.data.items as Array<Record<string, unknown>>
     const item = items.find((i) => i.id === recordLevelCommentId)
     expect(item).toBeTruthy() // row not dropped despite the null field_id join key
+    expect(item?.authorId).toBe(inactive)
+    expect(item).not.toHaveProperty('authorName')
     expect(item?.fieldId).toBeUndefined() // falsy field_id serializes as absent (mapRowToComment's `|| undefined`)
     expect(item?.fieldName).toBeNull() // explicit null, not silently omitted
   })
@@ -432,6 +458,8 @@ describeIfDatabase('G-10 — comment inbox entity-name projection (real DB)', ()
     const items = res.body.data.items as Array<Record<string, unknown>>
     const item = items.find((i) => i.id === noViewCommentId)
     expect(item).toBeTruthy() // row not dropped despite the sheet having zero meta_views rows
+    expect(item?.authorId).toBe(unnamed)
+    expect(item).not.toHaveProperty('authorName')
     expect(item?.viewId).toBeNull()
     expect(item?.viewName).toBeNull()
   })

@@ -6,9 +6,12 @@ import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import { io as socketIO, type Socket } from 'socket.io-client'
 import { useAuth } from '../../composables/useAuth'
+import { onAuthPrincipalChange } from '../../composables/authPrincipal'
+import { readGridWriteIdentity, sameGridWriteIdentity } from './useMultitableGrid'
 import { useLocale } from '../../composables/useLocale'
 import { metaCoreLabel } from '../utils/meta-core-labels'
 import { reportYjsClientOutdated } from '../utils/yjsClientOutdatedNotice'
+import { reportYjsInvalidChange } from '../utils/yjsInvalidChangeNotice'
 import { reportYjsRecordLocked } from '../utils/yjsRecordLockedNotice'
 import {
   SESSION_ENDED_EVENT,
@@ -32,6 +35,60 @@ export const YJS_PROTOCOL_VERSION = 1
 const MAX_REOPEN_ATTEMPTS = 6
 /** How many times the server is asked again for a change that did not arrive before giving up. */
 const MAX_RESYNC_ATTEMPTS = 6
+
+function onOwnerSignal(observe: () => void) {
+  // setToken signals before writing. The synchronous read catches an intervening
+  // owner even when two switches coalesce before the next microtask.
+  const stop = onAuthPrincipalChange(() => {
+    observe()
+    queueMicrotask(observe)
+  })
+  window.addEventListener('storage', observe)
+  window.addEventListener('popstate', observe)
+  return () => {
+    stop()
+    window.removeEventListener('storage', observe)
+    window.removeEventListener('popstate', observe)
+  }
+}
+
+// A quick Enter or blur can destroy the editor before its own rejection arrives.
+// Observe only that socket, without keeping the editor or its cancellation callback.
+function watchRefusal(socket: Socket, recordId: string, stillOwner: () => boolean) {
+  let revoked = false
+  let detached = false
+  let expiry: ReturnType<typeof setTimeout>
+  const current = () => !revoked && stillOwner()
+  const stop = onOwnerSignal(() => {
+    if (current()) return
+    revoked = true
+    finish()
+  })
+  function finish(notify = false) {
+    if (!detached) return
+    detached = false
+    stop()
+    clearTimeout(expiry)
+    socket.off()
+    socket.disconnect()
+    if (notify && current()) reportYjsInvalidChange()
+  }
+  function detach() {
+    detached = true
+    socket.off()
+    if (!current()) return finish()
+    socket.on('yjs:error', payload => {
+      if (payload?.recordId === recordId) finish(payload.code === 'VALIDATION_ERROR')
+    })
+    socket.on('yjs:invalidated', payload => {
+      if (payload?.recordId === recordId) finish()
+    })
+    socket.on('disconnect', () => finish())
+    // The server may hold a change for 30s. Expiry only frees resources and never signals a result.
+    expiry = setTimeout(() => finish(), 60_000)
+  }
+  return { current, stop, detach }
+}
 
 /** Applies a sync message and answers it; returns the kind of sync message it was, if it was one. */
 function handleSyncMessage(
@@ -78,12 +135,17 @@ function sendSyncStep1(doc: Y.Doc, socket: Socket, recordId: string): void {
  * nearest common anchor.
  */
 export interface UseYjsDocumentOptions {
+  /** A grid editor stays bound to the row owner through lazy loading and retries. */
+  canConnect?: () => boolean
   /**
    * Register Vue's onUnmounted cleanup automatically. Dynamic/lazy callers
    * may instantiate this composable after setup(), where onUnmounted is not
    * available; those callers must pass false and call dispose() themselves.
    */
   registerUnmount?: boolean
+  onInvalidChange?: () => void
+  /** True only for a local candidate that the server is expected to refuse. */
+  hasInvalidInput?: () => boolean
 }
 
 export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocumentOptions = {}) {
@@ -112,6 +174,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
   const { isZh } = useLocale()
   let socket: Socket | null = null
   let currentRecordId: string | null = null
+  let pendingRefusal: ReturnType<typeof watchRefusal> | null = null
   /**
    * Monotonically-increasing generation counter for connect()/disconnect()
    * cycles. Every connect() bumps it; every await path checks `connectGen`
@@ -208,7 +271,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     }
     reopenTimer = setTimeout(() => {
       reopenTimer = null
-      if (currentRecordId !== rid || socket !== refused) return
+      if (currentRecordId !== rid || socket !== refused || !mayConnect()) return
       refused.connect()
     }, reopenBackoff.next())
   }
@@ -235,6 +298,14 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     await open(rid)
   }
 
+  function mayConnect(): boolean {
+    if (options.canConnect?.() === false) {
+      disconnect()
+      return false
+    }
+    return true
+  }
+
   async function open(rid: string) {
     teardown()
     // Bump generation AFTER teardown() so any await in a prior
@@ -246,7 +317,10 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     error.value = null
 
     // Pass JWT token for server-side verification — not raw userId
+    if (!mayConnect()) return
     const token = auth.getToken()
+    const owner = readGridWriteIdentity()
+    const stillOwner = () => sameGridWriteIdentity(owner, readGridWriteIdentity())
     if (!token) {
       error.value = metaCoreLabel('auth.notAuthenticated', isZh.value)
       return
@@ -255,7 +329,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     // Stale-guard: if disconnect() or another connect() ran during the
     // getCurrentUserId() await, do NOT proceed to open a socket. The
     // newer call is already in charge of wiring up the next doc.
-    if (myGen !== connectGen) return
+    if (myGen !== connectGen || !mayConnect()) return
     currentUserId.value = resolvedUserId
 
     const yDoc = new Y.Doc()
@@ -283,6 +357,7 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     })
 
     socket.on('connect', () => {
+      if (socket !== opened || !mayConnect()) return
       connected.value = true
       opened.emit('yjs:subscribe', { recordId: rid, protocol: YJS_PROTOCOL_VERSION, generation })
     })
@@ -332,7 +407,8 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     // Send local updates to server
     yDoc.on('update', (update: Uint8Array, origin: unknown) => {
       // A record that is read-only for this user sends nothing: the change would be refused.
-      if (origin !== 'remote' && socket?.connected && !readOnly.value) {
+      if (origin !== 'remote' && opened === socket && opened.connected && !readOnly.value) {
+        if (options.hasInvalidInput?.()) pendingRefusal ??= watchRefusal(opened, rid, stillOwner)
         socket.emit('yjs:update', {
           recordId: rid,
           data: Array.from(update),
@@ -341,6 +417,15 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     })
 
     socket.on('yjs:error', ({ recordId: rid2, code, message: msg }: { recordId: string; code: string; message: string }) => {
+      if (code === 'VALIDATION_ERROR') {
+        if (opened !== socket || rid2 !== currentRecordId) return
+        const notify = pendingRefusal?.current() ?? stillOwner()
+        error.value = metaCoreLabel('yjs.invalidChange', isZh.value)
+        disconnect()
+        options.onInvalidChange?.()
+        if (notify) reportYjsInvalidChange()
+        return
+      }
       if (code === 'HELD_ELSEWHERE') {
         // Another instance of the server holds the document for now. Nothing is shown: the record
         // is opened again after the backoff, as after any refusal that will pass.
@@ -442,6 +527,8 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     // creates a socket/doc that nobody is going to watch.
     connectGen += 1
     cancelResync()
+    pendingRefusal?.stop()
+    pendingRefusal = null
     if (socket) {
       if (currentRecordId) {
         socket.emit('yjs:unsubscribe', { recordId: currentRecordId })
@@ -476,6 +563,12 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
 
   function dispose(): void {
     try { stopRecordWatch() } catch { /* ignore */ }
+    if (pendingRefusal && socket?.connected) {
+      // Unsubscribing now would discard the queued change before validation.
+      pendingRefusal.detach()
+      pendingRefusal = null
+      socket = null
+    }
     disconnect()
   }
 

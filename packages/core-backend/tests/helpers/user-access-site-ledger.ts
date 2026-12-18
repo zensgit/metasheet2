@@ -170,6 +170,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/attendance-admin.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/routes/attendance-roster.ts': { sites: { rowLock: 2, write: 1, declaration: 1 }, state: 'declares', note: 'Department edits declare the operator shared and the target exclusive before reading current permissions and membership.' },
   'packages/core-backend/src/routes/auth.ts': { sites: { rowLock: 1, write: 2, declaration: 2 }, state: 'declares', note: 'Declared: forced password change (exclusive) and the ordinary DingTalk session issue (shared, the account is only read). Not declared: the password sign-in session, registered by one statement of its own, and the last sign-in time write.' },
+  'packages/core-backend/src/routes/elearning-assignment-results.ts': {
+    sites: { rowLock: 1, declaration: 1 },
+    state: 'declares',
+    note: 'The results reader and exporter declare the actor shared before locking the account, membership and session.',
+  },
   'packages/core-backend/src/routes/multitable-batch-push.ts': {
     sites: { rowLock: 1 },
     state: 'reader-unverified',
@@ -181,6 +186,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/PluginRbacProvisioningService.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/services/approval-instance-readability.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Bound stock-preparation actions lock the active viewer and their project organization membership FOR SHARE while verifying access.' },
   'packages/core-backend/src/services/approval-record-link-txn-auth.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/elearning-active-member.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Gradebook, grade collaboration and daily report sync check the active account and organization membership with FOR SHARE.' },
   'packages/core-backend/src/services/elearning-admin-access.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-analytics-export.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-audience-resolver.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
