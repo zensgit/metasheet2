@@ -444,6 +444,7 @@ describeIfDatabase('S7-1 dynamic-kind step contract + fail-closed (authoring + r
     setFlag(false)
     const requestId = randomUUID()
     const instanceId = randomUUID()
+    const employee = randomUUID()
     const client = pool as Pool
 
     // step 1 static (index 0), step 2 dynamic (index 1) — frozen into the request metadata.
@@ -457,7 +458,7 @@ describeIfDatabase('S7-1 dynamic-kind step contract + fail-closed (authoring + r
         instanceId,
         `attendance-request:${requestId}`,
         `S7-1 advance ${runSuffix}`,
-        JSON.stringify({ id: requester, name: requester }),
+        JSON.stringify({ id: employee, name: employee }),
         NODE_KEY_0,
       ],
     )
@@ -470,7 +471,7 @@ describeIfDatabase('S7-1 dynamic-kind step contract + fail-closed (authoring + r
        VALUES ($1, $2, CURRENT_DATE, 'missed_check_in', 'pending', $3, $4, 'attendance_request_approval', $5::jsonb)`,
       [
         requestId,
-        requester,
+        employee,
         orgId,
         instanceId,
         JSON.stringify({ approvalFlow: { steps: [{ approverUserIds: [requester] }, { kind: 'direct_manager' }], currentStep: 0 } }),

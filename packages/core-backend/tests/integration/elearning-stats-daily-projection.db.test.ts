@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { syncElearningDailyReport } from '../../src/services/elearning-stats-multitable-sync'
 import { up as registryUp } from '../../src/db/migrations/zzzz20260413130000_create_platform_app_instances'
 
 import {
@@ -203,6 +204,10 @@ async function createPrerequisites(pool: Pool): Promise<void> {
     );
     CREATE TABLE users (
       id text PRIMARY KEY,
+      deleted_at timestamptz,
+      purged_at timestamptz,
+      role text NOT NULL DEFAULT 'user',
+      activation_status text NOT NULL DEFAULT 'activated',
       is_active boolean NOT NULL
     );
     CREATE TABLE user_orgs (
@@ -922,5 +927,41 @@ describe('e-learning stats daily PostgreSQL authority', () => {
           WHERE org_id = $1 AND department_id = $2`,
       [firstOrg, first.departmentId],
     )).rejects.toMatchObject({ code: '23505' })
+  })
+
+  it('syncs one suppressed day idempotently, rejecting other orgs and revoked memberships', async () => {
+    if (!firstPool) throw new Error('database unavailable')
+    const orgId = 'org-stats-http-' + randomUUID()
+    const { departmentId, userIds } = await seedDepartment(firstPool, { memberCount: 4, orgId })
+    const other = await seedDepartment(firstPool, { memberCount: 1, orgId: 'other-' + orgId })
+    const statsDate = '2026-08-30'
+    const db = projectorDb(firstPool)
+    for (const day of [statsDate, '2026-08-29']) {
+      await projectElearningDepartmentStatsDaily(db, { departmentId, orgId, statsDate: day }, ENABLED)
+    }
+    const sync = (actorId: string, organization = orgId, isGlobalAdmin = true) => syncElearningDailyReport(db, {
+      orgId: organization, actorId, isGlobalAdmin, departmentId, statsDate,
+    }, ENABLED)
+    const sheetId = deriveElearningProjectionSheetId(orgId)
+    await expect(sync(userIds[0]!, orgId, false)).rejects.toMatchObject({ code: 'forbidden' })
+    for (const outcome of ['projected', 'noop']) {
+      await expect(sync(userIds[0]!)).resolves.toEqual({
+        outcome, suppressed: true, sheetId, baseId: deriveElearningProjectionBaseId(orgId),
+      })
+    }
+    await firstPool.query('UPDATE users SET deleted_at = now() WHERE id = $1', [userIds[0]])
+    await expect(sync(userIds[0]!)).rejects.toMatchObject({ code: 'forbidden' })
+    await firstPool.query("UPDATE users SET activation_status = 'pending' WHERE id = $1", [userIds[1]])
+    await expect(sync(userIds[1]!)).rejects.toMatchObject({ code: 'forbidden' })
+    await firstPool.query('UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1', [userIds[2]])
+    await expect(sync(userIds[2]!)).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(sync(other.userIds[0]!, 'other-' + orgId)).rejects.toMatchObject({ code: 'not_found' })
+    const { rows } = await firstPool.query('SELECT id, data, version FROM meta_records WHERE sheet_id = $1', [sheetId])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].id).toBe(deriveElearningProjectionRecordId(orgId, departmentId, statsDate))
+    expect(rows[0].version).toBe(1)
+    for (const field of ELEARNING_STATS_MULTITABLE_METRIC_FIELDS) {
+      expect(rows[0].data).not.toHaveProperty(deriveElearningProjectionFieldId(orgId, field.key))
+    }
   })
 })

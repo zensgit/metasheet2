@@ -25,6 +25,7 @@ import {
   isElearningGlobalAdminRequest,
 } from './elearning-admin-access'
 import { createElearningAssessmentAdminRouter } from './elearning-assessment-admin'
+import { createElearningGradebookRouter } from './elearning-gradebook'
 import { createElearningManualGradingReadRouter } from './elearning-manual-grading-read'
 import { createElearningManualGradingRouter } from './elearning-manual-grading'
 import type { ElearningAdminAccessDb } from '../services/elearning-admin-access'
@@ -101,6 +102,7 @@ import {
   type ElearningPlaybackErrorCode,
   type ElearningPlaybackDb,
 } from '../services/elearning-media-playback'
+import { parseElearningSearchParams, readElearningSearchQuery } from './elearning-content'
 import {
   ElearningScopeError,
   type ElearningScopeDb,
@@ -111,6 +113,10 @@ import {
   assignElearningDirectAuthorized,
   assignElearningTrainingPlanAuthorized,
   listElearningAssignmentProgressAuthorized,
+  getElearningCourseScopeAuthorized,
+  listElearningScopeCourses,
+  searchElearningCourseScopeAssignees,
+  searchElearningCourseScopeOptions,
   revokeElearningAssignmentMemberAuthorized,
   revokeElearningTrainingPlanAssignmentAuthorized,
   setElearningCourseScopeAuthorized,
@@ -148,6 +154,7 @@ const HEARTBEAT_KEYS = new Set(['sequence', 'positionMs', 'playing'])
 const WATCH_CHALLENGE_ACK_KEYS = new Set(['requestId', 'selections'])
 const SUBMIT_KEYS = new Set(['answers'])
 const PUBLISH_KEYS = new Set([
+  'existingExamId',
   'requestId',
   'title',
   'mediaId',
@@ -155,7 +162,7 @@ const PUBLISH_KEYS = new Set([
   'maxAttempts',
   'questions',
 ])
-const SCOPE_KEYS = new Set(['reason', 'rules'])
+const SCOPE_KEYS = new Set(['reason', 'rules', 'expectedRevision'])
 const REVOKE_KEYS = new Set(['reason'])
 const TRAINING_PLAN_PUBLISH_KEYS = new Set(['requestId', 'title', 'items'])
 const TRAINING_PLAN_ASSIGN_KEYS = new Set(['sourceKey', 'deadline', 'rules'])
@@ -230,6 +237,7 @@ const EXAM_STATUS: Record<ElearningExamErrorCode, number> = {
 const PUBLISH_STATUS: Record<ElearningCoursePublishErrorCode, number> = {
   invalid_input: 400,
   media_unavailable: 409,
+  exam_unavailable: 409,
   conflict: 409,
   unavailable: 503,
 }
@@ -240,6 +248,8 @@ const LEARNER_STATUS: Record<ElearningLearnerCoursesErrorCode, number> = {
 }
 
 const SCOPE_STATUS: Record<ElearningScopeErrorCode, number> = {
+  scope_conflict: 409,
+  scope_busy: 409,
   invalid_input: 400,
   not_found: 404,
   subject_not_found: 404,
@@ -354,10 +364,14 @@ export interface ElearningPilotRouteDeps {
   getElearningExamReview?: typeof getElearningExamReview
   publishElearningCourse?: typeof publishElearningCourse
   listElearningLearnerCourses?: typeof listElearningLearnerCourses
+  listElearningScopeCourses?: typeof listElearningScopeCourses
+  searchElearningCourseScopeOptions?: typeof searchElearningCourseScopeOptions
+  getElearningCourseScope?: typeof getElearningCourseScopeAuthorized
   setElearningCourseScope?: typeof setElearningCourseScopeAuthorized
   createElearningQuestionBank?: Parameters<
     typeof createElearningAssessmentAdminRouter
   >[0]['createElearningQuestionBank']
+  listElearningReusableExams?: Parameters<typeof createElearningAssessmentAdminRouter>[0]['listElearningReusableExams']
   listElearningQuestionBanks?: Parameters<
     typeof createElearningAssessmentAdminRouter
   >[0]['listElearningQuestionBanks']
@@ -538,6 +552,7 @@ export function createElearningPilotRouter(
     viewerId: deps.viewerId,
     orgId: deps.orgId,
     listElearningQuestionBanks: deps.listElearningQuestionBanks,
+    listElearningReusableExams: deps.listElearningReusableExams,
     listElearningBankQuestions: deps.listElearningBankQuestions,
     createElearningQuestionBank: deps.createElearningQuestionBank,
     createElearningBankQuestion: deps.createElearningBankQuestion,
@@ -569,6 +584,8 @@ export function createElearningPilotRouter(
     getElearningManualGradingDetail: deps.getElearningManualGradingDetail,
   })
   if (manualGradingReadRouter) router.use(manualGradingReadRouter)
+  const gradebookRouter = createElearningGradebookRouter({ ...deps, isGlobalAdmin })
+  if (gradebookRouter) router.use(gradebookRouter)
 
   const asyncHandler =
     (fn: (req: Request, res: Response) => Promise<unknown>) =>
@@ -1083,6 +1100,87 @@ export function createElearningPilotRouter(
     }),
   )
 
+  router.get(
+    '/api/elearning/admin/scope-courses',
+    ...gate(writeGuard, 'content', null),
+    asyncHandler(async (req, res) => {
+      const ctx = recheck(req, res, 'content')
+      if (!ctx) return
+      const search = readElearningSearchQuery(req)
+      if (!search) return invalid(res)
+      const list = deps.listElearningScopeCourses ?? listElearningScopeCourses
+      const result = await list(deps.db, { ...ctx, ...search, isGlobalAdmin: isGlobalAdmin(req) })
+      res.json(result)
+    }),
+  )
+
+  router.get(
+    '/api/elearning/courses/:courseId/scope/options',
+    ...gate(writeGuard, 'content', null),
+    asyncHandler(async (req, res) => {
+      const ctx = recheck(req, res, 'content')
+      if (!ctx) return
+      const courseId = uuidParam(req, 'courseId')
+      const { type, offset, ...params } = req.query
+      if (offset !== undefined && (typeof offset !== 'string' || !/^(0|[1-9][0-9]{0,15})$/.test(offset) || !Number.isSafeInteger(Number(offset)))) return invalid(res)
+      const search = parseElearningSearchParams(params)
+      if (!courseId || !search || (type !== 'user' && type !== 'department' && type !== 'position')) return invalid(res)
+      const lookup = deps.searchElearningCourseScopeOptions ?? searchElearningCourseScopeOptions
+      try {
+        res.json(await lookup(deps.db, { ...ctx, ...search, ...(offset === undefined ? {} : { offset: Number(offset) }), courseId, type, isGlobalAdmin: isGlobalAdmin(req) }))
+      } catch (error) {
+        if (sendAdminAccessError(res, error)) return
+        throw error
+      }
+    }),
+  )
+
+  router.get(
+    '/api/elearning/courses/:courseId/scope/assignees',
+    ...gate(writeGuard, 'content', null),
+    asyncHandler(async (req, res) => {
+      const ctx = recheck(req, res, 'content')
+      if (!ctx) return
+      const courseId = uuidParam(req, 'courseId')
+      const search = readElearningSearchQuery(req)
+      if (!courseId || !search) return invalid(res)
+      try {
+        res.json(await searchElearningCourseScopeAssignees(deps.db, {
+          ...ctx, ...search, courseId, isGlobalAdmin: isGlobalAdmin(req),
+        }))
+      } catch (error) {
+        if (sendAdminAccessError(res, error)) return
+        throw error
+      }
+    }),
+  )
+
+  router.get(
+    '/api/elearning/courses/:courseId/scope',
+    ...gate(writeGuard, 'content', null),
+    asyncHandler(async (req, res) => {
+      const ctx = recheck(req, res, 'content')
+      if (!ctx) return
+      const courseId = uuidParam(req, 'courseId')
+      const includeLabels = req.query.includeLabels
+      if (!courseId || Object.keys(req.query).some(key => key !== 'includeLabels')
+          || (includeLabels !== undefined && includeLabels !== 'true' && includeLabels !== 'false')) {
+        return invalid(res)
+      }
+      const read = deps.getElearningCourseScope ?? getElearningCourseScopeAuthorized
+      try {
+        const result = await read(deps.db, {
+          ...ctx, courseId, isGlobalAdmin: isGlobalAdmin(req),
+          ...(includeLabels === 'true' ? { includeLabels: true } : {}),
+        })
+        res.json(result)
+      } catch (error) {
+        if (sendAdminAccessError(res, error)) return
+        throw error
+      }
+    }),
+  )
+
   router.put(
     '/api/elearning/courses/:courseId/scope',
     ...gate(writeGuard, 'content'),
@@ -1095,6 +1193,10 @@ export function createElearningPilotRouter(
         !courseId ||
         !body ||
         rejectUnknownKeys(body, SCOPE_KEYS) ||
+        (body.expectedRevision !== undefined && (
+          typeof body.expectedRevision !== 'number' || !Number.isSafeInteger(body.expectedRevision)
+          || body.expectedRevision < 0
+        )) ||
         !Object.prototype.hasOwnProperty.call(body, 'reason') ||
         !Object.prototype.hasOwnProperty.call(body, 'rules')
       ) {
@@ -1108,6 +1210,7 @@ export function createElearningPilotRouter(
           courseId,
           reason: body.reason as string,
           rules: body.rules as never,
+          ...(typeof body.expectedRevision === 'number' ? { expectedRevision: body.expectedRevision } : {}),
           isGlobalAdmin: isGlobalAdmin(req),
         })
         res.status(200).json(result)
@@ -1418,7 +1521,9 @@ export function createElearningPilotRouter(
       const ctx = recheck(req, res, 'exam')
       if (!ctx) return
       const body = readObject(req.body)
-      if (!body || rejectUnknownKeys(body, PUBLISH_KEYS)) {
+      if (!body || rejectUnknownKeys(body, PUBLISH_KEYS) || (
+        'existingExamId' in body && ['passScore', 'maxAttempts', 'questions'].some(key => key in body)
+      )) {
         invalid(res)
         return
       }
@@ -1429,9 +1534,9 @@ export function createElearningPilotRouter(
           requestId: body.requestId,
           title: body.title,
           mediaId: body.mediaId,
-          passScore: body.passScore,
-          maxAttempts: body.maxAttempts,
-          questions: body.questions,
+          ...('existingExamId' in body ? { existingExamId: body.existingExamId } : {
+            passScore: body.passScore, maxAttempts: body.maxAttempts, questions: body.questions,
+          }),
         } as PublishElearningCourseInput, {
           watchChallengeEnabled: isElearningWatchChallengeSurfaceEnabled(envOf(deps)),
         })
@@ -1452,10 +1557,13 @@ export function createElearningPilotRouter(
     asyncHandler(async (req: Request, res: Response) => {
       const ctx = recheck(req, res, 'content')
       if (!ctx) return
+      const gradedScore = readQueryValue(req.query, 'includeGradedScore')
+      if (gradedScore !== undefined && gradedScore !== 'true' && gradedScore !== 'false') return invalid(res)
       try {
         const result = await listLearnerCourses(deps.db, {
           orgId: ctx.orgId,
           userId: ctx.actorId,
+          ...(gradedScore === 'true' ? { includeGradedScore: true } : {}),
         })
         res.status(200).json({ courses: result })
       } catch (error) {

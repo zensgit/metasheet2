@@ -12,6 +12,10 @@ import {
   ElearningStatsDailyReadError,
   type GetElearningDepartmentStatsDailyInput,
 } from '../../src/services/elearning-stats-daily-read'
+import {
+  ElearningStatsMultitableProjectionError,
+  type ProjectElearningStatsMultitableInput,
+} from '../../src/services/elearning-stats-multitable-projection'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const ORG = 'org-analytics-route'
@@ -56,12 +60,35 @@ function makeApp(over: {
   error?: ElearningDepartmentStatsError
   dailyError?: ElearningStatsDailyReadError
   dailySuppressed?: boolean
+  inactive?: boolean
+  syncError?: Error
 } = {}) {
   const calls: GetElearningDepartmentStatsInput[] = []
   const dailyCalls: GetElearningDepartmentStatsDailyInput[] = []
+  const actorChecks: unknown[][] = []
+  const syncCalls: ProjectElearningStatsMultitableInput[] = []
   let guardCalls = 0
   const router = createElearningAnalyticsRouter({
-    db: { query: async () => ({ rows: [], rowCount: 0 }) },
+    db: {
+      query: async () => ({ rows: [], rowCount: 0 }),
+      transaction: async (run) => run({
+        query: async (_sql, values) => {
+          actorChecks.push(values ?? [])
+          return over.inactive ? { rows: [], rowCount: 0 } : { rows: [{ ok: 1 }], rowCount: 1 }
+        },
+      }),
+    },
+    projectElearningStatsToMultitable: async (_db, input) => {
+      syncCalls.push(input)
+      if (over.syncError) throw over.syncError
+      return {
+        outcome: 'noop',
+        baseId: 'base_el_stats_' + '1'.repeat(32),
+        sheetId: 'sht_el_stats_' + '1'.repeat(32),
+        recordId: 'not-for-client',
+        suppressed: true,
+      }
+    },
     env: over.env ?? FLAG_ON,
     viewerId: () => over.viewerId === undefined ? ACTOR : over.viewerId,
     orgId: () => over.orgId === undefined ? ORG : over.orgId,
@@ -121,6 +148,8 @@ function makeApp(over: {
     api: request(pinned.url()),
     calls,
     dailyCalls,
+    actorChecks,
+    syncCalls,
     guardCalls: () => guardCalls,
   }
 }
@@ -191,6 +220,74 @@ describe('e-learning analytics route', () => {
       suppressed: true,
     })
     expect(response.body).not.toHaveProperty('metrics')
+  })
+
+  it('refuses a disabled analytics surface before checking membership', async () => {
+    const env = { ...FLAG_ON }
+    const harness = makeApp({ global: true, env })
+    env.ELEARNING_ANALYTICS_ENABLED = 'false'
+    const response = await harness.api.post(dailyPath('/multitable')).send({})
+    expect(response.status).toBe(404)
+    expect(response.body).toEqual({ error: 'feature_disabled' })
+    expect(harness.actorChecks).toEqual([])
+    expect(harness.syncCalls).toEqual([])
+  })
+
+  it('syncs only the addressed daily aggregate under this active global admin and returns no record data', async () => {
+    const harness = makeApp({ global: true })
+    const response = await harness.api.post(dailyPath('/multitable')).send({})
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({
+      outcome: 'noop',
+      baseId: 'base_el_stats_' + '1'.repeat(32),
+      sheetId: 'sht_el_stats_' + '1'.repeat(32),
+      suppressed: true,
+    })
+    expect(harness.syncCalls).toEqual([{ orgId: ORG, departmentId: DEPARTMENT, statsDate: '2026-08-30' }])
+    expect(harness.actorChecks).toEqual([[ORG, ACTOR]])
+    expect(harness.guardCalls()).toBe(1)
+  })
+
+  it.each([
+    [{ viewerId: null }, 401],
+    [{ orgId: null }, 403],
+    [{ allow: false }, 403],
+    [{ global: false }, 403],
+    [{ inactive: true }, 403],
+  ] as const)('rejects unauthorized sync before projection %#', async (options, status) => {
+    const harness = makeApp({ global: true, ...options })
+    const response = await harness.api.post(dailyPath('/multitable')).send({})
+    expect(response.status).toBe(status)
+    expect(harness.syncCalls).toEqual([])
+  })
+
+  it('refuses arbitrary destinations, overrides and query parameters', async () => {
+    const harness = makeApp({ global: true })
+    for (const [suffix, body] of [
+      ['', { sheetId: 'untrusted' }],
+      ['', { orgId: ORG }],
+      ['?isGlobalAdmin=true', {}],
+      ['', []],
+    ] as const) {
+      const response = await harness.api.post(dailyPath('/multitable' + suffix)).send(body)
+      expect(response.status).toBe(400)
+      expect(response.body).toEqual({ error: 'invalid_input' })
+    }
+    const empty = await harness.api.post(dailyPath('/multitable')).type('json')
+    expect(empty.status).toBe(400)
+    expect(harness.actorChecks).toEqual([])
+    expect(harness.syncCalls).toEqual([])
+  })
+
+  it.each([
+    ['invalid_input', 400],
+    ['not_found', 404],
+    ['unavailable', 503],
+  ] as const)('maps projector %s without leaking an object identifier', async (code, status) => {
+    const harness = makeApp({ global: true, syncError: new ElearningStatsMultitableProjectionError(code) })
+    const response = await harness.api.post(dailyPath('/multitable')).send({})
+    expect(response.status).toBe(status)
+    expect(response.body).toEqual({ error: code })
   })
 
   it('returns the closed persisted daily projection with server-derived authority', async () => {

@@ -16,6 +16,8 @@ export type WorkbenchLabelKey =
   // §3.1 conflict banner
   | 'conflict.title' | 'conflict.reload' | 'conflict.retry' | 'conflict.dismiss'
   | 'viewLoad.denied' | 'viewLoad.failed' | 'viewLoad.staleRows' | 'viewLoad.retry'
+  | 'access.sharedTitle'
+  | 'access.sharedMessage'
   // §3.2 toolbar
   | 'toolbar.commentInbox' | 'toolbar.fields' | 'toolbar.access' | 'toolbar.views'
   | 'toolbar.workflow' | 'toolbar.automations' | 'toolbar.templates'
@@ -136,6 +138,11 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'viewLoad.failed': { en: 'This view could not be loaded.', zh: '此视图加载失败。' },
   'viewLoad.staleRows': { en: 'The rows shown are from the last successful load.', zh: '当前显示的是上次成功加载的数据。' },
   'viewLoad.retry': { en: 'Retry', zh: '重试' },
+  'access.sharedTitle': { en: 'Shared sheet access', zh: '共享数据表权限' },
+  'access.sharedMessage': {
+    en: 'This sheet is available through a direct sheet share, not just your workspace role.',
+    zh: '您可以通过直接共享访问此数据表，权限不只取决于您的工作区角色。',
+  },
 
   'toolbar.commentInbox': { en: 'Comment Inbox', zh: '评论收件箱' },
   'toolbar.fields': { en: 'Fields', zh: '字段' },

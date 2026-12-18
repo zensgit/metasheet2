@@ -9,6 +9,8 @@
       <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
     </p>
 
+    <QuickApproval ref="decision" :is-zh="isZh" @refresh="refresh" />
+
     <p
       v-if="loadFailed"
       class="todo-center__status todo-center__status--failed"
@@ -94,6 +96,14 @@
                  silently resolve to a no-op/broken route — see `isSameOriginRelativeHref`'s docblock
                  below for why this is not an open-redirect fix (`router-link` never treats the string
                  as a URL to follow). -->
+            <button
+              v-if="isQuickApprovalEligible(item)"
+              type="button"
+              class="todo-center__quick-approval"
+              data-testid="todo-approval-open"
+              :aria-label="(isZh ? '快捷审批 ' : 'Quick approval ') + item.title"
+              @click="openDecision(item.id)"
+            >{{ isZh ? '快捷审批' : 'Quick approval' }}</button>
             <span
               v-if="!item.navigable"
               class="todo-center__item-link todo-center__item-link--unlinkable"
@@ -258,6 +268,7 @@ import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables
 import { onTodoSessionChange } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
+import QuickApproval from '../QuickApproval.vue'
 import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
 import { useAuth } from '../../composables/useAuth'
 import { useFeatureFlags } from '../../stores/featureFlags'
@@ -461,6 +472,8 @@ const visibleGroups = computed<TodoGroup[]>(() => {
 })
 
 function applyResult(response: TodoItemsResponse | null): void {
+  // A failed refresh also hides the row. Keep an already settled write's notice.
+  if (response?.sources.task !== 'ok' && !notice.value) reset()
   if (response === null) {
     // The aggregation endpoint itself threw (a bug in the aggregator, not a per-source outage —
     // `routes/todo.ts` reserves 500 for exactly that case) or the read never reached the server.
@@ -468,6 +481,7 @@ function applyResult(response: TodoItemsResponse | null): void {
     // not "one source could not be checked".
     loadFailed.value = true
     groups.value = []
+    retireIneligibleQuickApproval()
     return
   }
   loadFailed.value = false
@@ -485,6 +499,30 @@ function applyResult(response: TodoItemsResponse | null): void {
         return { ...item, navigable, cancelRound: isCancelRoundWorkflow(item) }
       }),
   }))
+  retireIneligibleQuickApproval()
+}
+
+const decision = ref<InstanceType<typeof QuickApproval> | null>(null)
+let approvalSession = readAuthSessionSignature()
+
+function openDecision(id: string) {
+  const signature = approvalSession
+  void decision.value?.open(id, () => {
+    if (signature === 'invalid' || signature !== readAuthSessionSignature()) throw new Error('TODO_SESSION_CHANGED')
+  })
+}
+
+function isQuickApprovalEligible(item: RenderableItem): boolean {
+  return item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
+    && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
+}
+
+function retireIneligibleQuickApproval(): void {
+  decision.value?.retireUnlessEligible(id => {
+    const approvalGroup = groups.value.find(group => group.source === 'approval')
+    if (!approvalGroup || approvalGroup.status !== 'ok') return false
+    return approvalGroup.items.some(item => item.id === id && isQuickApprovalEligible(item))
+  })
 }
 
 let generation = 0
@@ -519,7 +557,13 @@ async function refresh(): Promise<void> {
       })
       if (!current()) return
       incomplete.value = more.incomplete
-      applyTasks(more.items)
+      if (more.denied) {
+        const sources = { ...result.sources }
+        delete sources.task
+        applyResult({ items: others, sources })
+      } else {
+        applyTasks(more.items)
+      }
     } else {
       applyResult(result)
     }
@@ -585,6 +629,8 @@ try {
 const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   acceptPushes = false
   closeTaskSignalWindow()
+  decision.value?.retire()
+  approvalSession = 'invalid'
   generation += 1
   restore = null
   groups.value = []
@@ -598,6 +644,7 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   listSession = 'invalid'
   void Promise.resolve().then(() => {
     if (disposed) return
+    approvalSession = readAuthSessionSignature()
     if (!hasSession()) {
       // Sign-out CONFIRMED: retire any push landing on the still-open socket too, same as the REST
       // re-read is retired above.
@@ -799,6 +846,28 @@ defineExpose({ refresh })
 .todo-center__item-link--unlinkable {
   color: var(--el-text-color-secondary, #666);
   cursor: default;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) .todo-center__item-link {
+  flex: 1;
+  min-width: 0;
+}
+
+.todo-center__quick-approval {
+  order: 1;
+  flex: none;
+  background: transparent;
+  border: 1px solid var(--el-color-primary, #3465cd);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--el-color-primary, #3465cd);
+  cursor: pointer;
 }
 
 .todo-center__item-main {

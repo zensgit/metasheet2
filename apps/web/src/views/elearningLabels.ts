@@ -17,7 +17,7 @@
 // user data) and are localized when the question type is switched to
 // true_false.
 
-import type { ElearningLearnerVideoStatus } from '../services/elearning'
+import type { ElearningLearnerLatestAttempt, ElearningLearnerVideoStatus } from '../services/elearning'
 import type { ElearningAppInstallation } from '../services/elearningApp'
 
 export type ElearningLabelKey =
@@ -491,8 +491,8 @@ const ELEARNING_LABELS: Record<ElearningLabelKey, { en: string; zh: string }> = 
   'assessment.disclosureWrongItems': { en: 'Wrong items after submission', zh: '交卷后显示错题' },
   'assessment.publishExam': { en: 'Publish independent exam', zh: '发布独立考试' },
   'assessment.unbound': {
-    en: 'This exam template is published but is not assigned to learners or bound to a course yet.',
-    zh: '该考试模板已发布，但尚未指派给学员，也尚未绑定课程。',
+    en: 'Exam published. In the video course form, choose an existing exam and select it by name.',
+    zh: '考试已发布。回到视频发课表单，选择「选择已发布考试」，按名称找到这场考试即可关联课程。',
   },
   'assessment.startAnother': { en: 'Create another paper', zh: '继续创建新试卷' },
 
@@ -896,18 +896,14 @@ export function elearningQuestionPoints(points: number, isZh: boolean): string {
   return isZh ? `分值 ${points}` : `${points} points`
 }
 
-export function elearningLatestAttempt(
-  autoScore: number | null,
-  totalScore: number | null,
-  passed: boolean | null,
-  isZh: boolean,
-): string {
-  const outcome = passed
-    ? elearningLabel('status.passed', isZh)
-    : elearningLabel('status.failed', isZh)
+export function elearningLatestAttempt(attempt: ElearningLearnerLatestAttempt, isZh: boolean): string {
+  const outcome = elearningLabel(attempt.passed ? 'status.passed' : 'status.failed', isZh)
+  // Legacy responses only contain the objective score. It is the final score if it already equals the maximum.
+  const earned = attempt.earnedScore ?? (attempt.autoScore === attempt.totalScore ? attempt.autoScore : null)
+  if (earned === null) return isZh ? `最近考试：${outcome}` : `Latest result: ${outcome}`
   return isZh
-    ? `最近成绩：${autoScore ?? ''} / ${totalScore ?? ''} · ${outcome}`
-    : `Latest score: ${autoScore ?? ''} / ${totalScore ?? ''} · ${outcome}`
+    ? `最近成绩：${earned} / ${attempt.totalScore} · ${outcome}`
+    : `Latest score: ${earned} / ${attempt.totalScore} · ${outcome}`
 }
 
 export function elearningExamScore(
