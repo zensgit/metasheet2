@@ -40,6 +40,19 @@ describe('read-only table commands', () => {
     h.assertReadOnly()
   })
 
+  it('keeps a sheet with an empty description when another base is filtered out', async () => {
+    const { h, exitCode } = await runCommand(['sheet', 'list', '--base', 'demo-base'], {
+      [SHEETS]: response({
+        sheets: [
+          { id: 'other-sheet', baseId: 'other-base', name: '其他', description: '' },
+          { id: 'demo-sheet', baseId: 'demo-base', name: '演示表', description: '' },
+        ],
+      }),
+    })
+    expect(exitCode).toBe(0)
+    expect(h.json().data.sheets).toEqual([{ id: 'demo-sheet', baseId: 'demo-base', name: '演示表' }])
+  })
+
   it('lists fields without field configuration', async () => {
     const { h, exitCode } = await runCommand(['field', 'list', '--sheet', 'demo-sheet'], {
       [FIELDS]: response({
@@ -56,6 +69,19 @@ describe('read-only table commands', () => {
       { id: 'fld_status', name: '状态', type: 'select', order: 1, options: ['pending'] },
     ])
     expect(h.stdout()).not.toContain('secret-base')
+  })
+
+  it('keeps an empty option value and hides its color', async () => {
+    const { h, exitCode } = await runCommand(['field', 'list', '--sheet', 'demo-sheet'], {
+      [FIELDS]: response({
+        fields: [{ id: 'fld_status', name: '状态', type: 'select', order: 1, options: [{ value: '', color: '#abc' }] }],
+      }),
+    })
+    expect(exitCode).toBe(0)
+    expect(h.json().data.fields).toEqual([
+      { id: 'fld_status', name: '状态', type: 'select', order: 1, options: [''] },
+    ])
+    expect(h.stdout()).not.toContain('#abc')
   })
 
   it('lists records with a field-id filter and reports another page', async () => {
@@ -101,6 +127,8 @@ describe('read-only table commands', () => {
     ['sheet', 'list', '--base', '../secret'],
     ['field', 'list', '--sheet', '-h'],
     ['record', 'list', '--sheet', 'demo-sheet', '--filter', '状态=pending'],
+    ['record', 'list', '--sheet', 'demo-sheet', '--filter', 'Status=Open'],
+    ['record', 'list', '--sheet', 'demo-sheet', '--filter', 'fld_status=a', '--filter', 'fld_status=b'],
     ['record', 'get', '..', '--sheet', 'demo-sheet'],
   ])('rejects %j before any request', async (...args) => {
     const { h, exitCode } = await runCommand(args)

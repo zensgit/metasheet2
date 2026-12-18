@@ -66,6 +66,33 @@ function parseTimeout(value: string, previous?: number): number {
   return timeout
 }
 
+function optionTakesValue(flags: string): boolean {
+  return /<[^>]+>/.test(flags)
+}
+
+function rejectOptionValueFlags(command: Command, args: readonly string[]): void {
+  const names = new Set<string>()
+  const visit = (current: Command) => {
+    for (const option of current.options) {
+      if (!optionTakesValue(option.flags)) continue
+      if (option.long) names.add(option.long)
+      if (option.short) names.add(option.short)
+    }
+    current.commands.forEach(visit)
+  }
+  visit(command)
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index] ?? ''
+    const eq = token.indexOf('=')
+    const name = eq === -1 ? token : token.slice(0, eq)
+    if (!names.has(name)) continue
+    const value = eq === -1 ? args[index + 1] : token.slice(eq + 1)
+    if (value === undefined || value.startsWith('-')) {
+      throw new CliError('INVALID_ARGUMENT', 'arguments', '选项的值不能是另一个选项。')
+    }
+  }
+}
+
 function isKnownOption(command: Command, arg: string): boolean {
   const options = command.createHelp().visibleOptions(command)
   return options.some(option => arg === option.short || arg === option.long ||
@@ -248,6 +275,7 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
   })
 
   try {
+    rejectOptionValueFlags(program, args)
     // Commander may exit on help or version before checking unknown options.
     if (args.some(arg => arg.startsWith('-') && arg !== '--' && !isKnownOption(program, arg))) {
       throw new CliError('INVALID_ARGUMENT', 'arguments', '选项无效，请使用 --help 查看帮助。')

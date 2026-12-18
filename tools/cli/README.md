@@ -32,7 +32,7 @@ metasheet record get rec_001 --sheet demo-sheet
 
 `auth logout` 只删除当前环境的本地凭据，并说明服务端会话尚未撤销。
 
-`projectNo`、`projectId` 和 `sheetId` 是不同标识。命令不会猜测它们的对应关系。记录筛选写成 `字段ID=值`，不使用字段的显示名称。`--base` 只在已经取回的数据表里筛选。
+`projectNo`、`projectId` 和 `sheetId` 是不同标识。命令不会猜测它们的对应关系。记录筛选写成 `fld_` 开头的字段 ID 等于一个值，同一字段只能写一次，不使用字段的显示名称。`--base` 只在已经取回的数据表里筛选。
 
 ## 输出
 

@@ -14,14 +14,14 @@ const sheetSchema = z.object({
   id: text,
   baseId: nullableText,
   name: text,
-  description: nullableText.optional(),
+  description: z.string().nullable().optional(),
 })
 const fieldSchema = z.object({
   id: text,
   name: text,
   type: text,
   order: z.number().int().nonnegative(),
-  options: z.array(z.object({ value: text }).passthrough()).optional(),
+  options: z.array(z.object({ value: z.string() }).passthrough()).optional(),
 })
 const recordSchema = z.object({
   id: text,
@@ -101,7 +101,9 @@ function parseFilter(pair: string): { fieldId: string, value: string } {
   if (eq <= 0) throw invalidArgument('筛选必须写成字段ID=值，不能使用字段名称。')
   const fieldId = pair.slice(0, eq)
   const value = pair.slice(eq + 1)
-  assertTableId(fieldId, '筛选字段')
+  if (!/^fld_[A-Za-z0-9_-]+$/.test(fieldId)) {
+    throw invalidArgument('筛选必须使用 fld_ 开头的字段 ID，不能使用字段名称。')
+  }
   if (/[\u0000-\u001F\u007F]/.test(value)) throw invalidArgument('筛选值包含控制字符。')
   return { fieldId, value }
 }
@@ -171,14 +173,17 @@ export async function listRecords(
     throw invalidArgument('展示行数必须是 1 到 100 的整数。')
   }
   if (options.cursor !== undefined) assertCursor(options.cursor)
+  const parsedFilters = options.filters.map(parseFilter)
+  const seenFields = new Set<string>()
+  for (const filter of parsedFilters) {
+    if (seenFields.has(filter.fieldId)) throw invalidArgument('同一字段不能重复筛选。')
+    seenFields.add(filter.fieldId)
+  }
   const query = new URLSearchParams()
   query.set('sheetId', options.sheetId)
   query.set('limit', String(options.limit))
   if (options.cursor) query.set('cursor', options.cursor)
-  for (const pair of options.filters) {
-    const filter = parseFilter(pair)
-    query.append(`filter.${filter.fieldId}`, filter.value)
-  }
+  for (const filter of parsedFilters) query.append(`filter.${filter.fieldId}`, filter.value)
   const json = await readJson(request, `/api/multitable/records?${query.toString()}`, 'record-list')
   const parsed = recordListSchema.safeParse(json)
   if (!parsed.success) throw new TableCommandError('INVALID_RESPONSE', 'record-list')

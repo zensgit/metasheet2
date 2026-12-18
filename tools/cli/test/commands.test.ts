@@ -479,6 +479,13 @@ describe('C05 organization selection and doctor', () => {
     expect(cli.requests.slice(before).at(-1)?.search).toBe('?projectId=proj-tenantId-1')
   })
 
+  it('does not treat a version flag as a record filter', async () => {
+    const result = await cli.invoke(['record', 'list', '--sheet', 'demo-sheet', '--filter', '-V', '--json'])
+    expect(result.code).toBe(2)
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } })
+    expect(cli.requests).toHaveLength(0)
+  })
+
   it('does not send a snapshot request when a short flag is used as an identifier', async () => {
     const listed = await cli.invoke(['stock', 'snapshot', 'list', '--project-id', '-h', '--json'])
     const diff = await cli.invoke(['stock', 'snapshot', 'diff', 'batch-002', '--base', '-h', '--json'])
