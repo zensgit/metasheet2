@@ -222,6 +222,8 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationWorkspace \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaPushHistory \
+  StockPreparationYidaTargets \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
   tests/qian-nlu-board.spec.ts \
@@ -239,5 +241,7 @@ pnpm --filter @metasheet/web exec vitest run \
   tests/stock-prep-procurement-assistant.spec.ts \
   tests/StockPreparationBoardAssistant.spec.ts \
   yidaInitializationClient \
+  yidaInitializationRouteContract \
   yidaMappingCheck \
+  yidaTargetSettings \
   --reporter=dot

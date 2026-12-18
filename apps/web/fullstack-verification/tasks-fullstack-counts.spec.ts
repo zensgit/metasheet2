@@ -16,6 +16,15 @@ async function readCount(page: Page): Promise<number> {
   return Number(count)
 }
 
+// A document reload can finish before the settings page has fetched the saved scope.
+async function reloadSettings(page: Page) {
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/task-settings'),
+    page.reload(),
+  ])
+  expect([200, 304]).toContain(response.status())
+}
+
 function assignTask(creator: 'member_a' | 'member_b', title: string, days: 30 | -30) {
   return apiAs(creator, 'POST', '/api/tasks', {
     title, assignees: [account('member_a').id], dueDate: dueDate(days), dueTime: null, timeZone: 'Asia/Shanghai',
@@ -32,17 +41,17 @@ test('the saved badge scope counts an overdue assignment and excludes a future o
     await option.check()
     await page.getByTestId('tasks-settings-save').click()
     await expect(page.getByTestId('tasks-settings-saved')).toBeVisible()
-    await page.reload()
+    await reloadSettings(page)
     await expect(option).toBeChecked()
     await showTasksEntry(page)
     const before = await readCount(page)
 
     await assignTask('member_a', titleFor(testInfo, 'Future assignment'), 30)
-    await page.reload()
+    await reloadSettings(page)
     await showTasksEntry(page)
     expect(await readCount(page)).toBe(before)
     await assignTask('member_a', titleFor(testInfo, 'Overdue assignment'), -30)
-    await page.reload()
+    await reloadSettings(page)
     await expect(option).toBeChecked()
     await showTasksEntry(page)
     expect(await readCount(page)).toBe(before + 1)
@@ -53,7 +62,7 @@ test('the saved badge scope counts an overdue assignment and excludes a future o
     await off.check()
     await page.getByTestId('tasks-settings-save').click()
     await expect(page.getByTestId('tasks-settings-saved')).toBeVisible()
-    await page.reload()
+    await reloadSettings(page)
     await expect(off).toBeChecked()
     await showTasksEntry(page)
     const badge = page.getByTestId('tasks-todo-badge')

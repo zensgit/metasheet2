@@ -34,6 +34,8 @@ const mode = params.get('mode') ?? 'all'
 const total = Number(params.get('total') ?? '2000')
 const size = Number(params.get('size') ?? '50')
 const agg = params.get('agg') === '1'
+const manual = params.get('manual')
+const manualRowsOnly = ref(false)
 
 const FIELDS: MetaField[] = [
   { id: 'code', name: 'Code', type: 'string' },
@@ -85,8 +87,12 @@ createApp({
       currentPage: currentPage.value,
       totalPages: totalPages.value,
       startIndex: offset.value,
-      canEdit: true,
-      canCreate: true,
+      canEdit: manual !== 'reader',
+      canCreate: !manual,
+      manualRowCreate: manual === 'writer',
+      manualRowFilterAvailable: !!manual,
+      manualRowsOnly: manualRowsOnly.value,
+      onToggleManualRowFilter: () => { manualRowsOnly.value = !manualRowsOnly.value },
       selectedRecordId: selected.value,
       searchText: '',
       rowDensity: 'normal',

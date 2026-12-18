@@ -12,12 +12,17 @@ import {
   ElearningApiError,
   enrollElearningCourse,
   getElearningCapabilities,
+  getElearningCourseScope,
   isElearningV01Ready,
   isElearningLearnerReady,
   issueElearningPlaybackTicket,
   listMyElearningCourses,
+  listElearningScopeCourses,
+  searchElearningScopeOptions,
+  listElearningPublishedExams,
   publishElearningCourse,
   sendElearningHeartbeat,
+  setElearningCourseScope,
   saveElearningExamAnswers,
   startElearningExam,
   startElearningWatch,
@@ -25,6 +30,7 @@ import {
   uploadElearningMedia,
 } from '../src/services/elearning'
 import {
+  createElearningBankQuestion,
   createElearningQuestionBank,
   ELEARNING_ASSESSMENT_XLSX_MIME,
   importElearningQuestionBankXlsx,
@@ -306,6 +312,107 @@ describe('elearning client transport', () => {
     assertNoIdentityOverrides(lastJson())
   })
 
+  it('searches editable courses by title and writes only the scope revision the teacher read', async () => {
+    const courses = [{ courseId: COURSE, title: 'A&B / + 学习' }]
+    const rules = [{ subjectType: 'department' as const, subjectRef: MEMBER, includeChildren: true }]
+    const current = { courseId: COURSE, revision: 7, rules }
+    const result = { courseId: COURSE, scopeId: EXAM, revisionId: VERSION, revision: 8, ruleIds: [] }
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { items: courses }))
+      .mockResolvedValueOnce(jsonResponse(200, current))
+      .mockResolvedValueOnce(jsonResponse(200, result))
+
+    expect(await listElearningScopeCourses('A&B / + 学习')).toEqual(courses)
+    const url = new URL(lastCall().path, 'https://test.invalid')
+    expect(url.pathname).toBe('/api/elearning/admin/scope-courses')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ q: 'A&B / + 学习', limit: '20' })
+
+    expect(await getElearningCourseScope(COURSE)).toEqual(current)
+    expect(lastCall().path).toBe(`/api/elearning/courses/${COURSE}/scope?includeLabels=true`)
+    expect(lastCall().options.method).toBe('GET')
+
+    const closeScope = { expectedRevision: 7, reason: '关闭报名', rules: [] }
+    expect(await setElearningCourseScope(COURSE, closeScope)).toEqual(result)
+    expect(lastCall().path).toBe(`/api/elearning/courses/${COURSE}/scope`)
+    expect(lastCall().options.method).toBe('PUT')
+    expect(lastJson()).toEqual(closeScope)
+  })
+
+  it('routes every enrollment audience action through the supplied draft transport', async () => {
+    const send = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(200, { items: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, { courseId: COURSE, revision: 0, rules: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [], hasMore: false }))
+      .mockResolvedValueOnce(jsonResponse(200, { courseId: COURSE, scopeId: EXAM, revisionId: VERSION, revision: 1, ruleIds: [] }))
+    await listElearningScopeCourses('课', send)
+    await getElearningCourseScope(COURSE, send)
+    await searchElearningScopeOptions(COURSE, 'department', 'yf', 0, send)
+    await setElearningCourseScope(COURSE, { expectedRevision: 0, reason: '测试', rules: [] }, send)
+    expect(send.mock.calls.map(([path, init]) => [path.split('?')[0], init.method])).toEqual([
+      ['/api/elearning/admin/scope-courses', 'GET'],
+      [`/api/elearning/courses/${COURSE}/scope`, 'GET'],
+      [`/api/elearning/courses/${COURSE}/scope/options`, 'GET'],
+      [`/api/elearning/courses/${COURSE}/scope`, 'PUT'],
+    ])
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('looks up named options within the course and reads saved display labels', async () => {
+    const options = [{ id: MEMBER, label: '开发部', detail: '研发 / 开发部' }]
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { items: options }))
+    expect(await searchElearningScopeOptions(COURSE, 'department', 'kf')).toEqual(options)
+    const url = new URL(lastCall().path, 'https://test.invalid')
+    expect(url.pathname).toBe(`/api/elearning/courses/${COURSE}/scope/options`)
+    expect(url.searchParams.get('type')).toBe('department')
+    expect(url.searchParams.get('q')).toBe('kf')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { items: options, hasMore: false }))
+    expect(await searchElearningScopeOptions(COURSE, 'department', 'kf', 20)).toEqual({ items: options, hasMore: false })
+    expect(new URL(lastCall().path, 'https://test.invalid').searchParams.get('offset')).toBe('20')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { items: options }))
+    await expect(searchElearningScopeOptions(COURSE, 'department', 'kf', 0)).rejects.toThrow()
+    const current = {
+      courseId: COURSE, revision: 3,
+      rules: [{ subjectType: 'department', subjectRef: MEMBER, includeChildren: true }],
+      labels: [{ subjectType: 'department', subjectRef: MEMBER, label: '开发部', detail: '研发 / 开发部' }],
+    }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, current))
+    expect(await getElearningCourseScope(COURSE)).toEqual(current)
+  })
+
+  it.each([
+    { subjectType: 'unknown', subjectRef: null, includeChildren: false },
+    { subjectType: 'all', subjectRef: MEMBER, includeChildren: false },
+    { subjectType: 'user', subjectRef: MEMBER, includeChildren: true },
+  ])('rejects a persisted scope rule that cannot safely be edited: %j', async (rule) => {
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courseId: COURSE, revision: 3, rules: [rule] }))
+    await expect(getElearningCourseScope(COURSE)).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it('sends only the existing exam reference when attaching a published exam', async () => {
+    const result = {
+      courseId: COURSE, courseVersionId: VERSION, videoItemId: VIDEO, examItemId: EXAM_ITEM,
+      examId: EXAM, status: 'published', questionCount: 2, totalScore: 20,
+    }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(201, result))
+    const body = { requestId: REQUEST, title: '已有考试的课程', mediaId: MEDIA, existingExamId: EXAM }
+    await expect(publishElearningCourse(body)).resolves.toEqual(result)
+    expect(lastJson()).toEqual(body)
+  })
+
+  it('queries a page of the published exam catalog by title, with a closed response', async () => {
+    const item = { examId: EXAM, title: '混合考核', questionCount: 2, totalScore: 20 }
+    const page = { items: [item], page: 2, pageSize: 20, total: 21 }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, page))
+    await expect(listElearningPublishedExams('混合 &', 2)).resolves.toEqual(page)
+    const url = new URL(lastCall().path, 'https://example.test')
+    expect(url.pathname).toBe('/api/elearning/assessment/exams')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ q: '混合 &', page: '2', pageSize: '20' })
+    for (const unexpected of [{ answerKey: {} }, { unexpected: true }]) {
+      apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { ...page, items: [{ ...item, ...unexpected }] }))
+      await expect(listElearningPublishedExams('混合 &', 2)).rejects.toMatchObject({ code: 'invalid_response' })
+    }
+  })
+
   it('assigns with optional deadline only and no identity overrides', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse(201, {
       assignmentId: ASSIGNMENT,
@@ -328,15 +435,35 @@ describe('elearning client transport', () => {
     assertNoIdentityOverrides(lastJson())
   })
 
-  it('lists learner courses from GET /api/elearning/me/courses with the exact DTO', async () => {
+  it('requests final grades and accepts legacy learner course responses', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse()] }))
     const result = await listMyElearningCourses()
-    expect(lastCall().path).toBe('/api/elearning/me/courses')
+    expect(lastCall().path).toBe('/api/elearning/me/courses?includeGradedScore=true')
     expect(lastCall().options.method).toBe('GET')
     expect(lastCall().options.body).toBeUndefined()
     expect(result.courses).toHaveLength(1)
     expect(result.courses[0]?.courseId).toBe(COURSE)
     expect(JSON.stringify(result)).not.toMatch(/answerKey|explanation|storageKey|storage_key|"correct"/)
+  })
+
+  it.each([0, 5.5, 10])('parses a final earned score of %s on a graded attempt', async (earnedScore) => {
+    const exam = { itemId: EXAM_ITEM, latestAttempt: latestAttempt({ autoScore: 0, earnedScore }) }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse({ exam })] }))
+    await expect(listMyElearningCourses()).resolves.toMatchObject({ courses: [{ exam }] })
+  })
+
+  it.each([
+    { status: 'started', earnedScore: 4 },
+    { status: 'awaiting_manual', earnedScore: 4 },
+    { status: 'expired', earnedScore: 4 },
+    { status: 'submitted', earnedScore: 4 },
+    { autoScore: 5, earnedScore: 4 },
+    { earnedScore: null }, { earnedScore: '4' }, { earnedScore: -1 }, { earnedScore: 11 },
+    { earnedScore: 4, manualScore: 2 },
+  ])('rejects an invalid or unreleased final grade %j', async (over) => {
+    const exam = { itemId: EXAM_ITEM, latestAttempt: latestAttempt({ autoScore: 0, ...over }) }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse({ exam })] }))
+    await expect(listMyElearningCourses()).rejects.toMatchObject({ code: 'invalid_response', status: 200 })
   })
 
   it('accepts visible self-study without fabricating an assignment', async () => {
@@ -752,6 +879,36 @@ describe('elearning client transport', () => {
     expect(elearningPlaybackSourceUrl('tok+en/1')).toBe(
       '/api/elearning/media/playback?token=tok%2Ben%2F1',
     )
+  })
+
+  it('keeps question creation and published exam search on the supplied session', async () => {
+    const question = {
+      questionType: 'short_answer' as const, prompt: 'Describe the video', points: 8,
+      options: [], correctOptionIds: [],
+    }
+    const send = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(201, { questionId: COURSE, questionRevisionId: Q1, revision: 1 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }))
+    await createElearningBankQuestion(BANK, question, send)
+    await listElearningPublishedExams('', 1, send)
+    expect(send.mock.calls).toEqual([
+      [`/api/elearning/assessment/question-banks/${BANK}/questions`, { method: 'POST', body: JSON.stringify({ question }) }],
+      ['/api/elearning/assessment/exams?page=1&pageSize=20', { method: 'GET' }],
+    ])
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reads a short answer from a mixed bank and rejects answer keys on it', async () => {
+    const question = {
+      questionId: COURSE, questionRevisionId: Q1, revision: 1, questionType: 'short_answer',
+      prompt: 'Describe the video', options: [], correctOptionIds: [], points: 8,
+      explanation: null, createdAt: CREATED_AT,
+    }
+    const result = { bank: { bankId: BANK, title: 'Mixed' }, items: [question], page: 1, pageSize: 100, total: 1 }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, result))
+    await expect(listElearningBankQuestions(BANK)).resolves.toEqual(result)
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { ...result, items: [{ ...question, correctOptionIds: ['a'] }] }))
+    await expect(listElearningBankQuestions(BANK)).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
   it('lists assessment banks and accepts closed admin-only answer material', async () => {
@@ -1278,6 +1435,16 @@ describe('elearning capabilities client', () => {
     })
     assertNoIdentityOverrides(lastCall())
     expect(isElearningV01Ready(result)).toBe(true)
+  })
+
+  it('accepts a boolean results-export capability only when explicitly present', async () => {
+    for (const assignmentResultsExport of [true, false]) {
+      const dto = capabilitiesDto({}, { assignmentResultsExport })
+      apiFetchMock.mockResolvedValueOnce(jsonResponse(200, dto))
+      await expect(getElearningCapabilities()).resolves.toEqual(dto)
+    }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, capabilitiesDto({}, { assignmentResultsExport: 'true' })))
+    await expect(getElearningCapabilities()).rejects.toMatchObject({ code: 'invalid_response', status: 200 })
   })
 
   it('rejects extra keys, missing keys, and non-boolean capability flags', async () => {

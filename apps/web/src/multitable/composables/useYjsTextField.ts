@@ -68,8 +68,8 @@ export function useYjsTextField(
   }
 
   function detachYText(): void {
-    options?.setActiveField?.(null)
     if (yText && observer) {
+      options?.setActiveField?.(null)
       yText.unobserve(observer)
     }
     yText = null

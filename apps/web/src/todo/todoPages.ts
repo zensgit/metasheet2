@@ -1,4 +1,4 @@
-import type { PendingItem } from './api'
+import { TaskPageAccessDenied, type PendingItem } from './api'
 
 export const PAGE_SIZE = 100
 
@@ -31,7 +31,7 @@ export async function loadAdditionalTasks(
   read: (offset: number) => Promise<{ items: PendingItem[], total: number }>,
   current: () => boolean,
   onFirst: (items: PendingItem[]) => void,
-): Promise<{ items: PendingItem[], incomplete: boolean }> {
+): Promise<{ items: PendingItem[], incomplete: boolean, denied?: true }> {
   const seen = new Set<string>()
   const items: PendingItem[] = []
   const incomplete = absorb(first, seen, items)
@@ -49,7 +49,8 @@ export async function loadAdditionalTasks(
     try {
       // Repeat the boundary row so a task completed on an earlier page cannot silently skip a match.
       response = await read(items.length - 1)
-    } catch {
+    } catch (error) {
+      if (error instanceof TaskPageAccessDenied) return { items: [], incomplete: false, denied: true }
       return { items, incomplete: true }
     }
 
