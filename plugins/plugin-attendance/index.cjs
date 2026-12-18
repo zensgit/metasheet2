@@ -30583,12 +30583,29 @@ module.exports = {
 	            }
 	          }
 
+	          // Past the ATTENDANCE_IMPORT_PREFETCH_MAX_* caps the batch maps above stay empty, and an empty
+	          // but present prefetch gives every row the base rule with no holiday, shift or rotation, so the
+	          // segment guard never fires. Load the same maps for this one row instead: the row then goes
+	          // through the same loaders and selector as an import within the caps, so its work context
+	          // does not depend on the size of its import.
+	          let rowPrefetchedWorkContext = prefetchedWorkContext
+	          if (!shouldPrefetchWorkContext) {
+	            const rowHolidaysByDate = await loadHolidayMapByDates(trx, orgId, [workDate])
+	            const rowShiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate)
+	            const rowRotationPrefetch = await loadRotationAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate)
+	            rowPrefetchedWorkContext = {
+	              holidaysByDate: rowHolidaysByDate,
+	              shiftAssignmentsByUser: rowShiftAssignmentsByUser,
+	              rotationAssignmentsByUser: rowRotationPrefetch.assignmentsByUser,
+	              rotationShiftsById: rowRotationPrefetch.shiftsById,
+	            }
+	          }
 	          const context = resolveWorkContextFromPrefetch({
 	            orgId,
 	            userId: rowUserId,
 	            workDate,
 	            defaultRule: ruleOverride,
-	            prefetched: prefetchedWorkContext,
+	            prefetched: rowPrefetchedWorkContext,
 	          }) ?? await resolveWorkContext({
 	            db: trx,
 	            orgId,
