@@ -618,6 +618,7 @@
       </div>
       <MetaRecordInspector
         ref="recordInspectorRef"
+        preserve-focus-on-close
         :class="{ 'meta-record-drawer--overlay': isInspectorOverlay }"
         :visible="inspectorOpen && !!selectedRecordId && !recordViewDenied" :record="selectedRecordResolved" :fields="scopedAllFields"
         :inspector-field-layout="inspectorFieldLayout"
@@ -5876,8 +5877,12 @@ function flushActiveFieldEdit() {
 // no longer be inherited by a later open that did not come from that element (see `selectRecord`'s
 // open branch for the open-side half of the same fix).
 function onCloseDrawer() {
-  flushActiveFieldEdit()
-  if (!confirmDiscardRecordChanges()) return
+  const restoreDrawerFocus = releaseDrawerFocus('close')
+  if (!restoreDrawerFocus) flushActiveFieldEdit()
+  if (!confirmDiscardRecordChanges()) {
+    void restoreDrawerFocus?.()
+    return
+  }
   inspectorOpen.value = false
   showComments.value = false
   resetCommentInteractionState()
@@ -6976,11 +6981,13 @@ function onDrawerNavigate(recordId: string) {
  *  shows the next record: to that control (the drawer reuses it), with the caret at the end of a rich text editor, or
  *  to the drawer's open tab when the control is gone (a field hidden there), so the chord, Esc and typing go on
  *  working, unless something else has the focus by then. Null when the focus is not in the drawer. */
-function releaseDrawerFocus(): (() => Promise<void>) | null {
+function releaseDrawerFocus(reason: 'navigate' | 'close' = 'navigate'): (() => Promise<void>) | null {
   const active = document.activeElement
   const drawer = active instanceof HTMLElement ? active.closest<HTMLElement>('.meta-record-drawer') : null
   if (!drawer) return null
   const focused = active as HTMLElement
+  const selection = reason === 'close' && focused.isContentEditable ? document.getSelection() : null
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
   focused.blur()
   return async () => {
     await nextTick()
@@ -6988,8 +6995,12 @@ function releaseDrawerFocus(): (() => Promise<void>) | null {
     if (now && now !== document.body) return
     if (focused.isConnected) {
       focused.focus({ preventScroll: true })
-      // A rich text editor takes the caret at its start: put it at the end, as a text box keeps it.
-      if (focused.isContentEditable) {
+      if (reason === 'close') focused.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      // Cancelling a close keeps the same record. Only reuse a selection still inside this editor.
+      if (range && focused.contains(range.commonAncestorContainer)) {
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+      } else if (focused.isContentEditable) {
         const selection = document.getSelection()
         selection?.selectAllChildren(focused)
         selection?.collapseToEnd()

@@ -695,6 +695,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
   default: defineComponent({
     name: 'MetaRecordInspector',
     props: {
+      preserveFocusOnClose: Boolean,
       visible: { type: Boolean, default: false },
       record: { type: Object, default: null },
       // Round 3 (2026-09-05): declared so the workbench's `:opener-el` binding arrives as a typed
@@ -805,6 +806,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       const recordId = record?.id ?? ''
       return h('div', {
         'data-record-drawer': recordId,
+        'data-defer-blur': this.$props.preserveFocusOnClose,
         'data-record-version': record?.version,
         'data-current-comment-field': this.$props.commentTargetFieldId ?? '',
         'data-highlighted-comment': this.$props.highlightedCommentId ?? '',
@@ -5912,12 +5914,27 @@ describe('MultitableWorkbench view wiring', () => {
     container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
     await flushUi()
 
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const field = container!.querySelector<HTMLInputElement>('[data-blur-commit="fld_title"]')!
+    gridMock.patchCell.mockResolvedValueOnce(null)
+    expect(field.closest('[data-record-drawer]')!.getAttribute('data-defer-blur')).toBe('true')
+    field.scrollIntoView = vi.fn()
+    field.value = 'unfinished'
+    field.focus()
+    field.setSelectionRange(1, 4)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(() => {
+      expect(document.activeElement).not.toBe(field)
+      expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+      return false
+    })
     container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
     await flushUi()
 
     expect(confirmSpy).toHaveBeenCalledWith('Discard unsaved record changes?')
     expect(container!.querySelector('[data-record-drawer="rec_1"]')).toBeTruthy()
+    expect(document.activeElement).toBe(field)
+    expect(gridMock.patchCell.mock.calls).toEqual([['rec_1', 'fld_title', 'unfinished', 1, ROW_SAVE]])
+    expect([field.selectionStart, field.selectionEnd]).toEqual([1, 4])
+    expect(field.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
   })
 
   // #5743: same contract (refresh while open, silence after close), slower clock — the cadence now
@@ -8421,6 +8438,28 @@ describe('MultitableWorkbench view wiring', () => {
       other.focus()
       await flushUi()
       expect(document.activeElement).toBe(other)
+    })
+
+    it('keeps the rich text selection when a close is cancelled on the same record', async () => {
+      await openRec1()
+      container!.querySelector<HTMLButtonElement>('[data-toggle-comments="true"]')!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+      await flushUi()
+      const editor = container!.querySelector<HTMLElement>('[data-stub-editable]')!
+      Object.defineProperty(editor, 'isContentEditable', { value: true, configurable: true })
+      editor.focus()
+      document.getSelection()!.setBaseAndExtent(editor.firstChild!, 2, editor.firstChild!, 5)
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+        await flushUi()
+        expect(confirmSpy).toHaveBeenCalledTimes(1)
+        expect(document.activeElement).toBe(editor)
+        expect(document.getSelection()!.toString()).toBe('o w')
+      } finally {
+        confirmSpy.mockRestore()
+      }
     })
 
     it('a rich text editor gets the focus back with the caret at the end of its text', async () => {

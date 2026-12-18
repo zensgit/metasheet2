@@ -65,6 +65,7 @@ interface HarnessOptions {
   rowActions?: Record<string, unknown> | null
   fieldPermissions?: Record<string, unknown> | null
   openerEl?: HTMLElement | null
+  preserveFocusOnClose?: boolean
   onClose?: () => void
   onNavigate?: (id: string) => void
   onPatch?: (fieldId: string, value: unknown) => void
@@ -113,6 +114,7 @@ function mountInspector(options: HarnessOptions = {}): { container: HTMLElement;
       sheetId: 'sheet_1',
       apiClient: fakeApiClient() as any,
       openerEl: options.openerEl,
+      ...(options.preserveFocusOnClose ? { preserveFocusOnClose: true } : {}),
       ...(options.onClose ? { onClose: options.onClose } : {}),
       ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
       ...(options.onPatch ? { onPatch: options.onPatch } : {}),
@@ -251,6 +253,19 @@ function assertToolbarControlSetIsClosed(toolbar: Element, expectedCount: number
 
 describe('MetaRecordInspector header v3 (PR-A §1.2)', () => {
   describe('Row A toolbar structure', () => {
+    it.each([false, true])('defers blur to the close guard only when requested (%s)', async (defer) => {
+      const onClose = vi.fn()
+      const { container } = mountInspector({ onClose, ...(defer ? { preserveFocusOnClose: true } : {}) })
+      await flushUi()
+      const close = container.querySelector<HTMLButtonElement>('.meta-record-drawer__close')!
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      close.dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(defer)
+      expect(onClose).not.toHaveBeenCalled()
+      close.click()
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
     it('renders exactly one .meta-record-drawer__toolbar row', async () => {
       const { container } = mountInspector()
       await flushUi()
