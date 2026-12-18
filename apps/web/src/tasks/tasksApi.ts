@@ -542,6 +542,7 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
     response = await apiFetch('/api/tasks', {
       method: 'POST',
       body: JSON.stringify(body),
+      ...(input.createKey !== undefined ? { assertAuthSession: todoSessionGuard() } : {}),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -1325,10 +1326,15 @@ async function sendWrite(
   path: string,
   method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   body?: unknown,
+  assertAuthSession?: () => void,
 ): Promise<{ ok: true; body: unknown; status: number } | { ok: false; failure: WriteFailure }> {
   let response: Response
   try {
-    response = await apiFetch(path, body === undefined ? { method } : { method, body: JSON.stringify(body) })
+    response = await apiFetch(path, {
+      method,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(assertAuthSession ? { assertAuthSession } : {}),
+    })
   } catch {
     return { ok: false, failure: { kind: 'error', status: 0 } }
   }
@@ -1810,7 +1816,7 @@ function listItemResult(sent: { ok: true; body: unknown; status: number }): Task
  *  list is a no-op, still 200. */
 export async function addTaskToList(id: string, taskId: string): Promise<TaskListItemResult> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
-  const sent = await sendWrite(listPath(id, '/items'), 'POST', { taskId })
+  const sent = await sendWrite(listPath(id, '/items'), 'POST', { taskId }, todoSessionGuard())
   return sent.ok ? listItemResult(sent) : sent.failure
 }
 
