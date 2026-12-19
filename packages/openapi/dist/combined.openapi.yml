@@ -16363,6 +16363,27 @@ components:
         name:
           type: string
           minLength: 1
+    TaskGroupOrderInput:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedOrder
+        - order
+      properties:
+        expectedOrder:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[!-~]+$
+        order:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[!-~]+$
     TaskListGroup:
       type: object
       additionalProperties: false
@@ -44382,6 +44403,67 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/TaskError'
                   - $ref: '#/components/schemas/ElearningError'
+  /api/task-lists/{id}/groups/order:
+    put:
+      summary: Persist the exact group order of a task list.
+      operationId: reorderTaskListGroups
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskGroupOrderInput'
+      responses:
+        '200':
+          description: Persisted task list groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskListGroupPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: The expected group order is stale
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '422':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
   /api/task-lists/{id}/groups/{groupId}:
     patch:
       summary: Rename a group in a task list.
@@ -44700,6 +44782,55 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/ElearningError'
+        '422':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
+  /api/task-groups/order:
+    put:
+      summary: Persist the exact order of personal task groups.
+      operationId: reorderUserTaskGroups
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskGroupOrderInput'
+      responses:
+        '200':
+          description: Persisted personal task groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskGroupPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '409':
+          description: The expected group order is stale
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '422':
           description: Invalid request
           content:

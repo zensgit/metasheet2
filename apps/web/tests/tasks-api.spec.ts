@@ -93,6 +93,22 @@ describe('listTaskActivity', () => {
 })
 
 describe('listTasks', () => {
+  it('binds the request to the current account before a delayed denial can expire a new login', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-reader')
+      h.apiFetch.mockResolvedValue(jsonResponse(401, null))
+      await listTasks('created', { cursor: 'next' }, undefined, 'query')
+      const guard = lastCall()[1]?.assertSession as () => void
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-reader')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('requests the given view and resolves ok with items', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [{ id: 't1', title: 'x', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }] }))
     const result = await listTasks('assigned')

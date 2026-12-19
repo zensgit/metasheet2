@@ -364,7 +364,8 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
   })
 
   it('re-checks a far-future unfinished timed row every 60 seconds', async () => {
-    vi.useFakeTimers()
+    // Isolate the overdue timeout from the board's independent refresh interval.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const timeout = vi.spyOn(globalThis, 'setTimeout')
     try {
       vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
