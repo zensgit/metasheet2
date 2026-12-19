@@ -10925,6 +10925,25 @@ components:
             recordId: { type: string }
             viewId: { type: string, nullable: true }
             baseId: { type: string, nullable: true }
+    TaskActivityEvent:
+      type: object
+      additionalProperties: false
+      required: [eventType, occurredAt, actorName]
+      properties:
+        eventType:
+          type: string
+          enum: [created, title_changed, description_changed, due_changed, start_changed, remind_changed, assignee_added, assignee_removed, follower_added, follower_removed, completion_mode_changed, self_completed, self_reopened, completed, completed_by_any, reopened, deleted, left, parent_set, parent_cleared, commented, attachment_added, attachment_removed, field_value_changed, list_added, list_removed, group_changed, milestone_set, milestone_cleared, dependency_added, dependency_removed, recurrence_set, recurrence_cleared, recurrence_spawned]
+        occurredAt: { type: string, format: date-time }
+        actorName: { type: string, nullable: true }
+    TaskActivityPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskActivityEvent' }
+        nextCursor: { type: string, nullable: true }
     TaskCreate:
       type: object
       required: [title]

@@ -11,6 +11,7 @@ import {
   taskCursorPageClause,
   taskCursorPage,
 } from '../../src/tasks/task-pagination'
+import { taskActivityPage, toTaskActivityEvent } from '../../src/tasks/task-events'
 
 describe('task-pagination', () => {
   it('TASK_PAGE_SORT_KEY is the D9 stable tiebreak', () => {
@@ -216,5 +217,37 @@ describe('task cursors', () => {
     expect(taskCursorPage(rows, 2)).toEqual({ items: [{ id: 'z' }, { id: 'y' }], nextCursor: encodeTaskCursor({ updatedAt: at, id: 'y' }) })
     expect(taskCursorPage(rows.slice(0, 2), 2)).toEqual({ items: [{ id: 'z' }, { id: 'y' }], nextCursor: null })
     expect(taskCursorPage([], 2)).toEqual({ items: [], nextCursor: null })
+  })
+})
+
+describe('task activity projection', () => {
+  const at = '2026-12-18T09:08:07.123456Z'
+  const row = (id: string, eventType: string, actorName: unknown = '  备料员  ') => ({
+    id,
+    task_id: 'tsk_hidden',
+    actor_id: 'usr_hidden',
+    event_type: eventType,
+    occurred_at_text: at,
+    actor_name: actorName,
+    payload: { secret: 'not projected' },
+  })
+
+  it('projects only the safe event type, microsecond timestamp and minimal actor display', () => {
+    expect(toTaskActivityEvent(row('tev_hidden', 'created'))).toEqual({
+      eventType: 'created', occurredAt: at, actorName: '备料员',
+    })
+    expect(toTaskActivityEvent(row('tev_hidden', 'commented', null)).actorName).toBeNull()
+    expect(toTaskActivityEvent(row('tev_hidden', 'commented', '   ')).actorName).toBeNull()
+    expect(() => toTaskActivityEvent(row('tev_hidden', 'unsafe_custom_event'))).toThrow('Unsafe task activity row')
+  })
+
+  it('uses the last included event id and full microseconds only inside the opaque continuation', () => {
+    const result = taskActivityPage([
+      row('tev_z', 'title_changed'), row('tev_y', 'description_changed'), row('tev_x', 'commented'),
+    ], 2)
+    expect(result.items.map((event) => event.eventType)).toEqual(['title_changed', 'description_changed'])
+    expect(result.items.every((event) => !('id' in event) && !('actorId' in event) && !('payload' in event))).toBe(true)
+    expect(decodeTaskCursor(result.nextCursor)).toEqual({ updatedAt: at, id: 'tev_y' })
+    expect(taskActivityPage([row('tev_z', 'created')], 2).nextCursor).toBeNull()
   })
 })
