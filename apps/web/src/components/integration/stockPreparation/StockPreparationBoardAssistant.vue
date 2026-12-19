@@ -417,7 +417,6 @@ const notice = ref<keyof typeof limitMessages | 'supplier-unverified' | 'risk-gu
 const followUpHint = ref<'week-scope' | 'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline'
   | 'nothing_to_undo' | 'not_filtered' | 'read_only' | 'no_overlap' | null>(null)
 type ProcurementState = PurchaseConversation & {
-  weekly?: WeeklyPurchase
   weeklyTotal?: number
   brief?: boolean
   action?: string | null
@@ -633,8 +632,9 @@ function handlePurchaseCommand(command: PurchaseCommand | PurchaseFilterCommand)
     else if (prior.data.kind === 'choose') {
       if (command === 'purchased' && prior.data.options.includes('外购')) confirmOption('外购')
       else followUpHint.value = 'choice'
-    } else if (command === 'refresh' || command === 'purchased') void ask(prior.intent, { showCount: prior.showCount, filters: prior.filters })
-    else followUpHint.value = 'query'
+    } else if (command === 'refresh' || command === 'purchased') {
+      void ask(prior.intent, { weekly: prior.weekly, showCount: prior.showCount, filters: prior.filters })
+    } else followUpHint.value = 'query'
     return
   }
   if (prior.filters.report) {
@@ -663,16 +663,8 @@ function handlePurchaseCommand(command: PurchaseCommand | PurchaseFilterCommand)
     followUpHint.value = next
     return
   }
-  // Only repeat the two counts while the same supplier and status remain.
-  // All other refinements must preserve the full next selection.
-  const { deliveryWindow } = next.filters
-  const weekly: WeeklyPurchase | undefined = prior.weekly && next.intent === 'unfinished_purchases'
-    && next.filters.supplier === prior.weekly.filters.supplier
-    && (deliveryWindow === 'thisWeek' || deliveryWindow === 'nextWeek')
-    && Object.keys(next.filters).every(key => key === 'supplier' || key === 'deliveryWindow')
-    ? { ...prior.weekly, filters: { ...prior.weekly.filters, deliveryWindow } } : undefined
   void ask(next.intent, {
-    weekly, showCount: next.showCount, history: next.history, filters: next.filters, explainDeadline: command === 'deadline',
+    weekly: next.weekly, showCount: next.showCount, history: next.history, filters: next.filters, explainDeadline: command === 'deadline',
   })
 }
 
@@ -757,8 +749,8 @@ function submit() {
     // Discard the rows. Retain only the previous definition until the input,
     // principal, or board changes. Restoring always makes a new authorized read.
     if (prior?.data.kind === 'answer') {
-      const { tenantId, target, intent, showCount, filters, history } = prior
-      restorable.value = { tenantId, target, intent, showCount, filters, history, choice: prior.data.choice }
+      const { tenantId, target, intent, showCount, filters, weekly, history } = prior
+      restorable.value = { tenantId, target, intent, showCount, filters, weekly, history, choice: prior.data.choice }
     }
   } else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
   else notice.value = 'unsupported'
@@ -769,7 +761,7 @@ function restorePurchase() {
   const previous = restorable.value
   question.value = ''
   void ask(previous.intent, {
-    choice: previous.choice, filters: previous.filters, history: previous.history,
+    choice: previous.choice, filters: previous.filters, weekly: previous.weekly, history: previous.history,
     showCount: previous.showCount, previousScope: previous,
   })
 }
@@ -991,7 +983,18 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
         let action: string | null
         try {
           action = (await multitableClient.procurementBrief(board.fillTarget.sheetId, focus)).action ?? null
-        } catch {
+        } catch (error) {
+          const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+          if (status === 401 || status === 403 || status === 404) {
+            // Editing cancels advice, but the same report may still be on screen.
+            // Only a newer read, project or session can supersede this refusal.
+            if (current !== generation || session !== readAuthSessionSignature() || procurement.value?.data !== data) return
+            const draft = question.value
+            clearConversation()
+            question.value = draft
+            notice.value = 'unavailable'
+            return
+          }
           action = null
         }
         if (!isCurrent() || procurement.value !== state) return

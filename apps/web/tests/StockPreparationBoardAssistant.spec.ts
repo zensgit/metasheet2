@@ -422,12 +422,13 @@ describe('optional model advice', () => {
       },
     })
     let resolve!: (r: { action: string | null }) => void
-    brief.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    let reject!: (error: Error) => void
+    brief.mockImplementationOnce(() => new Promise((ok, fail) => { resolve = ok; reject = fail }))
     panel.ask('生成管理摘要')
     await vi.waitFor(() => expect(panel.root.textContent).toContain('正在生成辅助建议'))
     expect(panel.root.textContent).toContain('共 2 条外购，已完成 1 条')
     expect(brief.mock.calls).toEqual([['s', 'soon']])
-    return { ...panel, resolve }
+    return { ...panel, resolve, reject }
   }
 
   it('shows verified counts first, with no duplicate model request', async () => {
@@ -444,6 +445,44 @@ describe('optional model advice', () => {
     await vi.waitFor(() => expect(root.textContent).toContain('模型建议暂不可用'))
     expect(root.textContent).toContain('共 2 条外购')
     expect(root.textContent).toContain('今日待办')
+  })
+
+  it.each([401, 403, 404])('discards the report when advice access is refused with %i', async status => {
+    const { root, reject, ask } = await start()
+    reject(Object.assign(new Error('Access denied'), { status }))
+    await vi.waitFor(() => expect(root.textContent).toContain('当前无法读取此项目的助理结果'))
+    expect(root.textContent).not.toContain('共 2 条外购')
+    expect(root.textContent).not.toContain('今日待办')
+    ask('再查一次')
+    await nextTick()
+    expect(followUp).toHaveBeenCalledOnce()
+  })
+
+  it('removes a refused report even after a draft edit and keeps the new draft', async () => {
+    const { root, reject } = await start()
+    const input = root.querySelector('input')!
+    input.value = '备料行数'
+    input.dispatchEvent(new Event('input'))
+    reject(Object.assign(new Error('Access denied'), { status: 403 }))
+    await vi.waitFor(() => expect(root.textContent).not.toContain('共 2 条外购'))
+    expect(input.value).toBe('备料行数')
+  })
+
+  it('keeps verified counts on temporary failure and ignores a late refusal after a new read', async () => {
+    const { root, reject, ask } = await start()
+    reject(Object.assign(new Error('Unavailable'), { status: 503 }))
+    await vi.waitFor(() => expect(root.textContent).toContain('模型建议暂不可用'))
+    expect(root.textContent).toContain('共 2 条外购')
+    let deny!: (error: Error) => void
+    brief.mockImplementationOnce(() => new Promise((_, fail) => { deny = fail }))
+    ask('生成管理摘要')
+    await vi.waitFor(() => expect(root.textContent).toContain('正在生成辅助建议'))
+    ask(BOARD_QUESTIONS.find(q => q.id === 'active_rows')!.zh)
+    await vi.waitFor(() => expect(root.querySelector('[role=status]')?.textContent).toContain('17'))
+    deny(Object.assign(new Error('Access denied'), { status: 403 }))
+    await Promise.resolve()
+    await nextTick()
+    expect(root.querySelector('[role=status]')?.textContent).toContain('17')
   })
 
   it('drops delayed advice across a project change', async () => {
@@ -504,6 +543,48 @@ describe('weekly delivery breakdowns', () => {
     expect(followUp).toHaveBeenLastCalledWith('unfinished_purchases', 'P1', target, choice, expect.any(Function), { supplier: '星河' })
     expect(status.textContent).not.toContain('下周到期')
     expect(unexpectedRequest).not.toHaveBeenCalled()
+  })
+
+  it('restores both weekly reads after clarification and checks the inferred supplier again', async () => {
+    const { root, ask } = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValueOnce(week).mockResolvedValueOnce(total)
+    ask(question)
+    await vi.waitFor(() => expect(root.textContent).toContain('未完成外购共 2 行'))
+    ask('Only supplier Unquoted')
+    await nextTick()
+    expect(root.textContent).not.toContain('导轨')
+    followUp.mockResolvedValueOnce({ ...week, rows: [], matched: 0 })
+      .mockResolvedValueOnce({ ...total, rows: [], matched: 0 })
+    root.querySelector<HTMLButtonElement>('[data-testid=purchase-restore]')!.click()
+    await vi.waitFor(() => expect(root.textContent).toContain('未能按这个名称核实'))
+    expect(followUp.mock.calls.slice(2).map(call => call[5])).toEqual([
+      { supplier: '星河', deliveryWindow: 'thisWeek' }, { supplier: '星河' },
+    ])
+    expect(root.querySelector('[data-testid=purchase-weekly]')).toBeNull()
+    expect(root.querySelector('[data-testid=purchase-count]')).toBeNull()
+  })
+
+  it('retries a weekly read after a missing filter and restores its two counts on undo', async () => {
+    const { root, ask } = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValueOnce({ kind: 'filter_unavailable' })
+      .mockResolvedValueOnce(week).mockResolvedValueOnce(total)
+    ask(question)
+    await vi.waitFor(() => expect(root.querySelector('[data-testid=purchase-filter-unavailable]')).toBeTruthy())
+    ask('再查一次')
+    await vi.waitFor(() => expect(root.textContent).toContain('未完成外购共 2 行'))
+    followUp.mockResolvedValueOnce(total)
+    ask('去掉交期条件')
+    await vi.waitFor(() => expect(root.textContent).toContain('轴承'))
+    expect(root.querySelector('[data-testid=purchase-weekly]')).toBeNull()
+    followUp.mockResolvedValueOnce(week).mockResolvedValueOnce({ ...total, rows: [row], matched: 1 })
+    root.querySelector<HTMLButtonElement>('[data-testid=purchase-undo]')!.click()
+    await vi.waitFor(() => expect(root.textContent).toContain('未完成外购共 1 行'))
+    expect(root.textContent).toContain('本周到期 1 行')
+    expect(followUp.mock.calls.slice(-2).map(call => call[5])).toEqual([
+      { supplier: '星河', deliveryWindow: 'thisWeek' }, { supplier: '星河' },
+    ])
   })
 
   it('uses the server count when the preview is truncated and undoes the window with a fresh read', async () => {
