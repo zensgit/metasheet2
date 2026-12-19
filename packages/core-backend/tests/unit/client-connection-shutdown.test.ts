@@ -113,6 +113,14 @@ describe('U1 the module', () => {
     expect(IDLE_KEEP_ALIVE_MS).toBe(1)
   })
 
+  it('does not set the connection cap earlier than the documents\' own cut-off', () => {
+    // The documents give up (make the cut) at their own cap; the connection cap must not be
+    // earlier. This bounds the cut-off only: with transports, the document stop promise settles
+    // up to its own transport grace later, so the connection cap may still fire while that
+    // promise is pending — by then the documents have already been cut.
+    expect(YJS_SHUTDOWN_LIMIT_MS).toBeLessThanOrEqual(CLIENT_CLOSE_ABSOLUTE_MS - CLIENT_CLOSE_GRACE_MS)
+  })
+
   it('sets the keep-alive idle time to 1 at the start; leaves a value that is not a number alone', () => {
     const server = fakeHttpServer()
     createClientConnectionShutdown().begin({ httpServer: server, closeTransports: () => 0 }).finish()
@@ -1083,6 +1091,24 @@ const INSTANCE_STATEMENTS = [
 ]
 
 describe('closed world: every statement that mentions the instance', () => {
+  it('stopOnce forwards the document stop promise to the client connection helper', () => {
+    const index = sourceOf('src/index.ts')
+    const found: string[] = []
+    walk(index, (node) => {
+      if (!ts.isMethodDeclaration(node) || node.name.getText(index) !== 'stopOnce' || !node.body) return
+      for (const statement of node.body.statements) {
+        if (!ts.isVariableStatement(statement)) continue
+        if (statement.declarationList.declarations.some((declaration) =>
+          ts.isIdentifier(declaration.name) && ['yjsDocumentsStopping', 'clientConnections'].includes(declaration.name.text),
+        )) found.push(printed(statement, index))
+      }
+    })
+    expect(found).toEqual([
+      'const yjsDocumentsStopping = this.stopYjsDocuments?.();',
+      'const clientConnections = this.closeClientConnectionsForShutdown(yjsDocumentsStopping);',
+    ])
+  })
+
   it('is exactly one of the six pinned statements, whole, in src/index.ts', () => {
     const root = join(__dirname, '..', '..')
     const name = 'clientConnectionShutdown'
