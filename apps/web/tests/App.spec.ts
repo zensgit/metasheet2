@@ -295,6 +295,26 @@ describe('App top-bar account identity display', () => {
     return container
   }
 
+  it('exposes both navigation regions and returns focus when the mobile menu closes', async () => {
+    mocks.route.meta = { titleZh: '角色管理' }
+    const el = await mountApp()
+    const toggle = el.querySelector<HTMLButtonElement>('.app-nav button[aria-controls="nav-links nav-actions"]')!
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(el.querySelector('.nav-brand')?.textContent).toContain('角色管理')
+    expect(el.querySelector('#nav-links')).toBe(el.querySelector('.nav-links'))
+    expect(el.querySelector('#nav-actions')).toBe(el.querySelector('.nav-actions'))
+    toggle.click()
+    await nextTick()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(toggle)
+    const link = el.querySelector<HTMLElement>('.brand-link')!
+    link.focus()
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(toggle)
+  })
+
   it('carries the FULL account name on title and keeps the distinguishing tail visible for the real staging-trial shape', async () => {
     // The exact production shape (GATE-5047 P1) — 43 chars, 20-char shared domain — not a
     // simplified stand-in. See accountIdentityDisplay.spec.ts for the full contract.

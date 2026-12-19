@@ -4369,6 +4369,30 @@ describe('UserManagementView', () => {
     expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
   })
 
+  it('toggles management links and user counts independently without resetting selection', async () => {
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+
+    const links = container!.querySelector<HTMLButtonElement>('.user-admin__mobile-links')!
+    const counts = container!.querySelector<HTMLButtonElement>('.user-admin__mobile-counts')!
+    const checkbox = container!.querySelector<HTMLInputElement>('.user-admin__user input[type="checkbox"]')!
+    expect(links?.getAttribute('aria-expanded')).toBe('false')
+    expect(counts?.getAttribute('aria-expanded')).toBe('false')
+    checkbox.click()
+    links.click()
+    await flushUi()
+    expect(links.getAttribute('aria-expanded')).toBe('true')
+    expect(counts.getAttribute('aria-expanded')).toBe('false')
+    counts.click()
+    links.click()
+    await flushUi()
+    expect(links.getAttribute('aria-expanded')).toBe('false')
+    expect(counts.getAttribute('aria-expanded')).toBe('true')
+    expect(checkbox.checked).toBe(true)
+  })
+
   it('filters the member table by role and status and sorts by name without dropping rows', async () => {
     app = createApp(UserManagementView)
     registerRouterLink(app, true)

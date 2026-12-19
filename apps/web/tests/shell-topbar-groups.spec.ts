@@ -978,6 +978,17 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     return lines.slice(start + 1, end < 0 ? undefined : end).join('\n')
   }
 
+  it('keeps direct links visible when the mobile menu is closed', async () => {
+    const style = await shellStyle()
+    const hidden = [...style.matchAll(/([^{}]+)\{[^{}]*display:\s*none\s*;[^{}]*\}/g)]
+      .flatMap(([, selectors]) => selectors.split(',').map((selector) => selector.trim()))
+      .filter((selector) => selector.startsWith('.app-nav:not(.app-nav--open)'))
+    expect(hidden).toEqual([
+      '.app-nav:not(.app-nav--open) > .nav-links > .shell-nav-menu',
+      '.app-nav:not(.app-nav--open) > .nav-actions',
+    ])
+  })
+
   it('reserves the account trigger at a 14ch name and lets it take the free space first', async () => {
     const style = await shellStyle()
     const actions = rule(style, '.nav-actions')
