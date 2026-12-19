@@ -30212,13 +30212,26 @@ module.exports = {
 	          && scopeWorkDateList.length <= ATTENDANCE_IMPORT_PREFETCH_MAX_WORK_DATES
 	          && scopeSpanDays <= ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS
 	        )
+	        // Import preview, punch and the effective calendar apply calendarPolicy.overrides, so the import
+	        // commit must too, or what is written differs from what was previewed. resolveWorkContextFromPrefetch
+	        // skips the policy unless the prefetch carries both the overrides and the user's scope context.
+	        // The scope context is only loaded when there are overrides to match.
+	        const calendarOverrides = Array.isArray(settings?.calendarPolicy?.overrides)
+	          ? settings.calendarPolicy.overrides
+	          : []
+	        const rowScopeContextCache = new Map()
 	        const prefetchedWorkContext = {
 	          holidaysByDate: new Map(),
 	          shiftAssignmentsByUser: new Map(),
 	          rotationAssignmentsByUser: new Map(),
 	          rotationShiftsById: new Map(),
+	          calendarPolicy: { overrides: calendarOverrides },
+	          scopeContextByUser: new Map(),
 	        }
 	        if (shouldPrefetchWorkContext) {
+	          if (calendarOverrides.length > 0) {
+	            prefetchedWorkContext.scopeContextByUser = await loadAttendanceScopeContextMapForUsers(trx, orgId, scopeUserIdList)
+	          }
 	          prefetchedWorkContext.holidaysByDate = await loadHolidayMapByDates(trx, orgId, scopeWorkDateList)
 	          prefetchedWorkContext.shiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(
 	            trx,
@@ -30596,11 +30609,22 @@ module.exports = {
 	            const rowHolidaysByDate = await loadHolidayMapByDates(trx, orgId, [workDate])
 	            const rowShiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate)
 	            const rowRotationPrefetch = await loadRotationAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate, true)
+	            const rowScopeContextByUser = new Map()
+	            if (calendarOverrides.length > 0 && rowUserId) {
+	              if (!rowScopeContextCache.has(rowUserId)) {
+	                const rowScopeContextMap = await loadAttendanceScopeContextMapForUsers(trx, orgId, [rowUserId])
+	                rowScopeContextCache.set(rowUserId, rowScopeContextMap.get(rowUserId) ?? null)
+	              }
+	              const rowScopeContext = rowScopeContextCache.get(rowUserId)
+	              if (rowScopeContext) rowScopeContextByUser.set(rowUserId, rowScopeContext)
+	            }
 	            rowPrefetchedWorkContext = {
 	              holidaysByDate: rowHolidaysByDate,
 	              shiftAssignmentsByUser: rowShiftAssignmentsByUser,
 	              rotationAssignmentsByUser: rowRotationPrefetch.assignmentsByUser,
 	              rotationShiftsById: rowRotationPrefetch.shiftsById,
+	              calendarPolicy: { overrides: calendarOverrides },
+	              scopeContextByUser: rowScopeContextByUser,
 	            }
 	          }
 	          const context = resolveWorkContextFromPrefetch({

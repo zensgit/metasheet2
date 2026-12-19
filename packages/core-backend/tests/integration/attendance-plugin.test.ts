@@ -18500,6 +18500,279 @@ attendanceIntegrationDescribe(
     }
   })
 
+  // The import commit builds its own work-context prefetch. Import preview, punch, auto-absence and
+  // the effective calendar all apply calendarPolicy.overrides, so a commit that ignores them writes a
+  // different is_workday / late_minutes than the admin just previewed. Each case uses its own org, a
+  // UTC 09:00-18:00 rule with a 10-minute grace (a 09:30 check-in is 20 minutes late on a work day),
+  // and a source='user' override filtered by user id, so no other test's users can match it.
+  describe('calendar policy on import', () => {
+    type CalendarImportCtx = {
+      orgId: string
+      token: string
+      orgHeaders: Record<string, string>
+      pool: Pool
+      previousRbacBypass: string | undefined
+    }
+    type CalendarImportRow = { userId: string; workDate: string; fields: Record<string, unknown> }
+
+    const lateRow = (userId: string, workDate: string): CalendarImportRow => ({
+      userId,
+      workDate,
+      fields: { firstInAt: `${workDate}T09:30:00Z`, lastOutAt: `${workDate}T18:00:00Z` },
+    })
+
+    // Monday of the given ISO week offset from the first Monday of March `year`.
+    const mondayOf = (year: number, weekOffset: number): string => {
+      const cursor = new Date(Date.UTC(year, 2, 1))
+      while (cursor.getUTCDay() !== 1) cursor.setUTCDate(cursor.getUTCDate() + 1)
+      cursor.setUTCDate(cursor.getUTCDate() + weekOffset * 7)
+      return cursor.toISOString().slice(0, 10)
+    }
+
+    async function setupCalendarImportOrg(subjectIds: string[]): Promise<CalendarImportCtx> {
+      const dbUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
+      if (!dbUrl) throw new Error('calendar policy on import requires a database URL')
+      const orgId = randomUUID()
+      const adminId = randomUUID()
+      await ensureActiveImportIdentitiesForTest([adminId, ...subjectIds], orgId)
+      const previousRbacBypass = process.env.RBAC_BYPASS
+      process.env.RBAC_BYPASS = 'true'
+      const pool = new Pool({ connectionString: dbUrl })
+      try {
+        const tokenRes = await requestJson(
+          `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(adminId)}&tenantId=${encodeURIComponent(orgId)}&roles=admin&perms=attendance:read,attendance:write,attendance:admin`,
+        )
+        const token = (tokenRes.body as { token?: string } | undefined)?.token
+        expect(token, tokenRes.raw).toBeTruthy()
+        if (!token) throw new Error('calendar policy on import requires an admin token')
+        const orgHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'x-org-id': orgId }
+        const ruleRes = await requestJson(`${baseUrl}/api/attendance/rules/default`, {
+          method: 'PUT',
+          headers: orgHeaders,
+          body: JSON.stringify({ orgId, timezone: 'UTC', workStartTime: '09:00', workEndTime: '18:00', lateGraceMinutes: 10 }),
+        })
+        expect(ruleRes.status, ruleRes.raw).toBe(200)
+        return { orgId, token, orgHeaders, pool, previousRbacBypass }
+      } catch (error) {
+        await pool.end().catch(() => {})
+        if (previousRbacBypass === undefined) delete process.env.RBAC_BYPASS
+        else process.env.RBAC_BYPASS = previousRbacBypass
+        throw error
+      }
+    }
+
+    async function putCalendarImportOverrides(ctx: CalendarImportCtx, overrides: unknown[]): Promise<unknown[]> {
+      const res = await requestJson(`${baseUrl}/api/attendance/settings`, {
+        method: 'PUT',
+        headers: ctx.orgHeaders,
+        body: JSON.stringify({ calendarPolicy: { overrides } }),
+      })
+      expect(res.status, res.raw).toBe(200)
+      const saved = ((res.body as any)?.data?.calendarPolicy?.overrides ?? []) as unknown[]
+      expect(saved.length, res.raw).toBe(overrides.length)
+      return saved
+    }
+
+    async function prepareCalendarImportToken(ctx: CalendarImportCtx): Promise<string> {
+      const res = await requestJson(`${baseUrl}/api/attendance/import/prepare`, {
+        method: 'POST',
+        headers: ctx.orgHeaders,
+        body: '{}',
+      })
+      expect(res.status, res.raw).toBe(200)
+      const commitToken = (res.body as { data?: { commitToken?: string } } | undefined)?.data?.commitToken
+      expect(commitToken, res.raw).toBeTruthy()
+      return String(commitToken)
+    }
+
+    async function previewCalendarImport(ctx: CalendarImportCtx, rows: CalendarImportRow[]): Promise<any[]> {
+      const commitToken = await prepareCalendarImportToken(ctx)
+      const res = await requestJson(`${baseUrl}/api/attendance/import/preview`, {
+        method: 'POST',
+        headers: ctx.orgHeaders,
+        body: JSON.stringify({ timezone: 'UTC', rows, mode: 'override', commitToken }),
+      })
+      expect(res.status, res.raw).toBe(200)
+      return ((res.body as { data?: { items?: any[] } } | undefined)?.data?.items ?? []) as any[]
+    }
+
+    async function commitCalendarImport(
+      ctx: CalendarImportCtx,
+      rows: CalendarImportRow[],
+      lane: 'commit' | 'commit-async',
+    ): Promise<void> {
+      const commitToken = await prepareCalendarImportToken(ctx)
+      const res = await requestJson(`${baseUrl}/api/attendance/import/${lane}`, {
+        method: 'POST',
+        headers: ctx.orgHeaders,
+        body: JSON.stringify({ timezone: 'UTC', rows, mode: 'override', returnItems: false, commitToken }),
+      })
+      expect(res.status, res.raw).toBe(200)
+      if (lane === 'commit') {
+        const data = (res.body as { data?: any } | undefined)?.data
+        expect(Number(data?.failedRows ?? -1), res.raw).toBe(0)
+        expect(Number(data?.processedRows ?? 0), res.raw).toBe(rows.length)
+        return
+      }
+      const jobId = String((res.body as { data?: { job?: { id?: string } } } | undefined)?.data?.job?.id || '')
+      expect(jobId, res.raw).toBeTruthy()
+      const job = await waitForImportJobCompletion(baseUrl as string, ctx.token, jobId, {
+        orgId: ctx.orgId,
+        failureMessage: 'calendar policy on import async job failed',
+      })
+      expect(Number(job?.failedRows ?? -1), JSON.stringify(job)).toBe(0)
+    }
+
+    async function readCalendarImportRecord(ctx: CalendarImportCtx, userId: string, workDate: string) {
+      const rows = await ctx.pool.query(
+        `SELECT is_workday, late_minutes, status FROM attendance_records
+          WHERE org_id = $1 AND user_id = $2 AND work_date = $3::date`,
+        [ctx.orgId, userId, workDate],
+      )
+      expect(rows.rows, `${userId} ${workDate}`).toHaveLength(1)
+      const row = rows.rows[0]
+      return { isWorkday: row.is_workday, lateMinutes: Number(row.late_minutes), status: row.status }
+    }
+
+    async function teardownCalendarImportOrg(ctx: CalendarImportCtx | undefined): Promise<void> {
+      if (!ctx) return
+      try {
+        const reset = await requestJson(`${baseUrl}/api/attendance/settings`, {
+          method: 'PUT',
+          headers: ctx.orgHeaders,
+          body: JSON.stringify({ calendarPolicy: { overrides: [] } }),
+        })
+        expect(reset.status, reset.raw).toBe(200)
+      } finally {
+        await ctx.pool.query('DELETE FROM attendance_records WHERE org_id = $1', [ctx.orgId]).catch(() => {})
+        await ctx.pool.query('DELETE FROM attendance_holidays WHERE org_id = $1', [ctx.orgId]).catch(() => {})
+        await ctx.pool.query('DELETE FROM attendance_rules WHERE org_id = $1', [ctx.orgId]).catch(() => {})
+        // Every settings write prepares each org in user_orgs, so leftover rows slow the tests that follow.
+        await ctx.pool.query('DELETE FROM user_orgs WHERE org_id = $1', [ctx.orgId]).catch(() => {})
+        await ctx.pool.end().catch(() => {})
+        if (ctx.previousRbacBypass === undefined) delete process.env.RBAC_BYPASS
+        else process.env.RBAC_BYPASS = ctx.previousRbacBypass
+      }
+    }
+
+    async function runWorkToRestLeg(lane: 'commit' | 'commit-async'): Promise<void> {
+      const workDate = mondayOf(2030, lane === 'commit' ? 0 : 1)
+      const userA = randomUUID()
+      const controlN = randomUUID()
+      let ctx: CalendarImportCtx | undefined
+      try {
+        ctx = await setupCalendarImportOrg([userA, controlN])
+        await putCalendarImportOverrides(ctx, [{
+          date: workDate,
+          filters: { userIds: [userA] },
+          effective: { isWorkingDay: false, label: 'calendar policy on import A', source: 'user' },
+        }])
+        const rows = [lateRow(userA, workDate), lateRow(controlN, workDate)]
+
+        // Anchor: preview already applies the override, so a red below is the commit diverging from it.
+        const previewItems = await previewCalendarImport(ctx, rows)
+        const previewA = previewItems.find((item) => item?.userId === userA)
+        const previewN = previewItems.find((item) => item?.userId === controlN)
+        expect(previewA?.isWorkday, JSON.stringify(previewItems)).toBe(false)
+        expect(Number(previewA?.lateMinutes), JSON.stringify(previewItems)).toBe(0)
+        expect(previewN?.isWorkday, JSON.stringify(previewItems)).toBe(true)
+        expect(Number(previewN?.lateMinutes), JSON.stringify(previewItems)).toBe(20)
+
+        await commitCalendarImport(ctx, rows, lane)
+        const recordA = await readCalendarImportRecord(ctx, userA, workDate)
+        const recordN = await readCalendarImportRecord(ctx, controlN, workDate)
+        expect(recordN, 'control user N is not matched by the override').toEqual({ isWorkday: true, lateMinutes: 20, status: 'late' })
+        expect(recordA, 'user A: the override turns the work day into a rest day').toEqual({
+          isWorkday: previewA?.isWorkday,
+          lateMinutes: Number(previewA?.lateMinutes),
+          status: previewA?.status,
+        })
+        expect(recordA).toEqual({ isWorkday: false, lateMinutes: 0, status: 'off' })
+      } finally {
+        await teardownCalendarImportOrg(ctx)
+      }
+    }
+
+    // Each test writes the global settings twice, which gets slower as the suite adds orgs.
+    const CALENDAR_IMPORT_TEST_TIMEOUT_MS = 90_000
+
+    it('calendar policy on import: leg A, work day to rest day, prepare + /import/commit', async () => {
+      await runWorkToRestLeg('commit')
+    }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+
+    it('calendar policy on import: leg A, work day to rest day, /import/commit-async', async () => {
+      await runWorkToRestLeg('commit-async')
+    }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+
+    it('calendar policy on import: leg B, holiday rest day to work day, prepare + /import/commit', async () => {
+      const workDate = mondayOf(2030, 2)
+      const userB = randomUUID()
+      const controlN = randomUUID()
+      let ctx: CalendarImportCtx | undefined
+      try {
+        ctx = await setupCalendarImportOrg([userB, controlN])
+        await ctx.pool.query(
+          `INSERT INTO attendance_holidays (id, org_id, holiday_date, name, is_working_day, origin)
+           VALUES ($1, $2, $3, 'calendar policy on import rest', false, 'manual')`,
+          [randomUuidV4(), ctx.orgId, workDate],
+        )
+        await putCalendarImportOverrides(ctx, [{
+          date: workDate,
+          filters: { userIds: [userB] },
+          effective: { isWorkingDay: true, label: 'calendar policy on import B', source: 'user' },
+        }])
+        const rows = [lateRow(userB, workDate), lateRow(controlN, workDate)]
+
+        const previewItems = await previewCalendarImport(ctx, rows)
+        const previewB = previewItems.find((item) => item?.userId === userB)
+        const previewN = previewItems.find((item) => item?.userId === controlN)
+        expect(previewB?.isWorkday, JSON.stringify(previewItems)).toBe(true)
+        expect(Number(previewB?.lateMinutes), JSON.stringify(previewItems)).toBe(20)
+        expect(previewN?.isWorkday, JSON.stringify(previewItems)).toBe(false)
+
+        await commitCalendarImport(ctx, rows, 'commit')
+        const recordB = await readCalendarImportRecord(ctx, userB, workDate)
+        const recordN = await readCalendarImportRecord(ctx, controlN, workDate)
+        expect(recordN, 'control user N keeps the holiday rest day').toEqual({ isWorkday: false, lateMinutes: 0, status: 'off' })
+        expect(recordB, 'user B: the override turns the holiday into a work day').toEqual({ isWorkday: true, lateMinutes: 20, status: 'late' })
+      } finally {
+        await teardownCalendarImportOrg(ctx)
+      }
+    }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+
+    it('calendar policy on import: leg C, past the prefetch span cap, prepare + /import/commit', async () => {
+      // The span cap only applies at its default when the env override is unset.
+      expect(process.env.ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS ?? '').toBe('')
+      const workDate = mondayOf(2030, 3)
+      const farDate = new Date(`${workDate}T00:00:00.000Z`)
+      farDate.setUTCDate(farDate.getUTCDate() + 372)
+      const farWorkDate = farDate.toISOString().slice(0, 10)
+      const userC = randomUUID()
+      const controlN = randomUUID()
+      let ctx: CalendarImportCtx | undefined
+      try {
+        ctx = await setupCalendarImportOrg([userC, controlN])
+        await putCalendarImportOverrides(ctx, [{
+          date: workDate,
+          filters: { userIds: [userC] },
+          effective: { isWorkingDay: false, label: 'calendar policy on import C', source: 'user' },
+        }])
+        // Two rows for C, 373 days apart, so the import span exceeds the 366-day prefetch cap.
+        const rows = [lateRow(userC, workDate), lateRow(userC, farWorkDate), lateRow(controlN, workDate)]
+
+        await commitCalendarImport(ctx, rows, 'commit')
+        const recordN = await readCalendarImportRecord(ctx, controlN, workDate)
+        const recordCFar = await readCalendarImportRecord(ctx, userC, farWorkDate)
+        const recordC = await readCalendarImportRecord(ctx, userC, workDate)
+        expect(recordN, 'control user N is not matched by the override').toEqual({ isWorkday: true, lateMinutes: 20, status: 'late' })
+        expect(recordCFar, 'user C on a date the override does not name').toEqual({ isWorkday: true, lateMinutes: 20, status: 'late' })
+        expect(recordC, 'user C past the caps: the override turns the work day into a rest day').toEqual({ isWorkday: false, lateMinutes: 0, status: 'off' })
+      } finally {
+        await teardownCalendarImportOrg(ctx)
+      }
+    }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+  })
+
   describe('attendance report digest producer (RD-3)', () => {
     // RD-3 producer seam (design-lock attendance-report-digest-subscription-design-lock-20260626).
     // The producer ONLY writes status='pending' C5 outbox rows; the delivery worker stays the sole sender.
