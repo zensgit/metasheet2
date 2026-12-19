@@ -44,6 +44,11 @@ import { createMultitableCopySheetRoutes } from '../../src/routes/multitable-cop
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { resolveSheetCapabilitiesForUserOnQuery } from '../../src/services/approval-record-link-txn-auth'
 import { closeSheetGridExport } from '../../src/services/sheet-grid-export-closure-service'
+import {
+  deleteFixtureAuthorizationVersions,
+  deleteFixturePermissionCodes,
+  seedFixturePermissionCodes,
+} from '../utils/multitable-db-fixture-cleanup'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -58,6 +63,7 @@ export function defineGridExportClosureRealDbCases(): void {
   const ADMIN = `u_gec_admin_${TS}`
   const READER = `u_gec_reader_${TS}`
   const WRITER = `u_gec_writer_${TS}` // GX7: global read + write, so the overview clamp is visible
+  const userIds = [ADMIN, READER, WRITER]
   const BASE = `base_gec_${TS}`
   const PROJECT = `tenant_gec${TS}:integration-core`
   const CLOSED = getObjectSheetId(PROJECT, 'plm_stock_preparation_sandbox_p_0123456789abcdef01234567')
@@ -65,6 +71,8 @@ export function defineGridExportClosureRealDbCases(): void {
   const FIELD = (sheetId: string) => `fld_gec_title_${sheetId.slice(-8)}_${TS}`
 
   const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
+  const permissionDescription = `GEC test ${TS}`
+  let insertedPermissionCodes: string[] = []
   let app: Express
   let currentUserId = ADMIN
   let currentRoles: string[] = ['admin']
@@ -99,8 +107,10 @@ export function defineGridExportClosureRealDbCases(): void {
       app.use('/api/multitable', univerMetaRouter())
       app.use('/api/multitable', createMultitableCopySheetRoutes())
 
-      await q(`INSERT INTO permissions (code, name, description) VALUES ('multitable:read', 'multitable:read', 'GEC test') ON CONFLICT (code) DO NOTHING`)
-      for (const id of [ADMIN, READER, WRITER]) {
+      insertedPermissionCodes = await seedFixturePermissionCodes(
+        q, ['multitable:read', 'multitable:write'], permissionDescription,
+      )
+      for (const id of userIds) {
         await q(
           `INSERT INTO users (id, email, name, password_hash, role, permissions, is_active, is_admin)
            VALUES ($1, $2, $1, 'x', 'user', '[]'::jsonb, TRUE, FALSE)
@@ -109,7 +119,6 @@ export function defineGridExportClosureRealDbCases(): void {
         )
       }
       await q('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2) ON CONFLICT DO NOTHING', [READER, 'multitable:read'])
-      await q(`INSERT INTO permissions (code, name, description) VALUES ('multitable:write', 'multitable:write', 'GEC test') ON CONFLICT (code) DO NOTHING`)
       for (const code of ['multitable:read', 'multitable:write']) {
         await q('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2) ON CONFLICT DO NOTHING', [WRITER, code])
       }
@@ -124,17 +133,20 @@ export function defineGridExportClosureRealDbCases(): void {
       }
     })
 
-    afterAll(async () => {
-      const ids = ((await q('SELECT id FROM meta_sheets WHERE base_id = $1', [BASE])).rows as Array<{ id: string }>).map((r) => r.id)
+    afterAll(() => poolManager.get().transaction(async ({ query }) => {
+      const sheets = await query<{ id: string }>('SELECT id FROM meta_sheets WHERE base_id = $1', [BASE])
+      const ids = sheets.rows.map(({ id }) => id)
       for (const [table, col] of [['meta_record_revisions', 'sheet_id'], ['meta_config_revisions', 'sheet_id'], ['operation_audit_logs', 'resource_id'], ['spreadsheet_permissions', 'sheet_id'], ['field_permissions', 'sheet_id']] as const) {
-        await q(`DELETE FROM ${table} WHERE ${col} = ANY($1::text[])`, [ids]).catch(() => {})
+        await query(`DELETE FROM ${table} WHERE ${col} = ANY($1::text[])`, [ids])
       }
-      await q('DELETE FROM meta_multitable_template_installs WHERE actor_id = ANY($1::text[])', [[ADMIN, READER, WRITER]]).catch(() => {})
-      await q('DELETE FROM meta_sheets WHERE base_id = $1', [BASE]).catch(() => {}) // cascades fields / records / views
-      await q('DELETE FROM meta_bases WHERE id = $1', [BASE]).catch(() => {})
-      await q('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [[ADMIN, READER, WRITER]]).catch(() => {})
-      await q('DELETE FROM users WHERE id = ANY($1::text[])', [[ADMIN, READER, WRITER]]).catch(() => {})
-    })
+      await query('DELETE FROM meta_multitable_template_installs WHERE actor_id = ANY($1::text[])', [userIds])
+      await query('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [ids]) // cascades fields / records / views
+      await query('DELETE FROM meta_bases WHERE id = $1', [BASE])
+      await query('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [userIds])
+      await query('DELETE FROM users WHERE id = ANY($1::text[])', [userIds])
+      await deleteFixturePermissionCodes(query, insertedPermissionCodes, permissionDescription)
+      await deleteFixtureAuthorizationVersions(query, ids, userIds)
+    }))
 
     test('GX1 columns and both CHECKs exist; a foreign reason and a reason without a time are refused', async () => {
       const columns = ((await q(

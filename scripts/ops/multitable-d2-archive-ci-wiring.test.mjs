@@ -54,6 +54,7 @@ const FILES = [
   'tests/integration/multitable-recovery-archive-source-deletion-realdb.test.ts',
   'tests/integration/multitable-recovery-archive-records-entry-realdb.test.ts',
   'tests/integration/multitable-recovery-archive-sheet-config-entry-realdb.test.ts',
+  'tests/integration/multitable-recovery-archive-provisioning-first-create-realdb.test.ts',
   'tests/integration/multitable-recovery-archive-view-share-entry-realdb.test.ts',
   'tests/integration/multitable-recovery-archive-foreign-reset-admission-realdb.test.ts',
   'tests/integration/multitable-recovery-archive-retention-admission-realdb.test.ts',
@@ -310,13 +311,14 @@ test('archive roster contract rejects dropping owned RR capture from no-DB exclu
   })
 })
 
-test('archive roster contract rejects dropping source deletion, records entry, sheet config entry, or view share entry from either required placement', () => {
+test('archive roster contract rejects dropping an archive route or provisioning proof from either required placement', () => {
   const config = readFileSync(CONFIG, 'utf8')
   const workflow = readFileSync(WORKFLOW, 'utf8')
   for (const file of [
     'tests/integration/multitable-recovery-archive-source-deletion-realdb.test.ts',
     'tests/integration/multitable-recovery-archive-records-entry-realdb.test.ts',
     'tests/integration/multitable-recovery-archive-sheet-config-entry-realdb.test.ts',
+    'tests/integration/multitable-recovery-archive-provisioning-first-create-realdb.test.ts',
     'tests/integration/multitable-recovery-archive-view-share-entry-realdb.test.ts',
   ]) {
     const droppedWorkflow = workflow.replace(file, file.replace('-realdb.test.ts', '-removed.test.ts'))
