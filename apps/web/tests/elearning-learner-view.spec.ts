@@ -999,8 +999,29 @@ describe('ElearningLearnerView', () => {
     expect(h.startExam).toHaveBeenCalledTimes(1)
   })
 
-  it('retains answers when a conflict cannot be confirmed as a submitted attempt', async () => {
-    h.list.mockResolvedValue({ courses: [completedVideoCourse()] })
+  it.each(['started', 'graded'])('returns to the course when the other device has a newer %s attempt', async (status) => {
+    h.list.mockResolvedValueOnce({ courses: [completedVideoCourse()] })
+      .mockResolvedValue({ courses: [gradedCourse({
+        attemptId: ATTEMPT_B, attemptNo: 2, status, autoScore: 5, earnedScore: 5, totalScore: 10,
+      })] })
+    h.saveExam.mockRejectedValue(new ElearningApiError('conflict', 409))
+    const root = mountView()
+    await flushUi()
+    courseQuery<HTMLButtonElement>(root, COURSE, 'elearning-start-exam').click()
+    await flushUi()
+    selectOption(root, 'a')
+    await flushUi(30)
+    expect(root.querySelector('[data-testid="elearning-exam-page"]')).toBeNull()
+    expect(root.querySelector('[data-testid="elearning-result-page"]')).toBeNull()
+    expect(root.querySelector('[data-testid="elearning-learner-status"]')?.textContent).toContain('已有新的考试记录')
+    expect(h.saveExam).toHaveBeenCalledTimes(1)
+    expect(h.startExam).toHaveBeenCalledTimes(1)
+    expect(h.submitExam).not.toHaveBeenCalled()
+  })
+
+  it.each([null, ATTEMPT_B])('retains answers when a conflict cannot be confirmed for %s', async (otherId) => {
+    h.list.mockResolvedValueOnce({ courses: [completedVideoCourse()] })
+      .mockResolvedValue({ courses: [otherId ? gradedCourse({ attemptId: otherId }) : completedVideoCourse()] })
     h.saveExam.mockRejectedValue(new ElearningApiError('conflict', 409))
     const root = mountView()
     await flushUi()

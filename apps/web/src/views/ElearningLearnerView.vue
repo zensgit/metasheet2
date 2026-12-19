@@ -430,6 +430,7 @@ let pendingDraft: ElearningExamAnswers | null = null
 let unsavedDraft = false
 let saveWork: Promise<void> = Promise.resolve()
 let examEpoch = 0
+let activeAttemptNo = 0
 let statusSource: 'draft' | null = null
 let examCountdownTimer: number | null = null
 let challengeAckIdentity: { key: string; requestId: string } | null = null
@@ -1168,16 +1169,25 @@ async function reconcileExamConflict(error: unknown, attempt: string, epoch: num
   if (!ownsDraftSave(attempt, epoch) || !draftSession.isCurrent()) return false
   const course = pageCourse.value
   const latest = course?.exam.latestAttempt
-  if (!course || course.courseVersionId !== examCourseVersionId.value || latest?.attemptId !== attempt
-    || (latest.status !== 'graded' && latest.status !== 'awaiting_manual')) return false
-  // Another device already submitted this paper. Never retry writes to a final attempt.
+  if (!course || course.courseVersionId !== examCourseVersionId.value || !latest) return false
+  const superseded = latest.attemptNo > activeAttemptNo
+  if (!superseded && (latest.attemptId !== attempt
+    || (latest.status !== 'graded' && latest.status !== 'awaiting_manual'))) return false
+  // The catalog only returns the latest attempt. A higher number also retires this paper.
   examEpoch += 1
   clearExamDeadline()
   pendingDraft = null
   unsavedDraft = false
   paper.value = null
   clearStatus()
-  if (!busy.value || examLocked.value) await open('result', course, true)
+  if (!busy.value || examLocked.value) {
+    if (superseded) {
+      await close()
+      writeStatus(sessionOrgText('A newer attempt is available. Check the course.', '已有新的考试记录，请查看课程。'), 'info')
+    } else {
+      await open('result', course, true)
+    }
+  }
   return true
 }
 
@@ -1423,6 +1433,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
     examCourseVersionId.value = course.courseVersionId
     paper.value = result.paper
     attemptId.value = result.attemptId
+    activeAttemptNo = result.attemptNo
     examResult.value = null
     examLocked.value = false
     applyExamDeadline(result.deadlineAt)
