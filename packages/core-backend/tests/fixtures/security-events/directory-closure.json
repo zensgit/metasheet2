@@ -1122,6 +1122,27 @@
       "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
     ],
     [
+      "scripts/ops/authorization-windows-pg17.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/authorization-windows-pg17.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "0ddc9526e2006583d539a4724a8ec55c9f40a27c6e940cfc75f4eefe3777e7a2"
+    ],
+    [
+      "scripts/ops/authorization-windows-pg17.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "595a6decc9bc2a4b7abdfbf54488a1c6c0c66437fb16f621775e0c0428e2487d"
+    ],
+    [
       "scripts/ops/business-assistant-realdb.mjs",
       "createRequire",
       "loader-reference",
