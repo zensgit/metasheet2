@@ -151,6 +151,14 @@ export type AttendanceLegacyPlanWorkerCallbacksV1<TTransaction> = Readonly<{
     trx: TTransaction,
     plan: VerifiedAttendanceLegacyPlanV1,
   ): Promise<boolean>
+  /**
+   * Marks the transaction state just before the operation-row claim and the plan
+   * effects (a SAVEPOINT), so a refusal the worker turns into a terminal failure
+   * can undo them and still mark the job failed in the same transaction.
+   */
+  openPlanEffectsSavepoint(trx: TTransaction): Promise<void>
+  /** Undoes the claim and every effect since `openPlanEffectsSavepoint`. */
+  rollbackToPlanEffectsSavepoint(trx: TTransaction): Promise<void>
   executeVerifiedPlan(
     trx: TTransaction,
     job: AttendanceLegacyPlanWorkerJobV1,
@@ -208,6 +216,18 @@ function rosterOrgMembershipFailureDetail(error: unknown): string | null {
     message: 'Target user is not an active member of this org',
     details: candidate.details,
   })
+}
+
+/**
+ * The refusal of the attendance_records trigger that keeps a frozen record's zone
+ * (migration zzzz20261216190000): SQLSTATE 23514 with that constraint name. Matched on
+ * the error's code and constraint only, never on its message text.
+ */
+export function isAttendanceFrozenTimezoneGuardRefusalV1(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const candidate = error as { code?: unknown; constraint?: unknown }
+  return candidate.code === '23514' &&
+    candidate.constraint === 'attendance_records_frozen_timezone_guard'
 }
 
 class AttendanceLegacyPlanWorkerFailure extends Error {
@@ -572,18 +592,31 @@ export function createAttendanceLegacyPlanWorkerV1<TTransaction>(
         if (!preconditionsHold) {
           return failClosed(trx, rechecked, 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED')
         }
-        const registryClaim = await callbacks.claimOperationRows(
-          trx,
-          rechecked,
-          plan,
-          reservation,
-        )
-        const executed = await executeVerifiedPlanOrRosterFailure(
-          trx,
-          rechecked,
-          plan,
-          registryClaim,
-        )
+        // A record whose zone was frozen after this plan was reserved makes the plan
+        // invalid: the database refuses the re-zoning write (23514). That statement
+        // aborted the transaction, so roll back to the savepoint, which also drops the
+        // operation-row claim, and fail the job the way a failed recheck above does.
+        // Every other error, 40001/40P01 included, leaves here unchanged.
+        await callbacks.openPlanEffectsSavepoint(trx)
+        let executed: Awaited<ReturnType<typeof executeVerifiedPlanOrRosterFailure>>
+        try {
+          const registryClaim = await callbacks.claimOperationRows(
+            trx,
+            rechecked,
+            plan,
+            reservation,
+          )
+          executed = await executeVerifiedPlanOrRosterFailure(
+            trx,
+            rechecked,
+            plan,
+            registryClaim,
+          )
+        } catch (error) {
+          if (!isAttendanceFrozenTimezoneGuardRefusalV1(error)) throw error
+          await callbacks.rollbackToPlanEffectsSavepoint(trx)
+          return failClosed(trx, rechecked, 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED')
+        }
         if ('detail' in executed) {
           return failClosed(trx, rechecked, 'USER_NOT_IN_ORG', executed.detail)
         }

@@ -1770,6 +1770,12 @@ describeIfDatabase('W4C-3a enqueue foundation (real PostgreSQL)', () => {
       acquireClass11: (client, _plan, identities) =>
         acquireAttendanceCalculationTargetLocks(trx(client), identities),
       recheckPreconditions: async () => true,
+      openPlanEffectsSavepoint: async (client) => {
+        await client.query('SAVEPOINT w4c3a_legacy_plan_effects')
+      },
+      rollbackToPlanEffectsSavepoint: async (client) => {
+        await client.query('ROLLBACK TO SAVEPOINT w4c3a_legacy_plan_effects')
+      },
       executeVerifiedPlan: async () => {
         effectCount += 1
         return terminalResponse(null)
