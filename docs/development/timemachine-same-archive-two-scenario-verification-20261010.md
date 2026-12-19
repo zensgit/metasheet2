@@ -134,6 +134,12 @@ Independent review found that the OFF rollback child accepted a 500 ms socket ti
 
 Before the script repair, four new negative cases failed and ten cases passed; the connected-listener case already rejected. On the repaired parent source `d61690ba5317ce795c609cfcd2a3f9ac34e1a897`, seven related files passed 87/87 with zero skips on each of Node 20.20.2 and 24.14.1. The whole OFF attachment witness file passed 14/14, the adjacent runtime closure passed 60/60, and the acceptance-script and test type checks plus `git diff --check` passed. Independent review ran the exact 14-case file on Node 20.20.2; changing only the timeout outcome back to success made the timeout refusal case fail (13 pass, 1 fail), and restoring the patch returned 14/14. No native backup, APFS restore, staging flag or customer data was used. This local evidence does not qualify the held native and staging gates; the new head still needs remote CI.
 
+## OFF child receipt validation
+
+The manual target now checks each OFF child receipt for the two exact HTTP 503 responses and a safe integer table count before comparing the before and after results. The minimum count comes from the archive and scoped table lists used by the SQL witness. The child must still exit cleanly. The parent reports malformed receipts using a fixed error code.
+
+Eight synthetic IPC cases reproduced the gap on the prior source, including a receipt with the table count and no HTTP results. On `c5e45517e4d567c8474e998c87ccfdcd4277db44`, the three focused suites passed 65/65 on Node 20.20.2 and the acceptance TypeScript check passed. Both child scripts loaded with their configured launcher arguments on Node 20.20.2 and 24.14.1 using an empty environment and no IPC input. Native APFS and staging execution still require explicit platform review.
+
 ## Remaining gates
 
 | Gate | Verdict |
