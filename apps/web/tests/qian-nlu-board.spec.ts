@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('zh-CN') }) }))
 vi.mock('../src/composables/authPrincipal', () => ({
-  readAuthSessionSignature: api.session, onAuthSessionSwitch: () => () => {},
+  readAuthSessionSignature: api.session, onAuthSessionSwitch: () => () => {}, readStoredToken: () => null,
 }))
 vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({ readStockPreparationProjectBoard: api.board }))
 vi.mock('../src/multitable/api/client', () => ({
