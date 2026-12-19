@@ -15696,12 +15696,26 @@ components:
               nullable: true
         dispatchKey:
           type: string
+        createKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{8,64}$
+          description: >-
+            Retry identity for one ordinary create. Reuse only the identical
+            normalized payload after an uncertain response. Never combine with
+            source or dispatchKey.
       not:
-        required:
-          - dispatchKey
-        not:
-          required:
-            - source
+        anyOf:
+          - required:
+              - dispatchKey
+            not:
+              required:
+                - source
+          - required:
+              - createKey
+              - source
+          - required:
+              - createKey
+              - dispatchKey
     TaskCreated:
       type: object
       additionalProperties: false
@@ -44981,8 +44995,16 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/ElearningError'
+        '409':
+          description: The create key belongs to a different payload or a deleted task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '422':
-          description: Unprocessable entity
+          description: >-
+            Unprocessable entity, including an invalid createKey or a createKey
+            combined with source/dispatchKey
           content:
             application/json:
               schema:

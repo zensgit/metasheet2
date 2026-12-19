@@ -517,6 +517,132 @@ describe('tasks P0-A real db', () => {
       else process.env.TZ = previousTz
     }
   })
+
+  it('C3 replays normalized full inputs with the original id/current version and no duplicated effects', async () => {
+    const { orgId, userA, userB } = ids('c3-replay')
+    await orgMembers.seed(orgId, [userB])
+    const createKey = randomUUID()
+    const first = await createTask({
+      orgId,
+      creatorId: userA,
+      createKey,
+      title: '  备料复核  ',
+      assignees: [userB, userA, userB],
+      completionMode: 'any',
+      dueDate: '2031-03-15',
+      dueTime: '08:45',
+      startDate: '2031-03-14',
+      startTime: '09:00',
+      timeZone: 'asia/shanghai',
+      remindAt: '2031-03-14T08:00:00+08:00',
+    })
+    await poolManager.get().query('UPDATE tasks SET version = 4 WHERE id = $1', [first.id])
+    const replay = await createTask({
+      orgId,
+      creatorId: userA,
+      createKey,
+      title: '备料复核',
+      assignees: [userA, userB],
+      completionMode: 'any',
+      dueDate: '2031-03-15',
+      dueTime: '08:45:00',
+      startDate: '2031-03-14',
+      startTime: '09:00:00',
+      timeZone: 'Asia/Shanghai',
+      remindAt: '2031-03-14T00:00:00.000Z',
+    })
+    expect(replay).toEqual({ id: first.id, version: 4 })
+    const effects = await poolManager.get().query<{ tasks: string; events: string; deliveries: string }>(
+      `SELECT
+         (SELECT count(*) FROM tasks WHERE org_id = $1)::text AS tasks,
+         (SELECT count(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1)::text AS events,
+         (SELECT count(*) FROM task_notification_deliveries WHERE org_id = $1)::text AS deliveries`,
+      [orgId],
+    )
+    expect(effects.rows[0]).toEqual({ tasks: '1', events: '1', deliveries: '0' })
+  })
+
+  it('C3 serializes concurrent identical retries into one task and one created event', async () => {
+    const { orgId, userA } = ids('c3-concurrent')
+    const createKey = randomUUID()
+    const input = { orgId, creatorId: userA, createKey, title: '备料复核', assignees: [userA] }
+    const pool = poolManager.get().getInternalPool()
+    const holder = await pool.connect()
+    let pending: Promise<Array<{ id: string; version: number }>> | undefined
+    let stopWaiting = false
+    try {
+      if (!holder.processID) throw new Error('holder pid missing')
+      await holder.query('BEGIN')
+      await holder.query('SELECT pg_advisory_xact_lock(hashtext($1))', [taskStructureLockKey(orgId)])
+      pending = Promise.all([createTask(input), createTask(input)])
+      await waitUntilBlocked(holder.processID, 2, () => stopWaiting)
+      await holder.query('COMMIT')
+      const [first, replay] = await pending
+      expect(replay).toEqual(first)
+      expect(first).toMatchObject({ version: 1 })
+    } finally {
+      stopWaiting = true
+      try { await holder.query('ROLLBACK') } catch { /* already committed */ }
+      if (pending) await pending.catch(() => undefined)
+      holder.release()
+    }
+    const counts = await poolManager.get().query<{ tasks: string; events: string }>(
+      `SELECT (SELECT count(*) FROM tasks WHERE org_id = $1)::text AS tasks,
+              (SELECT count(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1)::text AS events`,
+      [orgId],
+    )
+    expect(counts.rows[0]).toEqual({ tasks: '1', events: '1' })
+  })
+
+  it('C3 conflicts on changed data or a deleted item, while fresh and keyless creates stay independent', async () => {
+    const { orgId, userA } = ids('c3-conflict')
+    const createKey = randomUUID()
+    const input = { orgId, creatorId: userA, createKey, title: '备料复核', assignees: [userA] }
+    const first = await createTask(input)
+    await expect(createTask({ ...input, title: '不同意图' })).rejects.toMatchObject({ status: 409, code: 'CREATE_KEY_CONFLICT' })
+    await poolManager.get().query('UPDATE tasks SET deleted_at = now() WHERE id = $1', [first.id])
+    await expect(createTask(input)).rejects.toMatchObject({ status: 409, code: 'CREATE_KEY_CONFLICT' })
+    const fresh = await createTask({ ...input, createKey: randomUUID() })
+    const keyless = await createTask({ ...input, createKey: undefined })
+    expect(new Set([first.id, fresh.id, keyless.id]).size).toBe(3)
+    const count = await poolManager.get().query<{ n: string }>('SELECT count(*)::text AS n FROM tasks WHERE org_id = $1', [orgId])
+    expect(count.rows[0]?.n).toBe('3')
+  })
+
+  it('C3 scopes one key by organization and creator without exposing another scope', async () => {
+    const { orgId, userA, userB } = ids('c3-scope')
+    const createKey = randomUUID()
+    const first = await createTask({ orgId, creatorId: userA, createKey, title: '备料复核', assignees: [] })
+    const otherCreator = await createTask({ orgId, creatorId: userB, createKey, title: '备料复核', assignees: [] })
+    const otherOrg = await createTask({ orgId: `${orgId}_other`, creatorId: userA, createKey, title: '备料复核', assignees: [] })
+    expect(new Set([first.id, otherCreator.id, otherOrg.id]).size).toBe(3)
+  })
+
+  it('C3 rolls back a failed first attempt and rechecks assignee authorization on replay', async () => {
+    const { orgId, userA, userB, outsider } = ids('c3-authz')
+    const createKey = randomUUID()
+    await expect(createTask({ orgId, creatorId: userA, createKey, title: '备料复核', assignees: [outsider] }))
+      .rejects.toMatchObject({ status: 422, code: 'INACTIVE_ORG_MEMBER' })
+    await orgMembers.seed(orgId, [userB])
+    const input = { orgId, creatorId: userA, createKey, title: '备料复核', assignees: [userB] }
+    const first = await createTask(input)
+    const pool = poolManager.get()
+    const admission = `UPDATE user_namespace_admissions SET enabled = $2 WHERE user_id = $1 AND namespace = 'tasks'`
+    await pool.query(admission, [userB, false])
+    await expect(createTask(input)).rejects.toMatchObject({ status: 422, code: 'ASSIGNEE_TASK_ACCESS_REQUIRED' })
+    await pool.query(admission, [userB, true])
+    await pool.query('UPDATE user_orgs SET is_active = FALSE WHERE org_id = $1 AND user_id = $2', [orgId, userB])
+    await expect(createTask(input)).rejects.toMatchObject({ status: 422, code: 'INACTIVE_ORG_MEMBER' })
+    await pool.query('UPDATE user_orgs SET is_active = TRUE WHERE org_id = $1 AND user_id = $2', [orgId, userB])
+    expect(await createTask(input)).toEqual(first)
+    const counts = await poolManager.get().query<{ tasks: string; events: string }>(
+      `SELECT (SELECT count(*) FROM tasks WHERE org_id = $1)::text AS tasks,
+              (SELECT count(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1)::text AS events`,
+      [orgId],
+    )
+    expect(counts.rows[0]).toEqual({ tasks: '1', events: '1' })
+    expect(first.id.startsWith('tsk_')).toBe(true)
+  })
 })
 
 async function waitUntilBlocked(holderPid: number, min: number, stopped: () => boolean): Promise<void> {

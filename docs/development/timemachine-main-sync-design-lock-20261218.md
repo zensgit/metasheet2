@@ -31,7 +31,11 @@
 - 组织引用、用户写入、动态 SQL、模块加载与安全事件按实际可达点登记。复核写入函数及其依赖后再更新摘要。墓碑清理表名在发出 SQL 前受运行时限制。归档测试夹具按实际依赖应用 Yjs 和权限版本迁移，检查持久化副作用及拒绝后的状态。
 - 两种助手路径均已在隔离 PostgreSQL 复现 409。仅在归档和写围栏同时开启时走新表初始化分支。通过数据库两次探测确认同一事务，获取规范表锁后建立关联。只有该事务新插入一行、身份与所属库匹配且无恢复写阻断，才允许初始化。新表视图的写入语句同时核对事务、行版本、表、所属库、存活及阻断状态。保存点撤回后的替代表不能继承授权。跟进保持 SERIALIZABLE，已有表继续走原有围栏，默认开关及 OFF 顺序不变。
 
-在 `23f52f4b5` 的 `packages/core-backend/src` 下，`routes/univer-meta.ts:6466,7296,17628`、`multitable/provisioning.ts:603,624` 及 `services/elearning-assignment-results-snapshot.ts:66` 的其他创建入口仍需在启用前分别核实首次插入和 ID 复用语义。这是静态风险，不能从助手用例推断这些入口已通过。详见[验证增补](timemachine-main-sync-validation-20261218.md#2026-12-19)。
+在 `23f52f4b5` 的 `packages/core-backend/src` 下，`routes/univer-meta.ts:6466,7296`、`multitable/provisioning.ts:603,624` 及 `services/elearning-assignment-results-snapshot.ts:66` 的其他创建入口仍需在启用前分别核实首次插入和 ID 复用语义。`7296` 的 seed helper 在普通 `POST /sheets` 事务内已覆盖，其其他调用方仍需单独核实。这是静态风险，不能从助手或普通建表用例推断其他入口已通过。详见[验证增补](timemachine-main-sync-validation-20261218.md#2026-12-19)。
+
+### TM-01 普通建表
+
+归档和写围栏同时为 `true` 时，普通 `POST /sheets` 在同一个 READ COMMITTED 事务内取得新表的规范锁，先拒绝任何已占用该 ID 的表行，再插入新表。插入必须返回恰好一行，且 ID、所属库、事务号、行版本和恢复写阻断状态符合本次创建。默认视图的单条写入语句重新核对同一表的 ID、所属库、存活状态、空阻断状态、事务号及行版本；未写入恰好一行即回滚。保存点回滚后即使另一个事务用相同 ID 和所属库插入替代表，也不得据此创建视图。`seed=true` 继续使用外层事务，并验证字段、记录和公式依赖。仅此路由的双开新表路径采用该准入；OFF 路径和其他入口保持原有行为。开关默认关闭，启用和 staging 仍受既有 HOLD 约束。
 
 ## 同日主线追加考勤镜像围栏
 

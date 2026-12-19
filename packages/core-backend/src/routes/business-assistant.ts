@@ -21,6 +21,30 @@ import { resolveAiProviderReadiness } from '../services/ai-provider-readiness'
 const path = '/sheets/:sheetId/business-assistant'
 const stockInterpretPath = '/sheets/:sheetId/business-assistant/stock-preparation-interpret'
 const modeInput = z.object({ mode: z.enum(['inherit', 'disabled']) }).strict()
+// No row, count, project identifier or user text enters the summary prompt.
+const briefInput = z.object({ focus: z.enum(['overdue', 'soon', 'verify', 'waiting', 'routine']) }).strict()
+const briefActions: Record<string, readonly string[]> = {
+  'overdue': [
+    '优先核实逾期项的新交期。',
+    '请先跟进逾期物料的交期。'
+  ],
+  'soon': [
+    '优先确认近期到期物料的交付安排。',
+    '请先核对近期交付计划。'
+  ],
+  'verify': [
+    '先补核交期和采购状态。',
+    '请先核实记录中的不确定项。'
+  ],
+  'waiting': [
+    '优先跟进尚未回复的采购项。',
+    '请先核对未回复物料的进展。'
+  ],
+  'routine': [
+    '按计划核对后续采购进度。',
+    '继续跟踪采购进展。'
+  ]
+}
 const questionInput = z.object({ question: z.string().trim().min(1).max(1000) }).strict()
 
 function fail(res: Response, status: number, code: string) {
@@ -169,6 +193,27 @@ export function createBusinessAssistantRoutes(): Router {
     } catch (e) { return handleFailure(res, e) }
   }
   router.post('/sheets/:sheetId/business-assistant/interpret', requireSession, burst, suggest)
+  router.post('/sheets/:sheetId/business-assistant/procurement-brief', requireSession, burst, async (req, res) => {
+    const input = briefInput.safeParse(req.body)
+    if (!input.success) return fail(res, 400, 'VALIDATION_ERROR')
+    if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
+    try {
+      const pool = poolManager.get()
+      const query = pool.query.bind(pool)
+      const before = await sheetPolicy(req, query, null)
+      if (!before?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
+      const { focus } = input.data
+      const result = await runShortcutCore(client, {
+        pool: pool as unknown as PoolLike, userId: assistantSessionUser(req)!, sheetId: req.params.sheetId,
+        action: 'suggest', fieldId: null, recordId: null,
+      }, 'Qian procurement brief v1. Return one permitted action sentence for this category.\n' + JSON.stringify(focus))
+      if (result.kind === 'quota_exhausted') return fail(res, 429, 'AI_QUOTA_EXHAUSTED')
+      const after = await sheetPolicy(req, query, null)
+      if (!after?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
+      const action = result.kind === 'charged' && result.result.status === 'succeeded' ? result.result.text?.trim() : null
+      return res.json({ ok: true, data: { action: action && briefActions[focus].includes(action) ? action : null } })
+    } catch (e) { return handleFailure(res, e) }
+  })
   router.post(stockInterpretPath, requireSession, burst, suggest)
   router.post('/sheets/:sheetId/business-assistant/table-structure', requireSession, burst, suggest)
   return router

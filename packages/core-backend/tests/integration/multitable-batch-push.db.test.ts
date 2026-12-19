@@ -94,7 +94,7 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
         await q('DELETE FROM approval_templates WHERE id=$1', [id])
       }
       await q('DELETE FROM meta_sheets WHERE id=$1', [sheet]); await q('DELETE FROM meta_bases WHERE id=$1', [sheet])
-      for (const table of ['user_permissions', 'user_orgs']) await q(`DELETE FROM ${table} WHERE user_id=ANY($1::text[])`, [[sender, handler, stranger]])
+      for (const table of ['meta_record_subscription_notifications', 'user_permissions', 'user_orgs']) await q(`DELETE FROM ${table} WHERE user_id=ANY($1::text[])`, [[sender, handler, stranger]])
       await q('DELETE FROM users WHERE id=ANY($1::text[])', [[sender, handler, stranger]])
     // Kysely uses this same underlying pool; close its owner once.
     } finally {
@@ -1047,5 +1047,154 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     await expect(db!.transaction().execute(trx => rollbackBatchPush(trx as unknown as Kysely<unknown>))).rejects.toThrow('Cannot downgrade after batch push plans have been created')
     const stored = await q('SELECT id FROM multitable_batch_push_groups WHERE push_id=$1', [plan.id])
     expect(stored.rows.map(row => row.id)).toEqual([plan.groups[0].id])
+  })
+
+  it('linked posts keep separate columns, receipts and submission times across concurrent batches and template publications', async () => {
+    await independentWorkflow(async () => {
+      const links = root + '/sheets/' + sheet + '/batch-workflow-links'
+      const options = root + '/sheets/' + sheet + '/batch-workflow-options'
+      const template = async (id: string) => (await request(app).get(root + '/sheets/' + sheet + '/batch-workflow-template/' + id)).body.data
+      const posts = [
+        { nodeKey: 'handle', label: '采购', userId: handler, fields: [{ id: resultField, required: true }] },
+        { nodeKey: 'handle', label: '仓库', userId: stranger, fields: [{ id: countField, required: true }] },
+      ]
+      const definitionId = (await template(templateId)).definitionId
+      const secondLink = { templateId: ownerTemplateId, definitionId: (await template(ownerTemplateId)).definitionId }
+      const setup = { version: 0, links: [{ templateId, definitionId, posts }, secondLink] }
+      expect((await request(app).put(links).set('x-test-user', handler).send(setup)).status).toBe(403)
+      const saved = await request(app).put(links).send(setup)
+      expect(saved.status, saved.text).toBe(200)
+      const available = await request(app).get(options)
+      expect(available.status, available.text).toBe(200)
+      expect(available.body.data.links.map((link: {templateId: string}) => link.templateId)).toEqual([templateId,ownerTemplateId])
+      expect(available.body.data.links[0]).not.toHaveProperty('posts')
+      expect((await request(app).put(links).send(setup)).status).toBe(409)
+      const previewUrl = root + '/sheets/' + sheet + '/batch-pushes/preview'
+      const first = records.slice(0, 3)
+      const second = records.slice(3)
+      const launch = async (recordIds: string[], published: string) => {
+        const input = { operationId: randomUUID(), recordIds, templateLink: { templateId, definitionId: published, version: 1 } }
+        const response = await request(app).post(previewUrl).send(input)
+        expect(response.status, response.text).toBe(200)
+        const plan = response.body.data
+        expect(plan.groups).toHaveLength(1)
+        expect(plan.groups[0].records.map((row: {id:string}) => row.id)).toEqual(recordIds)
+        const fire = () => send(plan.id, plan.groups[0].id, { ...body(), definitionId: published })
+        const result = await fire()
+        expect(result.status, result.text).toBe(200)
+        const instance = result.body.data.groups[0].instanceId as string
+        expect(instance).toBeTruthy()
+        expect((await fire()).body.data.groups[0].instanceId).toBe(instance)
+        expect((await request(app).post(previewUrl).send(input)).body.data.groups[0].instanceId).toBe(instance)
+        return instance
+      }
+      const instance = await launch(first, definitionId)
+      const bridge = new ApprovalBridgeService()
+      const progress = async (id: string) => (await bridge.getApproval(id, sender))!.batchPost!.postProgress
+      const submit = (id: string, userId: string) => product.dispatchAction(id,
+        { action: 'handle', fieldWrites: { request_details: userId === handler ? 'procurement' : 'warehouse' } }, { userId, roles: ['user'] })
+      const inTab = async (user: string, tab: 'cc' | 'pending' | 'mine', id: string) =>
+        (await bridge.listApprovals({ actorId: user, tab, templateId })).data.find(item => item.id === id)
+      const notices = async (id: string) => (await q(`SELECT user_id, message FROM meta_record_subscription_notifications
+        WHERE user_id=ANY($1::text[]) AND message LIKE $2`, [[sender, handler, stranger], '%' + id])).rows
+      expect((await inTab(handler, 'pending', instance))?.batchPost?.postLabel).toBe('采购')
+      expect((await inTab(stranger, 'pending', instance))?.batchPost?.postLabel).toBe('仓库')
+      expect(await notices(instance)).toHaveLength(2)
+      for (const notice of await notices(instance)) {
+        expect(notice.message).toContain('/multitable/' + sheet + '/batch?batchInstance=' + instance)
+      }
+      await expect(product.dispatchAction(instance, { action: 'transfer', targetUserId: sender }, { userId: handler, roles: ['user'] }))
+        .rejects.toMatchObject({ code: 'BATCH_POST_FIXED' })
+      const reassigned = await product.bulkReassignApprovals({
+        fromUserId: handler, toUserId: stranger, instanceIds: [instance], reason: 'cannot change a fixed post',
+      }, { userId: sender, roles: ['admin'] })
+      expect(reassigned.skipped).toEqual([{ id: instance, reason: 'batch-post-fixed' }])
+      const initial = await versions(first)
+      const procurement = await stageContext(instance)
+      const warehouse = await stageContext(instance, stranger)
+      expect(procurement.handling.postLabel).toBe('采购')
+      expect(warehouse.handling.postLabel).toBe('仓库')
+      expect(warehouse.handling.missingRecordIds).toEqual(first)
+      expect((await bridge.getApproval(instance, stranger))?.batchPost?.postLabel).toBe('仓库')
+      const draft = (rows: Array<{id: string; version: number}>, field: string, value: string | number, previous?: string) => ({
+        operationId: randomUUID(), ...procurement.handling.round, rows: rows.map(({id,version}) => ({
+          id, version, data: { [field]: value }, ...(previous ? {previousOperationId: previous} : {}),
+        })),
+      })
+      const wrong = await saveResults(instance, draft(initial.slice(0,1), countField, 123))
+      expect(wrong.body.data.failed[0].code).toBe('BATCH_RESULT_SCOPE')
+      const b = draft(initial.slice(0, 2), resultField, 'in progress')
+      const c = draft(initial, countField, 0)
+      const [p1, p2] = await Promise.all([saveResults(instance, b), saveResults(instance, c, stranger)])
+      expect(p1.body.data.failed, p1.text).toEqual([])
+      expect(p2.body.data.failed, p2.text).toEqual([])
+      expect((await saveResults(instance, b)).body.data.updated).toEqual(first.slice(0,2))
+      const left = (await versions(first)).slice(2)
+      const partial = draft(left, resultField, '')
+      expect((await saveResults(instance, partial)).body.data.failed).toEqual([])
+      expect((await stageContext(instance)).handling.missingRecordIds).toEqual([first[2]])
+      await expect(submit(instance, handler)).rejects.toMatchObject({code:'BATCH_RESULTS_INCOMPLETE'})
+      expect((await progress(instance)).map(item => item.submittedAt)).toEqual([null,null])
+      const correction = draft((await versions(first)).slice(2),resultField,'in progress',partial.operationId)
+      expect((await saveResults(instance, correction)).body.data.failed).toEqual([])
+      for (const row of await versions(first)) expect(row.data).toMatchObject({[resultField]:'in progress',[countField]:0})
+      const privateFields = await stageContext(instance)
+      expect(privateFields.fields.map((field: { id: string }) => field.id)).toEqual([resultField])
+      expect(privateFields.rows[0].data).toEqual({ [resultField]: 'in progress' })
+      await q(`INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only)
+        VALUES($1,$2,'user',$3,true,true)`, [sheet, resultField, handler])
+      try {
+        await expect(submit(instance, handler)).rejects.toMatchObject({ code: 'BATCH_RESULTS_INCOMPLETE' })
+      } finally {
+        await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [sheet, resultField, handler])
+      }
+      await q("UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1", [first[0], JSON.stringify({ [resultField]: 'changed' })])
+      expect((await stageContext(instance)).handling.missingRecordIds).toEqual([first[0]])
+      await expect(submit(instance, handler)).rejects.toMatchObject({ code: 'BATCH_RESULTS_INCOMPLETE' })
+      await q("UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1", [first[0], JSON.stringify({ [resultField]: 'in progress' })])
+      await submit(instance, handler)
+      expect(await progress(instance)).toEqual([
+        { label:'采购',nodeKey:'handle',userId:handler,submittedAt:expect.any(String) },
+        { label:'仓库',nodeKey:'handle',userId:stranger,submittedAt:null },
+      ])
+      expect((await stageContext(instance)).rows[0].data).toEqual({ [resultField]: 'in progress' })
+      expect(await stageContext(instance, stranger)).not.toHaveProperty('independentResults')
+      expect((await bridge.getApproval(instance, stranger))?.independentHandlerResults).toBeUndefined()
+      expect(await inTab(handler, 'pending', instance)).toBeUndefined()
+      expect((await inTab(sender, 'mine', instance))?.batchPost?.postProgress[0].submittedAt).toBeTruthy()
+      expect(await notices(instance)).toHaveLength(2)
+      const original = await product.getTemplate(templateId)
+      await product.updateTemplate(templateId, { approvalGraph:original!.approvalGraph, name:'New edition ' + suffix })
+      await product.publishTemplate(templateId, { policy: { allowRevoke: true, handlerDedup: 'none' } })
+      const nextDefinition = (await template(templateId)).definitionId
+      expect(nextDefinition).not.toBe(definitionId)
+      const other = await launch(second,nextDefinition)
+      expect(other).not.toBe(instance)
+      const removed = await request(app).put(links).send({version:1,links:[secondLink]})
+      expect(removed.status,removed.text).toBe(200)
+      expect((await request(app).get(options)).body.data.links).toHaveLength(1)
+      for(const [uid,field,value] of [[stranger,countField,8],[handler,resultField,'other']] as const) {
+        const input = { ...draft(await versions(second),field,value), ...(await stageContext(other, uid)).handling.round }
+        expect((await saveResults(other,input,uid)).body.data.failed).toEqual([])
+        await submit(other,uid)
+        if(uid===stranger) expect((await progress(other)).map(item=>item.submittedAt)).toEqual([null,expect.any(String)])
+      }
+      expect((await progress(instance))[1].submittedAt).toBeNull()
+      await submit(instance, stranger)
+      await expect(submit(instance,stranger)).rejects.toThrow()
+      for (const id of [instance, other]) {
+        expect((await progress(id)).every(item=>!!item.submittedAt)).toBe(true)
+        expect((await product.getApproval(id,sender))?.status).toBe('approved')
+        expect((await inTab(sender, 'cc', id))?.status).toBe('approved')
+        const inbox = await notices(id)
+        expect(inbox).toHaveLength(3)
+        expect(inbox.filter(item => item.user_id === sender)).toEqual([
+          { user_id: sender, message: expect.stringContaining('/approvals/' + id) },
+        ])
+        const actions = await q("SELECT action,metadata FROM approval_records WHERE instance_id=$1 AND action IN ('handle','cc') ORDER BY id",[id])
+        expect(actions.rows.map(row=>row.action)).toEqual(['handle','handle','cc'])
+        expect(actions.rows[2].metadata).toMatchObject({targetId:sender,batchReceipt:true})
+      }
+    })
   })
 })

@@ -1130,7 +1130,7 @@ function batchContextRoute(...steps: string[]): Exemption {
       && batchGateOrder(h.helpers.get('resultAuthority') ?? '',
         'await loadBatchSources(query, await actor(req), group.sheet_id, ids, false)', 'await buildRecordPatchContext(')
       && batchGateOrder(h.helpers.get('resultGroup') ?? '',
-        'SELECT g.*,p.sheet_id FROM multitable_batch_push_groups g',
+        'SELECT g.*,p.sheet_id,p.actor_id FROM multitable_batch_push_groups g',
         'JOIN multitable_batch_pushes p ON p.id=g.push_id WHERE g.instance_id=$1', '[instanceId]'),
   }
 }
@@ -1235,9 +1235,24 @@ const COVERED: Record<string, CoveredFile> = {
     },
   },
   [BATCH_ROUTES]: {
-    minHandlers: 13,
-    minInScope: 13,
+    minHandlers: 16,
+    minInScope: 16,
     exempt: {
+      'GET /sheets/:sheetId/batch-workflow-links': batchRoute(
+        'await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation) denied()', "await linkedProject(query, req.params.sheetId, source.access, 'manage')",
+        'presentWorkflowLinks(query, req.params.sheetId,'),
+      'PUT /sheets/:sheetId/batch-workflow-links': batchRoute(
+        'const before = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'if (!initial.capabilities.canManageAutomation) denied()', 'await lockSharedBatchConfig(query,', 'sheetId: req.params.sheetId',
+        'const source = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)',
+        'if (!auth.capabilities.canManageAutomation) denied()', "await linkedProject(query, req.params.sheetId, source.access, 'manage')",
+        'await buildRecordPatchContext(req, query, req.params.sheetId,',
+        'saveWorkflowLinks(query, req.params.sheetId,'),
+      'GET /sheets/:sheetId/batch-workflow-options': batchRoute(
+        'await loadAuthorizedApprovalActor(access.userId!)',
+        'await loadBatchSources(query, access, req.params.sheetId, [])',
+        'await presentWorkflowLinks(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId,'),
       'GET /sheets/:sheetId/batch-result-config': batchRoute(
         'await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'FROM multitable_batch_result_configs'),
@@ -1259,7 +1274,9 @@ const COVERED: Record<string, CoveredFile> = {
         'await loadBatchSources(query, access, req.params.sheetId, input.recordIds)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'await loadWorkflow(', 'await snapshot()', 'await snapshot()'),
       'POST /sheets/:sheetId/batch-pushes/preview': batchRoute(
-        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)', 'await loadWorkflow(', 'await createBatchPlan('),
+        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)',
+        'await resolveWorkflowLink(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId, source, link)',
+        'await createBatchPlan(', 'await resolveWorkflowLink(query, req.params.sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
       'GET /sheets/:sheetId/batch-pushes': batchRoute(
         'await loadBatchSources(query, access, req.params.sheetId, [])', 'FROM multitable_batch_pushes p'),
       'GET /batch-pushes/:pushId': batchPlanRoute(),
@@ -1271,10 +1288,12 @@ const COVERED: Record<string, CoveredFile> = {
       'GET /batch-push-context/:instanceId': batchContextRoute(
         'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',
-        'await loadBatchSources(query, requestAccess, group.sheet_id, group.records.map(record => record.id), false)', 'await completedBatchResults('),
+        'const ids = group.records.map(record => record.id)',
+        'await loadBatchSources(query, requestAccess, group.sheet_id, ids.filter(id => !invisible.has(id)), false)', 'await completedBatchResults('),
       'POST /batch-push-context/:instanceId/results': batchContextRoute(
         'const storedGroup = await resultGroup(query, req.params.instanceId)', 'const group = { ...storedGroup,',
-        'await loadBatchSources(query, access, group.sheet_id, group.records.map(row => row.id), false)',
+        'await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false)',
+        'input.rows.some(row => !group.records.some(member => member.id === row.id))',
         'await activeResultRound(', 'const preWriteGuard = async', 'await resultAuthority(req, q, group, [row.id])', 'await receipt.insert('),
     },
   },
@@ -1320,7 +1339,7 @@ const COVERED: Record<string, CoveredFile> = {
       'PATCH /sheets/:sheetId/business-assistant/follow-up/items/:id': guardedFollowUp('patchFollowUpItem'),
     },
   },
-  'routes/business-assistant.ts': { minHandlers: 4, minInScope: 4, exempt: {} },
+  'routes/business-assistant.ts': { minHandlers: 6, minInScope: 6, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,
@@ -1741,11 +1760,14 @@ describe('sheet-liveness closure over EVERY route file', () => {
       const handler = scanRouteSource(BATCH_ROUTES, text).handlers.find(h => h.key === key)!
       return COVERED[BATCH_ROUTES]!.exempt[key]!.stillTrue!(handler)
     }
+    const links = 'PUT /sheets/:sheetId/batch-workflow-links'
     const save = 'PUT /sheets/:sheetId/batch-result-config'
     const plan = 'GET /batch-pushes/:pushId'
     const context = 'GET /batch-push-context/:instanceId'
-    for (const key of [save, plan, context]) expect(check(source, key), key).toBe(true)
+    for (const key of [save, links, plan, context]) expect(check(source, key), key).toBe(true)
     for (const [key, from, to] of [
+      [links, 'if (!initial.capabilities.canManageAutomation) denied()', ''],
+      [links, 'if (!auth.capabilities.canManageAutomation) denied()\n        await linkedProject(query, req.params.sheetId, source.access, \'manage\')\n        const editor', 'const editor'],
       [save, "if (auth.sheetLiveness !== 'live') missing()", "if (auth.sheetLiveness !== 'live') void 0"],
       [save, 'if (!initialAuth.capabilities.canManageAutomation) denied()', ''],
       [save, 'if (!auth.capabilities.canManageAutomation) denied()\n        const ctx', 'const ctx'],
