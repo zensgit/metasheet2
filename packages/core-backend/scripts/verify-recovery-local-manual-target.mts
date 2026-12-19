@@ -67,6 +67,12 @@ export interface ManualTargetInput {
   readonly attachmentFieldId: string
   readonly attachmentId: string
   readonly attachmentBytes: Uint8Array
+  readonly attachmentMetadata: {
+    readonly filename: string
+    readonly mimeType: string
+    readonly plaintextSha256: string
+    readonly sourceVersion: string
+  }
 }
 
 async function send(message: ({ kind: 'manual-target-done' } & ManualTargetResult) | { kind: 'manual-target-error'; code: string; frames: string[] }): Promise<void> {
@@ -259,15 +265,7 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
       WHERE sheet_id=$1 AND operation_id=$2::uuid`, [input.identity.sheetId, done.terminal_operation_id])).rows,
     terminalOperation.rows)
     await assertRestoredRows(query, input)
-    const metadata = await query(
-      'SELECT storage_path FROM public.multitable_attachments WHERE id=$1 AND sheet_id=$2',
-      [input.attachmentId, input.identity.sheetId],
-    )
-    assert.equal(metadata.rows.length, 1)
-    const storagePath = (metadata.rows[0] as { storage_path?: unknown }).storage_path
-    assert.equal(typeof storagePath, 'string')
-    const recovered = await getAttachmentStorageService().readContentAddressed(storagePath as string)
-    assert.deepEqual(Buffer.from(recovered.bytes), Buffer.from(input.attachmentBytes))
+    await assertRestoredAttachment(query, input, path => getAttachmentStorageService().readContentAddressed(path))
     await stopLauncher(service, true)
     service = undefined
     assert.equal(await canConnect(port), false, 'RECOVERY_LOCAL_BACKUP_MANUAL_LISTENER_RESIDUE')
@@ -342,6 +340,39 @@ async function assertRestoredRows(query: RecoveryArchiveRestoreJobQuery, input: 
   assert.deepEqual(rows, input.recordIds.map(id => ({ id,
     data: { [input.fieldId]: 'captured', [input.attachmentFieldId]: id === input.recordId ? [input.attachmentId] : [] },
     version: id === input.recordId ? 4 : 3, restores: id === input.recordId ? 2 : 1 })))
+}
+async function assertRestoredAttachment(query: RecoveryArchiveRestoreJobQuery,
+  input: Pick<ManualTargetInput, 'identity' | 'generationId' | 'recordId' | 'attachmentFieldId'
+    | 'attachmentId' | 'attachmentBytes' | 'attachmentMetadata'>,
+  readContentAddressed: (path: string) => Promise<{ bytes: Uint8Array }>): Promise<void> {
+  // The applied stage identifies the adopted storage object for this captured attachment.
+  const { rows } = await query(`SELECT a.record_id, a.field_id, a.filename, a.mime_type, a.size::text AS size_bytes,
+      a.storage_provider, a.deleted_at, a.blob_purged_at, a.blob_purge_claimed_at, a.storage_file_id, a.storage_path,
+      s.object_id::text AS adopted_id, s.plaintext_sha256 AS stage_sha256,
+      s.source_version AS stage_source_version, s.size_bytes::text AS stage_size_bytes
+    FROM public.multitable_attachments a
+    JOIN public.meta_recovery_archive_attachment_stages s
+      ON s.attachment_id=a.id AND s.sheet_id=a.sheet_id
+    WHERE a.id=$1 AND a.sheet_id=$2 AND s.actor_id=$3::uuid AND s.generation_id=$4::uuid
+      AND s.record_id=$5 AND s.field_id=$6 AND s.state='applied'`,
+  [input.attachmentId, input.identity.sheetId, input.identity.actorId, input.generationId,
+    input.recordId, input.attachmentFieldId])
+  const expected = input.attachmentMetadata
+  const sizeBytes = String(input.attachmentBytes.byteLength)
+  const row = rows[0] as Record<string, unknown> | undefined
+  assert.ok(rows.length === 1 && row
+    && row.record_id === input.recordId && row.field_id === input.attachmentFieldId
+    && row.filename === expected.filename && row.mime_type === expected.mimeType && row.size_bytes === sizeBytes
+    && row.storage_provider === 'local' && row.deleted_at === null
+    && row.blob_purged_at === null && row.blob_purge_claimed_at === null
+    && row.stage_sha256 === expected.plaintextSha256 && row.stage_source_version === expected.sourceVersion
+    && row.stage_size_bytes === sizeBytes && typeof row.adopted_id === 'string' && row.adopted_id.length > 0
+    && row.storage_file_id === row.adopted_id
+    && row.storage_path === `${row.adopted_id}/sha256-${expected.plaintextSha256}`,
+  'RECOVERY_LOCAL_BACKUP_MANUAL_ATTACHMENT_METADATA_MISMATCH')
+  const recovered = await readContentAddressed(row.storage_path)
+  assert.ok(Buffer.from(recovered.bytes).equals(input.attachmentBytes),
+    'RECOVERY_LOCAL_BACKUP_MANUAL_ATTACHMENT_BYTES_MISMATCH')
 }
 async function waitForDerivedEffects(query: RecoveryArchiveRestoreJobQuery, jobId: string): Promise<void> {
   const deadline = Date.now() + 120_000

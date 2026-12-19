@@ -420,7 +420,10 @@ async function main(): Promise<Record<string, unknown>> {
     assert.deepEqual(Object.keys(capturedData ?? {}).sort(), [manual.fieldId, manual.attachmentFieldId].sort())
     assert.equal(capturedData?.[manual.fieldId], 'captured')
     assert.deepEqual(capturedData?.[manual.attachmentFieldId], [manual.attachmentId])
-    assert.deepEqual(readRecoveryArchiveAttachmentBytes(capturedState, manual.attachmentId).bytes, manual.attachmentBytes)
+    const capturedAttachment = readRecoveryArchiveAttachmentBytes(capturedState, manual.attachmentId)
+    assert.deepEqual(capturedAttachment.bytes, manual.attachmentBytes)
+    const attachmentMetadata = { ...manual.attachmentMetadata,
+      plaintextSha256: capturedAttachment.plaintextSha256, sourceVersion: capturedAttachment.sourceVersion }
     const manualRowsBeforeRefusals = await readLiveRows(targetRuntime.query, manual.sheetId)
     const manualEffectsBeforeRefusals = (await targetRuntime.query(
       `SELECT (SELECT count(*)::int FROM public.meta_record_revisions WHERE sheet_id=$1) AS revisions,
@@ -510,6 +513,7 @@ async function main(): Promise<Record<string, unknown>> {
       attachmentFieldId: manual.attachmentFieldId,
       attachmentId: manual.attachmentId,
       attachmentBytes: Uint8Array.from(manual.attachmentBytes),
+      attachmentMetadata,
     }, targetUrl)
 
     assert.equal(manualCrash.databaseOid, targetDatabaseIdentity.oid)
@@ -537,6 +541,7 @@ async function main(): Promise<Record<string, unknown>> {
       generationId: manual.generationId, recordId: manual.recordId, recordIds: manual.recordIds,
       fieldId: manual.fieldId, attachmentFieldId: manual.attachmentFieldId,
       attachmentId: manual.attachmentId, attachmentBytes: Uint8Array.from(manual.attachmentBytes),
+      attachmentMetadata,
     }, staleTargetUrl)
     assert.equal(manualStale.databaseOid, staleDatabaseIdentity.oid)
     assert.deepEqual(await readNonceTuples(staleTargetRuntime.query, manual.generationId), manualSourceNonces)
