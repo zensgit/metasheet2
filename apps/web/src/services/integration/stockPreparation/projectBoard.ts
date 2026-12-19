@@ -153,7 +153,7 @@ const BOARD_BASE = '/api/integration/stock-preparation'
  */
 export async function readStockPreparationProjectBoard(
   scope: IntegrationScope & { projectNo: string },
-  options?: Pick<RequestInit, 'cache'>,
+  options?: Pick<RequestInit, 'cache' | 'signal'>,
 ): Promise<StockPreparationProjectBoard> {
   const query = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   const path = `${BOARD_BASE}/projects/${encodeURIComponent(scope.projectNo)}/board${query}`

@@ -22,6 +22,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { deleteFixtureAuthorizationVersions } from '../utils/multitable-db-fixture-cleanup'
 import { defineCopySheetRealDbCases } from './multitable-copy-sheet-realdb.cases'
 import { defineGridExportClosureRealDbCases } from './multitable-grid-export-closure-realdb.cases'
 
@@ -87,10 +88,11 @@ describeIfDatabase('#18 phase-2 conditional read-deny rule enforcement (real DB)
   })
 
   afterAll(async () => {
-    await q('DELETE FROM meta_records WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
-    await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
-    await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET_ID]).catch(() => {})
-    await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID]).catch(() => {})
+    await q('DELETE FROM meta_records WHERE sheet_id = $1', [SHEET_ID])
+    await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID])
+    await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET_ID])
+    await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID])
+    await deleteFixtureAuthorizationVersions(q, [SHEET_ID])
   })
 
   beforeEach(async () => {

@@ -7,7 +7,12 @@ import {
   type EnsureFieldsOverwriteMode,
 } from './ensureFieldsOverwriteMode'
 import { assertRichLongTextToggleAllowed, mapFieldType, sanitizeFieldProperty } from './field-codecs'
-import { acquireCanonicalSheetFence, fenceWriterEntry, SheetWriterBlockedError } from './canonical-sheet-fence'
+import {
+  acquireCanonicalSheetFence,
+  assertNoActiveWriterBlock,
+  fenceWriterEntry,
+  SheetWriterBlockedError,
+} from './canonical-sheet-fence'
 import { assertInTransaction } from './pg-transaction-guard'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions } from './authz-version-protocol'
 import { isSystemSheetKind, STOCK_PREP_OVERVIEW_SHEET_KIND } from './system-sheet-predicate'
@@ -343,8 +348,7 @@ export class MultitableBaseAdoptionError extends Error {
  * `INSERT ... ON CONFLICT (id) DO NOTHING RETURNING id` — `created` is whether that returned a
  * row; (3) the row is re-read and the ensure FAILS CLOSED unless owner_id, workspace_id and
  * deleted_at are all NULL. `base_legacy` is refused up front: the shared default base is not a
- * plugin's to adopt. The three `input.baseId ?? ensureLegacyBase(query)` call sites are untouched
- * — a caller that passes no baseId still lands in the shared base exactly as before.
+ * plugin's to adopt. Sheet provisioning still uses the shared base when a caller omits its base id.
  */
 export async function ensureSystemBase(
   input: EnsureSystemBaseInput,
@@ -396,14 +400,25 @@ export async function ensureSystemBase(
 async function loadActiveSheet(
   query: MultitableProvisioningQueryFn,
   sheetId: string,
+  archiveAdmission?: { xid: string; inserted?: { baseId: string; xmin: string } },
 ): Promise<MultitableProvisioningSheet | null> {
   // S3: `system_kind` read COLUMN-TOLERANTLY (`to_jsonb(...) ->> 'system_kind'`, the form every other
   // reader uses) so a database that has not run the column's migration answers null, not 42703.
+  const params: unknown[] = [sheetId]
+  let admission = ''
+  if (archiveAdmission) {
+    params.push(archiveAdmission.xid)
+    admission = ' AND pg_current_xact_id()::text = $2 AND recovery_writer_state IS NULL'
+    if (archiveAdmission.inserted) {
+      params.push(archiveAdmission.inserted.baseId, archiveAdmission.inserted.xmin)
+      admission += ' AND base_id = $3 AND xmin::text = $4'
+    }
+  }
   const result = await query(
     `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind
-     FROM meta_sheets
-     WHERE id = $1 AND deleted_at IS NULL`,
-    [sheetId],
+     FROM ${archiveAdmission ? 'public.' : ''}meta_sheets
+     WHERE id = $1 AND deleted_at IS NULL${admission}`,
+    params,
   )
   const row = (result.rows as any[])[0]
   if (!row) return null
@@ -509,7 +524,7 @@ function assertStampedSheetAdoptable(sheet: MultitableProvisioningSheet, systemK
 }
 
 /**
- * The sheet INSERT shared by createSheet / ensureSheet. Without a stamp it is EXACTLY the statement both
+ * The legacy sheet INSERT shared by createSheet / ensureSheet. Without a stamp it is EXACTLY the statement both
  * issued before S3 (pinned by tests/unit/stock-preparation-overview-host.test.ts). With one, the kind rides
  * the same INSERT as $5 — and only the INSERT: ON CONFLICT DO NOTHING means an existing row's kind (NULL
  * or otherwise) is never rewritten (P1-a: no backfill, no laundering of an existing sheet into a system one).
@@ -534,6 +549,70 @@ async function insertSheetRow(
      ON CONFLICT (id) DO NOTHING`,
     [input.sheetId, baseId, input.name.trim(), input.description ?? null, systemKind],
   )
+}
+
+async function proveArchiveProvisioningTransaction(query: MultitableProvisioningQueryFn, sheetId: string): Promise<string> {
+  let xid: unknown
+  try {
+    const isolation = await query('SHOW transaction_isolation')
+    if (isolation.rows.length !== 1 ||
+        (isolation.rows[0] as { transaction_isolation?: unknown })?.transaction_isolation !== 'read committed') {
+      throw new SheetWriterBlockedError(sheetId, null)
+    }
+    await assertInTransaction({ query: async (sql, params) => {
+      const result = await query(sql, params)
+      const rows = result.rows as Record<string, unknown>[]
+      xid = rows[0]?.xid
+      return { rows, rowCount: result.rowCount ?? null }
+    } }, 'archive_sheet_provisioning')
+  } catch {
+    throw new SheetWriterBlockedError(sheetId, null)
+  }
+  if (typeof xid !== 'string' || !xid) throw new SheetWriterBlockedError(sheetId, null)
+  return xid
+}
+
+async function provisionArchiveSheet(
+  input: EnsureSheetInput,
+  systemKind: string | null,
+  reuseExisting: boolean,
+): Promise<MultitableProvisioningSheet | null> {
+  const { query, sheetId } = input
+  const xid = await proveArchiveProvisioningTransaction(query, sheetId)
+  const baseId = input.baseId ?? await ensureLegacyBase(query)
+  await acquireCanonicalSheetFence(query, sheetId)
+
+  // A soft-deleted row still owns its primary key. Only an unoccupied id is a candidate for first creation.
+  const occupied = await query('SELECT id FROM public.meta_sheets WHERE id = $1', [sheetId])
+  if (occupied.rows.length === 0) {
+    const stamp = systemKind !== null
+    const params = [sheetId, baseId, input.name.trim(), input.description ?? null, xid]
+    if (stamp) params.push(systemKind)
+    const insert = await query(
+      `INSERT INTO public.meta_sheets (id, base_id, name, description${stamp ? ', system_kind' : ''})
+       SELECT $1, $2, $3, $4${stamp ? ', $6' : ''} WHERE pg_current_xact_id()::text = $5
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id, base_id, xmin::text AS xmin`,
+      params,
+    )
+    if (insert.rows.length > 0) {
+      const row = insert.rows[0] as { id?: unknown; base_id?: unknown; xmin?: unknown }
+      if (insert.rows.length !== 1 || (insert.rowCount != null && insert.rowCount !== 1) ||
+          row.id !== sheetId || row.base_id !== baseId || typeof row.xmin !== 'string' || !row.xmin) {
+        throw new SheetWriterBlockedError(sheetId, null)
+      }
+      const sheet = await loadActiveSheet(query, sheetId, { xid, inserted: { baseId, xmin: row.xmin } })
+      if (!sheet || sheet.systemKind !== systemKind) throw new SheetWriterBlockedError(sheetId, null)
+      return sheet
+    }
+    if (insert.rowCount != null && insert.rowCount !== 0) throw new SheetWriterBlockedError(sheetId, null)
+    // A row that wins this race was absent at the locked check. Surface any durable block, then refuse adoption.
+    await assertNoActiveWriterBlock(query, sheetId)
+    throw new SheetWriterBlockedError(sheetId, null)
+  }
+
+  await assertNoActiveWriterBlock(query, sheetId)
+  return reuseExisting ? loadActiveSheet(query, sheetId, { xid }) : null
 }
 
 /**
@@ -594,41 +673,39 @@ export async function createAssistantSheet(
   }
 }
 
-export async function createSheet(
-  input: EnsureSheetInput,
-): Promise<CreateSheetResult> {
+async function provisionSheet(input: EnsureSheetInput, reuseExisting: boolean): Promise<MultitableProvisioningSheet | null> {
   const query = input.query
   const systemKind = resolveSheetSystemKindStamp(input.systemKind, input.sheetId)
+  if (process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true' && process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true') {
+    const sheet = await provisionArchiveSheet(input, systemKind, reuseExisting)
+    if (sheet && reuseExisting) assertStampedSheetAdoptable(sheet, systemKind)
+    return sheet
+  }
+
   const baseId = input.baseId ?? await ensureLegacyBase(query)
   await fenceWriterEntry(query, input.sheetId)
   const insert = await insertSheetRow(query, input, baseId, systemKind)
-
-  if ((insert.rowCount ?? 0) === 0) {
-    return { created: false, sheet: null }
-  }
-
+  if (!reuseExisting && (insert.rowCount ?? 0) === 0) return null
   const sheet = await loadActiveSheet(query, input.sheetId)
-  if (!sheet) {
-    throw new Error(`Failed to create sheet: ${input.sheetId}`)
-  }
-  return { created: true, sheet }
+  if (!sheet && !reuseExisting) throw new Error(`Failed to create sheet: ${input.sheetId}`)
+  if (sheet && reuseExisting) assertStampedSheetAdoptable(sheet, systemKind)
+  return sheet
+}
+
+export async function createSheet(
+  input: EnsureSheetInput,
+): Promise<CreateSheetResult> {
+  const sheet = await provisionSheet(input, false)
+  return sheet ? { created: true, sheet } : { created: false, sheet: null }
 }
 
 export async function ensureSheet(
   input: EnsureSheetInput,
 ): Promise<MultitableProvisioningSheet> {
-  const query = input.query
-  const systemKind = resolveSheetSystemKindStamp(input.systemKind, input.sheetId)
-  const baseId = input.baseId ?? await ensureLegacyBase(query)
-
-  await fenceWriterEntry(query, input.sheetId)
-  await insertSheetRow(query, input, baseId, systemKind)
-
-  const sheet = await loadActiveSheet(query, input.sheetId)
+  const sheet = await provisionSheet(input, true)
   if (!sheet) {
     throw new Error(`Failed to ensure sheet: ${input.sheetId}`)
   }
-  assertStampedSheetAdoptable(sheet, systemKind)
   return sheet
 }
 
@@ -1212,17 +1289,14 @@ export async function ensureObject(
   sheet: MultitableProvisioningSheet
   fields: MultitableProvisioningField[]
 }> {
-  // S3: refuse an unknown stamp before the legacy-base INSERT, and forward the checked value.
   const sheetId = getObjectSheetId(input.projectId, input.descriptor.id)
-  const systemKind = resolveSheetSystemKindStamp(input.systemKind, sheetId)
-  const baseId = input.baseId ?? await ensureLegacyBase(input.query)
   const sheet = await ensureSheet({
     query: input.query,
     sheetId,
-    baseId,
+    baseId: input.baseId,
     name: input.descriptor.name,
     description: input.descriptor.description ?? null,
-    systemKind,
+    systemKind: input.systemKind,
   })
 
   const fields = await ensureFields({
@@ -1236,7 +1310,7 @@ export async function ensureObject(
   })
 
   return {
-    baseId,
+    baseId: input.baseId ?? DEFAULT_BASE_ID,
     sheet,
     fields,
   }

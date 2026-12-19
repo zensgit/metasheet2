@@ -235,6 +235,8 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'apps/web/tests/StockPreparationWorkspace.spec.ts',
   'apps/web/tests/qian-batch-clarification.spec.ts',
   'apps/web/tests/qian-weekly-scenarios.spec.ts',
+  'apps/web/tests/stock-prep-general-chat.spec.ts',
+  'apps/web/tests/stock-prep-model-center.spec.ts',
   'apps/web/tests/StockPreparationProjectWorkspaceView.spec.ts',
   'apps/web/tests/StockPreparationSnapshotDiffView.spec.ts',
   'apps/web/tests/bomSnapshotDiff.spec.ts',
