@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createServer } from 'node:http'
 import os from 'node:os'
@@ -24,21 +25,25 @@ function write(file, text) {
 const pm2 = `
 const fs = require('node:fs')
 const path = require('node:path')
-const state = process.env.FIXTURE_STATE
+const state = path.join(process.env.PM2_HOME, 'state.json')
 const apps = fs.existsSync(state) ? JSON.parse(fs.readFileSync(state)) : []
 const cmd = process.argv[2]
 if (cmd === 'jlist') {
   if (!fs.existsSync(state) && !process.argv.includes('--silent')) console.log('[PM2] PM2 Successfully daemonized')
+  if (fs.existsSync(state + '.conflict')) apps[0].pm2_env.KEEP = 'inconsistent'
   console.log(JSON.stringify(apps))
 }
 else if (cmd === 'describe') process.exit(apps.length ? 0 : 1)
+else if (cmd === 'delete') fs.writeFileSync(state, '[]')
 else if (cmd === 'start' || cmd === 'restart') {
   const root = process.cwd()
   if (!process.argv.includes('--update-env')) process.exit(2)
   const env = { ...apps[0]?.pm2_env.env }
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^(INTEGRATION_YIDA_|DATABASE_URL$|METASHEET_ONPREM_ENV_FILE$|KEEP$)/.test(key)) env[key] = value
+    if (/^(INTEGRATION_YIDA_|DATABASE_URL$|METASHEET_ONPREM_ENV_FILE$|KEEP$|EXTRA$|PM2_HOME$|PATH$|SYSTEMROOT$|COMSPEC$)/i.test(key)) env[key] = value
   }
+  if (cmd === 'start') env.unique_id = require('node:crypto').randomUUID()
+  if (fs.existsSync(state + '.mutate')) env.KEEP = 'drift'
   const pid = (apps[0]?.pid ?? 100) + 1
   fs.writeFileSync(state, JSON.stringify([{ name: 'metasheet-backend', pid, pm_id: 0,
     pm2_env: { status: 'online', pm_cwd: root, pm_exec_path: path.join(root, 'packages/core-backend/dist/src/index.js'),
@@ -54,11 +59,12 @@ test('Windows bootstrap: fresh, rollback, re-plan, upgrade and explicit off use 
   const root = path.join(base, 'site')
   const file = path.join(base, 'selected file.env')
   const backup = path.join(root, 'output/yida-backup')
-  const state = path.join(base, 'pm2.json')
+  const state = path.join(base, 'pm2', 'state.json')
+  const ledger = path.join(base, 'pm2', 'ledger')
   const runtime = () => JSON.parse(fs.readFileSync(state))[0].pm2_env.env
   const other = path.join(root, 'docker/app.env')
   const unselected = 'DATABASE_URL=other\n'
-  const original = '\uFEFFDATABASE_URL=fixture\r\n# preserved\nKEEP=yes\r\nINTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED=false\n'
+  const original = '\uFEFFDATABASE_URL=fixture\r\n# preserved\nKEEP=yes\r\n'
   write(other, unselected)
   write(file, original)
   const zip = path.join(base, 'test.zip')
@@ -71,8 +77,16 @@ test('Windows bootstrap: fresh, rollback, re-plan, upgrade and explicit off use 
   write(path.join(pkg, 'packages/core-backend/dist/src/db/migrate.js'), `
 if (process.env.DATABASE_URL !== 'fixture') process.exit(5)
 if (process.argv[2] === '--plan-upgrade') console.log('PACKAGE_MIGRATION_PLAN={"migrations":[]}')
-else if (process.argv[2] === '--ledger') console.log('MIGRATION_LEDGER_SHA256=' + 'a'.repeat(64))
-else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
+else {
+  const fs = require('node:fs')
+  const ledger = require('node:path').join(process.env.PM2_HOME, 'ledger')
+  if (process.argv[2] === '--ledger') {
+    if (process.env.CONFLICT_AFTER_LEDGER) fs.writeFileSync(require('node:path').join(process.env.PM2_HOME, 'state.json.conflict'), '')
+    const entries = fs.existsSync(ledger) ? fs.readFileSync(ledger) : ''
+    console.log('MIGRATION_LEDGER_SHA256=' + require('node:crypto').createHash('sha256').update(entries).digest('hex'))
+  } else if (process.argv[2] === '--apply-package-plan') fs.appendFileSync(ledger, 'committed;')
+  else process.exit(6)
+}
 `)
   fs.mkdirSync(path.join(pkg, 'scripts/ops'), { recursive: true })
   for (const name of [start, 'multitable-onprem-apply-package.ps1', 'multitable-onprem-yida.mjs',
@@ -100,14 +114,18 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
   const env = { ProgramFiles: base, APPDATA: base, USERPROFILE: base, PM2_HOME: path.join(base, 'pm2'),
     SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT,
     TEMP: base, TMP: base, PATH: [bin, path.dirname(process.execPath), path.join(process.env.SystemRoot, 'System32')].join(';'),
-    FIXTURE_STATE: state, FIXTURE_PKG: pkg, FIXTURE_ZIP: zip }
-  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+    FIXTURE_PKG: pkg, FIXTURE_ZIP: zip }
+  const powershell = process.env.ONPREM_PM2_TEST_SHELL || path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
   const shell = (...args) => execute(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...args],
     { cwd: base, windowsHide: true, timeout: 180000, env })
   await shell('-Command', 'Add-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::CreateFromDirectory($env:FIXTURE_PKG,$env:FIXTURE_ZIP)')
   const site = ['-RootDir', root, '-EnvFile', file]
   const deploy = (plan, ...extra) => shell('-File', launcher, ...site, '-PackageArchive', zip, '-BackendPort',
     String(server.address().port), '-StagingRoot', path.join(base, 'stage'), '-MigrationPlan', path.join(base, plan), ...extra)
+  const writeback = 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED'
+  const reconcile = 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED'
+  const otherSettings = () => Object.fromEntries(Object.entries(runtime()).filter(([key]) =>
+    key !== 'unique_id' && !YIDA_PUSH_FLAGS.includes(key)))
   const verify = value => {
     const config = parseEnvText(fs.readFileSync(file, 'utf8'))
     const running = runtime()
@@ -115,8 +133,7 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
       assert.equal(config[key], value)
       assert.equal(running[key], value)
     }
-    assert.equal(running.KEEP, 'yes')
-    assert.equal(running.INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED, 'false')
+    assert.equal(running.EXTRA, undefined)
     assert.equal(running.METASHEET_ONPREM_ENV_FILE, file)
     assert.equal(fs.readFileSync(other, 'utf8'), unselected)
     assert.deepEqual(requests.splice(0), [['GET', '/health'], ['GET', '/api/plugins']])
@@ -126,12 +143,32 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
   assert.equal(fs.existsSync(backup), false)
   await deploy('first')
   verify('true')
+  assert.equal(runtime().KEEP, 'yes')
+  // The running backend can have values different from the selected file.
+  // Neither the file nor the operator's terminal may replace them.
+  const originalApp = JSON.parse(fs.readFileSync(state))
+  for (const view of [originalApp[0].pm2_env, originalApp[0].pm2_env.env]) {
+    view.KEEP = 'running'
+    view[writeback] = 'false'
+  }
+  fs.writeFileSync(state, JSON.stringify(originalApp))
+  const baseline = otherSettings()
+  Object.assign(env, { [writeback]: 'true', [reconcile]: 'true', EXTRA: 'terminal-only' })
   const [id] = fs.readdirSync(backup)
   assert.equal(fs.readFileSync(path.join(backup, id, 'app.env'), 'utf8'), original)
   const undo = (...args) => shell('-File', path.join(root, 'scripts/ops', start), ...site, '-RollbackYidaPush', id, ...args)
   const enabled = fs.readFileSync(file, 'utf8')
   assert.ok(enabled.startsWith(original))
   const bound = fs.readFileSync(state, 'utf8')
+  const conflict = JSON.parse(bound)
+  conflict[0].pm2_env.KEEP = 'inconsistent'
+  const conflictingState = JSON.stringify(conflict)
+  fs.writeFileSync(state, conflictingState)
+  for (const args of [['-DryRun'], []]) {
+    await assert.rejects(undo(...args), /PACKAGE_PM2_CONFIG_MISMATCH/)
+    assert.equal(fs.readFileSync(file, 'utf8'), enabled)
+    assert.equal(fs.readFileSync(state, 'utf8'), conflictingState)
+  }
   const drift = JSON.parse(bound)
   drift[0].pm2_env.env.METASHEET_ONPREM_ENV_FILE = other
   drift[0].pm2_env.METASHEET_ONPREM_ENV_FILE = other
@@ -143,16 +180,80 @@ else if (process.argv[2] !== '--apply-package-plan') process.exit(6)
   fs.writeFileSync(state, bound)
   await undo('-DryRun')
   assert.equal(fs.readFileSync(file, 'utf8'), enabled)
+  const initialId = runtime().unique_id
   await undo()
+  assert.equal(runtime().unique_id, initialId)
+  assert.deepEqual(otherSettings(), baseline)
   assert.equal(fs.readFileSync(file, 'utf8'), original)
   for (const key of YIDA_PUSH_FLAGS) assert.equal(runtime()[key], 'false')
+  // PM2 generates a fresh unique_id only when the old definition is retired.
+  const legacy = JSON.parse(fs.readFileSync(state))
+  for (const view of [legacy[0].pm2_env, legacy[0].pm2_env.env]) {
+    view.METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED = 'false'
+  }
+  fs.writeFileSync(state, JSON.stringify(legacy))
+  const beforeUpgrade = fs.readFileSync(state, 'utf8')
+  const conflictMarker = state + '.conflict'
+  const beforeLedger = fs.readFileSync(ledger, 'utf8')
+  const beforeBackups = fs.readdirSync(backup)
+  // Also try a valid plan prepared before the PM2 views started disagreeing.
   await deploy('second', '-PlanMigrations')
-  assert.equal(fs.readFileSync(file, 'utf8'), original)
+  const checkBlocked = async (...args) => {
+    await assert.rejects(deploy(...args), error => {
+      assert.match(error.stdout, /PACKAGE_PM2_CONFIG_MISMATCH: PM2 views disagree on KEEP/)
+      assert.doesNotMatch(error.stdout, /PACKAGE_MIGRATION_RECOVERY_REQUIRED/)
+      return true
+    })
+    assert.equal(fs.existsSync(path.join(base, 'blocked')), false)
+    assert.equal(fs.readFileSync(file, 'utf8'), original)
+    assert.equal(fs.readFileSync(state, 'utf8'), beforeUpgrade)
+    assert.equal(fs.readFileSync(ledger, 'utf8'), beforeLedger)
+    assert.deepEqual(fs.readdirSync(backup), beforeBackups)
+  }
+  fs.writeFileSync(conflictMarker, '')
+  await checkBlocked('blocked', '-PlanMigrations')
+  await checkBlocked('second')
+  fs.unlinkSync(conflictMarker)
+  // A conflict appearing during ledger inspection must stop the commit too.
+  env.CONFLICT_AFTER_LEDGER = '1'
+  await checkBlocked('second')
+  delete env.CONFLICT_AFTER_LEDGER
+  fs.unlinkSync(conflictMarker)
   await deploy('second')
+  assert.equal(fs.readFileSync(ledger, 'utf8'), beforeLedger + 'committed;')
+  assert.notEqual(runtime().unique_id, initialId)
+  assert.equal(runtime().METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED, undefined)
+  assert.deepEqual(otherSettings(), baseline)
   verify('true')
+  // A previously enabled independent switch must also survive an explicit off.
+  const active = JSON.parse(fs.readFileSync(state))
+  active[0].pm2_env[reconcile] = 'true'
+  active[0].pm2_env.env[reconcile] = 'true'
+  fs.writeFileSync(state, JSON.stringify(active))
+  env[reconcile] = 'false'
+  const beforeOff = otherSettings()
   await deploy('third', '-PlanMigrations', '-NoYidaPush')
   await deploy('third', '-NoYidaPush')
+  assert.deepEqual(otherSettings(), beforeOff)
   verify('false')
+  // PM2 ignoring or altering a non-switch setting must not be saved as a success.
+  fs.writeFileSync(state + '.mutate', '')
+  const beforeDrift = fs.readFileSync(state)
+  const startup = path.join(root, 'scripts/ops', start)
+  const hash = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  for (const activation of ['upgrade', 'rollback']) {
+    await assert.rejects(shell('-File', startup, ...site, '-VerifyStartedConfig', '-YidaActivation', activation,
+      '-ExpectedEnvHash', hash), error => {
+      assert.match(error.stderr, /PACKAGE_PM2_CONFIG_MISMATCH/)
+      assert.doesNotMatch(error.stdout, /pm2 service is ready/)
+      return true
+    })
+    fs.writeFileSync(state, beforeDrift)
+  }
+  fs.unlinkSync(state + '.mutate')
+  delete env[writeback]
+  delete env[reconcile]
+  delete env.EXTRA
   const disabled = fs.readFileSync(file, 'utf8')
   await shell('-File', path.join(root, 'scripts/ops', start), ...site)
   assert.equal(fs.readFileSync(file, 'utf8'), disabled)
