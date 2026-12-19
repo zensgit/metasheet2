@@ -190,6 +190,8 @@ describe('source files that name a capability table', () => {
     'packages/core-backend/src/auth/admin-grant-target-ceremony.ts',
     'packages/core-backend/src/auth/strict-dingtalk-entry.ts',
     'packages/core-backend/src/db/migrate.ts',
+    // MO-A2a: the frozen organization-id column list the registry backfill reads (bound_org_id only, read-only).
+    'packages/core-backend/src/db/migrations/_org-registry-columns.ts',
     'packages/core-backend/src/db/migrations/zzzz20261106130000_create_directory_integration_capabilities.ts',
     'packages/core-backend/src/db/migrations/zzzz20261117183000_admin_grant_receiving_invalidation.ts',
     'packages/core-backend/src/integrations/directory-integration-capabilities-write-service.ts',

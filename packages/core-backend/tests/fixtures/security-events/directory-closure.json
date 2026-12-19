@@ -3172,6 +3172,14 @@
     },
     {
       "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
+      "symbol": "scheduleHandler",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b2fa6668d594e45225e9fdfdad1a28a9fa0d3828cb138b7007cd47455d8457ad",
+      "coverage": "adapter_ready_callsite_pending"
+    },
+    {
+      "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
       "symbol": "applySchedule",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -5150,7 +5158,7 @@
       "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8acf4bfa226bc852289fc6b20c6245b623751612eb7575825cc7f409f1d2055b",
+      "sha256": "168673d45446cd805b8ecf40dc37cab7929310b14f77773ad8300b641ec211a0",
       "coverage": "pending_other_source"
     },
     {
@@ -5319,6 +5327,14 @@
       "category": "authorization-writer",
       "ordinal": 19,
       "sha256": "08c24ae1ffcff20c084d56df8668b8eec0e70f1b07067edaafea1af79a150173",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
+      "category": "authorization-writer",
+      "ordinal": 20,
+      "sha256": "ce7557651506d4bb099c0e43670108a14821974ab7a3c4ff24d1a29b76bcf634",
       "coverage": "pending_other_source"
     },
     {
@@ -5871,6 +5887,38 @@
       "category": "audit-call",
       "ordinal": 2,
       "sha256": "54939dba149f020dd1d4004bb2815106e20c1c1d965cc8350dcb59164c452901",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "runStatusCommand",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "a20102fa397cd9da485c58ee3aba33843091bed08cb425dd21c14f53a351121f",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "adminOrgsRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "03af7186f4435e0728f27051cf395b99e6e2e815a499e7296fec010a56c5b2fe",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "adminOrgsRouter",
+      "category": "audit-call",
+      "ordinal": 2,
+      "sha256": "021a796557e07fdeabadcf4c58809250246ca01c59329b29d775d631372ddba4",
       "coverage": "pending_other_source"
     },
     {

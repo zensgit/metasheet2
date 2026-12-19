@@ -2603,6 +2603,9 @@ export async function listDirectoryIntegrations(orgId = DEFAULT_ORG_ID): Promise
 /** Who asked for a write to an integration row. Read only for the audit row of a gated source addition. */
 export interface DirectoryIntegrationWriteOptions {
   actorId?: string
+  /** MO-A2b: the organization a new connection belongs to; the route passes its acting organization (`default` in
+   *  compatibility mode, as before). */
+  orgId?: string
 }
 
 /** The context of a write to an integration row that does not go through the pull-source gate. */
@@ -2642,6 +2645,7 @@ export async function createDirectoryIntegration(
   options: DirectoryIntegrationWriteOptions = {},
 ): Promise<DirectoryIntegrationSummary> {
   const normalized = normalizeIntegrationInput(input)
+  const orgId = normalizeText(options.orgId) || DEFAULT_ORG_ID
   await assertDirectoryProjectedGovernanceConfigValid({
     memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
     memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
@@ -2649,7 +2653,7 @@ export async function createDirectoryIntegration(
   // The parameters are computed here, before the statement is handed to the gate: the function the
   // gate runs is the one statement and nothing else.
   const insertParams: unknown[] = [
-    DEFAULT_ORG_ID,
+    orgId,
     DEFAULT_PROVIDER,
     normalized.name,
     normalized.status,
@@ -2691,10 +2695,10 @@ export async function createDirectoryIntegration(
   // A row created active adds a pull source: it goes through the gate, which runs the statement on the
   // pool exactly as before while the switch is off. A row created in any other status adds none and stays
   // the one statement it was.
-  const outcome = await withDirectoryEnterpriseRegistration(DEFAULT_ORG_ID, normalized.corpId, normalized.appKey, () =>
+  const outcome = await withDirectoryEnterpriseRegistration(orgId, normalized.corpId, normalized.appKey, () =>
     normalized.status === 'active'
       ? runGatedPullSourceWrite(
-        { orgId: DEFAULT_ORG_ID, provider: DEFAULT_PROVIDER, corpId: normalized.corpId, enforce: 'flagged' },
+        { orgId, provider: DEFAULT_PROVIDER, corpId: normalized.corpId, enforce: 'flagged' },
         insert,
       )
       : insert({ query }).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))

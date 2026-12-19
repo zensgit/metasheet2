@@ -215,6 +215,10 @@ describe('directory-sync-scheduler', () => {
 
     await startDirectorySyncScheduler({ scheduler: scheduler as never })
     const scheduleHandler = scheduler.schedule.mock.calls[0][2] as () => Promise<void>
+    // MO-A2b: each tick reads its row when it fires (the organization's status); a read that fails skips the tick.
+    pgMocks.query.mockResolvedValue({
+      rows: [{ id: 'dir-1', name: 'DingTalk CN', status: 'active', sync_enabled: true, schedule_cron: '*/5 * * * *', org_inactive: false }],
+    })
 
     directoryMocks.syncDirectoryIntegration.mockRejectedValueOnce(new DirectorySyncInProgressError('run-held'))
     await expect(scheduleHandler()).resolves.toBeUndefined()
