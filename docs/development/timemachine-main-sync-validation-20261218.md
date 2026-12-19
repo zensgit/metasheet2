@@ -148,3 +148,7 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 同期 #6326 的集成守卫在备料助手测试末尾见到加载提示，原因是测试等待裸字符串 `17` 时可能命中旧报告读取时间。两处断言改为完整的新查询答案，保留迟到 403 不能清除新答案的验证；没有改组件。Node 20 整文件 58/58，通过后目标用例在独立进程重复 20/20。该测试修复与主线同步一同进入父分支，再逐层同步四个子分支。
 
 父分支合并 `5ba4c2b25` 时无文本冲突；合并树与 GitHub 的 `f75100e3b` 仅差上述备料助手测试。四份重叠的 OpenAPI 生成物经 `pnpm openapi:guard` 重生成后无差异。合成 Node 20 上，授权守卫 193/193、备料助手 58/58、`pnpm validate:all` 通过。此处不包含 Windows 原生通过、TM 原生归档恢复或 staging 验收证据。
+
+首次发布的合并头 `b04a2766f` 在[原生 Windows PG17 作业](https://github.com/zensgit/metasheet2/actions/runs/50493450404/job/155800973292)通过：三个隔离数据库各应用 541 项迁移、零待执行，授权、审批、Web B7 60/60 和浏览器 B4 8/8 均通过，作业的停止清理步骤成功；日志未单列残留普查。Linux PostgreSQL 14–17 授权矩阵及 multitable 真库 4,436 通过、2 项既有跳过，其中三入口 82/82 和归档恢复 149/149 零跳过。单元任务的 Phase 5 嵌套守卫通过，约 106 秒；四组见证测试 99/99 通过，但整个单元任务在组织引用 E11 守卫检出一条摘要漂移后失败。
+
+漂移仅在 `admin_login_grant_command_receipts.result` 的 `insertConsumedGrantBundle` 写入闭包：主线登记摘要 `682177c1…`，加入精确 Windows 目录守卫后实际为 `088c0b0a…`。独立闭包差分的 645 个声明里 644 个逐字相同，唯一变化是 `inspectAuthorizationOperationSchema`；JSON 写入仍为 `grants[{grantId,ordinal,userId}]`，引用路径不变。只更新这一条固定摘要，保留 E11 的新增引用字段变异反例。修复前定向守卫 17/18，修复后连同相邻授权文件 241/241、零跳过；后端类型检查、测试清单类型检查和定向 ESLint 通过。该新提交仍须按实际 SHA 收集完整远端 CI。
