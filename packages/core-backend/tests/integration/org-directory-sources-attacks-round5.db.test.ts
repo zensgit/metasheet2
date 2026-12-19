@@ -3,8 +3,9 @@
  * 已绿的回归（经连接写入制表符/换行符企业号被既有约束拒绝）。两处改动：FIX-A1A-2 的 down 套一个保存点（被拒的 down
  * 会让事务中止，后面的查询才能接着读）；以及在自己的临时库里跑（db:migrate 全量迁移）——
  * 用例要把整库切到 enforcing，FIX-A1A-1 还在提交的数据上切换，共用库里别的文件留下的冲突会让它们失真。
+ * 复核 3d7f06146 时二阶探测又测出的 FIX-A1A-5a/5b（运行行的连接 id 可改）也原样收在这里。
  * 修复在 zzzz20261217100000_org_directory_sources_case_fold：认领编号前锁住同企业的其他认领、运行检查覆盖
- * pending→running 与同步连接、空白键按任意空白判断、回退拒绝闩上与强制方式。
+ * pending→running 与同步连接、空白键按任意空白判断、回退拒绝闩上与强制方式、运行行的连接 id 不可改。
  *
  *  1. FIX-A1A-1 (双会话竞态): 首认领未同步连接回收与第二组织并发认领同一企业，击穿 ods_claim_handover，
  *     留下唯一存活却 tenant_claim=1 的孤儿来源，readiness ready=false 且无法切入 enforcing（oir_sources_tenant_conflict）。
@@ -332,6 +333,89 @@ suite('MO-A1a repair (#7296) cross-organization isolation attacks (reproducible 
       shadowEmptyKeyCount: 1,
       shadowSwitchAllowed: false,
       enforcingInsertAllowed: false,
+    })
+  })
+
+  // Round 5 recheck on 3d7f06146 (second-order probe): a run's connection was not fixed (FIX-A1A-5), verbatim.
+  it('FIX-A1A-5a: refuses rebinding a running sync run integration_id across organizations', async () => {
+    await inRollbackTx(async c => {
+      const orgA = `nr-a-${uid()}`
+      const orgB = `nr-b-${uid()}`
+      const corpA = `corpa-${uid()}`
+      const corpB = `corpb-${uid()}`
+      await c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'atk' WHERE rule = 'directory_sources'`)
+      const connA = await connection(c, orgA, corpA, { sync: true })
+      const connB = await connection(c, orgB, corpB, { sync: false })
+      await c.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [connB])
+      await c.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [orgB])
+
+      const directB = await tryQuery(c, 'sp_dir_b', `INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running')`, [connB])
+      const run1 = String((await c.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running') RETURNING id`, [connA])).rows[0].id)
+      const updateRes = await tryQuery(c, 'sp_upd_b', `UPDATE directory_sync_runs SET integration_id = $2 WHERE id = $1`, [run1, connB])
+
+      let mismatch = false
+      let syncedA: boolean | null = null
+      let syncedB: boolean | null = null
+      if (updateRes.ok) {
+        const row = (await c.query(`SELECT integration_id, source_org_id FROM directory_sync_runs WHERE id = $1`, [run1])).rows[0]
+        mismatch = row?.integration_id === connB && row?.source_org_id === orgA
+        await c.query(`UPDATE directory_sync_runs SET status = 'completed' WHERE id = $1`, [run1])
+        syncedA = Boolean((await c.query(`SELECT first_synced_at IS NOT NULL AS s FROM org_directory_sources WHERE org_id = $1`, [orgA])).rows[0]?.s)
+        syncedB = Boolean((await c.query(`SELECT first_synced_at IS NOT NULL AS s FROM org_directory_sources WHERE org_id = $1`, [orgB])).rows[0]?.s)
+      }
+
+      console.info('FIX_A1A_5A_CROSS_ORG_REBIND', JSON.stringify({ directB, updateRes, mismatch, syncedA, syncedB }))
+
+      expect({
+        directBAllowed: directB.ok,
+        rebindAllowed: updateRes.ok,
+        crossOrgMismatch: mismatch,
+        constraint: updateRes.error?.constraint ?? null,
+      }).toEqual({
+        directBAllowed: false,
+        rebindAllowed: false,
+        crossOrgMismatch: false,
+        constraint: 'dsr_source_fixed',
+      })
+    })
+  })
+
+  it('FIX-A1A-5b: refuses rebinding a running sync run integration_id to an unscheduled case-variant connection in the same org', async () => {
+    await inRollbackTx(async c => {
+      const org = `nr-same-${uid()}`
+      const tag = uid()
+      await c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'atk' WHERE rule = 'directory_sources'`)
+      const conn1 = await connection(c, org, `Corp${tag}`, { sync: true })
+      const conn2 = await connection(c, org, `corp${tag}`, { sync: false })
+      await c.query(
+        `INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name)
+         VALUES ($1, 'dingtalk', $2, $3, $3, 'u1')`,
+        [conn1, `Corp${tag}`, `u1-${tag}`],
+      )
+
+      const direct2 = await tryQuery(c, 'sp_dir_2', `INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running')`, [conn2])
+      const run1 = String((await c.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running') RETURNING id`, [conn1])).rows[0].id)
+      const updateRes = await tryQuery(c, 'sp_upd_2', `UPDATE directory_sync_runs SET integration_id = $2 WHERE id = $1`, [run1, conn2])
+
+      let conn2Running = false
+      if (updateRes.ok) {
+        const row = (await c.query(`SELECT integration_id, status FROM directory_sync_runs WHERE id = $1`, [run1])).rows[0]
+        conn2Running = row?.integration_id === conn2 && row?.status === 'running'
+      }
+
+      console.info('FIX_A1A_5B_SAME_ORG_REBIND', JSON.stringify({ direct2, updateRes, conn2Running }))
+
+      expect({
+        direct2Allowed: direct2.ok,
+        rebindAllowed: updateRes.ok,
+        conn2Running,
+        constraint: updateRes.error?.constraint ?? null,
+      }).toEqual({
+        direct2Allowed: false,
+        rebindAllowed: false,
+        conn2Running: false,
+        constraint: 'dsr_source_fixed',
+      })
     })
   })
 

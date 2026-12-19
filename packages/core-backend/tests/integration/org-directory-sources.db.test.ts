@@ -477,6 +477,34 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       })
     })
 
+    // Round 5 recheck (FIX-A1A-5): a run stays on the connection it was claimed for, in either mode.
+    it('refuses moving a run to another connection (dsr_source_fixed), in shadow and in enforcing mode', async () => {
+      for (const mode of ['shadow', 'enforcing'] as const) {
+        await inTransaction(async c => {
+          if (mode === 'enforcing') await enforce(c)
+          const org = `o-${uid()}`, corp = `corp-${uid()}`
+          const first = await connection(org, corp, { client: c, sync: true })
+          const second = await connection(`o-${uid()}`, `corp-${uid()}`, { client: c })
+          const run = (await c.query(`INSERT INTO directory_sync_runs (integration_id) VALUES ($1) RETURNING id`, [first])).rows[0].id
+          await refused(c.query(`UPDATE directory_sync_runs SET integration_id = $2 WHERE id = $1`, [run, second]), 'dsr_source_fixed', '23514')
+        })
+      }
+    })
+
+    // Mutation round on 3d7f06146: the pin is written when the run is inserted, never when it is promoted later — a
+    // connection rewritten in shadow mode meanwhile does not move a run claimed under its earlier enterprise.
+    it('keeps the pin a run was inserted with when it is promoted to running after its connection was rewritten', async () => {
+      await inTransaction(async c => {
+        const org = `o-${uid()}`, tag = uid()
+        const id = await syncedConnection(c, org, `corp-p-old-${tag}`)
+        const run = (await c.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'pending') RETURNING id`, [id])).rows[0].id
+        await c.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [id, `corp-p-new-${tag}`])
+        await c.query(`UPDATE directory_sync_runs SET status = 'running' WHERE id = $1`, [run])
+        expect((await c.query(`SELECT status, source_tenant_key FROM directory_sync_runs WHERE id = $1`, [run])).rows)
+          .toEqual([{ status: 'running', source_tenant_key: `corp-p-old-${tag}` }])
+      })
+    })
+
     it('notes a real rewrite to a mixed-case key under the folded key', async () => {
       await inTransaction(async c => {
         const org = `o-${uid()}`, tag = uid()
