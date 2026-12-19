@@ -435,6 +435,7 @@ import { adminOrgsRouter } from './routes/admin-orgs'
 import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { isMultiOrgStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
+import { secretManager } from './security/SecretManager'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
 import { adminDirectoryRoutingPolicyRouter } from './routes/admin-directory-routing-policy'
@@ -861,7 +862,12 @@ export class MetaSheetServer {
     const multiOrg = options.multiOrg ?? {}
     const exitOnLatch = multiOrg.exitOnLatch ?? ((code: number) => process.exit(code))
     this.multiOrgFence = new MultiOrgFence({
-      readLatch: multiOrg.readLatch ?? (() => readMultiOrgLatch((sql, params) => poolManager.get().query(sql, params))),
+      // A failed read is `unreachable` when a database is configured (fenced at startup) and `no_database` when none is
+      // (unit tests, an image started without one; production requires DATABASE_URL): nothing to serve, nothing to fence.
+      readLatch: multiOrg.readLatch ?? (async () => {
+        const latch = await readMultiOrgLatch((sql, params) => poolManager.get().query(sql, params))
+        return latch === 'unreachable' && !secretManager.get('DATABASE_URL') ? 'no_database' : latch
+      }),
       strict: () => isMultiOrgStrict(process.env, { buildCompleteOverride: multiOrg.buildCompleteOverride }),
       pollMs: multiOrg.pollMs,
       // Found the latch down while running: every further business request is already answered 503; stop like a
@@ -869,6 +875,12 @@ export class MetaSheetServer {
       onFenced: (latch) => {
         this.logger.error(`MULTI_ORG_LATCHED: the multi-organization latch is ${latch} and this process is not in strict mode; stopping`)
         void this.stop('MULTI_ORG_LATCHED').then(() => exitOnLatch(MULTI_ORG_LATCHED_EXIT_CODE), () => exitOnLatch(1))
+      },
+      // Fenced at startup only because the latch could not be read, and now read as not down: restart through the
+      // normal startup path (the supervisor restarts on the same exit code), which starts every consumer.
+      onRecovered: (latch) => {
+        this.logger.warn(`MULTI_ORG_LATCH_READABLE: the multi-organization latch is ${latch}; restarting to leave the provisional fence`)
+        void this.stop('MULTI_ORG_LATCH_READABLE').then(() => exitOnLatch(MULTI_ORG_LATCHED_EXIT_CODE), () => exitOnLatch(1))
       },
     })
 
@@ -4647,7 +4659,7 @@ export class MetaSheetServer {
     // not in strict mode and finds it down serves only health, session and platform-organization endpoints: no
     // realtime server, no plugin and no background consumer below is started (closed list:
     // tests/unit/multi-org-fence-consumers.guard.test.ts).
-    if (await this.multiOrgFence.check()) {
+    if (await this.multiOrgFence.checkAtStartup()) {
       this.logger.error(`MULTI_ORG_LATCHED: the multi-organization latch is ${this.multiOrgFence.latchState()} and this process is not in strict mode; business endpoints answer 503 and no consumer is started`)
       // The BPMN runtime is the one consumer that starts outside this method: routes/workflow.ts initializes its engine
       // when the module loads (ENABLE_BPMN_RUNTIME; its timer poller needs ENABLE_BPMN_TIMER_POLLER). Stop it here; a
@@ -4656,6 +4668,8 @@ export class MetaSheetServer {
       this.installGlobalErrorHandler()
       await this.listenHttp()
       this.registerProcessSignals()
+      // Fenced because the latch could not be read: keep reading; the first successful read decides (onRecovered).
+      if (this.multiOrgFence.isProvisional()) this.multiOrgFence.start()
       return
     }
     // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.

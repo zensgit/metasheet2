@@ -13,8 +13,8 @@
  *   jobs: it would read and write without an organization predicate. Turning the environment switch off can stop the
  *   service; it can never reopen global reads (B.1 "闩"). The latch is read fail-closed: a database where the
  *   registry exists but the latch row (or the switch table) is missing counts as latched. A read that cannot reach the
- *   database at all is `unreachable`: such a process can read and write nothing, and its next successful read decides
- *   (multi-org-fence.ts re-reads every few seconds).
+ *   database at all is `unreachable`: at startup such a process is fenced as well (it cannot tell that the latch is
+ *   not down), and its first successful read decides (multi-org-fence.ts re-reads every few seconds).
  *
  * Tests reach strict mode only through `buildCompleteOverride`, which code passes to a router or server factory;
  * production entry points never pass it, and tests/unit/multi-org-mode.guard.test.ts pins that no other production
@@ -41,9 +41,12 @@ export function isMultiOrgStrict(env: NodeJS.ProcessEnv = process.env, options: 
  *   latched there.
  * - `absent` / `latched`: the row's mode.
  * - `unknown`: the registry exists but the row or the switch table is missing. Treated as latched (fail closed).
- * - `unreachable`: the read failed (no database). Not fenced by itself; the next successful read decides.
+ * - `unreachable`: the read failed although a database is configured. Fences a process that is starting (it cannot
+ *   tell the latch is not down); a running process keeps its state until a read succeeds.
+ * - `no_database`: the read failed and no database is configured at all (unit tests, an image started without one):
+ *   there is no data such a process could serve, so nothing to fence. Decided by the server's default reader.
  */
-export type MultiOrgLatch = 'not_installed' | 'absent' | 'latched' | 'unknown' | 'unreachable'
+export type MultiOrgLatch = 'not_installed' | 'absent' | 'latched' | 'unknown' | 'unreachable' | 'no_database'
 
 export type LatchQuery = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>
 
@@ -66,4 +69,13 @@ export async function readMultiOrgLatch(query: LatchQuery): Promise<MultiOrgLatc
 /** A process that is not strict is fenced once the latch is (or may be) down. */
 export function isFencedByLatch(latch: MultiOrgLatch, strict: boolean): boolean {
   return !strict && (latch === 'latched' || latch === 'unknown')
+}
+
+/**
+ * At startup a process that is not strict is fenced as well when it cannot read the latch (round 6 A2B-1b): it would
+ * otherwise start every consumer and serve every endpoint on a database whose latch may be down. Its first successful
+ * read decides (multi-org-fence.ts).
+ */
+export function isFencedAtStartup(latch: MultiOrgLatch, strict: boolean): boolean {
+  return isFencedByLatch(latch, strict) || (!strict && latch === 'unreachable')
 }
