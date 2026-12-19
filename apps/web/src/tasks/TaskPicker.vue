@@ -3,16 +3,17 @@
 
   Two modes:
   - `parent` (the task page): the parent candidates of the task (`getParentCandidates`), read once each
-    time the picker opens, never before; the term filters their titles here, ignoring case.
+    time the picker opens, never before; the term filters their titles here, ignoring case, and local
+    pages reveal 50 matches at a time.
   - `list-item` (the list page): the tasks the viewer created and the tasks assigned to them, in any
-    status (`listTasks`), searched by title 300ms after the last keystroke. An answer to an older term
-    is dropped, and both answers must be readable. Tasks in `excludeIds` are left out; a done task
-    carries a mark.
+    status (`listTasks`), searched by title 300ms after the last keystroke. The two streams continue
+    independently by cursor or legacy offset. An answer to an older term is dropped, and every answer
+    used together must be readable. Tasks in `excludeIds` are left out; a done task carries a mark.
 
-  A blank term shows the "type a title" hint and sends nothing. At most 50 rows show; when more match,
-  a hint asks for more of the title. A row shows the title (the id when the title is blank), and also
-  the id when another row on screen has the same title. `beforeRequest`, when given, is asked right
-  before every read, and nothing is sent when it says no. Confirm hands the parent the chosen task.
+  A blank term shows the "type a title" hint and sends nothing. Each page adds at most 50 rows. A row
+  shows the title (the id when the title is blank), and also the id when another loaded match has the
+  same title. `beforeRequest`, when given, is asked right before every read, and nothing is sent when
+  it says no. Confirm hands the parent the chosen task.
 
   Account switches, Escape, Tab, the overlay and focus work as in the people picker
   (TaskPeoplePicker.vue): the picker holds the identity it was opened under (`readDispatchIdentity`)
@@ -80,7 +81,20 @@
               </label>
             </li>
           </ul>
-          <p v-if="okView.hasMore" class="task-picker__hint" data-testid="task-picker-more">{{ t.taskPickerRefineSearch }}</p>
+          <p
+            v-if="loadMoreError"
+            class="task-picker__hint task-picker__hint--warn"
+            role="alert"
+            data-testid="task-picker-load-more-error"
+          >{{ loadMoreFailureText }}</p>
+          <button
+            v-if="okView.hasMore"
+            type="button"
+            class="task-picker__load-more"
+            data-testid="task-picker-load-more"
+            :disabled="loadingMore"
+            @click="onLoadMore"
+          >{{ loadingMore ? t.loading : t.loadMore }}</button>
         </template>
       </div>
       <div class="task-picker__footer">
@@ -104,7 +118,9 @@ import {
   listTasks,
   type ListTasksResult,
   type ParentCandidatesResult,
+  type TaskPage,
   type TaskStatus,
+  type TaskView,
 } from './tasksApi'
 import { TASK_SEARCH_DEBOUNCE_MS, TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from './tasksSearch'
 
@@ -133,7 +149,7 @@ const emit = defineEmits<{
   (e: 'close'): void
 }>()
 
-/** The most rows the picker shows at once. */
+/** The most rows each local or server continuation adds to the visible window. */
 const MAX_ROWS = 50
 
 interface PickerRow {
@@ -150,13 +166,22 @@ interface ListedRow {
 }
 
 type FailureReason = 'forbidden' | 'org_missing' | 'error'
+type ListView = Extract<TaskView, 'created' | 'assigned'>
+type ListOk = Extract<ListTasksResult, { kind: 'ok' }>
+
+interface ListStream {
+  /** Raw rows consumed in this stream, including duplicates and excluded rows. */
+  offset: number
+  /** Every cursor this stream has returned, used to stop A-B-A and shorter cycles. */
+  cursors: readonly string[]
+  nextPage?: TaskPage
+}
 
 type Loaded =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'failed'; reason: FailureReason }
-  /** `cut`: an answer stopped short of its total. */
-  | { kind: 'ok'; rows: PickerRow[]; cut: boolean }
+  | { kind: 'ok'; rows: PickerRow[]; streams?: Record<ListView, ListStream> }
 
 type PickerView =
   | { kind: 'idle' }
@@ -176,6 +201,9 @@ const term = ref('')
 // Parent mode: the candidates of this opening. List-item mode: the answer to the last term searched.
 const loaded = shallowRef<Loaded>({ kind: 'idle' })
 const chosenId = ref<string | null>(null)
+const visibleCount = ref(MAX_ROWS)
+const loadingMore = ref(false)
+const loadMoreError = ref<FailureReason | null>(null)
 let timer: ReturnType<typeof setTimeout> | null = null
 let candidatesGeneration = 0
 let searchGeneration = 0
@@ -200,6 +228,9 @@ function reset(): void {
   term.value = ''
   loaded.value = { kind: 'idle' }
   chosenId.value = null
+  visibleCount.value = MAX_ROWS
+  loadingMore.value = false
+  loadMoreError.value = null
   identity = readDispatchIdentity()
 }
 
@@ -229,7 +260,7 @@ async function loadCandidates(): Promise<void> {
   // An answer that lands under another identity than the one it was asked under is not shown.
   if (identityChanged()) return
   if (result && result.kind === 'ok') {
-    loaded.value = { kind: 'ok', rows: result.items.map((item) => ({ id: item.id, title: item.title })), cut: false }
+    loaded.value = { kind: 'ok', rows: result.items.map((item) => ({ id: item.id, title: item.title })) }
     return
   }
   loaded.value = { kind: 'failed', reason: result && result.kind === 'forbidden' ? 'forbidden' : 'error' }
@@ -250,26 +281,57 @@ function failureOf(result: ListTasksResult | undefined): FailureReason {
   return 'error'
 }
 
-/** List-item mode: the tasks the viewer created and those assigned to them whose title holds
- *  `query`, both views at once; an answer that cannot be read, or one malformed row, fails the search. */
+const LIST_VIEWS = ['created', 'assigned'] as const
+
+function mergedRows(current: readonly PickerRow[], items: readonly ListedRow[]): PickerRow[] {
+  const rows = new Map(current.map((row) => [row.id, row]))
+  for (const item of items) {
+    if (!rows.has(item.id)) rows.set(item.id, { id: item.id, title: item.title, status: item.status })
+  }
+  return [...rows.values()]
+}
+
+function nextStream(answer: ListOk, previous?: ListStream): ListStream {
+  const offset = (previous?.offset ?? 0) + answer.items.length
+  const cursors = previous?.cursors ?? []
+  if (answer.items.length === 0 || answer.nextCursor === null) return { offset, cursors }
+  if (typeof answer.nextCursor === 'string') {
+    if (cursors.includes(answer.nextCursor)) return { offset, cursors }
+    return { offset, cursors: [...cursors, answer.nextCursor], nextPage: { cursor: answer.nextCursor } }
+  }
+  if (answer.total !== undefined && offset < answer.total) return { offset, cursors, nextPage: { offset } }
+  return { offset, cursors }
+}
+
+function deniedFailure(answer: ListTasksResult | undefined): FailureReason | null {
+  if (!answer || answer.kind === 'ok') return null
+  // A degraded task read cannot confirm the previous page is still visible.
+  if (answer.kind === 'org_missing') return 'org_missing'
+  if (answer.kind === 'predicate_error') return 'error'
+  if (answer.kind === 'forbidden') return 'forbidden'
+  if (answer.kind === 'not_found') return 'error'
+  if (answer.kind === 'error' && (answer.status === 401 || answer.status === 403)) return 'forbidden'
+  if (answer.kind === 'error' && answer.status === 404) return 'error'
+  return null
+}
+
+/** List-item mode: both views must be readable before any rows from a page are kept. */
 async function runSearch(query: string): Promise<void> {
   if (props.beforeRequest && !props.beforeRequest()) return
   if (identityChanged()) return
   const mine = searchGeneration
   loaded.value = { kind: 'loading' }
+  loadingMore.value = false
+  loadMoreError.value = null
   let answers: Array<ListTasksResult | undefined>
   try {
-    answers = await Promise.all([
-      listTasks('created', undefined, 'all', query),
-      listTasks('assigned', undefined, 'all', query),
-    ])
+    answers = await Promise.all(LIST_VIEWS.map((view) => listTasks(view, undefined, 'all', query)))
   } catch {
     answers = [undefined, undefined]
   }
   if (mine !== searchGeneration) return
-  // An answer that lands under another identity than the one it was asked under is not shown.
   if (identityChanged()) return
-  const okAnswers: Array<Extract<ListTasksResult, { kind: 'ok' }>> = []
+  const okAnswers: ListOk[] = []
   for (const answer of answers) {
     if (!answer || answer.kind !== 'ok') {
       loaded.value = { kind: 'failed', reason: failureOf(answer) }
@@ -282,16 +344,88 @@ async function runSearch(query: string): Promise<void> {
     loaded.value = { kind: 'failed', reason: 'error' }
     return
   }
-  const excluded = new Set(props.excludeIds ?? [])
-  const seen = new Set<string>()
-  const rows: PickerRow[] = []
-  for (const item of items as ListedRow[]) {
-    if (excluded.has(item.id) || seen.has(item.id)) continue
-    seen.add(item.id)
-    rows.push({ id: item.id, title: item.title, status: item.status })
+  loaded.value = {
+    kind: 'ok',
+    rows: mergedRows([], items),
+    streams: {
+      created: nextStream(okAnswers[0]),
+      assigned: nextStream(okAnswers[1]),
+    },
   }
-  const cut = okAnswers.some((answer) => answer.total !== undefined && answer.total > answer.items.length)
-  loaded.value = { kind: 'ok', rows, cut }
+}
+
+async function loadMoreList(views: readonly ListView[]): Promise<void> {
+  if (props.beforeRequest && !props.beforeRequest()) return
+  if (identityChanged()) return
+  const current = loaded.value
+  if (current.kind !== 'ok' || !current.streams) return
+  const mine = searchGeneration
+  const query = taskSearchTerm(term.value)
+  loadingMore.value = true
+  loadMoreError.value = null
+  const denied: FailureReason[] = []
+  const answers = await Promise.all(views.map(async (view): Promise<ListTasksResult | undefined> => {
+    let answer: ListTasksResult
+    try {
+      answer = await listTasks(view, current.streams![view].nextPage, 'all', query)
+    } catch {
+      return undefined
+    }
+    // Revoke the choice immediately, even while the other stream is still pending.
+    const reason = deniedFailure(answer)
+    if (reason !== null && mine === searchGeneration && !identityChanged()) {
+      denied.push(reason)
+      chosenId.value = null
+      loaded.value = {
+        kind: 'failed',
+        reason: denied.includes('forbidden') ? 'forbidden' : denied.includes('org_missing') ? 'org_missing' : 'error',
+      }
+    }
+    return answer
+  }))
+  if (mine !== searchGeneration) return
+  if (identityChanged()) return
+  const latest = loaded.value
+  if (latest.kind !== 'ok' || !latest.streams) return
+  const okAnswers: ListOk[] = []
+  for (const answer of answers) {
+    if (!answer || answer.kind !== 'ok') {
+      loadMoreError.value = failureOf(answer)
+      return
+    }
+    okAnswers.push(answer)
+  }
+  const items: unknown[] = okAnswers.flatMap((answer) => answer.items)
+  if (!items.every(isListedRow)) {
+    loadMoreError.value = 'error'
+    return
+  }
+  const streams = { ...latest.streams }
+  views.forEach((view, index) => {
+    streams[view] = nextStream(okAnswers[index], latest.streams![view])
+  })
+  loaded.value = { ...latest, rows: mergedRows(latest.rows, items), streams }
+}
+
+function onLoadMore(event: MouseEvent): void {
+  if (identityChanged()) return
+  const state = loaded.value
+  if (state.kind !== 'ok' || loadingMore.value) return
+  loadMoreError.value = null
+  const buffered = matchingLoadedRows.value.length > visibleCount.value
+  if (buffered) visibleCount.value += MAX_ROWS
+  // Keep focus on a reusable button, or move it before the button disappears or is disabled.
+  if (event.currentTarget === document.activeElement && (!buffered || !okView.value?.hasMore)) {
+    panelRef.value?.focus({ preventScroll: true })
+  }
+  if (buffered || props.mode !== 'list-item' || !state.streams) return
+  const views = LIST_VIEWS.filter((view) => state.streams![view].nextPage !== undefined)
+  if (views.length === 0) return
+  visibleCount.value = Math.min(visibleCount.value, matchingLoadedRows.value.length) + MAX_ROWS
+  const mine = searchGeneration
+  void loadMoreList(views).finally(() => {
+    if (mine === searchGeneration) loadingMore.value = false
+  })
 }
 
 watch(() => props.visible, (open, wasOpen) => {
@@ -304,6 +438,11 @@ watch(() => props.visible, (open, wasOpen) => {
   }
   if (open && props.mode === 'parent') void loadCandidates()
 }, { immediate: true })
+
+watch(() => [props.mode, props.taskId] as const, () => {
+  reset()
+  if (props.visible && props.mode === 'parent') void loadCandidates()
+})
 
 const stopSessionSwitch = onAuthSessionSwitch(() => { identityChanged() })
 const onStorage = () => { identityChanged() }
@@ -318,13 +457,40 @@ onBeforeUnmount(() => {
   if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
 })
 
+function matchingRows(state: Extract<Loaded, { kind: 'ok' }>): PickerRow[] {
+  const excluded = new Set(props.excludeIds ?? [])
+  return state.rows.filter((row) => !excluded.has(row.id)
+    && (props.mode !== 'parent' || titleHoldsTaskSearch(row.title, term.value)))
+}
+
+const matchingLoadedRows = computed<PickerRow[]>(() => {
+  const state = loaded.value
+  return state.kind === 'ok' ? matchingRows(state) : []
+})
+
+const duplicateTitles = computed<ReadonlySet<string>>(() => {
+  const titles = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const row of matchingLoadedRows.value) {
+    if (titles.has(row.title)) duplicates.add(row.title)
+    else titles.add(row.title)
+  }
+  return duplicates
+})
+
 const view = computed<PickerView>(() => {
   const state = loaded.value
   if (state.kind === 'failed') return state
   if (props.mode === 'parent' && taskSearchTerm(term.value) === '') return { kind: 'idle' }
   if (state.kind !== 'ok') return state
-  const matching = props.mode === 'parent' ? state.rows.filter((row) => titleHoldsTaskSearch(row.title, term.value)) : state.rows
-  return { kind: 'ok', rows: matching.slice(0, MAX_ROWS), hasMore: state.cut || matching.length > MAX_ROWS }
+  const matching = matchingLoadedRows.value
+  const serverHasMore = props.mode === 'list-item' && state.streams !== undefined
+    && LIST_VIEWS.some((view) => state.streams![view].nextPage !== undefined)
+  return {
+    kind: 'ok',
+    rows: matching.slice(0, visibleCount.value),
+    hasMore: matching.length > visibleCount.value || serverHasMore,
+  }
 })
 
 const okView = computed(() => (view.value.kind === 'ok' ? view.value : null))
@@ -338,20 +504,22 @@ function rowLabel(row: PickerRow): string {
   return isBlankTitle(row) ? row.id : row.title
 }
 
-/** Whether the id shows under the title: when another row on screen has the same title. */
+/** Whether another loaded match shares the title, including a match on a later local page. */
 function showsId(row: PickerRow): boolean {
-  if (isBlankTitle(row)) return false
-  const current = okView.value
-  return current !== null && current.rows.some((other) => other.id !== row.id && other.title === row.title)
+  return !isBlankTitle(row) && duplicateTitles.value.has(row.title)
+}
+
+function failureCopy(reason: FailureReason): string {
+  if (reason === 'forbidden') return t.value.actionForbidden
+  if (reason === 'org_missing') return t.value.orgMissing
+  return t.value.taskPickerLoadFailed
 }
 
 const failureText = computed(() => {
   const current = view.value
-  if (current.kind !== 'failed') return ''
-  if (current.reason === 'forbidden') return t.value.actionForbidden
-  if (current.reason === 'org_missing') return t.value.orgMissing
-  return t.value.taskPickerLoadFailed
+  return current.kind === 'failed' ? failureCopy(current.reason) : ''
 })
+const loadMoreFailureText = computed(() => loadMoreError.value === null ? '' : failureCopy(loadMoreError.value))
 
 // One keydown listener for the whole panel, never one on the search box as well. Vue stamps an event
 // at the first of its listeners the event reaches, and skips any later one attached in that same
@@ -405,14 +573,16 @@ function returnFocus(): void {
 }
 
 function onInput(event: Event): void {
+  visibleCount.value = MAX_ROWS
+  chosenId.value = null
+  loadingMore.value = false
+  loadMoreError.value = null
   if (props.mode !== 'list-item') return
   clearTimer()
   const query = taskSearchTerm((event.target as HTMLInputElement).value)
   searchGeneration += 1
-  if (query === '') {
-    loaded.value = { kind: 'idle' }
-    return
-  }
+  loaded.value = { kind: 'idle' }
+  if (query === '') return
   timer = setTimeout(() => {
     timer = null
     void runSearch(query)
@@ -450,5 +620,6 @@ function onConfirm(): void {
 .task-picker__tag { font-size: 12px; color: #67c23a; white-space: nowrap; }
 .task-picker__hint { margin: 8px 0; font-size: 13px; color: #909399; }
 .task-picker__hint--warn { color: #e6a23c; }
+.task-picker__load-more { display: block; margin: 8px auto; }
 .task-picker__footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 </style>

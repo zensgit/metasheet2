@@ -15,8 +15,14 @@ export const AUTHORIZATION_OPERATION_FENCE_TABLES = Object.freeze([
 /** Exact profiles measured with the delegation activation migration applied. */
 // UTF-8 C with the verified Windows checkout function body bytes.
 export const AUTHORIZATION_OPERATION_SCHEMA_PROFILE = 'eb063ac64c15cc8072093aa37ae546509eebdd3d0d8ee46233096869ab19e0fe'
+// PG 17.12, Windows Chinese (Simplified)_China.936, UTF8. Measured on a clean
+// 537-migration database with a non-superuser database and public schema owner.
+// Keep the original owner_trusted=false bits for the 224 extension functions.
+const PG17_WINDOWS_EXTENSION_BASE = '5d42135220f7f6e1ff7b3db8a634a39da111321b0804de03727086da6740d5aa'
+const PG17_WINDOWS_EXTENSION_MEMBERS = 'fbf1553f105f1f76b45594c8da262eb6c149a9370cb0b0ac0318de9af9438756'
 const SUPPORTED_SCHEMA_PROFILES = new Set([
   AUTHORIZATION_OPERATION_SCHEMA_PROFILE,
+  PG17_WINDOWS_EXTENSION_BASE,
   // PostgreSQL 14, UTF-8 C with LF bodies and trusted public schema CREATE grants.
   '19ef5b595d055ebd269bf58a4b8cd4312d95d022f4a2dcb9285c55d82346607d',
   // PostgreSQL 15, UTF-8 C with LF bodies.
@@ -325,6 +331,26 @@ export function authorizationOperationD21AdditionDigest(rows: CatalogRow[][], ve
   return d21Addition(rows, versionTable)
 }
 
+// PostgreSQL installs trusted extensions for a non-superuser with functions owned
+// by the bootstrap superuser (OID 10). The base profile pins all function bodies
+// and owner flags. Separately attest the exact extension membership and versions
+// (btree_gist 1.7 and pgcrypto 1.3), not just the count or the owner's privileges.
+const PG17_WINDOWS_EXTENSION_QUERY = `
+  SELECT p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments,
+           e.extname, e.extversion
+      FROM pg_catalog.pg_proc p
+      JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+      JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database()
+      JOIN pg_catalog.pg_roles r ON r.oid=p.proowner
+      JOIN pg_catalog.pg_depend dep ON dep.classid='pg_catalog.pg_proc'::regclass
+        AND dep.objid=p.oid AND dep.objsubid=0 AND dep.deptype='e'
+        AND dep.refclassid='pg_catalog.pg_extension'::regclass AND dep.refobjsubid=0
+      JOIN pg_catalog.pg_extension e ON e.oid=dep.refobjid AND e.extnamespace=n.oid
+     WHERE n.nspname='public' AND p.prokind='f' AND p.proowner=10 AND r.rolsuper
+       AND p.proowner<>d.datdba AND p.proowner<>n.nspowner AND e.extowner=d.datdba
+       AND pg_catalog.current_setting('server_encoding')='UTF8'
+     ORDER BY p.proname, arguments, e.extname`
+
 /** Compute only structural metadata. Never reads customer rows or emits SQL values. */
 export async function inspectAuthorizationOperationSchema(query: AuthorizationInputQueryable['query']): Promise<{ digest: string; tableCount: number; ordinary: boolean; baseDigest?: string; d21Ready: boolean }> {
   const version = await query(`SELECT pg_catalog.current_setting('server_version_num')::int / 10000 AS version, pg_catalog.current_schema() AS schema, d.datcollate,d.datctype,
@@ -340,17 +366,19 @@ export async function inspectAuthorizationOperationSchema(query: AuthorizationIn
     if (statement.includes('$1')) versionTable.push((await query(statement, [[...AUTHORIZATION_OPERATION_D21_PROFILE_TABLES]])).rows)
   }
   const tables = rows[0] as Array<Record<string, unknown>>
-  const ordinary = tables.length === TABLES.length && tables.every(row => row.relkind === 'r' && row.relpersistence === 'p' && row.relispartition === false && row.relhassubclass === false && row.relrowsecurity === false && row.relforcerowsecurity === false && row.owner_trusted === true)
+  const ordinaryTables = tables.length === TABLES.length && tables.every(row => row.relkind === 'r' && row.relpersistence === 'p' && row.relispartition === false && row.relhassubclass === false && row.relrowsecurity === false && row.relforcerowsecurity === false && row.owner_trusted === true)
     && version.rows[0]?.schema_create_trusted === true
-    && (rows[7] as Array<Record<string, unknown>>).every(row => row.owner_trusted === true)
   const database = version.rows[0] ?? null
   const digest = schemaDigest({ database, rows })
-  const baseDigest = ordinary && !SUPPORTED_SCHEMA_PROFILES.has(digest) ? readBaseProfile(database, rows) : undefined
+  const baseDigest = ordinaryTables && !SUPPORTED_SCHEMA_PROFILES.has(digest) ? readBaseProfile(database, rows) : undefined
+  const ordinary = ordinaryTables && (rows[7].every(row => row.owner_trusted === true)
+    || (baseDigest === PG17_WINDOWS_EXTENSION_BASE
+      && schemaDigest((await query(PG17_WINDOWS_EXTENSION_QUERY)).rows) === PG17_WINDOWS_EXTENSION_MEMBERS))
   // This code bumps D21's version rows in every authorization write, so the D21 addition (its rows on
   // the fenced tables and the version table's profile) must match on every path, including a
   // database that matches one of the exact pre-B2 profiles above (which has no D21 at all).
   const d21Ready = d21Addition(rows, versionTable) === D21_CATALOG_ADDITIONS
-  return { digest, tableCount: tables.length, ordinary, baseDigest, d21Ready }
+  return { digest, tableCount: tables.length, ordinary, baseDigest: ordinary ? baseDigest : undefined, d21Ready }
 }
 
 /** `d21Ready` is required and only a literal `true` passes: an omitted or non-boolean value refuses. */

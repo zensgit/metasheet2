@@ -22,6 +22,7 @@ import {
   listTaskListItems,
   reopenTask,
 } from '../src/tasks/tasksApi'
+import { listTaskActivity } from '../src/tasks/taskActivityApi'
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -39,7 +40,75 @@ beforeEach(() => {
   h.apiFetch.mockReset()
 })
 
+describe('listTaskActivity', () => {
+  it('binds the request to the current account before a delayed denial can expire a new login', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-reader')
+      h.apiFetch.mockResolvedValue(jsonResponse(401, null))
+      await listTaskActivity('tsk_1', { limit: 20 })
+      const guard = lastCall()[1]?.assertSession as () => void
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-reader')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  const event = { eventType: 'created', occurredAt: '2026-12-18T00:00:00.123456Z', actorName: '备料员' }
+
+  it('requests a cursor page and keeps only the safe event projection', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, {
+      items: [{ ...event, id: 'tev_1', actorId: 'usr_1', payload: { secret: true } }], nextCursor: null,
+    }))
+    await expect(listTaskActivity('tsk 1', { limit: 20, cursor: 'cursor / 1' })).resolves.toEqual({
+      kind: 'ok', items: [event], nextCursor: null,
+    })
+    expect(lastCall()[0]).toBe('/api/tasks/tsk%201/events?limit=20&cursor=cursor%20%2F%201')
+  })
+
+  it.each([401, 403, 404])('classifies %i as denial', async (status) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(status, null))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'denied' })
+  })
+
+  it.each([
+    { items: [{ ...event, eventType: 'unsafe_custom_event' }], nextCursor: null },
+    { items: [event] },
+    { items: event, nextCursor: null },
+    { items: [], nextCursor: '' },
+  ])('rejects a malformed success body %#', async (body) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, body))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('classifies transport and server failures as retryable errors', async () => {
+    h.apiFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'error', status: 0 })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(500, null))
+    await expect(listTaskActivity('tsk_1', { limit: 20 })).resolves.toEqual({ kind: 'error', status: 500 })
+  })
+})
+
 describe('listTasks', () => {
+  it('binds the request to the current account before a delayed denial can expire a new login', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-reader')
+      h.apiFetch.mockResolvedValue(jsonResponse(401, null))
+      await listTasks('created', { cursor: 'next' }, undefined, 'query')
+      const guard = lastCall()[1]?.assertSession as () => void
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-reader')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('requests the given view and resolves ok with items', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [{ id: 't1', title: 'x', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }] }))
     const result = await listTasks('assigned')
