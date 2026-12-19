@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express'
-import { requireDirectoryActingOrg } from '../org/directory-acting-org'
+import { directoryActingOrgOf, requireDirectoryActingOrg } from '../org/directory-acting-org'
 import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
@@ -442,6 +442,8 @@ export function adminDirectoryRoutingPolicyRouter(options: MultiOrgModeOptions =
     try {
       const orgId = resolveOrgId(req, res, options)
       if (orgId === null) return
+      const acting = directoryActingOrgOf(req, options)
+      const strictOrg = acting.ok && acting.strict ? acting.orgId : null
       const integration = await loadOrgIntegration(orgId, candidate)
       if (!integration) {
         jsonError(res, 404, 'ROUTING_POLICY_INTEGRATION_NOT_FOUND', 'Candidate integration not found in this organization')
@@ -502,13 +504,17 @@ export function adminDirectoryRoutingPolicyRouter(options: MultiOrgModeOptions =
         // refused for the missing policy, the row says so (`blocked`, `before: null`) instead of
         // showing a legacy pick that production would not make. Only that one reason is caught;
         // any other failure of either leg fails the preview as before.
+        // MO-A2b round 6 (A2B-3a): in strict mode both legs resolve inside the acting organization — a person who is a
+        // member of two organizations otherwise shows the other organization's department and title in `before`.
+        // Compatibility mode resolves as today (no organization anchor).
         let before: Relations | null = null
         try {
-          before = await resolveApprovalRequesterOrgRelations(userId, query)
+          before = await resolveApprovalRequesterOrgRelations(userId, query, strictOrg ? { orgId: strictOrg } : {})
         } catch (error) {
           if (!(error instanceof ApprovalRoutingPolicyError) || error.reason !== 'policy_required') throw error
         }
         const after = await resolveApprovalRequesterOrgRelations(userId, query, {
+          ...(strictOrg ? { orgId: strictOrg } : {}),
           overrideCanonicalIntegrationId: candidate,
         })
         const a = pick(after)

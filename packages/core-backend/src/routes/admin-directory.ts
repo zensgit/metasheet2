@@ -83,7 +83,10 @@ import {
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { query, transaction } from '../db/pg'
 import { listDirectorySourcesSnapshot, readReadinessSnapshot } from '../org/readiness'
-import { integrationInActingOrg, requireDirectoryActingOrg } from '../org/directory-acting-org'
+import {
+  actingOrgPreferredDingTalkIntegration, integrationInActingOrg, ownedByActingOrg, requireDirectoryActingOrg, userInActingOrg,
+  type DirectoryNotFound, type DirectoryOwnedResource,
+} from '../org/directory-acting-org'
 import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import {
   USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE,
@@ -464,6 +467,31 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     return integrationInActingOrg(req, res, String(req.params.integrationId), (sql, params) => query(sql, params), options)
   }
 
+  // MO-A2b round 6 (A2B-2): every other id a route takes — an account, an alert, a deprovision event, an integration id
+  // in the query or the body — must, in strict mode, name a row of the acting organization; another organization's is
+  // answered with the route's own not-found. Compatibility mode reads nothing more than before.
+  const INTEGRATION_NOT_FOUND: DirectoryNotFound = { code: 'DIRECTORY_INTEGRATION_NOT_FOUND', message: 'Directory integration not found' }
+  const accountNotFound = (code: string): DirectoryNotFound => ({ code, message: 'Directory account not found' })
+  function owned(req: Request, res: Response, kind: DirectoryOwnedResource, ids: string | readonly string[], notFound: DirectoryNotFound): Promise<boolean> {
+    return ownedByActingOrg(req, res, kind, ids, (sql, params) => query(sql, params), notFound, options)
+  }
+
+  // The work-notification routes may name no integration and then use "the preferred one". Strict mode: a named one must
+  // be the acting organization's, and none named means the acting organization's preferred one (404 when it has none).
+  // Compatibility mode passes the request's own value through untouched. Null when it answered.
+  async function workNotificationIntegration(req: Request, res: Response, named: unknown, preferWhenNone: boolean): Promise<{ id: unknown } | null> {
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return null
+    if (!acting.strict) return { id: named }
+    const id = typeof named === 'string' ? named.trim() : ''
+    if (id) return await owned(req, res, 'integration', id, INTEGRATION_NOT_FOUND) ? { id } : null
+    if (!preferWhenNone) return { id: named }
+    const preferred = await actingOrgPreferredDingTalkIntegration(acting.orgId, (sql, params) => query(sql, params))
+    if (preferred) return { id: preferred }
+    jsonError(res, 404, INTEGRATION_NOT_FOUND.code, INTEGRATION_NOT_FOUND.message)
+    return null
+  }
+
   async function handleDirectoryWebLogin(req: Request, res: Response, method: 'get' | 'put'): Promise<void> {
     const actor = await ensurePlatformAdmin(req, res)
     if (!actor || !await validateIntegrationParam(req, res)) return
@@ -500,8 +528,11 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
       return
     }
 
+    const scoped = await workNotificationIntegration(req, res, typeof req.query.integrationId === 'string' ? req.query.integrationId : undefined, true)
+    if (!scoped) return
+
     try {
-      const integrationId = typeof req.query.integrationId === 'string' ? req.query.integrationId : undefined
+      const integrationId = scoped.id as string | undefined
       const status = await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId)
       jsonOk(res, { status })
     } catch (error) {
@@ -517,8 +548,12 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
 
+    const scoped = await workNotificationIntegration(req, res, (req.body as Record<string, unknown> | undefined)?.integrationId, true)
+    if (!scoped) return
+
     try {
-      const result = await testDingTalkWorkNotificationAgentId(req.body as never)
+      const body = scoped.id === (req.body as Record<string, unknown> | undefined)?.integrationId ? req.body : { ...req.body, integrationId: scoped.id }
+      const result = await testDingTalkWorkNotificationAgentId(body as never)
       jsonOk(res, { result })
     } catch (error) {
       // #4046 send-tier: network error/timeout/5xx/malformed-2xx on the actual send carries the
@@ -547,6 +582,9 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
   router.put('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+
+    const scoped = await workNotificationIntegration(req, res, (req.body as Record<string, unknown> | undefined)?.integrationId, false)
+    if (!scoped) return
 
     try {
       const result = await saveDingTalkWorkNotificationAgentId(req.body as never)
@@ -609,6 +647,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
       jsonError(res, 400, ID_PARAM_INVALID.integrationId.code, ID_PARAM_INVALID.integrationId.message)
       return
     }
+    if (!await owned(req, res, 'integration', integrationId, INTEGRATION_NOT_FOUND)) return
 
     try {
       const result = await verifyDingTalkWorkNotificationIntegration({
@@ -924,6 +963,11 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
   router.post('/integrations/test', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    // Testing the stored credentials of a named integration reads them: strict mode only the acting organization's.
+    const testedIntegrationId = (req.body as Record<string, unknown> | undefined)?.integrationId
+    if (typeof testedIntegrationId === 'string' && testedIntegrationId.trim()
+      && !await owned(req, res, 'integration', testedIntegrationId.trim(), INTEGRATION_NOT_FOUND)) return
+    if (!requireDirectoryActingOrg(req, res, options)) return
 
     try {
       const result = await testDirectoryIntegration(req.body as Record<string, unknown> as never)
@@ -1312,6 +1356,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_ACCOUNT_NOT_FOUND'))) return
 
     try {
       const account = await getDirectoryAccountSummary(req.params.accountId)
@@ -1329,6 +1374,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, { code: 'DIRECTORY_REVIEW_ITEM_NOT_FOUND', message: 'Directory review item not found' })) return
 
     try {
       const item = await getDirectoryReviewItem(req.params.accountId)
@@ -1346,6 +1392,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_BIND_FAILED'))) return
 
     try {
       const localUserRef = typeof req.body?.localUserRef === 'string' ? req.body.localUserRef : ''
@@ -1389,6 +1436,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_ADMISSION_FAILED'))) return
 
     try {
       const username = typeof req.body?.username === 'string' && req.body.username.trim().length > 0
@@ -1495,6 +1543,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
           localUserRef: typeof entry.localUserRef === 'string' ? entry.localUserRef : '',
           enableDingTalkGrant: typeof entry.enableDingTalkGrant === 'boolean' ? entry.enableDingTalkGrant : true,
         }))
+      if (!await owned(req, res, 'account', bindings.map(binding => binding.accountId), accountNotFound('DIRECTORY_BATCH_BIND_FAILED'))) return
 
       const outcome = await batchBindDirectoryAccounts(bindings, { adminUserId })
       // DT-HARDEN-04: audit every COMMITTED item, even when a later item failed. The
@@ -1547,6 +1596,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     try {
       const rawAccountIds = Array.isArray(req.body?.accountIds) ? req.body.accountIds : []
       const accountIds = rawAccountIds.filter((value): value is string => typeof value === 'string')
+      if (!await owned(req, res, 'account', accountIds, accountNotFound('DIRECTORY_BATCH_ADMISSION_FAILED'))) return
       const enableDingTalkGrant = req.body?.enableDingTalkGrant === true
       const outcome = await batchAdmitDirectoryAccountUsers(accountIds, {
         adminUserId,
@@ -1646,6 +1696,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'accountId')) return
+    if (!await owned(req, res, 'account', req.params.accountId, accountNotFound('DIRECTORY_UNBIND_FAILED'))) return
 
     try {
       const disableDingTalkGrant = req.body?.disableDingTalkGrant === true
@@ -1686,6 +1737,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     try {
       const rawAccountIds = Array.isArray(req.body?.accountIds) ? req.body.accountIds : []
       const accountIds = rawAccountIds.filter((value): value is string => typeof value === 'string')
+      if (!await owned(req, res, 'account', accountIds, accountNotFound('DIRECTORY_BATCH_UNBIND_FAILED'))) return
       const disableDingTalkGrant = req.body?.disableDingTalkGrant === true
       const outcome = await batchUnbindDirectoryAccounts(accountIds, {
         adminUserId,
@@ -1736,6 +1788,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateIdParam(req, res, 'alertId')) return
+    if (!await owned(req, res, 'alert', req.params.alertId, { code: 'DIRECTORY_ALERT_NOT_FOUND', message: 'Directory alert not found' })) return
 
     try {
       const alert = await acknowledgeDirectorySyncAlert(req.params.alertId, adminUserId)
@@ -1883,8 +1936,14 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
       )
       return
     }
+    // Strict mode: a named integration must be the acting organization's; without one the list is the acting
+    // organization's events only.
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return
+    if (requestedIntegrationId && !await owned(req, res, 'integration', requestedIntegrationId, INTEGRATION_NOT_FOUND)) return
     try {
       const items = await listDeprovisionEvents({
+        ...(acting.strict ? { orgId: acting.orgId } : {}),
         integrationId: requestedIntegrationId,
         localUserId:
           typeof req.query.userId === 'string'
@@ -1928,6 +1987,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
       return
     }
     if (!validateDeprovisionEventId(req, res)) return
+    if (!await owned(req, res, 'deprovisionEvent', req.params.eventId, { code: 'EVENT_NOT_FOUND', message: 'Deprovision event not found' })) return
     try {
       const result = await restoreDeprovisionEvent({
         eventId: req.params.eventId,
@@ -1994,6 +2054,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     if (!validateDeprovisionEventId(req, res)) return
+    if (!await owned(req, res, 'deprovisionEvent', req.params.eventId, { code: 'EVENT_NOT_FOUND', message: 'Deprovision event not found' })) return
     try {
       const items = await listDeprovisionEffects(req.params.eventId)
       jsonOk(res, { items })
@@ -2017,6 +2078,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
       jsonError(res, 400, 'COMPENSATION_EVENT_ID_INVALID', 'eventId must be a UUID')
       return
     }
+    if (!await owned(req, res, 'deprovisionEvent', req.params.eventId, { code: 'EVENT_NOT_FOUND', message: 'Deprovision event not found' })) return
     try {
       const result = await compensateSupersededDenyGrant({
         eventId: req.params.eventId,
@@ -2104,6 +2166,9 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
         )
         return
       }
+      // Strict mode: the integration and the person are the acting organization's, or the same 404s as missing ones.
+      if (!await owned(req, res, 'integration', integrationId, { code: 'INTEGRATION_NOT_FOUND', message: 'Directory integration not found' })) return
+      if (!await userInActingOrg(req, res, req.params.userId, (sql, params) => query(sql, params), { code: 'USER_NOT_FOUND', message: 'User not found' }, options)) return
       const data = await previewDeprovisionForUser(req.params.userId, integrationId)
       jsonOk(res, data)
     } catch (error) {
