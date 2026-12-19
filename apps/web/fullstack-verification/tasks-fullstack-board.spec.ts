@@ -151,6 +151,16 @@ test.describe('task member', () => {
 
   test('a second member sees a shared list item and its removal', async ({ browser, page, baseURL }, info) => {
     const task = await createTask(info, 'Shared item')
+    const parent = await createTask(info, 'Unshared parent')
+    await page.goto(task.path)
+    await page.getByTestId('tasks-detail-pick-parent').click()
+    await page.getByTestId('task-picker-search').fill(parent.title)
+    await page.getByTestId('task-picker-row').filter({ hasText: parent.title }).getByTestId('task-picker-choice').check()
+    await page.getByTestId('task-picker-confirm').click()
+    const parentLink = page.getByTestId('tasks-detail-parent-link')
+    await expect(parentLink).toHaveText(parent.title)
+    await expect(parentLink).toHaveAttribute('href', parent.path)
+    await capture(page, info, 'parent-title')
     const name = titleFor(info, 'Shared list')
     const member = account('member_b')
     await page.goto('/tasks')
@@ -182,6 +192,15 @@ test.describe('task member', () => {
       await expect(link).toBeVisible()
       await expect(link).toHaveAttribute('href', task.path)
       await capture(reader, info, 'shared-item')
+      const [denied] = await Promise.all([
+        reader.waitForResponse(response => new URL(response.url()).pathname === '/api' + parent.path),
+        link.click(),
+      ])
+      expect(denied.status()).toBe(404)
+      await expect(reader.getByTestId('tasks-detail-parent-link')).toHaveText(parent.id)
+      await expect(reader.getByTestId('tasks-detail-parent')).not.toContainText(parent.title)
+      await reader.goBack()
+      await expect(link).toBeVisible()
       await item.getByTestId('tasks-list-detail-item-remove').click()
       await item.getByTestId('tasks-list-detail-item-remove-confirm-yes').click()
       await expect(page.getByTestId('tasks-list-detail-items-empty')).toBeVisible()
