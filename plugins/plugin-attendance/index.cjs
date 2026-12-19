@@ -68,6 +68,7 @@ const { registerAttendanceTimezoneTargetRoutes } = require('./lib/attendance-tim
 const { createAttendanceTimezoneReadContext } = require('./lib/attendance-timezone-read-context.cjs')
 const { withTimezoneExportColumns, formatAttendanceTimezoneExportLabel, formatAttendanceTimezoneSourceLabel } = require('./lib/attendance-timezone-export-columns.cjs')
 const { createAttendanceTimezoneRuntime } = require('./lib/attendance-timezone-runtime.cjs')
+const { assertFrozenRecordTimezones } = require('./lib/attendance-timezone-companion-store.cjs')
 const { authorizeAttendanceTimezoneManage } = require('./lib/attendance-timezone-manage-authority.cjs')
 const { createBusinessTripService, getBusinessTripServerInstant } = require('./lib/attendance-business-trip.cjs')
 const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./lib/attendance-timezone-policy-store.cjs')
@@ -8828,6 +8829,22 @@ async function prepareAttendanceTimezoneSourceChange(trx,input) {
   const guard = guardAttendanceTimezoneSourceFault
   const verify = await guard(() => attendanceTimezoneRuntime.prepareSourceChange(trx,input))
   return async () => guard(verify)
+}
+
+// Frozen timezone context for legacy writers: a day with a companion is computed and
+// stored in its frozen zone and rule (null for a day without one).
+async function readAttendanceFrozenWriteContext(trx,input) {
+  if (!attendanceTimezoneRuntime) {
+    throw new HttpError(503,'ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE','ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE')
+  }
+  return attendanceTimezoneRuntime.readFrozenWriteContext(trx,input)
+}
+
+async function readAttendanceFrozenWriteKeys(trx,input) {
+  if (!attendanceTimezoneRuntime) {
+    throw new HttpError(503,'ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE','ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE')
+  }
+  return attendanceTimezoneRuntime.readFrozenWriteKeys(trx,input)
 }
 
 async function assertAttendanceTimezoneManage(trx,{orgId,actorId}) {
@@ -21359,6 +21376,10 @@ async function upsertAttendanceRecord(options) {
       'attendance record is operator-retired',
     )
   }
+  // A frozen day keeps its zone: refuse a re-zoning write before any effect.
+  if (existing[0] && existing[0].timezone !== timezone) {
+    await assertFrozenRecordTimezones(client, HttpError, { orgId, writes: [{ recordId: existing[0].id, timezone }] })
+  }
 
   const values = computeAttendanceRecordUpsertValues({
     existingRow: existing[0] ?? null,
@@ -22473,13 +22494,27 @@ async function applyAttendanceResultEdit(trx, options) {
 
   // (4) Resolve the record's effective rule + timezone (drives §3.5a tier recompute + the edit window).
   // (5) Edit window (§3.3 / §9.1) — work_date within editWindowDays of org-tz today.
-  const { context, timezone } = await resolveAttendanceResultEditWindowContext(trx, {
+  const windowContext = await resolveAttendanceResultEditWindowContext(trx, {
     enforceSessionOrg: options.enforceSessionOrg,
     orgId,
     userId: record.user_id,
     workDate,
     editWindowDays,
   })
+  // A frozen day is recomputed and stored in its frozen zone and rule; the edit window
+  // above stays measured against today's context.
+  const frozenWrite = await readAttendanceFrozenWriteContext(trx, { orgId, userId: record.user_id, workDate })
+  const { context, timezone } = frozenWrite
+    ? {
+        context: {
+          ...windowContext.context,
+          rule: frozenWrite.rule,
+          isWorkingDay: frozenWrite.isWorkingDay,
+          holiday: frozenWrite.holiday,
+        },
+        timezone: frozenWrite.timezone,
+      }
+    : windowContext
 
   // W4C-3c: operator-retired parents are terminal for ordinary writers (including manual edit).
   if (String(record.visibility_state ?? '') === 'retired'
@@ -30247,6 +30282,11 @@ module.exports = {
 	            maxSpanDays: ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS,
 	          })
 	        }
+	        // Days with a frozen timezone context (a companion) are computed in that frame.
+	        // Inside the prefetch limits one key lookup selects them; otherwise each row reads its own.
+	        const frozenWriteKeys = shouldPrefetchWorkContext
+	          ? await readAttendanceFrozenWriteKeys(trx, { orgId, userIds: scopeUserIdList, from: scopeFromDate, to: scopeToDate })
+	          : null
 
 				            // Bulk-prefetch existing attendance_records to avoid per-row SELECT ... FOR UPDATE.
 				            const recordUpsertsBuffer = []
@@ -30276,6 +30316,13 @@ module.exports = {
 	            const workDateKey = normalizeDateOnly(row.work_date) ?? row.work_date
 	            existingMap.set(`${row.user_id}:${workDateKey}`, row)
 	          }
+	          // A frozen day keeps its zone: refuse the whole import before any plan or write.
+	          const zoneChanges = []
+	          for (const item of chunk) {
+	            const existingRow = existingMap.get(`${item.userId}:${normalizeDateOnly(item.workDate) ?? item.workDate}`)
+	            if (existingRow && existingRow.timezone !== item.timezone) zoneChanges.push({ recordId: existingRow.id, timezone: item.timezone })
+	          }
+	          await assertFrozenRecordTimezones(trx, HttpError, { orgId, writes: zoneChanges })
 
 	          if (prepareOnly) {
 	            const folded = foldAttendanceImportPreparedTargets({
@@ -30583,7 +30630,7 @@ module.exports = {
 	            }
 	          }
 
-	          const context = resolveWorkContextFromPrefetch({
+	          const resolvedContext = resolveWorkContextFromPrefetch({
 	            orgId,
 	            userId: rowUserId,
 	            workDate,
@@ -30597,6 +30644,14 @@ module.exports = {
 	            defaultRule: ruleOverride,
 	            enforceSessionOrg: attendanceSessionOrgEnforce,
 	          })
+	          // A frozen day keeps only its frozen zone; the import's rule set, today's working day and
+	          // holiday still apply. New objects: the shared rule is never changed in place.
+	          const frozenWrite = frozenWriteKeys === null || frozenWriteKeys.has(`${rowUserId}:${workDate}`)
+	            ? await readAttendanceFrozenWriteContext(trx, { orgId, userId: rowUserId, workDate })
+	            : null
+	          const context = frozenWrite
+	            ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenWrite.timezone } }
+	            : resolvedContext
 
 	          const mapped = applyFieldMappings(row.fields ?? {}, mapping)
 	          const valueFor = (key) => {
@@ -30635,9 +30690,14 @@ module.exports = {
 
 	          const shiftRange = resolveShiftTimeRange(shiftNameRaw)
 	          const baseRuleForMetrics = shiftRange ? { ...context.rule, ...shiftRange } : context.rule
-	          const ruleForMetrics = shiftRange
+	          const mergedRuleForMetrics = shiftRange
 	            ? baseRuleForMetrics
 	            : (shiftOverride ? { ...context.rule, ...shiftOverride } : baseRuleForMetrics)
+	          // The row's own shift times still apply; a frozen day keeps its zone for parsing,
+	          // attribution and metrics.
+	          const ruleForMetrics = frozenWrite
+	            ? { ...mergedRuleForMetrics, timezone: frozenWrite.timezone }
+	            : mergedRuleForMetrics
 
 	          // Capture raw source presence BEFORE parse/fallback so prepareOnly evidence
 	          // can distinguish absent keys from present-null / present-zero values.
@@ -35066,10 +35126,10 @@ module.exports = {
       })
       let target = normalizeMetadata(row.metadata).timezoneContextV1
       if (target === undefined) {
-        // Old pending requests do not carry a timezone token. An explicitly
-        // repaired record supplies authority without rewriting that request.
-        target = await attendanceTimezoneRuntime.readLegacyRepairRequestTarget(trx,{
-          orgId:identity.orgId,userId:String(row.user_id),workDate:row.work_date,
+        // Old pending requests do not carry a timezone token. A frozen day (a
+        // companion exists) supplies that authority without rewriting the request.
+        target = await attendanceTimezoneRuntime.readUntokenedRequestTarget(trx,{
+          orgId:identity.orgId,userId:String(row.user_id),workDate:row.work_date,action:rawInput.action,
         })
         if (!target) return
       }
@@ -40605,6 +40665,13 @@ module.exports = {
             async function readDecisionWorkContext() {
               const baseRule = frozenTarget?.rule ?? await loadDefaultRule(trx, orgId, 'request-decision', 'strict', attendanceSessionOrgEnforce)
               if (frozenTarget) return { rule: frozenTarget.rule, isWorkingDay: frozenTarget.isWorkingDay, holiday: null }
+              if (requestType === 'outdoor_punch') {
+                // A field-work approval never carries a request token; a frozen day keeps its frame.
+                const frozenWrite = await readAttendanceFrozenWriteContext(trx, {
+                  orgId, userId: String(requestRow.user_id), workDate: normalizeDateOnly(requestRow.work_date) ?? String(requestRow.work_date),
+                })
+                if (frozenWrite) return { rule: frozenWrite.rule, isWorkingDay: frozenWrite.isWorkingDay, holiday: frozenWrite.holiday }
+              }
               return resolveWorkContext({
                 db: trx, orgId, userId: requestRow.user_id, workDate: requestRow.work_date,
                 defaultRule: baseRule, enforceSessionOrg: attendanceSessionOrgEnforce,
