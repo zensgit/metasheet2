@@ -486,11 +486,29 @@ describe('AOI-12 gate placement in the approval service', () => {
       readVerbs(verbGuard.expression)
 
       // Comment stays open on the central route (real-DB A7); it is the only allowed verb not gated.
+      // Compared as sets: reordering either list is not a change.
       const NOT_GATED = ['comment']
-      expect(gated).toEqual(['approve', 'reject', 'revoke'])
-      expect(allowed).toEqual(['approve', 'reject', 'revoke', 'comment'])
-      expect([...gated].sort()).toEqual(allowed.filter((verb) => !NOT_GATED.includes(verb)).sort())
-      expect(allowed).toEqual(expect.arrayContaining(NOT_GATED))
+      const sorted = (verbs: string[]) => [...verbs].sort()
+      expect(sorted(gated)).toEqual(['approve', 'reject', 'revoke'])
+      expect(sorted(allowed)).toEqual(['approve', 'comment', 'reject', 'revoke'])
+      expect(sorted(gated)).toEqual(sorted(allowed.filter((verb) => !NOT_GATED.includes(verb))))
+
+      // The verb gate lets a verb through only when it is in that set: its allow condition is exactly
+      // the set lookup, so no verb outside the set (and outside this gate) reaches a cancel round.
+      const verbGate = tree.statements.find(
+        (statement): statement is ts.FunctionDeclaration =>
+          ts.isFunctionDeclaration(statement) && statement.name?.text === 'assertCancelRoundActionAllowed',
+      )
+      expect(verbGate).toBeDefined()
+      const verbGateBody = verbGate!.body!.statements
+      expect(verbGateBody).toHaveLength(2)
+      const allow = verbGateBody[0]
+      expect(ts.isIfStatement(allow) && allow.elseStatement === undefined && ts.isReturnStatement(allow.thenStatement)).toBe(true)
+      expect(textOf((allow as ts.IfStatement).expression, tree)).toBe('!isCancelRoundInstance(instance) || CANCEL_ROUND_ALLOWED_ACTIONS.has(action)')
+      const refusal = verbGateBody[1]
+      expect(ts.isThrowStatement(refusal) && textOf(refusal.expression, tree).startsWith('new CancelRoundOutletForbiddenError(')).toBe(true)
+      // The set is read there and nowhere else.
+      expect(stripComments(service).match(/\bCANCEL_ROUND_ALLOWED_ACTIONS\b/g)).toHaveLength(2)
     })
 
     it('refuses on the classification alone, with or without a request row, and never consults the lock resolver', () => {
@@ -897,6 +915,84 @@ describe('AOI-14 census: the plugin reaches the entry port at two bound decision
       expect(requestId.getStart(tree)).toBeLessThan(tripScope.getStart(tree))
       expect(tripScope.getStart(tree)).toBeLessThan(request.getStart(tree))
       expect(request.getStart(tree)).toBeLessThan(call.getStart(tree))
+    })
+
+    it(`the ${method} handler only reads its bound request and scope: no write to them and no hand-off of either`, () => {
+      // The rows above pin where the two objects come from; this pins that the handler leaves them as
+      // the loader and the resolver returned them. Every reference is a property read, the refusal
+      // check, or the declaration. A write to either object or to a property of it (assignment,
+      // compound assignment, update, delete, destructuring target), a method call on it, handing it to
+      // a call (Object.assign, Object.defineProperty or anything else), a spread, an alias or a return
+      // turns this red.
+      const calls = callsOf(method)
+      expect(calls).toHaveLength(1)
+      const handler = enclosingFunction(calls[0])
+      const MUTATORS = new Set([
+        'Object.assign',
+        'Object.defineProperty',
+        'Object.defineProperties',
+        'Object.setPrototypeOf',
+        'Reflect.set',
+        'Reflect.defineProperty',
+        'Reflect.deleteProperty',
+        'Reflect.setPrototypeOf',
+      ])
+      const isAssignment = (kind: ts.SyntaxKind) => kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment
+      const useOf = (node: ts.Identifier): string | null => {
+        const parent = node.parent
+        // Not a reference: a property name (`x.request`) or an object key (`{ request: ... }`).
+        if (ts.isPropertyAccessExpression(parent) && parent.name === node) return null
+        if (ts.isPropertyAssignment(parent) && parent.name === node) return null
+        if (ts.isVariableDeclaration(parent) && parent.name === node) return 'declaration'
+        if (ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken) return 'refusal check'
+        if (!((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node)) {
+          return `not a property read (${ts.SyntaxKind[parent.kind]})`
+        }
+        // The whole access chain rooted at the name: `request.a.b`.
+        let top: ts.Expression = parent
+        while ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent)) && top.parent.expression === top) {
+          top = top.parent
+        }
+        const outer = top.parent
+        if (ts.isBinaryExpression(outer) && outer.left === top && isAssignment(outer.operatorToken.kind)) return 'assignment target'
+        if ((ts.isPrefixUnaryExpression(outer) || ts.isPostfixUnaryExpression(outer))
+          && (outer.operator === ts.SyntaxKind.PlusPlusToken || outer.operator === ts.SyntaxKind.MinusMinusToken)) return 'update target'
+        if (ts.isDeleteExpression(outer)) return 'delete target'
+        if (ts.isForInStatement(outer) || ts.isForOfStatement(outer)) {
+          if (outer.initializer === top) return 'loop assignment target'
+        }
+        if (ts.isCallExpression(outer) && outer.expression === top) return 'method call'
+        if (ts.isCallExpression(outer) && MUTATORS.has(textOf(outer.expression, tree))) return `${textOf(outer.expression, tree)} argument`
+        // A destructuring assignment target: `({ x: request.a } = ...)`, `[request.a] = ...`.
+        let pattern: ts.Node = top
+        while (
+          ts.isArrayLiteralExpression(pattern.parent) || ts.isObjectLiteralExpression(pattern.parent)
+          || ts.isPropertyAssignment(pattern.parent) || ts.isShorthandPropertyAssignment(pattern.parent)
+          || ts.isSpreadElement(pattern.parent) || ts.isSpreadAssignment(pattern.parent)
+        ) {
+          pattern = pattern.parent
+        }
+        if (pattern !== top && ts.isBinaryExpression(pattern.parent) && pattern.parent.left === pattern && isAssignment(pattern.parent.operatorToken.kind)) {
+          return 'destructuring target'
+        }
+        return 'read'
+      }
+      const uses: string[] = []
+      const visit = (node: ts.Node): void => {
+        if (ts.isIdentifier(node) && (node.text === 'request' || node.text === 'tripScope')) {
+          const use = useOf(node)
+          if (use) uses.push(`${node.text}: ${use} at ${textOf(node.parent, tree).slice(0, 80)}`)
+        }
+        ts.forEachChild(node, visit)
+      }
+      visit(handler.body!)
+      const allowed = (use: string) => / (read|declaration|refusal check) at /.test(use)
+      expect(uses.filter((use) => !allowed(use))).toEqual([])
+      // Positive control: the walk sees the two declarations, the two refusal checks and the reads.
+      expect(uses.filter((use) => / declaration at /.test(use))).toHaveLength(2)
+      expect(uses.filter((use) => / refusal check at /.test(use))).toHaveLength(2)
+      expect(uses.some((use) => use.startsWith('request: read at request.documentInstanceId'))).toBe(true)
+      expect(uses.some((use) => use.startsWith('tripScope: read at tripScope.orgId'))).toBe(true)
     })
   }
 
