@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { Script } from 'node:vm'
 import * as ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ManualRollbackInput } from '../../scripts/verify-recovery-local-rollback.mts'
+import { ROLLBACK_MIN_TABLE_COUNT, ROLLBACK_OFF_RESPONSES } from '../../scripts/verify-recovery-local-rollback-contract'
 
 class Child extends EventEmitter {
   exitCode: number | null = null
@@ -58,6 +61,7 @@ function fixture(mode: 'starting' | 'rollback' | 'normal' = 'starting', connecte
   })
   const text = `${statements.map(statement => statement.getText(parsed)).join('\n')}\n;({
     stopLauncher, registerChild: typeof registerChild === 'undefined' ? undefined : registerChild,
+    probeFlagOff,
     parentSignal: typeof parentCancellation === 'undefined' ? undefined : parentCancellation.signal,
   })`
   const parent = new Parent(connected)
@@ -73,7 +77,8 @@ function fixture(mode: 'starting' | 'rollback' | 'normal' = 'starting', connecte
   const run = vi.fn(async () => result)
   class Pool { query = query; end = poolEnd }
   const context = {
-    process: parent, assert, setTimeout, clearTimeout, AbortController,
+    process: parent, assert, isDeepStrictEqual, setTimeout, clearTimeout, AbortController,
+    ROLLBACK_MIN_TABLE_COUNT, ROLLBACK_OFF_RESPONSES,
     backend: '/synthetic', launcher: '/synthetic/start', rollbackWitness: '/synthetic/rollback',
     dirname: () => '/synthetic/target', join: (...parts: string[]) => parts.join('/'),
     spawn, fork, writeFile, reserveLoopbackPort: async () => 1,
@@ -92,6 +97,7 @@ function fixture(mode: 'starting' | 'rollback' | 'normal' = 'starting', connecte
   const api = new Script(program.outputText).runInNewContext(context) as {
     stopLauncher: (child: Child, graceful: boolean) => Promise<void>
     registerChild?: (child: Child) => Child
+    probeFlagOff: (input: ManualRollbackInput, appConfig: string, targetRoot: string) => Promise<unknown>
     parentSignal?: AbortSignal
   }
   const secret = new Uint8Array(32).fill(7)
@@ -99,6 +105,54 @@ function fixture(mode: 'starting' | 'rollback' | 'normal' = 'starting', connecte
     custodyPath: '/synthetic/target/custody', recoverySecret: secret } }
   return { parent, child, secret, input, result, api, run, spawn, fork, poolEnd, poolClose, writeFile }
 }
+
+const offResponses = {
+  catalog: { status: 503, body: { ok: false, error: {
+    code: 'RECOVERY_ARCHIVE_CATALOG_DISABLED', message: 'Archive recovery is disabled.',
+  } } },
+  preview: { status: 503, body: { ok: false, error: {
+    code: 'RECOVERY_ARCHIVE_RUNTIME_UNAVAILABLE', message: 'Archive recovery runtime is unavailable.',
+  } } },
+}
+
+function runOffProbe(result: unknown, exitCode = 0) {
+  const { api, child } = fixture('rollback')
+  const probe = api.probeFlagOff({ databaseName: 'synthetic', identity: { sheetId: 'sheet', actorId: 'actor' },
+    password: 'synthetic', generationId: 'generation' }, '/synthetic/config', '/synthetic/target')
+  child.emit('message', { kind: 'flag-off-done', result })
+  child.exitCode = exitCode
+  child.emit('exit', exitCode, null)
+  return probe
+}
+
+describe('local manual target flag-OFF receipt', () => {
+  it.each([
+    ['missing responses', { tableCount: 10 }],
+    ['successful HTTP responses', { responses: {
+      catalog: { ...offResponses.catalog, status: 200 }, preview: { ...offResponses.preview, status: 200 },
+    }, tableCount: 10 }],
+    ['wrong preview body', { responses: { ...offResponses, preview: offResponses.catalog }, tableCount: 10 }],
+    ['extra response data', { responses: {
+      ...offResponses, preview: { ...offResponses.preview, body: { ...offResponses.preview.body, data: 'synthetic' } },
+    }, tableCount: 10 }],
+    ['missing table count', { responses: offResponses }],
+    ['below-minimum table count', { responses: offResponses, tableCount: 9 }],
+    ['fractional table count', { responses: offResponses, tableCount: 10.5 }],
+    ['unsafe table count', { responses: offResponses, tableCount: Number.MAX_SAFE_INTEGER + 1 }],
+  ])('refuses %s despite a clean child exit', async (_case, receipt) => {
+    await expect(runOffProbe(receipt)).rejects.toThrow(/^RECOVERY_LOCAL_ROLLBACK_RESULT_INVALID$/)
+  })
+
+  it.each([10, 11])('accepts both exact HTTP refusals and %i checked tables after clean exit', async tableCount => {
+    const receipt = { responses: offResponses, tableCount }
+    await expect(runOffProbe(receipt)).resolves.toEqual(receipt)
+  })
+
+  it('requires a clean child exit even after receiving a valid receipt', async () => {
+    await expect(runOffProbe({ responses: offResponses, tableCount: 10 }, 1))
+      .rejects.toThrow(/^RECOVERY_LOCAL_ROLLBACK_EARLY_EXIT$/)
+  })
+})
 
 describe('local manual target parent-disconnect lifecycle', () => {
   beforeEach(() => vi.useFakeTimers())

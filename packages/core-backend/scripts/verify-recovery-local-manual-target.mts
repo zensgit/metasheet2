@@ -7,6 +7,7 @@ import { connect, createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 import type { Pool } from 'pg'
 import type { LocalCustodyReceipt } from '../src/multitable/recovery-local-custody-store'
@@ -15,6 +16,8 @@ import type { ManualRollbackInput, ManualRollbackResult } from './verify-recover
 import type { ManualTargetResult, ManualTargetScenario } from './verify-recovery-local-scenarios'
 
 const require = createRequire(import.meta.url)
+const { ROLLBACK_MIN_TABLE_COUNT, ROLLBACK_OFF_RESPONSES } =
+  require('./verify-recovery-local-rollback-contract.ts') as typeof import('./verify-recovery-local-rollback-contract')
 const backend = fileURLToPath(new URL('../', import.meta.url))
 const launcher = fileURLToPath(new URL('./start-recovery-local.mts', import.meta.url))
 const rollbackWitness = fileURLToPath(new URL('./verify-recovery-local-rollback.mts', import.meta.url))
@@ -456,9 +459,16 @@ async function probeFlagOff(input: ManualRollbackInput, appConfig: string, targe
       let result: ManualRollbackResult | undefined
       timer = setTimeout(() => reject(new Error('RECOVERY_LOCAL_ROLLBACK_TIMEOUT')), 180_000)
       child.once('error', () => reject(new Error('RECOVERY_LOCAL_ROLLBACK_LAUNCH_FAILED')))
-      child.on('message', (message: { kind: string; result?: ManualRollbackResult; code?: string; frames?: string[] }) => {
-        if (message.kind === 'flag-off-done') result = message.result
-        else if (message.kind === 'flag-off-error') {
+      child.on('message', (message: { kind: string; result?: Partial<ManualRollbackResult>; code?: string; frames?: string[] } | null) => {
+        if (message?.kind === 'flag-off-done') {
+          const { responses, tableCount } = message.result ?? {}
+          if (typeof tableCount !== 'number' || !Number.isSafeInteger(tableCount) || tableCount < ROLLBACK_MIN_TABLE_COUNT
+            || !isDeepStrictEqual(responses, ROLLBACK_OFF_RESPONSES)) {
+            reject(new Error('RECOVERY_LOCAL_ROLLBACK_RESULT_INVALID'))
+            return
+          }
+          result = { responses: ROLLBACK_OFF_RESPONSES, tableCount }
+        } else if (message?.kind === 'flag-off-error') {
           if (message.frames?.length) console.log(JSON.stringify({ phase: 'flag-off', frames: message.frames }))
           reject(new Error(message.code && /^RECOVERY_[A-Z0-9_]+$/.test(message.code)
             ? message.code : 'RECOVERY_LOCAL_ROLLBACK_FAILED'))
