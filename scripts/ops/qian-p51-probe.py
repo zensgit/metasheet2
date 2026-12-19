@@ -16,6 +16,7 @@ MODEL_FILES = {'config.json', 'tokenizer.json', 'model.safetensors'}
 PROMPT = '备料看板单轮提问：{}\n实际意图和范围：'
 SCALE = 3.0
 RIDGE = .01
+READ_RIDGE = .05
 TOKEN_LIMIT = 512
 
 
@@ -97,8 +98,9 @@ class Encoder:
         return np.asarray(pooled / mx.linalg.norm(pooled, axis=1, keepdims=True))
 
 
-def metadata(data, spec, count):
-    return dict(version=2, classes=list(CLASSES), corpus=TRAINING, count=count, model=spec,
+def metadata(data, spec, count, *, with_scope=False):
+    options = dict(version=3, read_ridge=READ_RIDGE) if with_scope else dict(version=2)
+    return dict(**options, classes=list(CLASSES), corpus=TRAINING, count=count, model=spec,
                 prompt=PROMPT, token_limit=TOKEN_LIMIT, pooling='last', scale=SCALE, ridge=RIDGE,
                 index=checksum(regular(data)))
 
@@ -118,7 +120,28 @@ def validate_weights(weights, count):
         raise ValueError('Invalid classifier weights')
 
 
-def build(bundle):
+def fit_reads(features, labels):
+    """Reuse the verified training vectors for separate topic and scope scores."""
+    import numpy as np
+    if CLASSES[-1] != 'clarify' or set(labels) != set(range(len(CLASSES))):
+        raise ValueError('Incomplete read labels')
+
+    def ridge(x, y):
+        # Solve in sample space to avoid a width-by-width matrix for large encoders.
+        gram = np.dot(x, x.T)
+        gram.flat[::len(x) + 1] += READ_RIDGE
+        return np.dot(x.T, np.linalg.solve(gram, y))
+
+    labels = np.asarray(labels)
+    allowed = labels != CLASSES.index('clarify')
+    # A question that needs clarification is negative evidence for scope.
+    # It may still name a valid topic, so omit it from the topic fit.
+    topics = ridge(features[allowed], np.eye(len(CLASSES) - 1)[labels[allowed]])
+    scope = ridge(features, allowed.astype(np.float64))
+    return np.column_stack((topics, scope)).astype(np.float32)
+
+
+def build(bundle, *, with_scope=False):
     data = bundle / 'probe.npz'
     manifest = bundle / 'probe.json'
     if any(p.exists() or p.is_symlink() for p in (data, manifest)):
@@ -139,13 +162,18 @@ def build(bundle):
     x = features.astype(np.float64)
     kernel = np.exp(SCALE * (np.dot(x, x.T) - 1))
     kernel.flat[::count + 1] += RIDGE
-    target = np.eye(len(CLASSES))[[k for _, k in rows]]
+    labels = [k for _, k in rows]
+    target = np.eye(len(CLASSES))[labels]
     weights = np.linalg.solve(kernel, target).astype(np.float32)
     validate_weights(weights, count)
+    arrays = dict(features=features, weights=weights)
+    if with_scope:
+        arrays['reads'] = fit_reads(x, labels)
+        validate_weights(arrays['reads'], spec['size'])
     with data.open('xb') as f:
-        np.savez(f, features=features, weights=weights)
+        np.savez(f, **arrays)
     with manifest.open('x', encoding='utf-8') as f:
-        json.dump(metadata(data, spec, count), f, sort_keys=True)
+        json.dump(metadata(data, spec, count, with_scope=with_scope), f, sort_keys=True)
 
 
 class Probe:
@@ -153,13 +181,19 @@ class Probe:
         spec = verify_files(bundle)
         count = len(training_rows(CLASSES))
         path = bundle / 'probe.npz'
-        if read_object(bundle / 'probe.json') != metadata(path, spec, count):
+        manifest = read_object(bundle / 'probe.json')
+        with_scope = manifest.get('version') == 3
+        if manifest != metadata(path, spec, count, with_scope=with_scope):
             raise ValueError('Incompatible classifier')
         import numpy as np
         with np.load(path, allow_pickle=False) as data:
-            if sorted(data.files) != ['features', 'weights']:
+            expected = ['features', 'reads', 'weights'] if with_scope else ['features', 'weights']
+            if sorted(data.files) != expected:
                 raise ValueError('Invalid classifier archive')
             self.x, self.weights = data['features'], data['weights']
+            self.reads = data['reads'] if with_scope else None
+            if with_scope:
+                validate_weights(self.reads, spec['size'])
         validate_features(self.x, count, spec['size'])
         validate_weights(self.weights, count)
         self.encoder = Encoder(bundle / 'model', spec)
@@ -172,7 +206,15 @@ class Probe:
         if not np.isfinite(evidence).all():
             raise ValueError('Invalid prediction')
         one, two = np.argsort(-evidence, kind='stable')[:2]
-        return CLASSES[one], float(evidence[one]), float(evidence[one] - evidence[two])
+        primary = CLASSES[one], float(evidence[one]), float(evidence[one] - evidence[two])
+        if self.reads is None:
+            return primary
+        scores = np.dot(batch[0], self.reads)
+        if not np.isfinite(scores).all():
+            raise ValueError('Invalid read prediction')
+        first, second = np.argsort(-scores[:-1], kind='stable')[:2]
+        return (*primary, CLASSES[first], float(scores[first]),
+                float(scores[first] - scores[second]), float(scores[-1]))
 
 
 def serve(bundle):
@@ -200,12 +242,15 @@ def serve(bundle):
 if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('build', 'serve'))
+    parser.add_argument('command', choices=('build', 'build-read', 'serve'))
     parser.add_argument('bundle', type=Path)
     args = parser.parse_args()
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TOKENIZERS_PARALLELISM'] = 'false'
     try:
-        (build if args.command == 'build' else serve)(args.bundle)
+        if args.command == 'serve':
+            serve(args.bundle)
+        else:
+            build(args.bundle, with_scope=args.command == 'build-read')
     except Exception:
         raise SystemExit('Local classifier unavailable') from None
