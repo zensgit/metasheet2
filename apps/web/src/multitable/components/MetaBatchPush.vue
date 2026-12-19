@@ -1,6 +1,7 @@
 <template>
   <div class="batch-push-bar">
-    <MtButton v-if="selectedIds.length" data-testid="batch-push-open" @click="openNew">{{ tr(`下推选中记录 (${selectedIds.length})`, `Push selected records (${selectedIds.length})`) }}</MtButton>
+    <slot v-if="useLinkedEntry !== false" />
+    <MtButton v-if="selectedIds.length && !useLinkedEntry" data-testid="batch-push-open" @click="openNew">{{ tr(`下推选中记录 (${selectedIds.length})`, `Push selected records (${selectedIds.length})`) }}</MtButton>
     <MtButton data-testid="batch-push-history" @click="openHistory">{{ tr('批次记录', 'Batch history') }}</MtButton>
   </div>
   <Teleport to="body">
@@ -23,7 +24,7 @@
           <template v-else-if="!plan">
             <p>{{ tr(`已选 ${selection.length} 条记录`, `${selection.length} records selected`) }}</p>
             <button v-if="settingsFailed" :disabled="busy" @click="loadSettings">{{ tr('重新读取下推设置', 'Reload push settings') }}</button>
-            <fieldset :disabled="busy">
+            <fieldset :disabled="busy || linkedOnly">
               <label><input v-model="mode" type="radio" value="together" />{{ tr('所选记录合为一批', 'All selected records in one batch') }}</label>
               <label><input v-model="mode" type="radio" value="grouped" />{{ tr('按字段分组，分别下推', 'Group by fields and push separately') }}</label>
               <div v-if="mode === 'grouped'" class="batch-push-fields">
@@ -54,7 +55,7 @@
         </div>
         <footer>
           <MtButton :disabled="busy" @click="close">{{ tr('关闭', 'Close') }}</MtButton>
-          <MtButton v-if="!plan && !historyVisible" variant="primary" :disabled="busy || settingsFailed || !selection.length || (mode === 'grouped' && !groupFieldIds.length)" data-testid="batch-push-preview" @click="preview">{{ tr('预览批次', 'Preview batches') }}</MtButton>
+          <MtButton v-if="!plan && !historyVisible" variant="primary" :disabled="busy || settingsFailed || linkedOnly || !selection.length || (mode === 'grouped' && !groupFieldIds.length)" data-testid="batch-push-preview" @click="preview">{{ tr('预览批次', 'Preview batches') }}</MtButton>
           <template v-if="plan">
             <MtButton v-if="historyVisible" :disabled="busy" @click="backToHistory">{{ tr('返回批次记录', 'Back to batch history') }}</MtButton>
             <MtButton :disabled="busy" @click="loadPlan(plan.id)">{{ tr('刷新状态', 'Refresh status') }}</MtButton>
@@ -65,14 +66,15 @@
       </section>
     </div>
   </Teleport>
-  <MetaRecordApprovalSubmitDialog :visible="formVisible" :sheet-id="sheetId" record-id="" :client="client"
+  <MetaRecordApprovalSubmitDialog
+    :visible="formVisible" :sheet-id="sheetId" record-id="" :client="client"
     :title="tr('为所选批次选择流程', 'Choose a workflow for selected batches')" :submit-batch="submitSelected" :preview-batch="previewSelected" :load-template="loadWorkflowForm"
     :initial-template-id="plan?.workflow?.templateId ?? undefined" :lock-template="!!plan?.workflow?.ownerFieldId || plan?.workflow?.resultConfigVersion !== undefined" :managed-field-ids="plan?.workflow?.ownerFieldId ? ['batch_handler_users'] : []"
     @close="closeForm" @batch-submitted="closeForm" />
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useSlots, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import type { MetaField } from '../types'
 import type { MultitableApiClient } from '../api/client'
@@ -83,12 +85,28 @@ import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 
-const props = defineProps<{ sheetId: string; fields: MetaField[]; selectedIds: string[]; client: MultitableApiClient }>()
+const props = defineProps<{ sheetId: string; fields: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
 const visible = ref(false); const formVisible = ref(false); const historyVisible = ref(false)
 const busy = ref(false); const error = ref(''); const failures = ref<Record<string, string>>({})
 const settingsFailed = ref(false)
+const linkedOnly = ref(false)
+// Pick one entry for new launches. Keep history accessible after changing the sheet setup.
+// An inconclusive read leaves both commands available, with fresh server checks on opening.
+const slots = useSlots()
+const useLinkedEntry = ref<boolean>()
+watch([() => props.sheetId, () => props.linkRevision], async ([sheetId], _old, onCleanup) => {
+  if (!slots.default || !sheetId) return
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const metadata = await props.client.getBatchWorkflowSettings(sheetId)
+    if (active) useLinkedEntry.value = !!metadata.requiresTemplateLink
+  } catch {
+    if (active) useLinkedEntry.value = undefined
+  }
+}, { immediate: true })
 const history = ref<BatchPushSummary[]>([]); const plan = ref<BatchPushPlan | null>(null)
 const historyCursor = ref<string | null>(null)
 const historyLoading = ref(false)
@@ -148,10 +166,16 @@ async function openNew() {
 }
 async function loadSettings() {
   if (busy.value) return
-  busy.value = true; settingsFailed.value = false; error.value = ''
+  busy.value = true; settingsFailed.value = false; linkedOnly.value = false; error.value = ''
   try {
     const settings = await props.client.getBatchWorkflowSettings(props.sheetId)
     if (disposed) return
+    if (settings.requiresTemplateLink) {
+      linkedOnly.value = true
+      if (slots.default) useLinkedEntry.value = true
+      error.value = tr('本表已关联流程，请关闭此窗口，点击「发起流程」。', 'This sheet has linked workflows. Close this window and choose Start workflow.')
+      return
+    }
     groupFieldIds.value = [...(settings.groupFieldIds ?? [])]
     mode.value = groupFieldIds.value.length ? 'grouped' : 'together'
   } catch (e) { if (!disposed) { settingsFailed.value = true; error.value = e instanceof Error ? e.message : tr('读取下推设置失败，请重试', 'Unable to read push settings. Retry.') } }
@@ -215,7 +239,7 @@ function install(value: BatchPushPlan, select = false) {
   selectedGroups.value = value.groups.filter(group => !group.instanceId && (select || selectedGroups.value.includes(group.id))).map(group => group.id)
 }
 async function preview() {
-  if (busy.value || settingsFailed.value) return
+  if (busy.value || settingsFailed.value || linkedOnly.value) return
   const fields = mode.value === 'grouped' ? [...groupFieldIds.value] : []
   const fingerprint = JSON.stringify([selection.value, fields])
   // A lost preview response reuses its operation id; changing the draft starts a different plan.

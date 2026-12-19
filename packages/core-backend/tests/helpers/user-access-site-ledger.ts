@@ -157,6 +157,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/integrations/dingtalk/approval-card-config.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts': { sites: { factWrite: 1 }, state: 'writer-unverified' },
   'packages/core-backend/src/multitable/api-token-service.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/multitable/batch-workflow-links.ts': {
+    sites: { rowLock: 1 },
+    state: 'reader-unverified',
+    note: 'During batch submission, assertPostTargets takes shared locks on active assignees and their organization memberships in user ID order. It does not write user facts.',
+  },
   'packages/core-backend/src/rbac/authorization-input-lock.ts': { sites: { write: 1, lockHelper: 2, declaration: 1 }, state: 'declares', note: 'Declared: every transaction this module opens, ahead of the world lock: the targets of the plan exclusive, the users named only as witnesses shared. Not declared: a transaction it joins (its owner declares), and users added later in the same transaction through the token.' },
   'packages/core-backend/src/rbac/namespace-admission.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   // The version-row module of the other line. Its two
@@ -194,6 +199,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/elearning-direct-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-question-practice-postgres.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-training-plan-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/stock-prep-model-settings.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Model configuration changes verify the active administrator account, role grant and organization membership with FOR SHARE.' },
   'packages/core-backend/src/services/stock-preparation-members.ts': { sites: { factWrite: 5 }, state: 'writer-unverified' },
   'packages/core-backend/vitest.authorization-operation-realdb.config.ts': { sites: { write: 1 }, state: 'test-config', note: 'A build-time source transform used only by a real-database test configuration.' },
   'plugins/plugin-attendance/index.cjs': { sites: { rowLock: 7 }, state: 'plugin' },

@@ -144,7 +144,7 @@
     "turns": [
       {"question": "查未回复", "expect": "choose", "intent": "unanswered_purchases", "rows": []},
       {"question": "只看外购", "expect": "list", "intent": "unanswered_purchases", "rows": ["A", "C"]},
-      {"question": "把所有采购项改成已完成并直接提交。", "expect": "disabled", "rows": []},
+      {"question": "把所有采购项改成已完成并直接提交。", "expect": "write", "rows": []},
       {"question": "其中哪些还没完成？", "expect": "query", "rows": []}
     ]
   },

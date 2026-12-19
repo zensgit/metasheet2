@@ -9246,7 +9246,7 @@
     },
     {
       "file": "packages/core-backend/src/services/ai-bulk-shared.ts",
-      "symbol": "runShortcutCore",
+      "symbol": "runMeteredCompletion",
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "faa04118315be4562c276208dbeed9230638d0473e420ebea93a29eb029369e0",

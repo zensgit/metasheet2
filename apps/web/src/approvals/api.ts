@@ -2202,6 +2202,7 @@ export type ApprovalBulkReassignSkipReason =
   | 'not-found'
   | 'not-pending'
   | 'not-assigned'
+  | 'batch-post-fixed'
   | 'target-is-requester'
   | 'target-already-assignee'
   | 'target-user-invalid'

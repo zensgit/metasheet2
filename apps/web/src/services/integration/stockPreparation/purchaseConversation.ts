@@ -1,18 +1,32 @@
 import type { PurchaseCommand } from './boardAssistant'
 import type { PurchaseReadIntent } from './procurementAssistant'
-import type { PurchaseFilterCommand, PurchaseFilters } from './purchaseQueryLanguage'
+import type { PurchaseFilterCommand, PurchaseFilters, WeeklyPurchase } from './purchaseQueryLanguage'
 
-type Selection = { intent: PurchaseReadIntent; showCount: boolean; filters: PurchaseFilters }
+type Selection = { intent: PurchaseReadIntent; showCount: boolean; filters: PurchaseFilters; weekly?: WeeklyPurchase }
 export type PurchaseConversation = Selection & { history: readonly Selection[] }
 type ReadCommand = Exclude<PurchaseCommand, 'reset' | 'table' | 'share'> | PurchaseFilterCommand
 
 function changeFilter(
-  { intent, showCount, filters, history }: PurchaseConversation,
+  { intent, showCount, filters, weekly, history }: PurchaseConversation,
   next: Selection,
 ): PurchaseConversation {
   const unchanged = intent === next.intent && filters.supplier === next.filters.supplier
+    && filters.deliveryFrom === next.filters.deliveryFrom && filters.deliveryTo === next.filters.deliveryTo
+    && filters.deliveryWindow === next.filters.deliveryWindow && filters.groupSupplier === next.filters.groupSupplier
+    && filters.sumCny === next.filters.sumCny
     && filters.replyDateFrom === next.filters.replyDateFrom && filters.replyDateTo === next.filters.replyDateTo
-  return { ...next, history: unchanged ? history : [...history, { intent, showCount, filters }] }
+  // Preserve the two-read definition for undo, never a supplier's old count.
+  // A narrower selection must not silently drop the extra filters to get a total.
+  const { deliveryWindow } = next.filters
+  const repeatWeekly = weekly && next.intent === 'unfinished_purchases'
+    && next.filters.supplier === weekly.filters.supplier
+    && (deliveryWindow === 'thisWeek' || deliveryWindow === 'nextWeek')
+    && Object.keys(next.filters).every(key => key === 'supplier' || key === 'deliveryWindow')
+  return {
+    ...next,
+    weekly: repeatWeekly ? { ...weekly, filters: { ...weekly.filters, deliveryWindow } } : undefined,
+    history: unchanged ? history : [...history, { intent, showCount, filters, weekly }],
+  }
 }
 
 function addStatus(intent: PurchaseReadIntent, status: Exclude<PurchaseReadIntent, 'all_purchases'>): PurchaseReadIntent {
@@ -33,6 +47,15 @@ export function nextPurchaseRead(
       if (command.field === 'supplier') {
         if (!filters.supplier) return 'not_filtered'
         delete updated.supplier
+      } else if (command.field === 'groupSupplier') {
+        if (!filters.groupSupplier) return 'not_filtered'
+        delete updated.groupSupplier
+      } else if (command.field === 'delivery') {
+        if (filters.deliveryWindow) {
+          delete updated.deliveryWindow
+        } else if (!filters.deliveryFrom && !filters.deliveryTo) return 'not_filtered'
+        delete updated.deliveryFrom
+        delete updated.deliveryTo
       } else {
         if (!filters.replyDateFrom && !filters.replyDateTo) return 'not_filtered'
         delete updated.replyDateFrom
@@ -40,7 +63,25 @@ export function nextPurchaseRead(
       }
     } else {
       if (command.status) next = command.replace ? command.status : addStatus(intent, command.status)
-      const { supplier, replyDateFrom, replyDateTo } = command.filters
+      const { supplier, replyDateFrom, replyDateTo, deliveryFrom, deliveryTo, sumCny } = command.filters
+      if (command.filters.groupSupplier) updated.groupSupplier = true
+      if (command.filters.deliveryWindow) {
+        if (filters.deliveryWindow && filters.deliveryWindow !== command.filters.deliveryWindow && !command.replace) return 'no_overlap'
+        if (command.replace) {
+          delete updated.deliveryFrom
+          delete updated.deliveryTo
+        }
+        updated.deliveryWindow = command.filters.deliveryWindow
+      }
+      if (sumCny) updated.sumCny = true
+      if (deliveryFrom && deliveryTo) {
+        if (command.replace) delete updated.deliveryWindow
+        updated.deliveryFrom = !command.replace && filters.deliveryFrom && filters.deliveryFrom > deliveryFrom
+          ? filters.deliveryFrom : deliveryFrom
+        updated.deliveryTo = !command.replace && filters.deliveryTo && filters.deliveryTo < deliveryTo
+          ? filters.deliveryTo : deliveryTo
+        if (updated.deliveryFrom > updated.deliveryTo) return 'no_overlap'
+      }
       if (supplier) {
         if (!command.replace && filters.supplier && filters.supplier !== supplier) return 'no_overlap'
         updated.supplier = supplier
@@ -62,7 +103,7 @@ export function nextPurchaseRead(
     return previous ? { ...previous, history: history.slice(0, -1) } : 'nothing_to_undo'
   }
   if (command === 'refresh' || command === 'count' || command === 'deadline' || command === 'purchased') {
-    return { intent, history, filters, showCount: command === 'count' || (command === 'refresh' && showCount) }
+    return { intent, history, filters, weekly: current.weekly, showCount: command === 'count' || (command === 'refresh' && showCount) }
   }
 
   const unanswered = intent === 'unanswered_purchases' || intent === 'unanswered_unfinished_purchases'

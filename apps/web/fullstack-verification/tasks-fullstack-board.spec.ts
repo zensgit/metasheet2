@@ -61,6 +61,66 @@ test.describe('task member', () => {
     await capture(page, info, 'due-date')
   })
 
+  for (const form of [
+    { name: 'tasks-create', title: 'tasks-create-title', submit: 'tasks-create-submit', error: 'tasks-create-error', item: 'tasks-list-item', link: 'tasks-list-item-link' },
+    { name: 'list-create', title: 'list-create-title', submit: 'list-create-submit', error: 'list-create-message', item: 'tasks-list-detail-item', link: 'tasks-list-detail-item-link' },
+  ] as const) {
+    test(`${form.name} retries a lost acknowledgement with one create key and one stored task`, async ({ page }, info) => {
+      const title = titleFor(info, 'Lost ACK')
+      await page.goto('/tasks')
+      if (form.name === 'list-create') {
+        const name = titleFor(info, 'Lost ACK list')
+        await page.getByTestId('tasks-lists-create-input').fill(name)
+        await page.getByTestId('tasks-lists-create-submit').click()
+        await expect(page.getByTestId('tasks-list-detail-title')).toHaveText(name)
+      }
+      const input = page.getByTestId(form.title)
+      const submit = page.getByTestId(form.submit)
+      await input.fill(title)
+      const attempts: { body: { title?: unknown; createKey?: unknown }; id: string }[] = []
+      await page.route('**/api/tasks', async route => {
+        if (route.request().method() !== 'POST') return route.fallback()
+        const body = route.request().postDataJSON() as { title?: unknown; createKey?: unknown }
+        const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 })
+        expect(response.status()).toBe(200)
+        const result = await response.json() as { id?: unknown }
+        if (typeof result.id !== 'string' || !result.id) throw new Error('Task create returned no id')
+        attempts.push({ body, id: result.id })
+        if (attempts.length === 1) return route.abort()
+        await route.fulfill({ response })
+      })
+
+      await submit.click()
+      await expect(page.getByTestId(form.error)).toBeVisible()
+      await expect(submit).toBeEnabled()
+      await expect(input).toHaveValue(title)
+      expect(attempts).toHaveLength(1)
+      const first = attempts[0]!
+      expect(first.body.title).toBe(title)
+      expect(first.body.createKey).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+
+      await submit.click()
+      const row = page.getByTestId(form.item).filter({ hasText: title })
+      const link = row.getByTestId(form.link)
+      await expect(row).toHaveCount(1)
+      await expect(link).toHaveText(title)
+      await expect(link).toHaveAttribute('href', `/tasks/${encodeURIComponent(first.id)}`)
+      expect(attempts).toHaveLength(2)
+      expect(attempts[1]!.body).toEqual(first.body)
+      expect(attempts[1]!.id).toBe(first.id)
+
+      const stored = await apiAs<{ items: { id: string; title: string }[] }>(
+        'member_a', 'GET', `/api/tasks?view=created&status=all&q=${encodeURIComponent(title)}`,
+      )
+      expect(stored.items).toEqual([expect.objectContaining({ id: first.id, title })])
+      if (form.name === 'list-create') {
+        await page.reload()
+        await expect(row).toHaveCount(1)
+        await expect(link).toHaveAttribute('href', `/tasks/${encodeURIComponent(first.id)}`)
+      }
+    })
+  }
+
   test('completing and reopening a task both survive reload', async ({ page }, info) => {
     const task = await createTask(info, 'Complete')
     await page.goto(task.path)
