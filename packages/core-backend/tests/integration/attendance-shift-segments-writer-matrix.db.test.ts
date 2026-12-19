@@ -778,6 +778,101 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     expect(await recordFor(overCapUserId)).toEqual(withinCapRecord)
   })
 
+  // Import preview and the per-row resolver ignore a rotation assignment whose rule belongs to another
+  // org. The import commit prefetch must ignore it too, within the caps and past them, so the stored
+  // record matches the preview. No API writer accepts a cross-org rule, so the rows are seeded by SQL.
+  // With sameOrgControl the same seed uses a same-org rule, which both sides must apply: this keeps the
+  // seed from silently going inert.
+  async function expectPreviewAndCommitIgnoreCrossOrgRotationRule(extraDates: string[], sameOrgControl = false): Promise<void> {
+    expect(process.env.ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS ?? '').toBe('')
+    const orgId = randomUUID()
+    const foreignOrgId = randomUUID()
+    const userId = randomUUID()
+    const adminId = randomUUID()
+    const workDate = '2020-01-06' // a Monday
+    await seedActiveIdentity(adminId, orgId)
+    await seedActiveIdentity(userId, orgId)
+    // The org's default rule: 09:00-18:00 UTC, every day.
+    await seedDefaultRule(orgId)
+    const token = await mintToken(adminId, orgId)
+    const created = await createShiftViaApi(token, orgId, {
+      name: 'Cross-org rotation late day',
+      timezone: 'UTC',
+      workStartTime: '13:00',
+      workEndTime: '22:00',
+    })
+    expect(created.status, created.raw).toBe(201)
+    const shiftId = created.body.data.id as string
+    const foreignRuleId = randomUUID()
+    await pool.query(
+      `INSERT INTO attendance_rotation_rules (id, org_id, name, timezone, shift_sequence, is_active)
+       VALUES ($1, $2, 'Foreign org rotation', 'UTC', $3::jsonb, true)`,
+      [foreignRuleId, sameOrgControl ? orgId : foreignOrgId, JSON.stringify([shiftId])],
+    )
+    await pool.query(
+      `INSERT INTO attendance_rotation_assignments
+       (id, org_id, user_id, rotation_rule_id, start_date, end_date, is_active, publish_status)
+       VALUES ($1, $2, $3, $4, $5, $5, true, 'published')`,
+      [randomUUID(), orgId, userId, foreignRuleId, workDate],
+    )
+
+    const payload = {
+      userId,
+      mode: 'override',
+      rows: [
+        { workDate, fields: { firstInAt: `${workDate}T13:00:00Z`, lastOutAt: `${workDate}T22:00:00Z` } },
+        ...extraDates.map((date) => ({
+          workDate: date,
+          fields: { firstInAt: `${date}T09:00:00Z`, lastOutAt: `${date}T18:00:00Z` },
+        })),
+      ],
+    }
+
+    const preview = await postJson('/api/attendance/import/preview', token, orgId, payload)
+    expect(preview.status, preview.raw).toBe(200)
+    const previewItem = (preview.body?.data?.items ?? []).find((item: any) => item.workDate === workDate)
+    expect(previewItem, preview.raw).toBeTruthy()
+    expect(previewItem.isWorkday).toBe(true)
+    if (sameOrgControl) {
+      // Control: a same-org rule's 13:00 shift applies, so the 13:00 arrival is on time.
+      expect(previewItem.lateMinutes).toBe(0)
+    } else {
+      // Anchor: preview measures the row against the 09:00 default rule, not the foreign rule's 13:00 shift.
+      expect(previewItem.lateMinutes).toBeGreaterThan(60)
+    }
+
+    const imported = await postJson('/api/attendance/import', token, orgId, payload)
+    expect(imported.status, imported.raw).toBe(200)
+    const records = await pool.query(
+      `SELECT is_workday, late_minutes, early_leave_minutes, status
+         FROM attendance_records
+        WHERE org_id = $1 AND user_id = $2 AND work_date = $3`,
+      [orgId, userId, workDate],
+    )
+    expect(records.rows).toHaveLength(1)
+    expect(records.rows[0]).toEqual({
+      is_workday: previewItem.isWorkday,
+      late_minutes: previewItem.lateMinutes,
+      early_leave_minutes: previewItem.earlyLeaveMinutes,
+      status: previewItem.status,
+    })
+    if (sameOrgControl) expect(records.rows[0].late_minutes).toBe(0)
+    else expect(records.rows[0].late_minutes).toBeGreaterThan(60)
+  }
+
+  it('import commit ignores a rotation assignment without a same-org rotation rule, as preview does (within the prefetch caps)', async () => {
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule([])
+  })
+
+  it('import commit ignores a rotation assignment without a same-org rotation rule, as preview does (past the prefetch caps)', async () => {
+    // span 372 days > default cap 366: the batch prefetch is skipped and each row loads its own maps
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule(['2021-01-11'])
+  })
+
+  it('import commit and preview both apply a same-org rotation rule (control for the same-org rotation rule pin)', async () => {
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule([], true)
+  })
+
   it('fails closed before a punch can calculate a forced multi-segment shift with the legacy envelope', async () => {
     const orgId = org('runtime-punch-guard')
     const userId = `${orgId}-worker`

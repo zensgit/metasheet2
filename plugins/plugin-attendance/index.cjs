@@ -30227,12 +30227,15 @@ module.exports = {
 	            scopeFromDate,
 	            scopeToDate
 	          )
+	          // Import preview and the per-row resolver require a same-org rotation rule, so the import
+	          // prefetch does too, and commit and preview agree.
 	          const rotationPrefetch = await loadRotationAssignmentMapForUsersRange(
 	            trx,
 	            orgId,
 	            scopeUserIdList,
 	            scopeFromDate,
-	            scopeToDate
+	            scopeToDate,
+	            true
 	          )
 	          prefetchedWorkContext.rotationAssignmentsByUser = rotationPrefetch.assignmentsByUser
 	          prefetchedWorkContext.rotationShiftsById = rotationPrefetch.shiftsById
@@ -30592,7 +30595,7 @@ module.exports = {
 	          if (!shouldPrefetchWorkContext) {
 	            const rowHolidaysByDate = await loadHolidayMapByDates(trx, orgId, [workDate])
 	            const rowShiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate)
-	            const rowRotationPrefetch = await loadRotationAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate)
+	            const rowRotationPrefetch = await loadRotationAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate, true)
 	            rowPrefetchedWorkContext = {
 	              holidaysByDate: rowHolidaysByDate,
 	              shiftAssignmentsByUser: rowShiftAssignmentsByUser,
