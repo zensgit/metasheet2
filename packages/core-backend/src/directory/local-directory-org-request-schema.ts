@@ -212,3 +212,18 @@ export const UPDATE_LOCAL_MEMBERSHIP_FIELD_TYPES: readonly LocalDirectoryFieldSp
   { field: 'isPrimary', kind: 'boolean' },
   { field: 'isManager', kind: 'boolean' },
 ]
+
+/**
+ * POST /api/admin/directory/local/member-profiles.
+ * Closed name set: `localUserId` and `departmentId` only. Both are required strings (explicit
+ * `null` is a type error). The route still rejects a string `localUserId` that is empty, not
+ * already trimmed, contains whitespace, or contains a control character, and a `departmentId`
+ * that is not UUID-shaped.
+ */
+export const CREATE_LOCAL_MEMBER_PROFILE_FIELDS = ['localUserId', 'departmentId'] as const
+
+/** Types for `CREATE_LOCAL_MEMBER_PROFILE_FIELDS`. */
+export const CREATE_LOCAL_MEMBER_PROFILE_FIELD_TYPES: readonly LocalDirectoryFieldSpec[] = [
+  { field: 'localUserId', kind: 'string' },
+  { field: 'departmentId', kind: 'string' },
+]

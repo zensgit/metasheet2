@@ -12,6 +12,8 @@
  * 2026-12-05：新增企业档案根挂载（`this.app.use(orgProfileRouter())`，`PUT /api/admin/org-profile`），
  *   登记表 81 → 82 条 / platform 72 → 73 条。它的处理器包在 `answering` 里：RBAC 判据抛错时答固定 503，
  *   不是挂住，所以不进下面「拒绝传播、无响应」那张硬编码清单，另有一条专门用例。
+ * 2026-12-14：新增本地成员档案（`POST /member-profiles`），登记表 89 → 90 条 / platform 80 → 81 条
+ *   （`admin-directory-local` 8 → 9 条）。门仍是处理器首句 `ensurePlatformAdmin`，功能开关在门之后。
  *
  * 为什么不能照搬 #5680 的「中间件首位必须是门」判据：
  *   本批 68 条写路由里只有 `canary-routes.ts` 的 4 条把门放在中间件位（`requireAdminRole()`）。
@@ -519,7 +521,7 @@ function parseGate(gate: string): { file: string; branches: string[][] } | null 
 }
 
 // ---------------------------------------------------------------------------
-// 登记表（89 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
+// 登记表（90 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
 // ---------------------------------------------------------------------------
 
 interface WriteRouteEntry {
@@ -616,7 +618,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-directory', method: 'post', path: '/deprovision-events/:eventId/force-reactivate', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts restoreDeprovisionEventForRequest -> ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/deprovision-events/:eventId/compensate-orphan-deny', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts compensateSupersededDenyGrantForRequest -> ensurePlatformAdmin', family: P },
 
-  // --- routes/admin-directory-local.ts（8 条；门从 ./admin-directory import） ---
+  // --- routes/admin-directory-local.ts（9 条；门从 ./admin-directory import） ---
   { mount: 'admin-directory-local', method: 'post', path: '/departments', reg: 'routes/admin-directory-local.ts', gate: 'routes/admin-directory-local.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory-local', method: 'patch', path: '/departments/:departmentId', reg: 'routes/admin-directory-local.ts', gate: 'routes/admin-directory-local.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory-local', method: 'post', path: '/departments/:departmentId/archive', reg: 'routes/admin-directory-local.ts', gate: 'routes/admin-directory-local.ts ensurePlatformAdmin', family: P },
@@ -625,6 +627,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-directory-local', method: 'post', path: '/accounts/:accountId/archive', reg: 'routes/admin-directory-local.ts', gate: 'routes/admin-directory-local.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory-local', method: 'post', path: '/memberships', reg: 'routes/admin-directory-local.ts', gate: 'routes/admin-directory-local.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory-local', method: 'patch', path: '/memberships/:membershipId', reg: 'routes/admin-directory-local.ts', gate: 'routes/admin-directory-local.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory-local', method: 'post', path: '/member-profiles', reg: 'routes/admin-directory-local.ts', gate: 'routes/admin-directory-local.ts ensurePlatformAdmin', family: P },
 
   // --- routes/admin-directory-department-bindings.ts（1 条） ---
   { mount: 'admin-directory-department-bindings', method: 'post', path: '/sweep', reg: 'routes/admin-directory-department-bindings.ts', gate: 'routes/admin-directory-department-bindings.ts ensurePlatformAdmin', family: P },
@@ -930,12 +933,13 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：89 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(89)
+  it('登记表条数与分族口径固定：90 条 / 81 条平台门 / 9 条本地目录 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(90)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(80)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(81)
+    expect(REGISTRY.filter((e) => e.mount === 'admin-directory-local')).toHaveLength(9)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {

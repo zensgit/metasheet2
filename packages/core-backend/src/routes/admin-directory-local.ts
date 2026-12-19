@@ -10,6 +10,8 @@ import {
   CREATE_LOCAL_ACCOUNT_FIELDS,
   CREATE_LOCAL_DEPARTMENT_FIELD_TYPES,
   CREATE_LOCAL_DEPARTMENT_FIELDS,
+  CREATE_LOCAL_MEMBER_PROFILE_FIELD_TYPES,
+  CREATE_LOCAL_MEMBER_PROFILE_FIELDS,
   UPDATE_LOCAL_ACCOUNT_FIELD_TYPES,
   UPDATE_LOCAL_ACCOUNT_FIELDS,
   UPDATE_LOCAL_DEPARTMENT_FIELD_TYPES,
@@ -34,6 +36,8 @@ import {
   updateLocalAccount,
   updateLocalDepartment,
 } from '../directory/local-directory-org'
+import { localMemberProfileEnabled } from '../directory/local-member-profile-flag'
+import { createLocalMemberProfile, isLocalMemberProfileTenant } from '../directory/local-member-profile'
 import { setLocalMembershipManager } from '../directory/directory-sync'
 import { jsonError, jsonOk } from '../util/response'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
@@ -144,6 +148,9 @@ const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 function isUuidShaped(value: string): boolean {
   return UUID_SHAPE_RE.test(value)
 }
+
+/** Opaque local user id: nonempty, and no whitespace or control character. */
+const LOCAL_USER_ID_RE = /^[^\s\p{Cc}]+$/u
 
 /** Returns true (and writes the 400) when the given route param is not UUID-shaped. */
 function rejectNonUuidParam(res: Response, paramName: string, value: string): boolean {
@@ -370,7 +377,7 @@ export function adminDirectoryLocalRouter(): Router {
     try {
       const orgId = resolveLocalDirectoryOrgId(req)
       if (rejectNonUuidParam(res, 'accountId', req.params.accountId)) return
-      const account = await archiveLocalAccount(orgId, req.params.accountId, adminUserId)
+      const account = await archiveLocalAccount(orgId, req.params.accountId, adminUserId, req.authenticatedTenantId)
       if (!account) {
         jsonError(res, 404, 'DIRECTORY_LOCAL_NOT_FOUND', 'Local account not found')
         return
@@ -514,6 +521,61 @@ export function adminDirectoryLocalRouter(): Router {
       jsonOk(res, { membership: { id: `${membership.accountId}:${membership.departmentId}`, ...membership } })
     } catch (error) {
       handleLocalDirectoryError(res, error, 'Failed to switch local primary department')
+    }
+  })
+
+  // ---- Member profiles ----------------------------------------------------------------------
+
+  router.post('/member-profiles', async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    if (!localMemberProfileEnabled()) {
+      jsonError(res, 404, 'NOT_FOUND', 'Not found')
+      return
+    }
+    if (!isLocalMemberProfileTenant(req)) {
+      jsonError(res, 403, 'FORBIDDEN', 'Default tenant required')
+      return
+    }
+    if (rejectUnlistedFields(req, res, CREATE_LOCAL_MEMBER_PROFILE_FIELDS)) return
+    if (rejectInvalidFieldTypes(req, res, CREATE_LOCAL_MEMBER_PROFILE_FIELD_TYPES)) return
+
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const localUserId = typeof body.localUserId === 'string' ? body.localUserId : ''
+    const departmentId = typeof body.departmentId === 'string' ? body.departmentId : ''
+    if (!LOCAL_USER_ID_RE.test(localUserId)) {
+      jsonError(res, 400, 'DIRECTORY_LOCAL_INVALID_INPUT', 'localUserId must be a non-empty trimmed string without whitespace or control characters')
+      return
+    }
+    if (!isUuidShaped(departmentId)) {
+      jsonError(res, 400, 'DIRECTORY_LOCAL_INVALID_INPUT', 'departmentId must be a UUID')
+      return
+    }
+
+    try {
+      const profile = await createLocalMemberProfile(adminUserId, localUserId, departmentId)
+      await auditLog({
+        actorId: adminUserId,
+        actorType: 'user',
+        action: 'directory.local_member_profile.create',
+        resourceType: 'directory-account',
+        resourceId: profile.accountId,
+        meta: { adminUserId },
+      })
+      jsonOk(res, profile)
+    } catch (error) {
+      // Typed conflicts keep the shared status map. Any other failure is a static 500: its
+      // message is not logged, because an unexpected error can carry request data.
+      if (
+        isUserAccessBusyError(error)
+        || error instanceof LocalDirectoryConflictError
+        || error instanceof LocalDirectoryValidationError
+        || error instanceof LocalDirectoryNotFoundError
+      ) {
+        handleLocalDirectoryError(res, error, 'Failed to create local member profile')
+        return
+      }
+      jsonError(res, 500, 'DIRECTORY_LOCAL_INTERNAL_ERROR', 'Failed to create local member profile')
     }
   })
 

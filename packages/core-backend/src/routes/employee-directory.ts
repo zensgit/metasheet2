@@ -34,7 +34,7 @@ export function employeeDirectoryRouter() {
       const rules = enabled ? `, (SELECT group_rules FROM directory_phone_policies WHERE org_id=$1) AS groups,
         (SELECT group_bindings FROM directory_phone_policies WHERE org_id=$1) AS bindings,
         CASE WHEN EXISTS (SELECT 1 FROM directory_phone_policies WHERE org_id=$1 AND group_rules <> '[]'::jsonb)
-          THEN (${phoneRelations}) END AS relations` : ''
+          THEN (${phoneRelations()}) END AS relations` : ''
       const result = await query(`WITH members AS (${activeMembers}), actor AS (${actorQuery()}),
         visible AS (SELECT members.id, members.name, members.department, members.position, contacts.work_email AS "workEmail"${phoneFields}
           FROM members LEFT JOIN directory_member_contacts contacts ON contacts.user_id = members.id AND contacts.org_id = $1

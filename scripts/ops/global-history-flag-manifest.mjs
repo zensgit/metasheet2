@@ -132,6 +132,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled',
   },
   {
+    key: 'LOCAL_MEMBER_PROFILE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allows administrators to register a default organization member profile and use its primary department in directory phone rules.',
+    source: 'packages/core-backend/src/directory/local-member-profile-flag.ts#localMemberProfileEnabled',
+  },
+  {
     key: 'EMPLOYEE_DIRECTORY_PHONE_ENABLED',
     type: 'boolean',
     activationValue: 'true',
