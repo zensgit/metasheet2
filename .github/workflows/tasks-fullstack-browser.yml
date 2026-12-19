@@ -1,0 +1,113 @@
+name: Tasks full-stack browser checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/tasks-fullstack-browser.yml'
+      - 'apps/web/playwright.tasks-fullstack.config.ts'
+      - 'apps/web/tsconfig.verification-tasks-fullstack.json'
+      - 'apps/web/fullstack-verification/**'
+      - 'scripts/ops/tasks-fullstack-seed.mjs'
+      - 'scripts/ops/tasks-fullstack-browser-ci-wiring.test.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tasks_fullstack_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tasks_fullstack_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/tasks_fullstack_test
+      TASKS_TEST_API_URL: http://127.0.0.1:8947
+      OUTPUT: apps/web/verification-output/_tasks-fullstack
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Use empty npmrc
+        run: |
+          touch "$RUNNER_TEMP/empty-npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/empty-npmrc" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: node --test scripts/ops/tasks-fullstack-browser-ci-wiring.test.mjs
+      - run: pnpm --filter @metasheet/web exec vue-tsc --noEmit -p tsconfig.verification-tasks-fullstack.json
+      - name: Generate temporary credentials
+        run: |
+          mkdir -p "$OUTPUT"
+          for name in JWT_SECRET TASKS_TEST_PASSWORD; do
+            value="$(openssl rand -hex 24)Aa1!"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+      - name: Migrate test database
+        env:
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
+      - name: Start backend
+        env:
+          TASKS_ENABLED: 'true'
+          RBAC_BYPASS: 'false'
+          RBAC_TOKEN_TRUST: 'false'
+          RBAC_OPTIONAL: ''
+          SKIP_PLUGINS: 'true'
+          DISABLE_WORKFLOW: 'true'
+          DISABLE_EVENT_BUS: 'true'
+        run: |
+          export PORT="${TASKS_TEST_API_URL##*:}"
+          pnpm --filter @metasheet/core-backend dev:core > "$OUTPUT/backend.log" 2>&1 &
+          echo "BACKEND_PID=$!" >> "$GITHUB_ENV"
+      - name: Wait for backend
+        run: |
+          for _ in {1..90}; do
+            kill -0 "$BACKEND_PID"
+            if curl --fail --silent --max-time 2 "$TASKS_TEST_API_URL/health" >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Create disposable users and grant access over HTTP
+        run: |
+          node apps/web/fullstack-verification/seed-users.mjs
+          node scripts/ops/tasks-fullstack-seed.mjs
+      - run: pnpm --filter @metasheet/web exec playwright install --with-deps chromium firefox webkit
+      - name: Run the tasks walks
+        id: walk
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/apps/web/verification-output/_tasks-fullstack/report.json
+        run: pnpm --filter @metasheet/web exec playwright test --config playwright.tasks-fullstack.config.ts --reporter=json > "$OUTPUT/walk.log" 2>&1
+      - name: Verify single-attempt results and prepare safe diagnostics
+        if: always()
+        env:
+          EXPECTED: '39'
+        run: node apps/web/fullstack-verification/report.mjs
+      # summary.json includes only service log counts and filtered failure traces.
+      # Raw traces, logs and storage state can contain login requests or session data.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tasks-fullstack-browser
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            apps/web/verification-output/_tasks-fullstack/summary.json
+            apps/web/verification-output/_tasks-fullstack/results/**/tasks-fullstack-*.png

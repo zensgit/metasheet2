@@ -1875,6 +1875,65 @@ describe('list page — activity — scoped names', () => {
     expect(lookups()).toEqual([])
   })
 
+  it('distinguishes actors with the same scoped name and keeps unnamed scoped rows as ids', async () => {
+    events.tl_1 = [
+      event('ev1', 'renamed', { actorId: 'u1', actorName: 'Shared label' }),
+      event('ev2', 'created', { actorId: 'u2', actorName: 'Shared label' }),
+      event('ev3', 'renamed', { actorId: 'u3', actorName: null }),
+      event('ev4', 'created', { actorId: 'u4', actorName: '   ' }),
+      event('ev5', 'archived', { actorId: 'u3' }),
+      event('ev6', 'created', { actorId: 'u4' }),
+    ]
+    h_.peopleReply.mockResolvedValue(namedPeople([['u3', 'Directory label'], ['u4', 'Other label']]))
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Shared label · u1', 'Shared label · u2', 'u3', 'u4', 'Directory label', 'Other label'])
+    expect(lookups()).toEqual([['u3', 'u4']])
+  })
+
+  it('keeps the plain name when one actor appears on several events', async () => {
+    events.tl_1 = [
+      event('ev1', 'renamed', { actorId: 'u1', actorName: 'Shared label' }),
+      event('ev2', 'created', { actorId: 'u1', actorName: 'Shared label' }),
+      event('ev3', 'archived', { actorId: 'u1' }),
+    ]
+    h_.peopleReply.mockResolvedValue(namedPeople([['u1', 'Shared label']]))
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Shared label', 'Shared label', 'Shared label'])
+    expect(lookups()).toEqual([['u1']])
+  })
+
+  it('updates both actor labels when a directory name arrives and matches a scoped name', async () => {
+    events.tl_1 = [
+      event('ev1', 'renamed', { actorId: 'u1', actorName: 'Shared label' }),
+      event('ev2', 'created', { actorId: 'u2' }),
+    ]
+    const lookup = deferred<Response>()
+    h_.peopleReply.mockReturnValueOnce(lookup.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Shared label', 'u2'])
+
+    lookup.resolve(namedPeople([['u2', 'Shared label']]))
+    await flush()
+    expect(actorTexts(el)).toEqual(['Shared label · u1', 'Shared label · u2'])
+    expect(lookups()).toEqual([['u2']])
+  })
+
+  it('updates earlier actor labels when loading another person with the same name', async () => {
+    events.tl_1 = [
+      ...Array.from({ length: 100 }, (_, index) => event(`ev${index}`, 'renamed', { actorId: 'u1', actorName: 'Shared label' })),
+      event('ev100', 'created', { actorId: 'u2', actorName: 'Shared label' }),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(Array(100).fill('Shared label'))
+    await click(el, 'tasks-list-detail-events-more')
+    expect(actorTexts(el)).toEqual([...Array(100).fill('Shared label · u1'), 'Shared label · u2'])
+    expect(lookups()).toEqual([])
+  })
+
   it('reopening reads the new list actor name and still does not look anyone up', async () => {
     events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })]
     const el = await mountAt('/task-lists/tl_1')

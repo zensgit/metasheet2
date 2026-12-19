@@ -64,9 +64,10 @@ async function expectPunchOrg(userId: string, punchOrg: string = orgId) {
   expect(records.rows).toEqual([{ org_id: punchOrg }])
 }
 
-function dispatch(userId: string, token = scheduler.token) {
+function dispatch(userId: string, token = scheduler.token, operationId?: string) {
   const nextDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
   return fixture.request('/api/attendance/schedule-dispatch-requests', token, {
+    ...(operationId ? { operationId } : {}),
     userId, targetShiftId: shift, targetScheduleGroupId: scheduleGroup, startDate: nextDay, endDate: nextDay,
   })
 }
@@ -106,10 +107,10 @@ async function creationCounters(family: string) {
 type CreationObservation = {
   selector: 'absent' | 'mismatch'
   legacy: 'na' | 'equal' | 'different'
-  proposed: 'not_found' | 'subject_check'
-  derivation: 'different' | 'rejected_unresolved' | 'rejected_selector_not_permitted'
+  proposed: 'pass' | 'not_found' | 'subject_check'
+  derivation: 'unreached' | 'different' | 'rejected_unresolved' | 'rejected_selector_not_permitted'
   txn: 'commit' | 'rollback'
-  subjectMembership: 'member' | 'non_member'
+  subjectMembership: 'na' | 'member' | 'non_member'
 }
 async function observeCreation(
   path: string,
@@ -340,21 +341,25 @@ describe('AOI-1 self-service session org (real HTTP and PostgreSQL)', () => {
     } })
   })
 
-  it('dispatch for an assignee belonging only to another org rolls back with the Lock-11 selector code', async () => {
+  it('dispatch for an assignee belonging only to another org is refused without an operation ID and writes nothing', async () => {
     const target = await fixture.user(false)
     await pool.query('UPDATE user_orgs SET org_id = $1 WHERE user_id = $2 AND org_id = $3', [otherOrg, target.userId, orgId])
+    // #7134: filing for another employee without an operation ID is refused before Lock-11. An
+    // operation ID does not help this assignee: the write layer then requires the subject to be a
+    // member of the session org.
     const result = await dispatch(target.userId)
     expect(result.status).toBe(422)
-    expect(result.body.error.code).toBe('APPROVAL_ORG_SELECTOR_NOT_PERMITTED')
+    expect(result.body.error.code).toBe('W4C0_OPERATION_ID_REQUIRED')
     expect((await pool.query('SELECT id FROM attendance_requests WHERE user_id = $1', [target.userId])).rows).toEqual([])
     expect((await pool.query('SELECT request_id FROM attendance_schedule_dispatch_requests WHERE user_id = $1', [target.userId])).rows).toEqual([])
     expect((await pool.query("SELECT id FROM approval_instances WHERE requester_snapshot->>'id' = $1", [target.userId])).rows).toEqual([])
   })
 
-  it('dispatch for an unnamed multi-org assignee writes the detail, request and approval in the session org', async () => {
+  it('dispatch with an operation ID for an unnamed multi-org assignee writes the detail, request and approval in the session org', async () => {
     const target = await fixture.user(false)
     await secondMembership(target.userId)
-    const result = await dispatch(target.userId)
+    // #7134: filing for another employee needs an operation ID.
+    const result = await dispatch(target.userId, scheduler.token, randomUUID())
     expect(result.status, result.body.error?.code).toBe(201)
     const requestId = result.body.data.request.id
     await expectRequestStamp(target.userId, requestId, 'schedule_dispatch')
@@ -444,71 +449,58 @@ describe('AOI-1 self-service session org (real HTTP and PostgreSQL)', () => {
       }
     })
 
-    it.each(['commit', 'rollback'] as const)('schedule dispatch observes exactly one Lock-11 result on %s', async txn => {
+    // #7134 refuses a dispatch or a shift swap filed for another employee without an operation ID,
+    // in every write posture, before the Lock-11 derivation. The recorder sees an unreached
+    // derivation in a rolled-back transaction and samples no subject membership. The two shapes per
+    // route are the memberships that used to reach a stamp or a Lock-11 refusal here.
+    it.each([
+      { shape: 'a sole other-org membership', secondOtherOrg: false },
+      { shape: 'two other-org memberships', secondOtherOrg: true },
+    ] as const)('schedule dispatch for another employee without an operation ID records the refusal before Lock-11 ($shape)', async ({ secondOtherOrg }) => {
       const actor = await fixture.user()
       const target = await fixture.user(false)
-      // Unnamed Lock-11 derives the assignee's sole membership even when it differs from the
-      // scheduler's group scope. Two memberships make the same legacy derivation ambiguous.
       await pool.query('UPDATE user_orgs SET org_id = $1 WHERE user_id = $2 AND org_id = $3', [otherOrg, target.userId, orgId])
-      if (txn === 'rollback') {
+      if (secondOtherOrg) {
         await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [target.userId, randomUUID()])
       }
       const path = '/api/attendance/schedule-dispatch-requests'
       const result = await observeCreation(path, actor.userId, () => dispatch(target.userId, actor.token), {
-        selector: 'absent', legacy: 'equal', proposed: 'subject_check', txn, subjectMembership: 'non_member',
-        derivation: txn === 'rollback' ? 'rejected_unresolved' : 'different',
+        selector: 'absent', legacy: 'equal', proposed: 'pass', derivation: 'unreached', txn: 'rollback', subjectMembership: 'na',
       })
+      expect(result.status).toBe(422)
+      expect(result.body.error.code).toBe('W4C0_OPERATION_ID_REQUIRED')
+      await expectNoRequestStamp(target.userId)
       const details = await pool.query(
         'SELECT request_id, org_id FROM attendance_schedule_dispatch_requests WHERE user_id = $1', [target.userId],
       )
-      if (txn === 'rollback') {
-        expect(result.status).toBe(422)
-        expect(result.body.error.code).toBe('APPROVAL_ORG_UNRESOLVED')
-        await expectNoRequestStamp(target.userId)
-        expect(details.rows).toEqual([])
-      } else {
-        expect(result.status, result.body.error?.code).toBe(201)
-        const requestId = result.body.data.request.id
-        await expectRequestStamp(target.userId, requestId, 'schedule_dispatch', otherOrg)
-        expect(details.rows).toEqual([{ request_id: requestId, org_id: orgId }])
-      }
+      expect(details.rows).toEqual([])
     })
 
-    it.each(['commit', 'rollback'] as const)('shift swap observes exactly one Lock-11 result on %s', async txn => {
+    it.each([
+      { shape: 'requester only in the selected org', moveRequester: true },
+      { shape: 'requester only in the session org', moveRequester: false },
+    ] as const)('shift swap for another employee without an operation ID records the refusal before Lock-11 ($shape)', async ({ moveRequester }) => {
       const actor = await fixture.user()
       const requester = await fixture.user(false)
       const counterparty = await fixture.user(false)
-      // The route finds the published assignments in the selected org. Lock-11 checks
-      // the requester of the swap, whose membership can differ from the acting admin's.
+      // The route finds the published assignments in the selected org.
       await secondMembership(counterparty.userId)
-      const rollback = txn === 'rollback'
-      if (!rollback) {
+      if (moveRequester) {
         await pool.query('UPDATE user_orgs SET org_id = $1 WHERE user_id = $2 AND org_id = $3', [otherOrg, requester.userId, orgId])
       }
       const assignments = await seedSwapAssignments(requester.userId, counterparty.userId)
       const path = '/api/attendance/shift-swap-requests'
       const result = await observeCreation(path, actor.userId,
         () => fixture.request(`${path}?orgId=${otherOrg}`, actor.token, assignments),
-        {
-          selector: 'mismatch', legacy: 'different', proposed: 'not_found', txn,
-          derivation: rollback ? 'rejected_selector_not_permitted' : 'different',
-          subjectMembership: rollback ? 'member' : 'non_member',
-        },
+        { selector: 'mismatch', legacy: 'different', proposed: 'not_found', derivation: 'unreached', txn: 'rollback', subjectMembership: 'na' },
       )
+      expect(result.status).toBe(422)
+      expect(result.body.error.code).toBe('W4C0_OPERATION_ID_REQUIRED')
+      await expectNoRequestStamp(requester.userId)
       const details = await pool.query(
         'SELECT request_id, org_id FROM attendance_shift_swap_requests WHERE requester_user_id = $1', [requester.userId],
       )
-      if (rollback) {
-        expect(result.status).toBe(422)
-        expect(result.body.error.code).toBe('APPROVAL_ORG_SELECTOR_NOT_PERMITTED')
-        await expectNoRequestStamp(requester.userId)
-        expect(details.rows).toEqual([])
-      } else {
-        expect(result.status, result.body.error?.code).toBe(201)
-        const requestId = result.body.data.request.id
-        await expectRequestStamp(requester.userId, requestId, 'shift_swap', otherOrg)
-        expect(details.rows).toEqual([{ request_id: requestId, org_id: otherOrg }])
-      }
+      expect(details.rows).toEqual([])
     })
   })
 })

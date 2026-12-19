@@ -688,6 +688,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{id}/inbox-decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review a simple personal approval from My to-dos
+         * @description Requires current approval read and act rights in the session organization. Open the detail page if a preview is unavailable.
+         */
+        get: operations["previewApprovalInboxDecision"];
+        put?: never;
+        /**
+         * Confirm a previously reviewed personal decision
+         * @description Send the unchanged binding from the preview. A rejection ends the application. Check details before retrying after an uncertain result.
+         */
+        post: operations["submitApprovalInboxDecision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{id}/actions": {
         parameters: {
             query?: never;
@@ -1978,6 +2002,8 @@ export interface paths {
          *     The server resolves and freezes the target shift context; a client fingerprint is an optional
          *     optimistic concurrency check, never an authority to select a timezone.
          *     Existing sealed idempotent requests replay before fresh-input validation.
+         *     The organization write posture determines whether an operation identifier is required or rejected;
+         *     a null-ID request follows the legacy path only where that posture allows it.
          */
         post: {
             parameters: {
@@ -1989,6 +2015,16 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * Format: uuid
+                         * @description Stable identifier for retries of one create operation.
+                         */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
                         /**
                          * Format: date
                          * @description Work date in YYYY-MM-DD format.
@@ -2092,6 +2128,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                             };
                         };
@@ -2117,6 +2158,82 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/approval-inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List attendance requests for the employee, approval seat, administrator, or dispatch scope */
+        get: {
+            parameters: {
+                query: {
+                    tab: "pending" | "processed" | "mine" | "dispatch";
+                    page?: number;
+                    pageSize?: number;
+                    /** @description Must match the authenticated organization. */
+                    orgId?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One page of attendance requests in the authenticated organization */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: {
+                                total: number;
+                                items: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    request_type: string;
+                                    /** Format: date */
+                                    work_date: string;
+                                    user_id: string;
+                                    /** @description Display name of the employee on this request. */
+                                    user_name: string | null;
+                                    delegate_id?: string | null;
+                                    delegate_name?: string | null;
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid inbox tab or pagination */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                /** @description Attendance inbox or effective permissions temporarily unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2151,6 +2268,17 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
+                                /** @description Current viewer has dispatch scope on this pending request. */
+                                canWithdrawDispatch?: boolean;
+                                approvalStep?: number;
+                                approvalCursor?: {
+                                    version: number;
+                                    node: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                             };
                         };
@@ -2161,7 +2289,10 @@ export interface paths {
                 404: components["responses"]["NotFound"];
             };
         };
-        /** Update a pending attendance request */
+        /**
+         * Update a pending attendance request
+         * @description With operationId, the current request snapshot version and fingerprint are required. Reuse the same identifier and body for a retry.
+         */
         put: {
             parameters: {
                 query?: never;
@@ -2174,6 +2305,17 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
                         /** Format: date */
                         workDate?: string;
                         /** Format: date */
@@ -2216,6 +2358,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                             };
                         };
@@ -2254,7 +2401,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2293,7 +2458,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve attendance request */
+        /**
+         * Approve attendance request
+         * @description When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2303,11 +2471,21 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody: {
+            requestBody?: {
                 content: {
                     "application/json": {
-                        /** @description Required rejection note shown back to the requester. */
-                        comment: string;
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment?: string;
                         metadata?: Record<string, never>;
                     };
                 };
@@ -2350,7 +2528,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reject attendance request */
+        /**
+         * Reject attendance request
+         * @description When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2360,10 +2541,21 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: {
+            requestBody: {
                 content: {
                     "application/json": {
-                        comment?: string;
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment: string;
                         metadata?: Record<string, never>;
                     };
                 };
@@ -2407,7 +2599,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel attendance request */
+        /**
+         * Cancel attendance request
+         * @description Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2420,6 +2615,17 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
                         comment?: string;
                         metadata?: Record<string, never>;
                     };
@@ -2445,6 +2651,14 @@ export interface paths {
                 };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+                /** @description Write posture or operation envelope rejected */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -2499,7 +2713,7 @@ export interface paths {
         put?: never;
         /**
          * Create a shift-swap request
-         * @description Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice.
+         * @description Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.
          */
         post: {
             parameters: {
@@ -2511,19 +2725,29 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * Format: uuid
+                         * @description Stable identifier for retries of one create operation.
+                         */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
                         /** @description Published single-day manual assignment owned by the requester. */
-                        requesterAssignmentId: string;
+                        requesterAssignmentId?: string;
                         /** @description Compatibility snake_case alias for requesterAssignmentId. */
                         requester_assignment_id?: string;
                         /** @description Published single-day manual assignment owned by the counterparty. */
-                        counterpartyAssignmentId: string;
+                        counterpartyAssignmentId?: string;
                         /** @description Compatibility snake_case alias for counterpartyAssignmentId. */
                         counterparty_assignment_id?: string;
                         reason?: string;
                         approvalFlowId?: string;
                         /** @description Compatibility snake_case alias for approvalFlowId. */
                         approval_flow_id?: string;
-                    };
+                    } & ((unknown | unknown) & (unknown | unknown));
                 };
             };
             responses: {
@@ -2536,6 +2760,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                                 shiftSwap?: components["schemas"]["AttendanceShiftSwapRequest"];
                             };
@@ -2625,7 +2854,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Accept counterparty consent for a shift-swap request */
+        /**
+         * Accept counterparty consent for a shift-swap request
+         * @description Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2635,7 +2867,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2673,7 +2923,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reject counterparty consent for a shift-swap request */
+        /**
+         * Reject counterparty consent for a shift-swap request
+         * @description Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2683,7 +2936,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2721,7 +2992,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a pending shift-swap request */
+        /**
+         * Cancel a pending shift-swap request
+         * @description Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2731,7 +3005,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2751,6 +3043,14 @@ export interface paths {
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
                 404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                /** @description Write posture or operation envelope rejected */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -2813,7 +3113,7 @@ export interface paths {
         put?: never;
         /**
          * Create a schedule-dispatch request
-         * @description Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval.
+         * @description Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.
          */
         post: {
             parameters: {
@@ -2825,6 +3125,16 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * Format: uuid
+                         * @description Stable identifier for retries of one create operation.
+                         */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
                         /** @description Dispatched employee user id. */
                         userId?: string;
                         /** @description Compatibility snake_case alias for userId. */
@@ -2875,6 +3185,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                                 scheduleDispatch?: components["schemas"]["AttendanceScheduleDispatchRequest"];
                             };
@@ -2966,7 +3281,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel a pending schedule-dispatch request
-         * @description Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2.
+         * @description Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2. Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
          */
         post: {
             parameters: {
@@ -2977,7 +3292,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2997,6 +3330,14 @@ export interface paths {
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
                 404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                /** @description Write posture or operation envelope rejected */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -10080,12 +10421,81 @@ export interface paths {
          * Report e-learning master and capability flags
          * @description Plugin route. JWT session is required by the global `/api` gate.
          *     Returns `{ enabled, capabilities }` with keys content, assignment,
-         *     assessment, incentive, analytics, media, enrollment. V0.1 readiness is enabled
+         *     assessment, incentive, analytics, media, enrollment, and an optional
+         *     assignmentResultsExport capability for managers. V0.1 readiness is enabled
          *     plus content/assignment/assessment/media only; incentive and analytics
          *     stay parked. Secondary master-off after registration is a values-free
          *     404 FEATURE_DISABLED (no flag names, no capabilities object).
          */
         get: operations["getElearningCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/cohorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List learning assignments whose complete roster the caller may export
+         * @description Requires a live organization-bound session and learning management authority.
+         *     A delegated manager needs tracking access and scope over every learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         *     A page may be empty while nextCursor points to more assignments.
+         */
+        get: operations["listElearningAssignmentResultCohorts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignments/{assignmentId}/result-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or refresh the caller's private learning results sheet
+         * @description Exports one row for every learner in the selected assignment. Results reflect
+         *     current attainment for the assigned course version. Repeating the same export
+         *     preserves the sheet and row identities. The caller must confirm the roster count.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         */
+        post: operations["exportElearningAssignmentResults"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/exports/{sheetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the caller's private learning results sheet
+         * @description Returns saved native rows after checking the caller's current authority
+         *     over the assignment and every stored learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         */
+        get: operations["getElearningAssignmentResultAnalysis"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10562,7 +10972,9 @@ export interface paths {
          * @description Admin composite publish. RBAC `elearning:admin`. Requires watch gate plus
          *     ASSESSMENT. JSON limit 1 MiB (just over is values-free 413 payload_too_large).
          *     Actor/org are injected from JWT, never from the body. Unknown top-level
-         *     keys are invalid_input. Learner responses never echo answer keys.
+         *     keys are invalid_input. Select a published fixed-paper exam from the current
+         *     organization using existingExamId, or provide inline questions and scoring rules.
+         *     A linked exam retains its published settings. Learner responses never echo answer keys.
          */
         post: operations["publishElearningCourse"];
         delete?: never;
@@ -10699,7 +11111,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Find published fixed-paper exams available to link to a video course
+         * @description Requires elearning:admin in the current organization. Results contain exam metadata only.
+         */
+        get: operations["listElearningPublishedExams"];
         put?: never;
         /**
          * Publish exam rules bound to an immutable paper
@@ -11072,6 +11488,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/elearning/admin/scope-courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search published courses the current teacher may manage for self-enrollment
+         * @description Requires content and write access. Results are limited to the active organization, course ownership or a scope grant, or an organization-wide administrator. Search accepts a literal case-insensitive title substring or an exact course ID.
+         */
+        get: operations["listElearningScopeCourses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search people a teacher can include in the selected course audience
+         * @description Requires course scope authority and write access. Results are active organization members. Delegated teachers see only people covered by their active department scopes.
+         */
+        get: operations["searchElearningCourseScopeAssignees"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search eligible people, departments and positions by name or pinyin
+         * @description Requires course scope authority and write access. Delegated teachers see only people and departments in their active management scopes. Position choices require global e-learning administration. An empty query lists choices. Chinese display names match full pinyin or initials.
+         */
+        get: operations["searchElearningCourseScopeOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/elearning/courses/{courseId}/scope": {
         parameters: {
             query?: never;
@@ -11079,7 +11555,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read the active course visibility rules for editing
+         * @description Requires content, write access and course scope authority. A delegated teacher may only read an audience inside their management scope. Revision zero represents a course with no configured audience.
+         */
+        get: operations["getElearningCourseScope"];
         /**
          * Append and activate a course visibility-scope revision
          * @description L2 content operation. RBAC requires `elearning:write` or
@@ -11422,6 +11902,235 @@ export interface paths {
          */
         put: operations["publishElearningPortalSettings"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List course versions with visible submitted attempts
+         * @description Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+         *     Counts only submitted attempts in the actor's current organization and management scope.
+         *     When sharing is enabled, revocable lists only this owner's tables with existing
+         *     grants and no visible submissions. These entries permit revocation only.
+         */
+        get: operations["listElearningGradebookCourses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read submitted scores for one course version
+         * @description Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+         *     Uses the current organization and management scope. More than 5000 matching attempts
+         *     returns 413 `too_many_rows` without a partial result.
+         */
+        get: operations["getElearningGradebook"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}/private-table": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or reopen the actor's private gradebook table
+         * @description Requires the assessment gates, `elearning:admin`, active membership and current
+         *     management scope. Repeating this request for the same organization, actor and course
+         *     version returns the same table identifier. The table stores its definition and
+         *     teacher-entered content. Scores come from the current source records.
+         *     There is no public sharing link or entry in the general multitable catalog.
+         */
+        post: operations["createElearningPrivateGradebookTable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/private-tables/{tableId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read current scores in the owner's private table
+         * @description Rechecks the assessment gates, `elearning:admin`, active membership, ownership and
+         *     management scope on each read. An unknown table or a table belonging to another
+         *     actor or organization returns 404, including for other administrators. Results
+         *     reflect the latest scores and are limited to 5000 attempts.
+         */
+        get: operations["getElearningPrivateGradebookTable"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit one private gradebook column or cell
+         * @description Requires the same capabilities, membership, ownership and scope as a read.
+         *     Source grades and formula results are read-only. Only text and number columns
+         *     accept cell edits for a currently visible attempt. Use null to clear a value.
+         *     Invalid requests return 400 invalid_input. A stale revision returns 409
+         *     revision_conflict. Invalid columns, duplicate names, invalid formulas, removing
+         *     a referenced column or exceeding 20 columns return 422 invalid_column.
+         */
+        patch: operations["patchElearningPrivateGradebookTable"];
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/private-tables/{tableId}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List collaborators on a teacher-owned grade table
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only the owner with `elearning:admin` in the current organization may inspect
+         *     grants. The revision is shared with edits to the same table.
+         *     Members may include a department attributable to this organization.
+         *     With no visible submissions the owner can still list and revoke grants.
+         */
+        get: operations["listElearningGradeTableMembers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Grant, change or revoke one grade table membership
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only the owner with `elearning:admin` may manage access. Grant viewer or editor
+         *     to an active member of the same organization. Use revoke to remove access.
+         *     Access covers the current and future visible submissions for this version.
+         *     Stale revisions return 409 and invalid recipients return 422.
+         */
+        patch: operations["changeElearningGradeTableMember"];
+        trace?: never;
+    };
+    "/api/elearning/grade-tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List grade tables shared with the current member
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only includes invitations for the authenticated member in the current organization.
+         *     The owner must retain access to the grades.
+         */
+        get: operations["listElearningSharedGradeTables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/grade-tables/{tableId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a grade table as an invited member
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     The authenticated member must hold a viewer or editor grant for this table.
+         *     Results follow the owner's authorized scope and include newly submitted attempts.
+         *     More than 5000 visible attempts returns 413 without a partial result.
+         */
+        get: operations["getElearningSharedGradeTable"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit one custom cell as an invited editor
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Editors may set or clear an existing text or number cell on a visible attempt.
+         *     Viewers cannot edit. Grades, formula results, column definitions and memberships
+         *     remain read-only for invitees. A stale table revision returns 409.
+         */
+        patch: operations["patchElearningSharedGradeCell"];
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download an audited gradebook workbook
+         * @description Rechecks the assessment gates, `elearning:admin`, active membership and management scope.
+         *     The workbook contains up to 5000 submitted attempts and omits answers and grading comments.
+         *     Larger exports return 413 `too_many_rows`. The service retains no workbook.
+         */
+        post: operations["exportElearningGradebook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/analytics/departments/{departmentId}/daily/{statsDate}/multitable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Synchronize a department daily aggregate to the managed multitable
+         * @description Requires enabled analytics and a global administrator with active membership in the
+         *     current organization. Reuses the existing daily projection and small-group suppression.
+         *     An unchanged daily aggregate is idempotent. No individual scores are projected.
+         */
+        post: operations["projectElearningDepartmentDailyStats"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19624,6 +20333,718 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/task-lists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a page of task lists. */
+        get: operations["listTaskLists"];
+        put?: never;
+        /** Create a task list. */
+        post: operations["createTaskList"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a task list. */
+        get: operations["getTaskList"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Rename a task list. */
+        patch: operations["renameTaskList"];
+        trace?: never;
+    };
+    "/api/task-lists/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List events for a task list. */
+        get: operations["listTaskListEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive a task list. */
+        post: operations["archiveTaskList"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unarchive a task list. */
+        post: operations["unarchiveTaskList"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the members of a task list. */
+        get: operations["listTaskListMembers"];
+        put?: never;
+        /** Add a member to a task list. */
+        post: operations["addTaskListMember"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/members/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a member from a task list. */
+        delete: operations["removeTaskListMember"];
+        options?: never;
+        head?: never;
+        /** Change a task list member's role. */
+        patch: operations["changeTaskListMemberRole"];
+        trace?: never;
+    };
+    "/api/task-lists/{id}/transfer-owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Transfer ownership of a task list. */
+        post: operations["transferTaskListOwner"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the tasks in a task list. */
+        get: operations["listTaskListItems"];
+        put?: never;
+        /** Add a task to a task list. */
+        post: operations["addTaskToList"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/items/{taskId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a task from a task list. */
+        delete: operations["removeTaskFromList"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the groups in a task list. */
+        get: operations["listTaskListGroups"];
+        put?: never;
+        /** Create a group in a task list. */
+        post: operations["createTaskListGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/groups/{groupId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a group from a task list. */
+        delete: operations["deleteTaskListGroup"];
+        options?: never;
+        head?: never;
+        /** Rename a group in a task list. */
+        patch: operations["renameTaskListGroup"];
+        trace?: never;
+    };
+    "/api/task-lists/{id}/group-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List task placements in the groups of a task list. */
+        get: operations["listTaskListGroupItems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-lists/{id}/group-items/{taskId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set a task's group and position in a task list. */
+        put: operations["placeTaskInListGroup"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List personal task groups. */
+        get: operations["listUserTaskGroups"];
+        put?: never;
+        /** Create a personal task group. */
+        post: operations["createUserTaskGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-groups/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List task placements in personal groups. */
+        get: operations["listUserTaskGroupItems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-groups/items/{taskId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set a task's personal group and position. */
+        put: operations["placeTaskInUserGroup"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-groups/{groupId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a personal task group. */
+        delete: operations["deleteUserTaskGroup"];
+        options?: never;
+        head?: never;
+        /** Rename a personal task group. */
+        patch: operations["renameUserTaskGroup"];
+        trace?: never;
+    };
+    "/api/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List tasks */
+        get: operations["listTasks"];
+        put?: never;
+        /** Create a task */
+        post: operations["createTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the task context */
+        get: operations["getTaskContext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List pending tasks */
+        get: operations["listPendingTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/pending-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count pending tasks */
+        get: operations["getPendingTaskCount"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search for people or resolve a set of identifiers */
+        get: operations["searchTaskPeople"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a task */
+        get: operations["getTask"];
+        put?: never;
+        post?: never;
+        /** Delete a task */
+        delete: operations["deleteTask"];
+        options?: never;
+        head?: never;
+        /** Update a task */
+        patch: operations["updateTask"];
+        trace?: never;
+    };
+    "/api/tasks/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete a task */
+        post: operations["completeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reopen a task */
+        post: operations["reopenTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/parent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Set or clear the parent of a task */
+        patch: operations["updateTaskParent"];
+        trace?: never;
+    };
+    "/api/tasks/{id}/parent-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List possible parents for a task */
+        get: operations["listTaskParentCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the people on a task */
+        get: operations["getTaskPeople"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add an assignee to a task */
+        post: operations["addTaskAssignee"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/assignees/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove an assignee from a task */
+        delete: operations["removeTaskAssignee"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/completion-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update the completion mode of a task */
+        patch: operations["updateTaskCompletionMode"];
+        trace?: never;
+    };
+    "/api/tasks/{id}/followers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add a follower to a task */
+        post: operations["addTaskFollower"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/followers/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a follower from a task */
+        delete: operations["removeTaskFollower"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Leave a task */
+        post: operations["leaveTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List comments on a task */
+        get: operations["listTaskComments"];
+        put?: never;
+        /** Add a comment to a task */
+        post: operations["addTaskComment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/comments/{commentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a task comment */
+        delete: operations["deleteTaskComment"];
+        options?: never;
+        head?: never;
+        /** Update a task comment */
+        patch: operations["updateTaskComment"];
+        trace?: never;
+    };
+    "/api/task-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read task settings. */
+        get: operations["getTaskSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update task settings. */
+        patch: operations["updateTaskSettings"];
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/records/{recordId}/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List tasks linked to a multitable record. */
+        get: operations["listMultitableRecordTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/todo/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List pending items across sources. */
+        get: operations["listTodoItems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/todo/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count pending items across sources. */
+        get: operations["countTodoItems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/views/{viewId}/config": {
         parameters: {
             query?: never;
@@ -22135,6 +23556,12 @@ export interface components {
         AttendanceRequest: {
             id?: string;
             user_id?: string;
+            /** @description Employee display name when available in request detail. */
+            user_name?: string | null;
+            /** @description Identified creation actor on a delegated request. */
+            delegate_id?: string | null;
+            /** @description Organization member name for the creation actor. */
+            delegate_name?: string | null;
             org_id?: string;
             /** Format: date */
             work_date?: string;
@@ -24744,6 +26171,13 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        ApprovalInboxBinding: {
+            version: number;
+            definitionId: string;
+            nodeKey: string;
+            entryEpoch: number;
+            assignmentId: string;
+        };
         ApprovalActionRequest: {
             /** @enum {string} */
             action: "approve" | "reject" | "transfer" | "revoke" | "comment" | "return" | "handle";
@@ -25009,6 +26443,59 @@ export interface components {
             media: boolean;
             /** @description Reported from ELEARNING_ENROLLMENT_ENABLED. Requires content and gates audit-only self-study registration. */
             enrollment: boolean;
+            /**
+             * @description Available for managers when private assignment result export is enabled.
+             * @enum {boolean}
+             */
+            assignmentResultsExport?: true;
+        };
+        ElearningAssignmentResultCohortPage: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            cohorts: {
+                /** Format: uuid */
+                assignmentId: string;
+                /** Format: uuid */
+                courseVersionId: string;
+                courseVersionTitle: string;
+                /** Format: date-time */
+                assignedAt: string;
+                memberCount: number;
+            }[];
+            nextCursor: string | null;
+        };
+        ElearningAssignmentResultExport: {
+            baseId: string;
+            sheetId: string;
+            total: number;
+            created: number;
+            updated: number;
+            unchanged: number;
+        };
+        ElearningAssignmentResultAnalysis: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            courseVersionTitle: string;
+            /** Format: date-time */
+            assignedAt: string;
+            total: number;
+            fields: {
+                id: string;
+                name: string;
+                /** @enum {string} */
+                type: "string" | "dateTime" | "number";
+            }[];
+            records: {
+                id: string;
+                data: {
+                    [key: string]: (string | null) | number;
+                };
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: date-time */
+                updatedAt: string;
+            }[];
         };
         ElearningAppInstallation: {
             /** @enum {string} */
@@ -25638,7 +27125,25 @@ export interface components {
             status: "published";
             totalPoints: number;
         };
-        ElearningCoursePublishRequest: {
+        ElearningCoursePublishRequest: components["schemas"]["ElearningInlineCoursePublishRequest"] | components["schemas"]["ElearningExistingExamCoursePublishRequest"];
+        ElearningExistingExamCoursePublishRequest: {
+            requestId: components["schemas"]["ElearningUuid"];
+            title: string;
+            mediaId: components["schemas"]["ElearningUuid"];
+            existingExamId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningPublishedExamList: {
+            items: {
+                examId: components["schemas"]["ElearningUuid"];
+                title: string;
+                questionCount: number;
+                totalScore: number;
+            }[];
+            page: number;
+            pageSize: number;
+            total: number;
+        };
+        ElearningInlineCoursePublishRequest: {
             requestId: components["schemas"]["ElearningUuid"];
             title: string;
             mediaId: components["schemas"]["ElearningUuid"];
@@ -25846,6 +27351,8 @@ export interface components {
             includeChildren?: false;
         };
         ElearningScopeUpdateRequest: {
+            /** @description If supplied, replace the audience only when this is the current revision. Use zero for the first edit. */
+            expectedRevision?: number;
             reason: string;
             /** @description Empty array is the explicit auditable visible-to-nobody revision. */
             rules: components["schemas"]["ElearningScopeRule"][];
@@ -25902,6 +27409,8 @@ export interface components {
             attemptNo: number;
             /** @enum {string} */
             status: "started" | "submitted" | "awaiting_manual" | "graded" | "expired";
+            /** @description Final points earned across objective and manually graded questions. Returned only for a graded attempt when includeGradedScore is true. */
+            earnedScore?: number;
             /** @description Objective-question score once auto-grading has run; null before submission. */
             autoScore: number | null;
             /** @description Maximum score available on the frozen paper; null until final grading completes. */
@@ -26208,6 +27717,165 @@ export interface components {
             passed: boolean;
             questions: components["schemas"]["ElearningExamReviewQuestion"][];
         };
+        ElearningGradebookCourses: {
+            items: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                attemptCount: number;
+                /**
+                 * Format: uuid
+                 * @description The authenticated actor's private table for this version, or null.
+                 */
+                privateTableId: string | null;
+            }[];
+            revocable?: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                privateTableId: components["schemas"]["ElearningUuid"];
+            }[];
+        };
+        ElearningGradebookResult: {
+            items: components["schemas"]["ElearningGradebookItems"];
+        };
+        ElearningPrivateGradebookReference: {
+            tableId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningGradebookItems: {
+            learnerName: string;
+            examTitle: string;
+            attemptNo: number;
+            /** Format: date-time */
+            submittedAt: string;
+            autoScore: number;
+            manualScore: number | null;
+            earnedScore: number | null;
+            paperMaxScore: number | null;
+            /** @enum {string} */
+            status: "graded" | "awaiting_manual";
+            passed: boolean | null;
+        }[];
+        /** @description A text or numeric value, or null for a blank cell. */
+        ElearningPrivateGradebookCell: (string | null) | number;
+        ElearningPrivateGradebookColumn: {
+            id: components["schemas"]["ElearningUuid"];
+            name: string;
+            /** @enum {string} */
+            type: "text" | "number";
+        } | {
+            id: components["schemas"]["ElearningUuid"];
+            name: string;
+            /** @enum {string} */
+            type: "formula";
+            expression: string;
+        };
+        ElearningPrivateGradebookResult: {
+            courseVersionId: components["schemas"]["ElearningUuid"];
+            revision: number;
+            columns: components["schemas"]["ElearningPrivateGradebookColumn"][];
+            items: {
+                learnerName: string;
+                examTitle: string;
+                attemptNo: number;
+                /** Format: date-time */
+                submittedAt: string;
+                autoScore: number;
+                manualScore: number | null;
+                earnedScore: number | null;
+                paperMaxScore: number | null;
+                /** @enum {string} */
+                status: "graded" | "awaiting_manual";
+                passed: boolean | null;
+                attemptId: components["schemas"]["ElearningUuid"];
+                cells: {
+                    [key: string]: components["schemas"]["ElearningPrivateGradebookCell"];
+                };
+            }[];
+        };
+        /**
+         * @description Use the revision returned by the last read or edit. Column names must be
+         *     unique after trimming and case folding. Reserved names, braces and control
+         *     characters are invalid. Formulas allow arithmetic (+, -, *, /) and parentheses.
+         *     Reference at least one numeric field in braces. Valid fields are earnedScore,
+         *     paperMaxScore, autoScore, manualScore, attemptNo and number column UUIDs from
+         *     this table. Missing operands and division by zero produce an empty result.
+         */
+        ElearningPrivateGradebookChange: {
+            revision: number;
+            /** @enum {string} */
+            op: "addColumn";
+            name: string;
+            /** @enum {string} */
+            type: "text" | "number";
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "addColumn";
+            name: string;
+            /** @enum {string} */
+            type: "formula";
+            expression: string;
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "setCell";
+            attemptId: components["schemas"]["ElearningUuid"];
+            columnId: components["schemas"]["ElearningUuid"];
+            value: (string | null) | number;
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "removeColumn";
+            columnId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningGradeTableMemberChange: {
+            revision: number;
+            userId: string;
+            /** @enum {string} */
+            role: "viewer" | "editor" | "revoke";
+        };
+        ElearningGradeTableMembers: {
+            revision: number;
+            members: {
+                userId: string;
+                name: string;
+                department?: string;
+                /** @enum {string} */
+                role: "viewer" | "editor";
+            }[];
+        };
+        ElearningSharedGradeTables: {
+            items: {
+                tableId: components["schemas"]["ElearningUuid"];
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                ownerName: string;
+                /** @enum {string} */
+                role: "viewer" | "editor";
+            }[];
+        };
+        ElearningSharedGradeTable: {
+            /** @enum {string} */
+            role: "viewer" | "editor";
+            table: components["schemas"]["ElearningPrivateGradebookResult"];
+        };
+        ElearningSharedGradeCellChange: {
+            revision: number;
+            /** @enum {string} */
+            op: "setCell";
+            attemptId: components["schemas"]["ElearningUuid"];
+            columnId: components["schemas"]["ElearningUuid"];
+            value: (string | null) | number;
+        };
+        ElearningDailyProjectionResult: {
+            /** @enum {string} */
+            outcome: "projected" | "noop";
+            baseId: string;
+            sheetId: string;
+            suppressed: boolean;
+        };
         ElearningAnalyticsExportCreateRequest: {
             requestId: components["schemas"]["ElearningUuid"];
             departmentId: components["schemas"]["ElearningUuid"];
@@ -26309,6 +27977,512 @@ export interface components {
                 /** @enum {string|null} */
                 reasonCode: "ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED" | null;
             } | null;
+        };
+        TaskError: {
+            error: {
+                code: string;
+            };
+        };
+        TaskReminderPolicy: {
+            /** @enum {string} */
+            mode: "default" | "none";
+        };
+        TaskSettingsPatch: {
+            /** @enum {string} */
+            badgeScope?: "off" | "overdue" | "overdue_or_today";
+            dailyReminderEnabled?: boolean;
+            defaultRemindPolicy?: components["schemas"]["TaskReminderPolicy"];
+            timeZone?: string | null;
+        };
+        TaskSettings: {
+            /** @enum {string} */
+            badgeScope: "off" | "overdue" | "overdue_or_today";
+            dailyReminderEnabled: boolean;
+            defaultRemindPolicy: components["schemas"]["TaskReminderPolicy"];
+            timeZone: string | null;
+        };
+        TaskRecordItem: {
+            id: string;
+            title: string;
+            status: string;
+            completionMode: string;
+            /** Format: date-time */
+            dueAt: string | null;
+            /** Format: date */
+            dueDate: string | null;
+            createdBy: string;
+            /** Format: date-time */
+            createdAt: string | null;
+            isMine: boolean;
+        };
+        TaskRecordPage: {
+            /** @enum {boolean} */
+            ok: true;
+            data: {
+                items: components["schemas"]["TaskRecordItem"][];
+                hasMore: boolean;
+            } | {
+                items: components["schemas"]["TaskRecordItem"][];
+                /** @enum {boolean} */
+                hasMore: false;
+                /** @enum {boolean} */
+                degraded: true;
+                /** @enum {string} */
+                reason: "org_missing";
+            };
+        };
+        TodoPendingItem: {
+            source: string;
+            id: string;
+            title: string;
+            dueAt?: string | null;
+            dueDate?: string | null;
+            dueTime?: string | null;
+            href: string;
+            updatedAt: string;
+            actionable?: boolean;
+            workflowKey?: string | null;
+        };
+        TodoSources: {
+            [key: string]: "ok" | "unavailable";
+        };
+        TodoPendingItems: {
+            items: components["schemas"]["TodoPendingItem"][];
+            sources: components["schemas"]["TodoSources"];
+        };
+        TodoPendingCount: {
+            count: number;
+            sources: components["schemas"]["TodoSources"];
+        };
+        TaskRow: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            status: "open" | "done";
+            /** @enum {string} */
+            completion_mode: "all" | "any";
+            created_by: string;
+            /** Format: date-time */
+            due_at: string | null;
+            /** Format: date */
+            due_date: string | null;
+            due_time: string | null;
+            time_zone: string | null;
+            subtask_progress: {
+                done: number;
+                total: number;
+            };
+        };
+        TaskPage: {
+            items: components["schemas"]["TaskRow"][];
+            total: number;
+            nextCursor: string | null;
+        };
+        TaskDegradedPage: {
+            items: components["schemas"]["TaskRow"][];
+            /** @enum {boolean} */
+            degraded: true;
+            /** @enum {string} */
+            reason: "org_missing" | "predicate_error";
+        };
+        TaskContext: {
+            orgId: string | null;
+        };
+        TaskPendingPage: {
+            items: components["schemas"]["TodoPendingItem"][];
+            total: number;
+        };
+        TaskDegradedPendingPage: {
+            items: components["schemas"]["TodoPendingItem"][];
+            /** @enum {boolean} */
+            degraded: true;
+            /** @enum {string} */
+            reason: "org_missing";
+        };
+        TaskPendingCount: {
+            count: number;
+        };
+        TaskDegradedPendingCount: {
+            /** @enum {integer} */
+            count: 0;
+            /** @enum {boolean} */
+            degraded: true;
+            /** @enum {string} */
+            reason: "org_missing";
+        };
+        TaskDisabledPendingCount: {
+            /** @enum {integer} */
+            count: 0;
+            /** @enum {string} */
+            badgeScope: "off";
+        };
+        TaskPersonOption: {
+            id: string;
+            name: string;
+            detail: string;
+            canUseTasks: boolean;
+        };
+        TaskPeopleBlank: {
+            items: components["schemas"]["TaskPersonOption"][];
+            /** @enum {boolean} */
+            hasMore: false;
+            /** @enum {boolean} */
+            requiresQuery: true;
+            limit: number;
+            /** @enum {integer} */
+            minQueryLength: 1;
+        };
+        TaskPeopleResolved: {
+            items: components["schemas"]["TaskPersonOption"][];
+            truncated: boolean;
+        };
+        TaskPeopleSearch: {
+            items: components["schemas"]["TaskPersonOption"][];
+            hasMore: boolean;
+            /** @enum {boolean} */
+            requiresQuery: false;
+            limit: number;
+        };
+        TaskPerson: {
+            name: string;
+            /** @enum {string} */
+            status: "active" | "inactive";
+        };
+        TaskPeople: {
+            people: {
+                [key: string]: components["schemas"]["TaskPerson"];
+            };
+        };
+        TaskAssignee: {
+            userId: string;
+            /** Format: date-time */
+            completedAt: string | null;
+        };
+        TaskChild: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            status: "open" | "done";
+            /** @enum {string} */
+            completionMode: "all" | "any";
+            depth: number;
+        };
+        TaskDetail: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            status: "open" | "done";
+            /** @enum {string} */
+            completionMode: "all" | "any";
+            createdBy: string;
+            /** Format: date-time */
+            dueAt: string | null;
+            /** Format: date */
+            dueDate: string | null;
+            dueTime: string | null;
+            timeZone: string | null;
+            assignees: components["schemas"]["TaskAssignee"][];
+            canComplete: boolean;
+            canReopen: boolean;
+            followers: string[];
+            canEdit: boolean;
+            canManageMembers: boolean;
+            canDelete: boolean;
+            canComment: boolean;
+            canLeave: boolean;
+            version: number;
+            parentId: string | null;
+            depth: number;
+            children: components["schemas"]["TaskChild"][];
+            description: string | null;
+            /** Format: date */
+            startDate: string | null;
+            startTime: string | null;
+            /** Format: date-time */
+            remindAt: string | null;
+            listIds: string[];
+            source?: {
+                /** @enum {string} */
+                kind: "multitable_record";
+                sheetId: string;
+                recordId: string;
+                viewId: string | null;
+                baseId: string | null;
+            };
+        };
+        TaskCreate: {
+            title: string;
+            assignees?: string[];
+            /** @enum {string} */
+            completionMode?: "all" | "any";
+            /** Format: date */
+            dueDate?: string | null;
+            dueTime?: string | null;
+            /** Format: date */
+            startDate?: string | null;
+            startTime?: string | null;
+            timeZone?: string | null;
+            remindAt?: string | null;
+            source?: {
+                sheetId: string;
+                recordId: string;
+                viewId?: string | null;
+                baseId?: string | null;
+            };
+            dispatchKey?: string;
+        };
+        TaskCreated: {
+            id: string;
+            version: number;
+        };
+        TaskCreatedWithSource: {
+            id: string;
+            version: number;
+            /** @enum {boolean} */
+            sourceLinked: true;
+        };
+        TaskReused: {
+            id: string;
+            version: number;
+            /** @enum {boolean} */
+            sourceLinked: true;
+            /** @enum {boolean} */
+            reused: true;
+        };
+        TaskPatch: {
+            expectedVersion: number;
+            title?: string;
+            description?: string | null;
+            /** Format: date */
+            dueDate?: string | null;
+            dueTime?: string | null;
+            /** Format: date */
+            startDate?: string | null;
+            startTime?: string | null;
+            timeZone?: string | null;
+            remindAt?: string | null;
+        };
+        TaskPatchResult: {
+            id: string;
+            version: number;
+            /** Format: date-time */
+            remindAt: string | null;
+        };
+        TaskVersionConflict: {
+            error: {
+                code: string;
+            };
+            currentVersion: number;
+        };
+        TaskDeleted: {
+            id: string;
+            /** @enum {boolean} */
+            deleted: true;
+        };
+        TaskCompletionResult: {
+            done: boolean;
+            version: number;
+        };
+        TaskReopen: {
+            scope?: unknown;
+        };
+        TaskReopenResult: {
+            /** @enum {boolean} */
+            ok: true;
+            version: number;
+        };
+        TaskParentPatch: {
+            parentId: string | null;
+        };
+        TaskParentResult: {
+            id: string;
+            parentId: string | null;
+            depth: number;
+        };
+        TaskParentCandidates: {
+            items: {
+                id: string;
+                title: string;
+            }[];
+        };
+        TaskMemberInput: {
+            userId: string;
+        };
+        TaskCompletionModePatch: {
+            /** @enum {string} */
+            completionMode: "all" | "any";
+        };
+        TaskMembership: {
+            id: string;
+            /** @enum {string} */
+            status: "open" | "done";
+            /** @enum {string} */
+            completionMode: "all" | "any";
+            assignees: components["schemas"]["TaskAssignee"][];
+        };
+        TaskFollowers: {
+            id: string;
+            followers: string[];
+        };
+        TaskCommentInput: {
+            body: string;
+        };
+        TaskComment: {
+            id: string;
+            taskId: string;
+            authorId: string;
+            body: string | null;
+            deleted: boolean;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        TaskCommentPage: {
+            items: components["schemas"]["TaskComment"][];
+            total: number;
+        };
+        TaskListNameInput: {
+            name: string;
+        };
+        TaskList: {
+            id: string;
+            name: string;
+            createdBy: string;
+            ownerId: string | null;
+            /** Format: date-time */
+            archivedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** @enum {string} */
+            myRole: "read" | "edit" | "owner";
+        };
+        TaskListPage: {
+            items: components["schemas"]["TaskList"][];
+            total: number;
+        };
+        TaskListDegradedPage: {
+            items: Record<string, never>[];
+            /** @enum {boolean} */
+            degraded: true;
+            /** @enum {string} */
+            reason: "org_missing";
+        };
+        TaskListEvent: {
+            id: string;
+            listId: string;
+            actorId: string;
+            actorName: string | null;
+            /** @enum {string} */
+            eventType: "created" | "renamed" | "archived" | "unarchived" | "owner_transferred" | "member_added" | "member_removed" | "member_role_changed" | "item_added" | "item_removed" | "group_created" | "group_renamed" | "group_deleted" | "field_bound" | "field_unbound";
+            payload: Record<string, never> | {
+                targetUserId: string;
+            } | {
+                taskId: string;
+            } | {
+                groupId: string;
+            };
+            /** Format: date-time */
+            occurredAt: string;
+        };
+        TaskListEventPage: {
+            items: components["schemas"]["TaskListEvent"][];
+            total: number;
+        };
+        TaskListMemberInput: {
+            userId: string;
+            /** @enum {string} */
+            role: "read" | "edit";
+        };
+        TaskListRoleInput: {
+            /** @enum {string} */
+            role: "read" | "edit";
+        };
+        TaskListOwnerInput: {
+            userId: string;
+        };
+        TaskListMember: {
+            userId: string;
+            /** @enum {string} */
+            role: "read" | "edit" | "owner";
+        };
+        TaskListRoster: {
+            id: string;
+            members: components["schemas"]["TaskListMember"][];
+        };
+        TaskListMemberPage: {
+            items: {
+                userId: string;
+                /** @enum {string} */
+                role: "read" | "edit" | "owner";
+                displayName: string | null;
+                /** Format: date-time */
+                createdAt: string;
+            }[];
+            total: number;
+        };
+        TaskListItemInput: {
+            taskId: string;
+        };
+        TaskListItem: {
+            listId: string;
+            taskId: string;
+        };
+        TaskGroupNameInput: {
+            name: string;
+        };
+        TaskListGroup: {
+            id: string;
+            /** @enum {string} */
+            scope: "list";
+            name: string;
+            position: number;
+            isDefault: boolean;
+        };
+        TaskListGroupPage: {
+            items: components["schemas"]["TaskListGroup"][];
+            total: number;
+        };
+        TaskGroup: {
+            id: string;
+            /** @enum {string} */
+            scope: "user";
+            name: string;
+            position: number;
+            isDefault: boolean;
+        };
+        TaskGroupPage: {
+            items: (components["schemas"]["TaskGroup"] | {
+                /** @enum {string|null} */
+                id: null;
+                /** @enum {string} */
+                scope: "user";
+                name: string;
+                /** @enum {integer} */
+                position: 0;
+                /** @enum {boolean} */
+                isDefault: true;
+            })[];
+            total: number;
+        };
+        TaskGroupDeletion: {
+            id: string;
+            /** @enum {boolean} */
+            deleted: true;
+            reassignedTo: string;
+        };
+        TaskGroupPlacementInput: {
+            groupId: string | null;
+            position: number;
+        };
+        TaskGroupPlacement: {
+            groupId: string;
+            taskId: string;
+            position: number;
+        };
+        TaskGroupPlacementPage: {
+            items: components["schemas"]["TaskGroupPlacement"][];
+            total: number;
         };
     };
     responses: {
@@ -27116,6 +29290,159 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    previewApprovalInboxDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current decision and its exact binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        title: string;
+                        /** @enum {string} */
+                        commentRequired: "never" | "reject_only" | "always";
+                        expected: components["schemas"]["ApprovalInboxBinding"];
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No eligible personal approval */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview unavailable */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    submitApprovalInboxDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    action: "approve" | "reject";
+                    /** @description Required according to the preview policy. */
+                    comment?: string;
+                    expected: components["schemas"]["ApprovalInboxBinding"];
+                };
+            };
+        };
+        responses: {
+            /** @description Decision completed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                    };
+                };
+            };
+            /** @description Invalid input or missing comment */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No eligible personal approval */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The reviewed decision has changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The current approval cannot be completed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Outcome uncertain */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     dispatchApprovalAction: {
@@ -28119,6 +30446,125 @@ export interface operations {
             };
         };
     };
+    listElearningAssignmentResultCohorts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                courseVersionId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of eligible assignment cohorts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultCohortPage"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    exportElearningAssignmentResults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assignmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expectedMemberCount: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Private sheet identity and row change counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultExport"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            /** @description Roster changed since confirmation, or the snapshot cannot be updated safely. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        error: "ROSTER_CHANGED" | "conflict";
+                    };
+                };
+            };
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningAssignmentResultAnalysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private native analysis sheet. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultAnalysis"];
+                };
+            };
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     listElearningCreditRules: {
         parameters: {
             query?: never;
@@ -28898,7 +31344,7 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Exam/publish surface flags off */
             404: components["responses"]["ElearningError"];
-            /** @description media_unavailable or conflict */
+            /** @description media_unavailable, exam_unavailable or conflict */
             409: components["responses"]["ElearningError"];
             /** @description JSON body exceeds 1 MiB */
             413: {
@@ -29185,6 +31631,36 @@ export interface operations {
             /** @description internal_error */
             500: components["responses"]["ElearningError"];
             /** @description unavailable */
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningPublishedExams: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive literal substring of the exam title. */
+                q?: string;
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching published exams. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPublishedExamList"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
         };
     };
@@ -29764,6 +32240,161 @@ export interface operations {
             503: components["responses"]["ElearningError"];
         };
     };
+    listElearningScopeCourses: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching course choices, ordered by title and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            courseId: components["schemas"]["ElearningUuid"];
+                            title: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeAssignees: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching people, ordered by display name and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            name: string | null;
+                            email: string | null;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeOptions: {
+        parameters: {
+            query: {
+                type: "user" | "department" | "position";
+                q?: string;
+                limit?: number;
+                /** @description Number of matching authorized choices to skip. Supply zero for the first page. */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching choices, ordered by label and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description Present on requests with offset and true when another matching choice follows this page. */
+                        hasMore?: boolean;
+                        items: {
+                            id: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningCourseScope: {
+        parameters: {
+            query?: {
+                /** @description Include current directory labels for the saved rules. */
+                includeLabels?: boolean;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current revision and its complete audience. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        courseId: components["schemas"]["ElearningUuid"];
+                        revision: number;
+                        rules: components["schemas"]["ElearningScopeRule"][];
+                        /** @description Display information available for saved people and departments within the teacher's current directory scope. A missing label preserves the saved rule. */
+                        labels?: {
+                            /** @enum {string} */
+                            subjectType: "department" | "user";
+                            subjectRef: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     setElearningCourseScope: {
         parameters: {
             query?: never;
@@ -29796,6 +32427,8 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Content surface flags off, course not found, or audience subject not found */
             404: components["responses"]["ElearningError"];
+            /** @description scope_conflict when the supplied revision is stale, or scope_busy while another course operation holds its lock. No changes are applied. */
+            409: components["responses"]["ElearningError"];
             /** @description unsupported_subject for role rules without org-scoped role membership */
             422: components["responses"]["ElearningError"];
             /** @description internal_error */
@@ -29806,7 +32439,10 @@ export interface operations {
     };
     listMyElearningCourses: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include final earnedScore on the current learner's latest attempt when grading is complete. */
+                includeGradedScore?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -30334,6 +32970,358 @@ export interface operations {
             /** @description internal_error */
             500: components["responses"]["ElearningError"];
             /** @description unavailable */
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningGradebookCourses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Course versions and scoped attempt counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradebookCourses"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningGradebook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One row per visible attempt, newest submission first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    createElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newly created or existing private table reference. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookReference"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current revision, private column definitions and visible attempts with cells keyed by column UUID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    patchElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningPrivateGradebookChange"];
+            };
+        };
+        responses: {
+            /** @description Updated private table with its new revision and recalculated cells. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            422: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningGradeTableMembers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current grants without email addresses or grade data. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradeTableMembers"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    changeElearningGradeTableMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningGradeTableMemberChange"];
+            };
+        };
+        responses: {
+            /** @description Membership list and table revision after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradeTableMembers"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            422: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningSharedGradeTables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accessible table references and granted roles without learner data. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTables"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningSharedGradeTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Granted role, table revision and visible rows. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTable"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    patchElearningSharedGradeCell: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningSharedGradeCellChange"];
+            };
+        };
+        responses: {
+            /** @description Current editor role and updated table with recalculated results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTable"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    exportElearningGradebook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description XLSX attachment for the selected course version. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    projectElearningDepartmentDailyStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                departmentId: components["schemas"]["ElearningUuid"];
+                statsDate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningEmptyObject"];
+            };
+        };
+        responses: {
+            /** @description Projection status and destination identifiers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningDailyProjectionResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
         };
     };
@@ -32164,6 +35152,3295 @@ export interface operations {
                             message: string;
                         };
                     };
+                };
+            };
+        };
+    };
+    listTaskLists: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                includeArchived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task list page or an empty page without an organization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListPage"] | components["schemas"]["TaskListDegradedPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    createTaskList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskListNameInput"];
+            };
+        };
+        responses: {
+            /** @description Created task list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    getTaskList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    renameTaskList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskListNameInput"];
+            };
+        };
+        responses: {
+            /** @description Updated task list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskListEvents: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task list event page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListEventPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    archiveTaskList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archived task list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    unarchiveTaskList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active task list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskListMembers: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task list member page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListMemberPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    addTaskListMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskListMemberInput"];
+            };
+        };
+        responses: {
+            /** @description Updated member roster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListRoster"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    removeTaskListMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated member roster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListRoster"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    changeTaskListMemberRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskListRoleInput"];
+            };
+        };
+        responses: {
+            /** @description Updated member roster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListRoster"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    transferTaskListOwner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskListOwnerInput"];
+            };
+        };
+        responses: {
+            /** @description Updated member roster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListRoster"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskListItems: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    addTaskToList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskListItemInput"];
+            };
+        };
+        responses: {
+            /** @description List and task identifiers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListItem"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    removeTaskFromList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                taskId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List and task identifiers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListItem"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskListGroups: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task list group page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListGroupPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    createTaskListGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupNameInput"];
+            };
+        };
+        responses: {
+            /** @description Created group */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListGroup"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    deleteTaskListGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                groupId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted group and reassignment target */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupDeletion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    renameTaskListGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                groupId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupNameInput"];
+            };
+        };
+        responses: {
+            /** @description Updated group */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListGroup"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskListGroupItems: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task placement page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupPlacementPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    placeTaskInListGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                taskId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupPlacementInput"];
+            };
+        };
+        responses: {
+            /** @description Task placement */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupPlacement"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listUserTaskGroups: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Personal task group page or an empty page without an organization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupPage"] | components["schemas"]["TaskListDegradedPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    createUserTaskGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupNameInput"];
+            };
+        };
+        responses: {
+            /** @description Created group */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroup"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listUserTaskGroupItems: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task placement page or an empty page without an organization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupPlacementPage"] | components["schemas"]["TaskListDegradedPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    placeTaskInUserGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                taskId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupPlacementInput"];
+            };
+        };
+        responses: {
+            /** @description Task placement */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupPlacement"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    deleteUserTaskGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                groupId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted group and reassignment target */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupDeletion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    renameUserTaskGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                groupId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupNameInput"];
+            };
+        };
+        responses: {
+            /** @description Updated group */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroup"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTasks: {
+        parameters: {
+            query?: {
+                view?: "assigned" | "following" | "created" | "delegated" | "any_role";
+                status?: "open" | "done" | "all";
+                q?: string;
+                limit?: number;
+                offset?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task page or degraded empty page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPage"] | components["schemas"]["TaskDegradedPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    createTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCreate"];
+            };
+        };
+        responses: {
+            /** @description Created task or previously dispatched task */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskCreated"] | components["schemas"]["TaskCreatedWithSource"] | components["schemas"]["TaskReused"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    getTaskContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task context */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskContext"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listPendingTasks: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                "X-Viewer-Time-Zone"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending tasks or a degraded empty page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPendingPage"] | components["schemas"]["TaskDegradedPendingPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    getPendingTaskCount: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Viewer-Time-Zone"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending count, disabled badge or degraded count */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPendingCount"] | components["schemas"]["TaskDisabledPendingCount"] | components["schemas"]["TaskDegradedPendingCount"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    searchTaskPeople: {
+        parameters: {
+            query?: {
+                q?: string;
+                ids?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Empty search prompt, resolved people or search results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPeopleBlank"] | components["schemas"]["TaskPeopleResolved"] | components["schemas"]["TaskPeopleSearch"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Too many requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    getTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    deleteTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted task */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDeleted"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    updateTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated task version and reminder */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPatchResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskVersionConflict"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    completeTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description For completion from My to-dos, send pending with the observed version and mode. This requires read and write access and an unfinished assignment for the caller. Omit pending for regular completion. */
+        requestBody?: {
+            content: {
+                "application/json": {
+                    pending?: {
+                        version: number;
+                        /** @enum {string} */
+                        completionMode: "all" | "any";
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Task completion state and version. In all mode, done can be false after the caller succeeds while other assignments remain open. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskCompletionResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description PENDING_CHANGED when the version, mode, open state or assignment has changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description INVALID_PENDING for malformed conditions or ORG_MISSING for a session without an organization */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    reopenTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TaskReopen"];
+            };
+        };
+        responses: {
+            /** @description Reopened task version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskReopenResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    updateTaskParent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskParentPatch"];
+            };
+        };
+        responses: {
+            /** @description Task parent and depth */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskParentResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskParentCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Parent candidates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskParentCandidates"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    getTaskPeople: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task participants by identifier */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPeople"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    addTaskAssignee: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskMemberInput"];
+            };
+        };
+        responses: {
+            /** @description Task status, completion mode and assignees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMembership"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    removeTaskAssignee: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task status, completion mode and assignees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMembership"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    updateTaskCompletionMode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCompletionModePatch"];
+            };
+        };
+        responses: {
+            /** @description Task status, completion mode and assignees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMembership"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    addTaskFollower: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskMemberInput"];
+            };
+        };
+        responses: {
+            /** @description Task followers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskFollowers"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    removeTaskFollower: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task followers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskFollowers"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    leaveTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task followers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskFollowers"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskComments: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task comments */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskCommentPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    addTaskComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCommentInput"];
+            };
+        };
+        responses: {
+            /** @description Created comment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskComment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    deleteTaskComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                commentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted comment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskComment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    updateTaskComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                commentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCommentInput"];
+            };
+        };
+        responses: {
+            /** @description Updated comment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskComment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    getTaskSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current task settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["TaskError"];
+                };
+            };
+        };
+    };
+    updateTaskSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskSettingsPatch"];
+            };
+        };
+        responses: {
+            /** @description Current task settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Invalid settings */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["TaskError"];
+                };
+            };
+        };
+    };
+    listMultitableRecordTasks: {
+        parameters: {
+            query?: {
+                limit?: number;
+                dispatchKey?: string;
+            };
+            header?: never;
+            path: {
+                sheetId: string;
+                recordId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Record tasks or a degraded empty page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskRecordPage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Invalid dispatch key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listTodoItems: {
+        parameters: {
+            query?: {
+                sources?: string[];
+            };
+            header?: {
+                "X-Viewer-Time-Zone"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending items and source status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TodoPendingItems"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    countTodoItems: {
+        parameters: {
+            query?: {
+                sources?: string[];
+            };
+            header?: {
+                "X-Viewer-Time-Zone"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending count and source status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TodoPendingCount"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningError"] | components["schemas"]["ErrorResponse"];
                 };
             };
         };

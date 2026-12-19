@@ -4,6 +4,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
+import { installTodoReturn } from './todo/todoReturn'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 // MetaSheet design tokens (single source of truth per the UI foundation
@@ -53,6 +54,7 @@ const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: appRoutes,
 })
+installTodoReturn(router)
 
 function requiresPasswordChange(user: unknown): boolean {
   if (!user || typeof user !== 'object') return false

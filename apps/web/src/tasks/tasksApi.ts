@@ -17,6 +17,7 @@
  * that a predicate failure does not trigger the org-guidance UI.
  */
 import { apiFetch } from '../utils/api'
+import { todoSessionGuard } from '../todo/session'
 
 export type TaskStatus = 'open' | 'done'
 export type CompletionMode = 'all' | 'any'
@@ -496,10 +497,10 @@ function parseTaskDetailSource(value: unknown): TaskDetailSource | null {
 /** `GET /api/tasks/:id`. Per the backend contract, a missing task, an invisible one and one in
  *  another org are ALL a plain 404 — deliberately never distinguished server-side — so this never
  *  produces an `org_missing` kind; see `GetTaskResult`'s docblock. */
-export async function getTask(id: string): Promise<GetTaskResult> {
+export async function getTask(id: string, assertSession?: () => void): Promise<GetTaskResult> {
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}`)
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}`, assertSession ? { assertSession } : undefined)
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -572,10 +573,16 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   return { kind: 'error', status: response.status }
 }
 
-export async function completeTask(id: string): Promise<CompleteTaskResult> {
+export async function completeTask(id: string, options?: {
+  pending: { version: number; completionMode: CompletionMode }
+  assertSession: () => void
+}): Promise<CompleteTaskResult> {
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' })
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, {
+      method: 'POST',
+      ...(options ? { assertSession: options.assertSession, body: JSON.stringify({ pending: options.pending }) } : {}),
+    })
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -1433,10 +1440,10 @@ export type GetTaskSettingsResult =
 
 /** `GET /api/task-settings`. A 404 covers both a missing route and a missing org (the contract
  *  does not distinguish them). */
-export async function getTaskSettings(): Promise<GetTaskSettingsResult> {
+export async function getTaskSettings(options?: { suppressUnauthorizedRedirect: true }): Promise<GetTaskSettingsResult> {
   let response: Response
   try {
-    response = await apiFetch('/api/task-settings')
+    response = await apiFetch('/api/task-settings', options)
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -2040,7 +2047,7 @@ function isPersonOption(value: unknown): value is PersonOption {
 async function readPeople(path: string, mode: 'search' | 'resolve'): Promise<SearchPeopleResult> {
   let response: Response
   try {
-    response = await apiFetch(path)
+    response = await apiFetch(path, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }

@@ -4,6 +4,22 @@ import { resetLookupTargetFields, setLookupTargetFields } from '../src/multitabl
 import type { MetaField } from '../src/multitable/types'
 
 describe('formatFieldDisplay i18n fallbacks', () => {
+  it('labels actor fields in both languages without using a mismatched summary', () => {
+    const field: MetaField = { id: 'actor', name: 'Author', type: 'modifiedBy' }
+    const personSummaries = [{ id: 'user-1', display: '  Record Owner  ' }]
+
+    expect(formatFieldDisplay({ field, value: 'user-1', personSummaries })).toBe('Record Owner')
+    expect(formatFieldDisplay({ field, value: 'user-2', personSummaries })).toBe('Unknown user')
+    expect(formatFieldDisplay({ field, value: 'user-2', personSummaries, isZh: true })).toBe('未知用户')
+    expect(formatFieldDisplay({ field, value: 'user-1' })).toBe('Unknown user')
+    expect(formatFieldDisplay({ field, value: 'user-1', isZh: true })).toBe('未知用户')
+    for (const display of ['  ', 'user-1', 'author@example.invalid']) {
+      expect(formatFieldDisplay({
+        field, value: 'user-1', personSummaries: [{ id: 'user-1', display }],
+      })).toBe('Unknown user')
+    }
+  })
+
   it('keeps English boolean labels by default and localizes them when requested', () => {
     const field: MetaField = { id: 'done', name: 'Done', type: 'boolean' }
 

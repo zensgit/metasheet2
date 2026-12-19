@@ -282,14 +282,21 @@ export function tasksRouter(): Router | null {
     }
   })
 
-  router.post('/api/tasks/:id/complete', authenticate, rbacGuard('tasks', 'write'), async (req, res) => {
+  const requireTaskRead = rbacGuard('tasks', 'read')
+  router.post('/api/tasks/:id/complete', authenticate, rbacGuard('tasks', 'write'), (req, res, next) => {
+    // The to-do entry requires both grants. Keep the original detail route's write-only contract.
+    if (req.body?.pending === undefined) return next()
+    return requireTaskRead(req, res, next)
+  }, async (req, res) => {
     try {
       const org = orgId(req)
       if (!org) {
         res.status(422).json({ error: { code: 'ORG_MISSING' } })
         return
       }
-      const result = await completeTask({ orgId: org, actorId: actorId(req), taskId: req.params.id })
+      const result = await completeTask({
+        orgId: org, actorId: actorId(req), taskId: req.params.id, pending: req.body?.pending,
+      })
       res.json(result)
     } catch (err) {
       sendError(res, err)

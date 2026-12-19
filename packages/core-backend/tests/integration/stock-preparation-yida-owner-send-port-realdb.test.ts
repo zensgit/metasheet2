@@ -2,6 +2,8 @@
 // runner, form transport and 088-093. Only the explicit fetch returns synthetic
 // native Responses: it cannot access a network. No HTTP/JWT/full-app claim.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
+import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -17,6 +19,7 @@ const requireCjs = createRequire(import.meta.url)
 const importNative = requireCjs('../utils/yida-native-module-import.cjs')
 const APPROVAL = 'integration_yida_send_approvals', REVOCATION = 'integration_yida_send_revocations'
 const ADMISSION = 'integration_yida_send_admissions', AUDIT = 'integration_yida_send_approval_audit'
+const RETRY_EVENTS = 'integration_yida_send_retry_events'
 const LEDGER = 'integration_yida_delivery_ledger', LEDGER_AUDIT = 'integration_yida_delivery_audit'
 const OP = 'integration_yida_draft_operations', TARGET = 'integration_yida_approved_target'
 const PIN = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED'
@@ -32,7 +35,7 @@ type HostSecurity = { encrypt(value: string): Promise<string>; decrypt(value: st
 type Approvals = ReturnType<typeof createYidaSendApprovalService>
 type Approval = YidaSendApprovalMetadata & { reused: boolean }
 type Delivery = { id: string; status: string; durable: true }
-type Observation = { approval: YidaSendApprovalMetadata; delivery: Delivery | null }
+type Observation = { approval: YidaSendApprovalMetadata; delivery: Delivery | null; retryAvailable?: true }
 type Handle = { context: Row; operation: Row; credentialBinding: Row
   resolveExecutionSnapshot(identity: unknown, options: { signal: AbortSignal }): Promise<Row>
   loadCredential(binding: unknown, options: { signal: AbortSignal }): Promise<Row>; close(): void }
@@ -43,7 +46,7 @@ type Submit = Observation & { reused: boolean; status: string; externalWriteAtte
 type Port = { submit(input: unknown, options?: { signal?: AbortSignal }): Promise<Submit>; inspect(input: unknown): Promise<Observation> }
 type Database = { query(sql: string, params?: unknown[]): Promise<Row[]>
   transaction<T>(callback: (trx: Pick<Database, 'query'>) => Promise<T>): Promise<T> }
-type Draft = { operationId: string; rows: Array<{ rowKey: string; index: number }> }
+type Draft = { operationId: string; targetRef: string; rows: Array<{ rowKey: string; index: number }> }
 type DraftStore = { createDraft(input: unknown): Promise<Draft> }
 type MaterialStore = { create(input: unknown): Promise<{ credentialRef: string; credentialGeneration: number }>
   rotate(input: unknown): Promise<unknown>; revoke(input: unknown): Promise<unknown> }
@@ -55,7 +58,7 @@ type Gate = { reached: Promise<void>; release(): void }
 type Latch = Gate & { enter(): void; open: Promise<void> }
 type FetchDouble = { fetch: (url: string, init: RequestInit) => Promise<Response>; token: number; form: number
   requestValid: boolean; formPayload: Row | null; tokenCommitted: boolean; gateToken(): Gate; gateForm(): Gate; release(): void }
-type Stage = 'admission' | 'claim' | 'other'
+type Stage = 'admission' | 'claim' | 'other' | 'retry'
 type Session = { client: PoolClient; pid: number; db: unknown; authority: Authority; draft: DraftStore
   target: TargetStore; material: MaterialStore; ledger: LedgerStore; statements: string[]
   port(http: FetchDouble, enablement?: (() => unknown) | null, timeoutMs?: number): Port
@@ -74,7 +77,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   let schema = '', ddl = ''
   let createDb: (options: { database: Database }) => unknown
   let createAuthority: (options: { database: { transaction<T>(callback: (trx: Queryable) => Promise<T>): Promise<T> }
-    security: HostSecurity; context: { actorId: string; tenantId: string; workspaceId: null }; primitives: unknown; sheetSource?: true
+    security: HostSecurity; context: { actorId: string; tenantId: string; workspaceId: null }; primitives: unknown; sheetSource?: true; multiTarget?: true
     reauthorizeSourceBinding?: (...args: never[]) => Promise<unknown> }) => Authority
   let createPrimitives: (options: { security: HostSecurity; context: Context }) => unknown
   let createPort: (options: { db: unknown; context: Row; authority: Authority; fetch: FetchDouble['fetch']
@@ -153,6 +156,15 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       timer = setTimeout(() => reject(new Error('SYNTHETIC_GATE_TIMEOUT')), 5000)
     })]) } finally { clearTimeout(timer) }
   }
+  // A late send phase can take longer than the latch's five-second setup budget. Observe
+  // the in-flight submit itself: a terminal result before the gate must fail immediately.
+  // The port's own deadline and the suite's test timeout remain in force.
+  async function reachedDuringSubmit(gate: Gate, pending: ReturnType<typeof outcome>) {
+    await Promise.race([
+      gate.reached,
+      pending.then(() => { throw new Error('SUBMIT_FINISHED_BEFORE_SYNTHETIC_GATE') }),
+    ])
+  }
   async function blocked(waiter: Session, holder: Session) {
     expect(waiter.pid !== holder.pid).toBe(true)
     const deadline = Date.now() + 5000
@@ -163,7 +175,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     }
     throw new Error('SYNTHETIC_PG_LOCK_NOT_OBSERVED')
   }
-  function http(): FetchDouble {
+  function http(rejectToken = false): FetchDouble {
     let tokenGate: Latch | undefined, formGate: Latch | undefined
     const value: FetchDouble = { token: 0, form: 0, requestValid: true, formPayload: null, tokenCommitted: false,
       async fetch(url, init) {
@@ -176,6 +188,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
           const rows = await tableRows(ADMISSION), ledger = await tableRows(LEDGER)
           value.tokenCommitted = rows.length === 1 && ledger.length === 1 && ledger[0].status === 'prepared'
           if (tokenGate) { tokenGate.enter(); await tokenGate.open }
+          if (rejectToken) return new Response('{"code":"synthetic-invalid-client"}', { status: 401 })
           return new Response(JSON.stringify({ accessToken: 'synthetic-token', expireIn: 3600 }), { status: 200 })
         }
         if (url.endsWith('/v1.0/yida/forms/instances')) {
@@ -199,7 +212,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   // `switches` (D17 b): the authority's own construction bits (sheetSource), as the owner runtime hands them over, plus
   // (YD × YE stack merge) a synthetic D21 re-authorizer so a bound slot-1 row can be approved and seal the layout.
   async function session(scope = context(), budget?: { within: boolean | null; calls: number }, overrides: Row = {},
-    switches: { sheetSource?: true; reauthorizeSourceBinding?: (...args: never[]) => Promise<unknown> } = {}): Promise<Session> {
+    switches: { sheetSource?: true; multiTarget?: true; reauthorizeSourceBinding?: (...args: never[]) => Promise<unknown> } = {}): Promise<Session> {
     const client = await pool.connect()
     await client.query(`SET search_path TO ${ident(schema)}`)
     await client.query("SET statement_timeout='10s'")
@@ -212,6 +225,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       statements.push(sql) // Shapes only. No values or driver errors retained.
       if (sql === 'BEGIN') stage = 'other'
       if (/^INSERT INTO/i.test(sql.trim()) && sql.includes(ADMISSION)) stage = 'admission'
+      if (/^INSERT INTO/i.test(sql.trim()) && sql.includes(RETRY_EVENTS) && params?.includes('retry_authorized')) stage = 'retry'
       if (/^UPDATE/i.test(sql.trim()) && sql.includes(LEDGER) && params?.includes('dispatching')) stage = 'claim'
       if (readGate && /^SELECT/i.test(sql.trim()) && sql.includes(readGate.table) && --readGate.remaining === 0) {
         const held = readGate; held.enter(); await held.open
@@ -322,7 +336,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   beforeEach(async () => {
     schema = 'yida_owner_port_' + randomUUID().replaceAll('-', '')
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
-    await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
+    await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL + '\n' + YIDA_SEND_RETRY_EVENTS_UP_SQL)
     // Only the six consumed ACL table shapes, not all user/auth migrations.
     await owner.query(`
       CREATE TABLE users (id text PRIMARY KEY, role text, permissions jsonb, is_active boolean,
@@ -476,6 +490,203 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 3])
   })
 
+  const multiSession = () => session(context(), undefined, {}, { multiTarget: true })
+  async function failedExchange(ttlMs = 900000) {
+    const f = await fixture(input(), 0, ttlMs), primary = await multiSession(), failed = http(true)
+    const result = await primary.port(failed).submit(f.request)
+    expect(result).toMatchObject({ status: 'prepared', retryAvailable: true, reused: false,
+      externalWriteAttempted: false, durable: true, approval: { status: 'admitted', remainingAttempts: 0 } })
+    expect([failed.token, failed.form]).toEqual([1, 0])
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.event)).toEqual(['token_failed'])
+    const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
+    return { f, primary, retry, ledgerId: result.delivery!.id }
+  }
+
+  it('#7251: the retry is a separate confirmation on the same admission and ledger, consumed once across two PIDs', async () => {
+    const { f, primary, retry, ledgerId } = await failedExchange(), peer = await multiSession()
+    const one = http(), two = http()
+    expect((await peer.port(two).inspect({ grantId: f.grant.grantId })).retryAvailable).toBe(true)
+    expect(await peer.port(two).submit(f.request)).toMatchObject({ status: 'prepared', reused: true, retryAvailable: true })
+    await rejected(peer.port(two).submit({ ...f.request, retryConfirmed: true }))
+    await rejected(peer.port(two).submit({ ...retry, retryConfirmed: false }), 'YIDA_OWNER_SEND_INPUT')
+    await rejected(first.port(two).submit(retry))
+    const original = await tableRows(ADMISSION), grants = await tableRows(APPROVAL)
+    const gate = primary.gateRead('integration_yida_credential_materials')
+    const winner = primary.port(one).submit(retry)
+    let follower!: Promise<Submit>
+    try {
+      await reached(gate)
+      follower = peer.port(two).submit(retry)
+      await blocked(peer, primary)
+    } finally { gate.release() }
+    const [sent, replay] = await Promise.all([winner, follower])
+    expect(sent).toMatchObject({ status: 'acknowledged', reused: false, externalWriteAttempted: true, delivery: { id: ledgerId } })
+    expect(replay).toMatchObject({ reused: true, externalWriteAttempted: false, delivery: { id: ledgerId } })
+    expect(sent.retryAvailable || replay.retryAvailable).toBeUndefined()
+    expect(await peer.port(two).submit(f.request)).toMatchObject({ status: 'acknowledged', reused: true })
+    await rejected(peer.port(two).submit({ ...retry, submissionId: 'another' }))
+    expect([one.token, one.form, two.token, two.form]).toEqual([1, 1, 0, 0])
+    expect(await tableRows(ADMISSION)).toEqual(original)
+    expect(await tableRows(APPROVAL)).toEqual(grants)
+    expect((await tableRows(LEDGER)).map(row => row.id)).toEqual([ledgerId])
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.event).sort()).toEqual(['retry_authorized', 'token_failed'])
+    await expect(owner.query(`DELETE FROM ${RETRY_EVENTS}`)).rejects.toMatchObject({ message: 'YIDA_SEND_APPROVAL_IMMUTABLE' })
+    await expect(owner.query(YIDA_SEND_RETRY_EVENTS_DOWN_SQL)).rejects.toMatchObject({ message: 'YIDA_SEND_RETRY_EVENTS_PRESENT' })
+  })
+
+  it('#7251: lost retry COMMIT reply gives no permit, and restarting cannot reissue either attempt', async () => {
+    const { f, primary, retry } = await failedExchange(), fake = http()
+    primary.loseCommit('retry')
+    await rejected(primary.port(fake).submit(retry))
+    const restarted = await multiSession()
+    for (const command of [retry, f.request]) {
+      expect(await restarted.port(fake).submit(command)).toMatchObject({ reused: true, status: 'prepared' })
+    }
+    expect((await restarted.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+    await rejected(restarted.port(fake).submit({ ...retry, submissionId: 'another' }))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(2)
+  })
+
+  it('#7251: one bound row reaches both forms but only B retries, after confirming the source is still readable', async () => {
+    await owner.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
+    await owner.query(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id, status)
+      VALUES ('synthetic-registry', $1, 'DEMO-P1', 'synthetic-sheet', 'synthetic-object', 'active')`, [context().tenantId])
+    await owner.query(YIDA_MULTI_TARGET_UP_SQL)
+    await slot()
+    const targetA = (await tableRows(TARGET))[0].target_ref
+    const b = input()
+    b.config.target = { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form_b' }
+    const producerModule = await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-initialization-producer.mjs')).href)
+    const producer = producerModule.createYidaInitializationBinding({ security: {
+      encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security) } }).createInitializationProducer({
+      actorId: context().ownerId, tenantId: context().tenantId, workspaceId: null })
+    const register = async () => {
+      await owner.query('BEGIN')
+      try {
+        const target = await producer.registerTargetInTransaction({ query: owner.query.bind(owner) },
+          { commandId: randomUUID(), material: material(), draft: b,
+            attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review-b', executionIdentity: material().userId } })
+        await owner.query('COMMIT')
+        return target.targetRef as string
+      } catch (error) { await owner.query('ROLLBACK'); throw error }
+    }
+    const targetB = await register()
+    let readable = true
+    const active = await session(context(), undefined, {}, { multiTarget: true,
+      reauthorizeSourceBinding: async () => Object.freeze(readable ? { authorized: true } : { authorized: false, code: 'FIELD' }) })
+    const boundRequest = async (targetRef: unknown, draft: Input) => {
+      const made = await active.authority.prepareDraft({ ...draft, targetRef, sourceBinding: {
+        sheetId: 'synthetic-sheet', keyFieldId: 'fld_line',
+        fieldBindings: { projectNo: 'fld_project', lineId: 'fld_line', parentCode: 'fld_parent', quantity: 'fld_qty', description: 'fld_description' },
+        records: [{ recordId: 'synthetic-record-1', keyValue: 'LINE-1', projectNo: 'DEMO-P1' }] } })
+      const grant = await active.authority.approvals.approve({ operationId: made.operationId, rowKey: made.rows[0].rowKey,
+        confirmationId: randomUUID(), ttlMs: 900000, targetRef })
+      return { grantId: grant.grantId, submissionId: randomUUID() }
+    }
+    const firstForm = await boundRequest(targetA, input()), secondForm = await boundRequest(targetB, b)
+    const a = http(), failed = http(true), recovered = http()
+    expect((await active.port(a).submit(firstForm)).status).toBe('acknowledged')
+    expect((await active.port(failed).submit(secondForm)).retryAvailable).toBe(true)
+    const retry = { grantId: secondForm.grantId, submissionId: randomUUID(), retryConfirmed: true }
+    await rejected(active.port(recovered).submit({ ...retry, grantId: firstForm.grantId }))
+    readable = false
+    await rejected(active.port(recovered).submit(retry))
+    expect([recovered.token, recovered.form]).toEqual([0, 0])
+    readable = true
+    expect((await active.port(recovered).submit(retry)).status).toBe('acknowledged')
+    expect([a.form, failed.form, recovered.form]).toEqual([1, 0, 1])
+    const rows = await tableRows(LEDGER)
+    expect(rows.map(row => row.target_ref).sort()).toEqual([targetA, targetB].sort())
+    expect(rows.every(row => row.status === 'acknowledged' && row.creation_identity_digest === rows[0].creation_identity_digest
+      && row.creation_identity_digest !== null)).toBe(true)
+    const admissionB = (await tableRows(ADMISSION)).find(row => row.grant_id === secondForm.grantId)
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.admission_id)).toEqual([admissionB?.id, admissionB?.id])
+  })
+
+  it('#7251: a second failed exchange never creates another permit or changes the original ledger', async () => {
+    const { primary, retry } = await failedExchange(), fake = http(true)
+    await rejected(primary.port(fake).submit(retry))
+    const replay = await primary.port(fake).submit(retry)
+    expect(replay).toMatchObject({ status: 'prepared', reused: true })
+    expect(replay.retryAvailable).toBeUndefined()
+    await rejected(primary.port(fake).submit({ ...retry, submissionId: 'another' }))
+    expect([fake.token, fake.form]).toEqual([1, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(2)
+    expect((await tableRows(LEDGER_AUDIT)).map(row => row.event)).toEqual(['prepare'])
+  })
+
+  it('#7251: the original database deadline also ends retry availability', async () => {
+    // Allow the first exchange to finish on slower hosts, then prove the retry is
+    // available on the original grant before crossing its actual database deadline.
+    const { primary, retry, f } = await failedExchange(9000), fake = http()
+    expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBe(true)
+    const before = await owner.query('SELECT clock_timestamp() < to_timestamp($1::double precision / 1000) AS active',
+      [f.grant.expiresAt])
+    expect(before.rows[0].active).toBe(true)
+    await owner.query('SELECT pg_sleep(greatest(0, $1::double precision / 1000 - extract(epoch FROM clock_timestamp()) + 0.05))',
+      [f.grant.expiresAt])
+    expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+    await rejected(primary.authority.admitForExecution(retry), 'YIDA_SEND_APPROVAL_EXPIRED')
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(1)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+  }, 15000)
+
+  it('#7251: neither a still-running token exchange nor an interrupted attempt is evidence of failure', async () => {
+    const f = await fixture(), primary = await multiSession(), peer = await multiSession()
+    const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
+    const fake = http(), gate = fake.gateToken(), other = http(), controller = new AbortController()
+    await rejected(peer.port(other).submit(retry)) // no original admission
+    const running = outcome(primary.port(fake).submit(f.request, { signal: controller.signal }))
+    try {
+      await reached(gate)
+      await rejected(peer.port(other).submit(retry))
+      expect((await peer.port(other).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+      controller.abort()
+    } finally { gate.release() }
+    expect((await running).ok).toBe(false)
+    await rejected(peer.port(other).submit(retry))
+    expect([fake.token, fake.form, other.token, other.form]).toEqual([1, 0, 0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toEqual([])
+  })
+
+  it.each(['schema absent', 'insert refused'])('#7251: a token failure without durable evidence (%s) is not retryable', async fault => {
+    const f = await fixture(), primary = await multiSession(), fake = http(true)
+    if (fault === 'schema absent') await owner.query(YIDA_SEND_RETRY_EVENTS_DOWN_SQL)
+    else await owner.query(`ALTER TABLE ${RETRY_EVENTS} ADD CONSTRAINT synthetic_refusal CHECK (false)`)
+    await rejected(primary.port(fake).submit(f.request))
+    const observation = await primary.port(fake).inspect({ grantId: f.grant.grantId })
+    expect(observation.delivery?.status).toBe('prepared')
+    expect(observation.retryAvailable).toBeUndefined()
+    await rejected(primary.port(fake).submit({ grantId: f.grant.grantId, submissionId: 'another', retryConfirmed: true }))
+    expect([fake.token, fake.form]).toEqual([1, 0])
+  })
+
+  it.each(['not_sent', 'dispatching', 'outcome_unknown', 'acknowledged'])('#7251: even a confirmed pre-claim failure cannot retry %s', async status => {
+    const { primary, retry } = await failedExchange(), fake = http()
+    // Simulate another writer acquiring the original prepared ledger before the owner's confirmation.
+    if (status === 'not_sent') await owner.query(`UPDATE ${LEDGER} SET status='not_sent'`)
+    else {
+      await owner.query(`UPDATE ${LEDGER} SET status='dispatching', claim_token=repeat('b',64), claim_actor_id=owner_id`)
+      if (status === 'outcome_unknown') await owner.query(`UPDATE ${LEDGER} SET status='outcome_unknown'`)
+      if (status === 'acknowledged') await owner.query(`UPDATE ${LEDGER} SET status='acknowledged', ack_status_code=201, ack_instance_id='synthetic-id'`)
+    }
+    expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
+    await rejected(primary.port(fake).submit(retry))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(1)
+  })
+
+  it.each(['permission', 'material', 'grant'])('#7251: a retry rechecks %s after the failed token exchange', async kind => {
+    const { f, primary, retry } = await failedExchange(), fake = http()
+    if (kind === 'permission') await owner.query("DELETE FROM user_permissions WHERE user_id='synthetic-owner'")
+    if (kind === 'material') await second.material.revoke({ credentialRef: f.credentialRef, expectedGeneration: 1 })
+    if (kind === 'grant') await second.authority.approvals.revoke({ grantId: f.grant.grantId })
+    await rejected(primary.port(fake).submit(retry))
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(1)
+  })
+
   it.each(['permission', 'material', 'grant'])('actual %s revocation during token exchange prevents claim/body, without refunding admission', async kind => {
     const f = await fixture(), fake = http(), gate = fake.gateToken(), port = first.port(fake)
     const pending = outcome(port.submit(f.request))
@@ -523,7 +734,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     let result: Submit | undefined
     const pending = outcome(first.port(fake).submit(f.request).then(value => { result = value }))
     try {
-      await reached(gate)
+      await reachedDuringSubmit(gate, pending)
       expect((await tableRows(LEDGER))[0].status).toBe('dispatching')
       await second.authority.approvals.revoke({ grantId: f.grant.grantId })
     } finally { gate.release() }
@@ -541,7 +752,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     let result: Submit | undefined
     const pending = outcome(port.submit(f.request, { signal: controller.signal }).then(value => { result = value }))
     try {
-      await reached(gate); controller.abort()
+      await reachedDuringSubmit(gate, pending); controller.abort()
       const duplicateHttp = http(), duplicate = await second.port(duplicateHttp).submit(f.request)
       expect(duplicate.reused && duplicate.approval.remainingAttempts === 0).toBe(true)
       expect([duplicateHttp.token, duplicateHttp.form]).toEqual([0, 0])

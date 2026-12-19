@@ -918,7 +918,12 @@ export async function writeEvents(db: Db, taskId: string, events: TaskCompletion
 
 // RULED(2026-10-07): [R03] complete / reopen answer with `version`: the value read under the
 // lock, plus one when this call flipped the task's status (the only write that bumps it here).
-export async function completeTask(input: { orgId: string; actorId: string; taskId: string }): Promise<{ done: boolean; version: number }> {
+export async function completeTask(input: {
+  orgId: string
+  actorId: string
+  taskId: string
+  pending?: unknown
+}): Promise<{ done: boolean; version: number }> {
   const counts = taskCountsSignal()
   const result = await withOrgStructure(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
@@ -926,6 +931,20 @@ export async function completeTask(input: { orgId: string; actorId: string; task
     // Lock §6.2: zero-assignee tasks are completed by the creator only. Refused here as the same
     // 404 as any other missing ability, before `applyComplete` (which throws for that case).
     if (!canChangeCompletion(roles, 'complete', rows.length)) fail(404, 'NOT_FOUND')
+    // A creator or list editor can still complete a task after losing their assignment.
+    // Membership and mode can change without advancing the task version.
+    const { pending } = input
+    if (pending !== undefined) {
+      if (!pending || typeof pending !== 'object'
+        || !('version' in pending) || typeof pending.version !== 'number' || !Number.isSafeInteger(pending.version) || pending.version < 1
+        || !('completionMode' in pending) || (pending.completionMode !== 'all' && pending.completionMode !== 'any')) {
+        fail(422, 'INVALID_PENDING')
+      }
+      if (task.status !== 'open' || pending.version !== task.version || pending.completionMode !== task.mode
+        || !rows.some(row => row.userId === input.actorId && row.completedAt === null)) {
+        fail(409, 'PENDING_CHANGED')
+      }
+    }
     const now = new Date()
     const next = applyComplete({
       mode: task.mode,

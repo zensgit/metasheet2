@@ -57,11 +57,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $bootstrap `
 
 Linux 从安装目录之外暂存新包，并用暂存包执行获准的迁移。配置文件仍使用站点实际 `app.env`。迁移清单被拒时，旧安装目录和依赖保留原样。若迁移命令未返回成功，先核对同一数据库的账本，再决定是否生成新清单。设置 `EXTRACT_PARENT` 时指向安装目录之外有足够空间的目录。
 
-## 恢复路径 A · 迁移失败且账本指纹相同
+### Linux · 迁移中断或安装尚未完成
+
+若看到 `Deployment directory is not writable`，安装器已在迁移前停止。恢复安装账号对安装目录的写权限后，直接重试原命令，无需添加 `RESUME_ACTIVATION=1`。
+
+提交迁移前，安装器会先保存 `.metasheet-package-activation`。若遇到 `PACKAGE_MIGRATION_UNCONFIRMED`，或进程意外终止后该文件仍在，请保留文件和原日志，维持维护窗口，使用下方续跑命令核对账本。不要手动删除标记或改用新包。
+
+`PACKAGE_ACTIVATION_INCOMPLETE` 表示迁移已经成功，但文件覆盖、依赖安装、服务重启或健康检查尚未完成。安装目录可能已含新版文件。保持维护窗口，保留 `.metasheet-package-activation` 和原日志，先排除报错原因，再在原命令前加 `RESUME_ACTIVATION=1`。使用原来校验过的包、已确认的迁移清单、配置文件和安装选项。
+
+```bash
+RESUME_ACTIVATION=1 DEPLOY_ROOT="$install_root" ENV_FILE="$site_env" \
+  MIGRATION_PLAN="$approved_plan" bash "$unpacked/scripts/ops/multitable-onprem-apply-package.sh" "$archive"
+```
+
+续跑会核对原始输入并只读查询账本。续跑期间不会再次执行迁移。
+
+- 已确认提交且账本匹配，或待确认的账本已从清单中的迁移前状态变为提交后状态时，继续安装同一包，补装依赖并按原选项启动和检查服务。完成后自动移除状态文件。
+- 若提交结果待确认，账本仍处于迁移前状态，安装器移除待确认标记并停止，不会激活新包。看到 `Still at the approved pre-migration ledger` 后，去掉 `RESUME_ACTIVATION=1` 再按原命令安装。前后账本相同且未确认执行成功的空迁移也按此处理。
+- 输入不符、账本不可读或不符合上述条件时，保留恢复状态，保持维护窗口并联系研发核对。
+
+## Windows 恢复路径 A · 迁移失败且账本指纹相同
 
 安装器发现迁移账本与升级前相同时恢复 R88 文件与原来的 `node_modules`，随后重启旧服务并检查健康。要求看到 `Migration ledger unchanged; restored previous package files and workspace node_modules`。检查 `/health` 的 R88 提交、`/api/plugins`、七项开关及三张原绑定。若自动恢复失败，保留安装器日志与备份，确认账本指纹后按下方的目录恢复步骤替换 R88 安装目录。
 
-## 恢复路径 B · 迁移已提交，服务未起来
+## Windows 恢复路径 B · 迁移已提交，服务未起来
 
 `PACKAGE_MIGRATION_RECOVERY_REQUIRED` 表示账本已变化或无法证实相同。安装器保留已激活的新版文件、迁移和旧依赖备份。先确认数据库可读，再在相同启动账号下用同一配置恢复新版服务。
 
@@ -120,6 +139,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $verifiedStart `
 
 ## 单独授权后手动启用宜搭
 
-审批包升级沿用现场七项开关的实际值。如需开通正式表单推送，须先完成 R88 v12 安装和迁移、核对三张绑定，再由 Harold 单独批准。现场按 R88 v12 安装说明第九节操作。[R88 v12 发布页](https://github.com/zensgit/metasheet2/releases/tag/onprem-r88-test-20261211-v12)
+审批包升级沿用现场七项开关的实际值。完成安装和迁移、核对三张绑定并经 Harold 单独批准后，由现场使用 R88 **v15** 的 `r88-yida-switches.cjs`，按第九节操作。 [R88 v15 发布页](https://github.com/zensgit/metasheet2/releases/tag/onprem-r88-test-20261211-v15) · [R88 v15 安装说明](https://github.com/zensgit/metasheet2/releases/download/onprem-r88-test-20261211-v15/r88-test-install-and-verify.zh-CN.md)
 
-在安装根目录用解压的 R88 v12 包中的 `r88-yida-switches.cjs` 执行 `show`，记录七项值和其它键摘要。备份当前生效的 `app.env`，只手工调整获批的七项，按第九节执行 `node <R88 v12 解包目录>\r88-yida-switches.cjs apply on`，再用 `show` 复核，并检查健康和三张表单。每一条正式发送仍在工作台逐行申请单次授权、单独提交。发料确认写回、对账读取和测试目标仍按各自授权办理。
+在安装根目录，用实际路径和后端直连健康端口替换下面的变量。先执行 `show`，记录七项值、`otherKeys` 和 `otherKeysDigest`。工具要求恰好一个名为 `metasheet-backend` 的 PM2 实例，核对它的工作目录和入口脚本后，只按匹配的实例 ID 重启。另一套安装的同名实例或多个同名实例都会被拒绝。`apply on` 要求后端在线，且重启后的 `/health` 必须由新进程应答。
+
+```powershell
+$yidaTool = '<R88 v15 解包目录>\r88-yida-switches.cjs'
+$healthPort = 8900 # 按实际后端直连端口填写
+node $yidaTool show $installRoot
+node $yidaTool apply on $installRoot $healthPort
+node $yidaTool show $installRoot
+```
+
+执行 `apply on` 前先备份实际生效的 `app.env`，把获批的七项各写成一行大写键名和小写值 `true`。清理配置文件里这些键的其它大小写写法，否则工具拒绝执行。Windows 的 PM2 记录若仍留有旧的大小写写法，v15 会分轮重启把残留值同步到目标值。用 `show` 的 `switchCaseVariants` 复核，另外核对健康和三张表单。
+
+回退按 v15 第 9.3 节。先在生效文件保留七条大写键并全部写成 `false`，清理其它大小写写法，再执行 `node $yidaTool apply off $installRoot $healthPort`。目标 PM2 实例处于 `stopped` 或 `errored` 时也可用这条命令恢复。随后用 `show` 确认 `switches`、`fileSwitches` 和残留写法均为 `false`，其它键摘要与启用前一致，并核对 `/health`。启用和回退均使用 v15 工具完成运行态更新。每条正式发送仍须在工作台逐行申请单次授权。发料确认写回、对账读取和测试目标各按对应授权办理。

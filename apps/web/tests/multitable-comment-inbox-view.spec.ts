@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, nextTick, type App } from 'vue'
+import { useLocale } from '../src/composables/useLocale'
 import MultitableCommentInboxView from '../src/views/MultitableCommentInboxView.vue'
 
 const apiFetchMock = vi.fn()
@@ -20,12 +21,6 @@ vi.mock('vue-router', async () => {
     }),
   }
 })
-
-vi.mock('../src/composables/useLocale', () => ({
-  useLocale: () => ({
-    isZh: ref(false),
-  }),
-}))
 
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
@@ -73,6 +68,7 @@ describe('MultitableCommentInboxView', () => {
   let container: HTMLDivElement | null = null
 
   beforeEach(() => {
+    useLocale().setLocale('en')
     apiFetchMock.mockReset()
     pushSpy.mockReset()
     socketOnMock.mockReset()
@@ -156,17 +152,42 @@ describe('MultitableCommentInboxView', () => {
 
   afterEach(() => {
     if (app) app.unmount()
+    useLocale().setLocale('en')
     if (container) container.remove()
     app = null
     container = null
   })
 
-  it('renders inbox items, opens multitable, and clears unread state locally', async () => {
+  it('localizes missing inbox authors and keeps supplied names', async () => {
+    const comment = {
+      containerId: 'sheet_ops', targetId: 'rec_1', content: 'Review', createdAt: '2026-04-04T08:00:00.000Z',
+    }
+    const items = [
+      { ...comment, id: 'named', authorId: 'user_named', authorName: 'Reviewer' },
+      { ...comment, id: 'missing', authorId: 'user_missing' },
+    ]
+    apiFetchMock.mockReset()
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { items, total: 2, limit: 50, offset: 0 } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { count: 0 } }))
     app = createApp(MultitableCommentInboxView)
     app.mount(container!)
-    await flushUntil(() => container?.textContent?.includes('Jamie') === true)
+    const authors = () => Array.from(container!.querySelectorAll('.mt-comment-inbox__card-head strong'), el => el.textContent)
+    await flushUntil(() => authors().length === 2)
+    expect(authors()).toEqual(['Reviewer', 'Unknown user'])
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(authors()).toEqual(['Reviewer', '未知用户'])
+    expect(container!.textContent).not.toContain('user_missing')
+  })
 
-    expect(container?.textContent).toContain('Comment Inbox')
+  it('opens multitable without marking a comment read before the target has loaded', async () => {
+    app = createApp(MultitableCommentInboxView)
+    app.mount(container!)
+    await flushUntil(() => container?.querySelector('.mt-comment-inbox__stat strong')?.textContent === '1')
+    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('1')
+
+    expect(container?.querySelector('h1')?.textContent).toBe('Multitable Comment Inbox')
+    expect(container?.textContent).not.toContain('/api/')
     expect(container?.textContent).toContain('Jamie')
     expect(container?.textContent).toContain('Need review')
     expect(container?.textContent).toContain('1')
@@ -174,9 +195,7 @@ describe('MultitableCommentInboxView', () => {
     // 客户反馈 2026-09-24 #4c follow-up: comment time in the business timezone (Asia/Shanghai default), 24-hour.
     expect(container?.querySelector('.mt-comment-inbox__footer > span')?.textContent?.trim()).toBe('2026-04-04 16:00')
 
-    // G-10 (docket #68): cards render entity display names, name-first (id ?? name fallback pattern
-    // mirrored from the existing authorName ?? authorId). The raw ids are demoted to a `title`
-    // tooltip attribute rather than removed outright.
+    // Entity names appear on the card. Their ids stay available in tooltips.
     expect(container?.textContent).toContain('Base Ops Base')
     expect(container?.textContent).toContain('Sheet Ops Sheet')
     expect(container?.textContent).toContain('View Grid View')
@@ -195,10 +214,7 @@ describe('MultitableCommentInboxView', () => {
 
     const openButton = Array.from(container!.querySelectorAll('button')).find((element) => element.textContent?.includes('Open')) as HTMLButtonElement | undefined
     openButton?.click()
-    await flushUntil(() => (
-      container?.querySelector('.mt-comment-inbox__badge--unread') == null
-      && container?.querySelector('.mt-comment-inbox__stat strong')?.textContent === '0'
-    ))
+    await flushUntil(() => pushSpy.mock.calls.length === 1 && openButton?.textContent?.trim() === 'Open')
 
     expect(pushSpy).toHaveBeenCalledWith({
       name: 'multitable',
@@ -215,10 +231,49 @@ describe('MultitableCommentInboxView', () => {
       },
     })
 
-    expect(container!.querySelector('.mt-comment-inbox__badge--unread')).toBeNull()
-    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('0')
+    expect(container!.querySelector('.mt-comment-inbox__badge--unread')?.textContent).toBe('Unread')
+    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('1')
     expect(apiFetchMock).not.toHaveBeenCalledWith('/api/comments/c1/read', { method: 'POST' })
     expect(ioMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('translates the inbox without changing names, comment text or identifiers', async () => {
+    useLocale().setLocale('zh-CN')
+    app = createApp(MultitableCommentInboxView)
+    app.mount(container!)
+    await nextTick()
+    expect(container!.querySelector('.mt-comment-inbox__refresh')?.textContent).toContain('正在刷新')
+    expect(container!.textContent).toContain('正在加载评论收件箱')
+    await flushUntil(() => container?.textContent?.includes('Jamie') === true)
+
+    const texts = (selector: string) => Array.from(container!.querySelectorAll(selector), el => el.textContent?.trim())
+    expect(texts('h1')).toEqual(['多维表格评论收件箱'])
+    expect(texts('.mt-comment-inbox__stat span')).toEqual(['未读', '总数', '已加载'])
+    expect(texts('.mt-comment-inbox__meta span')).toEqual([
+      '工作区 Ops Base', '数据表 Ops Sheet', '行 rec_1', '视图 Grid View', '字段 Notes',
+    ])
+    expect(texts('.mt-comment-inbox__badge')).toEqual(['提及', '未读'])
+    expect(texts('.mt-comment-inbox__card-head strong')).toEqual(['Jamie'])
+    expect(texts('.mt-comment-inbox__content')).toEqual(['Need review'])
+    expect(texts('button')).toEqual(['刷新', '打开', '标记为已读'])
+    expect(container!.textContent).not.toContain('/api/')
+
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(texts('h1')).toEqual(['Multitable Comment Inbox'])
+    expect(texts('button')).toEqual(['Refresh', 'Open', 'Mark read'])
+  })
+
+  it('localizes an empty inbox', async () => {
+    apiFetchMock.mockReset()
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { items: [], total: 0, limit: 50, offset: 0 } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { count: 0 } }))
+    useLocale().setLocale('zh-CN')
+    app = createApp(MultitableCommentInboxView)
+    app.mount(container!)
+    await nextTick()
+    await flushUntil(() => container?.querySelector('.mt-comment-inbox__refresh:enabled') != null)
+    expect(container!.querySelector('.mt-comment-inbox__empty')?.textContent).toBe('收件箱中暂无评论。')
   })
 
   it('marks an inbox item as read from the explicit action button', async () => {

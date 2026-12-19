@@ -9,6 +9,11 @@ const fields: MetaField[] = [
   { id: 'fld_parent', name: 'Parent', type: 'link' },
 ]
 
+async function flushHierarchyFrame(): Promise<void> {
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  await nextTick()
+}
+
 function mountHierarchy(props: {
   rows: MetaRecord[]
   fields?: MetaField[]
@@ -207,6 +212,72 @@ describe('MetaHierarchyView', () => {
     unmount()
   })
 
+  it('keeps the dataTransfer fallback for a live drag before child props refresh', async () => {
+    const reparentSpy = vi.fn()
+    const { container, unmount } = mountHierarchy({
+      rows: [
+        { id: 'rec_root', version: 1, data: { fld_title: 'Root' } },
+        { id: 'rec_child', version: 4, data: { fld_title: 'Child', fld_parent: ['rec_root'] } },
+        { id: 'rec_new_parent', version: 2, data: { fld_title: 'New Parent' } },
+      ],
+      viewConfig: { parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 2 },
+      canEdit: true,
+      onReparentRecord: reparentSpy,
+    })
+    await nextTick()
+
+    const data = new Map<string, string>()
+    const transfer = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+      effectAllowed: 'move',
+      dropEffect: 'none',
+    } as unknown as DataTransfer
+    const row = (title: string) => (Array.from(container.querySelectorAll('.meta-hierarchy__title'))
+      .find(button => button.textContent === title)!.closest('.meta-hierarchy__row') as HTMLElement)
+    const start = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(start, 'dataTransfer', { value: transfer })
+    const drop = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: transfer })
+
+    row('Child').dispatchEvent(start)
+    row('New Parent').dispatchEvent(drop)
+
+    expect(reparentSpy).toHaveBeenCalledTimes(1)
+    expect(reparentSpy).toHaveBeenCalledWith({
+      recordId: 'rec_child', version: 4, parentFieldId: 'fld_parent', parentRecordId: 'rec_new_parent',
+    })
+    await flushHierarchyFrame()
+    expect(container.querySelector('.meta-hierarchy__root-drop')).toBeNull()
+    unmount()
+  })
+
+  it('does not revive a text/plain payload without a live hierarchy drag', async () => {
+    const reparentSpy = vi.fn()
+    const { container, unmount } = mountHierarchy({
+      rows: [
+        { id: 'rec_child', version: 4, data: { fld_title: 'Child' } },
+        { id: 'rec_new_parent', version: 2, data: { fld_title: 'New Parent' } },
+      ],
+      viewConfig: { parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 2 },
+      canEdit: true,
+      onReparentRecord: reparentSpy,
+    })
+    await nextTick()
+
+    const target = (Array.from(container.querySelectorAll('.meta-hierarchy__title'))
+      .find(button => button.textContent === 'New Parent')!.closest('.meta-hierarchy__row') as HTMLElement)
+    const drop = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: { getData: (type: string) => type === 'text/plain' ? 'rec_child' : '' },
+    })
+    target.dispatchEvent(drop)
+    await nextTick()
+
+    expect(reparentSpy).not.toHaveBeenCalled()
+    unmount()
+  })
+
   it('supports dropping a child to the root drop zone', async () => {
     const reparentSpy = vi.fn()
     const { container, unmount } = mountHierarchy({
@@ -225,6 +296,8 @@ describe('MetaHierarchyView', () => {
       ?.closest('.meta-hierarchy__row') as HTMLElement | null
     childRow?.dispatchEvent(new Event('dragstart', { bubbles: true }))
     await nextTick()
+    expect(container.querySelector('.meta-hierarchy__root-drop')).toBeNull()
+    await flushHierarchyFrame()
 
     const rootDrop = container.querySelector('.meta-hierarchy__root-drop') as HTMLElement | null
     expect(rootDrop).not.toBeNull()
@@ -240,6 +313,54 @@ describe('MetaHierarchyView', () => {
     })
 
     unmount()
+  })
+
+  it('cleans up the root drop after a fast dragend and after a later dragend', async () => {
+    const { container, unmount } = mountHierarchy({
+      rows: [
+        { id: 'rec_root', version: 1, data: { fld_title: 'Root' } },
+        { id: 'rec_child', version: 4, data: { fld_title: 'Child', fld_parent: ['rec_root'] } },
+      ],
+      viewConfig: { parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 2 },
+      canEdit: true,
+    })
+    await nextTick()
+
+    const childRow = (Array.from(container.querySelectorAll('.meta-hierarchy__title')) as HTMLButtonElement[])
+      .find((button) => button.textContent === 'Child')
+      ?.closest('.meta-hierarchy__row') as HTMLElement
+    childRow.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    await nextTick()
+    childRow.dispatchEvent(new Event('dragend', { bubbles: true }))
+    await flushHierarchyFrame()
+    expect(container.querySelector('.meta-hierarchy__root-drop')).toBeNull()
+
+    childRow.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    await nextTick()
+    await flushHierarchyFrame()
+    expect(container.querySelector('.meta-hierarchy__root-drop')).not.toBeNull()
+    childRow.dispatchEvent(new Event('dragend', { bubbles: true }))
+    await nextTick()
+    expect(container.querySelector('.meta-hierarchy__root-drop')).toBeNull()
+
+    unmount()
+  })
+
+  it('does not leave a pending root drop when unmounted before the next frame', async () => {
+    const { container, unmount } = mountHierarchy({
+      rows: [{ id: 'rec_child', version: 4, data: { fld_title: 'Child' } }],
+      viewConfig: { parentFieldId: 'fld_parent', titleFieldId: 'fld_title', defaultExpandDepth: 2 },
+      canEdit: true,
+    })
+    await nextTick()
+
+    container.querySelector('.meta-hierarchy__row')!
+      .dispatchEvent(new Event('dragstart', { bubbles: true }))
+    await nextTick()
+    unmount()
+    await flushHierarchyFrame()
+
+    expect(container.querySelector('.meta-hierarchy__root-drop')).toBeNull()
   })
 
   it('blocks dragging a parent under its own descendant', async () => {

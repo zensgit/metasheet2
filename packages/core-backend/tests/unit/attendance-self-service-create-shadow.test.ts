@@ -32,6 +32,10 @@ const creates = [
     requesterAssignmentId: source, counterpartyAssignmentId: destination,
   }, subject: assignee },
 ] as const
+// #7134: filing a request for another employee without an operation ID is refused before the
+// Lock-11 derivation, so only the operator's own request still reaches it on these paths.
+const ownCreates = creates.filter(create => create.subject === actor)
+const delegatedCreates = creates.filter(create => create.subject !== actor)
 
 // Real registered handlers, request boundary, plugin adapters, Lock-11 observation point and
 // recorder. The real core org derivation reads the scripted SQL connection through the plugin port.
@@ -190,7 +194,7 @@ afterEach(async () => {
 })
 
 describe('registered creation routes record Lock-11 exactly once', () => {
-  it.each(creates)('$route records a refused derivation and one rollback', async create => {
+  it.each(ownCreates)('$route records a refused derivation and one rollback', async create => {
     const result = await exercise(create, 'refuse')
     expect(result.res.statusCode).toBe(422)
     expect(result.res.body).toMatchObject({ error: { code: 'APPROVAL_ORG_UNRESOLVED' } })
@@ -199,7 +203,7 @@ describe('registered creation routes record Lock-11 exactly once', () => {
     expect(result.categories).toMatchObject({ derivation: 'rejected_unresolved', proposed: 'subject_check', txn: 'rollback' })
   })
 
-  it.each(creates)('$route records the other-org subject stamp after commit', async create => {
+  it.each(ownCreates)('$route records the other-org subject stamp after commit', async create => {
     const result = await exercise(create, 'commit')
     expect(result.res.statusCode, JSON.stringify(result.res.body)).toBe(201)
     const pass = create.route === 'requests' ? [actor, actor, actor] : [create.subject]
@@ -211,7 +215,7 @@ describe('registered creation routes record Lock-11 exactly once', () => {
     })
   })
 
-  it.each(creates)('$route counts only the last derivation after a serialization retry', async create => {
+  it.each(ownCreates)('$route counts only the last derivation after a serialization retry', async create => {
     const result = await exercise(create, 'retry')
     expect(result.res.statusCode, JSON.stringify(result.res.body)).toBe(201)
     expect(result.attempts).toBe(2)
@@ -221,14 +225,29 @@ describe('registered creation routes record Lock-11 exactly once', () => {
     expect(result.categories).toMatchObject({ derivation: 'different', txn: 'commit' })
   })
 
-  it('dispatch clears the first derivation when its retry fails before the adapter', async () => {
-    const result = await exercise(creates[1], 'retry-fails-before-body')
+  // The delegated routes are now refused before their first derivation, so the operator's own
+  // request carries this check.
+  it('requests clears the first derivation when its retry fails before the adapter', async () => {
+    const result = await exercise(creates[0], 'retry-fails-before-body')
     expect(result.res.statusCode).toBe(500)
     expect(result.attempts).toBe(2)
     expect(result.endings).toEqual(['ROLLBACK', 'ROLLBACK'])
-    expect(result.membershipSubjects).toEqual([assignee])
+    expect(result.membershipSubjects).toEqual([actor, actor, actor])
     expect(result.categories).toMatchObject({ derivation: 'unreached', txn: 'rollback' })
   })
+
+  it.each(delegatedCreates.flatMap(create => (['refuse', 'commit', 'retry', 'retry-fails-before-body'] as const)
+    .map(scenario => ({ ...create, scenario }))))(
+    '$route without an operation ID is refused before the derivation ($scenario)', async ({ scenario, ...create }) => {
+      const result = await exercise(create, scenario)
+      expect(result.res.statusCode).toBe(422)
+      expect(result.res.body).toMatchObject({ error: { code: 'W4C0_OPERATION_ID_REQUIRED' } })
+      expect(result.attempts).toBe(1)
+      expect(result.endings).toEqual(['ROLLBACK'])
+      expect(result.membershipSubjects).toEqual([])
+      expect(result.categories).toMatchObject({ derivation: 'unreached', txn: 'rollback' })
+    },
+  )
 
   it('shift-swap counts an equal-assignment refusal with a foreign selector before execute', async () => {
     const result = await exercise(creates[2], 'equal-assignments')
@@ -278,23 +297,14 @@ describe('registered creation routes record Lock-11 exactly once', () => {
 })
 
 describe('unnamed dispatch runs the subject membership check in the verified session org', () => {
-  it('refuses an assignee whose only membership is outside the session org before any stamp', async () => {
-    const result = await exercise(creates[1], 'session-dispatch', [other])
+  // #7134 refuses an unnamed dispatch filed for another employee before the subject membership check
+  // and before any stamp, whichever orgs the assignee belongs to.
+  it.each([[[other]], [[other, claim]]])('refuses an assignee in %j without an operation ID before any stamp', async assigneeOrgs => {
+    const result = await exercise(creates[1], 'session-dispatch', assigneeOrgs)
     expect(result.res.statusCode).toBe(422)
-    expect(result.res.body).toMatchObject({ error: { code: 'APPROVAL_ORG_SELECTOR_NOT_PERMITTED' } })
-    expect(result.membershipSubjects).toEqual([assignee])
+    expect(result.res.body).toMatchObject({ error: { code: 'W4C0_OPERATION_ID_REQUIRED' } })
+    expect(result.membershipSubjects).toEqual([])
     expect(result.stamps).toEqual([])
     expect(result.endings).toEqual(['ROLLBACK'])
-  })
-
-  it('creates the approval, request and dispatch detail in the session org for a multi-org assignee', async () => {
-    const result = await exercise(creates[1], 'session-dispatch', [other, claim])
-    expect(result.res.statusCode).toBe(201)
-    expect(result.res.body).toMatchObject({ data: { request: { org_id: claim, user_id: assignee } } })
-    expect(result.membershipSubjects).toEqual([assignee])
-    expect(result.stamps).toEqual([
-      { table: 'approval', org: claim }, { table: 'request', org: claim }, { table: 'dispatch', org: claim },
-    ])
-    expect(result.endings).toEqual(['COMMIT'])
   })
 })

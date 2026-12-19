@@ -1,3 +1,4 @@
+import { useFeatureFlags } from '../stores/featureFlags'
 import type { RouteRecordRaw } from 'vue-router'
 import { AppRouteNames, ROUTE_PATHS } from './types'
 import { ATTENDANCE_RECORDS_PATH, ATTENDANCE_RECORDS_REDIRECT_TARGET } from './attendanceRecordsRedirect'
@@ -170,6 +171,27 @@ export const appRoutes: RouteRecordRaw[] = [
     name: AppRouteNames.MULTITABLE_HOME,
     component: MultitableHomeView,
     meta: { title: 'Multitable', titleZh: '多维表', requiresAuth: true },
+  },
+  {
+    path: '/multitable/my-grades',
+    name: 'multitable-my-grades',
+    component: () => import('../views/ElearningGradebookSection.vue'),
+    props: route => ({ workspace: true, initialTableId: typeof route.query.tableId === 'string' ? route.query.tableId : undefined }),
+    meta: { title: 'My grade tables', titleZh: '我的成绩表', requiresAuth: true, requiredFeature: 'elearning', permissions: ['elearning:admin'] },
+  },
+  {
+    path: '/multitable/shared-grades',
+    name: 'multitable-shared-grades',
+    component: () => import('../views/ElearningSharedGradeTable.vue'),
+    props: route => ({ tableId: typeof route.query.tableId === 'string' ? route.query.tableId : '' }),
+    meta: { title: 'Shared grade table', titleZh: '协作成绩表', requiresAuth: true, requiredFeature: 'elearning' },
+  },
+  {
+    path: ROUTE_PATHS.MULTITABLE_LEARNING_RESULTS,
+    name: AppRouteNames.MULTITABLE_LEARNING_RESULTS,
+    component: () => import('../multitable/views/MultitableLearningResultsView.vue'),
+    props: true,
+    meta: { title: 'Learning Results', titleZh: '学习结果', requiresAuth: true, requiredFeature: 'elearning' },
   },
   {
     path: ROUTE_PATHS.MULTITABLE_TEMPLATES,
@@ -388,6 +410,17 @@ export const appRoutes: RouteRecordRaw[] = [
     name: 'todo-center',
     component: () => import('../todo/views/TodoCenterView.vue'),
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
+  },
+  {
+    path: '/approvals/attendance',
+    name: 'approval-attendance',
+    beforeEnter: to => useFeatureFlags().hasFeature('attendanceApprovalCenter') || {
+      name: 'attendance',
+      query: { section: 'attendance-overview-requests', ...(to.query.requestId ? { requestId: to.query.requestId } : {}) },
+      replace: true,
+    },
+    component: () => import('../views/approval/AttendanceApprovalWorkspace.vue'),
+    meta: { title: 'Attendance approvals', titleZh: '考勤审批', requiresAuth: true, requiredFeature: 'attendance' },
   },
   {
     path: '/approvals/new/:templateId',

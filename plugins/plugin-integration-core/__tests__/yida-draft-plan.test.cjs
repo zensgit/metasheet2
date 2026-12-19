@@ -695,6 +695,98 @@ function expectedBinding(bound, index, projectNo, fieldDependencies) {
 }
 const V2_DEPENDENCIES = { project: ['fld_project'], line: ['fld_line'], parent: ['fld_parent'], qty: ['fld_qty'], description: ['fld_desc'] }
 
+test('#7251: only the plan digest changes with a profile version or a refreshed view digest', async () => {
+  const { compileYidaSendDraft, YidaDraftPlanError } = await modulePromise
+  const rows = [row()]
+  const candidate = patch => ({ ...input(rows), sourceBinding: binding(rows, patch) })
+  const plans = [{}, { profileVersion: 1 }, { profileVersion: 2 },
+    { profileVersion: 2, profileDigest: 'a'.repeat(64) }, { profileVersion: 2, profileDigest: 'b'.repeat(64) }]
+    .map(patch => compileYidaSendDraft(candidate(patch)))
+  assert.equal(new Set(plans.map(plan => plan.planDigest)).size, plans.length)
+  for (const plan of plans) {
+    assert.deepEqual(plan.rowSpecs, plans[0].rowSpecs)
+    assert.deepEqual(plan.plan, plans[0].plan)
+    assert.equal(plan.keyDefinitionDigest, plans[0].keyDefinitionDigest)
+    assert.equal(compileYidaSendDraft(plan.source).planDigest, plan.planDigest)
+  }
+  const reject = patch => expectError(compileYidaSendDraft, YidaDraftPlanError, candidate(patch), 'YIDA_DRAFT_INPUT')
+  for (const profileVersion of [null, false, '1', 0, -1, 1.5, 2 ** 53]) reject({ profileVersion })
+  reject({ profileDigest: 'a'.repeat(64) })
+  for (const profileDigest of [null, 1, 'b'.repeat(63), 'A'.repeat(64), 'g'.repeat(64), 'c'.repeat(65)]) {
+    reject({ profileVersion: 2, profileDigest })
+  }
+})
+
+test('#7251: source-only identity binds the registered project and actual key, independent of mapped controls', async () => {
+  const { compileYidaDraft, compileYidaSendDraft, YidaDraftPlanError } = await modulePromise
+  const { createYidaProtocolExample } = await plannerPromise
+  const { config: layout, rows } = createYidaProtocolExample()
+  layout.businessKey = ['idempotencyKey']
+  layout.emptyKeyFields = []
+  layout.fieldMap = layout.fieldMap.slice(0, 5)
+  layout.fieldCatalog = layout.fieldCatalog.slice(0, 5)
+  rows.forEach((entry, index) => { entry.idempotencyKey = 'SYN-PRIVATE-' + index })
+  const example = input(rows, layout)
+  const sourceBinding = { sheetId: 'sheet_1', keyFieldId: 'fld_key',
+    fieldBindings: { idempotencyKey: 'fld_key', ...Object.fromEntries(layout.fieldMap.map(({ source }) => [source, 'fld_' + source])) },
+    records: rows.map(({ idempotencyKey }, index) => ({ recordId: 'record_' + index, keyValue: idempotencyKey, projectNo: 'DEMO-P1' })) }
+  const bound = { ...example, sourceBinding }
+  const result = compileYidaSendDraft(bound)
+  const definition = { algorithm: 'yida-source-identity-v1', fields: [] }
+  assert.deepEqual(result.keyDefinition, definition)
+  assert.equal(result.keyDefinitionDigest, digest(definition))
+  assert.equal(compileYidaDraft(example).keyDefinitionDigest, result.keyDefinitionDigest)
+  assert.deepEqual(result.plan.rows[0].payload, result.plan.rows[1].payload)
+  assert.equal(Object.keys(result.plan.rows[0].payload).length, 5)
+  assert.doesNotMatch(JSON.stringify(result.plan), /SYN-PRIVATE-|idempotencyKey/)
+  assert.notEqual(result.rowSpecs[0].businessKeyDigest, result.rowSpecs[1].businessKeyDigest)
+  for (const [index, spec] of result.rowSpecs.entries()) {
+    const identity = digest({ version: 1, kind: 'yida-creation-identity', keyValue: rows[index].idempotencyKey, projectNo: 'DEMO-P1' })
+    assert.equal(spec.creationIdentityDigest, identity)
+    assert.equal(spec.businessKeyDigest, sha256(JSON.stringify([definition.algorithm, layout.target.appType, layout.target.formUuid, identity])))
+  }
+  const remapped = structuredClone(bound)
+  remapped.config.fieldMap[0].target = 'column1'
+  remapped.config.fieldCatalog[0].id = 'column1'
+  const other = compileYidaSendDraft(remapped)
+  assert.equal(other.keyDefinitionDigest, result.keyDefinitionDigest)
+  assert.equal(other.rowSpecs[0].creationIdentityDigest, result.rowSpecs[0].creationIdentityDigest)
+  assert.equal(other.rowSpecs[0].businessKeyDigest, result.rowSpecs[0].businessKeyDigest)
+  assert.notEqual(other.rowSpecs[0].payloadDigest, result.rowSpecs[0].payloadDigest)
+  const anotherProject = structuredClone(bound)
+  for (const record of anotherProject.sourceBinding.records) record.projectNo = 'DEMO-P2'
+  const moved = compileYidaSendDraft(anotherProject)
+  assert.notEqual(moved.rowSpecs[0].businessKeyDigest, result.rowSpecs[0].businessKeyDigest)
+  assert.equal(moved.rowSpecs[0].payloadDigest, result.rowSpecs[0].payloadDigest)
+  expectError(compileYidaSendDraft, YidaDraftPlanError, example, 'YIDA_DRAFT_SOURCE_UNBOUND')
+  expectError(compileYidaSendDraft, YidaDraftPlanError, { ...bound, allocation: allocation() }, 'YIDA_DRAFT_CONFIG')
+  const decoy = structuredClone(bound)
+  decoy.sourceBinding.keyFieldId = 'fld_decoy'
+  decoy.sourceBinding.fieldBindings.decoy = 'fld_decoy'
+  decoy.rowsText = JSON.stringify(rows.map(entry => ({ ...entry, decoy: entry.idempotencyKey })))
+  expectError(compileYidaSendDraft, YidaDraftPlanError, decoy, 'YIDA_DRAFT_SOURCE_KEY_FIELD_MISMATCH')
+  const tampered = structuredClone(bound)
+  tampered.sourceBinding.records[0].keyValue = 'unrelated'
+  expectError(compileYidaSendDraft, YidaDraftPlanError, tampered, 'YIDA_DRAFT_INPUT')
+  const duplicate = structuredClone(bound)
+  duplicate.sourceBinding.records[1].keyValue = rows[0].idempotencyKey
+  duplicate.rowsText = JSON.stringify([rows[0], rows[0]])
+  expectError(compileYidaSendDraft, YidaDraftPlanError, duplicate, 'YIDA_DRAFT_PLAN')
+  for (const patch of [{ intent: 'update', instanceIdField: 'instance' }, { emptyKeyFields: ['idempotencyKey'] },
+    { businessKey: ['idempotencyKey', 'projectNo'] }, { businessKey: ['anotherUnmappedKey'] }]) {
+    expectError(compileYidaDraft, YidaDraftPlanError, input(rows, { ...layout, ...patch }), 'YIDA_DRAFT_CONFIG')
+  }
+  for (const idempotencyKey of [null, '', ' padded', 1]) {
+    expectError(compileYidaDraft, YidaDraftPlanError, input([{ ...rows[0], idempotencyKey }], layout), 'YIDA_DRAFT_PLAN')
+  }
+  // An explicitly mapped key is a pre-existing v2 layout. It still emits the field and uses the old key algorithm.
+  const mapped = structuredClone(example)
+  mapped.config.fieldMap[0].source = 'idempotencyKey'
+  const legacy = compileYidaSendDraft(mapped)
+  assert.deepEqual(legacy.keyDefinition, { algorithm: 'yida-protocol-v2', fields: [{ target: 'project', type: 'string', empty: false }] })
+  assert.equal(legacy.plan.rows[0].payload.project, rows[0].idempotencyKey)
+})
+
 test('source binding: a bound row spec carries both digests, the per-row binding and dependencies by target; the plan digest covers them', async () => {
   const { compileYidaSendDraft, compileYidaDraft } = await modulePromise
   const rows = [row('LINE-1', 6), row('LINE-2', 3)]

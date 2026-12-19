@@ -208,6 +208,54 @@ describe('Choosing assignees when creating a task', () => {
     expect(mocks.createTask.mock.calls[0][0].assignees).toEqual(['person-a'])
   })
 
+  it('names each chosen chip and remove button by the people still selected', async () => {
+    const choice = (id: string, name: string) => ({ id, name, detail: '', canUseTasks: true })
+    mocks.searchPeople.mockResolvedValue({
+      kind: 'ok', hasMore: false, requiresQuery: false,
+      items: [
+        choice('creator', 'Unique label'),
+        choice('person-a', 'Shared label'),
+        choice('person-b', 'Shared label'),
+        choice('person-c', 'Unique label'),
+        choice('person-d', ''),
+        choice('person-e', 'shared label'),
+        choice('person-f', 'Shared label '),
+      ],
+    })
+    const chips = () => [...host!.querySelectorAll('[data-testid="tasks-create-assignee"]')].map((chip) => [
+      chip.getAttribute('data-person-id'),
+      chip.querySelector('span')?.textContent,
+      chip.querySelector('button')?.getAttribute('aria-label'),
+      chip.querySelector('button')?.textContent,
+    ])
+    const remove = TASKS_ZH.remove
+
+    await mount()
+    await pick('person-c')
+    await pick('creator', 'person-c')
+    expect(chips()).toEqual([['person-c', 'Unique label', `${remove} Unique label`, remove]])
+
+    await pick('person-a', 'person-b', 'person-d', 'person-e', 'person-f')
+    expect(chips()).toEqual([
+      ['person-c', 'Unique label', `${remove} Unique label`, remove],
+      ['person-a', 'Shared label · person-a', `${remove} Shared label · person-a`, remove],
+      ['person-b', 'Shared label · person-b', `${remove} Shared label · person-b`, remove],
+      ['person-d', 'person-d', `${remove} person-d`, remove],
+      ['person-e', 'shared label', `${remove} shared label`, remove],
+      ['person-f', 'Shared label ', `${remove} Shared label `, remove],
+    ])
+
+    host!.querySelector<HTMLButtonElement>('[data-person-id="person-a"] [data-testid="tasks-create-assignee-remove"]')!.click()
+    await flush()
+    expect(chips()).toEqual([
+      ['person-c', 'Unique label', `${remove} Unique label`, remove],
+      ['person-b', 'Shared label', `${remove} Shared label`, remove],
+      ['person-d', 'person-d', `${remove} person-d`, remove],
+      ['person-e', 'shared label', `${remove} shared label`, remove],
+      ['person-f', 'Shared label ', `${remove} Shared label `, remove],
+    ])
+  })
+
   it('merges repeated picks and treats choosing the creator as selecting Me', async () => {
     await mount()
     await toggleSelf()

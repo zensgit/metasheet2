@@ -476,6 +476,12 @@ const ALLOWLIST: AllowlistEntry[] = [
   ...group('OUT-OF-SCOPE', 'Bound column id is only a lookup key. Missing or hidden columns display a fixed message.', [
     ['src/multitable/components/MetaWorkflowLinks.vue', "fieldNames.get(bound.id) || tr('已不可用的列', 'Unavailable column')"],
   ]),
+  ...group('OUT-OF-SCOPE', 'Compare the returned request ID with the selected document before displaying details.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'if (!response.ok || !body.ok || body.data?.request?.id !== id) throw new Error()'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'The authorized attendance inbox identifies the subject employee by the stored user ID when their name is unavailable, as on its cancellation inbox.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'attendanceRequesterLabel(row.userName, row.userId, tr)'],
+  ]),
   ...group('OUT-OF-SCOPE', 'internal recipient identity fingerprint used only to invalidate acknowledgement when names change; never rendered', [
     ['src/multitable/components/MetaBatchConfigProposal.vue', 'const identitySignature = computed(() => resolvedStaticNames.value.map((entry) =>'],
   ]),
@@ -823,12 +829,6 @@ const ALLOWLIST: AllowlistEntry[] = [
     ['src/shared/comments/components/MetaCommentsPanel.vue', 'label: candidate.displayName?.trim() || candidate.userId.trim(),'],
     ['src/shared/comments/components/MetaCommentsPanel.vue', 'label: (comment.authorName ?? comment.authorId).trim() || comment.authorId,'],
     ['src/shared/comments/components/MetaCommentsPanel.vue', 'subtitle: comment.authorName && comment.authorName !== comment.authorId ? comment.authorId : undefined,'],
-  ]),
-  ...group('OUT-OF-SCOPE', 'comment-author drawer/banner render fallback to the raw id when authorName is absent -- legitimate, byte-identical multitable kit-internal behavior (the S3b approval consumer never mounts these particular render paths without its own upstream guard already having supplied a non-empty authorName); newly caught only because this round widened the pattern\'s alternation to include `.authorId`, not because the code changed', [
-    ['src/shared/comments/components/MetaCommentsPanel.vue', '<span class="meta-comments-drawer__author">{{ thread.authorName ?? thread.authorId }}</span>'],
-    ['src/shared/comments/components/MetaCommentsPanel.vue', '<span class="meta-comments-drawer__author">{{ reply.authorName ?? reply.authorId }}</span>'],
-    ['src/shared/comments/components/MetaCommentsPanel.vue', 'return editingBanner(activeEditingComment.value.authorName ?? activeEditingComment.value.authorId, isZh.value)'],
-    ['src/shared/comments/components/MetaCommentsPanel.vue', 'return replyingBanner(activeReplyComment.value.authorName ?? activeReplyComment.value.authorId, isZh.value)'],
   ]),
   ...group('OUT-OF-SCOPE', 'mention-suggestion autocomplete FILTER comparison (query substring match against label/id) -- a boolean predicate, never rendered to the DOM', [
     ['src/shared/comments/components/MetaCommentComposer.vue', 'return suggestion.label.toLowerCase().includes(query) || suggestion.id.toLowerCase().includes(query)'],

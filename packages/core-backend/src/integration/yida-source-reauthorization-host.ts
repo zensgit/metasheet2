@@ -109,13 +109,30 @@ export function createYidaSourceReauthorizationHostDependencies(): YidaSourceRea
       return new Set(recordIds.filter(recordId => !denied.has(recordId)
         && (scopeMap.size === 0 || deriveRecordPermissions(recordId, caps, scopeMap, rowLevelDeny).canRead)))
     },
+    async loadOperationFilter(trx, actor, binding, operationId) {
+      // checkYidaSetting already holds the operation, setting and (when present) view FOR SHARE on
+      // this transaction. Read those exact rows again only after the D21 authority locks are held.
+      const result = await trx.query(`SELECT s.enabled, s.version = o.version AS current_version,
+          s.definition->>'viewId' AS view_id, v.id AS found_id, v.filter_info
+        FROM public.integration_yida_setting_operations o
+        JOIN public.integration_yida_target_settings s USING (tenant_id,owner_id,sheet_id,target_ref)
+        LEFT JOIN public.meta_views v ON v.sheet_id=o.sheet_id AND v.id=s.definition->>'viewId'
+        WHERE o.operation_id=$1 AND o.tenant_id=$2 AND o.owner_id=$3 AND o.sheet_id=$4 AND o.record_id=$5`,
+      [operationId, actor.tenantId, actor.actorId, binding.sheetId, binding.recordId])
+      if (!result.rows.length) return null // legacy operation
+      const row = result.rows[0] as Record<string, unknown>
+      if (result.rows.length !== 1 || row.enabled !== true || row.current_version !== true || row.view_id !== row.found_id) return false
+      if (row.view_id === null || row.filter_info === null) return null
+      const { yidaSheetViewFilter } = await import('./yida-sheet-source-host')
+      return { filterInfo: row.filter_info, filter: yidaSheetViewFilter }
+    },
   }) as YidaSourceReauthorizationDependencies
 }
 
-/** The service dependency: `(trx, actor, binding) => verdict`, closed over the host primitives above. */
+/** The operation id is supplied only when the settings guard also ran on this transaction. */
 export function createYidaSourceBindingReauthorizer(dependencies: YidaSourceReauthorizationDependencies = createYidaSourceReauthorizationHostDependencies()) {
-  return (trx: YidaSourceReauthorizationQueryable, actor: unknown, binding: unknown): Promise<YidaSourceReauthorizationVerdict> =>
-    reauthorizeYidaSourceBinding(trx, actor, binding, dependencies)
+  return (trx: YidaSourceReauthorizationQueryable, actor: unknown, binding: unknown, operationId?: string): Promise<YidaSourceReauthorizationVerdict> =>
+    reauthorizeYidaSourceBinding(trx, actor, binding, dependencies, operationId)
 }
 
 // `deriveCapabilities` is the multitable derivation `resolveSheetCapabilitiesForAccess` applies to the snapshot;

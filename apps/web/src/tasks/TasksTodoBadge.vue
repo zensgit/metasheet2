@@ -52,10 +52,10 @@ import { useLocale } from '../composables/useLocale'
 import { TASKS_FMT_EN, TASKS_FMT_ZH } from './labels'
 import { useTasksBadge } from './useTasksBadge'
 
-const props = withDefaults(defineProps<{ label?: string }>(), { label: '' })
+const props = withDefaults(defineProps<{ label?: string, showReminder?: boolean }>(), { label: '' })
 
 const { isZh } = useLocale()
-const { state, count, scope } = useTasksBadge()
+const { state, count, scope, reminderScope } = useTasksBadge(() => !!props.showReminder)
 
 const fmt = computed(() => (isZh.value ? TASKS_FMT_ZH : TASKS_FMT_EN))
 
@@ -75,7 +75,7 @@ const ariaLabel = computed(() => {
   return `${props.label}${count.value ?? 0}`
 })
 
-defineExpose({ state, count, scope })
+defineExpose({ state, count, scope, reminderScope })
 </script>
 
 <style scoped>

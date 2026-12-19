@@ -183,7 +183,7 @@ describe('tasks top-bar entry follows the tasks session feature (real shell, rea
     // One assertion for the three symptoms, so a failure shows all of them side by side.
     expect({
       navEntry: navTasks(root) !== null,
-      navGroup: root.querySelector('.nav-tasks') !== null,
+      navGroup: root.querySelector('.work-center-nav a[href="/tasks"]') !== null,
       badge: tasksBadge(root) !== null,
       tasksRequests: tasksRequests(),
     }).toEqual({ navEntry: false, navGroup: false, badge: false, tasksRequests: [] })
@@ -206,8 +206,11 @@ describe('tasks top-bar entry follows the tasks session feature (real shell, rea
       '/api/todo/count',
       '/api/auth/me',
       '/api/org-profiles/mine', // Signed-in organization switcher bootstrap.
+      '/api/todo/count', // The session feature now adds tasks to the work center.
       '/api/tasks/pending-count',
     ])
+    expect(fetchLog.filter(url => url.includes('/api/todo/count')).map(url => new URL(url, 'http://localhost').searchParams.get('sources')))
+      .toEqual(['approval,handler', 'approval,task,handler'])
   }, 30_000)
 })
 

@@ -532,7 +532,7 @@ describe('ApprovalCenterView 未读红点 (WP3 slice 2)', () => {
     expect(updatedBadge?.getAttribute('data-badge-value')).toBe('1')
   })
 
-  it('routes bridged attendance approval rows back to the attendance request queue', async () => {
+  it('opens bridged attendance rows in the approval center with the original request selected', async () => {
     mockPendingApprovals.value = [{
       id: 'apv-attendance-1',
       workflowKey: 'attendance.request',
@@ -551,9 +551,9 @@ describe('ApprovalCenterView 未读红点 (WP3 slice 2)', () => {
     await flushUi()
 
     expect(pushSpy).toHaveBeenCalledWith({
-      name: 'attendance',
+      name: 'approval-attendance',
       query: {
-        section: 'attendance-overview-requests',
+        tab: 'pending',
         requestId: 'request-1',
       },
     })

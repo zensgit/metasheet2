@@ -12,6 +12,9 @@ import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
 import { pool, query, transaction } from '../db/pg'
+import { readOnlyAuthorizationJwtAuth } from '../auth/jwt-middleware'
+import { assertInboxAccess, readInboxDecision } from '../services/approval-inbox-decision'
+import { parseInboxDecision } from '../services/inbox-decision-input'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard, rbacGuardAny } from '../rbac/rbac'
 // Lock-1 §K1 fix-round P1 — the curated bind/unbind path is gated STRICTER than the rest of this
@@ -1450,11 +1453,7 @@ export async function publishApprovalCountsForUsers(
       ...(permissions ? { permissions } : {}),
       reason,
     }),
-    // todo-center-design-lock v2.14 §3/§4: reuses `pendingSourceRegistry.countPendingForUser` — the
-    // SAME query `GET /api/todo/count` reads — never a second copy of the pending predicate. See
-    // `services/todo-realtime.ts`'s docblock for why this is NOT the P1-1 mistake B-1's fix-round
-    // removed (that version was wired onto `approval-realtime.ts`'s divergent
-    // `computeApprovalPendingCounts` instead).
+    // Use the same pending source registry as GET /api/todo/count.
     publishTodoCountsUpdate({
       injector: options?.injector,
       logger,
@@ -2856,7 +2855,13 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // (`resolveApprovalListSourceOptions` is that mapping, shared with the tab badge counts.)
       const effectiveSource = resolveApprovalListSourceOptions(rawSourceSystem, tabProvided)
 
+      const attendanceOrgId = workflowKey === 'attendance.request' ? req.authenticatedTenantId?.trim() : undefined
+      if (workflowKey === 'attendance.request' && !attendanceOrgId) {
+        res.status(403).json(approvalErrorResponse('SESSION_ORG_REQUIRED', 'Authenticated organization not found'))
+        return
+      }
       const result = await bridgeService.listApprovals({
+        attendanceOrgId,
         sourceSystem: effectiveSource.sourceSystem,
         status,
         workflowKey,
@@ -4272,6 +4277,37 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       handleApprovalsError(res, error, 'APPROVAL_CARD_ACTION_FAILED', 'Failed to submit card decision')
     }
   })
+
+  async function inboxDecision(req: Request, res: Response) {
+    res.set('Cache-Control', 'no-store')
+    const userId = resolveApprovalActorId(req)
+    const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
+    const orgId = req.authenticatedTenantId?.trim()
+    if (!userId || !token || !orgId) return res.status(403).json({ error: { code: 'APPROVAL_FORBIDDEN' } })
+    const id = req.params.id
+    const session = { orgId, token }
+    try {
+      if (req.method !== 'POST') return res.json(await readInboxDecision(pool, id, userId, session))
+      const input = parseInboxDecision(req.body)
+      if (!input) return res.status(400).json({ error: { code: 'VALIDATION_ERROR' } })
+      // Before even looking up the id. Dispatch repeats the check under the instance lock.
+      await assertInboxAccess(pool, userId, session)
+      await productService.dispatchAction(
+        id, { action: input.action, comment: input.comment },
+        {
+          userId, userName: resolveApprovalActorName(req, userId), ip: req.ip, userAgent: req.get('user-agent'),
+          inboxDecision: { ...session, expected: input.expected },
+        },
+      )
+      return res.json({ ok: true })
+    } catch (error) {
+      const status = error instanceof ServiceError && [400, 403, 404, 409, 422].includes(error.statusCode)
+        ? error.statusCode : 500
+      return res.status(status).json({ error: { code: 'APPROVAL_DECISION_UNAVAILABLE' } })
+    }
+  }
+  r.get('/api/approvals/:id/inbox-decision', readOnlyAuthorizationJwtAuth, rbacGuard('approvals:read'), inboxDecision)
+  r.post('/api/approvals/:id/inbox-decision', readOnlyAuthorizationJwtAuth, rbacGuard('approvals:act'), inboxDecision)
 
   r.post('/api/approvals/:id/actions', authenticate, rbacGuard('approvals', 'act'), async (req: Request, res: Response) => {
     try {

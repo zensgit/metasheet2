@@ -167,6 +167,9 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
     expect(pins.waivers).toEqual([
       expect.objectContaining({ cell: 'plugin.ix|' + DISPLAY_RULE_OPTION, from: 0, to: 3 }),
       expect.objectContaining({ cell: 'plugin.ix|' + LENIENT_RULE_MODE, from: 0, to: 6 }),
+      // PR #7134, merged after AOI-8: the approval-center attendance inbox and the request detail.
+      expect.objectContaining({ cell: 'plugin.ix|resolveAttendanceGroupRouteActorContext', from: 49, to: 52 }),
+      expect.objectContaining({ cell: 'forms.ix|helper-call', from: 75, to: 76 }),
     ])
     expect(measured.plugin.ix[DISPLAY_RULE_OPTION]).toBe(3)
     expect(measured.plugin.ix[LENIENT_RULE_MODE]).toBe(6)

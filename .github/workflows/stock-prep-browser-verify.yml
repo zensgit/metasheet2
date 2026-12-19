@@ -107,6 +107,7 @@ jobs:
                 apps/web/src/shared/comments/api-client.ts|\
                 apps/web/src/shared/comments/normalize.ts|\
                 apps/web/src/shared/comments/types.ts|\
+                apps/web/src/todo/session.ts|\
                 apps/web/src/types/approval.ts|\
                 apps/web/src/utils/timezoneCityLabels.ts|\
                 apps/web/src/utils/timezones.ts|\
@@ -117,6 +118,7 @@ jobs:
                 apps/web/src/services/integration/yidaOwner.ts|\
                 apps/web/src/services/integration/yidaSetupMapping.ts|\
                 apps/web/src/services/integration/yidaSendBudget.ts|\
+                apps/web/src/services/integration/yidaTargetSettings.ts|\
                 apps/web/src/components/layout/PageShell.vue|\
                 apps/web/src/components/layout/PageHeader.vue|\
                 apps/web/src/components/status/EmptyState.vue|\

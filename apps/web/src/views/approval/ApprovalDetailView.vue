@@ -4,7 +4,7 @@
       class="approval-detail__header"
       :title="headerTitle"
       back
-      :back-label="t.backToList"
+      :back-label="backLabel"
       @back="goBack"
     >
       <template #actions>
@@ -126,7 +126,7 @@
           <el-button type="primary" data-testid="approval-not-found-retry" @click="retryLoad">
             {{ t.reload }}
           </el-button>
-          <el-button data-testid="approval-not-found-back" @click="goBack">{{ t.backToList }}</el-button>
+          <el-button data-testid="approval-not-found-back" @click="goBack">{{ backLabel }}</el-button>
         </template>
       </AsyncStateBlock>
       <div v-if="approval" class="approval-detail__body">
@@ -1304,6 +1304,7 @@ import BatchFillLink from './BatchFillLink.vue'
 import { batchCompletedLabel, batchSubmitLabel, isBatchPostComplete, isBatchPostStep, showBatchSource, visibleHandlerResults } from './batchPost'
 import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
+import { cameFromTodo } from '../../todo/todoReturn'
 
 const route = useRoute()
 const router = useRouter()
@@ -1312,6 +1313,9 @@ const store = useApprovalStore()
 // and the template center already read).
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? DETAIL_ZH : DETAIL_EN))
+const backLabel = computed(() => cameFromTodo(route?.fullPath)
+  ? t.value.backToTodo
+  : t.value.backToList)
 // The five member-action dialogs' copy for the current locale (testids / row counts are shared).
 const grammar = computed(() => memberActionDialogGrammar(isZh.value))
 // F4-S1: the add-sign dialog's placement / after-sign / aggregation copy for the current locale.
@@ -2688,7 +2692,7 @@ function formatFieldValue(value: unknown, column?: DetailDisplayColumn): string 
 // Actions
 // ---------------------------------------------------------------------------
 function goBack() {
-  router.push({ name: 'approval-list' })
+  router.push(cameFromTodo(route?.fullPath) ? '/todo' : { name: 'approval-list' })
 }
 
 // G-B2-10: after a successful approve/reject, offer the next pending item — clearing N items

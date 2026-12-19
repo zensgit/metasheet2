@@ -288,6 +288,7 @@ export function isApprovalListTab(value: string): value is ApprovalListTab {
 export const APPROVAL_LIST_DEFAULT_TAB: ApprovalListTab = 'pending'
 
 export interface ApprovalQueryOptions {
+  attendanceOrgId?: string
   sourceSystem?: string
   status?: string
   workflowKey?: string
