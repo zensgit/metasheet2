@@ -297,12 +297,13 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
         ['ods_claim_shape', { claim: -1 }],
       ]
       for (const [constraint, extra] of cases) {
-        await inTransaction(async c => { await refused(insertSource(c, `o-${uid()}`, `corp-${uid()}`, extra), constraint, '23514') })
+        // The organization is registered: MO-A2a refuses a bound source of an unknown one before any check runs.
+        await inTransaction(async c => { await refused(insertSource(c, await registered(c, `o-${uid()}`), `corp-${uid()}`, extra), constraint, '23514') })
       }
       // A state other than bound / unbound: ods_state_chk names it, and ods_slot_shape (CASE ... ELSE false) refuses it
       // as well — PostgreSQL reports whichever check it evaluates first, so either name is the same refusal.
       await inTransaction(async c => {
-        const error = await insertSource(c, `o-${uid()}`, `corp-${uid()}`, { state: 'closed', slot: null }).then(() => null, (e: PgError) => e)
+        const error = await insertSource(c, await registered(c, `o-${uid()}`), `corp-${uid()}`, { state: 'closed', slot: null }).then(() => null, (e: PgError) => e)
         expect(error?.code).toBe('23514')
         expect(['ods_state_chk', 'ods_slot_shape']).toContain(error?.constraint)
       })

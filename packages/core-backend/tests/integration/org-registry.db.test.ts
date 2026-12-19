@@ -16,8 +16,10 @@
  *   - the backfill through the migration's own down/up (every manifest organization column, never aborting), the
  *     interleaving with an older image's writes, and when down is refused;
  *   - named two-session cases: registration vs closing an organization, two spellings registered together,
- *     registration vs a switch command (lock order), registration vs closing the registry (last: it closes the
- *     registry for good).
+ *     registration vs a switch command (lock order), a directory source bound again vs closing its organization,
+ *     registration vs closing the registry (it closes the registry for good), evidence vs the isolation switch (last:
+ *     it enforces isolation for good).
+ * Cases marked "round 5" replay the negative review of 12-19 (A2A-1a … A2A-7) on this suite's own scratch database.
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -39,7 +41,7 @@ const scratchName = `ms2_reg_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 const uid = () => randomUUID().slice(0, 8)
 
 type Row = Record<string, unknown>
-type PgError = { code?: string; constraint?: string; message?: string }
+type PgError = { code?: string; constraint?: string; message?: string; table?: string; column?: string }
 type Runner = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Row[] }> }
 
 suite('MO-A2a organization registry on real tables (shadow mode)', () => {
@@ -118,6 +120,32 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       })
     })
 
+    it('never fills an empty organization that means a system row, and needs a null policy (round 5 A2A-6)', async () => {
+      await inTransaction(async c => {
+        const system = await scopedTable(c, 'system_rows', { fill: ['system_rows'] })
+        const attributed = await scopedTable(c, 'attributed', { fill: ['attributed'] })
+        await c.query(`INSERT INTO ${system} (id) VALUES ('s1')`)
+        await c.query(`INSERT INTO ${attributed} (id, org_attribution) VALUES ('sys', 'system'), ('leg', 'legacy'), ('own', 'org')`)
+        expect((await c.query(`SELECT org_id FROM ${system}`)).rows).toEqual([{ org_id: null }])
+        expect((await c.query(`SELECT id, org_id FROM ${attributed} ORDER BY id`)).rows).toEqual([
+          { id: 'leg', org_id: 'default' }, { id: 'own', org_id: 'default' }, { id: 'sys', org_id: null },
+        ])
+        // Still empty once a second organization exists and isolation is enforced: a system row, not a refused write.
+        await isolationPreconditions(c)
+        await setRule(c, 'isolation', 'enforcing')
+        await c.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'api', 'test')`, [`sys-api-${uid()}`])
+        await c.query(`INSERT INTO ${system} (id) VALUES ('s2')`)
+        expect((await c.query(`SELECT id, org_id FROM ${system} ORDER BY id`)).rows).toEqual([{ id: 's1', org_id: null }, { id: 's2', org_id: null }])
+      })
+      // A fill trigger without a known null policy fails every write, even one that names its organization.
+      for (const args of [[], ['sometimes']]) {
+        await inTransaction(async c => {
+          const table = await scopedTable(c, 'forbidden', { fill: args })
+          await refused(c.query(`INSERT INTO ${table} (id, org_id) VALUES ('r1', 'default')`), 'org_fill_policy', '22023')
+        })
+      }
+    })
+
     it('enforces isolation without latching, then latches when the first API organization is created (A5)', async () => {
       await inTransaction(async c => {
         await isolationPreconditions(c)
@@ -160,6 +188,28 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       await pool.query(`UPDATE user_orgs SET org_id = $2 WHERE user_id = $1`, [user, c])
       expect(await org(pool, c)).toMatchObject({ origin: 'auto' })
       expect((await q(`SELECT count(*)::int AS n FROM orgs WHERE org_id = 'default'`))[0].n).toBe(1)
+    })
+
+    it('leaves a write without an organization to its own NOT NULL, and gives up on a case rank after five collisions', async () => {
+      // Registration does not run for an empty organization: the membership fails on its own column, no empty
+      // organization is registered.
+      await inTransaction(async c => {
+        const error = await member(c, null as unknown as string).then(() => null, (e: PgError) => e)
+        expect(error).toMatchObject({ code: '23502', table: 'user_orgs', column: 'org_id' })
+      })
+      // A case rank another spelling keeps taking: counted again four times, then the collision is raised (no endless loop).
+      await inTransaction(async c => {
+        const id = `taken-${uid()}`
+        await c.query('CREATE SEQUENCE mo_a2a_rank_attempts')
+        await c.query(`CREATE FUNCTION mo_a2a_rank_taken() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN PERFORM nextval('mo_a2a_rank_attempts'); RAISE unique_violation USING MESSAGE = 'case rank taken'; END $$`)
+        await c.query(`CREATE TRIGGER mo_a2a_rank_taken BEFORE INSERT ON orgs FOR EACH ROW WHEN (NEW.org_id = '${id}')
+          EXECUTE FUNCTION mo_a2a_rank_taken()`)
+        await c.query('SAVEPOINT s')
+        expect(await member(c, id).then(() => null, (e: PgError) => e)).toMatchObject({ code: '23505' })
+        await c.query('ROLLBACK TO SAVEPOINT s')
+        expect((await c.query('SELECT last_value::int AS n FROM mo_a2a_rank_attempts')).rows[0].n).toBe(5)
+      })
     })
 
     it('counts ids that are malformed or differ only by letter case instead of refusing them (p2b B3a, B3b)', async () => {
@@ -229,6 +279,85 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       })
     })
 
+    it('brings nothing of a closed organization back: no source bound or inserted bound, no live connection, no sync, no reactivated membership (round 5 A2A-1a)', async () => {
+      await inTransaction(async c => {
+        const id = `revive-${uid()}`, user = `u-${uid()}`
+        await member(c, id, user)
+        const conn = await connection(c, id)
+        await c.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [conn])
+        await c.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [id])
+        await c.query(`UPDATE user_orgs SET is_active = false WHERE org_id = $1`, [id])
+        await close(c, id)
+        const attempts: Array<[string, string, string, unknown[]]> = [
+          ['org_closed', '23514', `UPDATE org_directory_sources SET state = 'bound', slot = 0 WHERE org_id = $1`, [id]],
+          ['org_closed', '23514', `INSERT INTO org_directory_sources (org_id, provider, tenant_key, state, slot, created_by, updated_by)
+             VALUES ($1, 'dingtalk', $2, 'bound', 0, 'test', 'test')`, [id, `corp-new-${uid()}`]],
+          ['di_source_live_fk', '23503', `UPDATE directory_integrations SET status = 'active', sync_enabled = true WHERE id = $1`, [conn]],
+          ['dsr_source_live_fk', '23503', `INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running')`, [conn]],
+          ['org_closed', '23514', `UPDATE user_orgs SET is_active = true WHERE org_id = $1`, [id]],
+        ]
+        for (const [constraint, code, statement, params] of attempts) {
+          await c.query('SAVEPOINT s')
+          await refused(c.query(statement, params), constraint, code)
+          await c.query('ROLLBACK TO SAVEPOINT s')
+        }
+        // What does not bring it back still passes: an unbound source, a membership that stays inactive.
+        await c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, state, created_by, updated_by)
+          VALUES ($1, 'dingtalk', $2, 'unbound', 'test', 'test')`, [id, `corp-cold-${uid()}`])
+        await c.query(`UPDATE user_orgs SET is_active = false WHERE org_id = $1`, [id])
+      })
+      // A suspended organization is not closed: its source binds again and its membership comes back.
+      await inTransaction(async c => {
+        const id = `pause-${uid()}`
+        await member(c, id)
+        const conn = await connection(c, id)
+        await c.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [conn])
+        await c.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [id])
+        await c.query(`UPDATE user_orgs SET is_active = false WHERE org_id = $1`, [id])
+        await c.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [id])
+        await c.query(`UPDATE org_directory_sources SET state = 'bound', slot = 0 WHERE org_id = $1`, [id])
+        await c.query(`UPDATE user_orgs SET is_active = true WHERE org_id = $1`, [id])
+      })
+    })
+
+    it('registers nothing but API organizations once the registry is closed, and the switch reads the registry again (round 5 A2A-2)', async () => {
+      await inTransaction(async c => {
+        await setRule(c, 'registry', 'closed')
+        for (const [id, origin, rank] of [['  bad  ', 'auto', 0], ['Default', 'auto', 1], [`fresh-${uid()}`, 'backfill', 0]] as const) {
+          await c.query('SAVEPOINT s')
+          await refused(c.query(`INSERT INTO orgs (org_id, origin, ci_rank, created_by) VALUES ($1, $2, $3, 'test')`, [id, origin, rank]), 'orgs_registry_closed', '23514')
+          await c.query('ROLLBACK TO SAVEPOINT s')
+        }
+        await c.query('SAVEPOINT s')
+        await refused(c.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'api', 'test')`, [`api-${uid()}`]), 'orgs_api_needs_isolation', '23514')
+        await c.query('ROLLBACK TO SAVEPOINT s')
+        // Were a malformed or case-conflicting id there anyway (the insert guard lifted here), the switch refuses it.
+        await setRule(c, 'single_home', 'enforcing')
+        await setRule(c, 'directory_sources', 'enforcing')
+        for (const [id, rank, constraint] of [['  bad  ', 0, 'oir_registry_malformed'], ['Default', 1, 'oir_registry_case_conflict']] as const) {
+          await c.query('ALTER TABLE orgs DISABLE TRIGGER orgs_insert_guard')
+          await c.query(`INSERT INTO orgs (org_id, origin, ci_rank, created_by) VALUES ($1, 'auto', $2, 'test')`, [id, rank])
+          await c.query('ALTER TABLE orgs ENABLE TRIGGER orgs_insert_guard')
+          await c.query('SAVEPOINT s')
+          await refused(setRule(c, 'isolation', 'enforcing'), constraint, '23514')
+          await c.query('ROLLBACK TO SAVEPOINT s')
+          await c.query('DELETE FROM orgs WHERE org_id = $1', [id])
+        }
+        await setRule(c, 'isolation', 'enforcing')
+      })
+    })
+
+    it('measures white space of every kind and control characters as malformed (round 5 A2A-7)', async () => {
+      await inTransaction(async c => {
+        const ids = ['\t', '\torg-a\n', 'in\tside', 'tail\r', `ok-${uid()}`]
+        for (const id of ids) await member(c, id)
+        const shape = Object.fromEntries((await c.query(`SELECT org_id, shape_ok FROM orgs WHERE org_id = ANY ($1)`, [ids])).rows.map(r => [r.org_id, r.shape_ok]))
+        expect(ids.map(id => shape[id])).toEqual([false, false, false, false, true])
+        expect((await readOrganizationReadiness(runnerOf(c)))!.registry.blockers.malformedIds).toBe(4)
+        await refused(setRule(c, 'registry', 'closed'), 'oir_registry_malformed', '23514')
+      })
+    })
+
     it('refuses an unregistered organization once the registry is closed, and still accepts a registered one', async () => {
       await inTransaction(async c => {
         const known = `known-${uid()}`
@@ -260,6 +389,8 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         ['orgs_insert_active', c => c.query(`INSERT INTO orgs (org_id, origin, status, created_by) VALUES ($1, 'backfill', 'suspended', 'test')`, [`s-${uid()}`]), '23514'],
         ['orgs_api_needs_isolation', c => c.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'api', 'test')`, [`api-${uid()}`]), '23514'],
         ['orgs_origin_chk', c => c.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'guess', 'test')`, [`g-${uid()}`]), '23514'],
+        ['orgs_status_chk', (c, id) => c.query(`UPDATE orgs SET status = 'dormant' WHERE org_id = $1`, [id]), '23514'],
+        ['orgs_ci_rank_chk', c => c.query(`INSERT INTO orgs (org_id, origin, ci_rank, created_by) VALUES ($1, 'backfill', -1, 'test')`, [`neg-${uid()}`]), '23514'],
       ]
       for (const [constraint, run, code] of cases) {
         await inTransaction(async c => {
@@ -310,8 +441,12 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         { source: 'user_orgs', conname: 'user_orgs_org_fk', def: 'FOREIGN KEY (org_id) REFERENCES orgs(org_id)' },
       ])
       await inTransaction(async c => {
+        await refused(c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, state, created_by, updated_by)
+          VALUES ($1, 'dingtalk', 'corp-x', 'unbound', 'test', 'test')`, [`nowhere-${uid()}`]), 'ods_org_fk', '23503')
+      })
+      await inTransaction(async c => {
         await refused(c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
-          VALUES ($1, 'dingtalk', 'corp-x', 0, 'test', 'test')`, [`nowhere-${uid()}`]), 'ods_org_fk', '23503')
+          VALUES ($1, 'dingtalk', 'corp-x', 0, 'test', 'test')`, [`nowhere-${uid()}`]), 'org_not_registered', '23503')
       })
     })
 
@@ -321,6 +456,10 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         const id = `root-${uid()}`
         await member(c, id)
         await c.query(`INSERT INTO ${table} (id, org_id) VALUES ('before', $1)`, [id])
+        await c.query(`INSERT INTO ${table} (id, org_id) VALUES ('none', NULL)`)
+        await c.query('SAVEPOINT s')
+        await refused(c.query(`INSERT INTO ${table} (id, org_id) VALUES ('ghost', $1)`, [`ghost-${uid()}`]), 'org_not_registered', '23503')
+        await c.query('ROLLBACK TO SAVEPOINT s')
         await close(c, id)
         await refused(c.query(`INSERT INTO ${table} (id, org_id) VALUES ('after', $1)`, [id]), 'org_closed', '23514')
       })
@@ -395,6 +534,9 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
           'direct-and-child': ['mixed', null], 'child-only': ['unassignable', null], settled: ['assigned', 'B'],
           'two-dispositions': ['conflict', null],
         })
+        await c.query('SAVEPOINT s')
+        await refused(ev('one', a, 'hearsay', 'rumour'), 'obe_level_chk', '23514')
+        await c.query('ROLLBACK TO SAVEPOINT s')
         await refused(ev('one', `nowhere-${uid()}`, 'x'), 'org_backfill_evidence_org_id_fkey', '23503')
       })
     })
@@ -469,6 +611,81 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       })
     })
 
+    it('counts rows whose anchor names no registered organization or disagrees with their attribution (round 5 A2A-3a, A2A-3b)', async () => {
+      const ghost = `ghost-${uid()}`
+      const cases: Array<[string, string, string, Array<[string, string | null, string?]>, number]> = [
+        // policy, anchor, label, rows (key, anchor, attribution), rows counted
+        ['forbidden', 'tenant_id', 'organization id', [['none', null], ['empty', ''], ['ghost', ghost], ['ok', 'A']], 3],
+        ['attributed', 'tenant_id', 'organization id', [['org-none', null, 'org'], ['org-ghost', ghost, 'org'], ['org-empty', '', 'org'],
+          ['system-owned', 'A', 'system'], ['legacy', 'A', 'legacy'], ['org-ok', 'A', 'org'], ['system-ok', null, 'system']], 5],
+        ['system_rows', 'tenant_id', 'organization id', [['system', null], ['ghost', ghost], ['empty', ''], ['ok', 'A']], 2],
+        // An anchor that is a parent key only has to be there.
+        ['forbidden', 'generation_reason', 'parent key', [['none', null], ['parent', 'p-1']], 1],
+        ['attributed', 'generation_reason', 'parent key', [['org-none', null, 'org'], ['system', null, 'system'], ['org', 'p-1', 'org'], ['legacy', 'p-1', 'legacy']], 2],
+      ]
+      for (const [policy, anchor, label, rows, counted] of cases) {
+        await inTransaction(async c => {
+          const a = `anc-${uid()}`
+          await member(c, a)
+          const table = 'integration_stock_prep_project_write_lock'
+          await c.query(`DELETE FROM ${table}`)
+          if (policy === 'attributed') {
+            await c.query(`ALTER TABLE ${table} ADD COLUMN org_attribution text NOT NULL DEFAULT 'legacy' CHECK (org_attribution IN ('org', 'system', 'legacy'))`)
+          }
+          await c.query(`INSERT INTO org_scoped_tables (table_name, anchor_column, null_policy, key_column) VALUES ($1, $2, $3, 'scope_key')`, [table, anchor, policy])
+          for (const [key, value, attribution] of rows) {
+            const v = value === 'A' ? a : value
+            if (attribution) await c.query(`INSERT INTO ${table} (scope_key, generation_token, ${anchor}, org_attribution) VALUES ($1, 't', $2, $3)`, [key, v, attribution])
+            else await c.query(`INSERT INTO ${table} (scope_key, generation_token, ${anchor}) VALUES ($1, 't', $2)`, [key, v])
+          }
+          const name = `${policy} over ${label}`
+          expect(await blockers(c, table), name).toEqual({ checked: true, unattributed: String(counted), unresolved: '0', drift: '0' })
+          expect((await readOrganizationReadiness(runnerOf(c)))!.isolation.blockers.unattributedRows, name).toBe(counted)
+          await isolationPreconditions(c)
+          await c.query('SAVEPOINT s')
+          await refused(setRule(c, 'isolation', 'enforcing'), 'oir_isolation_unattributed', '23514')
+          await c.query('ROLLBACK TO SAVEPOINT s')
+          expect(await rules(c), name).toMatchObject({ isolation: 'shadow', multi_org_data: 'absent' })
+        })
+      }
+    })
+
+    it('closes the evidence ledger once isolation is enforced, and then registers a table only checked and clean (round 5 A2A-4)', async () => {
+      await inTransaction(async c => {
+        const a = `led-${uid()}`
+        await member(c, a)
+        const table = await scopedRealTable(c, 'forbidden')
+        await c.query(`INSERT INTO ${table} (scope_key, generation_token, tenant_id) VALUES ('r1', 't', $1)`, [a])
+        await evidence(c, table, 'r1', a, 'creator')
+        const unchecked = await scopedTable(c, 'forbidden')
+        await isolationPreconditions(c)
+        await setRule(c, 'isolation', 'enforcing')
+        const closed: Array<[string, string]> = [
+          ['obe_isolation_enforced', `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by) VALUES ('${table}', 'r1', 'default', 'late', 'disposition', 'test')`],
+          ['obe_isolation_enforced', `UPDATE org_backfill_evidence SET noted_by = 'late' WHERE table_name = '${table}'`],
+          ['obe_isolation_enforced', `DELETE FROM org_backfill_evidence WHERE table_name = '${table}'`],
+          ['obe_isolation_enforced', 'TRUNCATE org_backfill_evidence'],
+          ['ost_isolation_enforced', `UPDATE org_scoped_tables SET null_policy = 'system_rows' WHERE table_name = '${table}'`],
+          ['ost_isolation_enforced', `DELETE FROM org_scoped_tables WHERE table_name = '${table}'`],
+          ['ost_isolation_enforced', 'TRUNCATE org_scoped_tables'],
+          // a table the guard does not check (below: one it checks, with a row of no registered organization)
+          ['ost_isolation_enforced', `INSERT INTO org_scoped_tables VALUES ('${unchecked}', 'org_id', 'forbidden')`],
+        ]
+        for (const [constraint, statement] of closed) {
+          await c.query('SAVEPOINT s')
+          await refused(c.query(statement), constraint, '23514')
+          await c.query('ROLLBACK TO SAVEPOINT s')
+        }
+        await c.query('DELETE FROM elearning_credit_balances')
+        await c.query(`INSERT INTO elearning_credit_balances (org_id, user_id) VALUES ($1, 'u-ghost')`, [`ghost-${uid()}`])
+        await c.query('SAVEPOINT s')
+        await refused(c.query(`INSERT INTO org_scoped_tables VALUES ('elearning_credit_balances', 'org_id', 'forbidden', 'user_id')`), 'ost_isolation_enforced', '23514')
+        await c.query('ROLLBACK TO SAVEPOINT s')
+        await c.query(`UPDATE elearning_credit_balances SET org_id = $1`, [a])
+        await c.query(`INSERT INTO org_scoped_tables VALUES ('elearning_credit_balances', 'org_id', 'forbidden', 'user_id')`)
+      })
+    })
+
     it('refuses the switch over a scoped table its guard does not check (registered outside the tables it reads)', async () => {
       await inTransaction(async c => {
         const table = await scopedTable(c, 'forbidden', { register: true })
@@ -540,7 +757,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
   })
 
   describe('backfill through the migration, and when down is refused', () => {
-    it('refuses down once a switch left its initial mode, after the latch, with a later rule, scoped table or evidence', async () => {
+    it('refuses down once a switch left its initial mode, after the latch, with a later rule, scoped table, evidence, or an organization suspended or closed (round 5 A2A-5)', async () => {
       const cases: Array<[string, (c: Client) => Promise<unknown>]> = [
         ['registry closed', c => setRule(c, 'registry', 'closed')],
         ['single_home enforcing', c => setRule(c, 'single_home', 'enforcing')],
@@ -549,6 +766,9 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         ['later rule', c => c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('grant_scope', 'global', 'test')`)],
         ['scoped table', c => c.query(`INSERT INTO org_scoped_tables VALUES ('user_orgs', 'org_id', 'forbidden', 'user_id')`)],
         ['evidence', c => c.query(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by) VALUES ('x', 'y', 'default', 'z', 'test')`)],
+        // round 5 A2A-5: down and up would bring the organization back active
+        ['closed organization', async c => { const id = `down-${uid()}`; await member(c, id); await close(c, id) }],
+        ['suspended organization', async c => { const id = `down-${uid()}`; await member(c, id); await c.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [id]) }],
       ]
       for (const [name, setup] of cases) {
         await inTransaction(async c => {
@@ -726,7 +946,42 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       }
     })
 
-    // Last: it closes the registry of the scratch database for good.
+    it('a directory source bound again vs closing its organization: the close waits and is refused; after the close the binding waits and is refused (round 5 A2A-1b)', async () => {
+      const id = `rebind-${uid()}`
+      await member(pool, id)
+      const conn = await connection(pool, id)
+      await pool.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [conn])
+      const unbind = () => pool.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [id])
+      const rebind = (runner: Runner) => runner.query(`UPDATE org_directory_sources SET state = 'bound', slot = 0 WHERE org_id = $1`, [id])
+      await unbind()
+      const [a, b] = [await client(), await client()]
+      try {
+        // (1) The binding is written first and holds the organization row: closing waits, then finds a bound source.
+        await a.query('BEGIN'); await rebind(a)
+        await b.query('BEGIN')
+        const closing = close(b, id).then(() => null, (e: PgError) => e)
+        await expectWaiting(b)
+        await a.query('COMMIT')
+        expect(await closing).toMatchObject({ code: '23514', constraint: 'orgs_close_sources_bound' })
+        await b.query('ROLLBACK')
+        // (2) The organization is closed first: the binding waits, then sees it closed.
+        await unbind()
+        await b.query('BEGIN'); await close(b, id)
+        await a.query('BEGIN')
+        const binding = rebind(a).then(() => null, (e: PgError) => e)
+        await expectWaiting(a)
+        await b.query('COMMIT')
+        expect(await binding).toMatchObject({ code: '23514', constraint: 'org_closed' })
+        await a.query('ROLLBACK')
+      } finally {
+        await a.query('ROLLBACK').catch(() => undefined); await b.query('ROLLBACK').catch(() => undefined)
+        await a.end(); await b.end()
+      }
+      expect(await org(pool, id)).toMatchObject({ status: 'closed' })
+      expect((await q(`SELECT count(*)::int AS n FROM org_directory_sources WHERE org_id = $1 AND accepts_live`, [id]))[0].n).toBe(0)
+    })
+
+    // It closes the registry of the scratch database for good.
     it('registration vs closing the registry: the close waits for a writer that saw it open; a later writer is refused', async () => {
       const early = `early-${uid()}`, late = `late-${uid()}`
       const [a, b] = [await client(), await client()]
@@ -754,6 +1009,48 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       }
       expect(await org(pool, late)).toBeUndefined()
       expect(await rules(pool)).toMatchObject({ registry: 'closed' })
+    })
+
+    // Last: it enforces isolation on the scratch database for good (and latches it).
+    it('evidence vs the isolation switch: the switch waits for a disposition in flight and sees it; evidence after the switch waits and is refused (round 5 A2A-4, E5)', async () => {
+      // The registry is closed for good by now: two organizations it already holds.
+      const owner = 'default'
+      const other = String((await q(`SELECT org_id FROM orgs WHERE org_id <> 'default' AND status = 'active' ORDER BY org_id LIMIT 1`))[0].org_id)
+      const table = 'integration_stock_prep_project_write_lock'
+      await pool.query(`DELETE FROM ${table}`)
+      await pool.query(`INSERT INTO org_scoped_tables (table_name, anchor_column, null_policy, key_column) VALUES ($1, 'tenant_id', 'forbidden', 'scope_key')`, [table])
+      await pool.query(`INSERT INTO ${table} (scope_key, generation_token, tenant_id) VALUES ('r1', 't', $1)`, [owner])
+      await evidence(pool, table, 'r1', owner, 'creator')
+      await setRule(pool, 'single_home', 'enforcing')
+      await setRule(pool, 'directory_sources', 'enforcing')
+      expect(await rules(pool)).toMatchObject({ registry: 'closed', isolation: 'shadow' })
+      const switchOn = (runner: Runner) => setRule(runner, 'isolation', 'enforcing')
+      const [a, b] = [await client(), await client()]
+      try {
+        // (1) A disposition is written first: the switch waits for it, then compares with it and is refused.
+        await a.query('BEGIN'); await evidence(a, table, 'r1', other, 'owner-approved', 'disposition')
+        await b.query('BEGIN')
+        const switching = switchOn(b).then(() => null, (e: PgError) => e)
+        await expectWaiting(b)
+        await a.query('COMMIT')
+        expect(await switching).toMatchObject({ code: '23514', constraint: 'oir_isolation_evidence_drift' })
+        await b.query('ROLLBACK')
+        expect(await rules(pool)).toMatchObject({ isolation: 'shadow', multi_org_data: 'absent' })
+        // The backfill run again materializes the verdict; now the switch goes first and evidence waits for it.
+        await pool.query(`UPDATE ${table} SET tenant_id = $1 WHERE scope_key = 'r1'`, [other])
+        await b.query('BEGIN'); await switchOn(b)
+        await a.query('BEGIN')
+        const writing = evidence(a, table, 'r1', owner, 'late-approval', 'disposition').then(() => null, (e: PgError) => e)
+        await expectWaiting(a)
+        await b.query('COMMIT')
+        expect(await writing).toMatchObject({ code: '23514', constraint: 'obe_isolation_enforced' })
+        await a.query('ROLLBACK')
+      } finally {
+        await a.query('ROLLBACK').catch(() => undefined); await b.query('ROLLBACK').catch(() => undefined)
+        await a.end(); await b.end()
+      }
+      expect(await rules(pool)).toMatchObject({ isolation: 'enforcing', multi_org_data: 'latched' })
+      expect(await blockers(pool, table)).toEqual({ checked: true, unattributed: '0', unresolved: '0', drift: '0' })
     })
   })
 
@@ -793,11 +1090,11 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
     if (options.open) await c.query(`CREATE TRIGGER ${table}_org_open BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION mo.mo_org_open()`)
     return table
   }
-  function evidence(c: Client, table: string, row: string, o: string, source: string, level = 'direct') {
+  function evidence(c: Runner, table: string, row: string, o: string, source: string, level = 'direct') {
     return c.query(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by) VALUES ($1, $2, $3, $4, $5, 'test')`,
       [table, row, o, source, level])
   }
-  async function blockers(c: Client, table: string): Promise<Row> {
+  async function blockers(c: Runner, table: string): Promise<Row> {
     return (await c.query(`SELECT checked, unattributed::text, unresolved::text, drift::text FROM mo.mo_scoped_table_blockers() WHERE table_name = $1`, [table])).rows[0]
   }
   async function rules(runner: Runner): Promise<Record<string, string>> {
