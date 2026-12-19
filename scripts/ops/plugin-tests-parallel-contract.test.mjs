@@ -523,6 +523,7 @@ function assertParallelWorkflow(doc) {
           'tests/integration/multitable-batch-config-proposals.db.test.ts',
           'tests/integration/multitable-batch-config-reuse.db.test.ts',
           'tests/integration/multitable-batch-config-locks.db.test.ts',
+          'tests/integration/multitable-batch-workflow-links.db.test.ts',
         ].map(file => '  ' + file + ' \\\n')
         assert.ok(step.run.includes(requestApprovalSuite + genericBatchSuites.join('')), 'Run generic batch behavior and migration proofs in the migrated database lane')
         for (const addition of genericBatchSuites) {

@@ -28230,6 +28230,8 @@ export interface components {
                 baseId?: string | null;
             };
             dispatchKey?: string;
+            /** @description Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey. */
+            createKey?: string;
         };
         TaskCreated: {
             id: string;
@@ -36861,7 +36863,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description The create key belongs to a different payload or a deleted task */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity, including an invalid createKey or a createKey combined with source/dispatchKey */
             422: {
                 headers: {
                     [name: string]: unknown;
