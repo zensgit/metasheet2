@@ -2,6 +2,7 @@
 // menu action is separate from the initial gesture.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
+import ContextMenu from '../src/components/ContextMenu.vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
@@ -115,6 +116,72 @@ function rowHeader(row: HTMLElement) {
 function copyItem() {
   return document.querySelector<HTMLButtonElement>('.context-menu [role="menuitem"]')
 }
+
+it('moves context menu focus across enabled items and preserves Escape and outside dismissal', async () => {
+  const open = ref(false)
+  const select = vi.fn()
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  app = createApp({
+    render: () => [
+      h('button', { onClick: () => { open.value = true } }, 'Open menu'),
+      h(ContextMenu, {
+        modelValue: open.value,
+        x: 0,
+        y: 0,
+        items: [
+          { label: 'First' },
+          { label: 'Unavailable', disabled: true },
+          { separator: true },
+          { label: 'Second' },
+          { label: 'Last' },
+        ],
+        'onUpdate:modelValue': (value: boolean) => { open.value = value },
+        onSelect: select,
+      }),
+    ],
+  })
+  app.mount(container)
+  const opener = container.querySelector('button')!
+  opener.focus()
+  opener.click()
+  await nextTick()
+  await nextTick()
+
+  const [first, blocked, second, last] = [...document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]')]
+  expect(blocked.disabled).toBe(true)
+  expect(document.activeElement).toBe(first)
+  const press = (key: string) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  expect(press('ArrowDown')).toBe(true)
+  expect(document.activeElement).toBe(second)
+  expect(press('End')).toBe(true)
+  expect(document.activeElement).toBe(last)
+  expect(press('ArrowDown')).toBe(true)
+  expect(document.activeElement).toBe(first)
+  expect(press('ArrowUp')).toBe(true)
+  expect(document.activeElement).toBe(last)
+  expect(press('Home')).toBe(true)
+  expect(document.activeElement).toBe(first)
+  expect(select).not.toHaveBeenCalled()
+  press('Escape')
+  await nextTick()
+  expect(copyItem()).toBeNull()
+  expect(document.activeElement).toBe(opener)
+
+  opener.click()
+  await nextTick()
+  await nextTick()
+  opener.focus()
+  expect(press('ArrowDown')).toBe(false)
+  expect(document.activeElement).toBe(opener)
+  document.body.click()
+  await nextTick()
+  expect(copyItem()).toBeNull()
+})
 
 describe('copy selected record from the row header', () => {
   it('offers a distinct prefill action when enabled for the selected row', async () => {
