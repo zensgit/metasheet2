@@ -205,9 +205,7 @@
     font-size: 13px;
     line-height: 1.5;
   }
-}
 
-@media (max-width: 560px) {
   /* Keep the heading in the outline when the app bar shows the same title. */
   .app-nav + .app-main main.directory > h1 {
     position: absolute;
@@ -242,6 +240,9 @@
   main.directory .filters :is(input, select, button) { min-height: 44px; }
   main.directory .filters :is(input, select) { font-size: 16px; }
   main.directory .filters select { height: max(44px, calc(1.5em + 18px)); }
+}
+
+@media (max-width: 560px) {
   main.directory .filters label:nth-child(2) { flex: 1 1 calc(100% - 80px); }
 
   main.directory .filters button.secondary {
