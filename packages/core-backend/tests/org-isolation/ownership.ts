@@ -10,11 +10,20 @@ import { TABLE_CLASSES } from './manifests/table-classes'
 export interface OwnershipBasis { table: string; kind: 'parent' | 'variant' | 'org-column'; name?: string; target: string; id: string | null }
 
 const resolvers: Record<string, (row: Record<string, unknown>) => string | null> = {
-  // routes/approvals.ts remind -> approval-remind-notification.ts: the detail path is the message's last line.
+  // Reminders and receipts use the approval detail path. A pending assignment ends in batchPostPath.
   'approval-path-in-message': row => {
     const last = String(row.message ?? '').split('\n').pop() ?? ''
     const m = last.match(/^\/approvals\/([^/\s]+)$/)
-    if (!m) return null
+    if (!m) {
+      const task = last.match(/^\/multitable\/([A-Za-z0-9%._~!*'()-]+)\/batch\?batchInstance=([A-Za-z0-9_-]{1,128})$/)
+      if (!task) return null
+      try {
+        const sheet = decodeURIComponent(task[1])
+        if (!sheet.trim() || sheet === '.' || sheet === '..' || sheet.includes(String.fromCharCode(0))
+          || /[\\/?#%]/.test(sheet) || encodeURIComponent(sheet) !== task[1]) return null
+        return task[2]
+      } catch { return null }
+    }
     // A malformed escape is an unresolved row (reported by the scan), not an exception that stops a backfill.
     try { return decodeURIComponent(m[1]) } catch { return null }
   },

@@ -324,10 +324,16 @@
     "reason": "Ordinary view-create transaction calls fenceWriterEntry(query,sheetId) before this INSERT."
   },
   {
-    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#INSERT INTO#657a14b0112f71ca0e9893c6fd2d63f6d646adf532d6d790717287ca4daca648",
+    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#INSERT INTO#fbf93ca9d36ded00f4b3bc3796188cd8360075a455af5322a096aca0f519b240",
     "count": 1,
     "disposition": "new-sheet",
-    "reason": "Sheet provisioning transaction inserts the new sheet then default view, with its existing fenceWriterEntry call. Fresh-sheet creation is distinct from existing view mutation."
+    "reason": "With both gates enabled, POST /sheets holds the canonical fence and inserts the default view only for its live, unblocked sheet matching the winning INSERT's base, transaction and row version."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#INSERT INTO#920bf9b67e7e74e55f06559bf46c07dd01bd8040c05c6158603eff8d9d1e8930",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "The legacy POST /sheets branch calls fenceWriterEntry and inserts the default view only after its sheet INSERT wins."
   },
   {
     "key": "routes/univer-meta.ts#univerMetaRouter#mutation#INSERT INTO#d6239fab26d915558ff4f9496bc77aad1a3ae44f0cf849e1d56693d0e967152e",

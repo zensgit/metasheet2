@@ -2330,6 +2330,7 @@ jobs:
             tests/integration/multitable-batch-config-proposals.db.test.ts \
             tests/integration/multitable-batch-config-reuse.db.test.ts \
             tests/integration/multitable-batch-config-locks.db.test.ts \
+            tests/integration/multitable-batch-workflow-links.db.test.ts \
             tests/integration/stock-preparation-prep-line-export-tenant-wall-realdb.test.ts \
             tests/integration/multitable-lock12-partialsuccess-shared-batch-realdb.test.ts \
             tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \

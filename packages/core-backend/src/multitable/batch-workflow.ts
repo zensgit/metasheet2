@@ -1,5 +1,12 @@
 export const BATCH_OWNER_FIELD = 'batch_handler_users'
+export interface BatchTemplateLink {
+  templateId: string
+  definitionId: string
+  version: number
+  pullBatch?: { fieldId: string; value: string }
+}
 export interface BatchWorkflowConfig {
+  templateLink?: BatchTemplateLink
   templateId?: string | null
   groupFieldIds?: string[]
   ownerFieldId?: string | null
@@ -20,8 +27,15 @@ export function batchOwnerIds(values: unknown[]): string[] {
 }
 /** Only dedicated handler sources consume this field; handlers cannot overwrite it. */
 export function supportsBatchOwners(schema: { fields?: Array<{ id: string; type: string; props?: { selection?: string } }> }, graph: {
-  nodes?: Array<{ type: string; config?: { handlerMode?: string; handlerWorkMode?: string; assigneeSources?: Array<{ kind: string; fieldId?: string }>; fieldPermissions?: Array<{ fieldId: string; access: string }> } }>
-  policy?: { handlerDedup?: string }
+  nodes?: Array<{ type: string; config?: {
+    handlerMode?: string
+    handlerWorkMode?: string
+    assigneeSources?: Array<{ kind: string; fieldId?: string; userIds?: string[] }>
+    fieldPermissions?: Array<{ fieldId: string; access: string }>
+    timeout?: { effect?: string; jumpToNodeKey?: string }
+  } }>
+  edges?: Array<{ source: string; target: string }>
+  policy?: { handlerDedup?: string; autoApproval?: { samePersonPolicy?: string } }
 }): boolean {
   if (!schema.fields?.some(field => field.id === BATCH_OWNER_FIELD && field.type === 'user' && field.props?.selection === 'multi')) return false
   let found = false

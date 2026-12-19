@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { sql, type Kysely } from 'kysely'
 
 export type QueryFn = (
@@ -63,6 +63,8 @@ export interface NotifyRecordSubscribersInput {
  * is handed.
  */
 export interface InsertRecordSubscriptionNotificationsInput {
+  /** Stable, server-generated event identity. Each recipient gets one durable row per event. */
+  idempotencyKey?: string
   userIds: string[]
   sheetId: string
   recordId?: string | null
@@ -84,7 +86,9 @@ export async function insertRecordSubscriptionNotifications(
 
   const recordId = input.recordId ?? ''
   const values = userIds.map((userId) => ({
-    id: randomUUID(),
+    id: input.idempotencyKey
+      ? createHash('sha256').update(JSON.stringify(['inbox', input.idempotencyKey, userId])).digest('hex').slice(0, 32)
+      : randomUUID(),
     sheet_id: input.sheetId,
     record_id: recordId,
     user_id: userId,
@@ -95,7 +99,7 @@ export async function insertRecordSubscriptionNotifications(
     message: input.message ?? null,
   }))
 
-  await query(
+  const result = await query(
     `INSERT INTO meta_record_subscription_notifications (
        id,
        sheet_id,
@@ -127,11 +131,11 @@ export async function insertRecordSubscriptionNotifications(
        revision_id text,
        comment_id text,
        message text
-     )`,
+     )${input.idempotencyKey ? ' ON CONFLICT (id) DO NOTHING' : ''}`,
     [JSON.stringify(values)],
   )
 
-  return { inserted: userIds.length }
+  return { inserted: input.idempotencyKey ? result.rowCount ?? userIds.length : userIds.length }
 }
 
 export async function subscribeRecord(
@@ -239,8 +243,8 @@ export async function notifyRecordSubscribersBestEffort(
   }
 }
 
-export async function notifyRecordSubscribersWithKysely(
-  db: Kysely<any>,
+export async function notifyRecordSubscribersWithKysely<DB>(
+  db: Kysely<DB>,
   input: NotifyRecordSubscribersInput,
 ): Promise<{ inserted: number; userIds: string[] }> {
   const subscriptionRows = await sql<{ user_id: string }>`
