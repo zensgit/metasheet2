@@ -447,8 +447,89 @@ function Get-VerifiedPm2Target {
   return $apps[0]
 }
 
+# PM2 merges the entire CLI environment on --update-env. Only the running
+# application's own settings may be used as the base for a YiDa activation.
+function Get-Pm2PreservedSettings {
+  param([object]$App, [switch]$Recreate)
+
+  $application = $App.pm2_env.env
+  if ($null -eq $application -or [string]::IsNullOrWhiteSpace($application.PM2_HOME) -or
+      (ConvertTo-ComparablePath $application.PM2_HOME) -ne (ConvertTo-ComparablePath $env:PM2_HOME)) {
+    throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: cannot confirm the PM2 application environment'
+  }
+
+  $settings = @{}
+  foreach ($property in $application.PSObject.Properties) {
+    $name = $property.Name
+    if ($YidaSwitchKeys -contains $name -or $name -eq 'METASHEET_ONPREM_ENV_FILE') { continue }
+    if ($RetiredSensitiveEnvKeys -contains $name -and !$envFileKeys.ContainsKey($name)) { continue }
+    if ($property.Value -isnot [string]) {
+      throw "PACKAGE_PM2_CONFIG_UNVERIFIED: invalid application setting $name"
+    }
+    $top = $App.pm2_env.PSObject.Properties[$name]
+    if ($null -ne $top -and ($top.Value -isnot [string] -or $top.Value -cne $property.Value)) {
+      throw "PACKAGE_PM2_CONFIG_MISMATCH: PM2 views disagree on $name"
+    }
+    # PM2 God.prepare generates a new UUID when delete/start replaces the
+    # definition. Never replay that ID. Ordinary restarts still compare it.
+    if ($Recreate -and $name -ceq 'unique_id' -and
+        $property.Value -cmatch '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') {
+      continue
+    }
+    $settings[$name] = $property.Value
+  }
+  # PM2 can retain an integration switch in the process view alone.
+  foreach ($property in $App.pm2_env.PSObject.Properties) {
+    if ($property.Name -like 'INTEGRATION_YIDA_*' -and $YidaSwitchKeys -notcontains $property.Name -and
+        !$settings.ContainsKey($property.Name)) {
+      throw "PACKAGE_PM2_CONFIG_UNVERIFIED: missing application setting $($property.Name)"
+    }
+  }
+  return $settings
+}
+
+function Invoke-YidaActivation {
+  param([hashtable]$Preserved, [switch]$Recreate)
+
+  $command = Get-Command -Name $pm2Command -ErrorAction Stop
+  $target = $Preserved.Clone()
+  foreach ($name in $YidaSwitchKeys + @('METASHEET_ONPREM_ENV_FILE')) {
+    $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+    if ($null -ne $value) { $target[$name] = $value }
+  }
+
+  # Keep the existing PM2 shim resolution (including .cmd and .ps1).
+  # Scope the replacement to this invocation even when the shim fails.
+  $caller = [Environment]::GetEnvironmentVariables('Process')
+  # PowerShell can coerce $null to an empty string, which .NET 9 keeps.
+  $remove = [System.Management.Automation.Language.NullString]::Value
+  try {
+    foreach ($name in $caller.Keys) {
+      if (!$target.ContainsKey($name)) { [Environment]::SetEnvironmentVariable($name, $remove, 'Process') }
+    }
+    foreach ($name in $target.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $target[$name], 'Process')
+    }
+    if ($Recreate) {
+      & $command delete $Pm2AppName
+      if ($LASTEXITCODE -ne 0) { throw 'pm2 delete failed while retiring test settings' }
+      Start-Pm2App -Pm2Command $command.Source -ConfigPath $ecosystemConfig -AppName $Pm2AppName -EnvName $Pm2Env
+    } else {
+      & $command restart $Pm2AppName --update-env
+      if ($LASTEXITCODE -ne 0) { throw 'pm2 restart failed during YiDa activation' }
+    }
+  } finally {
+    foreach ($name in [Environment]::GetEnvironmentVariables('Process').Keys) {
+      if (!$caller.Contains($name)) { [Environment]::SetEnvironmentVariable($name, $remove, 'Process') }
+    }
+    foreach ($name in $caller.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $caller[$name], 'Process')
+    }
+  }
+}
+
 function Assert-Pm2UpgradeConfiguration {
-  param([switch]$RequireOnline, [switch]$BeforeActivation)
+  param([switch]$RequireOnline, [switch]$BeforeActivation, [hashtable]$Preserved, [switch]$Recreate)
 
   $app = Get-VerifiedPm2Target
   if ($BeforeActivation -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
@@ -496,6 +577,22 @@ function Assert-Pm2UpgradeConfiguration {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
   }
   if ($BeforeActivation) { return $app }
+  # Check both PM2 views before planning, migrating or writing the file.
+  # An older upgrade target may still lack the binding required for rollback.
+  if ($VerifyUpgradeConfig -and ($YidaActivation -eq 'upgrade' -or $RequireOnline)) {
+    $null = Get-Pm2PreservedSettings -App $app
+  }
+  if ($null -ne $Preserved) {
+    $actual = Get-Pm2PreservedSettings -App $app -Recreate:$Recreate
+    if ($actual.Count -ne $Preserved.Count) {
+      throw 'PACKAGE_PM2_CONFIG_MISMATCH: the set of application settings changed during activation'
+    }
+    foreach ($name in $Preserved.Keys) {
+      if (!$actual.ContainsKey($name) -or $actual[$name] -cne $Preserved[$name]) {
+        throw "PACKAGE_PM2_CONFIG_MISMATCH: setting outside the seven switches changed: $name"
+      }
+    }
+  }
   Write-Host '[attendance-onprem-start-pm2] verified database configuration and seven YiDa settings against PM2'
   if ($ReadUpgradeBackendPid) {
     $backendPid = 0
@@ -593,7 +690,14 @@ $existingApp = if ($YidaActivation) {
   Get-Pm2AppProcess -Pm2Command $pm2Command -AppName $Pm2AppName
 }
 
-if ($null -ne $existingApp) {
+$preservedSettings = $null
+$retire = $false
+if ($YidaActivation -and $null -ne $existingApp) {
+  $retire = Test-Pm2AppHasRetiredSensitiveEnvKey -App $existingApp -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys
+  $preservedSettings = Get-Pm2PreservedSettings -App $existingApp -Recreate:$retire
+  Invoke-YidaActivation -Preserved $preservedSettings -Recreate:$retire
+}
+elseif ($null -ne $existingApp) {
   if (Test-Pm2AppHasRetiredSensitiveEnvKey -App $existingApp -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys) {
     Write-Host "[attendance-onprem-start-pm2] deleting pm2 app definition for $Pm2AppName to retire sensitive/test-only env keys"
     & $pm2Command delete $Pm2AppName
@@ -644,7 +748,9 @@ else {
   }
 }
 
-if ($VerifyStartedConfig) { Assert-Pm2UpgradeConfiguration -RequireOnline }
+if ($VerifyStartedConfig -or $YidaActivation) {
+  Assert-Pm2UpgradeConfiguration -RequireOnline -Preserved $preservedSettings -Recreate:$retire
+}
 if ($ExpectedEnvHash -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
   throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during PM2 verification'
 }

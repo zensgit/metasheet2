@@ -6,7 +6,8 @@
   >
     <header class="approval-detail-pane__header">
       <div class="approval-detail-pane__title-row">
-        <StatusTag v-bind="statusTag" />
+        <strong v-if="isBatchPostComplete(current)">{{ batchCompletedLabel(isZh) }}</strong>
+        <StatusTag v-else v-bind="statusTag" />
         <h3 class="approval-detail-pane__title">{{ row.title }}</h3>
       </div>
       <button
@@ -21,6 +22,8 @@
     </header>
 
     <div class="approval-detail-pane__meta">{{ row.requestNo || '-' }}</div>
+    <BatchPostProgress v-if="current.batchPost" :posts="current.batchPost.postProgress" :is-zh="isZh" />
+    <BatchFillLink v-if="current.batchPost?.postLabel" :row="current" :is-zh="isZh" />
 
     <p v-if="summaryLine" class="approval-detail-pane__summary">{{ summaryLine }}</p>
 
@@ -45,13 +48,13 @@
         >
           {{ cancelRoundPendingWord }}
         </div>
-        <div v-else-if="pendingApproverLabels.length" class="approval-detail-pane__node-approvers">
+        <div v-else-if="!current.batchPost && pendingApproverLabels.length" class="approval-detail-pane__node-approvers">
           {{ pendingApproversText }}
         </div>
       </template>
     </section>
 
-    <div v-if="showQuickActions" class="approval-detail-pane__actions">
+    <div v-if="showQuickActions && current.currentNodeType !== 'handler'" class="approval-detail-pane__actions">
       <el-popconfirm
         :title="approveConfirmTitle"
         :confirm-button-text="t.confirm"
@@ -96,6 +99,9 @@
 import { computed, watch } from 'vue'
 import type { ApprovalAssignmentDTO, UnifiedApprovalDTO } from '../../types/approval'
 import StatusTag from '../../components/status/StatusTag.vue'
+import BatchPostProgress from './BatchPostProgress.vue'
+import BatchFillLink from './BatchFillLink.vue'
+import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import { approvalStatusTagProps, isCancelRoundWorkflow, needsCancelRoundCloseReason } from '../../approvals/cancelRound'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
@@ -136,6 +142,7 @@ function stepProgressText(current: number | string, total: number | string): str
   return isZh.value ? `第 ${current} / ${total} 步` : `Step ${current} / ${total}`
 }
 
+const current = computed(() => props.detail?.id === props.row.id ? props.detail : props.row)
 const statusTag = computed(() => {
   const detail = props.detail
   if (detail && detail.id === props.row.id) return approvalStatusTagProps(detail)

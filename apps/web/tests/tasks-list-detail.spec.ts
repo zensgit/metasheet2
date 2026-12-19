@@ -340,7 +340,7 @@ beforeEach(() => {
   h_.apiFetch.mockReset().mockImplementation(fakeFetch)
   h_.loadTasksContext.mockReset().mockResolvedValue({ state: 'ready', orgId: 'org1' })
   h_.notifyTasksChanged.mockReset()
-  h_.createReply.mockReset().mockImplementation(() => jsonResponse(200, { id: 'fresh-task' }))
+  h_.createReply.mockReset().mockImplementation(() => jsonResponse(200, { id: 'fresh-task', version: 1 }))
   h_.getCurrentUserId.mockReset().mockResolvedValue('u1')
   h_.listReply.mockReset().mockImplementation((id: string) => (lists[id] ? jsonResponse(200, lists[id]) : NOT_FOUND()))
   h_.renameReply.mockReset().mockImplementation((id: string, body: string) => {
@@ -2773,7 +2773,8 @@ describe('list page — a task picked by title', () => {
 describe('creating a task in the current list', () => {
   const titleInput = (el: HTMLElement) => must(el, 'list-create-title') as HTMLInputElement
   const writeBodies = () => writes().map(([path, init]) => [path, JSON.parse(init?.body ?? '{}')])
-  const createWrite = ['/api/tasks', { title: 'Plan' }]
+  const CREATE_KEY = /^[0-9a-f-]{36}$/
+  const createWrite = ['/api/tasks', { title: 'Plan', createKey: expect.stringMatching(CREATE_KEY) }]
   const addWrite = ['/api/task-lists/tl_1/items', { taskId: 'fresh-task' }]
   const createdNotAdded = '任务已创建，但没有加入这个清单。'
   const retryHowToContinue = '操作失败，请稍后重试'
@@ -2825,7 +2826,7 @@ describe('creating a task in the current list', () => {
     expect(writeBodies()).toEqual([createWrite])
     expect(titleInput(el).disabled).toBe(true)
     expect(disabled(el, 'tasks-list-detail-pick-task')).toBe(true)
-    create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+    create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
     await flush()
     expect(writeBodies()).toEqual([createWrite, addWrite])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -2944,7 +2945,7 @@ describe('creating a task in the current list', () => {
     await typeInto(el, 'list-create-title', 'Revised')
     expect(shown(el, 'list-create-message')).toBeNull()
     await click(el, 'list-create-submit')
-    expect(writeBodies()).toEqual([createWrite, ['/api/tasks', { title: 'Revised' }], addWrite])
+    expect(writeBodies()).toEqual([createWrite, ['/api/tasks', { title: 'Revised', createKey: expect.stringMatching(CREATE_KEY) }], addWrite])
   })
 
   it.each([
@@ -2964,7 +2965,7 @@ describe('creating a task in the current list', () => {
     await start(el)
     expect(shown(el, 'tasks-list-detail-add-task-error')).toBeNull()
     expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
-    create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+    create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
     await flush()
     expect(text(el, 'tasks-list-detail-banner')).toBe(copy)
     expectRetryOffer(el)
@@ -3026,13 +3027,13 @@ describe('creating a task in the current list', () => {
     expect(writeBodies()).toEqual([createWrite, addWrite])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(itemRows(el).map(([id]) => id)).toEqual(['t1', 't2'])
-    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'next-task' }))
+    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'next-task', version: 1 }))
     await typeInto(el, 'list-create-title', 'Next')
     await submit(el, 'list-create-form')
     expect(writeBodies()).toEqual([
       createWrite,
       addWrite,
-      ['/api/tasks', { title: 'Next' }],
+      ['/api/tasks', { title: 'Next', createKey: expect.stringMatching(CREATE_KEY) }],
       ['/api/task-lists/tl_1/items', { taskId: 'next-task' }],
     ])
     expect(writes().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
@@ -3052,13 +3053,13 @@ describe('creating a task in the current list', () => {
   })
 
   it('the retry links the trimmed title to the created task', async () => {
-    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'task_kept' }))
+    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'task_kept', version: 1 }))
     h_.addItemReply.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_TASK' } }))
     const el = await mountAt('/task-lists/tl_1')
     await typeInto(el, 'list-create-title', '  Alpha Beta  ')
     await submit(el, 'list-create-form')
     expect(writeBodies()).toEqual([
-      ['/api/tasks', { title: 'Alpha Beta' }],
+      ['/api/tasks', { title: 'Alpha Beta', createKey: expect.stringMatching(CREATE_KEY) }],
       ['/api/task-lists/tl_1/items', { taskId: 'task_kept' }],
     ])
     expect(titleInput(el).value).toBe('  Alpha Beta  ')
@@ -3126,7 +3127,7 @@ describe('creating a task in the current list', () => {
     await start(el)
     await go('/task-lists/tl_2')
     await typeInto(el, 'list-create-title', 'Other draft')
-    create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+    create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
     await flush()
     expect(writeBodies()).toEqual([createWrite])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -3147,6 +3148,53 @@ describe('creating a task in the current list', () => {
     expect(shown(el, 'list-create-message')).toBeNull()
     expect(titleInput(el).value).toBe('')
     expect(text(el, 'list-create-submit')).toBe('创建并加入清单')
+  })
+
+  it('C3 reuses one createKey through lost and bad responses without adding until the original id returns', async () => {
+    h_.createReply
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INACTIVE_ORG_MEMBER' } }))
+      .mockResolvedValueOnce(jsonResponse(503, {}))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task' }))
+      .mockResolvedValueOnce(jsonResponse(200, {}))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task', version: 1 }))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey as string
+    expect(firstKey).toMatch(CREATE_KEY)
+    for (let i = 0; i < 4; i++) await click(el, 'list-create-submit')
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toHaveLength(0)
+    await click(el, 'list-create-submit')
+    const keys = requests('POST', '/api/tasks').map(([, init]) => JSON.parse(init?.body ?? '{}').createKey)
+    expect(keys).toEqual(Array(6).fill(firstKey))
+    expect(writeBodies().at(-1)).toEqual(addWrite)
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('C3 rotates createKey for different intent', async () => {
+    h_.createReply.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey
+    await typeInto(el, 'list-create-title', 'Revised')
+    await click(el, 'list-create-submit')
+    const second = JSON.parse(requests('POST', '/api/tasks')[1][1]?.body ?? '{}')
+    expect(second.title).toBe('Revised')
+    expect(second.createKey).not.toBe(firstKey)
+  })
+
+  it('C3 rotates createKey on a list switch and never adds the stale result to the new list', async () => {
+    h_.createReply.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey
+    await go('/task-lists/tl_2')
+    await start(el)
+    const creates = requests('POST', '/api/tasks')
+    expect(creates).toHaveLength(2)
+    expect(JSON.parse(creates[1][1]?.body ?? '{}').createKey).not.toBe(firstKey)
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toHaveLength(0)
+    expect(requests('POST', '/api/task-lists/tl_2/items')).toHaveLength(1)
   })
 
   describe('account changes', () => {
@@ -3230,11 +3278,25 @@ describe('creating a task in the current list', () => {
       signIn('viewer')
       notifyAuthPrincipalChange()
       await flush()
-      create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+      create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
       await flush()
       expect(writeBodies()).toEqual([createWrite])
       expect(titleInput(el).value).toBe('')
       expect(shown(el, 'list-create-message')).toBeNull()
+    })
+
+    it('C3 drops the previous account’s uncertain create key', async () => {
+      h_.createReply.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const el = await mountAt('/task-lists/tl_1')
+      await start(el)
+      const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey
+      signIn('other')
+      notifyAuthPrincipalChange()
+      await flush()
+      await start(el)
+      const creates = requests('POST', '/api/tasks')
+      expect(creates).toHaveLength(2)
+      expect(JSON.parse(creates[1][1]?.body ?? '{}').createKey).not.toBe(firstKey)
     })
 
     it('a silent account change before retry clears the previous title and sends nothing', async () => {

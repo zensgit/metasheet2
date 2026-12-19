@@ -40,8 +40,10 @@ import {
   updateComment,
 } from '../services/task-structure'
 import { isVersionConflict, patchTask } from '../services/task-patch'
+import { listTaskEvents } from '../services/task-events'
 import { loadTaskPeople, resolveOrgPeople, searchOrgPeople } from '../services/task-people'
 import { createRateLimiter } from '../middleware/rate-limiter'
+import { isCreateKey } from '../services/task-create'
 import { PEOPLE_QUERY_MIN_LENGTH, parsePeopleRequest } from '../tasks/task-people-search'
 import { actorId, orgId, sendError } from './tasks-http'
 import { registerTaskListRoutes } from './tasks-lists'
@@ -170,6 +172,25 @@ export function tasksRouter(): Router | null {
     }
   })
 
+  router.get('/api/tasks/:id/events', authenticate, rbacGuard('tasks', 'read'), async (req, res) => {
+    try {
+      const org = orgId(req)
+      if (!org) {
+        res.status(404).json({ error: { code: 'NOT_FOUND' } })
+        return
+      }
+      const result = await listTaskEvents({
+        orgId: org,
+        actorId: actorId(req),
+        taskId: req.params.id,
+        query: { limit: req.query.limit, cursor: req.query.cursor, offset: req.query.offset },
+      })
+      res.json(result)
+    } catch (err) {
+      sendError(res, err)
+    }
+  })
+
   router.get('/api/tasks', authenticate, rbacGuard('tasks', 'read'), async (req, res) => {
     try {
       const org = orgId(req)
@@ -216,6 +237,9 @@ export function tasksRouter(): Router | null {
         return
       }
       const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {}
+      if (body.createKey !== undefined && (
+        body.source !== undefined || body.dispatchKey !== undefined || !isCreateKey(body.createKey)
+      )) fail(422, 'INVALID_CREATE_KEY')
       // A dispatch from a multitable record adds `source` and, only with it, `dispatchKey`. Both are
       // parsed before anything is read; a body without them is created exactly as before.
       const dispatch = parseTaskSourceInput({ source: body.source, dispatchKey: body.dispatchKey })
@@ -254,6 +278,7 @@ export function tasksRouter(): Router | null {
         startTime: body.startTime,
         timeZone: body.timeZone,
         remindAt: body.remindAt,
+        ...(body.createKey !== undefined ? { createKey: body.createKey } : {}),
         ...(source ? { source, dispatchKey: dispatch.dispatchKey } : {}),
       })
       res.status(200).json(created)
