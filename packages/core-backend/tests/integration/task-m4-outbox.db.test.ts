@@ -775,6 +775,65 @@ describe('package 2: created and assignee_added (O1–O5)', () => {
     expect(await outboxOf(task.id)).toEqual(rows)
   })
 
+  it('C3: a replay adds no created event or notification, and a commit failure leaves the same key reusable', async () => {
+    const replayOrg = await org('c3replay', 2)
+    setSwitches(ALL_ON)
+    const replayInput = {
+      orgId: replayOrg.orgId,
+      creatorId: replayOrg.users[0],
+      createKey: randomUUID(),
+      title: '备料复核',
+      assignees: [replayOrg.users[1]],
+    }
+    const first = await createTask(replayInput)
+    const initialOutbox = await outboxOf(first.id)
+    expect(initialOutbox).toHaveLength(1)
+    expect(await createTask(replayInput)).toEqual(first)
+    expect(await outboxOf(first.id)).toEqual(initialOutbox)
+    expect(await eventIdOf(first.id, 'created')).toBeTruthy()
+    expect(await recipientsOf(first.id)).toEqual([[replayOrg.users[1], 'assignee', 'created']])
+
+    const failedOrg = await org('c3rollback', 2)
+    setSwitches(ALL_ON)
+    const input = {
+      orgId: failedOrg.orgId,
+      creatorId: failedOrg.users[0],
+      createKey: randomUUID(),
+      title: '备料复核',
+      assignees: [failedOrg.users[1]],
+    }
+    const name = `tasks_m4_outbox_fail_${stampOf()}`
+    const db = poolManager.get()
+    await db.query(`
+      CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN
+        RAISE EXCEPTION 'outbox rows at commit: %',
+          (SELECT count(*) FROM task_notification_deliveries WHERE source_id = NEW.task_id);
+      END
+      $fn$`)
+    try {
+      await db.query(`
+        CREATE CONSTRAINT TRIGGER ${name} AFTER INSERT ON task_events
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+          WHEN (NEW.actor_id = '${input.creatorId}' AND NEW.event_type = 'created')
+          EXECUTE FUNCTION ${name}()`)
+      await expect(createTask(input)).rejects.toThrow('outbox rows at commit: 1')
+    } finally {
+      await db.query(`DROP TRIGGER IF EXISTS ${name} ON task_events`)
+      await db.query(`DROP FUNCTION IF EXISTS ${name}()`)
+    }
+    const effects = await db.query<{ tasks: number; events: number; deliveries: number }>(
+      `SELECT (SELECT count(*) FROM tasks WHERE org_id = $1)::int AS tasks,
+              (SELECT count(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1)::int AS events,
+              (SELECT count(*) FROM task_notification_deliveries WHERE org_id = $1)::int AS deliveries`,
+      [input.orgId],
+    )
+    expect(effects.rows[0]).toEqual({ tasks: 0, events: 0, deliveries: 0 })
+    const recovered = await createTask(input)
+    expect(await eventIdOf(recovered.id, 'created')).toBeTruthy()
+    expect(await recipientsOf(recovered.id)).toEqual([[failedOrg.users[1], 'assignee', 'created']])
+  })
+
   it('O2: a create whose only assignee is the creator writes no row, though the integration is read', async () => {
     const { orgId, users: [creator] } = await org('o2', 1)
     const created = await readsTable('directory_integrations', () => createTask({ orgId, creatorId: creator, title: '备料复核', assignees: [creator] }))

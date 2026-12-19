@@ -26,8 +26,14 @@ import express, { Router, type Request, type Response } from 'express'
 import {
   AutomationTestRunRejectedError,
   type AutomationService,
+  type AutomationStoredRunSheetCheck,
   type AutomationTestRunSampleRecord,
 } from '../multitable/automation-service'
+import {
+  isAttendanceMirrorReadable,
+  loadAttendanceMirrorVerdicts,
+  type AttendanceMirrorQueryFn,
+} from '../multitable/attendance-mirror-access'
 import { redactAutomationExecutionForResponse } from '../multitable/automation-log-service'
 import { syntheticPreviewErrorCode } from '../integration/automation-synthetic-preview'
 import { describeSyntheticPreviewCatalog } from '../integration/automation-operation-catalog'
@@ -315,6 +321,68 @@ async function safeResolveExecutionNameMaps(
     )
   } catch {
     return { ruleNames: new Map(), sheetNames: new Map() }
+  }
+}
+
+// ── AOI-13: the attendance mirror fence on the runs API ─────────────────────────────────────────────────────────
+//
+// A stored execution of a rule on an attendance mirror holds the mirror row's values (trigger event, steps, rule
+// snapshot). Under ATTENDANCE_SESSION_ORG_ENFORCE_V1 the runs API (list, detail, retry, resume) treats such an
+// execution exactly like an absent one unless the session's organization may read the mirror, for every caller,
+// administrators included: 404 on detail, retry and resume, left out of the list. These routes are addressed by an
+// execution id or a resume token, so the check reads the sheet stored on the execution or the suspension. The
+// organization is the verified claim only. With the switch off the fence issues no statement and these routes
+// behave as before.
+
+/** The fence's registry read on the main pool. Taken only when the fence asks (never with the switch off). */
+const runsMirrorFenceQuery: AttendanceMirrorQueryFn = (sql, params) => poolManager.get().query(sql, params)
+
+/** The organization the fence compares with: the verified tenant claim; never a header, the query or the body. */
+function runsSessionOrgId(req: Request): string {
+  return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+}
+
+/** May this session read a stored run of this sheet? No sheet (an older run) or not a mirror: yes. */
+function runsSheetReadCheck(req: Request): AutomationStoredRunSheetCheck {
+  const sessionOrgId = runsSessionOrgId(req)
+  return async (sheetId) => {
+    const verdicts = await loadAttendanceMirrorVerdicts(runsMirrorFenceQuery, [sheetId])
+    return isAttendanceMirrorReadable(typeof sheetId === 'string' ? verdicts.get(sheetId) : undefined, sessionOrgId)
+  }
+}
+
+/** Re-reads of the list without the refused sheets before the last read is filtered as it is. */
+const RUNS_LIST_REFILL_ROUNDS = 8
+
+/**
+ * The newest `limit` executions this session may read, newest first: the page it would get if the executions of
+ * the mirrors it may not read did not exist. Refused rows go before any name lookup or view is built. A full read
+ * that held refused rows is repeated with those sheets excluded in SQL, so the page refills; if refused sheets still
+ * turn up after RUNS_LIST_REFILL_ROUNDS repeats, the last read is filtered and the page may be short (the list has
+ * no total and no offset). Switch off: one read, no registry statement, the rows as read.
+ */
+async function listReadableExecutions(
+  svc: AutomationService,
+  filter: { sheetId?: string; ruleId?: string; status?: string; limit: number },
+  sessionOrgId: string,
+): Promise<AutomationExecution[]> {
+  const readableBySheet = new Map<string, boolean>()
+  const refused: string[] = []
+  let batch = await svc.logs.listExecutions(filter)
+  for (let round = 0; ; round += 1) {
+    const unjudged = [...new Set(batch.map((e) => e.sheetId))]
+      .filter((sheetId): sheetId is string => typeof sheetId === 'string' && !readableBySheet.has(sheetId))
+    const verdicts = await loadAttendanceMirrorVerdicts(runsMirrorFenceQuery, unjudged)
+    const newlyRefused: string[] = []
+    for (const sheetId of unjudged) {
+      const readable = isAttendanceMirrorReadable(verdicts.get(sheetId), sessionOrgId)
+      readableBySheet.set(sheetId, readable)
+      if (!readable) newlyRefused.push(sheetId)
+    }
+    const page = batch.filter((e) => typeof e.sheetId !== 'string' || readableBySheet.get(e.sheetId) === true)
+    if (newlyRefused.length === 0 || batch.length < filter.limit || round >= RUNS_LIST_REFILL_ROUNDS) return page
+    refused.push(...newlyRefused)
+    batch = await svc.logs.listExecutions({ ...filter, excludeSheetIds: refused })
   }
 }
 
@@ -1167,12 +1235,13 @@ export function createAutomationRoutes(
       // so `?limit=0` clamps to 1 rather than falling back to the default.
       const rawLimit = parseInt(String(req.query.limit), 10)
       const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 50, 1), 200)
-      const executions = await svc.logs.listExecutions({
+      // AOI-13: the mirror fence applies here, before the name lookup and the views.
+      const executions = await listReadableExecutions(svc, {
         sheetId: typeof req.query.sheetId === 'string' ? req.query.sheetId : undefined,
         ruleId: typeof req.query.ruleId === 'string' ? req.query.ruleId : undefined,
         status: statusFilter.kind === 'legacy' ? statusFilter.value : undefined,
         limit,
-      })
+      }, runsSessionOrgId(req))
       // B3-11: additive ruleName/sheetName for the monitoring list — batched (not
       // N+1), and a lookup failure never masks the underlying execution list (see
       // safeResolveExecutionNameMaps); each row degrades to its raw id on its own.
@@ -1201,7 +1270,9 @@ export function createAutomationRoutes(
 
     try {
       const execution = await svc.logs.getById(executionId)
-      if (!execution) {
+      // AOI-13: an execution on a mirror this session may not read answers exactly like an absent one, before any
+      // job read or view.
+      if (!execution || !(await runsSheetReadCheck(req)(execution.sheetId))) {
         return res.status(404).json({ error: 'execution not found' })
       }
       // A6-1: prefer persisted jobs for the detail step view (empty/unreadable for
@@ -1240,7 +1311,8 @@ export function createAutomationRoutes(
     const initiatedBy = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
 
     try {
-      const result = await svc.retryExecution(executionId, initiatedBy)
+      // AOI-13: the mirror fence runs inside, right after the execution is loaded (an absent execution's answer).
+      const result = await svc.retryExecution(executionId, initiatedBy, runsSheetReadCheck(req))
       if ('status' in result) {
         return res.status(result.status).json({ ok: false, error: { code: result.code, message: result.message } })
       }
@@ -1293,7 +1365,8 @@ export function createAutomationRoutes(
     const initiatedBy = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
 
     try {
-      const result = await svc.resumeExecution(resumeToken, initiatedBy)
+      // AOI-13: the mirror fence runs inside, right after the suspension is loaded (an unknown token's answer).
+      const result = await svc.resumeExecution(resumeToken, initiatedBy, runsSheetReadCheck(req))
       if ('status' in result) {
         return res.status(result.status).json({ ok: false, error: { code: result.code, message: result.message } })
       }

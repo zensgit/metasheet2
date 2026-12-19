@@ -20,6 +20,24 @@ foreach ($file in @($zip, $boot)) {
 }
 ```
 
+### 离线套件的依赖准备
+
+使用带缓存的套件时，先校验由可信渠道获得的外层 ZIP。套件根目录应包含仓库中的 `scripts/ops/Prepare-Offline.ps1`（交付时放在根目录）和 `Offline` 子目录。后者包含 Corepack 打包的 `pnpm-9.15.9.tgz`、对应应用锁文件且含 Windows 目标依赖的 `pnpm-store-v3.tar.gz`（顶层为 `v3/files`）以及各自同名的 `.sha256`。普通应用 ZIP 不附带依赖缓存。
+
+在套件根目录运行以下命令。将安装路径改成实际值。该目录须已创建并与套件目录分开。先按下一节准备好配置。保持同一窗口继续预检和执行。
+
+```powershell
+$root = 'C:\ms89'
+$env:COREPACK_HOME = Join-Path $PWD.Path 'Offline\corepack-cache'
+$env:COREPACK_ENABLE_AUTO_PIN = '0'
+$env:COREPACK_ENABLE_NETWORK = '0'
+$env:npm_config_offline = 'true'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Prepare-Offline.ps1 -RootDir $root
+if ($LASTEXITCODE) { throw '离线缓存准备失败，请停止' }
+```
+
+脚本校验两个归档，预热套件内的 Corepack 缓存，向安装目录的 `.pnpm-store` 补充缺失文件，保留已有文件。它不会安装应用、操作 PM2、迁移数据库或更改宜搭开关。仍需 Node.js 20、Corepack、tar.exe、PM2 和可用的 PostgreSQL。预检和执行必须使用相同的宜搭开关选择。
+
 ## 二、新装或升级
 
 **新装**只新建空目标目录及其 `docker` 子目录。从参考目录中应用包顶层的 `docker\app.env.multitable-onprem.template` 复制一份到目标的 `docker\app.env`，只复制此文件。按模板完整配置测试库、端口、加密材料及其他必需项，勿留下占位值或重复键。新装用空库。配置文件用 UTF-8。

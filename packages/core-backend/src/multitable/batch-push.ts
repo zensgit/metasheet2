@@ -48,7 +48,12 @@ export function planBatchGroups(rows: BatchSource[], fields: BatchField[], group
 }
 
 export async function createBatchPlan(query: BatchQuery, input: { id: string; sheetId: string; actorId: string; groupFieldIds: string[]; workflowConfig?: BatchWorkflowConfig }, rows: BatchSource[], fields: BatchField[]) {
-  const hash = createHash('sha256').update(JSON.stringify([input.sheetId, input.actorId, input.groupFieldIds, rows.map(row => row.id)])).digest('hex')
+  const link = input.workflowConfig?.templateLink
+  // Older operation hashes remain valid. A linked operation also pins the selected template,
+  // publication, settings revision and business batch. A retry cannot substitute any of them.
+  const selection: unknown[] = [input.sheetId, input.actorId, input.groupFieldIds, rows.map(row => row.id)]
+  if (link) selection.push(link.templateId, link.definitionId, link.version, link.pullBatch?.fieldId, link.pullBatch?.value)
+  const hash = createHash('sha256').update(JSON.stringify(selection)).digest('hex')
   await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-plan:' + input.id])
   const prior = (await query('SELECT actor_id, sheet_id, selection_hash FROM multitable_batch_pushes WHERE id=$1', [input.id])).rows[0] as { actor_id: string; sheet_id: string; selection_hash: string } | undefined
   if (prior) {
