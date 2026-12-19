@@ -4,7 +4,68 @@
     :is-zh="isZh"
     @reload="reloadSessionOrgPage"
   />
+  <dialog
+    v-if="destination && pageCourse"
+    v-show="!sessionOrgStale"
+    :inert="sessionOrgStale || undefined"
+    :aria-hidden="sessionOrgStale || undefined"
+    ref="page"
+    class="assessment-page"
+    :data-testid="destination.view === 'exam' ? 'elearning-exam-page' : undefined"
+    :data-version="pageCourse.courseVersionId"
+    aria-labelledby="assessment-heading"
+    @cancel.prevent="void leavePage()"
+  >
+    <header class="assessment-header">
+      <button type="button" data-testid="elearning-back-to-course" :disabled="busy" @click="void leavePage()">
+        ‹ {{ sessionOrgText('Back to course', '返回课程') }}
+      </button>
+      <h1 id="assessment-heading" tabindex="-1">
+        {{ destination.view === 'exam' ? sessionOrgText('Course exam', '课程考试') : sessionOrgText('Exam result', '考试成绩') }}
+      </h1>
+      <span>{{ pageCourse.title }}</span>
+    </header>
+    <p v-if="status" class="elearning-status elearning-status--error" data-testid="elearning-learner-status" role="alert">
+      {{ explainOrgContext(status) }}
+    </p>
+    <ElearningExamPage
+      v-if="destination.view === 'exam' && examCourseVersionId === pageCourse.courseVersionId && paper"
+      :key="attemptId ?? undefined"
+      :questions="paper.questions"
+      :answers="answers"
+      :completed="answeredQuestions"
+      :countdown="examDeadlineAt ? examCountdownLabel : ''"
+      :busy="busy"
+      :locked="examLocked"
+      :is-zh="isZh"
+      @select="onAnswerChange"
+      @write="onShortAnswerInput"
+      @submit="void submitExam()"
+    />
+    <ElearningResultPage
+      v-else-if="pageResult"
+      :title="pageCourse.title"
+      :result="pageResult"
+      :busy="busy"
+      :is-zh="isZh"
+      @refresh="void refreshResult()"
+      @back="void leavePage()"
+    />
+    <div v-else class="resume-exam">
+      <h2>{{ pageCourse.title }}</h2>
+      <button
+        v-if="pageCourse.exam.latestAttempt?.status === 'started' && canUseCourse(pageCourse)"
+        type="button"
+        class="elearning-btn elearning-btn--primary"
+        data-testid="elearning-resume"
+        :disabled="busy"
+        @click="void startExam(pageCourse)"
+      >{{ elearningLabel('learner.continueExam', isZh) }}</button>
+      <p v-else>{{ sessionOrgText('Return to the course to check your exam status.', '请返回课程查看考试状态。') }}</p>
+    </div>
+  </dialog>
   <section
+    v-show="!sessionOrgStale && (!destination || !pageCourse)"
     class="elearning-learner"
     aria-labelledby="elearning-learner-title"
     :inert="sessionOrgStale || undefined"
@@ -54,7 +115,7 @@
     />
 
     <p
-      v-if="status"
+      v-if="status && !pageCourse && !startErrorVersion"
       class="elearning-status"
       :class="{ 'elearning-status--error': statusTone === 'error' }"
       data-testid="elearning-learner-status"
@@ -133,22 +194,37 @@
         </button>
         <button
           type="button"
-          class="elearning-btn elearning-btn--secondary"
+          v-if="!exhausted.has(course.courseVersionId)"
+          class="elearning-btn"
+          :class="course.video.status === 'completed' ? 'elearning-btn--primary' : 'elearning-btn--secondary'"
           data-testid="elearning-start-exam"
           :disabled="busy
             || course.video.status !== 'completed'
-            || course.exam.latestAttempt?.status === 'awaiting_manual'"
+            || resultFor(course)?.status === 'awaiting_manual'"
           :aria-disabled="course.video.status !== 'completed'
-            || course.exam.latestAttempt?.status === 'awaiting_manual'"
+            || resultFor(course)?.status === 'awaiting_manual'"
           @click="void startExam(course)"
         >
-          {{ course.exam.latestAttempt?.status === 'awaiting_manual'
+          {{ starting === course.courseVersionId ? sessionOrgText('Opening exam…', '正在进入考试…')
+            : resultFor(course)?.status === 'awaiting_manual'
             ? elearningLabel('learner.awaitingManual', isZh)
-            : course.exam.latestAttempt?.status === 'started'
+            : course.exam.latestAttempt?.status === 'started' || (paper && !examLocked && examCourseVersionId === course.courseVersionId)
               ? elearningLabel('learner.continueExam', isZh)
               : elearningLabel('learner.startExam', isZh) }}
         </button>
+        <button
+          v-if="resultFor(course)"
+          type="button"
+          class="elearning-btn elearning-btn--secondary"
+          data-testid="elearning-view-result"
+          :disabled="busy"
+          @click="void viewResult(course)"
+        >{{ sessionOrgText('View result', '查看成绩') }}</button>
       </div>
+      <p v-if="startErrorVersion === course.courseVersionId && status && !pageCourse"
+         class="elearning-status elearning-status--error" role="alert" data-testid="elearning-learner-status">
+        {{ explainOrgContext(status) }}
+      </p>
 
       <video
         v-if="isElearningAssessmentCourse(course) && activeCourseVersionId === course.courseVersionId && playbackSrc"
@@ -170,6 +246,7 @@
 
       <p
         v-if="isElearningAssessmentCourse(course) && course.exam.latestAttempt
+          && course.exam.latestAttempt.attemptNo >= (resultFor(course)?.attemptNo ?? 0)
           && (course.exam.latestAttempt.status === 'graded'
             || course.exam.latestAttempt.status === 'awaiting_manual')"
         class="elearning-result"
@@ -180,90 +257,15 @@
           : elearningLatestAttempt(course.exam.latestAttempt, isZh) }}
       </p>
 
-      <form
-        v-if="isElearningAssessmentCourse(course) && examCourseVersionId === course.courseVersionId && paper"
-        class="elearning-exam"
-        data-testid="elearning-exam-form"
-        @submit.prevent="void submitExam()"
-      >
-        <p
-          class="elearning-muted"
-          data-testid="elearning-exam-answer-progress"
-          role="status"
-          aria-live="polite"
-        >
-          {{ elearningExamAnswerProgress(answeredCount, paper.questions.length, isZh) }}
-        </p>
-        <p
-          v-if="examDeadlineAt !== null"
-          class="elearning-muted"
-          data-testid="elearning-exam-countdown"
-          role="timer"
-          aria-live="polite"
-          aria-atomic="true"
-          :aria-label="examCountdownLabel"
-        >
-          {{ examCountdownLabel }}
-        </p>
-        <fieldset
-          v-for="question in paper.questions"
-          :key="question.questionRevisionId"
-          class="elearning-exam-question"
-        >
-          <legend>{{ question.position }}. {{ question.prompt }}</legend>
-          <p class="elearning-muted">{{ elearningQuestionPoints(question.points, isZh) }}</p>
-          <textarea
-            v-if="question.questionType === 'short_answer'"
-            class="elearning-short-answer"
-            data-testid="elearning-short-answer"
-            :value="shortAnswerValue(question.questionRevisionId)"
-            :maxlength="ELEARNING_SHORT_ANSWER_MAX_CHARS"
-            :disabled="busy || examLocked"
-            @input="onShortAnswerInput($event, question.questionRevisionId)"
-          />
-          <template v-else>
-            <label
-              v-for="option in question.options"
-              :key="option.id"
-              class="elearning-option"
-            >
-              <input
-                :type="question.questionType === 'multiple_choice' ? 'checkbox' : 'radio'"
-                :name="`elearning-answer-${question.questionRevisionId}`"
-                :value="option.id"
-                :checked="isSelected(question.questionRevisionId, option.id)"
-                :disabled="busy || examLocked"
-                @change="onAnswerChange($event, question.questionRevisionId, option.id, question.questionType)"
-              >
-              <span>{{ option.text }}</span>
-            </label>
-          </template>
-        </fieldset>
-        <button
-          type="submit"
-          class="elearning-btn elearning-btn--primary"
-          data-testid="elearning-submit-exam"
-          :disabled="busy || examLocked || !examFullyAnswered"
-        >
-          {{ elearningLabel('learner.submitExam', isZh) }}
-        </button>
-      </form>
-
-      <p
-        v-if="isElearningAssessmentCourse(course) && examCourseVersionId === course.courseVersionId && examResult"
-        class="elearning-result"
-        data-testid="elearning-exam-result"
-      >
-        {{ examResult.status === 'awaiting_manual'
-          ? elearningLabel('learner.awaitingManual', isZh)
-          : elearningExamScore(examResult.autoScore, examResult.totalScore, examResult.passed, isZh) }}
-      </p>
     </article>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import ElearningExamPage from './ElearningExamPage.vue'
+import ElearningResultPage from './ElearningResultPage.vue'
+import { useElearningExamPages } from './useElearningExamPages'
 import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
 import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
@@ -310,15 +312,12 @@ import ElearningWatchChallengePrompt from './ElearningWatchChallengePrompt.vue'
 import { isElearningPracticeReady } from '../services/elearningPractice'
 import {
   elearningErrorMessage,
-  elearningExamAnswerProgress,
   elearningExamCountdown,
-  elearningExamScore,
   elearningFailure,
   elearningLabel,
   elearningLatestAttempt,
   elearningLearnerNoMediaSubtitle,
   elearningLearnerVideoProgressLabel,
-  elearningQuestionPoints,
   formatElearningDate,
 } from './elearningLabels'
 
@@ -371,21 +370,21 @@ const examRemainingMs = ref(0)
 const activeChallenge = ref<ElearningWatchChallenge | null>(null)
 const challengeAckPending = ref(false)
 
-const answeredCount = computed(() => {
-  if (!paper.value) return 0
-  let count = 0
-  for (const question of paper.value.questions) {
-    if (answerHasValue(answers.value[question.questionRevisionId])) count += 1
-  }
-  return count
-})
+const { destination, course: pageCourse, page, open, close } = useElearningExamPages(courses, saveBeforeLeave)
+const starting = ref<string | null>(null)
+const startErrorVersion = ref<string | null>(null)
+const exhausted = ref(new Set<string>())
+const answeredQuestions = computed(() => paper.value?.questions.map(
+  q => answerHasValue(answers.value[q.questionRevisionId]),
+) ?? [])
+const pageResult = computed(() => pageCourse.value && resultFor(pageCourse.value))
 
-const examFullyAnswered = computed(() => {
-  if (!paper.value || paper.value.questions.length === 0) return false
-  return paper.value.questions.every(
-    (question) => answerHasValue(answers.value[question.questionRevisionId]),
-  )
-})
+function resultFor(course: ElearningLearnerAssessmentCourse) {
+  const latest = course.exam.latestAttempt
+  if (examCourseVersionId.value === course.courseVersionId && examResult.value
+    && (!latest || latest.attemptNo <= examResult.value.attemptNo)) return examResult.value
+  return latest?.status === 'graded' || latest?.status === 'awaiting_manual' ? latest : null
+}
 
 const examCountdownLabel = computed(() => (
   elearningExamCountdown(examRemainingMs.value, isZh.value)
@@ -446,6 +445,7 @@ function formatError(error: unknown): string {
 }
 
 function invalidateDraftStatusOwnership(): void {
+  startErrorVersion.value = null
   statusSource = null
 }
 
@@ -1096,18 +1096,8 @@ function onPlaybackError(event: Event): void {
   videoNode = null
 }
 
-function isSelected(questionRevisionId: string, optionId: string): boolean {
-  const answer = answers.value[questionRevisionId]
-  return Array.isArray(answer) && answer.includes(optionId)
-}
-
 function answerHasValue(answer: string[] | string | undefined): boolean {
   return typeof answer === 'string' ? answer.trim().length > 0 : (answer?.length ?? 0) > 0
-}
-
-function shortAnswerValue(questionRevisionId: string): string {
-  const answer = answers.value[questionRevisionId]
-  return typeof answer === 'string' ? answer : ''
 }
 
 function canonicalDraft(): ElearningExamAnswers {
@@ -1307,19 +1297,93 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
   }
 }
 
+watch(sessionOrgStale, stale => {
+  if (stale) {
+    page.value?.querySelector('dialog')?.close?.()
+    page.value?.close?.()
+  }
+})
+
+watch(pageCourse, course => {
+  if (course && videoNode && !videoNode.paused) videoNode.pause()
+})
+
+async function saveBeforeLeave(): Promise<boolean> {
+  if (!paper.value || !draftSession.isCurrent()) return true
+  if (busy.value) return false
+  busy.value = true
+  try {
+    await awaitExamDraftSaves()
+    if (statusSource === 'draft') {
+      queueDraftSave()
+      await awaitExamDraftSaves()
+    }
+    return statusSource !== 'draft'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function leavePage(): Promise<void> {
+  if (busy.value || !draftSession.isCurrent()) return
+  await close()
+  if (!destination.value) clearStatus()
+}
+
+async function viewResult(course: ElearningLearnerAssessmentCourse): Promise<void> {
+  if (busy.value || !draftSession.isCurrent() || statusSource === 'draft') return
+  clearStatus()
+  await open('result', course)
+}
+
+async function refreshResult(): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  clearStatus()
+  try {
+    await refreshCourses()
+  } catch (error) {
+    if (draftSession.isCurrent()) writeStatus(formatError(error), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void> {
   if (
     busy.value
     || !ready.value
     || course.video.status !== 'completed'
-    || course.exam.latestAttempt?.status === 'awaiting_manual'
+    || resultFor(course)?.status === 'awaiting_manual'
   ) return
   const epochBeforeDraftDrain = examEpoch
+  starting.value = course.courseVersionId
   busy.value = true
   try {
     await awaitExamDraftSaves()
     if (examEpoch !== epochBeforeDraftDrain || statusSource === 'draft' || !draftSession.isCurrent()) return
     clearStatus()
+    const latest = course.exam.latestAttempt
+    const resume = latest?.status === 'started' ? latest.attemptId
+      : !destination.value && paper.value && !examLocked.value && examCourseVersionId.value === course.courseVersionId
+        ? attemptId.value : null
+    if (resume) {
+      await refreshCourses()
+      if (!draftSession.isCurrent()) return
+      const fresh = courses.value.find(c => c.courseVersionId === course.courseVersionId)
+      if (!fresh || !isElearningAssessmentCourse(fresh)) return
+      const current = fresh.exam.latestAttempt
+      if (current?.status !== 'started' || current.attemptId !== resume) {
+        if (attemptId.value === resume) {
+          clearExamDeadline()
+          paper.value = null
+          attemptId.value = null
+        }
+        if (resultFor(fresh)) await open('result', fresh, !!destination.value)
+        else writeStatus(sessionOrgText('Exam status changed. Please check the course.', '考试状态已变更，请查看课程。'), 'error')
+        return
+      }
+    }
     pendingDraft = null
     examEpoch += 1
     const result = await startElearningExam(course.exam.itemId, draftSession.fetch)
@@ -1339,8 +1403,15 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
           : [...(result.answers[question.questionRevisionId] ?? [])],
       ]),
     )
+    await open('exam', course, !!destination.value)
   } catch (error) {
     if (!draftSession.isCurrent()) return
+    if (error instanceof ElearningApiError && error.code === 'max_attempts') {
+      exhausted.value.add(course.courseVersionId)
+      writeStatus(sessionOrgText('No attempts left.', '考试次数已用完。'), 'error')
+      startErrorVersion.value = course.courseVersionId
+      return
+    }
     const currentAttempt = attemptId.value
     const locksCurrentAttempt = currentAttempt !== null
       && examCourseVersionId.value === course.courseVersionId
@@ -1352,14 +1423,16 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
       refresh: locksCurrentAttempt || course.exam.latestAttempt !== null,
     })) return
     writeStatus(formatError(error), 'error')
+    startErrorVersion.value = course.courseVersionId
   } finally {
+    starting.value = null
     busy.value = false
   }
 }
 
 async function submitExam(): Promise<void> {
   if (busy.value || !ready.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
-  if (!examFullyAnswered.value) return
+  if (examLocked.value || !answeredQuestions.value.length || !answeredQuestions.value.every(Boolean)) return
   const currentAttempt = attemptId.value
   const currentEpoch = examEpoch
   examLocked.value = true
@@ -1375,7 +1448,9 @@ async function submitExam(): Promise<void> {
     clearExamDeadline()
     paper.value = null
     pendingDraft = null
-    clearOwnedDraftSaveError()
+    clearStatus()
+    const course = pageCourse.value
+    if (course && course.courseVersionId === examCourseVersionId.value) await open('result', course, true)
     await refreshCourses()
   } catch (error) {
     if (!draftSession.isCurrent()) return
@@ -1385,6 +1460,10 @@ async function submitExam(): Promise<void> {
       lockActiveAttempt: true,
       refresh: true,
     })) return
+    if (!paper.value && examResult.value) {
+      writeStatus(sessionOrgText('Submitted. Course refresh failed.', '已交卷，暂时无法刷新课程。无需重新交卷。'), 'error')
+      return
+    }
     examLocked.value = false
     writeStatus(formatError(error), 'error')
   } finally {
@@ -1414,6 +1493,44 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.assessment-page[open] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-height: none;
+  max-width: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  color: #123154;
+  background: #f2f5fa;
+}
+.assessment-page:has(.elearning-status) { grid-template-rows: auto auto minmax(0, 1fr); }
+.assessment-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 10px clamp(12px, 3vw, 40px);
+  background: white;
+  border-bottom: 1px solid #dfe7f4;
+}
+.assessment-header button { justify-self: start; background: transparent; border: 0; font: inherit; color: #2054b2; min-height: 44px; padding: 0; cursor: pointer; }
+.assessment-header h1 { margin: 0; font-size: 19px; outline: none; }
+.assessment-header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-self: end; max-width: 92%; color: #586b83; font-size: 14px; }
+.resume-exam { padding: 24px; text-align: center; }
+@media (max-width: 640px) {
+  .assessment-header { font-size: 14px; padding-block: 6px; }
+  .assessment-header h1 { font-size: 17px; }
+  .assessment-header span { grid-column: 1 / -1; justify-self: center; font-size: 13px; padding-bottom: 6px; }
+}
+
 .elearning-learner {
   width: min(880px, 100%);
   margin: 0 auto;
@@ -1428,9 +1545,7 @@ onUnmounted(() => {
   margin: 0 0 6px;
 }
 
-.elearning-course,
-.elearning-exam,
-.elearning-exam-question {
+.elearning-course {
   display: grid;
   gap: 10px;
   border: 1px solid #dfe7f4;
@@ -1455,19 +1570,11 @@ onUnmounted(() => {
   margin: 0;
 }
 
-.elearning-course__actions,
-.elearning-option {
+.elearning-course__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-}
-
-.elearning-short-answer {
-  width: 100%;
-  min-height: 120px;
-  resize: vertical;
-  box-sizing: border-box;
 }
 
 .elearning-video {
