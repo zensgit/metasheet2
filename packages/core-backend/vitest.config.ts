@@ -1866,6 +1866,7 @@ export default defineConfig({
       'tests/integration/multitable-recovery-archive-source-deletion-realdb.test.ts',
       'tests/integration/multitable-recovery-archive-records-entry-realdb.test.ts',
       'tests/integration/multitable-recovery-archive-sheet-config-entry-realdb.test.ts',
+      'tests/integration/multitable-recovery-archive-provisioning-first-create-realdb.test.ts',
       'tests/integration/multitable-recovery-archive-view-share-entry-realdb.test.ts',
       'tests/integration/multitable-recovery-archive-foreign-reset-admission-realdb.test.ts',
       'tests/integration/multitable-recovery-archive-retention-admission-realdb.test.ts',
