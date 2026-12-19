@@ -53,3 +53,17 @@ way `scripts/ops/permission-authorization-operation-realdb.mjs` builds its datab
 PostgreSQL 16.15 returned byte-identical rows. Its digest is `DIRECTORY_SOURCES_CATALOG_ADDITIONS` in
 `src/admin/authorization-operation-fence.ts`: absent is accepted (an image that runs before the
 migration), present must match in full.
+
+## Archive guards (`archive-guards.json`)
+
+These two public function rows were read with the production catalog query
+in a read-only, repeatable-read transaction on PostgreSQL 17.12 after all 541
+migrations at `f75100e3`. The synthetic database used UTF8, C collation and
+ctype, an ordinary database and public schema owner, and LF migration sources.
+Migration `zzzz20261001120000` adds the abandoned binding guard. Migration
+`zzzz20261007120000` replaces the anchor reservation guard.
+
+Replaying both rows over the original PG17 base reproduces the independently
+pinned C profile. The Windows replay uses the same two rows with the existing
+Chinese locale and 224 extension ownership flags. The resulting digest is a
+projection. The Windows PG17 workflow provides the native verification.

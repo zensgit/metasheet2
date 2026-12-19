@@ -2568,7 +2568,7 @@ describe('EN locale — the task pickers render no CJK', () => {
     setLocale('en')
   })
 
-  it('the task page: the pick button, the toggle, and the open picker with its hint, rows, the refine hint, no match and each failure', async () => {
+  it('the task page: the pick button, the toggle, and the open picker with its hint, rows, load more, no match and each failure', async () => {
     h_.getParentCandidates.mockResolvedValue({
       kind: 'ok',
       items: [...Array.from({ length: 51 }, (_, i) => ({ id: `p${i}`, title: `Parent ${i}` })), { id: 'q1', title: 'Twin' }, { id: 'q2', title: 'Twin' }],
@@ -2583,7 +2583,7 @@ describe('EN locale — the task pickers render no CJK', () => {
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
     typeInto(el, 'task-picker-search', 'Parent')
     await flush()
-    expect(must(el, 'task-picker-more').textContent).toBe('Many tasks match. Type more of the title.')
+    expect(must(el, 'task-picker-load-more').textContent).toBe('Load more')
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
     typeInto(el, 'task-picker-search', 'Twin')
     await flush()
