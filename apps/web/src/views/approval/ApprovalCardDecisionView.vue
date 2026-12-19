@@ -87,7 +87,7 @@
             type="success"
             size="large"
             :loading="submitting === 'approve'"
-            :disabled="submitting !== '' || approveBlocked"
+            :disabled="centralCancelRoundDecisionUnsupported || submitting !== '' || approveBlocked"
             data-testid="card-decision-approve"
             @click="submit('approve')"
           >
@@ -97,7 +97,7 @@
             type="danger"
             size="large"
             :loading="submitting === 'reject'"
-            :disabled="submitting !== '' || rejectBlocked"
+            :disabled="centralCancelRoundDecisionUnsupported || submitting !== '' || rejectBlocked"
             data-testid="card-decision-reject"
             @click="submit('reject')"
           >
@@ -123,6 +123,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
+  ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED,
   fetchApprovalCardSummary,
   launchDingTalkLoginForDecision,
   submitApprovalCardDecision,
@@ -143,7 +144,7 @@ onBeforeUnmount(() => { unmounted = true })
 
 // O-8 / F8-1: this page follows the shell locale (module-scope `useLocale()` singleton); its copy
 // lives in approvalCardDecisionLabels.ts. Its own error copy is kept as a label KEY (a server
-// message is kept verbatim), so a later locale switch re-renders it in the new language.
+// message is kept verbatim except for the central cancel-round refusal), so locale switches re-render it.
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? CARD_ZH : CARD_EN))
 
@@ -166,6 +167,7 @@ const comment = ref('')
 const submitting = ref<'' | 'approve' | 'reject'>('')
 const submitErrorKey = ref<CardOwnErrorKey | ''>('')
 const submitErrorServerMessage = ref('')
+const centralCancelRoundDecisionUnsupported = ref(false)
 const submitError = computed(() =>
   submitErrorServerMessage.value || (submitErrorKey.value ? t.value[submitErrorKey.value] : ''),
 )
@@ -351,7 +353,7 @@ async function readSummary() {
 }
 
 async function submit(decision: 'approve' | 'reject') {
-  if (submitting.value || loading.value || outcomeNote.value === 'unconfirmed') return
+  if (centralCancelRoundDecisionUnsupported.value || submitting.value || loading.value || outcomeNote.value === 'unconfirmed') return
   const requestSession = readAuthSessionSignature()
   if (summarySession !== requestSession) {
     handleExpiredSession()
@@ -377,6 +379,11 @@ async function submit(decision: 'approve' | 'reject') {
     const cardError = cardErrorOf(error)
     if (requestSession !== readAuthSessionSignature() || cardError?.status === 401) {
       handleExpiredSession()
+      return
+    }
+    if (cardError?.code === ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED) {
+      centralCancelRoundDecisionUnsupported.value = true
+      submitErrorKey.value = 'centralCancelRoundDecisionUnsupported'
       return
     }
     // A stale/terminal response carries the REAL summary — render it instead of a dead form.
