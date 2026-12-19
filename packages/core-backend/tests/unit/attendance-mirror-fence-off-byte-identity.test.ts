@@ -33,7 +33,10 @@
  *       derived-shape ids. A gate that carries no fence adds none.
  *
  * Mock query, no database. Route-level identity is not captured here: this slice edits no route file.
+ *
+ * AOI-15 adds section A at the end (the formula taint check and the AI bulk-job routes), with its own capture.
  */
+import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -41,6 +44,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import type { ResolvedRequestAccess } from '../../src/multitable/access'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const rbacState = vi.hoisted(() => ({ admin: {} as Record<string, boolean>, perms: {} as Record<string, string[]> }))
@@ -649,6 +653,349 @@ describe('AOI-13 mirror fence — the automation runs API where the fence does n
       expect(added[0].params[0], routeCase.caseKey).toEqual([DERIVED])
       const rest = observed.statements.filter((statement) => !isMirrorRegistryRead(statement))
       expect(JSON.stringify(rest), routeCase.caseKey).toBe(JSON.stringify(expected.statements))
+    }
+  }, 120_000)
+})
+
+// ── A: AOI-15 — the formula taint check and the AI bulk-job routes ─────────────────────────────────────────
+//
+// AOI-15 gives two more sites the mirror verdict under enforcement:
+//   - the formula taint check (`classifyFormulaTaint`, routes/univer-meta.ts), reached here through its two exported
+//     recompute entries: the explicit-authority helpers (`createRecoveryComputedHelpers`) and the actor entry the
+//     collaborative bridge uses (`recalculateFormulaFieldsForActor`, a request without a session);
+//   - the job gate of the four AI bulk-job routes (`resolveBulkJobForActor`, routes/multitable-ai.ts), driven through
+//     HTTP with the REAL route handlers on the recording pool channel declared at the top.
+// Recorded per case: the result (taint) or the status, content type and body (routes), and the ordered statement list.
+// Compared with tests/fixtures/attendance-mirror-fence-off-aoi15.json.
+//
+// PROVENANCE. That fixture was captured with `AOI15_CAPTURE_BASELINE=<path>` on the branch's first commit, whose
+// packages/core-backend/src equals main 9a0d38b7b0 (no file under src edited yet): this section imports nothing AOI-15
+// adds, so it ran there unchanged. The sha256 of the fixture is in the commit message.
+//
+//   A1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
+//   A2  switch on, nothing of the derived shape met: equal to the capture.
+//   A3  switch on, a derived-shape sheet no plugin registered: the same results, and the registry reads added are the
+//       gates' own (gate 2, on the foreign sheet of the taint check) plus exactly ONE for the new site.
+//   A4  control, switch on, a registered mirror of another organization: the sites now refuse it (the formula over it
+//       is not recomputed; its job answers as an absent one), so A1 to A3 ran through the new code.
+
+const AOI15_CAPTURE_TARGET = process.env.AOI15_CAPTURE_BASELINE
+const AOI15_BASELINE_PATH = join(__dirname, '..', 'fixtures', 'attendance-mirror-fence-off-aoi15.json')
+const AOI15_USER = 'u_aoi15_writer'
+const AOI15_OTHER_USER = 'u_aoi15_other'
+const AOI15_OWNER_ORG = 'org-aoi15-owner'
+/** A well-formed mirror id: derived from the owner's attendance project and the records object, as the host does. */
+const AOI15_MIRROR = 'sheet_' + createHash('sha1').update(`${AOI15_OWNER_ORG}:attendance:attendance_report_records`).digest('hex').slice(0, 24)
+const AI_BULK_JOB_HEADER_TABLE = 'multitable_ai_bulk_job'
+const AOI15_FOREIGN_FIELD = 'fld_aoi15_foreign_target'
+const AOI15_RECORD = 'rec_aoi15_identity'
+const AOI15_FIELDS = {
+  title: 'fld_aoi15_title',
+  link: 'fld_aoi15_link',
+  lookup: 'fld_aoi15_lookup',
+  lookupOptOut: 'fld_aoi15_lookup_opt_out',
+  formula: 'fld_aoi15_formula',
+  formulaOptOut: 'fld_aoi15_formula_opt_out',
+  formulaPlain: 'fld_aoi15_formula_plain',
+} as const
+type Aoi15Foreign = 'plain' | 'derived' | 'mirror'
+const AOI15_FOREIGN_SHEET: Record<Aoi15Foreign, string> = { plain: PLAIN, derived: DERIVED, mirror: AOI15_MIRROR }
+const AOI15_SOURCE: Record<Aoi15Foreign, string> = {
+  plain: 'sht_aoi15_source_plain', derived: 'sht_aoi15_source_derived', mirror: 'sht_aoi15_source_mirror',
+}
+const aoi15ForeignOf = (sourceId: unknown): Aoi15Foreign | null =>
+  (Object.keys(AOI15_SOURCE) as Aoi15Foreign[]).find((key) => AOI15_SOURCE[key] === sourceId) ?? null
+
+/** The source sheet's fields as the field loader reads them: two lookups over the foreign sheet (one with the same-base
+ *  opt-out), two formulas over them, and a formula over the title alone. */
+function aoi15SourceFieldRows(foreign: Aoi15Foreign) {
+  const foreignSheetId = AOI15_FOREIGN_SHEET[foreign]
+  const lookup = (skip: boolean) => ({
+    linkFieldId: AOI15_FIELDS.link, targetFieldId: AOI15_FOREIGN_FIELD, foreignSheetId, ...(skip ? { skipForeignFieldMasking: true } : {}),
+  })
+  return [
+    { id: AOI15_FIELDS.title, name: 'Title', type: 'string', property: {}, order: 0 },
+    { id: AOI15_FIELDS.link, name: 'Link', type: 'link', property: { foreignSheetId }, order: 1 },
+    { id: AOI15_FIELDS.lookup, name: 'Lookup', type: 'lookup', property: lookup(false), order: 2 },
+    { id: AOI15_FIELDS.lookupOptOut, name: 'Lookup opt-out', type: 'lookup', property: lookup(true), order: 3 },
+    { id: AOI15_FIELDS.formula, name: 'Formula', type: 'formula',
+      property: { expression: `=CONCATENATE({${AOI15_FIELDS.title}}, {${AOI15_FIELDS.lookup}})` }, order: 4 },
+    { id: AOI15_FIELDS.formulaOptOut, name: 'Formula opt-out', type: 'formula',
+      property: { expression: `=CONCATENATE({${AOI15_FIELDS.title}}, {${AOI15_FIELDS.lookupOptOut}})` }, order: 5 },
+    { id: AOI15_FIELDS.formulaPlain, name: 'Formula plain', type: 'formula', property: { expression: `={${AOI15_FIELDS.title}}` }, order: 6 },
+  ]
+}
+
+type Aoi15Job = { sheetId: string; actorId: string; status: string }
+const AOI15_JOBS: Record<string, Aoi15Job> = {
+  aibulkjob_aoi15_plain: { sheetId: PLAIN, actorId: AOI15_USER, status: 'queued' },
+  aibulkjob_aoi15_derived: { sheetId: DERIVED, actorId: AOI15_USER, status: 'queued' },
+  aibulkjob_aoi15_other_actor: { sheetId: DERIVED, actorId: AOI15_OTHER_USER, status: 'queued' },
+  aibulkjob_aoi15_mirror: { sheetId: AOI15_MIRROR, actorId: AOI15_USER, status: 'queued' },
+}
+
+function aoi15Answer(sql: string, params: unknown[]): { rows: unknown[]; rowCount: number } {
+  if (sql.includes(REGISTRY_TABLE)) {
+    const asked = (params[0] as string[] | undefined) ?? []
+    return rows(asked.includes(AOI15_MIRROR) && params[1] === MIRROR_PLUGIN
+      ? [{ sheet_id: AOI15_MIRROR, project_id: `${AOI15_OWNER_ORG}:attendance`, object_id: 'attendance_report_records' }]
+      : [])
+  }
+  const id = params[0]
+  const ownSheet = aoi15ForeignOf(id) !== null || id === AOI15_MIRROR
+  if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+    return rows(ownSheet || known(id) ? [{ id, base_id: BASE_ID, name: `synthetic ${String(id).slice(0, 12)}`, description: null }] : [])
+  }
+  if (ownSheet && sql === 'SELECT deleted_at FROM meta_sheets WHERE id = $1') return rows([{ deleted_at: null }])
+  if (ownSheet && sql === 'SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') return rows([{ id, base_id: BASE_ID }])
+  if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC') {
+    const foreign = aoi15ForeignOf(id)
+    if (foreign) return rows(aoi15SourceFieldRows(foreign))
+    if (known(id) || id === AOI15_MIRROR) return rows([{ id: AOI15_FOREIGN_FIELD, name: 'Target', type: 'string', property: {}, order: 0 }])
+    return rows([])
+  }
+  if (sql === `SELECT * FROM ${AI_BULK_JOB_HEADER_TABLE} WHERE job_id = $1`) {
+    const job = AOI15_JOBS[String(id)]
+    return rows(job ? [{
+      job_id: id, actor_id: job.actorId, sheet_id: job.sheetId, field_id: 'fld_aoi15_job_target', scope_fingerprint: 'sheet:all',
+      status: job.status, total: 1, generated: 0, settled_cost: 0, quota_paused: false, aggregate: null, suspend_reason: null,
+      commit_claim_id: null, created_at: new Date(T0), updated_at: new Date(T1), expires_at: null,
+    }] : [])
+  }
+  if (sql.startsWith(`SELECT state, COUNT(*)::int AS n FROM ${AI_BULK_JOB_HEADER_TABLE}_rows`)) return rows([{ state: 'pending', n: 1 }])
+  if (sql.startsWith(`SELECT record_id, ordinal, state, current_value`)) {
+    return rows([{ record_id: AOI15_RECORD, ordinal: 1, state: 'pending', current_value: 'synthetic current value', preview_version: null,
+      proposed_value: null, masked: false, reason: null, usage_tokens: 0, cost_usd: 0 }])
+  }
+  return answer(sql, params)
+}
+
+let aoi15Recorded: Statement[] = []
+async function aoi15Query(sql: string, params: unknown[] = []): Promise<{ rows: unknown[]; rowCount: number }> {
+  const text = collapse(sql)
+  aoi15Recorded.push({ sql: text, params: JSON.parse(JSON.stringify(params)) as unknown[] })
+  return aoi15Answer(text, params)
+}
+
+/** The stored row of the source sheet: a title, a link to the foreign row and the formula values stored earlier. */
+const aoi15StoredData = () => ({
+  [AOI15_FIELDS.title]: 'synthetic title',
+  [AOI15_FIELDS.link]: ['rec_aoi15_foreign'],
+  [AOI15_FIELDS.formula]: 'stored formula value',
+  [AOI15_FIELDS.formulaOptOut]: 'stored opt-out formula value',
+  [AOI15_FIELDS.formulaPlain]: 'stored plain formula value',
+})
+
+type Aoi15Case = { key: string; meets: 'derived' | 'ordinary'; registryReadsAdded: number; run: () => Promise<unknown> }
+type Aoi15Observation = { result: unknown; statements: Array<Statement & { channel?: string }> }
+
+let univerMeta: typeof import('../../src/routes/univer-meta')
+let loaders: typeof import('../../src/multitable/loaders')
+let aiRoutes: typeof import('../../src/routes/multitable-ai')
+
+/** The recompute of the formulas that read the title, after the title changed: what the taint check lets through. */
+async function aoi15Recompute(foreign: Aoi15Foreign, entry: 'access' | 'actor', access?: ResolvedRequestAccess) {
+  const sourceId = AOI15_SOURCE[foreign]
+  const fields = await loaders.loadFieldsForSheet(async (sql: string, params?: unknown[]) => aoi15Answer(collapse(sql), params ?? []), sourceId)
+  const hydrated = new Map([[AOI15_RECORD, aoi15StoredData()]])
+  return entry === 'access'
+    ? univerMeta.createRecoveryComputedHelpers(access!).recalculateFormulaFields(
+      aoi15Query as never, sourceId, fields as never, [AOI15_RECORD], [AOI15_FIELDS.title], hydrated)
+    : univerMeta.recalculateFormulaFieldsForActor(
+      AOI15_USER, aoi15Query as never, sourceId, fields as never, [AOI15_RECORD], [AOI15_FIELDS.title], hydrated)
+}
+
+const AOI15_ACCESSES: Array<[string, ResolvedRequestAccess]> = [
+  ['writer:no-org', { userId: AOI15_USER, permissions: ['multitable:read', 'multitable:write'], isAdminRole: false }],
+  ['writer:org', { userId: AOI15_USER, permissions: ['multitable:read', 'multitable:write'], isAdminRole: false, authenticatedTenantId: ORG }],
+  ['admin:org', { userId: USERS.admin.id, permissions: [], isAdminRole: true, authenticatedTenantId: ORG }],
+]
+
+function buildAoi15TaintCases(): Aoi15Case[] {
+  const cases: Aoi15Case[] = []
+  for (const foreign of ['plain', 'derived'] as const) {
+    const meets = foreign === 'derived' ? 'derived' : 'ordinary'
+    for (const [tag, access] of AOI15_ACCESSES) {
+      // Gate 2 on the foreign sheet, inside the taint check, and the new site.
+      cases.push({ key: `taint-access:${tag}:${foreign}`, meets, registryReadsAdded: 2, run: () => aoi15Recompute(foreign, 'access', access) })
+    }
+    cases.push({ key: `taint-actor:${foreign}`, meets, registryReadsAdded: 2, run: () => aoi15Recompute(foreign, 'actor') })
+  }
+  return cases
+}
+
+const AOI15_JOB_ROUTES = [
+  ['poll', 'get', ''],
+  ['rows', 'get', '/rows'],
+  ['cancel', 'post', '/cancel'],
+  ['commit', 'post', '/commit'],
+] as const
+
+async function aoi15JobRequest(route: (typeof AOI15_JOB_ROUTES)[number], urlSheetId: string, jobId: string, withOrg: boolean) {
+  const [, method, suffix] = route
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => {
+    const session = req as unknown as { user: { id: string }; authenticatedTenantId?: string }
+    session.user = { id: AOI15_USER }
+    if (withOrg) session.authenticatedTenantId = ORG
+    next()
+  })
+  app.use('/api/multitable', aiRoutes.createMultitableAiRoutes({ fetchFn: (async () => new Response('{}')) as unknown as typeof fetch }))
+  pinned.setApp(app)
+  const path = `/api/multitable/sheets/${urlSheetId}/ai/shortcut/bulk-job/${jobId}${suffix}`
+  const res = method === 'get'
+    ? await request(pinned.url()).get(path)
+    : await request(pinned.url()).post(path).send(suffix === '/commit' ? { recordIds: [AOI15_RECORD] } : {})
+  return { status: res.status, contentType: String(res.headers['content-type'] ?? ''), body: res.text }
+}
+
+function buildAoi15JobCases(): Aoi15Case[] {
+  const cases: Aoi15Case[] = []
+  const scenarios: Array<[string, string, string, 'derived' | 'ordinary']> = [
+    ['own-plain', PLAIN, 'aibulkjob_aoi15_plain', 'ordinary'],
+    ['own-derived', DERIVED, 'aibulkjob_aoi15_derived', 'derived'],
+    // These three stop at the owner and cross-sheet checks: the new site is never reached.
+    ['other-actor-derived', DERIVED, 'aibulkjob_aoi15_other_actor', 'ordinary'],
+    ['cross-sheet-derived', PLAIN, 'aibulkjob_aoi15_derived', 'ordinary'],
+    ['absent', DERIVED, 'aibulkjob_aoi15_absent', 'ordinary'],
+  ]
+  for (const route of AOI15_JOB_ROUTES) {
+    for (const [tag, urlSheetId, jobId, meets] of scenarios) {
+      for (const withOrg of [false, true]) {
+        cases.push({
+          key: `job-${route[0]}:${tag}:${withOrg ? 'org' : 'no-org'}`,
+          meets,
+          registryReadsAdded: 1,
+          run: () => aoi15JobRequest(route, urlSheetId, jobId, withOrg),
+        })
+      }
+    }
+  }
+  return cases
+}
+
+const AOI15_CASES = [...buildAoi15TaintCases(), ...buildAoi15JobCases()]
+
+async function observeAoi15(testCase: Aoi15Case): Promise<Aoi15Observation> {
+  aoi15Recorded = []
+  routeState.statements = []
+  routeState.answer = (_channel, sql, params) => aoi15Answer(collapse(sql), params).rows
+  try {
+    const result = await testCase.run()
+    const statements = [...aoi15Recorded, ...routeState.statements]
+    return canonical({ result, statements }) as Aoi15Observation
+  } finally {
+    aoi15Recorded = []
+    routeState.statements = []
+  }
+}
+
+describe('AOI-15 mirror fence — the formula taint check and the AI bulk-job routes where the fence does not apply', () => {
+  const aoi15Captured: Record<string, Aoi15Observation> = {}
+  let aoi15Baseline: Record<string, Aoi15Observation> = {}
+  const priorBurst = process.env.MULTITABLE_AI_TENANT_BURST_RPM
+
+  beforeAll(async () => {
+    rbacState.admin[AOI15_USER] = false
+    rbacState.perms[AOI15_USER] = ['multitable:read', 'multitable:write']
+    // Every request builds its own router, so each has a fresh burst window; the cap is only kept out of the way.
+    process.env.MULTITABLE_AI_TENANT_BURST_RPM = '100000'
+    univerMeta = await import('../../src/routes/univer-meta')
+    loaders = await import('../../src/multitable/loaders')
+    aiRoutes = await import('../../src/routes/multitable-ai')
+    if (!AOI15_CAPTURE_TARGET) aoi15Baseline = JSON.parse(readFileSync(AOI15_BASELINE_PATH, 'utf8')) as Record<string, Aoi15Observation>
+  }, 180_000)
+
+  afterAll(() => {
+    if (priorBurst === undefined) delete process.env.MULTITABLE_AI_TENANT_BURST_RPM
+    else process.env.MULTITABLE_AI_TENANT_BURST_RPM = priorBurst
+    if (AOI15_CAPTURE_TARGET) writeFileSync(AOI15_CAPTURE_TARGET, `${JSON.stringify(canonical(aoi15Captured), null, 2)}\n`, 'utf8')
+  })
+
+  it.runIf(Boolean(AOI15_CAPTURE_TARGET))('capture: records every AOI-15 case with the switch unset', async () => {
+    setSwitch(undefined)
+    for (const testCase of AOI15_CASES) aoi15Captured[testCase.key] = await observeAoi15(testCase)
+    expect(Object.keys(aoi15Captured)).toHaveLength(AOI15_CASES.length)
+  }, 120_000)
+
+  it.skipIf(Boolean(AOI15_CAPTURE_TARGET))('the AOI-15 capture holds exactly the cases this file runs, none of them a registry read', () => {
+    expect(Object.keys(aoi15Baseline).sort()).toEqual(AOI15_CASES.map((testCase) => testCase.key).sort())
+    for (const entry of Object.values(aoi15Baseline)) expect(entry.statements.filter(isMirrorRegistryRead)).toEqual([])
+    // Non-vacuous: the taint cases recomputed through the foreign sheet's readability, and the own-job cases answered.
+    for (const [key, entry] of Object.entries(aoi15Baseline)) {
+      if (key.startsWith('taint-')) {
+        expect(entry.statements.some((statement) => statement.sql.startsWith('SELECT field_id, depends_on_field_id FROM formula_dependencies')), key).toBe(true)
+        expect(JSON.stringify(entry.result), key).toContain(AOI15_FIELDS.formula)
+      }
+      if (/^job-(poll|rows):own-/.test(key)) expect((entry.result as { status: number }).status, key).toBe(200)
+    }
+  })
+
+  const OFF_SPELLINGS: Array<[string, string | undefined]> = [
+    ['unset', undefined], ['empty', ''], ['false', 'false'], ['leading blank', ' true'], ['trailing blank', 'true '],
+    ['upper case', 'TRUE'], ['capitalized', 'True'], ['one', '1'], ['yes', 'yes'], ['on', 'on'],
+  ]
+  it.skipIf(Boolean(AOI15_CAPTURE_TARGET)).each(OFF_SPELLINGS)('A1 switch %s: every AOI-15 result and statement equals the capture', async (_name, value) => {
+    for (const testCase of AOI15_CASES) {
+      setSwitch(value)
+      const observed = await observeAoi15(testCase)
+      expect(JSON.stringify(observed), testCase.key).toBe(JSON.stringify(aoi15Baseline[testCase.key]))
+    }
+  }, 120_000)
+
+  it.skipIf(Boolean(AOI15_CAPTURE_TARGET))('A2 switch on, no derived-shape sheet met: equal to the capture, no statement added', async () => {
+    const untouched = AOI15_CASES.filter((testCase) => testCase.meets === 'ordinary')
+    expect(untouched.length).toBeGreaterThan(0)
+    for (const testCase of untouched) {
+      setSwitch('true')
+      const observed = await observeAoi15(testCase)
+      expect(JSON.stringify(observed), testCase.key).toBe(JSON.stringify(aoi15Baseline[testCase.key]))
+    }
+  }, 120_000)
+
+  it.skipIf(Boolean(AOI15_CAPTURE_TARGET))('A3 switch on, derived-shape sheet without a registry row: the same results; the gates\' reads plus exactly one for the new site', async () => {
+    const candidates = AOI15_CASES.filter((testCase) => testCase.meets === 'derived')
+    expect(candidates.some((testCase) => testCase.key.startsWith('taint-'))).toBe(true)
+    expect(candidates.some((testCase) => testCase.key.startsWith('job-'))).toBe(true)
+    for (const testCase of candidates) {
+      setSwitch('true')
+      const observed = await observeAoi15(testCase)
+      const expected = aoi15Baseline[testCase.key]
+      expect(JSON.stringify(observed.result), testCase.key).toBe(JSON.stringify(expected.result))
+      const added = observed.statements.filter(isMirrorRegistryRead)
+      expect(added, testCase.key).toHaveLength(testCase.registryReadsAdded)
+      for (const statement of added) expect(statement.params[0], testCase.key).toEqual([DERIVED])
+      const rest = observed.statements.filter((statement) => !isMirrorRegistryRead(statement))
+      expect(JSON.stringify(rest), testCase.key).toBe(JSON.stringify(expected.statements))
+    }
+  }, 120_000)
+
+  it.skipIf(Boolean(AOI15_CAPTURE_TARGET))('A4 control, switch on: a mirror of another organization taints the formulas over it and its job answers as an absent one', async () => {
+    setSwitch('true')
+    const recomputedKeys = (result: unknown) => (result as Array<{ data: Record<string, unknown> }>).flatMap((entry) => Object.keys(entry.data)).sort()
+    // Taint: only the formula over the title alone is recomputed, for every access that is not the owner's, the same-base
+    // opt-out included; the owning organization's access recomputes all three, as with a sheet that is not a mirror.
+    for (const [tag, access] of AOI15_ACCESSES) {
+      const fenced = await observeAoi15({ key: `mirror:${tag}`, meets: 'derived', registryReadsAdded: 0, run: () => aoi15Recompute('mirror', 'access', access) })
+      expect(recomputedKeys(fenced.result), tag).toEqual([AOI15_FIELDS.formulaPlain])
+    }
+    const actor = await observeAoi15({ key: 'mirror:actor', meets: 'derived', registryReadsAdded: 0, run: () => aoi15Recompute('mirror', 'actor') })
+    expect(recomputedKeys(actor.result), 'actor entry, no session').toEqual([AOI15_FIELDS.formulaPlain])
+    const ownerAccess: ResolvedRequestAccess = { ...AOI15_ACCESSES[1][1], authenticatedTenantId: AOI15_OWNER_ORG }
+    const owner = await observeAoi15({ key: 'mirror:owner', meets: 'derived', registryReadsAdded: 0, run: () => aoi15Recompute('mirror', 'access', ownerAccess) })
+    expect(recomputedKeys(owner.result), 'owner').toEqual([AOI15_FIELDS.formula, AOI15_FIELDS.formulaOptOut, AOI15_FIELDS.formulaPlain].sort())
+    // Jobs: every route answers the mirror job exactly as an absent job id, and reads nothing after the header.
+    for (const route of AOI15_JOB_ROUTES) {
+      for (const withOrg of [false, true]) {
+        const absent = await observeAoi15({ key: 'absent', meets: 'ordinary', registryReadsAdded: 0, run: () => aoi15JobRequest(route, AOI15_MIRROR, 'aibulkjob_aoi15_absent', withOrg) })
+        const fenced = await observeAoi15({ key: 'fenced', meets: 'derived', registryReadsAdded: 0, run: () => aoi15JobRequest(route, AOI15_MIRROR, 'aibulkjob_aoi15_mirror', withOrg) })
+        const absentResult = absent.result as { status: number; body: string }
+        expect(absentResult.status, route[0]).toBe(404)
+        expect(fenced.result, `${route[0]} ${withOrg}`).toEqual({ ...absentResult, body: absentResult.body.split('aibulkjob_aoi15_absent').join('aibulkjob_aoi15_mirror') })
+        expect(fenced.statements.map((statement) => statement.sql.includes(REGISTRY_TABLE) ? 'registry' : statement.sql), route[0])
+          .toEqual([`SELECT * FROM ${AI_BULK_JOB_HEADER_TABLE} WHERE job_id = $1`, 'registry'])
+      }
     }
   }, 120_000)
 })
