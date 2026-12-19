@@ -2211,6 +2211,7 @@ const EXPECTED_ATTENDANCE_SUITES = Object.freeze([
   'tests/integration/attendance-legacy-membership-overlap-audit.db.test.ts',
   'tests/integration/attendance-live-punch-order.db.test.ts',
   'tests/integration/attendance-makeup-punch-policy.test.ts',
+  'tests/integration/attendance-mirror-fence-session-org.db.test.ts',
   'tests/integration/attendance-multitimezone-browser.db.test.ts',
   'tests/integration/attendance-notification-defer.db.test.ts',
   'tests/integration/attendance-notification-deliveries.test.ts',
