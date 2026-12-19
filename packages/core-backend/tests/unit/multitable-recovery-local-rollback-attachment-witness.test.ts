@@ -17,7 +17,13 @@ const responses = {
   } } },
 }
 
-async function fixture(present = true, stableTimestamps = false) {
+type ListenerProbe = { event: 'connect' | 'timeout' } | { event: 'error'; code?: string }
+
+async function fixture(
+  present = true,
+  stableTimestamps = false,
+  listener: ListenerProbe = { event: 'error', code: 'ECONNREFUSED' },
+) {
   const root = await mkdtemp(join(tmpdir(), 'tm-local-rollback-witness-'))
   const attachmentPath = join(root, 'attachments')
   const file = join(attachmentPath, 'nested', 'object')
@@ -40,6 +46,7 @@ async function fixture(present = true, stableTimestamps = false) {
   let sequencePresent = true
   const start = vi.fn<[], Promise<void>>(async () => {})
   const end = vi.fn(async () => {})
+  const destroy = vi.fn()
   const query = vi.fn(async (sql: string, values?: unknown[]) => {
     if (sql.includes('current_database()')) return { rows: [{ name: 'synthetic-db' }] }
     expect(sql).not.toMatch(/\b(?:nextval|setval)\s*\(/i)
@@ -127,8 +134,20 @@ async function fixture(present = true, stableTimestamps = false) {
       return new Response(JSON.stringify(response.body), { status: response.status })
     },
     connect: () => {
-      const socket = Object.assign(new EventEmitter(), { setTimeout: () => {}, destroy: () => {} })
-      queueMicrotask(() => socket.emit('error', new Error('synthetic closed listener')))
+      const socket = Object.assign(new EventEmitter(), {
+        setTimeout: (_ms: number, onTimeout?: () => void) => {
+          if (onTimeout) socket.once('timeout', onTimeout)
+        },
+        destroy,
+      })
+      queueMicrotask(() => {
+        if (listener.event === 'error') {
+          const error = new Error('synthetic socket error')
+          socket.emit('error', listener.code ? Object.assign(error, { code: listener.code }) : error)
+        } else {
+          socket.emit(listener.event)
+        }
+      })
       return socket
     },
   }) as (input: { databaseName: string; identity: { sheetId: string; actorId: string }; password: string; generationId: string }) => Promise<{
@@ -136,7 +155,7 @@ async function fixture(present = true, stableTimestamps = false) {
   }>
   return { root, attachmentPath, file, attachment, sheet, operation, member, sequence, auth, missingTables,
     omitSheet: () => { sheetPresent = false }, omitSequence: () => { sequencePresent = false },
-    start, end, query, run: () => run({ databaseName: 'synthetic-db',
+    start, end, destroy, query, run: () => run({ databaseName: 'synthetic-db',
     identity: { sheetId: 'synthetic-sheet', actorId: 'synthetic-actor' }, password: 'synthetic-only', generationId: 'synthetic-generation' }) }
 }
 
@@ -151,6 +170,30 @@ describe('local flag-off rollback attachment witness', () => {
       expect(f.query.mock.calls.some(([sql]) => sql.includes('FROM public."users"'))).toBe(false)
       expect(f.end).toHaveBeenCalledTimes(1)
       if (!present) await expect(lstat(f.attachmentPath)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(f.destroy).toHaveBeenCalledTimes(1)
+    } finally { await rm(f.root, { recursive: true, force: true }) }
+  })
+
+  it('refuses a connection after the server reports it has stopped', async () => {
+    const f = await fixture(false, false, { event: 'connect' })
+    try {
+      await expect(f.run()).rejects.toThrow(/^RECOVERY_LOCAL_ROLLBACK_LISTENER_RESIDUE(?=$|\s)/)
+      expect(f.destroy).toHaveBeenCalledTimes(1)
+      expect(f.end).toHaveBeenCalledTimes(1)
+    } finally { await rm(f.root, { recursive: true, force: true }) }
+  })
+
+  it.each([
+    ['uncoded error', { event: 'error' }],
+    ['EMFILE', { event: 'error', code: 'EMFILE' }],
+    ['ENOBUFS', { event: 'error', code: 'ENOBUFS' }],
+    ['timeout', { event: 'timeout' }],
+  ] satisfies Array<[string, ListenerProbe]>)('refuses unconfirmed listener closure on %s', async (_outcome, listener) => {
+    const f = await fixture(false, false, listener)
+    try {
+      await expect(f.run()).rejects.toThrow(/^RECOVERY_LOCAL_ROLLBACK_LISTENER_UNCONFIRMED$/)
+      expect(f.destroy).toHaveBeenCalledTimes(1)
+      expect(f.end).toHaveBeenCalledTimes(1)
     } finally { await rm(f.root, { recursive: true, force: true }) }
   })
 
