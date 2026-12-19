@@ -400,6 +400,7 @@ import {
 } from '../multitable/loaders'
 import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metadata-cache'
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
@@ -4164,6 +4165,323 @@ async function classifyFormulaTaint(
     }
   }
   return tainted
+}
+
+/** AOI-16 — a field as the mirror source helpers below read it (a loaded field, or a definition about to be written). */
+type AttendanceMirrorSourceField = { id: string; type: string; property?: unknown }
+type AttendanceMirrorSourceQueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+
+/** AOI-16 — the field types through which a field can read a mirror: the only types whose edit or drop is checked. */
+const ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES: ReadonlySet<string> = new Set(['link', 'lookup', 'rollup', 'formula'])
+/** AOI-16 — the recreated types an undelete checks: a recreated link only adds what other fields read. */
+const ATTENDANCE_MIRROR_RECREATE_CHECKED_TYPES: ReadonlySet<string> = new Set(['lookup', 'rollup', 'formula'])
+
+/** AOI-16 — the same-sheet dependency rows `classifyFormulaTaint` reads, with the same statement. */
+const ATTENDANCE_MIRROR_DEPENDENCY_SQL = `SELECT field_id, depends_on_field_id FROM formula_dependencies
+     WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)`
+
+/**
+ * AOI-16 — pure. The foreign sheet each field of `fields` reads directly, exactly as `classifyFormulaTaint` resolves it:
+ * a lookup or rollup through its own foreign sheet id, else through its link field of the sheet; a relation-aggregation
+ * formula (a sole RELLOOKUP/RELVALUES/… call) through its link field of the sheet. Fields that read no foreign sheet are
+ * absent.
+ */
+function attendanceMirrorForeignSheetByField(fields: ReadonlyArray<AttendanceMirrorSourceField>): Map<string, string> {
+  const links = new Map<string, LinkFieldConfig>()
+  for (const field of fields) {
+    if (field.type !== 'link') continue
+    const cfg = parseLinkFieldConfig(field.property)
+    if (cfg) links.set(field.id, cfg)
+  }
+  const out = new Map<string, string>()
+  for (const field of fields) {
+    let foreignSheetId: string | null | undefined
+    if (field.type === 'lookup' || field.type === 'rollup') {
+      const cfg = field.type === 'lookup' ? parseLookupFieldConfig(field.property) : parseRollupFieldConfig(field.property)
+      if (cfg) foreignSheetId = cfg.foreignSheetId ?? links.get(cfg.linkFieldId)?.foreignSheetId
+    } else if (field.type === 'formula') {
+      const expression = formulaExpressionOf(field)
+      const call = expression ? parseRelationAggregationCall(expression) : null
+      if (call) {
+        const linkField = fields.find((candidate) => candidate.id === call.linkFieldId && candidate.type === 'link')
+        foreignSheetId = linkField ? parseLinkFieldConfig(linkField.property)?.foreignSheetId ?? null : null
+      }
+    }
+    if (foreignSheetId) out.set(field.id, foreignSheetId)
+  }
+  return out
+}
+
+/**
+ * AOI-16 — pure. For each field of `fields`, the sheets of `verdictSheetIds` it reads: its own foreign sheet (a lookup,
+ * a rollup, a relation-aggregation formula), and for a formula also those of every field it depends on through the
+ * same-sheet edges `classifyFormulaTaint` walks (the dependency rows ∪ the references of each expression), directly or
+ * through other formulas. Fields that read none are absent.
+ */
+function attendanceMirrorSourcesByField(
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  dependencyRows: readonly unknown[],
+  foreignSheetByField: ReadonlyMap<string, string>,
+  verdictSheetIds: ReadonlySet<string>,
+): Map<string, Set<string>> {
+  const seeds = new Map<string, string>()
+  for (const [fieldId, foreignSheetId] of foreignSheetByField) {
+    if (verdictSheetIds.has(foreignSheetId)) seeds.set(fieldId, foreignSheetId)
+  }
+  const formulaFieldIds = new Set(fields.filter((field) => field.type === 'formula').map((field) => field.id))
+  const dependsOn = new Map<string, Set<string>>()
+  for (const raw of dependencyRows as Array<{ field_id?: unknown; depends_on_field_id?: unknown } | null | undefined>) {
+    const fieldId = typeof raw?.field_id === 'string' ? raw.field_id : ''
+    const dep = typeof raw?.depends_on_field_id === 'string' ? raw.depends_on_field_id : ''
+    if (!fieldId || !dep) continue
+    const deps = dependsOn.get(fieldId) ?? new Set<string>()
+    deps.add(dep)
+    dependsOn.set(fieldId, deps)
+  }
+  for (const field of fields) {
+    if (field.type !== 'formula') continue
+    const expression = formulaExpressionOf(field)
+    if (!expression) continue
+    const deps = dependsOn.get(field.id) ?? new Set<string>()
+    for (const ref of multitableFormulaEngine.extractFieldReferences(expression)) deps.add(ref)
+    dependsOn.set(field.id, deps)
+  }
+  const out = new Map<string, Set<string>>()
+  for (const field of fields) {
+    const sources = new Set<string>()
+    const own = seeds.get(field.id)
+    if (own) sources.add(own)
+    if (formulaFieldIds.has(field.id)) {
+      const stack = [field.id]
+      const visited = new Set<string>()
+      while (stack.length > 0) {
+        const current = stack.pop() as string
+        if (visited.has(current)) continue
+        visited.add(current)
+        for (const dep of dependsOn.get(current) ?? []) {
+          const seed = seeds.get(dep)
+          if (seed) sources.add(seed)
+          if (formulaFieldIds.has(dep)) stack.push(dep)
+        }
+      }
+    }
+    if (sources.size > 0) out.set(field.id, sources)
+  }
+  return out
+}
+
+/**
+ * AOI-16 — the fields of `fields` (the fields of `sheetId`) whose values come from an attendance mirror the session's
+ * organization may not read: a lookup or rollup over such a mirror, a relation-aggregation formula over it, and every
+ * formula of the sheet that depends on one of those. A field that reads several mirrors is withheld when any one of
+ * them is not readable. `sessionOrgId` is the verified claim only, as at the gates. Switch off, or no
+ * derived-shape sheet among the foreign sheets the fields read: no statement and an empty set. Otherwise the fence's
+ * one registry statement, and the sheet's dependency rows only when a verdict came back and the sheet has a formula.
+ */
+export async function resolveAttendanceMirrorWithheldFieldIds(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  sessionOrgId: string | undefined,
+): Promise<Set<string>> {
+  const withheld = new Set<string>()
+  const foreignSheetByField = attendanceMirrorForeignSheetByField(fields)
+  if (foreignSheetByField.size === 0) return withheld
+  const verdicts = await loadAttendanceMirrorVerdicts(query, [...new Set(foreignSheetByField.values())])
+  if (verdicts.size === 0) return withheld
+  const dependencyRows = fields.some((field) => field.type === 'formula')
+    ? (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
+    : []
+  const sources = attendanceMirrorSourcesByField(fields, dependencyRows, foreignSheetByField, new Set(verdicts.keys()))
+  for (const [fieldId, sheetIds] of sources) {
+    for (const mirrorSheetId of sheetIds) {
+      const verdict = verdicts.get(mirrorSheetId)
+      if (verdict && !isAttendanceMirrorReadable(verdict, sessionOrgId)) {
+        withheld.add(fieldId)
+        break
+      }
+    }
+  }
+  return withheld
+}
+
+/** AOI-16 — a schema edit refused under enforcement (see `isAttendanceMirrorFieldEditRefused`). Answered 403 FORBIDDEN. */
+class AttendanceMirrorFieldEditRefusedError extends Error {
+  constructor() {
+    super('Insufficient permissions')
+    this.name = 'AttendanceMirrorFieldEditRefusedError'
+  }
+}
+
+type AttendanceMirrorFieldEdit =
+  | { kind: 'update'; fieldId: string; type: string; property: unknown }
+  | { kind: 'drop'; fieldId: string }
+  | { kind: 'recreate'; fieldId: string; type: string; property: unknown; deleteRevisionId: string }
+
+type AttendanceMirrorFieldRevisionRow = { id?: unknown; entity_id?: unknown; action?: unknown; before?: unknown } | null | undefined
+
+/**
+ * AOI-16 — pure. The fields of the sheet as they were right after the field revision `revisionId` (rows in the order
+ * of `ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL`): `current` with every later field revision undone, newest first — a
+ * create removes the field, a delete puts back its definition, an update puts back the keys it changed. Null when
+ * `revisionId` is not among the rows.
+ */
+function attendanceMirrorFieldsAtRevision(
+  current: ReadonlyArray<AttendanceMirrorSourceField>,
+  revisions: ReadonlyArray<AttendanceMirrorFieldRevisionRow>,
+  revisionId: string,
+): AttendanceMirrorSourceField[] | null {
+  const at = revisions.findIndex((row) => typeof row?.id === 'string' && row.id === revisionId)
+  if (at < 0) return null
+  const state = new Map<string, AttendanceMirrorSourceField>(current.map((field) => [field.id, { id: field.id, type: field.type, property: field.property }]))
+  for (let index = revisions.length - 1; index > at; index -= 1) {
+    const row = revisions[index]
+    const id = typeof row?.entity_id === 'string' ? row.entity_id : ''
+    if (!id) continue
+    const def = normalizeJson(row?.before)
+    if (row?.action === 'create') {
+      state.delete(id)
+    } else if (row?.action === 'delete') {
+      if (typeof def.type === 'string') state.set(id, { id, type: mapFieldType(def.type), property: def.property ?? {} })
+    } else if (row?.action === 'update') {
+      const prior = state.get(id)
+      const type = typeof def.type === 'string' ? mapFieldType(def.type) : prior?.type
+      if (!type) continue
+      const property = Object.prototype.hasOwnProperty.call(def, 'property') ? (def.property ?? {}) : (prior?.property ?? {})
+      state.set(id, { id, type, property })
+    }
+  }
+  return [...state.values()]
+}
+
+/**
+ * AOI-16 — under enforcement, field schema edits read the mirror verdict. A field reads an attendance mirror when it is
+ * a lookup or rollup over it, a relation-aggregation formula over it, or a formula over one of those. Refused, whoever
+ * asks: an edit after which a field of the sheet that read a mirror no longer reads that mirror — a type or property
+ * change of a link, lookup, rollup or formula field, the drop of such a field (DELETE and un-create), and the undelete
+ * of a lookup, rollup or formula field that would come back without a mirror it read when it was deleted. For an
+ * undelete, what the field read is taken from the sheet as it was right after its delete revision (every later field
+ * revision undone) and from the latest delete revision of each field of the sheet that is gone; a delete revision
+ * missing from the history refuses. An edit after which every such field still reads its mirrors goes through. A
+ * malformed registry row counts like a mirror. The caller holds the sheet's field edit fence
+ * (`enterAttendanceMirrorFieldEditFence`) and asks before its first write of the edit.
+ *
+ * Switch off: no statement, false. Under enforcement: the sheet's fields (and for an undelete the field revisions of
+ * the sheet), the fence's registry statement when a derived-shape foreign sheet is read, and the dependency rows when
+ * a verdict came back.
+ */
+async function isAttendanceMirrorFieldEditRefused(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  edit: AttendanceMirrorFieldEdit,
+): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return false
+  const current = (await loadFieldsForSheetShared(query, sheetId)) as AttendanceMirrorSourceField[]
+  let befores: AttendanceMirrorSourceField[][] = [current]
+  let after: AttendanceMirrorSourceField[]
+  let replacedDependencyFieldIds: ReadonlySet<string> = new Set()
+  let checkedFieldIds: ReadonlySet<string> | null = null
+  if (edit.kind === 'update') {
+    after = current.map((field) => field.id === edit.fieldId ? { id: field.id, type: edit.type, property: edit.property } : field)
+    // The PATCH replaces the edited field's dependency rows exactly when it writes a formula with an expression.
+    const expression = (edit.property as { expression?: unknown } | null | undefined)?.expression
+    if (edit.type === 'formula' && expression) replacedDependencyFieldIds = new Set([edit.fieldId])
+  } else if (edit.kind === 'drop') {
+    after = current.filter((field) => field.id !== edit.fieldId)
+  } else {
+    const recreated: AttendanceMirrorSourceField = { id: edit.fieldId, type: edit.type, property: edit.property }
+    const live = new Set(current.map((field) => field.id))
+    const revisions = (await query(ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL, [sheetId])).rows as AttendanceMirrorFieldRevisionRow[]
+    const atDeletion = attendanceMirrorFieldsAtRevision(current, revisions, edit.deleteRevisionId)
+    if (!atDeletion) return true
+    const latestDelete = new Map<string, AttendanceMirrorSourceField>()
+    for (const row of revisions) {
+      const id = typeof row?.entity_id === 'string' ? row.entity_id : ''
+      const def = normalizeJson(row?.before)
+      if (row?.action !== 'delete' || !id || id === edit.fieldId || live.has(id) || typeof def.type !== 'string') continue
+      latestDelete.set(id, { id, type: mapFieldType(def.type), property: def.property ?? {} })
+    }
+    befores = [
+      [...atDeletion.filter((field) => field.id !== edit.fieldId), recreated],
+      [...current, ...latestDelete.values(), recreated],
+    ]
+    after = [...current, recreated]
+    checkedFieldIds = new Set([edit.fieldId])
+  }
+  const foreignBefore = befores.map((fields) => attendanceMirrorForeignSheetByField(fields))
+  const foreignSheetIds = new Set(foreignBefore.flatMap((byField) => [...byField.values()]))
+  if (foreignSheetIds.size === 0) return false
+  const verdicts = await loadAttendanceMirrorVerdicts(query, [...foreignSheetIds])
+  if (verdicts.size === 0) return false
+  const dependencyRows = [...befores, after].some((fields) => fields.some((field) => field.type === 'formula'))
+    ? (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
+    : []
+  const verdictSheetIds = new Set(verdicts.keys())
+  const sourcesBefore = new Map<string, Set<string>>()
+  for (const [index, fields] of befores.entries()) {
+    for (const [fieldId, sheetIds] of attendanceMirrorSourcesByField(fields, dependencyRows, foreignBefore[index], verdictSheetIds)) {
+      const read = sourcesBefore.get(fieldId) ?? new Set<string>()
+      for (const mirrorSheetId of sheetIds) read.add(mirrorSheetId)
+      sourcesBefore.set(fieldId, read)
+    }
+  }
+  const afterRows = replacedDependencyFieldIds.size === 0
+    ? dependencyRows
+    : (dependencyRows as Array<{ field_id?: unknown } | null | undefined>).filter((row) => !replacedDependencyFieldIds.has(String(row?.field_id ?? '')))
+  const sourcesAfter = attendanceMirrorSourcesByField(after, afterRows, attendanceMirrorForeignSheetByField(after), verdictSheetIds)
+  for (const field of after) {
+    if (checkedFieldIds && !checkedFieldIds.has(field.id)) continue
+    const read = sourcesBefore.get(field.id)
+    if (!read) continue
+    const still = sourcesAfter.get(field.id)
+    for (const mirrorSheetId of read) if (!still?.has(mirrorSheetId)) return true
+  }
+  return false
+}
+
+/** AOI-16 — every field revision of a sheet, oldest first (a delete's `before` is the field's definition, an update's
+ *  `before` the keys it changed). */
+const ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL = `SELECT id, entity_id, action, before FROM meta_config_revisions
+     WHERE sheet_id = $1 AND entity_type = 'field'
+     ORDER BY created_at ASC, id ASC`
+
+/** AOI-16 — whether the sheet's config history names `fieldId` as a field (any field revision of the sheet). */
+const ATTENDANCE_MIRROR_FIELD_ID_HISTORY_SQL = `SELECT 1 FROM meta_config_revisions
+     WHERE sheet_id = $1 AND entity_type = 'field' AND entity_id = $2 LIMIT 1`
+
+/**
+ * AOI-16 — under enforcement, the sheet's canonical write fence (`acquireCanonicalSheetFence`, transaction scoped),
+ * taken by a field edit before it reads the fields it checks, whatever MULTITABLE_ENABLE_WRITER_FENCE says, so the
+ * edits of one sheet are checked and written one after another. Switch off: no statement.
+ */
+async function enterAttendanceMirrorFieldEditFence(query: AttendanceMirrorSourceQueryFn, sheetId: string): Promise<void> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return
+  await acquireCanonicalSheetFence(query as unknown as Parameters<typeof acquireCanonicalSheetFence>[0], sheetId)
+}
+
+/**
+ * AOI-16 — under enforcement, POST /fields with a caller-chosen id reads the sheet's config history: an id the history
+ * names as a field of the sheet is refused (403 FORBIDDEN, like the field edits). Holds the field edit fence first.
+ * Switch off, or no id in the body: no statement.
+ */
+async function assertAttendanceMirrorChosenFieldIdAllowed(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  chosenFieldId: string | undefined,
+): Promise<void> {
+  if (chosenFieldId === undefined || !readAttendanceSessionOrgEnforceFlagV1()) return
+  await enterAttendanceMirrorFieldEditFence(query, sheetId)
+  const named = await query(ATTENDANCE_MIRROR_FIELD_ID_HISTORY_SQL, [sheetId, chosenFieldId])
+  if (named.rows.length > 0) throw new AttendanceMirrorFieldEditRefusedError()
+}
+
+/** AOI-16 — `isAttendanceMirrorFieldEditRefused`, thrown: the PATCH and DELETE field routes answer it 403 FORBIDDEN. */
+async function assertAttendanceMirrorFieldEditAllowed(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  edit: AttendanceMirrorFieldEdit,
+): Promise<void> {
+  if (await isAttendanceMirrorFieldEditRefused(query, sheetId, edit)) throw new AttendanceMirrorFieldEditRefusedError()
 }
 
 /**
@@ -12551,6 +12869,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           } else {
             await fenceWriterEntry(query, sheetId)
           }
+          // AOI-16: under enforcement, a field un-create holds the sheet's field edit fence (enterAttendanceMirrorFieldEditFence).
+          if (rev.entity_type === 'field') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
           let fieldRow: any = null
           let viewRow: any = null
           if (rev.entity_type === 'field') {
@@ -12579,6 +12899,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             if (verdict.reason === 'plan_drift') return { status: 409, code: 'PLAN_DRIFT', message: 'The un-create plan changed since preview; re-preview before un-creating.' }
             if (verdict.reason === 'expired') return { status: 410, code: 'PREVIEW_EXPIRED', message: 'The preview identity expired; re-preview before un-creating.' }
             return { status: 401, code: 'PREVIEW_IDENTITY_INVALID', message: 'A valid server-minted preview identity is required; preview before un-creating.' }
+          }
+          // AOI-16: under enforcement, un-creating a link, lookup, rollup or formula field reads the mirror verdict
+          // (isAttendanceMirrorFieldEditRefused), like the forward DELETE. Before the cascade's first write.
+          if (
+            rev.entity_type === 'field'
+            && ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES.has(mapFieldType(String(fieldRow.type)))
+            && await isAttendanceMirrorFieldEditRefused(query as unknown as AttendanceMirrorSourceQueryFn, entitySheetId, { kind: 'drop', fieldId: rev.entity_id })
+          ) {
+            return { status: 403, code: 'FORBIDDEN', message: 'Insufficient permissions' }
           }
           if (rev.entity_type === 'field') {
             await dropFieldCascade(query, {
@@ -12623,6 +12952,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             // in the outer catch) under an active recovery block. Flag-off ⇒ no-op / byte-identical.
             if (fieldLinkFencePlan) await enterFieldLinkRestoreFencePlan(query, fieldLinkFencePlan)
             else await fenceWriterEntry(query, sheetId)
+            // AOI-16: under enforcement, a field undelete holds the sheet's field edit fence (enterAttendanceMirrorFieldEditFence).
+            if (rev.entity_type === 'field') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, undeleteSheetId)
             // U4-L5 id-occupied check (FOR UPDATE) — also the idempotency guard: undelete when the entity already exists → reject.
             const table = rev.entity_type === 'field' ? 'meta_fields' : 'meta_views'
             const occ = (await query(`SELECT 1 FROM ${table} WHERE id = $1 FOR UPDATE`, [rev.entity_id])) as any
@@ -12637,6 +12968,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               if (verdict.reason === 'plan_drift') return { status: 409, code: 'PLAN_DRIFT', message: 'The undelete plan changed since preview; re-preview before undeleting.' }
               if (verdict.reason === 'expired') return { status: 410, code: 'PREVIEW_EXPIRED', message: 'The preview identity expired; re-preview before undeleting.' }
               return { status: 401, code: 'PREVIEW_IDENTITY_INVALID', message: 'A valid server-minted preview identity is required; preview before undeleting.' }
+            }
+            // AOI-16: under enforcement, undeleting a lookup, rollup or formula field reads the mirror verdict
+            // (isAttendanceMirrorFieldEditRefused). Before the recreate's first write.
+            if (rev.entity_type === 'field') {
+              const recreatedType = mapFieldType(String(before.type ?? 'string'))
+              if (
+                ATTENDANCE_MIRROR_RECREATE_CHECKED_TYPES.has(recreatedType)
+                && await isAttendanceMirrorFieldEditRefused(query as unknown as AttendanceMirrorSourceQueryFn, undeleteSheetId, {
+                  kind: 'recreate', fieldId: rev.entity_id, type: recreatedType, property: before.property ?? {}, deleteRevisionId: String(rev.id),
+                })
+              ) {
+                return { status: 403, code: 'FORBIDDEN', message: 'Insufficient permissions' }
+              }
             }
             if (rev.entity_type === 'field') {
               await recreateFieldFromConfig(query, {
@@ -15120,6 +15464,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // sheet fence before reading or changing that schema so a create cannot commit between
         // the recovery transaction's schema hash and its final writes. Flag-off remains a no-op.
         await fenceWriterEntry(query, sheetId)
+        // AOI-16: under enforcement, a caller-chosen id reads the sheet's config history
+        // (assertAttendanceMirrorChosenFieldIdAllowed), before the first write below.
+        if (!plan) await assertAttendanceMirrorChosenFieldIdAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, parsed.data.id)
         if (plan) {
           await assertSheetLiveForUpdate(query, sheetId)
           const { access, capabilities: current } = await resolveSheetCapabilities(req, query, sheetId)
@@ -15193,6 +15540,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (formulaError) throw new ValidationError(formulaError)
         }
 
+        // AOI-16: under enforcement, an auto-number create holds the field edit fence (enterAttendanceMirrorFieldEditFence)
+        // before its first field-row lock, like the other field edits.
+        if (type === 'autoNumber') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
         let order = desiredOrder
         if (typeof order !== 'number') {
           const maxRes = await query('SELECT COALESCE(MAX("order"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1', [sheetId])
@@ -15256,6 +15606,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
+      if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
       if (err instanceof PermissionError) {
         return sendForbidden(res, err.message)
       }
@@ -15550,6 +15901,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Fence before re-reading the field: recovery hashes and applies against one schema
         // generation, while field retype/property/order writes serialize outside that window.
         await fenceWriterEntry(query, preflightSheetId)
+        // AOI-16: under enforcement, a type or property edit holds the sheet's field edit fence
+        // (enterAttendanceMirrorFieldEditFence) through its check and its write. A rename or a reorder does not.
+        if (parsed.data.type !== undefined || parsed.data.property !== undefined) {
+          await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, preflightSheetId)
+        }
         // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and the
         // web client's shared column drag (one PATCH per field, all at once) would deadlock on it.
         const existing = await query(PATCH_FIELD_READ_SQL, [fieldId])
@@ -15724,6 +16080,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // 的两步路径仍然两步都 200（rich ON→OFF 没有门），HTML 原样留在单元格 —— 已知边界，
         // 有 characterization 用例钉着，加不加 ON→OFF 的门是 owner 决策。
         assertLosslessFieldRetype(currentType, nextType, currentProperty)
+        // AOI-16: under enforcement, a type or property edit of a link, lookup, rollup or formula field reads the mirror
+        // verdict (isAttendanceMirrorFieldEditRefused). After the validations above, before the first write below.
+        if ((parsed.data.type !== undefined || parsed.data.property !== undefined) && ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES.has(currentType)) {
+          await assertAttendanceMirrorFieldEditAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, {
+            kind: 'update', fieldId, type: nextType, property: nextProperty,
+          })
+        }
 
         // W1-1 (design-lock §3 LOCK-B, B1/B2): an expression-change PATCH bulk-recomputes every
         // live record afterward (B3). B1 trigger = the request explicitly CARRIES
@@ -15890,6 +16253,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
+      if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
       if (err instanceof PermissionError) {
         return sendForbidden(res, err.message)
       }
@@ -16327,9 +16691,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         } else {
           await fenceWriterEntry(query, sheetId)
         }
+        // AOI-16: under enforcement, the sheet's field edit fence (enterAttendanceMirrorFieldEditFence) before the read.
+        await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
         const existing = await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1', [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
         const row = (existing as any).rows[0]
+        // AOI-16: under enforcement, the drop of a link, lookup, rollup or formula field reads the mirror verdict
+        // (isAttendanceMirrorFieldEditRefused), before the cascade's first write.
+        if (ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES.has(mapFieldType(String(row.type)))) {
+          await assertAttendanceMirrorFieldEditAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, { kind: 'drop', fieldId })
+        }
         // U3-L2: the field-delete cascade is the shared dropFieldCascade (also used by the un-create execute).
         await dropFieldCascade(query, {
           sheetId, fieldId,
@@ -16349,6 +16720,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof TombstoneCaptureCapExceededError) {
         return res.status(422).json({ ok: false, error: { code: 'TOMBSTONE_CAPTURE_CAP_EXCEEDED', message: err.message } })
       }
+      if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
       // W0-1 L4cov / D-H1: fence-then-block-checked forward field-delete → a durable recovery block or a

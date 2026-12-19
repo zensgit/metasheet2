@@ -16,6 +16,11 @@
  *
  *   B1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *
+ * FIELD CREATE. POST /fields (a generated id, a caller-chosen new id, a caller-chosen id the sheet's config history
+ * names) is compared the same way with tests/fixtures/attendance-mirror-fence-off-aoi16-field-create.json, captured
+ * with `AOI16_CAPTURE_CREATE_BASELINE=<path>` on the commit that adds those cases, whose src that route is unchanged
+ * in (B1c).
+ *
  * Mock query, no database.
  */
 import { createHash } from 'node:crypto'
@@ -27,6 +32,8 @@ import type { Request } from 'express'
 import request from 'supertest'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { ATTENDANCE_MIRROR_REGISTRY_SQL } from '../../src/multitable/attendance-mirror-access'
+import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const rbacState = vi.hoisted(() => ({ admin: {} as Record<string, boolean>, perms: {} as Record<string, string[]> }))
@@ -68,6 +75,8 @@ vi.mock('../../src/integration/db/connection-pool', async (importOriginal) => {
 const SWITCH = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1'
 const CAPTURE_TARGET = process.env.AOI16_CAPTURE_BASELINE
 const BASELINE_PATH = join(__dirname, '..', 'fixtures', 'attendance-mirror-fence-off-aoi16.json')
+const CREATE_CAPTURE_TARGET = process.env.AOI16_CAPTURE_CREATE_BASELINE
+const CREATE_BASELINE_PATH = join(__dirname, '..', 'fixtures', 'attendance-mirror-fence-off-aoi16-field-create.json')
 const REGISTRY_TABLE = 'plugin_multitable_object_registry'
 const MIRROR_PLUGIN = 'plugin-attendance'
 const PREVIEW_SECRET = 'aoi16-identity-preview-secret-0123456789abcdef'
@@ -87,6 +96,16 @@ const FOREIGN_FIELD = 'fld_aoi16_foreign_target'
 const FOREIGN_RECORD = 'rec_aoi16_foreign'
 const RECORD = 'rec_aoi16_identity'
 const CHART = 'chart_aoi16_identity'
+/** The two statements the fix adds under enforcement besides the fence's own registry read (collapsed text). */
+const FIELDS_SQL = 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC'
+const FIELD_REVISIONS_SQL = "SELECT id, entity_id, action, before FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'field' ORDER BY created_at ASC, id ASC"
+const FIELD_ID_HISTORY_SQL = "SELECT 1 FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'field' AND entity_id = $2 LIMIT 1"
+/** The sheet's canonical write fence (canonical-sheet-fence.ts), taken by the field edits under enforcement. */
+const FENCE_SQL = 'SELECT pg_advisory_xact_lock(hashtext($1))'
+const isSheetFence = (s: { sql: string; params: unknown[] }) => s.sql === FENCE_SQL
+  && (['plain', 'derived', 'mirror', 'broken'] as const).some((foreign) => s.params[0] === canonicalSheetFenceKey(`sht_aoi16_source_${foreign}`))
+/** A second well-formed mirror, of the organization ORG's own attendance project. */
+const OWN_MIRROR = 'sheet_' + createHash('sha1').update(`${ORG}:attendance:attendance_report_records`).digest('hex').slice(0, 24)
 
 type Foreign = 'plain' | 'derived' | 'mirror' | 'broken'
 const FOREIGN_SHEET: Record<Foreign, string> = { plain: PLAIN, derived: DERIVED, mirror: MIRROR, broken: BROKEN }
@@ -121,6 +140,8 @@ type World = {
   records: Array<{ id: string; sheet_id: string; version: number; data: Record<string, unknown> }>
   registry: Array<{ sheet_id: string; project_id: string; object_id: string; plugin_name: string }>
   revisions: RevisionRow[]
+  /** Revision ids the sheet's field history read does not return. */
+  historyOmits?: string[]
 }
 
 /** The source sheet's fields: a link to the foreign sheet, a lookup of its field, a formula over the lookup, a relation
@@ -209,8 +230,17 @@ function answer(sql: string, params: unknown[]): unknown[] {
     return []
   }
   if (sql.startsWith('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES')) {
-    world.fields.push({ id: String(p0), sheet_id: String(params[1]), name: String(params[2]), type: String(params[3]), property: JSON.parse(String(params[4])), order: Number(params[5]) })
-    return []
+    const field = { id: String(p0), sheet_id: String(params[1]), name: String(params[2]), type: String(params[3]), property: JSON.parse(String(params[4])), order: Number(params[5]) }
+    world.fields.push(field)
+    return sql.includes(' RETURNING ') ? [{ id: field.id, name: field.name, type: field.type, property: JSON.parse(JSON.stringify(field.property)), order: field.order }] : []
+  }
+  if (sql === 'SELECT COALESCE(MAX("order"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1') {
+    const orders = world.fields.filter((f) => f.sheet_id === p0).map((f) => f.order)
+    return [{ max_order: orders.length > 0 ? Math.max(...orders) : -1 }]
+  }
+  if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE id = $1') {
+    return world.fields.filter((f) => f.id === p0)
+      .map((f) => ({ id: f.id, name: f.name, type: f.type, property: JSON.parse(JSON.stringify(f.property)), order: f.order }))
   }
   if (sql === 'SELECT 1 FROM meta_fields WHERE id = $1' || sql === 'SELECT 1 FROM meta_fields WHERE id = $1 FOR UPDATE') {
     return world.fields.filter((f) => f.id === p0).map(() => ({ '?column?': 1 }))
@@ -242,6 +272,14 @@ function answer(sql: string, params: unknown[]): unknown[] {
   }
   if (sql === 'SELECT id FROM meta_records WHERE sheet_id = $1 ORDER BY id ASC') {
     return world.records.filter((r) => r.sheet_id === p0).map((r) => ({ id: r.id })).sort((a, b) => a.id.localeCompare(b.id))
+  }
+  if (sql === FIELD_REVISIONS_SQL) {
+    return world.revisions.filter((r) => r.sheet_id === p0 && r.entity_type === 'field' && !(world.historyOmits ?? []).includes(r.id))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+      .map((r) => ({ id: r.id, entity_id: r.entity_id, action: r.action, before: JSON.parse(JSON.stringify(r.before)) }))
+  }
+  if (sql === FIELD_ID_HISTORY_SQL) {
+    return world.revisions.some((r) => r.sheet_id === p0 && r.entity_type === 'field' && r.entity_id === params[1]) ? [{ '?column?': 1 }] : []
   }
   if (sql.startsWith('SELECT id, sheet_id, entity_type, entity_id, action, before, after, changed_keys FROM meta_config_revisions WHERE id = $1 AND sheet_id = $2')) {
     return world.revisions.filter((r) => r.id === p0 && r.sheet_id === params[1])
@@ -275,7 +313,8 @@ function canonical(value: unknown): unknown {
   return value
 }
 
-type Session = { user: UserKey; org: string | undefined }
+/** `naming`: the organization a request names in its headers, query and body (never a claim). */
+type Session = { user: UserKey; org: string | undefined; naming?: string }
 const SESSIONS: Record<string, Session> = {
   'admin:no-org': { user: 'admin', org: undefined },
   'admin:org': { user: 'admin', org: ORG },
@@ -302,21 +341,45 @@ function appFor(session: Session) {
   return app
 }
 
-async function http(session: Session, method: 'get' | 'post' | 'patch' | 'delete', path: string, body?: unknown) {
+async function http(session: Session, method: 'get' | 'post' | 'patch' | 'delete', path: string, body?: unknown, headers: Record<string, string> = {}) {
   pinned.setApp(appFor(session))
   const agent = request(pinned.url())
-  const call = method === 'get' ? agent.get(path) : method === 'post' ? agent.post(path) : method === 'patch' ? agent.patch(path) : agent.delete(path)
+  const call = (method === 'get' ? agent.get(path) : method === 'post' ? agent.post(path) : method === 'patch' ? agent.patch(path) : agent.delete(path))
+    .set(headers)
   const res = body === undefined ? await call : await call.send(body as object)
   return { status: res.status, contentType: String(res.headers['content-type'] ?? ''), body: res.text }
 }
 
-const sessionReq = (session: Session) => ({
+const sessionReq = (session: Session, naming?: string) => ({
   user: { id: USERS[session.user].id, roles: USERS[session.user].admin ? ['admin'] : [], perms: [...USERS[session.user].perms] },
   ...(session.org !== undefined ? { authenticatedTenantId: session.org } : {}),
-  headers: {}, query: {}, body: {}, params: {}, get: () => undefined,
+  headers: naming ? { 'x-tenant-id': naming, 'x-org-id': naming } : {},
+  query: naming ? { tenantId: naming, orgId: naming } : {},
+  body: naming ? { tenantId: naming, orgId: naming } : {},
+  params: {},
+  get: (name: string) => (naming && /^x-(tenant|org)-id$/i.test(name) ? naming : undefined),
 }) as unknown as Request
 
-type Case = { key: string; foreign: Foreign; run: () => Promise<unknown> }
+/** Sessions of the mirror legs: another organization, no claim, the owning organization (also padded), and a
+ *  session without the claim whose headers, query and body name the owning organization. */
+const namingQuery = (session: Session) => (session.naming ? `?tenantId=${session.naming}&orgId=${session.naming}` : '')
+const namingBody = (session: Session) => (session.naming ? { tenantId: session.naming, orgId: session.naming } : {})
+const namingHeaders = (session: Session): Record<string, string> =>
+  (session.naming ? { 'X-Tenant-Id': session.naming, 'X-Org-Id': session.naming } : {})
+const MIRROR_SESSIONS: Record<string, Session> = {
+  'admin:org': { user: 'admin', org: ORG },
+  'reader:org': { user: 'reader', org: ORG },
+  'admin:no-org': { user: 'admin', org: undefined },
+  'admin:no-org-naming-owner': { user: 'admin', org: undefined, naming: OWNER_ORG },
+  'admin:owner': { user: 'admin', org: OWNER_ORG },
+  'reader:owner': { user: 'reader', org: OWNER_ORG },
+  'admin:owner-padded': { user: 'admin', org: `  ${OWNER_ORG} ` },
+}
+
+/** What the case does, for the statements the fix may add under enforcement (B2, B3). */
+type CaseKind = 'chart' | 'sample' | 'rename' | 'edit' | 'drop' | 'undelete' | 'create'
+/** `world`: the world the case runs in, when it is not `worldOf(foreign)`. */
+type Case = { key: string; foreign: Foreign; kind: CaseKind; run: () => Promise<unknown>; world?: () => World }
 type Observation = { result: unknown; statements: Array<{ sql: string; params: unknown[]; tx: boolean }> }
 
 const GROUP_BY = ['title', 'formula', 'lookup', 'rel', 'chained', 'plain', 'rollup'] as const
@@ -340,22 +403,27 @@ const revision = (over: Partial<RevisionRow>): RevisionRow => ({
 })
 
 function buildCases(): Case[] {
+  return (['plain', 'derived'] as const).flatMap((foreign) => casesFor(foreign, SESSIONS, SESSIONS['admin:no-org']))
+}
+
+/** Every case of one world: the chart and sample cases for each of `sessions`, the field edits for `admin`. */
+function casesFor(foreign: Foreign, sessions: Record<string, Session>, admin: Session): Case[] {
   const cases: Case[] = []
-  for (const foreign of ['plain', 'derived'] as const) {
+  {
     const sheetId = sourceOf(foreign)
-    for (const [tag, session] of Object.entries(SESSIONS)) {
+    for (const [tag, session] of Object.entries(sessions)) {
       for (const groupBy of GROUP_BY) {
         cases.push({
-          key: `chart-preview:${groupBy}:${tag}:${foreign}`, foreign,
-          run: () => http(session, 'post', `/api/multitable/sheets/${sheetId}/charts/preview-data`, chartBody(groupBy)),
+          key: `chart-preview:${groupBy}:${tag}:${foreign}`, foreign, kind: 'chart',
+          run: () => http(session, 'post', `/api/multitable/sheets/${sheetId}/charts/preview-data${namingQuery(session)}`, { ...chartBody(groupBy), ...namingBody(session) }, namingHeaders(session)),
         })
         cases.push({
-          key: `chart-saved:${groupBy}:${tag}:${foreign}`, foreign,
+          key: `chart-saved:${groupBy}:${tag}:${foreign}`, foreign, kind: 'chart',
           run: async () => {
             const service = dashboard.getDashboardService()
             const spy = vi.spyOn(service, 'getChart').mockResolvedValue(savedChart(foreign, groupBy) as never)
             try {
-              return await http(session, 'get', `/api/multitable/sheets/${sheetId}/charts/${CHART}/data`)
+              return await http(session, 'get', `/api/multitable/sheets/${sheetId}/charts/${CHART}/data${namingQuery(session)}`, undefined, namingHeaders(session))
             } finally {
               spy.mockRestore()
             }
@@ -363,8 +431,8 @@ function buildCases(): Case[] {
         })
       }
       cases.push({
-        key: `sample:${tag}:${foreign}`, foreign,
-        run: () => sample.loadReadableAutomationSampleRecord(sessionReq(session), (async (sql: string, params?: unknown[]) => {
+        key: `sample:${tag}:${foreign}`, foreign, kind: 'sample',
+        run: () => sample.loadReadableAutomationSampleRecord(sessionReq(session, session.naming), (async (sql: string, params?: unknown[]) => {
           const text = sql.replace(/\s+/g, ' ').trim()
           recorder.statements.push({ sql: text, params: JSON.parse(JSON.stringify(params ?? [])) as unknown[], tx: false })
           const rows = recorder.answer(text, params ?? [])
@@ -372,7 +440,6 @@ function buildCases(): Case[] {
         }) as never, sheetId, RECORD),
       })
     }
-    const admin = SESSIONS['admin:no-org']
     const patches: Array<[string, string, Record<string, unknown>]> = [
       ['rename-title', F.title, { name: 'Renamed title' }],
       ['rename-formula', F.formula, { name: 'Renamed formula' }],
@@ -386,13 +453,16 @@ function buildCases(): Case[] {
       ['lookup-repoint', F.lookup, { property: { linkFieldId: F.link2, targetFieldId: `${FOREIGN_FIELD}_${OTHER_PLAIN.slice(-6)}`, foreignSheetId: OTHER_PLAIN } }],
     ]
     for (const [form, fieldId, body] of patches) {
-      cases.push({ key: `field-patch:${form}:${foreign}`, foreign, run: () => http(admin, 'patch', `/api/multitable/fields/${fieldId}`, body) })
+      cases.push({
+        key: `field-patch:${form}:${foreign}`, foreign, kind: form.startsWith('rename-') ? 'rename' : 'edit',
+        run: () => http(admin, 'patch', `/api/multitable/fields/${fieldId}`, body),
+      })
     }
     for (const field of ['lookup', 'rollup', 'link', 'formula', 'rel', 'chained'] as const) {
-      cases.push({ key: `field-delete:${field}:${foreign}`, foreign, run: () => http(admin, 'delete', `/api/multitable/fields/${F[field]}`) })
+      cases.push({ key: `field-delete:${field}:${foreign}`, foreign, kind: 'drop', run: () => http(admin, 'delete', `/api/multitable/fields/${F[field]}`) })
     }
     cases.push({
-      key: `field-uncreate:lookup:${foreign}`, foreign,
+      key: `field-uncreate:lookup:${foreign}`, foreign, kind: 'drop',
       run: () => {
         world.revisions.push(revision({
           id: 'rev_aoi16_create_lookup', sheet_id: sheetId, entity_id: F.lookup, action: 'create',
@@ -403,7 +473,7 @@ function buildCases(): Case[] {
     })
     // The formula over the lookup was deleted earlier, then the lookup: the undelete recreates the formula.
     cases.push({
-      key: `field-undelete:formula:${foreign}`, foreign,
+      key: `field-undelete:formula:${foreign}`, foreign, kind: 'undelete',
       run: () => {
         const formula = sourceFields(foreign)[3]
         const lookup = sourceFields(foreign)[2]
@@ -425,8 +495,33 @@ function buildCases(): Case[] {
 
 const CASES = buildCases()
 
+/** POST /fields on the source sheet: a generated id, a caller-chosen new id, and the formula's id, which the sheet's
+ *  config history names (its delete revision). */
+function createCasesFor(foreign: Foreign, admin: Session): Case[] {
+  const sheetId = sourceOf(foreign)
+  const post = (body: Record<string, unknown>) => http(admin, 'post', '/api/multitable/fields', { sheetId, type: 'string', ...body })
+  return [
+    { key: `field-create:generated-id:${foreign}`, foreign, kind: 'create', run: () => post({ name: 'Created text' }) },
+    { key: `field-create:new-id:${foreign}`, foreign, kind: 'create', run: () => post({ id: 'fld_aoi16_created', name: 'Created text' }) },
+    {
+      key: `field-create:dropped-id:${foreign}`, foreign, kind: 'create',
+      run: () => {
+        const formula = sourceFields(foreign)[3]
+        world.fields = world.fields.filter((f) => f.id !== formula.id)
+        world.revisions.push(revision({
+          id: 'rev_aoi16_delete_formula_create', sheet_id: sheetId, entity_id: formula.id, action: 'delete',
+          before: { name: formula.name, type: formula.type, property: formula.property, order: formula.order }, changed_keys: ['name', 'type', 'property', 'order'],
+        }))
+        return post({ id: formula.id, name: 'Formula again' })
+      },
+    },
+  ]
+}
+
+const CREATE_CASES = (['plain', 'derived'] as const).flatMap((foreign) => createCasesFor(foreign, SESSIONS['admin:no-org']))
+
 async function observe(testCase: Case): Promise<Observation> {
-  world = worldOf(testCase.foreign)
+  world = testCase.world ? testCase.world() : worldOf(testCase.foreign)
   recorder.statements = []
   recorder.answer = answer
   try {
@@ -449,6 +544,8 @@ function setSwitch(value: string | undefined): void {
 
 const captured: Record<string, Observation> = {}
 let baseline: Record<string, Observation> = {}
+const capturedCreate: Record<string, Observation> = {}
+let createBaseline: Record<string, Observation> = {}
 
 beforeAll(async () => {
   for (const user of Object.values(USERS)) {
@@ -462,6 +559,7 @@ beforeAll(async () => {
   dashboard = await import('../../src/routes/dashboard')
   sample = await import('../../src/routes/automation-test-run-sample')
   if (!CAPTURE_TARGET) baseline = JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) as Record<string, Observation>
+  if (!CREATE_CAPTURE_TARGET) createBaseline = JSON.parse(readFileSync(CREATE_BASELINE_PATH, 'utf8')) as Record<string, Observation>
 }, 180_000)
 
 afterEach(() => {
@@ -471,6 +569,7 @@ afterEach(() => {
 afterAll(() => {
   for (const key of ENV_KEYS) setEnv(key, priorEnv[key])
   if (CAPTURE_TARGET) writeFileSync(CAPTURE_TARGET, `${JSON.stringify(canonical(captured), null, 2)}\n`, 'utf8')
+  if (CREATE_CAPTURE_TARGET) writeFileSync(CREATE_CAPTURE_TARGET, `${JSON.stringify(canonical(capturedCreate), null, 2)}\n`, 'utf8')
 })
 
 const isMirrorRegistryRead = (statement: { sql: string; params: unknown[] }) =>
@@ -498,5 +597,483 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
       const observed = await observe(testCase)
       expect(JSON.stringify(observed), testCase.key).toBe(JSON.stringify(baseline[testCase.key]))
     }
+  }, 240_000)
+
+  it.runIf(Boolean(CREATE_CAPTURE_TARGET))('capture: records every field create case with the switch unset', async () => {
+    setSwitch(undefined)
+    for (const testCase of CREATE_CASES) capturedCreate[testCase.key] = await observe(testCase)
+    expect(Object.keys(capturedCreate)).toHaveLength(CREATE_CASES.length)
+  }, 180_000)
+
+  it.skipIf(Boolean(CREATE_CAPTURE_TARGET))('the field create capture holds exactly the create cases this file runs, none of them a registry read', () => {
+    expect(Object.keys(createBaseline).sort()).toEqual(CREATE_CASES.map((testCase) => testCase.key).sort())
+    for (const entry of Object.values(createBaseline)) expect(entry.statements.filter(isMirrorRegistryRead)).toEqual([])
+  })
+
+  it.skipIf(Boolean(CREATE_CAPTURE_TARGET)).each(OFF_SPELLINGS)('B1c switch %s: every field create result and statement equals the capture', async (_name, value) => {
+    for (const testCase of CREATE_CASES) {
+      setSwitch(value)
+      const observed = await observe(testCase)
+      expect(JSON.stringify(observed), testCase.key).toBe(JSON.stringify(createBaseline[testCase.key]))
+    }
+  }, 240_000)
+
+  /**
+   * The statements of `observed` that are not the capture's, in order, when the capture's statements are a
+   * subsequence of `observed` (null otherwise).
+   */
+  function addedStatements(captured: Observation, observed: Observation): Array<{ sql: string; params: unknown[] }> | null {
+    const added: Array<{ sql: string; params: unknown[] }> = []
+    let next = 0
+    for (const statement of observed.statements) {
+      if (next < captured.statements.length && JSON.stringify(statement) === JSON.stringify(captured.statements[next])) next += 1
+      else added.push({ sql: statement.sql, params: statement.params })
+    }
+    return next === captured.statements.length ? added : null
+  }
+  /** What the fix may add under enforcement for a case of the plain or the derived-unregistered world. */
+  function expectedAdded(testCase: Case): Array<{ sql: string; params: unknown[] }> {
+    const sheetId = sourceOf(testCase.foreign)
+    const fields = { sql: FIELDS_SQL, params: [sheetId] }
+    const fence = { sql: FENCE_SQL, params: [canonicalSheetFenceKey(sheetId)] }
+    const own = testCase.kind === 'sample' ? [fields]
+      : testCase.kind === 'edit' || testCase.kind === 'drop' ? [fence, fields]
+        : testCase.kind === 'undelete' ? [fence, fields, { sql: FIELD_REVISIONS_SQL, params: [sheetId] }]
+          : []
+    const registry = testCase.foreign === 'derived' && testCase.kind !== 'rename'
+      ? [{ sql: ATTENDANCE_MIRROR_REGISTRY_SQL, params: [[DERIVED], MIRROR_PLUGIN] }]
+      : []
+    return [...own, ...registry]
+  }
+  const sortedJson = (list: unknown[]) => list.map((item) => JSON.stringify(item)).sort()
+
+  it.skipIf(Boolean(CREATE_CAPTURE_TARGET))('B2c switch on: a create with a generated id or a new caller-chosen id equals the capture, the chosen id adding the sheet fence and one config history read; the id the history names is refused 403 FORBIDDEN with no write', async () => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const testCase of CREATE_CASES) {
+      setSwitch('true')
+      const observed = await observe(testCase)
+      const sheetId = sourceOf(testCase.foreign)
+      const chosen = !testCase.key.startsWith('field-create:generated-id:')
+      const extra = chosen
+        ? [{ sql: FENCE_SQL, params: [canonicalSheetFenceKey(sheetId)] }, { sql: FIELD_ID_HISTORY_SQL, params: [sheetId, testCase.key.startsWith('field-create:new-id:') ? 'fld_aoi16_created' : F.formula] }]
+        : []
+      if (testCase.key.startsWith('field-create:dropped-id:')) {
+        const result = observed.result as { status: number; body: string }
+        seen[testCase.key] = {
+          status: result.status, body: result.body,
+          writes: observed.statements.some((s) => /^(UPDATE|INSERT INTO|DELETE FROM) meta_/.test(s.sql)),
+          extra: sortedJson(observed.statements.filter((s) => isSheetFence(s) || s.sql === FIELD_ID_HISTORY_SQL).map(({ sql, params }) => ({ sql, params }))),
+        }
+        expected[testCase.key] = {
+          status: 403, body: JSON.stringify({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } }), writes: false, extra: sortedJson(extra),
+        }
+        continue
+      }
+      const added = addedStatements(createBaseline[testCase.key], observed)
+      seen[testCase.key] = { result: JSON.stringify(observed.result), added: added && sortedJson(added) }
+      expected[testCase.key] = { result: JSON.stringify(createBaseline[testCase.key].result), added: sortedJson(extra) }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it.skipIf(Boolean(CAPTURE_TARGET))('B2 switch on, plain foreign sheets: every result equals the capture; the statements are the capture\'s plus at most the sheet fence and the field list (and for an undelete the field revisions) of the sheet', async () => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const testCase of CASES.filter((c) => c.foreign === 'plain')) {
+      setSwitch('true')
+      const observed = await observe(testCase)
+      const added = addedStatements(baseline[testCase.key], observed)
+      seen[testCase.key] = { result: JSON.stringify(observed.result), added: added && sortedJson(added) }
+      expected[testCase.key] = { result: JSON.stringify(baseline[testCase.key].result), added: sortedJson(expectedAdded(testCase)) }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it.skipIf(Boolean(CAPTURE_TARGET))('B3 switch on, a derived-shape foreign sheet nobody registered: every result equals the capture; exactly one registry read more than B2 (none for a rename)', async () => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const testCase of CASES.filter((c) => c.foreign === 'derived')) {
+      setSwitch('true')
+      const observed = await observe(testCase)
+      const added = addedStatements(baseline[testCase.key], observed)
+      seen[testCase.key] = { result: JSON.stringify(observed.result), added: added && sortedJson(added) }
+      expected[testCase.key] = { result: JSON.stringify(baseline[testCase.key].result), added: sortedJson(expectedAdded(testCase)) }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+})
+
+/** The field values of the source sheet that come from the foreign sheet, as the fixture stores them. */
+const DERIVED_FIELDS = ['formula', 'lookup', 'rel', 'chained', 'rollup'] as const
+const STORED_DERIVED = ['stored formula value', 'stored lookup value', 'stored relation value', 'stored chained value', 'stored rollup value']
+const OWNER_TAGS = new Set(['admin:owner', 'reader:owner', 'admin:owner-padded'])
+const REFUSAL = JSON.stringify({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
+const WRITE = /^(UPDATE|INSERT INTO|DELETE FROM) meta_/
+
+/** Field edits beyond the captured ones: a lookup re-saved unchanged, and an undelete of the formula while its lookup is live. */
+function extraEditCases(foreign: Foreign, admin: Session): Case[] {
+  const sheetId = sourceOf(foreign)
+  return [
+    {
+      key: `field-patch:lookup-resave:${foreign}`, foreign, kind: 'edit',
+      run: () => http(admin, 'patch', `/api/multitable/fields/${F.lookup}`, { property: sourceFields(foreign)[2].property }),
+    },
+    {
+      key: `field-patch:formula-expression:${foreign}`, foreign, kind: 'edit',
+      run: () => http(admin, 'patch', `/api/multitable/fields/${F.formula}`, { property: { expression: `={${F.title}}` } }),
+    },
+    {
+      key: `field-undelete:formula-input-live:${foreign}`, foreign, kind: 'undelete',
+      run: () => {
+        const formula = sourceFields(foreign)[3]
+        world.fields = world.fields.filter((f) => f.id !== formula.id)
+        world.revisions.push(revision({
+          id: 'rev_aoi16_delete_formula_only', sheet_id: sheetId, entity_id: formula.id, action: 'delete',
+          before: { name: formula.name, type: formula.type, property: formula.property, order: formula.order }, changed_keys: ['name', 'type', 'property', 'order'],
+        }))
+        return configRestore(admin, sheetId, 'rev_aoi16_delete_formula_only', 'undelete')
+      },
+    },
+  ]
+}
+
+/** Undeletes read against the sheet's field history, and field creates. */
+function historyEditCases(foreign: Foreign, admin: Session): Case[] {
+  const sheetId = sourceOf(foreign)
+  const fields = sourceFields(foreign)
+  const [, link, lookup, formula, , , , rollup] = fields
+  const def = (field: FieldRow, property: Record<string, unknown> = field.property) => ({ name: field.name, type: field.type, property, order: field.order })
+  const keys = ['name', 'type', 'property', 'order']
+  /** A lookup and a rollup that resolve their foreign sheet through the link only. */
+  const viaLink = { lookup: { linkFieldId: F.link, targetFieldId: FOREIGN_FIELD }, rollup: { linkFieldId: F.link, targetFieldId: FOREIGN_FIELD, aggregation: 'count' } }
+  const undelete = (key: string, prepare: () => void, revisionId: string): Case => ({
+    key: `${key}:${foreign}`, foreign, kind: 'undelete',
+    run: () => {
+      prepare()
+      return configRestore(admin, sheetId, revisionId, 'undelete')
+    },
+  })
+  return [
+    // The formula was deleted, then its lookup; then a text field is created as shown.
+    undelete('field-undelete:formula-input-id-taken', () => {
+      world.fields = world.fields.filter((f) => f.id !== formula.id && f.id !== lookup.id)
+      world.fields.push({ ...lookup, name: 'Text again', type: 'string', property: {} })
+      world.revisions.push(
+        revision({ id: 'rev_aoi16_h_delete_formula', sheet_id: sheetId, entity_id: formula.id, action: 'delete', created_at: '2026-12-01T00:00:01.000Z', before: def(formula), changed_keys: keys }),
+        revision({ id: 'rev_aoi16_h_delete_lookup', sheet_id: sheetId, entity_id: lookup.id, action: 'delete', created_at: '2026-12-01T00:00:02.000Z', before: def(lookup), changed_keys: keys }),
+        revision({ id: 'rev_aoi16_h_create_text', sheet_id: sheetId, entity_id: lookup.id, action: 'create', created_at: '2026-12-01T00:00:03.000Z', after: { name: 'Text again', type: 'string', property: {}, order: lookup.order }, changed_keys: keys }),
+      )
+    }, 'rev_aoi16_h_delete_formula'),
+    // The formula was deleted, then its lookup was retyped to text.
+    undelete('field-undelete:formula-input-retyped-after', () => {
+      world.fields = world.fields.filter((f) => f.id !== formula.id)
+        .map((f) => (f.id === lookup.id ? { ...f, type: 'string', property: {} } : f))
+      world.revisions.push(
+        revision({ id: 'rev_aoi16_h_retype_formula', sheet_id: sheetId, entity_id: formula.id, action: 'delete', created_at: '2026-12-01T00:00:01.000Z', before: def(formula), changed_keys: keys }),
+        revision({ id: 'rev_aoi16_h_retype_lookup', sheet_id: sheetId, entity_id: lookup.id, action: 'update', created_at: '2026-12-01T00:00:02.000Z', before: { type: lookup.type, property: lookup.property }, after: { type: 'string', property: {} }, changed_keys: ['type', 'property'] }),
+      )
+    }, 'rev_aoi16_h_retype_formula'),
+    // The formula was deleted with its lookup live; the field history read does not return the delete revision.
+    undelete('field-undelete:delete-revision-not-in-history', () => {
+      world.fields = world.fields.filter((f) => f.id !== formula.id)
+      world.revisions.push(
+        revision({ id: 'rev_aoi16_h_unlisted_formula', sheet_id: sheetId, entity_id: formula.id, action: 'delete', created_at: '2026-12-01T00:00:01.000Z', before: def(formula), changed_keys: keys }),
+      )
+      world.historyOmits = ['rev_aoi16_h_unlisted_formula']
+    }, 'rev_aoi16_h_unlisted_formula'),
+    // The lookup was deleted first, then the formula over it.
+    undelete('field-undelete:formula-input-gone-first', () => {
+      world.fields = world.fields.filter((f) => f.id !== formula.id && f.id !== lookup.id)
+      world.revisions.push(
+        revision({ id: 'rev_aoi16_h_first_lookup', sheet_id: sheetId, entity_id: lookup.id, action: 'delete', created_at: '2026-12-01T00:00:01.000Z', before: def(lookup), changed_keys: keys }),
+        revision({ id: 'rev_aoi16_h_then_formula', sheet_id: sheetId, entity_id: formula.id, action: 'delete', created_at: '2026-12-01T00:00:02.000Z', before: def(formula), changed_keys: keys }),
+      )
+    }, 'rev_aoi16_h_then_formula'),
+    // A lookup over the link only, deleted, then the link.
+    undelete('field-undelete:lookup-link-gone', () => {
+      world.fields = world.fields.filter((f) => f.id !== lookup.id && f.id !== link.id)
+      world.revisions.push(
+        revision({ id: 'rev_aoi16_h_delete_lookup_l', sheet_id: sheetId, entity_id: lookup.id, action: 'delete', created_at: '2026-12-01T00:00:01.000Z', before: def(lookup, viaLink.lookup), changed_keys: keys }),
+        revision({ id: 'rev_aoi16_h_delete_link', sheet_id: sheetId, entity_id: link.id, action: 'delete', created_at: '2026-12-01T00:00:02.000Z', before: def(link), changed_keys: keys }),
+      )
+    }, 'rev_aoi16_h_delete_lookup_l'),
+    // A rollup, deleted, then the link.
+    undelete('field-undelete:rollup-link-gone', () => {
+      world.fields = world.fields.filter((f) => f.id !== rollup.id && f.id !== link.id)
+      world.revisions.push(
+        revision({ id: 'rev_aoi16_h_delete_rollup', sheet_id: sheetId, entity_id: rollup.id, action: 'delete', created_at: '2026-12-01T00:00:01.000Z', before: def(rollup, viaLink.rollup), changed_keys: keys }),
+        revision({ id: 'rev_aoi16_h_delete_link_r', sheet_id: sheetId, entity_id: link.id, action: 'delete', created_at: '2026-12-01T00:00:02.000Z', before: def(link), changed_keys: keys }),
+      )
+    }, 'rev_aoi16_h_delete_rollup'),
+    // Control: the same lookup deleted while its link stays.
+    undelete('field-undelete:lookup-link-live', () => {
+      world.fields = world.fields.filter((f) => f.id !== lookup.id)
+      world.revisions.push(
+        revision({ id: 'rev_aoi16_h_delete_lookup_only', sheet_id: sheetId, entity_id: lookup.id, action: 'delete', created_at: '2026-12-01T00:00:01.000Z', before: def(lookup, viaLink.lookup), changed_keys: keys }),
+      )
+    }, 'rev_aoi16_h_delete_lookup_only'),
+    ...createCasesFor(foreign, admin).filter((c) => !c.key.startsWith('field-create:generated-id:')),
+  ]
+}
+
+/** Status and body of an HTTP result (the execute leg of a config restore), with its writes, and whether the sheet's
+ *  fence came before the transaction's first field list or config history read (or alone, when it read none). */
+function editOutcome(observation: Observation) {
+  const result = observation.result as { status?: number; body?: string; execute?: { status: number; body: string } }
+  const reply = result.execute ?? (result as { status: number; body: string })
+  const fenceAt = observation.statements.findIndex((s) => s.tx && isSheetFence(s))
+  const readAt = observation.statements.findIndex((s) => s.tx && (s.sql === FIELDS_SQL || s.sql === FIELD_ID_HISTORY_SQL))
+  return {
+    status: reply.status, refusal: reply.body === REFUSAL, writes: observation.statements.some((s) => WRITE.test(s.sql)),
+    fenceFirst: fenceAt >= 0 && (readAt < 0 || fenceAt < readAt),
+  }
+}
+
+describe('AOI-16 mirror fence — under enforcement, chart data, the test-run sample and field edits read the mirror verdict', () => {
+  const chartRows = (observation: Observation) => {
+    const body = JSON.parse(String((observation.result as { body: string }).body)) as { dataPoints?: Array<{ label: string }>; metadata?: { restricted?: boolean } }
+    return { restricted: body.metadata?.restricted === true, labels: (body.dataPoints ?? []).map((point) => point.label).sort() }
+  }
+  const storedIn = (text: string) => STORED_DERIVED.filter((value) => text.includes(value))
+
+  it.each(['mirror', 'broken'] as const)('C1 %s: a chart over a field that reads the foreign sheet answers like a chart over a hidden field, unless the session is the mirror\'s own organization', async (foreign) => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const testCase of casesFor(foreign, MIRROR_SESSIONS, MIRROR_SESSIONS['admin:org']).filter((c) => c.kind === 'chart')) {
+      setSwitch('true')
+      const observed = await observe(testCase)
+      const parts = testCase.key.split(':')
+      const groupBy = parts[1]
+      const tag = parts.slice(2, -1).join(':')
+      const derived = (DERIVED_FIELDS as readonly string[]).includes(groupBy)
+      const kept = !derived || (foreign === 'mirror' && OWNER_TAGS.has(tag))
+      seen[testCase.key] = { ...chartRows(observed), stored: storedIn(String((observed.result as { body: string }).body)) }
+      const label = groupBy === 'title' ? 'synthetic title' : groupBy === 'plain' ? 'stored plain value'
+        : STORED_DERIVED[(DERIVED_FIELDS as readonly string[]).indexOf(groupBy)]
+      expected[testCase.key] = kept
+        ? { restricted: false, labels: [label], stored: derived ? [label] : [] }
+        : { restricted: true, labels: [], stored: [] }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it.each(['mirror', 'broken'] as const)('C2 %s: the test-run sample leaves out the fields that read the foreign sheet, unless the session is the mirror\'s own organization', async (foreign) => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    const all = Object.values(F).sort()
+    for (const testCase of casesFor(foreign, MIRROR_SESSIONS, MIRROR_SESSIONS['admin:org']).filter((c) => c.kind === 'sample')) {
+      setSwitch('true')
+      const observed = await observe(testCase)
+      const tag = testCase.key.slice('sample:'.length, -(foreign.length + 1))
+      const result = observed.result as { ok: boolean; sampleRecord?: { data: Record<string, unknown> } }
+      seen[testCase.key] = { ok: result.ok, keys: Object.keys(result.sampleRecord?.data ?? {}).sort() }
+      const kept = foreign === 'mirror' && OWNER_TAGS.has(tag)
+      expected[testCase.key] = { ok: true, keys: kept ? all : all.filter((id) => !DERIVED_FIELDS.some((name) => F[name] === id)) }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  /** The outcome of every edit form for one world and one editor, and what is expected of it under enforcement. */
+  async function editOutcomes(foreign: 'mirror' | 'broken', admin: Session) {
+    const refused = new Set([
+      'field-patch:formula-to-text', 'field-patch:lookup-to-text', 'field-patch:rel-to-text', 'field-patch:rel-expression',
+      'field-patch:rollup-to-text', 'field-patch:link-to-text', 'field-patch:link-repoint', 'field-patch:lookup-repoint',
+      'field-delete:lookup', 'field-delete:link', 'field-delete:rel', 'field-uncreate:lookup', 'field-undelete:formula',
+      'field-patch:formula-expression', 'field-undelete:formula-input-id-taken', 'field-undelete:lookup-link-gone',
+      'field-undelete:rollup-link-gone', 'field-create:dropped-id', 'field-undelete:formula-input-gone-first',
+      'field-undelete:formula-input-retyped-after', 'field-undelete:delete-revision-not-in-history',
+    ])
+    const unfenced = new Set(['field-patch:rename-title', 'field-patch:rename-formula'])
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    const cases = [...casesFor(foreign, {}, admin), ...extraEditCases(foreign, admin), ...historyEditCases(foreign, admin)]
+    for (const testCase of cases) {
+      setSwitch('true')
+      const outcome = editOutcome(await observe(testCase))
+      const form = testCase.key.slice(0, -(foreign.length + 1))
+      seen[form] = outcome
+      // The re-save names the foreign sheet as the lookup's target, which the lookup validation reads through the sheet
+      // gates: only the mirror's own organization passes them (the refusal is that validation's own, not this one's).
+      const ownsMirror = foreign === 'mirror' && admin.org === OWNER_ORG
+      const passed = form.startsWith('field-create:') ? 201 : 200
+      const outcomeOf = form === 'field-patch:lookup-resave' && !ownsMirror ? { status: 403, refusal: false, writes: false }
+        : refused.has(form) ? { status: 403, refusal: true, writes: false } : { status: passed, refusal: false, writes: true }
+      expected[form] = { ...outcomeOf, fenceFirst: !unfenced.has(form) }
+    }
+    return { seen, expected }
+  }
+
+  it.each([
+    ['mirror', 'another organization', 'admin:org'],
+    ['mirror', 'no claim', 'admin:no-org'],
+    ['mirror', 'the owning organization', 'admin:owner'],
+    ['broken', 'the organization the row names', 'admin:owner'],
+  ] as const)('C3 %s, %s: an edit after which a field no longer reads the foreign sheet is refused 403 FORBIDDEN with no write; the others go through', async (foreign, _who, tag) => {
+    const { seen, expected } = await editOutcomes(foreign, MIRROR_SESSIONS[tag])
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it('C4 switch off, the same worlds: every one of those charts, samples and edits goes through as before', async () => {
+    const seen: Record<string, unknown> = {}
+    for (const foreign of ['mirror', 'broken'] as const) {
+      const admin = MIRROR_SESSIONS['admin:org']
+      for (const testCase of [...casesFor(foreign, MIRROR_SESSIONS, admin), ...extraEditCases(foreign, admin), ...historyEditCases(foreign, admin)]) {
+        setSwitch(undefined)
+        const observed = await observe(testCase)
+        if (testCase.kind === 'chart') seen[testCase.key] = chartRows(observed).restricted
+        else if (testCase.kind === 'sample') seen[testCase.key] = Object.keys((observed.result as { sampleRecord?: { data: object } }).sampleRecord?.data ?? {}).length
+        else seen[testCase.key] = editOutcome(observed).status
+        expect(observed.statements.filter(isMirrorRegistryRead), testCase.key).toEqual([])
+        expect(observed.statements.filter((s) => isSheetFence(s) || s.sql === FIELD_ID_HISTORY_SQL || s.sql === FIELD_REVISIONS_SQL), testCase.key).toEqual([])
+      }
+    }
+    const values = Object.entries(seen)
+    expect(values.filter(([key, v]) => key.startsWith('chart-') && v !== false)).toEqual([])
+    expect(values.filter(([key, v]) => key.startsWith('sample:') && v !== Object.keys(F).length)).toEqual([])
+    expect(values.filter(([key, v]) => key.startsWith('field-create:') && v !== 201)).toEqual([])
+    expect(values.filter(([key, v]) => key.startsWith('field-') && !key.startsWith('field-create:') && v !== 200)).toEqual([])
+  }, 240_000)
+})
+
+/** Fields of the two-mirror world: a link to OWN_MIRROR and a lookup of it, both on the source sheet of the mirror world. */
+const OWN = { link: 'fld_aoi16_own_link', lookup: 'fld_aoi16_own_lookup', target: 'fld_aoi16_own_target', record: 'rec_aoi16_own' } as const
+
+/** The mirror world, with a second mirror (ORG's own) read by a lookup, and the formula over both lookups: the lookup of
+ *  ORG's mirror first. */
+function twoMirrorWorld(): World {
+  const w = worldOf('mirror')
+  const sheetId = sourceOf('mirror')
+  w.fields.push(
+    { id: OWN.link, sheet_id: sheetId, name: 'Own link', type: 'link', property: { foreignSheetId: OWN_MIRROR }, order: 9 },
+    { id: OWN.lookup, sheet_id: sheetId, name: 'Own lookup', type: 'lookup', property: { linkFieldId: OWN.link, targetFieldId: OWN.target, foreignSheetId: OWN_MIRROR }, order: 10 },
+    { id: OWN.target, sheet_id: OWN_MIRROR, name: 'Target', type: 'string', property: {}, order: 0 },
+  )
+  const formula = w.fields.find((f) => f.id === F.formula) as FieldRow
+  formula.property = { expression: `=CONCATENATE({${OWN.lookup}}, {${F.lookup}})` }
+  Object.assign(w.records[0].data, { [OWN.link]: [OWN.record], [OWN.lookup]: 'stored own lookup value' })
+  w.records.push({ id: OWN.record, sheet_id: OWN_MIRROR, version: 1, data: { [OWN.target]: 'synthetic own value' } })
+  w.registry.push({ sheet_id: OWN_MIRROR, project_id: `${ORG}:attendance`, object_id: 'attendance_report_records', plugin_name: MIRROR_PLUGIN })
+  return w
+}
+
+/** The mirror world with the lookup hidden from every caller (its property says hidden); the formula over it is not. */
+function hiddenInputWorld(): World {
+  const w = worldOf('mirror')
+  const lookup = w.fields.find((f) => f.id === F.lookup) as FieldRow
+  lookup.property = { ...lookup.property, hidden: true }
+  return w
+}
+
+/** The world of `foreign` with a key on the row that is not a field of the sheet. */
+const EXTRA_KEY = 'fld_aoi16_extra'
+function extraKeyWorld(foreign: Foreign): World {
+  const w = worldOf(foreign)
+  w.records[0].data[EXTRA_KEY] = 'extra value'
+  return w
+}
+
+const sampleQuery = (async (sql: string, params?: unknown[]) => {
+  const text = sql.replace(/\s+/g, ' ').trim()
+  recorder.statements.push({ sql: text, params: JSON.parse(JSON.stringify(params ?? [])) as unknown[], tx: false })
+  const rows = recorder.answer(text, params ?? [])
+  return { rows, rowCount: rows.length }
+}) as never
+
+describe('AOI-16 mirror fence — under enforcement, chart data and the test-run sample in further worlds', () => {
+  const previewCase = (foreign: Foreign, session: Session, dataSource: Record<string, unknown>, world?: () => World): Case => ({
+    key: 'preview', foreign, kind: 'chart', world,
+    run: () => http(session, 'post', `/api/multitable/sheets/${sourceOf(foreign)}/charts/preview-data`, { type: 'bar', dataSource }),
+  })
+  const sampleCase = (foreign: Foreign, session: Session, world?: () => World): Case => ({
+    key: 'sample', foreign, kind: 'sample', world,
+    run: () => sample.loadReadableAutomationSampleRecord(sessionReq(session), sampleQuery, sourceOf(foreign), RECORD),
+  })
+  const restrictedOf = (observation: Observation) => {
+    const body = JSON.parse(String((observation.result as { body: string }).body)) as { metadata?: { restricted?: boolean }; dataPoints?: Array<{ label: string }> }
+    return { restricted: body.metadata?.restricted === true, labels: (body.dataPoints ?? []).map((p) => p.label).sort() }
+  }
+  const sampleKeys = (observation: Observation) =>
+    Object.keys((observation.result as { sampleRecord?: { data: Record<string, unknown> } }).sampleRecord?.data ?? {}).sort()
+
+  it.each(['mirror', 'broken'] as const)('C1a %s: a chart whose aggregation field reads the foreign sheet answers like a chart over a hidden field, unless the session is the mirror\'s own organization', async (foreign) => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    const aggregations = {
+      'sum over the rollup': { function: 'sum', fieldId: F.rollup },
+      'count over the formula': { function: 'count', fieldId: F.formula },
+      'count over the chained formula': { function: 'count', fieldId: F.chained },
+      'count over the plain formula': { function: 'count', fieldId: F.plain },
+    }
+    for (const tag of ['admin:org', 'reader:org', 'admin:no-org', 'admin:owner', 'reader:owner'] as const) {
+      for (const [name, aggregation] of Object.entries(aggregations)) {
+        setSwitch('true')
+        const observed = await observe(previewCase(foreign, MIRROR_SESSIONS[tag], { groupByFieldId: F.title, aggregation }))
+        seen[`${tag} ${name}`] = restrictedOf(observed).restricted
+        expected[`${tag} ${name}`] = name !== 'count over the plain formula' && !(foreign === 'mirror' && OWNER_TAGS.has(tag))
+      }
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it.each(['plain', 'mirror'] as const)('C2a %s: under enforcement the test-run sample holds only fields of the sheet; switch off, it answers as before', async (foreign) => {
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    for (const tag of ['admin:org', 'admin:owner'] as const) {
+      setSwitch('true')
+      seen[`${tag} on`] = sampleKeys(await observe(sampleCase(foreign, MIRROR_SESSIONS[tag], () => extraKeyWorld(foreign))))
+      const kept = foreign === 'plain' || OWNER_TAGS.has(tag)
+      expected[`${tag} on`] = Object.values(F).filter((id) => kept || !DERIVED_FIELDS.some((name) => F[name] === id)).sort()
+      setSwitch(undefined)
+      seen[`${tag} off`] = sampleKeys(await observe(sampleCase(foreign, MIRROR_SESSIONS[tag], () => extraKeyWorld(foreign))))
+      expected[`${tag} off`] = [...Object.values(F), EXTRA_KEY].sort()
+    }
+    expect(seen).toEqual(expected)
+  }, 240_000)
+
+  it('C5 two mirrors, the readable one first: a formula over both is withheld when either mirror is not readable; dropping either lookup is refused', async () => {
+    const seen: Record<string, unknown> = {}
+    const groupBy = { formula: F.formula, 'own lookup': OWN.lookup, lookup: F.lookup }
+    for (const tag of ['admin:org', 'admin:owner'] as const) {
+      for (const [name, fieldId] of Object.entries(groupBy)) {
+        setSwitch('true')
+        seen[`chart ${tag} ${name}`] = restrictedOf(await observe(previewCase('mirror', MIRROR_SESSIONS[tag], { groupByFieldId: fieldId, aggregation: { function: 'count' } }, twoMirrorWorld)))
+      }
+      setSwitch('true')
+      seen[`sample ${tag}`] = sampleKeys(await observe(sampleCase('mirror', MIRROR_SESSIONS[tag], twoMirrorWorld)))
+    }
+    for (const fieldId of [F.lookup, OWN.lookup]) {
+      setSwitch('true')
+      const observed = await observe({ key: 'drop', foreign: 'mirror', kind: 'drop', world: twoMirrorWorld, run: () => http(MIRROR_SESSIONS['admin:org'], 'delete', `/api/multitable/fields/${fieldId}`) })
+      seen[`drop ${fieldId === F.lookup ? 'lookup' : 'own lookup'}`] = editOutcome(observed)
+    }
+    const all = [...Object.values(F), OWN.link, OWN.lookup]
+    const withheldFor = { 'admin:org': [F.formula, F.lookup, F.rel, F.chained, F.rollup], 'admin:owner': [F.formula, OWN.lookup] }
+    const refusedDrop = { status: 403, refusal: true, writes: false, fenceFirst: true }
+    expect(seen).toEqual({
+      'chart admin:org formula': { restricted: true, labels: [] },
+      'chart admin:org own lookup': { restricted: false, labels: ['stored own lookup value'] },
+      'chart admin:org lookup': { restricted: true, labels: [] },
+      'sample admin:org': all.filter((id) => !withheldFor['admin:org'].includes(id)).sort(),
+      'chart admin:owner formula': { restricted: true, labels: [] },
+      'chart admin:owner own lookup': { restricted: true, labels: [] },
+      'chart admin:owner lookup': { restricted: false, labels: ['stored lookup value'] },
+      'sample admin:owner': all.filter((id) => !withheldFor['admin:owner'].includes(id)).sort(),
+      'drop lookup': refusedDrop,
+      'drop own lookup': refusedDrop,
+    })
+  }, 240_000)
+
+  it('C6 an input the caller cannot see: a visible formula over a hidden lookup of the mirror is withheld from another organization; the owning organization charts it', async () => {
+    const seen: Record<string, unknown> = {}
+    for (const tag of ['admin:org', 'reader:org', 'admin:owner'] as const) {
+      setSwitch('true')
+      seen[tag] = restrictedOf(await observe(previewCase('mirror', MIRROR_SESSIONS[tag], { groupByFieldId: F.formula, aggregation: { function: 'count' } }, hiddenInputWorld)))
+    }
+    expect(seen).toEqual({
+      'admin:org': { restricted: true, labels: [] },
+      'reader:org': { restricted: true, labels: [] },
+      'admin:owner': { restricted: false, labels: ['stored formula value'] },
+    })
   }, 240_000)
 })
