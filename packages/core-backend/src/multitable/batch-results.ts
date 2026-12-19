@@ -1,25 +1,28 @@
 import type { BatchQuery } from './batch-push'
+import { postIsComplete, missingPostRows } from './batch-posts'
 
 export interface BatchResultField { id: string; type: string; required: boolean }
-export interface BatchHandlerResults { definitionId: string; byNode: Record<string, BatchResultField[]> }
+export interface BatchPost { nodeKey: string; userId: string; label: string; fields: BatchResultField[] }
+export interface BatchHandlerResults { definitionId: string; byNode: Record<string, BatchResultField[]>; posts?: BatchPost[] }
+export function postFor(snapshot: BatchResultSnapshot, nodeKey: string, userId: string) {
+  return snapshot.handler_results?.posts?.find(post => post.nodeKey === nodeKey && post.userId === userId)
+}
 export interface BatchResultSnapshot { result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
 export function effectiveBatchResultFields(snapshot: BatchResultSnapshot, nodeKey: string): BatchResultField[] {
   return snapshot.handler_results && Object.prototype.hasOwnProperty.call(snapshot.handler_results.byNode, nodeKey)
     ? snapshot.handler_results.byNode[nodeKey] : snapshot.result_fields
 }
 export function allBatchResultFields(snapshot: BatchResultSnapshot): BatchResultField[] {
-  return [...snapshot.result_fields, ...Object.values(snapshot.handler_results?.byNode ?? {}).flat()]
+  return [...snapshot.result_fields, ...Object.values(snapshot.handler_results?.byNode ?? {}).flat(), ...(snapshot.handler_results?.posts ?? []).flatMap(post => post.fields)]
 }
 
 /** Result receipts are per entry round, so a new handler cannot inherit an earlier auto-handled seat. */
 export async function batchResultManualNodes(query: BatchQuery, instanceId: string, nodeKeys: string[]): Promise<string[]> {
   const group = (await query('SELECT result_fields,handler_results FROM multitable_batch_push_groups WHERE instance_id=$1', [instanceId])).rows[0] as BatchResultSnapshot | undefined
-  return group ? nodeKeys.filter(key => effectiveBatchResultFields(group, key).length > 0) : nodeKeys
+  return group ? nodeKeys.filter(key => group.handler_results?.posts?.some(post => post.nodeKey === key) || effectiveBatchResultFields(group, key).length > 0) : nodeKeys
 }
 export const BATCH_RESULT_TYPES = new Set(['string', 'longText', 'number', 'boolean', 'date', 'dateTime', 'select', 'multiSelect'])
-export function emptyBatchResult(value: unknown): boolean {
-  return value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && value.length === 0)
-}
+export { emptyBatchResult } from './batch-posts'
 
 export function validBatchResultValue(type: string, value: unknown): boolean {
   if (value == null) return true
@@ -35,6 +38,10 @@ export async function batchResultsComplete(query: BatchQuery, instanceId: string
     (BatchResultSnapshot & { id: string; records: Array<{ id: string }> }) | undefined
   if (!group) return false
   const independent = independentActorId !== undefined
+  if (group.handler_results?.posts?.some(post => post.nodeKey === nodeKey)) {
+    const post = independentActorId && postFor(group, nodeKey, independentActorId)
+    return !!post && epoch !== null && await postIsComplete(query, instanceId, group.id, group.records, post, epoch)
+  }
   if (!independent && !effectiveBatchResultFields(group, nodeKey).length) return true
   if (epoch === null || (independent && !independentActorId)) return false
   // In independent mode a receipt is required even for an explicit skip or a check with no columns.
@@ -53,9 +60,9 @@ type PersonalReceipt = ResultReceipt & { operation_id: string }
 type CompletedReceipt = ResultReceipt & { node_key: string; entry_epoch: number; actor_id: string }
 
 /** Reapply today's column mask and types to the frozen bindings. Never echo the raw receipt. */
-function visibleRows(group: ResultGroup, nodeKey: string, fields: VisibleField[], receipts: ResultReceipt[]) {
+function visibleRows(group: ResultGroup, nodeKey: string, fields: VisibleField[], receipts: ResultReceipt[], actorId: string) {
   const readable = new Map(fields.map(field => [field.id, field.type]))
-  const allowed = new Set(effectiveBatchResultFields(group, nodeKey).filter(field => readable.get(field.id) === field.type).map(field => field.id))
+  const allowed = new Set((postFor(group, nodeKey, actorId)?.fields ?? effectiveBatchResultFields(group, nodeKey)).filter(field => readable.get(field.id) === field.type).map(field => field.id))
   const latest = new Map(receipts.map(receipt => [receipt.record_id, receipt]))
   return group.records.flatMap(({ id }) => {
     const receipt = latest.get(id)
@@ -70,12 +77,14 @@ export async function personalBatchResults(query: BatchQuery, group: ResultGroup
     FROM multitable_batch_results WHERE group_id=$1 AND node_key=$2 AND entry_epoch=$3 AND actor_id=$4
     AND request->'independent'='true'::jsonb ORDER BY record_id,saved_at DESC,operation_id DESC`,
   [group.id, nodeKey, epoch, actorId])).rows as PersonalReceipt[]
-  const rows = visibleRows(group, nodeKey, fields, receipts)
+  const rows = visibleRows(group, nodeKey, fields, receipts, actorId)
   const operations = new Map(receipts.map(receipt => [receipt.record_id, receipt.operation_id]))
   const saved = rows.filter(row => !row.skip)
+  const post = postFor(group, nodeKey, actorId)
   return {
     independent: true as const,
     savedRecordIds: saved.map(row => row.id),
+    ...(post ? { postLabel: post.label, missingRecordIds: missingPostRows(post, group.records, saved) } : {}),
     skippedRecordIds: rows.filter(row => row.skip).map(row => row.id),
     personalResults: Object.fromEntries(saved.map(row => [row.id, row.data])),
     personalOperationIds: Object.fromEntries(rows.map(row => [row.id, operations.get(row.id)!])),
@@ -109,7 +118,7 @@ export async function completedBatchResults(query: BatchQuery, instanceId: strin
   }
   return [...seats.values()].map(seat => {
     const { node_key: nodeKey, entry_epoch: entryEpoch, actor_id: actorId } = seat[0]
-    const rows = visibleRows(group, nodeKey, fields, seat)
+    const rows = visibleRows(group, nodeKey, fields, seat, actorId)
     return { nodeKey, ...(names.get(nodeKey) ? { nodeName: names.get(nodeKey) } : {}), entryEpoch, actorId, rows }
   })
 }

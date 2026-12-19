@@ -218,6 +218,7 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('routes/univer-meta.ts :: POST /sheets/:sheetId/restore :: fenceWriterEntry', '27', 'sheet restore.'),
   NONWRITER('routes/univer-meta.ts :: PATCH /sheets/:sheetId :: fenceWriterEntry', '27', 'sheet rename / update.'),
   VIA(NONWRITER('routes/univer-meta.ts :: POST /sheets :: fenceWriterEntry', '27 / 20', 'sheet create; with seed=true it calls createSeededSheet in the same transaction, which writes records of the sheet created in that transaction, keyed only by field ids minted in it (ADR row 20).'), ['createSeededSheet']),
+  VIA(NONWRITER('routes/univer-meta.ts :: POST /sheets :: acquireCanonicalSheetFence', '27 / 20', 'new-sheet creation holds the canonical fence in the same transaction before it inserts the sheet or seeds its records.'), ['createSeededSheet']),
   NONWRITER('routes/univer-meta.ts :: POST /records/:recordId/lock :: fenceWriterEntry', '27', 'record lock / unlock: writes only the locked* columns.', 2),
   NONWRITER('routes/univer-meta.ts :: POST /templates/:templateId/install :: runInstall', 'new (26-like)', 'template install: provisioning only (base / sheets / fields / views); template-library.ts has no meta_records statement.'),
   NONWRITER('routes/univer-meta.ts :: install :: runInstall', 'new (26-like)', 'the dedupe-replay leg of the same template install.'),

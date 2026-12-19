@@ -31,14 +31,6 @@ export const APPROVAL_CI_COVERAGE_ALLOWLIST: readonly ApprovalCiCoverageAllowlis
     date: '2026-08-19',
   },
   {
-    file: 'apps/web/tests/approvalMobileDetailActions.spec.ts',
-    why:
-      'Genuinely RED on main today (3/11 tests fail + 2 unhandled render errors) — already ' +
-      'documented in run-required-web-tests.sh\'s own "19 pre-existing red files" note. Same ' +
-      'green-on-arrival rationale as approvalStaticPicker above.',
-    date: '2026-08-19',
-  },
-  {
     file: 'apps/web/tests/approval-ui-workspace.spec.ts',
     why:
       'Genuinely RED on main today (1/4 tests fail: source-text assertion "presents template ' +
