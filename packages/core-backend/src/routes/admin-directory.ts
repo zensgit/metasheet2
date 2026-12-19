@@ -501,6 +501,10 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
   function owned(req: Request, res: Response, kind: DirectoryOwnedResource, ids: string | readonly string[], notFound: DirectoryNotFound): Promise<boolean> {
     return ownedByActingOrg(req, res, kind, ids, (sql, params) => query(sql, params), notFound, options)
   }
+  // An id taken from the body is read the way the service below reads it (`normalizeText`: String(value ?? '').trim()),
+  // so the organization checked is the organization the service then works in — a one-element array, a number or any
+  // other shape cannot name one integration to the check and another to the service (round 6 recheck A2B-5a/5b).
+  const serviceIdOf = (value: unknown): string => (typeof value === 'string' ? value.trim() : String(value ?? '').trim())
 
   // The work-notification routes may name no integration and then use "the preferred one". Strict mode: a named one must
   // be the acting organization's, and none named means the acting organization's preferred one (404 when it has none).
@@ -509,7 +513,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const acting = requireDirectoryActingOrg(req, res, options)
     if (!acting) return null
     if (!acting.strict) return { id: named }
-    const id = typeof named === 'string' ? named.trim() : ''
+    const id = serviceIdOf(named)
     if (id) return await owned(req, res, 'integration', id, INTEGRATION_NOT_FOUND) ? { id } : null
     if (!preferWhenNone) return { id: named }
     const preferred = await actingOrgPreferredDingTalkIntegration(acting.orgId, (sql, params) => query(sql, params))
@@ -1123,10 +1127,10 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     // Testing the stored credentials of a named integration reads them: strict mode only the acting organization's.
-    const testedIntegrationId = (req.body as Record<string, unknown> | undefined)?.integrationId
-    if (typeof testedIntegrationId === 'string' && testedIntegrationId.trim()
-      && !await owned(req, res, 'integration', testedIntegrationId.trim(), INTEGRATION_NOT_FOUND)) return
-    if (!requireDirectoryActingOrg(req, res, options)) return
+    const acting = requireDirectoryActingOrg(req, res, options)
+    if (!acting) return
+    const testedIntegrationId = acting.strict ? serviceIdOf((req.body as Record<string, unknown> | undefined)?.integrationId) : ''
+    if (testedIntegrationId && !await owned(req, res, 'integration', testedIntegrationId, INTEGRATION_NOT_FOUND)) return
 
     try {
       const result = await testDirectoryIntegration(req.body as Record<string, unknown> as never)

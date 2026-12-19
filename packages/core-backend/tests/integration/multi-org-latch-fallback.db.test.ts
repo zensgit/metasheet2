@@ -3,12 +3,14 @@
  * servers: organization B has business data, the multi-organization latch falls, the switch is off
  * (MULTI_ORG_ENABLED is not 'true'), and reads of B's data from a session of organization A — by id and by list — are
  * answered 503, not 200 or 404.
- * - two replicas: one already running when the latch falls — a process of its own (tests/integration/fixtures/
- *   multi-org-replica.ts) that fences within the poll interval, stops and exits 75 so its supervisor restarts it fenced,
- *   and never answers B's data again — and one started after the latch in this process, fenced from its first request;
+ * - two replicas, both started before the latch, each a process of its own (tests/integration/fixtures/
+ *   multi-org-replica.ts): each fences within the poll interval, stops and exits 75 so its supervisor restarts it, and
+ *   never answers B's data again; the replica restarted after the latch (in this process) is fenced from its first
+ *   request;
  * - two identities: a platform administrator of A (who reads B's users and B's directory before the latch) and an
- *   ordinary member of A (who reads their own sessions before the latch); after it, both get 503 on every business path,
- *   before any authorization, while sign-in, health and the platform organization endpoints still answer.
+ *   ordinary member of A (who reads B's approval template, visible to every reader today) — by list and by id; after the
+ *   latch both get 503 on every business path, before any authorization, while sign-in, health and the platform
+ *   organization endpoints still answer.
  * It latches the database for good, so it runs in a scratch database of its own, migrated with the production
  * `db:migrate`; the servers are imported after DATABASE_URL points there.
  */
@@ -72,6 +74,7 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
   const password = 'Fallback!2345'
   const people = { adminA: `fb_admin_${uid()}`, memberA: `fb_member_${uid()}`, userB: `fb_user_b_${uid()}` }
   let integrationB = ''
+  let templateB = ''
 
   beforeAll(async () => {
     assertSafeScratchDatabaseName(scratchName)
@@ -109,6 +112,18 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     await db.query(`INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, union_id, external_key, name, email, is_active, raw)
       SELECT id, 'dingtalk', corp_id, 'b-ext', 'b-union', 'b-ext', 'B-Secret-Person', 'b-secret@fallback.test', true, '{}'::jsonb
         FROM directory_integrations WHERE id = $1`, [integrationB])
+    // B's business data an ordinary member of A can read today: an approval template visible to all (B published it).
+    templateB = String((await db.query(`INSERT INTO approval_templates (key, name, status, visibility_scope)
+      VALUES ($1, 'B-Secret-Template', 'published', '{"type": "all", "ids": []}'::jsonb) RETURNING id`, [`b-secret-${uid()}`])).rows[0].id)
+    const formSchema = { fields: [{ id: 'amount', type: 'number', label: 'Amount', required: true, props: { min: 0 } }] }
+    const approvalGraph = {
+      nodes: [{ key: 'start', type: 'start', name: 'Start', config: {} }, { key: 'end', type: 'end', name: 'End', config: {} }],
+      edges: [{ key: 'edge-start-end', source: 'start', target: 'end' }],
+    }
+    const versionB = String((await db.query(`INSERT INTO approval_template_versions (template_id, version, status, form_schema, approval_graph)
+      VALUES ($1, 1, 'draft', $2, $3) RETURNING id`, [templateB, JSON.stringify(formSchema), JSON.stringify(approvalGraph)])).rows[0].id)
+    await db.query('UPDATE approval_templates SET latest_version_id = $2 WHERE id = $1', [templateB, versionB])
+    await db.query(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [people.memberA])
   }, 300_000)
 
   afterAll(async () => {
@@ -136,42 +151,57 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
       ['by id', `/api/admin/directory/integrations/${integrationB}/accounts`],
       ['list', '/api/auth/users'],
     ],
+    // B's approval template is visible to every reader of approvals today (no organization predicate before MO-S3).
     member: [
-      ['list', '/api/auth/sessions'],
-      ['by id', `/api/admin/users/${people.userB}/access`],
+      ['list', '/api/approval-templates'],
+      ['by id', `/api/approval-templates/${templateB}`],
     ],
   })
+  /** The B data each read returns before the latch (the directory list is `default`'s in compatibility mode: no B row). */
+  const leaks: Record<'admin' | 'member', Array<string | null>> = {
+    admin: [people.userB, people.userB, null, 'B-Secret-Person', people.userB],
+    member: ['B-Secret-Template', 'B-Secret-Template'],
+  }
 
-  it('a replica running when the latch falls stops serving B\'s data and exits 75; one started after it is fenced, for both identities', async () => {
-    if (!await canListen()) throw new Error('cannot listen on 127.0.0.1')
+  function startReplica(label: string): { child: ChildProcess; port: Promise<number>; exit: () => number | null | undefined } {
     let exitCode: number | null | undefined
     const child: ChildProcess = spawn(path.join(backendDir, 'node_modules/.bin/tsx'), [path.join(__dirname, 'fixtures/multi-org-replica.ts')], {
       cwd: backendDir, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'],
     })
     children.push(child)
     child.on('exit', code => { exitCode = code })
-    const running = await new Promise<number>((resolve, reject) => {
+    const port = new Promise<number>((resolve, reject) => {
       let out = ''
-      const timer = setTimeout(() => reject(new Error(`the replica did not start: ${out.slice(-2000)}`)), 120_000)
+      const timer = setTimeout(() => reject(new Error(`replica ${label} did not start: ${out.slice(-2000)}`)), 150_000)
       child.stdout!.on('data', chunk => {
         out += chunk
         const match = /REPLICA_PORT (\d+)/.exec(out)
         if (match) { clearTimeout(timer); resolve(Number(match[1])) }
       })
       child.stderr!.on('data', chunk => { out += chunk })
-      child.on('exit', code => { clearTimeout(timer); reject(new Error(`the replica exited with ${code}: ${out.slice(-2000)}`)) })
+      child.on('exit', code => { clearTimeout(timer); reject(new Error(`replica ${label} exited with ${code}: ${out.slice(-2000)}`)) })
     })
+    return { child, port, exit: () => exitCode }
+  }
 
-    // Before the latch (control): the administrator of A reads B's users and B's directory; the member reads their sessions.
-    const adminToken = await signIn(running, people.adminA)
-    const memberToken = await signIn(running, people.memberA)
-    for (const [kind, route] of reads().admin) {
-      const reply = await call(running, 'GET', route, adminToken)
-      expect({ kind, route, status: 'status' in reply ? reply.status : 'refused' }).toEqual({ kind, route, status: 200 })
+  it('two replicas running when the latch falls stop serving B\'s data and exit 75; the restarted replica is fenced, for both identities', async () => {
+    if (!await canListen()) throw new Error('cannot listen on 127.0.0.1')
+    // Both replicas start before the latch, each in a process of its own.
+    const replicas = [startReplica('one'), startReplica('two')]
+    const ports = await Promise.all(replicas.map(replica => replica.port))
+
+    // Before the latch (control), on each replica: the administrator of A reads B's users and B's directory, and the
+    // member of A reads B's approval template — by list and by id.
+    const tokens = await Promise.all(ports.map(async port => ({ admin: await signIn(port, people.adminA), member: await signIn(port, people.memberA) })))
+    for (const [n, port] of ports.entries()) {
+      for (const who of ['admin', 'member'] as const) {
+        for (const [i, [kind, route]] of reads()[who].entries()) {
+          const reply = await call(port, 'GET', route, tokens[n][who])
+          expect({ replica: n, who, kind, route, status: 'status' in reply ? reply.status : 'refused' }).toEqual({ replica: n, who, kind, route, status: 200 })
+          if (leaks[who][i]) expect((reply as { body: string }).body, `${who} ${route}`).toContain(leaks[who][i])
+        }
+      }
     }
-    expect((await call(running, 'GET', `/api/admin/users/${people.userB}/access`, adminToken) as { body: string }).body).toContain(people.userB)
-    expect((await call(running, 'GET', `/api/admin/directory/integrations/${integrationB}/accounts`, adminToken) as { body: string }).body).toContain('B-Secret-Person')
-    expect((await call(running, 'GET', '/api/auth/sessions', memberToken) as { status: number }).status).toBe(200)
 
     // The owner step that makes B live: isolation enforced over two organizations latches multi-organization data.
     await db.query(`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry'`)
@@ -179,39 +209,43 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     await db.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'isolation'`)
     expect((await db.query(`SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'`)).rows[0].mode).toBe('latched')
 
-    // The running replica: a read may still answer within the poll interval (the documented residual, ≤ pollMs); after
-    // that never 200 — 503 while it drains, then it stops and exits 75, and nothing answers at all.
+    // Both running replicas: a read may still answer within the poll interval (the documented residual, ≤ pollMs);
+    // after that never 200 — 503 while they drain, then each stops and exits 75, and nothing answers at all.
     const latchedAt = Date.now()
     const late200: string[] = []
-    for (let i = 0; i < 200 && exitCode === undefined; i++) {
-      for (const [, route] of reads().admin) {
-        const sentAt = Date.now()
-        const reply = await call(running, 'GET', route, adminToken)
-        if ('status' in reply && reply.status === 200 && sentAt - latchedAt > 400) late200.push(`${route} at +${sentAt - latchedAt}ms`)
+    for (let i = 0; i < 300 && replicas.some(replica => replica.exit() === undefined); i++) {
+      for (const [n, port] of ports.entries()) {
+        for (const who of ['admin', 'member'] as const) {
+          for (const [, route] of reads()[who]) {
+            const sentAt = Date.now()
+            const reply = await call(port, 'GET', route, tokens[n][who])
+            if ('status' in reply && reply.status === 200 && sentAt - latchedAt > 400) late200.push(`replica ${n} ${who} ${route} at +${sentAt - latchedAt}ms`)
+          }
+        }
       }
       await new Promise(resolve => setTimeout(resolve, 20))
     }
-    expect(exitCode).toBe(75)
+    expect(replicas.map(replica => replica.exit())).toEqual([75, 75])
     expect(late200, 'reads answered 200 past the poll interval').toEqual([])
-    for (const [, route] of reads().admin) expect(await call(running, 'GET', route, adminToken)).toEqual({ refused: true })
+    for (const port of ports) for (const [, route] of reads().admin) expect(await call(port, 'GET', route, tokens[0].admin)).toEqual({ refused: true })
 
-    // The replica started after the latch (what the supervisor restarts): fenced from its first request.
+    // The replica the supervisor restarts after the latch: fenced from its first request.
     const fenced = new MetaSheetServer({ port: 0, host: '127.0.0.1', manageProcessSignals: false, multiOrg: { pollMs: 60_000, exitOnLatch: () => undefined } })
     servers.push(fenced)
     await fenced.start()
     const adminAfter = await signIn(fenced, people.adminA)
     const memberAfter = await signIn(fenced, people.memberA)
     for (const [who, token] of [['admin', adminAfter], ['member', memberAfter]] as const) {
-      for (const [kind, route] of reads()[who]) {
+      for (const [i, [kind, route]] of reads()[who].entries()) {
         const reply = await call(fenced, 'GET', route, token)
         expect({ who, kind, route, status: 'status' in reply ? reply.status : 'refused' }).toEqual({ who, kind, route, status: 503 })
         expect((reply as { body: string }).body).toContain('MULTI_ORG_LATCHED')
-        expect((reply as { body: string }).body).not.toContain('B-Secret-Person')
+        if (leaks[who][i]) expect((reply as { body: string }).body).not.toContain(leaks[who][i])
       }
     }
     // What a fenced replica still answers: health, who am I, and the platform organization endpoints.
     expect((await call(fenced, 'GET', '/health') as { status: number }).status).not.toBe(503)
     expect((await call(fenced, 'GET', '/api/auth/me', adminAfter) as { status: number }).status).toBe(200)
     expect((await call(fenced, 'GET', '/api/admin/orgs', adminAfter) as { status: number }).status).not.toBe(503)
-  }, 180_000)
+  }, 300_000)
 })
