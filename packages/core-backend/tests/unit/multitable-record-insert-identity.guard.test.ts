@@ -36,6 +36,7 @@ type InsertEntry = Readonly<{
 /** Keyed by the stable id of the site (file, enclosing anchor, statement, occurrence), not by its line. */
 const INSERTS: Readonly<Record<string, InsertEntry>> = {
   c5a6c9a70a6889ee: { where: 'multitable/approval-record-projection-service.ts reconcile', idSource: 'projection' },
+  fcf3e7a1d1f4a55c: { where: 'services/elearning-assignment-results-snapshot.ts learner within the private assignment sheet', idSource: 'projection' },
   '3b7ca7ff58a478c3': { where: 'services/elearning-stats-multitable-projection.ts', idSource: 'projection' },
   a6f2f96caaf31bf1: { where: 'multitable/record-service.ts restore from the recycle bin', idSource: 'restored' },
   '225f220e16819907': { where: 'multitable/automation-executor.ts create_record', idSource: 'generated', madeWithin: 80 },
@@ -49,7 +50,7 @@ const INSERTS: Readonly<Record<string, InsertEntry>> = {
 }
 
 /** The only inserts under an id that is not new. */
-const NOT_NEW = ['3b7ca7ff58a478c3', 'a6f2f96caaf31bf1', 'c5a6c9a70a6889ee']
+const NOT_NEW = ['fcf3e7a1d1f4a55c', '3b7ca7ff58a478c3', 'a6f2f96caaf31bf1', 'c5a6c9a70a6889ee']
 
 const MAKES_AN_ID = /rec_\$\{randomUUID\(\)\}|buildId\('rec'\)/
 const isInsert = (site: Site): boolean => /\binsert\s+into\b/i.test(site.sql)
@@ -90,7 +91,7 @@ describe('every insert into the records table says where its id comes from', () 
     expect(insertIdentityProblems(sites, (file) => readSrcFile(SRC, file), INSERTS)).toEqual([])
   })
 
-  it('an id that is not new is inserted in three places and no other: the restore from the recycle bin and the two projections', () => {
+  it('an id that is not new is inserted only by the restore from the recycle bin and the three projections', () => {
     const notNew = Object.entries(INSERTS).filter(([, entry]) => entry.idSource !== 'generated').map(([siteId]) => siteId).sort()
     expect(notNew).toEqual([...NOT_NEW].sort())
   })

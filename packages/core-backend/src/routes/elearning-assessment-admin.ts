@@ -31,6 +31,7 @@ import {
   ELEARNING_ASSESSMENT_PAGE_SIZE_MAX,
   listElearningBankQuestions,
   listElearningQuestionBanks,
+  listElearningReusableExams,
 } from '../services/elearning-assessment-catalog-read'
 
 const UUID_RE =
@@ -79,6 +80,7 @@ export interface ElearningAssessmentAdminRouteDeps {
   viewerId(req: Request): string | null
   orgId(req: Request): string | null
   listElearningQuestionBanks?: typeof listElearningQuestionBanks
+  listElearningReusableExams?: typeof listElearningReusableExams
   listElearningBankQuestions?: typeof listElearningBankQuestions
   createElearningQuestionBank?: typeof createElearningQuestionBank
   createElearningBankQuestion?: typeof createElearningBankQuestion
@@ -154,10 +156,10 @@ function positiveQueryInt(
   return Number.isSafeInteger(parsed) && parsed <= max ? parsed : null
 }
 
-function paginationParams(req: Request): { page: number; pageSize: number } | null {
+function paginationParams(req: Request, allowSearch = false): { page: number; pageSize: number } | null {
   const query = req.query as Record<string, unknown>
   const keys = Object.keys(query)
-  if (keys.some((key) => !PAGE_QUERY_KEYS.has(key))) return null
+  if (keys.some((key) => !PAGE_QUERY_KEYS.has(key) && !(allowSearch && key === 'q'))) return null
   const page = positiveQueryInt(
     query.page,
     ELEARNING_ASSESSMENT_PAGE_DEFAULT,
@@ -505,6 +507,36 @@ export function createElearningAssessmentAdminRouter(
           status: value.status,
           itemCount: value.itemCount,
           totalPoints: value.totalPoints,
+        })
+      } catch (error) {
+        sendError(res, error)
+      }
+    }),
+  )
+
+  router.get(
+    '/api/elearning/assessment/exams',
+    ...authGate,
+    run(async (req, res) => {
+      const ctx = context(req, res)
+      if (!ctx) return
+      const paging = paginationParams(req, true)
+      const q = req.query.q
+      if (!paging || (q !== undefined && (typeof q !== 'string' || q.trim().length > 200))) {
+        res.status(400).json({ error: 'invalid_input' })
+        return
+      }
+      try {
+        const result = await (deps.listElearningReusableExams ?? listElearningReusableExams)(deps.db, {
+          orgId: ctx.orgId, ...paging, ...(typeof q === 'string' && q.trim() ? { q: q.trim() } : {}),
+        })
+        res.status(200).json({
+          items: result.items.map(({ examId, title, questionCount, totalScore }) => ({
+            examId, title, questionCount, totalScore,
+          })),
+          page: result.page,
+          pageSize: result.pageSize,
+          total: result.total,
         })
       } catch (error) {
         sendError(res, error)

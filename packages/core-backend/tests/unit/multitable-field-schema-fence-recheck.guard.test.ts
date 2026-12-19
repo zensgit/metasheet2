@@ -165,6 +165,7 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   EXEMPT('multitable/approval-record-projection-service.ts :: ApprovalRecordProjectionService.reconcile :: fenceWriterEntry', '19', 'approval projection: hard-coded values into a system_kind sheet; convert refuses 422 (system_managed_sheet / approval_projection_sheet).'),
   EXEMPT('routes/univer-meta.ts :: ensurePeopleSheetPreset :: fenceWriterEntry', '19', 'People preset: system_kind sheet, convert refuses 422.'),
   EXEMPT('services/elearning-stats-multitable-projection.ts :: projectElearningStatsToMultitable :: fenceWriterEntry', '19', 'learning-stats projection: system_kind sheet, convert refuses 422.'),
+  ENTRY_VIA(EXEMPT('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: saveResultSnapshot', 'new', 'Assignment roster projection: verifyObjects locks and validates the fixed system sheet schema after the fence before writeRows.'), ['saveResultSnapshot>writeRows']),
   EXEMPT('routes/univer-meta.ts :: run :: fenceWriterEntry', '20', 'createSeededSheet: every written key is a field id minted in the same transaction.'),
   EXEMPT('multitable/copy-sheet-service.ts :: install :: copyInsideTransaction', '34', 'copy-sheet: writes only the new sheet, created in the same transaction; source fields and records are read after fence(S) (增补 A).'),
   // Slice 3b — the conversion itself and its whole-column undo. They are the transactions the re-check exists to
@@ -191,6 +192,8 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('multitable/attachment-orphan-retention.ts :: claimOrphanAttachmentForPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('multitable/attachment-purge-claim.ts :: claimDirectAttachmentPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('routes/univer-meta.ts :: POST /sheets/:sheetId/trust-checkpoint-activate :: acquireCanonicalSheetFence', '24', 'writes checkpoint / baseline tables.'),
+  VIA(NONWRITER('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: lockResultSnapshotTarget', 'new', 'Locks the destination before reading the roster. The projection write is classified under saveResultSnapshot.'), ['saveResultSnapshot']),
+  NONWRITER('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: readAssignmentResultsAnalysis', 'new', 'Owner-only read of the assigned learners and stored projection under its fence.'),
   NONWRITER('routes/business-assistant-empty-table.ts :: POST /drafts/:id/commit :: commitEmptyTable', 'new',
     'createStructure fences a fresh sheet ID in the draft transaction before creating the sheet, fields and views. The table starts empty.'),
   NONWRITER('routes/business-assistant-follow-up.ts :: POST /business-assistant/follow-up-drafts/:id/commit :: commitFollowUp', 'new',
@@ -433,9 +436,10 @@ describe('field retype slice 3a — §3.11 fence-holder census (real tree)', () 
 
   it('C2-F1. writes made inside the BODY of the entry / seam a site calls, through a callee, are exactly the ledgered `entryWritesVia` — every verdict', () => {
     expect(entryWritesViaMismatches(REAL, FENCE_HOLDER_LEDGER)).toEqual([])
-    // anti-vacuity: the follow-through finds the one entry of the real tree that does write through a callee
+    // anti-vacuity: the follow-through finds both entries in the real tree that write through a callee
     expect(REAL.holders.filter((h) => h.entryWritesVia.length > 0).map((h) => h.key)).toEqual([
       'multitable/recovery-archive-restore-worker.ts :: executeChunk :: executeRecoveryArchiveAsyncRestoreChunk',
+      'routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: saveResultSnapshot',
     ])
   })
 

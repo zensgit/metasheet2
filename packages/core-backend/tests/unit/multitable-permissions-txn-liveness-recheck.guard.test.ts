@@ -172,6 +172,10 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'callers gate liveness on their own paths; it does not read `deleted_at`).',
   ],
   [
+    'services/elearning-assignment-results-snapshot.ts :: SELECT id, system_kind, deleted_at FROM meta_sheets WHERE base_id = $1 ORDER BY id FOR UPDATE',
+    'Private assignment snapshot refresh checks the sole sheet ID, system kind and deleted_at under lock before writing records. It never writes permissions.',
+  ],
+  [
     'services/elearning-stats-multitable-projection.ts :: SELECT id, base_id, system_kind FROM meta_sheets WHERE id = $1 FOR UPDATE',
     'e-learning statistics projection — a SYSTEM-owned read model that CREATES the sheet it then locks in '
     + 'the same transaction, and re-derives `base_id` + `system_kind` under the lock. It writes meta_fields '

@@ -15,6 +15,7 @@
  * REFUSE-ONLY: a "not offered" never grants or widens anything. A read that fails is thrown on, and
  * the caller treats what it cannot tell as "not offered".
  */
+import { isAssignmentResultsStorageId } from '../multitable/assignment-results-identity-protection'
 import { isElearningProjectionSheetIdCandidate } from '../multitable/elearning-projection-constants'
 import { isApprovalProjectionSheet } from '../multitable/field-retype-convert-preview'
 import { isSystemManagedSheet } from '../multitable/sheet-delete-guard'
@@ -22,7 +23,7 @@ import { isSystemManagedSheet } from '../multitable/sheet-delete-guard'
 export type YjsSheetOfferQuery = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
 
 export async function isRealtimeEditingOfferedOnSheet(query: YjsSheetOfferQuery, sheetId: string): Promise<boolean> {
-  if (isElearningProjectionSheetIdCandidate(sheetId)) return false
+  if (isAssignmentResultsStorageId(sheetId) || isElearningProjectionSheetIdCandidate(sheetId)) return false
   if (await isSystemManagedSheet(query as never, sheetId)) return false
   if (await isApprovalProjectionSheet(query as never, sheetId)) return false
   return true
@@ -30,6 +31,7 @@ export async function isRealtimeEditingOfferedOnSheet(query: YjsSheetOfferQuery,
 
 /** The same question for a record. A record that is not found is not offered. */
 export async function isRealtimeEditingOfferedForRecord(query: YjsSheetOfferQuery, recordId: string): Promise<boolean> {
+  if (isAssignmentResultsStorageId(recordId)) return false
   const found = await query('SELECT sheet_id FROM meta_records WHERE id = $1', [recordId])
   const sheetId = (found.rows[0] as { sheet_id?: unknown } | undefined)?.sheet_id
   if (typeof sheetId !== 'string' || sheetId.length === 0) return false
