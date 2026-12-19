@@ -225,10 +225,14 @@ const PRODUCTION_WRITE_DEPS: CapabilitiesWriteServiceDeps = Object.freeze({
   audit: (event) => auditLog(event),
 })
 
-/** Production router: bound to the production dependencies, accepts no arguments. */
-export function adminDirectoryCapabilitiesRouter(): Router {
+/**
+ * Production router: bound to the production dependencies. The production mount passes nothing; `options` reaches
+ * strict mode in tests only (MO-A2b; round 6 mutation testing: the mounted entry could not reach the strict comparison).
+ */
+export function adminDirectoryCapabilitiesRouter(options: MultiOrgModeOptions = {}): Router {
   return createAdminDirectoryCapabilitiesRouter({
     service: createDirectoryIntegrationCapabilitiesService(PRODUCTION_DEPS),
     writer: createDirectoryIntegrationCapabilitiesWriteService(PRODUCTION_WRITE_DEPS),
+    multiOrg: options,
   })
 }

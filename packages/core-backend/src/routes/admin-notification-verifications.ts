@@ -104,10 +104,12 @@ export function createAdminNotificationVerificationsRouter(deps: AdminNotificati
   return router
 }
 
-export function adminNotificationVerificationsRouter(): Router {
+/** The production mount passes nothing; `options` reaches strict mode in tests only (MO-A2b). */
+export function adminNotificationVerificationsRouter(options: MultiOrgModeOptions = {}): Router {
   return createAdminNotificationVerificationsRouter({
     service: createNotificationVerificationService(productionNotificationDbDeps()),
     isEnabled: () => isUserNotificationPreferencesEnabled(),
     isDeliveryEnabled: () => isExternalNotificationDeliveryEnabled(),
+    multiOrg: options,
   })
 }
