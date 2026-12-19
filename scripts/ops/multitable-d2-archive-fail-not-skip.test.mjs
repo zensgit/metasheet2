@@ -81,6 +81,10 @@ const files = [
     sentinel: 'SHEET_CONFIG_ENTRY_DATABASE_URL_REQUIRED',
   },
   {
+    file: 'tests/integration/multitable-recovery-archive-provisioning-first-create-realdb.test.ts',
+    sentinel: 'ARCHIVE_PROVISIONING_DATABASE_URL_REQUIRED',
+  },
+  {
     file: 'tests/integration/multitable-recovery-archive-view-share-entry-realdb.test.ts',
     sentinel: 'VIEW_SHARE_ENTRY_DATABASE_URL_REQUIRED',
   },

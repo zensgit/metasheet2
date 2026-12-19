@@ -511,7 +511,7 @@ function assertParallelWorkflow(doc) {
         const archiveLine = name => '  tests/integration/multitable-recovery-archive-' + name + '-realdb.test.ts \\\n'
         const archiveProofs = [
           'bounded-source', 'owned-claim', 'owned-capture', 'attachment-admission', 'source-deletion',
-          'records-entry', 'sheet-config-entry', 'view-share-entry', 'foreign-reset-admission',
+          'records-entry', 'sheet-config-entry', 'provisioning-first-create', 'view-share-entry', 'foreign-reset-admission',
           'retention-admission', 'fresh-writer-admission', 'owned-composer', 'owned-cleanup',
         ].map(archiveLine).join('')
         assert.ok(step.run.includes(archiveLine('writer-block') + archiveProofs + archiveLine('legal-hold-authority')))
