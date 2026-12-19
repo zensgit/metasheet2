@@ -18,6 +18,9 @@
  *       4, with the stage transcript unchanged; the dual target gate and the record-link read probe behind it
  *       refuse an administrator without an edit of their own. The fence is keyed on the trimmed sheet id, the id
  *       every earlier stage of that resolver uses, so a padded id is the same mirror.
+ *   B7  gates 1 and 3 with main's assignment-result storage filter (#7313), which runs first: a storage id leaves
+ *       for everyone, is never sent to the registry, and cannot come back through the mirror fence or the
+ *       admin return, with the switch on or off.
  *
  * (Gate 5, the comment inbox scope, is covered in comment-inbox-sheet-scope.test.ts.)
  *
@@ -608,5 +611,53 @@ describe('B6 gate 6 — the transaction-bound resolver has no session either: a 
         expect((await resolveRecordLinkTargetAuthOnQuery(query, { userId, baseId: BASE, sheetId })).ok, sheetId).toBe(true)
       }
     }
+  })
+})
+
+describe('B7 gates 1 and 3 — composed with the assignment-result storage filter, which runs first', () => {
+  // The storage id shape (assignment-results-identity-protection.ts) and the mirror id shape are disjoint, so the
+  // two filters never decide the same id. What these cases pin is the ORDER: the mirror fence reads the rows the
+  // storage filter left, so neither the fence nor the admin return after it can hand a storage id back.
+  const STORAGE = `sht_el_res_${'a'.repeat(32)}`
+  const MIXED = [STORAGE, MIRROR_A, MIRROR_B, PLAIN]
+  const listed = async (access: ResolvedRequestAccess, ids: string[]) =>
+    (await filterReadableSheetRowsForAccess(query, ids.map((id) => ({ id })), access)).map((row) => row.id)
+  const readable = async (access: ResolvedRequestAccess, ids: string[]) =>
+    [...(await resolveReadableSheetIds(undefined, query, ids, access))].sort()
+
+  it('gate 1: the storage row and the other organization\'s mirror leave, for an admin and for a member', async () => {
+    expect(await listed(admin(ORG_A), MIXED)).toEqual([MIRROR_A, PLAIN])
+    // An admin costs the registry read and nothing else; the read is about the mirror ids only.
+    expect(statements).toHaveLength(1)
+    expect(mirrorReads()[0].params[0]).toEqual([MIRROR_A, MIRROR_B].sort())
+    statements = []
+    expect(await listed(member(MEMBER_A, ORG_A), MIXED)).toEqual([MIRROR_A, PLAIN])
+    expect(mirrorReads()).toHaveLength(1)
+    expect(mirrorReads()[0].params[0]).toEqual([MIRROR_A, MIRROR_B].sort())
+  })
+
+  it('gate 1: a storage-only listing is empty and issues no statement', async () => {
+    expect(await listed(admin(ORG_A), [STORAGE])).toEqual([])
+    expect(await listed(member(MEMBER_A, ORG_A), [STORAGE])).toEqual([])
+    expect(statements).toHaveLength(0)
+  })
+
+  it('gate 3: a storage id, padded or not, and the other organization\'s mirror leave, for an admin and for a member', async () => {
+    const ids = [`  ${STORAGE} `, ...MIXED]
+    expect(await readable(admin(ORG_A), ids)).toEqual([MIRROR_A, PLAIN].sort())
+    expect(mirrorReads()).toHaveLength(1)
+    expect(mirrorReads()[0].params[0]).toEqual([MIRROR_A, MIRROR_B].sort())
+    statements = []
+    expect(await readable(member(MEMBER_A, ORG_A), ids)).toEqual([MIRROR_A, PLAIN].sort())
+    expect(mirrorReads()[0].params[0]).toEqual([MIRROR_A, MIRROR_B].sort())
+  })
+
+  it('control: with the switch off the storage id still leaves and every mirror stays, with no registry read', async () => {
+    setSwitch(undefined)
+    expect(await listed(admin(ORG_A), MIXED)).toEqual([MIRROR_A, MIRROR_B, PLAIN])
+    expect(statements).toHaveLength(0)
+    expect(await listed(member(MEMBER_A, ORG_A), MIXED)).toEqual([MIRROR_A, MIRROR_B, PLAIN])
+    expect(await readable(admin(ORG_A), [`  ${STORAGE} `, ...MIXED])).toEqual([MIRROR_A, MIRROR_B, PLAIN].sort())
+    expect(mirrorReads()).toHaveLength(0)
   })
 })
