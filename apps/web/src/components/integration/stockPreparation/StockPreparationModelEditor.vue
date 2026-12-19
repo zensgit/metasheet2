@@ -17,8 +17,8 @@
     </template>
     <form v-else autocomplete="off" novalidate @submit.prevent="submit">
       <p class="qian-editor__note">{{ t(
-        '企业自行选择服务商并承担调用费用。公网 HTTPS 接口通过安全校验即可使用，内网地址仍需部署管理员批准。',
-        'Your organization chooses and pays the provider. Public HTTPS services require automatic safety checks. Internal endpoints still require deployment approval.',
+        '企业自行选择服务商并承担调用费用。公网模型默认关闭。部署管理员须启用平台 AI、允许实际调用并开启公网模型。公网 HTTPS 接口还须通过安全校验并取得企业授权。内网地址须由部署管理员批准。',
+        'Your organization chooses and pays the provider. Public models are disabled by default. The deployment administrator must enable platform AI, live requests and public models. Public HTTPS endpoints require safety checks and organization approval. Internal endpoints need deployment approval.',
       ) }}</p>
       <fieldset :disabled="busy">
         <label>

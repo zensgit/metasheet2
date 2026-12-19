@@ -258,7 +258,8 @@ export async function probeQianModel(id: string, center: QianCenter, ctx: Shortc
   stillAllowed: () => Promise<boolean>) {
   const target = qianCatalog(center).get(id)
   if (!target || !ready(target, center)) return null
-  const use = target.chat && target.custom ? 'chat' : 'quick'
+  // A local classifier can answer an intent without ever invoking the chat model.
+  const use = target.chat ? 'chat' : 'quick'
   const local = id === 'qian-local'
   const prompt = use === 'chat' ? qianChatPrompt('请只回答 OK', []) : stockPreparationIntentPrompt(
     local ? '作废行不算，咱还有多少行备料明细' : '小千，帮我数数采购未回复的有多少条')

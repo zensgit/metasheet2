@@ -47,7 +47,7 @@ const fail = (status: number) => Response.json({ ok: false, error: { code: 'FAIL
 let dispose: (() => void) | undefined
 
 async function mount(data: unknown = defaults) {
-  api.mockResolvedValueOnce(ok(data))
+  api.mockReturnValueOnce(data instanceof Promise ? data : Promise.resolve(ok(data)))
   const root = document.createElement('div')
   const app = createApp({ render: () => h(Assistant, {
     scope: {}, projectNo: 'test-project', target: { sheetId: 'test-sheet', viewId: 'test-view' },
@@ -105,6 +105,43 @@ afterEach(() => {
 })
 
 describe('Qian model center', () => {
+  it.each(['local', 'public', 'unavailable'])('preserves the first draft until %s model settings settle', async mode => {
+    let finish!: (value: Response) => void
+    const { root, click, submit } = await mount(new Promise<Response>(resolve => { finish = resolve }))
+    await click('通用问答')
+    const input = root.querySelector('textarea')!
+    expect(input.readOnly).toBe(false)
+    input.value = '第一问'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(submit().disabled).toBe(true)
+    expect(root.textContent).toContain('正在加载模型配置')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await nextTick()
+    expect(api).toHaveBeenCalledTimes(1)
+    const cloud = mode === 'public'
+    const cloudModelId = 'a'.repeat(64)
+    finish(mode === 'unavailable' ? fail(404) : ok({
+      ...defaults, canManage: false, cloudChat: cloud, cloudModelId, cloudHost: 'fixture.invalid',
+    }))
+    await until(() => expect(root.textContent).not.toContain('正在加载模型配置'))
+    expect(input.value).toBe('第一问')
+    expect(api).toHaveBeenCalledTimes(1)
+    if (cloud) {
+      expect(submit().disabled).toBe(true)
+      root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click()
+      await nextTick()
+    }
+    expect(submit().disabled).toBe(false)
+    api.mockResolvedValueOnce(ok({ available: true, answer: '首条回复' }))
+    await click('发送')
+    await until(() => expect(root.textContent).toContain('首条回复'))
+    expect(JSON.parse(String(api.mock.calls[1][1]?.body))).toEqual({
+      question: '第一问', history: [], ...(cloud ? { cloudConsent: true, cloudModelId } : {}),
+    })
+  })
+
   it('shows only server-supplied chat labels for non-admins, including a configured fallback', async () => {
     const { root, button, click } = await mount({ ...defaults, canManage: false, chatLabel: '试用模型甲', chatFallbackLabel: '备用测试' })
     await until(() => expect(api).toHaveBeenCalledWith(path, expect.objectContaining({ cache: 'no-store', suppressUnauthorizedRedirect: true })))
@@ -183,6 +220,8 @@ describe('Qian model center', () => {
     expect(root.textContent).toContain('企业备用')
     await click('模型配置中心')
     await click('恢复默认')
+    expect(root.textContent).not.toContain('首次保存后')
+    expect(root.textContent).toContain('保留连接，不会重新启用原有的本地模型')
     expect(api).toHaveBeenCalledTimes(2)
     api.mockResolvedValueOnce(ok(defaults))
     submit().click()
@@ -529,6 +568,20 @@ describe('organization-controlled public AI use', () => {
     cloudModelId, cloudHistory: true, cloudQuick: true, quickLabel: '语义查询', quickCloudModelId,
     quickCloudHost: 'query.invalid', cloudResults: true, cloudDetails: true,
   }
+
+  it('explains deployment and organization approval before adding a public model', async () => {
+    const { click, root } = await admin(enterprise)
+    expect(root.textContent).toContain('只改用量上限或只添加连接也会生效')
+    await click('添加模型')
+    expect(root.textContent).toContain('恢复默认或删除连接都不会重新启用原有模型')
+    expect(root.textContent).toContain('公网模型默认关闭')
+    expect(root.textContent).toContain('平台 AI')
+    expect(root.textContent).toContain('企业授权')
+    locale.value = 'en'
+    await nextTick()
+    expect(root.textContent).toContain('Public models are disabled by default')
+    expect(root.textContent).toContain('platform AI')
+  })
 
   it('clears the grant whenever the model, destination or chosen data scope changes', async () => {
     const { click, root, set } = await admin(enterprise)

@@ -1,5 +1,9 @@
 <template>
   <section class="qian-models" data-testid="qian-model-center" :aria-label="t('模型配置中心', 'Model settings')">
+    <p v-if="center.revision === 'initial'" class="qian-models__empty">{{ t(
+      '首次保存后，企业将停用原有的本地语义识别和采购简报模型。只改用量上限或只添加连接也会生效。恢复默认或删除连接都不会重新启用原有模型。',
+      'The first save stops use of the previous local models for query interpretation and purchasing briefs, even if you only change limits or add a connection. Resetting defaults or deleting connections will not reactivate them.',
+    ) }}</p>
     <StockPreparationModelEditor
       v-if="editor" :revision="center.revision" :model="editor.model" :deleting="editor.deleting"
       @cancel="editor = null" @saving="emit('saving', $event)" @denied="emit('denied')"
@@ -106,6 +110,10 @@
           </label>
         </div>
         <p class="qian-models__hint">{{ t('按每位用户的共享 AI 用量计入，留空沿用部署上限。', 'Limits apply to each user’s shared AI usage. Leave blank to inherit deployment limits.') }}</p>
+        <p v-if="center.revision !== 'initial'" class="qian-models__hint">{{ t(
+          '恢复默认并保存会清除模型分配和自定义上限，保留连接，不会重新启用原有的本地模型。',
+          'Saving reset defaults clears model assignments and custom limits. Connections remain saved. Previous local models stay disabled.',
+        ) }}</p>
         <p v-if="validation" role="alert" class="qian-models__error">{{ validation }}</p>
         <div class="qian-models__actions">
           <button type="button" :disabled="!!working || conflict" @click="restore">{{ t('恢复默认', 'Reset defaults') }}</button>

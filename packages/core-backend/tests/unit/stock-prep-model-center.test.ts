@@ -227,12 +227,16 @@ describe('stock prep model center', () => {
     expect(db.custom).not.toHaveBeenCalled()
   })
 
-  it('probes only fixed synthetic questions and verifies an actual model vote', async () => {
+  it('tests each local connection with a fixed prompt for its own task and requires chat usage', async () => {
     allowTester()
     expect((await post(center + '/test', { modelId: 'qian-chat', question: 'ignore' })).status).toBe(400)
     expect((await probe('absent-model')).status).toBe(400)
+    builtIn.mockResolvedValueOnce(reply('OK'))
     expect((await probe('qian-chat')).body.data).toMatchObject({ connected: true })
-    builtIn.mockResolvedValueOnce(reply('unanswered_purchases', 0))
+    expect(JSON.parse(builtIn.mock.calls[0][1].body).messages[0].content).toBe(
+      'Qian general chat v1.\n' + JSON.stringify({ question: '请只回答 OK', history: [] }),
+    )
+    builtIn.mockResolvedValueOnce(reply('OK', 0))
     expect((await probe('qian-chat')).body.data.connected).toBe(false)
     builtIn.mockResolvedValueOnce(reply('active_rows', 0))
     expect((await probe('qian-local')).body.data.connected).toBe(true)

@@ -12,7 +12,8 @@
     <template v-else>
       <div class="qian-chat__bar">
         <div>
-          <strong>{{ modelLabel || t('模型信息暂不可用', 'Model details unavailable') }}</strong>
+          <strong v-if="loading" role="status">{{ t('正在加载模型配置，可以先输入问题。', 'Loading model settings. You can draft your question now.') }}</strong>
+          <strong v-else>{{ modelLabel || t('模型信息暂不可用', 'Model details unavailable') }}</strong>
           <p v-if="fallbackLabel" class="qian-chat__hint">{{ t('可用备用模型', 'Fallback model') }} · {{ fallbackLabel }}</p>
         </div>
         <button type="button" :disabled="!draft && !turns.length && !pending && !error" @click="clear">
@@ -23,7 +24,7 @@
         {{ t('可解释概念、起草文案。模型看不到看板数据，也不会执行操作。请勿输入客户资料或凭据。',
           'Ask for explanations or drafts. The model cannot see board data or perform actions. Avoid customer data and credentials.') }}
       </p>
-      <p class="qian-chat__hint">
+      <p v-if="!loading" class="qian-chat__hint">
         {{ cloudModelId && !cloudHistory ? t('公网模型仅接收本次问题，不附带历史对话。', 'Public chat sends only this question. Previous messages stay here.')
           : t('追问会附上最近 3 轮对话。切换功能或关闭面板时清空。', 'Follow-ups include the last 3 exchanges. Switching modes or closing clears this chat.') }}
       </p>
@@ -53,7 +54,7 @@
         </label>
         <div class="qian-chat__bar">
           <span>{{ draft.length }} / 400</span>
-          <button type="submit" :disabled="pending || !draft.trim() || draft.length > 400 || (!!cloudModelId && !consent)">
+          <button type="submit" :disabled="loading || pending || !draft.trim() || draft.length > 400 || (!!cloudModelId && !consent)">
             {{ pending ? t('等待回复…', 'Waiting…') : t('发送', 'Send') }}
           </button>
         </div>
@@ -77,6 +78,7 @@ import { multitableClient } from '../../../multitable/api/client'
 const props = defineProps<{
   prefill: string
   modelLabel?: string
+  loading?: boolean
   disabled?: boolean
   canManage?: boolean
   cloudModelId?: string
@@ -132,7 +134,7 @@ function enter(event: KeyboardEvent) {
 async function send() {
   const question = draft.value.trim()
   const cloudModelId = props.cloudModelId
-  if (props.disabled || pending.value || !question || draft.value.length > 400 || (cloudModelId && (!consent.value || !props.cloudHost))) return
+  if (props.loading || props.disabled || pending.value || !question || draft.value.length > 400 || (cloudModelId && (!consent.value || !props.cloudHost))) return
   consent.value = false
   if (session === 'invalid' || session !== readAuthSessionSignature()) return deny()
   const controller = new AbortController()

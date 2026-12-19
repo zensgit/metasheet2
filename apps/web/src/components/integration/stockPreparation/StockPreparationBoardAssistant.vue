@@ -45,6 +45,7 @@
       :prefill="chatDraft"
       :model-label="modelCenter?.chatLabel"
       :fallback-label="modelCenter?.chatFallbackLabel"
+      :loading="!!modelRead"
       :disabled="modelCenter?.chatEnabled === false"
       :cloud-model-id="modelCenter?.cloudChat ? modelCenter.cloudModelId : undefined"
       :cloud-history="modelCenter?.cloudHistory"
@@ -482,7 +483,7 @@ const cloudQuestion = shallowRef<{ question: string; modelId: string } | null>(n
 const managing = ref(false)
 const modelSaving = ref(false)
 const accessChanged = ref(false)
-let modelRead: AbortController | undefined
+const modelRead = shallowRef<AbortController | null>(null)
 const busy = ref(false)
 const evidenceChanged = ref(false)
 const limitMessages = {
@@ -510,7 +511,8 @@ const analysis = ref('')
 const analysisError = ref('')
 const analysisRequest = shallowRef<AbortController | null>(null)
 
-watch([procurement, modelCenter], () => {
+// Auxiliary advice can arrive independently of analysis of the same report.
+watch([() => procurement.value?.data, () => modelCenter.value], () => {
   analysisRequest.value?.abort()
   analysisRequest.value = null
   analysis.value = ''
@@ -657,17 +659,22 @@ async function loadModelCenter() {
   const session = readAuthSessionSignature()
   if (session === 'invalid') return
   const request = new AbortController()
-  modelRead = request
+  modelRead.value = request
+  const timeout = setTimeout(() => request.abort(), 15_000)
   try {
     const data = await multitableClient.assistantModelCenter(request.signal)
     if (!request.signal.aborted && session === readAuthSessionSignature()) modelCenter.value = data
   } catch {
     // Model metadata is optional. Never grant access from local storage or disrupt a board query.
+  } finally {
+    clearTimeout(timeout)
+    if (modelRead.value === request) modelRead.value = null
   }
 }
 
 function dropModelAccess() {
-  modelRead?.abort()
+  modelRead.value?.abort()
+  modelRead.value = null
   modelCenter.value = null
   managing.value = false
   modelSaving.value = false
@@ -755,7 +762,7 @@ if (typeof window !== 'undefined') {
 const stopSessionWatch = onAuthSessionSwitch(clearConversation)
 onBeforeUnmount(() => {
   stopSessionWatch()
-  modelRead?.abort()
+  modelRead.value?.abort()
   if (typeof window !== 'undefined') {
     window.removeEventListener('storage', onSessionStorage)
     window.removeEventListener('focus', onSessionStorage)
