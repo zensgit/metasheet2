@@ -2,6 +2,8 @@
 import hashlib
 import json
 import re
+import unicodedata
+from typing import NamedTuple
 
 from qian_read_scope import out_of_scope
 
@@ -58,6 +60,39 @@ BOARD_PROMPT = '分类: A未回复/no reply B未标记采购完成/not marked pu
 VIEW_PROMPT = '仅分类 A当前视图记录总数 B设计空白表 Z其他、含筛选或复制数据。只答字母：'
 
 
+CHAT_PREFIX = 'Qian general chat v1.'
+
+
+class GeneralChat(NamedTuple):
+    """Only text pairs are accepted. Roles and instructions belong to the bridge."""
+    question: str
+    history: tuple
+    limit: int
+
+
+def chat_text(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value.encode('utf-16-le')) > limit * 2:
+        raise ValueError()
+    folded = unicodedata.normalize('NFKC', value)
+    if re.search(r'<\||\|>|</?think\b|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', folded, re.I):
+        raise ValueError()
+    return value.strip()
+
+
+def chat_request(data, limit):
+    if not isinstance(data, dict) or set(data) != {'question', 'history'}:
+        raise ValueError()
+    turns = data['history']
+    if not isinstance(turns, list) or len(turns) > 3:
+        raise ValueError()
+    pairs = []
+    for turn in turns:
+        if not isinstance(turn, dict) or set(turn) != {'question', 'answer'}:
+            raise ValueError()
+        pairs.append((chat_text(turn['question'], 400), chat_text(turn['answer'], 1200)))
+    return GeneralChat(chat_text(data['question'], 400), tuple(pairs), min(limit, 144))
+
+
 def validated_prompt(body, alias):
     if set(body) != {'messages', 'model', 'max_tokens'} or body['model'] != alias:
         raise ValueError()
@@ -67,12 +102,14 @@ def validated_prompt(body, alias):
     prompt = messages[0]['content']
     if not isinstance(prompt, str):
         raise ValueError()
+    if type(body['max_tokens']) is not int or body['max_tokens'] < 1:
+        raise ValueError()
     prefix, _, encoded = prompt.rpartition('\n')
+    if prefix == CHAT_PREFIX:
+        return None, chat_request(json.loads(encoded), body['max_tokens'])
     kind = TEMPLATES[hashlib.sha256(prefix.encode()).hexdigest()]
     question = json.loads(encoded)
     if not isinstance(question, str) or not 0 < len(question.strip()) <= 1000:
-        raise ValueError()
-    if type(body['max_tokens']) is not int or body['max_tokens'] < 1:
         raise ValueError()
     if kind == 'brief':
         options = BRIEF_ACTIONS[question]

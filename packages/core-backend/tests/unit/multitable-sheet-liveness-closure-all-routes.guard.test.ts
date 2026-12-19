@@ -1320,7 +1320,7 @@ const COVERED: Record<string, CoveredFile> = {
       'PATCH /sheets/:sheetId/business-assistant/follow-up/items/:id': guardedFollowUp('patchFollowUpItem'),
     },
   },
-  'routes/business-assistant.ts': { minHandlers: 6, minInScope: 6, exempt: {} },
+  'routes/business-assistant.ts': { minHandlers: 7, minInScope: 7, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,

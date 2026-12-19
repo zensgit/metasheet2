@@ -207,6 +207,21 @@ function defaultFetchFn(): FetchFn {
   return apiFetch
 }
 
+function waitForChatPoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Chat cancelled', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel)
+      resolve()
+    }, 5000)
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+  })
+}
+
 function qs(params: Record<string, string | number | boolean | undefined>): string {
   const entries = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== '')
@@ -3420,6 +3435,39 @@ export class MultitableApiClient implements CommentsApiClient {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
     })
+    return this.parseJson(res)
+  }
+
+  async chatStockPreparationAssistant(
+    sheetId: string,
+    question: string,
+    history: readonly { question: string; answer: string }[],
+    signal: AbortSignal,
+  ): Promise<{ available: boolean; answer: string }> {
+    // Never forward board fields or extra properties from a UI turn.
+    const turns = history.slice(-3).map(({ question, answer }) => ({ question, answer }))
+    const path = `/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-chat`
+    const session = readAuthSessionSignature()
+    const post = (body: object) => {
+      if (signal.aborted || session === 'invalid' || session !== readAuthSessionSignature()) {
+        throw new DOMException('Chat cancelled', 'AbortError')
+      }
+      return this.fetchAssistant(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),
+      })
+    }
+    let res = await post({ question, history: turns })
+    let ticket: string | undefined
+    while (res.status === 202) {
+      const job = await this.parseJson<{ pending: boolean; ticket: string }>(res)
+      if (job?.pending !== true || typeof job.ticket !== 'string'
+        || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(job.ticket)
+        || (ticket && ticket !== job.ticket)) throw new Error('Invalid chat ticket')
+      ticket = job.ticket
+      // A pending response only permits checking this job. Never replay the original question.
+      await waitForChatPoll(signal)
+      res = await post({ ticket })
+    }
     return this.parseJson(res)
   }
 

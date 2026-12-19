@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { createRateLimiter } from '../middleware/rate-limiter'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
 import { resolveRequestAccess } from '../multitable/access'
+import { redactString } from '../multitable/automation-log-redact'
 import { bumpSheetPermissionVersions } from '../multitable/authz-version-protocol'
 import { fenceWriterEntry, SheetWriterBlockedError } from '../multitable/canonical-sheet-fence'
 import { parseSuggestedTable, tableStructureSchema } from '../multitable/business-assistant-table-schema'
@@ -14,9 +15,10 @@ import { stockPreparationIntentPrompt, stockPreparationIntents } from '../multit
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
 import { lockRecordLinkActorAuthorityRowsOnQuery } from '../services/approval-record-link-txn-auth'
-import { runShortcutCore, type PoolLike } from '../services/ai-bulk-shared'
-import { AiProviderClient } from '../services/ai-provider-client'
-import { resolveAiProviderReadiness } from '../services/ai-provider-readiness'
+import { runShortcutCore, type PoolLike, type ShortcutRequestContext } from '../services/ai-bulk-shared'
+import { AI_LOCAL_CHAT_TIMEOUT_MS } from '../services/ai-usage-ledger'
+import { AiProviderClient, type AiPreflightResult } from '../services/ai-provider-client'
+import { AI_LOCAL_PROVIDER, resolveAiProviderReadiness, type AiReadinessEnv } from '../services/ai-provider-readiness'
 
 const path = '/sheets/:sheetId/business-assistant'
 const stockInterpretPath = '/sheets/:sheetId/business-assistant/stock-preparation-interpret'
@@ -46,6 +48,88 @@ const briefActions: Record<string, readonly string[]> = {
   ]
 }
 const questionInput = z.object({ question: z.string().trim().min(1).max(1000) }).strict()
+const chatQuestion = z.string().max(400).trim().min(1)
+const chatAnswer = z.string().max(1200).trim().min(1)
+const chatInput = z.union([z.object({
+  question: chatQuestion,
+  history: z.array(z.object({ question: chatQuestion, answer: chatAnswer }).strict()).max(3).default([]),
+}).strict(), z.object({ ticket: z.string().uuid() }).strict()])
+
+// Recheck the local model at both reservation and dispatch. The shared client
+// calls preflight again after the asynchronous quota reservation.
+class BoardChatClient extends AiProviderClient {
+  override preflight(env: AiReadinessEnv = process.env): AiPreflightResult {
+    const pre = super.preflight(env)
+    if ('message' in pre) return pre
+    if (pre.provider !== AI_LOCAL_PROVIDER || pre.model !== 'qian-chat-v1') {
+      return { ok: false, message: 'The local board chat model is unavailable.' }
+    }
+    // Used by both the provider abort timer and quota reservation lifetime.
+    return { ...pre, caps: { ...pre.caps, requestTimeoutMs: AI_LOCAL_CHAT_TIMEOUT_MS } }
+  }
+}
+
+function unsafeChatText(value: string): boolean {
+  // Check raw turns before JSON serialization escapes newlines and delimiters.
+  const text = value.normalize('NFKC')
+  return redactString(text) !== text
+    || /[\p{Cc}\p{Cs}]/u.test(text.replace(/[\n\r\t]/g, ''))
+    || /<\||\|>|<\/?think\b/i.test(text)
+    || /(?:\b(?:password|api[_-]?key|access[_-]?token|secret|authorization|cookie)|密码|口令|密钥)["']?\s*[:=]\s*\S/i.test(text)
+}
+
+type ChatOutcome = { answer: string } | { status: number, code: string }
+const reservedAnswers = new Set<string>([...stockPreparationIntents, 'clarify'])
+async function generateChat(client: BoardChatClient, ctx: ShortcutRequestContext, prompt: string): Promise<ChatOutcome> {
+  const result = await runShortcutCore(client, ctx, prompt)
+  if (result.kind === 'quota_exhausted') return { status: 429, code: 'AI_QUOTA_EXHAUSTED' }
+  if (result.kind === 'unsafe_input') return { status: 400, code: 'AI_UNSAFE_INPUT' }
+  const parsed = chatAnswer.safeParse(result.kind === 'charged' && result.result.status === 'succeeded'
+    && result.usage.promptTokens > 0 && result.usage.completionTokens > 0 ? result.result.text : undefined)
+  return { answer: parsed.success && !unsafeChatText(parsed.data) && !reservedAnswers.has(parsed.data) ? parsed.data : '' }
+}
+
+interface ChatJob {
+  userId: string
+  owner: string
+  expiry: NodeJS.Timeout
+  outcome?: ChatOutcome
+}
+
+// Local, single-use results. Never store the session token, request, transcript
+// or raw provider response. Worker restarts invalidate outstanding tickets.
+class BoardChatTickets {
+  private jobs = new Map<string, ChatJob>()
+  private client = new BoardChatClient({ fetchFn: (url, init) => fetch(url, { ...init, redirect: 'error' }) })
+
+  async start(owner: string, ctx: ShortcutRequestContext, prompt: string) {
+    if (this.jobs.size >= 32 || [...this.jobs.values()].filter(job => job.userId === ctx.userId).length >= 2) return
+    const ticket = randomUUID()
+    const expiry = setTimeout(() => this.jobs.delete(ticket), 300_000)
+    expiry.unref()
+    const job: ChatJob = { userId: ctx.userId, owner, expiry }
+    this.jobs.set(ticket, job)
+    const done = generateChat(this.client, ctx, prompt).then(
+      outcome => { job.outcome = outcome },
+      () => { job.outcome = { status: 503, code: 'BUSINESS_ASSISTANT_UNAVAILABLE' } },
+    )
+    let timer: NodeJS.Timeout
+    await Promise.race([done, new Promise<void>(resolve => { timer = setTimeout(resolve, 4_000) })])
+    clearTimeout(timer!)
+    return ticket
+  }
+
+  read(ticket: string, owner: string, res: Response) {
+    const job = this.jobs.get(ticket)
+    if (!job || job.owner !== owner) return fail(res, 404, 'CHAT_EXPIRED')
+    if (!job.outcome) return res.status(202).json({ ok: true, data: { pending: true, ticket } })
+    this.jobs.delete(ticket)
+    clearTimeout(job.expiry)
+    if ('code' in job.outcome) return fail(res, job.outcome.status, job.outcome.code)
+    const { answer } = job.outcome
+    return res.json({ ok: true, data: { available: !!answer, answer } })
+  }
+}
 
 function fail(res: Response, status: number, code: string) {
   return res.status(status).json({ ok: false, error: { code, message: code } })
@@ -77,6 +161,10 @@ async function sheetPolicy(req: Request, query: QueryFn, res: Response | null, m
 export function createBusinessAssistantRoutes(): Router {
   const router = Router()
   const client = new AiProviderClient()
+  const chats = new BoardChatTickets()
+  // Polling a slow turn must not spend the fast query provider budget.
+  const pollBurst = createRateLimiter({ windowMs: 60_000, maxRequests: 36,
+    keyPrefix: 'business-assistant-chat-poll', keyFn: assistantSessionUser })
   const burst = createRateLimiter({ windowMs: 60_000, maxRequests: resolveAiProviderReadiness(process.env).caps.tenantBurstRpm,
     keyPrefix: 'business-assistant-intent', keyFn: assistantSessionUser })
   async function requireSession(req: Request, res: Response, next: NextFunction) {
@@ -215,6 +303,43 @@ export function createBusinessAssistantRoutes(): Router {
     } catch (e) { return handleFailure(res, e) }
   })
   router.post(stockInterpretPath, requireSession, burst, suggest)
+  // Explicit general chat only. No board fields, identifiers, tools or query
+  // results are included. History comes from the UI and is untrusted text.
+  const chatBurst = (req: Request, res: Response, next: NextFunction) =>
+    (req.body?.ticket === undefined ? burst : pollBurst)(req, res, next)
+  router.post('/sheets/:sheetId/business-assistant/stock-preparation-chat', requireSession, chatBurst, async (req, res) => {
+    const input = chatInput.safeParse(req.body)
+    if (!input.success) return fail(res, 400, 'VALIDATION_ERROR')
+    try {
+      const userId = assistantSessionUser(req)!
+      const sheetId = req.params.sheetId
+      const bearer = req.headers.authorization
+      if (!bearer?.startsWith('Bearer ') || !bearer.slice(7).trim()) return fail(res, 401, 'SESSION_REQUIRED')
+      const owner = createHash('sha256').update(JSON.stringify([
+        userId, sheetId, req.authenticatedTenantId, req.user?.tenantId, bearer,
+      ])).digest('hex')
+      const pool = poolManager.get()
+      const query = pool.query.bind(pool)
+      if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
+      const before = await sheetPolicy(req, query, null)
+      if (!before?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
+      if ('ticket' in input.data) return chats.read(input.data.ticket, owner, res)
+      if (!('question' in input.data)) return fail(res, 400, 'VALIDATION_ERROR')
+      const { question, history } = input.data
+      if (unsafeChatText(question) || history.some(turn => unsafeChatText(turn.question) || unsafeChatText(turn.answer))) {
+        return fail(res, 400, 'AI_UNSAFE_INPUT')
+      }
+      const ticket = await chats.start(owner, {
+        pool: pool as unknown as PoolLike, userId, sheetId,
+        action: 'suggest', fieldId: null, recordId: null,
+      }, 'Qian general chat v1.\n' + JSON.stringify({ question, history }))
+      if (!ticket) return fail(res, 503, 'CHAT_BUSY')
+      if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
+      const after = await sheetPolicy(req, query, null)
+      if (!after?.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
+      return chats.read(ticket, owner, res)
+    } catch (e) { return handleFailure(res, e) }
+  })
   router.post('/sheets/:sheetId/business-assistant/table-structure', requireSession, burst, suggest)
   return router
 }
