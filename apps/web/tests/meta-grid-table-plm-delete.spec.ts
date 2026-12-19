@@ -5,7 +5,7 @@
  *  - a selection of only PLM rows: the delete button is hidden (nothing would be deleted), the reason is shown;
  *  - a selection with no PLM row: unchanged (button shown, no reason) — including a write-own skip, which has no
  *    `deleteBlockedReason` and keeps today's silent skip.
- * The grid binds no contextmenu handler, so there is no right-click delete to cover.
+ * The selected row header menu exposes only copying. It has no delete action.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'

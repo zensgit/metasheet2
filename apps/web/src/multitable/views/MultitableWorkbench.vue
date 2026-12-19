@@ -580,6 +580,7 @@
           :row-action-overrides="grid.rowActionOverrides.value"
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
+          :can-copy-selected-record="gridCopyRoute !== null"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
@@ -615,6 +616,7 @@
           @create-manual-row="openManualRowDialog"
           @toggle-manual-row-filter="onToggleManualRowsFilter"
           @duplicate-record="onDuplicateRecord"
+          @copy-selected-record="onCopySelectedRecord"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
           @set-aggregation="onSetAggregation"
@@ -3771,7 +3773,7 @@ async function onPatchCell(recordId: string, fieldId: string, value: unknown, ve
   if (resolvePatchFailureRoute(failure) === 'conflict') return
   showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
 }
-function beginAlternativeViewRowEdit(recordId: string) {
+function beginRowViewOperation(recordId: string) {
   const writeIdentity = beginRowEdit()
   if (!writeIdentity) return null
   const generation = rowsOwnerGeneration.value
@@ -3796,7 +3798,7 @@ async function onTimelinePatchDates(payload: {
   startValue: string
   endValue: string
 }) {
-  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  const edit = beginRowViewOperation(payload.recordId)
   if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
@@ -3827,7 +3829,7 @@ async function onHierarchyReparentRecord(payload: {
   parentFieldId: string
   parentRecordId: string | null
 }) {
-  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  const edit = beginRowViewOperation(payload.recordId)
   if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
@@ -3908,30 +3910,32 @@ const recordDuplicateBlockedReason = computed(() => (
   recordDuplicateBlocked.value ? wb('notice.recordDuplicateBlocked', isZh.value) : null
 ))
 
-// Duplicate / clone record (design 2026-06-16). The drawer's 复制 entry routes here; the grid declares
-// `duplicate-record` but no gesture emits it since the right-click duplicate was removed (customer feedback
-// 2026-10-27: a right-click created a row, and 「记录已复制」 read as a clipboard copy). Gated on
-// canCreateRecord (the server re-enforces it + the field-mask) and on `recordDuplicateBlocked`, then it ASKS
-// first — the copy is a new record in this sheet. On success the new clone is selected (the drawer, already
-// open, follows it) and the toast says a record was ADDED.
+const rowCopyPending = ref(false)
+
+// Ordinary row duplication always confirms and retains the server's field and creation guards.
 async function onDuplicateRecord(recordId?: string | null) {
   const sourceId = recordId ?? selectedRecordId.value
-  if (!sourceId) return
+  if (!sourceId || rowCopyPending.value) return
   if (recordDuplicateBlocked.value) {
     showError(wb('notice.recordDuplicateBlocked', isZh.value))
     return
   }
   if (!ensureCanCreateRecord()) return
   if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
-  const generation = rowsOwnerGeneration.value
-  const newRecordId = await grid.duplicateRecord(sourceId)
-  if (generation !== rowsOwnerGeneration.value) return
-  if (newRecordId) {
-    showSuccess(wb('toast.recordDuplicated', isZh.value))
-    await selectRecord(newRecordId)
-    return
+  rowCopyPending.value = true
+  try {
+    const generation = rowsOwnerGeneration.value
+    const newRecordId = await grid.duplicateRecord(sourceId)
+    if (generation !== rowsOwnerGeneration.value) return
+    if (newRecordId) {
+      showSuccess(wb('toast.recordDuplicated', isZh.value))
+      await selectRecord(newRecordId)
+      return
+    }
+    if (grid.error.value) showError(grid.error.value)
+  } finally {
+    rowCopyPending.value = false
   }
-  if (grid.error.value) showError(grid.error.value)
 }
 
 // ── 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4, §3.7, §8 B3) ─────────────────────────────────
@@ -3949,6 +3953,18 @@ const manualRowsBannerVisible = computed(() => manualRowsBlock.value !== null &&
 const manualRowsCreateAvailable = computed(() => (
   caps.canCreateRecord.value && !capabilitiesStale.value && manualRowsCreateEnabled(manualRowsBlock.value)
 ))
+
+const gridCopyRoute = computed(() => {
+  if (rowCopyPending.value || capabilitiesStale.value || recordViewDenied.value) return null
+  if (manualRowsCreateAvailable.value) return 'manual'
+  return canCreateRecordByHand.value && !recordDuplicateBlocked.value ? 'duplicate' : null
+})
+
+function onCopySelectedRecord(recordId: string) {
+  if (recordId !== selectedRecordId.value) return
+  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId)
+  if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
+}
 // Editing the six fillable cells of a manual row: allowed / disabled, or an archived project / the deployment switch.
 const manualRowsEditGate = computed(() => (
   caps.canEditRecord.value && !capabilitiesStale.value && manualRowsEditEnabled(manualRowsBlock.value)
@@ -4056,29 +4072,32 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
-const manualCopyPending = ref(false)
 async function onManualCopyRecord(recordId?: string | null, expectedParent?: ManualRowDestination): Promise<void> {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (manualCopyPending.value) return
+  if (rowCopyPending.value) return
+  const operation = beginRowViewOperation(sourceId)
+  if (!operation) return
   const question = manualRowLabel('confirm.copy', isZh.value)
   if (!window.confirm(expectedParent ? `${manualRowDestinationText(expectedParent, isZh.value)}\n${question}` : question)) return
-  manualCopyPending.value = true
+  rowCopyPending.value = true
   try {
     const { record } = await workbench.client.copyAsManualRow(sourceId, {
-      sheetId: workbench.activeSheetId.value || undefined,
+      sheetId: operation.sheetId,
       ...(expectedParent ? { expectedParent } : {}),
     })
+    if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
-    if (record?.id) await resolveDeepLink(record.id)
+    if (record?.id) await resolveDeepLink(record.id, { isCurrentOpen: operation.isCurrent })
   } catch (error: any) {
+    if (!operation.isCurrent()) return
     showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
       ? manualRowLabel('parent.selectChild', isZh.value)
       : error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
   } finally {
-    manualCopyPending.value = false
+    rowCopyPending.value = false
   }
 }
 
@@ -7421,6 +7440,7 @@ async function resolveDeepLink(recordId: string, options?: {
   highlightCommentId?: string | null
   markReadCommentId?: string | null
   targetFieldId?: string | null
+  isCurrentOpen?: () => boolean
   isCurrentEvidence?: () => boolean
   isCurrentRefresh?: () => boolean
 }) {
@@ -7430,8 +7450,8 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
-  if (isCurrentEvidence?.() === false) return
+  const { isCurrentOpen, isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
+  if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false) return
   const selectOpts = { ...recordOptions, open: true }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
@@ -7446,7 +7466,7 @@ async function resolveDeepLink(recordId: string, options?: {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
+    if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentRefresh && deepLinkedRecord.value?.id === recordId && deepLinkedRecord.value.version > ctx.record.version) return
@@ -7482,7 +7502,7 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch {
-    if (isCurrentRefresh?.() === false) return
+    if (isCurrentOpen?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
