@@ -1367,6 +1367,11 @@ export default defineConfig({
       'tests/integration/attendance-report-session-org.db.test.ts',
       'tests/integration/attendance-admin-config-session-org.db.test.ts',
       'tests/integration/attendance-cancel-round-decision-session-org.db.test.ts',
+      // AOI-13 (attendance org isolation): the mirror read fence end to end. Boots a real MetaSheetServer with
+      // the attendance plugin, lets the plugin provision its mirror sheets and reads them back through the
+      // multitable routes for two organizations; meaningless without real PostgreSQL.
+      // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
+      'tests/integration/attendance-mirror-fence-session-org.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the
