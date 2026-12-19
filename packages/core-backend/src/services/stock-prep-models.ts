@@ -282,8 +282,22 @@ export async function runQianModel(
   use: Operation | 'brief', ctx: QianRequest, prompt: string, canRetry: () => Promise<boolean>,
 ): Promise<ShortcutCoreOutcome> {
   const blocked = { kind: 'blocked', message: 'Model unavailable for this operation.' } as const
-  if (!ctx.tenantId) return blocked
   const query = ctx.pool.query.bind(ctx.pool)
+  const localBoardRequest = (use === 'quick' || use === 'brief') && !ctx.cloudModelId
+  const runLocalBoard = () => {
+    const local = new AiProviderClient()
+    const pre = local.preflight()
+    if ('message' in pre || pre.provider !== AI_LOCAL_PROVIDER) return blocked
+    return runShortcutCore(local, ctx, prompt)
+  }
+  if (!ctx.tenantId) {
+    // A session can also lack an organization when membership is ambiguous
+    // or inactive. Only accounts with no organization links may use the
+    // original deployment-local path without a scoped session.
+    if (!localBoardRequest || !ctx.userId) return blocked
+    const links = await query('SELECT 1 FROM user_orgs WHERE user_id = $1 LIMIT 1', [ctx.userId])
+    return links.rows.length === 0 ? runLocalBoard() : blocked
+  }
   const actor = { userId: ctx.userId, tenantId: ctx.tenantId }
   const center = await loadQianCenter(query, actor)
   const lane = use === 'quick' || use === 'brief' ? 'quick' : 'chat'
@@ -291,12 +305,7 @@ export async function runQianModel(
   // Existing board deployments use the governed local shortcut until the
   // organization saves its first profile. Never use it to service a public
   // confirmation, a chat request or a deliberate 'none' assignment.
-  if (!target && lane === 'quick' && !ctx.cloudModelId && center.vault.revision === 'initial') {
-    const local = new AiProviderClient()
-    const pre = local.preflight()
-    if ('message' in pre || pre.provider !== AI_LOCAL_PROVIDER) return blocked
-    return runShortcutCore(local, ctx, prompt)
-  }
+  if (!target && localBoardRequest && center.vault.revision === 'initial') return runLocalBoard()
   if (!target || (use === 'brief' && target.id !== 'qian-chat')) return blocked
   if (target.destination?.scope === 'cloud') {
     if (use === 'brief' || !ctx.cloudModelId || ctx.cloudModelId !== publicModelConsentId(center, target, lane) ||

@@ -188,6 +188,40 @@ describe('stock prep model center', () => {
     expect(db.custom).not.toHaveBeenCalled()
   })
 
+  it('keeps pre-organization accounts on the local board only, with normal usage accounting', async () => {
+    tenant = ''
+    member = false
+    vi.stubEnv('MULTITABLE_AI_MODEL', 'fixture-board-v1')
+    const question = '采购还没回复的有哪些？'
+    const result = await post(quick, { question })
+    expect(result.body.data).toEqual({ available: true, intent: 'unanswered_purchases' })
+    await post('/sheets/demo/business-assistant/procurement-brief', { focus: 'soon' })
+    await post(chat, { question })
+    await post(quick, { question, cloudConsent: true, cloudModelId: 'a'.repeat(64) })
+    expect((await get()).status).toBe(403)
+    expect(builtIn).toHaveBeenCalledTimes(2)
+    expect(db.reserve).toHaveBeenCalledTimes(2)
+    expect(db.settle).toHaveBeenCalledTimes(2)
+    expect(db.custom).not.toHaveBeenCalled()
+    expect(db.query.mock.calls.some(([sql]) => sql.includes('system_configs'))).toBe(false)
+  })
+
+  it('does not fall back on missing organization claims for linked accounts or scoped test models', async () => {
+    tenant = ''
+    vi.stubEnv('MULTITABLE_AI_MODEL', 'fixture-board-v1')
+    const question = '采购还没回复的有哪些？'
+    await post(quick, { question })
+    await post('/sheets/demo/business-assistant/procurement-brief', { focus: 'soon' })
+    expect(db.query.mock.calls.some(([sql, args]) => sql.includes('user_orgs') &&
+      !sql.includes('is_active') && args.length === 1 && args[0] === user)).toBe(true)
+    member = false
+    vi.stubEnv('MULTITABLE_AI_MODEL', 'qian-local-v1')
+    await post(quick, { question })
+    expect(builtIn).not.toHaveBeenCalled()
+    expect(db.reserve).not.toHaveBeenCalled()
+    expect(db.custom).not.toHaveBeenCalled()
+  })
+
   it('preserves existing local interpretation and briefs only until an organization opts into model settings', async () => {
     vi.stubEnv('STOCK_PREP_ASSISTANT_PUBLIC_MODELS_ENABLED', undefined)
     vi.stubEnv('MULTITABLE_AI_MODEL', 'fixture-board-v1')
