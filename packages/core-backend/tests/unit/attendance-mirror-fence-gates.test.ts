@@ -223,7 +223,8 @@ describe('B1 gate 1 — the listing filter fences mirrors before its admin retur
     expect(statements).toHaveLength(1)
     statements = []
     const input = [{ id: PLAIN }]
-    expect(await filterReadableSheetRowsForAccess(query, input, admin(ORG_A))).toBe(input)
+    // By value: main's assignment-result storage filter (#7313) runs first and returns a filtered copy.
+    expect(await filterReadableSheetRowsForAccess(query, input, admin(ORG_A))).toStrictEqual(input)
     expect(statements).toHaveLength(0)
   })
 

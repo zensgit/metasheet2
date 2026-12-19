@@ -17,6 +17,14 @@
  * (the variable makes the run write the observed set instead of comparing). The sha256 of the fixture is in
  * the commit message that added it.
  *
+ * RE-CAPTURE 2026-12-19, merging main 58a61a2208eb6720fb2062c152b68ab7a5dfdde5: the gate fixture was captured
+ * again the same way, with packages/core-backend/src set to that main's tree (no file of this slice under src).
+ * As a control, the same capture on the previous main 603aa74a161bea00a786ac4afa200b8c20f63e3d reproduced the
+ * old fixture byte for byte. #7313 made the listing filter (gate 1) return a filtered copy of its input for
+ * every access, so the 16 gate-1 cases that used to hand back the same array (the admin cases and the empty
+ * input) now record `sameArray: false`. No other entry changed, no statement changed, and the runs API capture
+ * came out byte-identical. The sha256 of the new fixture is in the commit message that replaced it.
+ *
  *   C1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *   C2  switch on, client-id sheet: equal to the capture (no statement is added for an id that cannot be a
  *       host-derived sheet).
