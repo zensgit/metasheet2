@@ -110,3 +110,5 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 隔离 PG 14 的既有 `multitable-cross-base-sheet-create-toctou.test.ts` 扩展后 21/21 通过、零跳过，包含相同 ID 并发竞争、软删和阻断行、跨 Base 链接、失败后的事务回滚及重试、隔离级别、两种 OFF 配置。新增的保存点反例在撤回首次插入后由另一连接提交相同 ID/Base 的替代表，核对不同 `xmin`，默认视图语句返回零行，HTTP 拒绝且没有残留视图或修订。`seed=true` 验证一个默认视图和配置修订、6 个字段、5 条记录、2 条公式依赖。测试清理后合成数据库无该批次的表、视图、修订、字段、记录或依赖残留，且无额外 PostgreSQL 会话。
 
 后端 `type-check` 通过；字段围栏和视图写入清单两份守卫 92/92，通过后视图写入登记为 17 个位置、18 次写入、44 个调用方。独立审阅复核了数据库连接与事务生命周期、视图语句身份校验及两项新增反例。此处证据只覆盖普通建表入口；其余新表入口、远端新 SHA 的 CI、原生恢复和 staging 仍须分别验证。开关未启用，验收维持 HOLD。
+
+主线再次前进到 `1ba6292c4ad4f961f41915f0357f9e79b5266a05` 后，#6314 的唯一文本冲突是组织引用登记表。保留主线新增的 `approval_records.metadata` 的 `$.targetId`，按合并后的写入闭包复核并重算 9 条摘要；登记检查全部匹配，组织引用守卫 18/18。合并后的合成 PG 14 定向回归仍为 21/21、零跳过，字段与视图守卫 92/92，Plugin CI 并行接线契约 32/32，`pnpm validate:all` 与 `pnpm openapi:guard` 通过。接线契约在 Windows 文件复制到 Linux 镜像后先因 CRLF 换行出现 13 项测试夹具失败；将镜像还原为源文件内容并规范为 LF 后重跑全部通过。远端新提交的 CI 结果须按各层新 SHA 单独收集。

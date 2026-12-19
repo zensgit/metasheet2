@@ -5,6 +5,7 @@
  * keeping PLM as the source of truth.
  */
 
+import { attachBatchPostSummaries } from '../multitable/batch-posts'
 import { Logger } from '../core/logger'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
@@ -1043,6 +1044,7 @@ export class ApprovalBridgeService {
       return dto
     })
 
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), data, options?.actorId)
     if (options?.attendanceOrgId && data.length) {
       const identities = await pool.query<{
         instance_id: string; user_id: string; user_name: string | null; delegate_id: string | null; delegate_name: string | null
@@ -1132,6 +1134,7 @@ export class ApprovalBridgeService {
       // The detail read is the one bridge carrier of `returnableNodeKeys` (the list never offers 退回).
       { withReturnableNodeKeys: true },
     )
+    await attachBatchPostSummaries((sql, args) => pool!.query(sql, args), [dto], viewerUserId)
     // Lock-7 OD-L7-10 — DETAIL-only actor-scoped per-field access map. Computed from the viewer's
     // ACTIVE user-typed seats (the same seats the write path claims), over the SAME
     // `resolveFieldAccessAtNodes` derivation as the write mask, so `editable` here ⊆ writable there
@@ -1247,8 +1250,12 @@ export class ApprovalBridgeService {
                ON r.instance_id=v.instance_id AND r.id=v.audit_record_id AND r.actor_id=v.actor_id
             WHERE v.instance_id=$1 AND v.node_key=ANY($2::text[]) AND v.field_id=ANY($3::text[])
               AND r.action='handle' AND r.metadata->>'handlerWorkMode'='independent'
+              AND (v.actor_id=$4 OR NOT EXISTS (
+                SELECT 1 FROM multitable_batch_push_groups g JOIN multitable_batch_pushes p ON p.id=g.push_id
+                CROSS JOIN LATERAL jsonb_array_elements(g.handler_results->'posts') post
+                WHERE g.instance_id=v.instance_id AND post->>'nodeKey'=v.node_key AND p.actor_id<>$4))
             GROUP BY v.node_key,v.node_entry_epoch,v.actor_id,r.actor_name,r.id ORDER BY r.id`,
-          [id, independentNodeKeys, visible],
+          [id, independentNodeKeys, visible, viewerUserId],
         )
         if (results.rows.length) dto.independentHandlerResults = results.rows
       }
