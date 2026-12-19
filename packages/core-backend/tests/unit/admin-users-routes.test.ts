@@ -5261,7 +5261,7 @@ describe('admin-users routes', () => {
       vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
       pgMocks.capture = []
       pgMocks.query.mockImplementation(async (sql: string, binds?: unknown[]) => {
-        if (sql.includes('FROM directory_integrations')) {
+        if (sql.includes('FROM orgs')) {
           const known = binds?.[0] === session || binds?.[0] === other
           return { rows: known ? [{ found: 1 }] : [] }
         }
@@ -5327,7 +5327,7 @@ describe('admin-users routes', () => {
       })
       expect(res.statusCode).toBe(status)
       expect(JSON.stringify(res.body)).toBe(JSON.stringify({ ok: false, error: { code, message } }))
-      const anchorReads = pgMocks.capture?.filter(([, sql]) => sql.includes('FROM directory_integrations'))
+      const anchorReads = pgMocks.capture?.filter(([, sql]) => sql.includes('FROM orgs'))
       expect(anchorReads?.map(([, , binds]) => binds)).toEqual(claim ? [[explicit]] : [])
       expect(pgMocks.capture?.some(([source]) => source === 'transaction')).toBe(false)
       expect(pgMocks.capture?.some(([, sql]) => /\b(?:INSERT|UPDATE|DELETE)\b/.test(sql))).toBe(false)
@@ -5337,7 +5337,8 @@ describe('admin-users routes', () => {
     // from main a78ec4822. Only the two independently generated UUIDs are substituted.
     const selectorDigest = '4bead85625666c20d932359c505e483ff90073116e9130692c1cc05f155d8852'
     const defaultDigest = 'c59377f55e6ba658f6c89cc7de672b096cba8c076b3b68d0564213781e173e69'
-    const membershipDigest = '17fd503df4c60b6609a251535dea11f4c91addeb6d2a1e35509613ab158b99c5'
+    // MO-A2b: the explicit organization is checked against the registry (orgs) instead of a directory integration row.
+    const membershipDigest = 'c72b3828c056d90ff0187ffb45399968b5e9ddec7e9466dd98edaf851bf6c10d'
     const noAttendanceDigest = 'd3568502c613a86b4323f5bbe3f20d1c0c62186302a90826816059927c6ed756'
     it.each([
       ['off', 'selector with group and shift', session, { ...assignment, orgId: other }, other, selectorDigest],
@@ -5495,7 +5496,7 @@ describe('admin-users routes', () => {
     pgMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       const statement = String(sql)
       if (statement.includes('SELECT id FROM users WHERE lower(username)')) return { rows: [] }
-      if (statement.includes('FROM directory_integrations')) return { rows: [{ found: 1 }] }
+      if (statement.includes('FROM orgs')) return { rows: [{ found: 1 }] }
       if (statement.includes('FROM attendance_shifts s') && statement.includes('FOR SHARE')) {
         return { rows: [{ id: shiftId, segment_count: 2 }] }
       }
@@ -6563,7 +6564,7 @@ describe('admin-users routes', () => {
     expect(String(pgMocks.query.mock.calls[0]?.[0] || '')).toContain('created_at >=')
     expect(String(pgMocks.query.mock.calls[0]?.[0] || '')).toContain('created_at <=')
     expect(pgMocks.query.mock.calls[0]?.[1]?.slice(0, 3)).toEqual([
-      ['user', 'user-role', 'user-auth-grant', 'user-namespace-admission', 'user-password', 'user-session', 'user-invite', 'role', 'permission', 'permission-template', 'delegated-admin-scope', 'delegated-admin-scope-template', 'platform-member-group', 'delegated-admin-group-scope'],
+      ['user', 'user-role', 'user-auth-grant', 'user-namespace-admission', 'user-password', 'user-session', 'user-invite', 'role', 'permission', 'permission-template', 'delegated-admin-scope', 'delegated-admin-scope-template', 'platform-member-group', 'delegated-admin-group-scope', 'organization', 'organization-registry'],
       '2026-03-10T00:00:00.000Z',
       '2026-03-12T23:59:59.999Z',
     ])

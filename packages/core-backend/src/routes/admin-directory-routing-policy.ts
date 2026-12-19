@@ -1,4 +1,6 @@
 import type { Request, Response } from 'express'
+import { requireDirectoryActingOrg } from '../org/directory-acting-org'
+import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
@@ -18,9 +20,11 @@ const logger = new Logger('AdminDirectoryRoutingPolicyRoutes')
 
 // Same single-tenant org resolution convention as admin-directory-local.ts (see the long comment
 // there): org identity is NEVER read from the request — this is what makes org_id unspoofable.
-const DEFAULT_ORG_ID = 'default'
-function resolveOrgId(_req: Request): string {
-  return DEFAULT_ORG_ID
+// The compatibility-mode organization ('default') is COMPAT_DIRECTORY_ORG_ID in src/org/directory-acting-org.ts.
+// MO-A2b: compatibility mode keeps `default` (the request is not read); strict mode takes the verified session
+// organization only, and answers 403 SESSION_ORG_REQUIRED without one (src/org/directory-acting-org.ts).
+function resolveOrgId(req: Request, res: Response, options: MultiOrgModeOptions): string | null {
+  return requireDirectoryActingOrg(req, res, options)?.orgId ?? null
 }
 
 /** Mirrors the `orp_purpose_chk` CHECK — the §6 closed purpose set. */
@@ -133,14 +137,15 @@ async function loadOrgIntegration(orgId: string, integrationId: string): Promise
  *
  * All routes are platform-admin-only. Org identity is server-resolved (never from the request).
  */
-export function adminDirectoryRoutingPolicyRouter(): Router {
+export function adminDirectoryRoutingPolicyRouter(options: MultiOrgModeOptions = {}): Router {
   const router = Router()
 
   router.get('/', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
     try {
-      const orgId = resolveOrgId(req)
+      const orgId = resolveOrgId(req, res, options)
+      if (orgId === null) return
       const rows = await query<PolicyRow>(
         `SELECT p.purpose,
                 p.canonical_integration_id::text AS canonical_integration_id,
@@ -241,7 +246,8 @@ export function adminDirectoryRoutingPolicyRouter(): Router {
     }
 
     try {
-      const orgId = resolveOrgId(req)
+      const orgId = resolveOrgId(req, res, options)
+      if (orgId === null) return
 
       if (canonical === null) {
         // A clear always runs in a pull-source gate transaction, and the gate module issues every
@@ -433,7 +439,8 @@ export function adminDirectoryRoutingPolicyRouter(): Router {
     }
 
     try {
-      const orgId = resolveOrgId(req)
+      const orgId = resolveOrgId(req, res, options)
+      if (orgId === null) return
       const integration = await loadOrgIntegration(orgId, candidate)
       if (!integration) {
         jsonError(res, 404, 'ROUTING_POLICY_INTEGRATION_NOT_FOUND', 'Candidate integration not found in this organization')
