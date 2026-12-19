@@ -749,8 +749,33 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
 
     it('refuses its down while a connection spells its enterprise in other than lower case', async () => {
       await inTransaction(async c => {
+        await c.query(`DELETE FROM directory_integrations WHERE provider <> lower(provider) OR corp_id <> lower(corp_id)`)
         await connection(`o-${uid()}`, `Ding${uid()}`, { client: c })
-        await expect(caseFold.down(kysely(c))).rejects.toMatchObject({ code: '55000' })
+        await expect(caseFold.down(kysely(c))).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/other than lower case/) })
+      })
+    })
+
+    // Code review (B.0 rule 1, I-23; B.2 down): once multi-organization data is latched every down of this plan refuses,
+    // and the sources' down runs only in shadow mode — the merged functions compare exact spellings, so putting them back
+    // under enforcing would reopen what this repair closed. Each case starts from a database whose down is otherwise
+    // allowed (the positive control), so the refusal is the state's, not another reason's.
+    it('refuses its down once multi-organization data is latched or the switch has left shadow, and allows it otherwise', async () => {
+      const allowed = async (c: Client) => c.query(`DELETE FROM directory_integrations WHERE provider <> lower(provider) OR corp_id <> lower(corp_id)`)
+      await inTransaction(async c => {
+        await allowed(c)
+        await caseFold.down(kysely(c))
+        expect((await c.query(`SELECT to_regclass('public.directory_integrations') IS NOT NULL AS t,
+          EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ods_key_folded') AS folded`)).rows).toEqual([{ t: true, folded: false }])
+      })
+      await inTransaction(async c => {
+        await allowed(c)
+        await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'test')`)
+        await expect(caseFold.down(kysely(c))).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/multi-organization data is latched/) })
+      })
+      await inTransaction(async c => {
+        await allowed(c)
+        await c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'`)
+        await expect(caseFold.down(kysely(c))).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/not in shadow mode/) })
       })
     })
   })
