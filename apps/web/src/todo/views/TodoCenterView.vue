@@ -265,7 +265,7 @@
 //     message itself no longer needs to repeat which internal bucket failed. Same discriminability
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
 import { compareTodoItems } from '../todoSort'
 import { loadAdditionalTasks, PAGE_SIZE } from '../todoPages'
@@ -283,6 +283,7 @@ import { canDispatchTasks } from '../../tasks/tasksAccess'
 import { useQuickTask } from '../useQuickTask'
 
 interface RenderableItem extends PendingItem {
+  normalizedTitle: string
   // Precomputed once per `applyResult()` call (not re-evaluated per render in the template) —
   // whether `href` is safe to hand to `router-link`. See the HREF GUARD file-level note.
   navigable: boolean
@@ -413,7 +414,7 @@ function rememberPosition(event: MouseEvent, href: string): void {
   rememberTodoPosition(href, { source: source.value, sort: sort.value, query: query.value, page: page.value, scrollTop })
 }
 
-const groups = ref<TodoGroup[]>([])
+const groups = shallowRef<TodoGroup[]>([])
 const loadFailed = ref(false)
 
 function sourceLabel(source: string): string {
@@ -431,15 +432,24 @@ const filteredGroups = computed(() => {
     if (group.status !== 'ok') return group
     return {
       ...group,
-      items: group.items.filter(item => item.title.normalize('NFKC').toLowerCase().includes(term)),
+      items: group.items.filter(item => item.normalizedTitle.includes(term)),
     }
   })
 })
 const selected = computed(() => filteredGroups.value.filter(g => source.value === 'all' || g.source === source.value))
 const noMatches = computed(() => keyword.value && !loading.value && selected.value.length > 0 && countFor(source.value) === 0)
-const sorted = computed(() => selected.value
+const updatedOrder = computed(() => groups.value
   .flatMap(group => group.status === 'ok' ? group.items : [])
-  .sort((a, b) => compareTodoItems(a, b, sort.value)))
+  .sort((a, b) => compareTodoItems(a, b, 'updated')))
+const dueOrder = computed(() => groups.value
+  .flatMap(group => group.status === 'ok' ? group.items : [])
+  .sort((a, b) => compareTodoItems(a, b, 'due')))
+const sorted = computed(() => {
+  const term = keyword.value
+  const order = sort.value === 'due' ? dueOrder.value : updatedOrder.value
+  return order.filter(item => (source.value === 'all' || item.source === source.value)
+    && (!term || item.normalizedTitle.includes(term)))
+})
 const totalPages = computed(() => Math.max(1, Math.ceil(sorted.value.length / PAGE_SIZE)))
 
 watch(query, () => goToPage(1))
@@ -503,7 +513,12 @@ function applyResult(response: TodoItemsResponse | null): void {
           // Discoverable, not silent — see HREF GUARD file-level note.
           console.error(`[todo-center] source "${source}" produced a non-site-relative href; rendering item "${item.id}" inert instead of linking to it: ${item.href}`)
         }
-        return { ...item, navigable, cancelRound: isCancelRoundWorkflow(item) }
+        return {
+          ...item,
+          normalizedTitle: item.title.normalize('NFKC').toLowerCase(),
+          navigable,
+          cancelRound: isCancelRoundWorkflow(item),
+        }
       }),
   }))
   retireIneligibleQuickApproval()

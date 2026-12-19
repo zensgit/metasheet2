@@ -1,0 +1,16 @@
+[
+  {
+    "id": "check-041",
+    "question": "把没完成采购的料按供应商分开列出来好吗？",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "filters": { "groupSupplier": true }
+  },
+  {
+    "id": "smoke-029",
+    "question": "Which purchases are overdue?",
+    "expectedIntent": "all_purchases",
+    "request": "list",
+    "filters": { "deliveryWindow": "overdue" }
+  }
+]

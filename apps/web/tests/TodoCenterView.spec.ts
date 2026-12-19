@@ -891,6 +891,117 @@ describe('todo center view', () => {
     expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
   })
 
+  describe('search index and order reuse', () => {
+    it('preserves normalized matching, stable updated ties, and due order with missing or invalid dates', async () => {
+      const items: PendingItem[] = [
+        { source: 'task', id: 'stable-task', title: 'Needle stable task', href: '/tasks/stable-task', updatedAt: '2026-01-03T00:00:00Z' },
+        { source: 'approval', id: 'stable-approval', title: 'needle stable approval', href: '/approvals/stable-approval', updatedAt: '2026-01-03T00:00:00Z', dueAt: 'invalid' },
+        { source: 'task', id: 'timed', title: 'NEEDLE timed', href: '/tasks/timed', updatedAt: '2026-01-02T00:00:00Z', dueAt: '2026-01-03T00:00:00Z' },
+        { source: 'task', id: 'all-day', title: 'ＮＥＥＤＬＥ all day', href: '/tasks/all-day', updatedAt: '2026-01-04T00:00:00Z', dueDate: '2026-01-01', dueTime: null },
+        { source: 'approval', id: 'invalid-updated', title: 'needle invalid updated', href: '/approvals/invalid-updated', updatedAt: 'invalid' },
+      ]
+      getTodoItemsSpy.mockResolvedValue({ items, sources: { task: 'ok', approval: 'ok' } })
+      const root = await mountView()
+      const ids = () => Array.from(root.querySelectorAll('[data-testid="todo-center-item"]'), link => link.getAttribute('href')?.split('/').pop())
+
+      await search(root, 'needle')
+      expect(ids()).toEqual(['all-day', 'stable-task', 'stable-approval', 'timed', 'invalid-updated'])
+      await search(root, '  ＮＥＥＤＬＥ　')
+      expect(ids()).toEqual(['all-day', 'stable-task', 'stable-approval', 'timed', 'invalid-updated'])
+
+      const sort = root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')!
+      sort.value = 'due'
+      sort.dispatchEvent(new Event('change'))
+      await flushUi()
+      expect(ids()).toEqual(['all-day', 'timed', 'stable-approval', 'stable-task', 'invalid-updated'])
+
+      root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+      await flushUi()
+      expect(ids()).toEqual(['all-day', 'timed', 'stable-task'])
+      expect(root.querySelector('[data-testid="todo-filter-all"] span')?.textContent).toBe('5')
+      expect(root.querySelector('[data-testid="todo-filter-approval"] span')?.textContent).toBe('2')
+      expect(root.querySelector('[data-testid="todo-filter-task"] span')?.textContent).toBe('3')
+    })
+
+    it('does not reindex titles or parse sort dates for repeated queries, and rebuilds on a data change', async () => {
+      const items = rows('task', 4).map((item, index) => ({ ...item, title: `${index === 0 ? 'Old unique' : 'Shared'} needle ${index}` }))
+      const titles = new Set(items.map(item => item.title))
+      const originalNormalize = String.prototype.normalize
+      let titleNormalizations = 0
+      const normalizeSpy = vi.spyOn(String.prototype, 'normalize').mockImplementation(function (this: string, form?: string) {
+        if (titles.has(String(this))) titleNormalizations += 1
+        return originalNormalize.call(this, form)
+      })
+      const parseSpy = vi.spyOn(Date, 'parse')
+      try {
+        getTodoItemsSpy.mockResolvedValue({ items, sources: { task: 'ok' } })
+        const root = await mountView()
+        expect(titleNormalizations).toBe(items.length)
+        const initialParses = parseSpy.mock.calls.length
+
+        await search(root, 'needle')
+        await search(root, 'NEEDLE')
+        await search(root, '')
+        await search(root, '  needle  ')
+        root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+        await flushUi()
+        root.querySelector<HTMLElement>('[data-testid="todo-filter-all"]')!.click()
+        await flushUi()
+        expect(titleNormalizations).toBe(items.length)
+        expect(parseSpy).toHaveBeenCalledTimes(initialParses)
+
+        const sort = root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')!
+        sort.value = 'due'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        const dueParses = parseSpy.mock.calls.length
+        expect(dueParses).toBeGreaterThan(initialParses)
+        await search(root, 'shared')
+        await search(root, 'needle')
+        await search(root, '')
+        expect(titleNormalizations).toBe(items.length)
+        expect(parseSpy).toHaveBeenCalledTimes(dueParses)
+
+        sort.value = 'updated'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        sort.value = 'due'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        expect(parseSpy).toHaveBeenCalledTimes(dueParses)
+
+        const replacement = { ...items[0], title: 'Fresh replacement' }
+        titles.add(replacement.title)
+        getTodoItemsSpy.mockResolvedValueOnce({ items: [replacement, ...items.slice(1)], sources: { task: 'ok' } })
+        capturedOnCountsUpdated!({ count: items.length, sources: { task: 'ok' } })
+        await flushUi()
+        expect(titleNormalizations).toBe(items.length * 2)
+        expect(parseSpy.mock.calls.length).toBeGreaterThan(dueParses)
+        expect(root.textContent).not.toContain('Old unique needle')
+
+        const rebuiltParses = parseSpy.mock.calls.length
+        await search(root, 'old unique')
+        expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(0)
+        await search(root, 'fresh')
+        expect(root.querySelector('[data-testid="todo-center-item"]')?.textContent).toContain('Fresh replacement')
+        await search(root, '')
+        expect(titleNormalizations).toBe(items.length * 2)
+        expect(parseSpy).toHaveBeenCalledTimes(rebuiltParses)
+
+        // The inactive order was also built before the refresh.
+        sort.value = 'updated'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        expect(root.textContent).toContain('Fresh replacement')
+        expect(root.textContent).not.toContain('Old unique needle')
+        expect(titleNormalizations).toBe(items.length * 2)
+      } finally {
+        normalizeSpy.mockRestore()
+        parseSpy.mockRestore()
+      }
+    })
+  })
+
   it('waits for Chinese composition to finish and keeps the search across count refreshes', async () => {
     const task = { ...rows('task', 1)[0], title: '采购申请' }
     getTodoItemsSpy.mockResolvedValueOnce({ items: [task, ...rows('approval', 1)], sources: { task: 'ok', approval: 'ok' } })

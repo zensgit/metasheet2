@@ -277,7 +277,7 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     }
   })
 
-  // Review round 2: only the remind writer's own rows are the approval-remind variant, and a malformed path is an
+  // Approval notifications on the empty sheet/record use the approval-remind variant. A malformed path is an
   // unresolved row (id null) for the scan to report — never an exception that stops the backfill.
   it('resolves approval reminders only for notification.sent rows, and a malformed path to no approval', () => {
     const table = 'meta_record_subscription_notifications'
@@ -288,5 +288,16 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     // Bad percent-encoding in the last line: no URIError, no approval.
     expect(() => ownershipBasis(table, { ...remind, message: 'Reminder\n/approvals/%E0%A4%A' })).not.toThrow()
     expect(ownershipBasis(table, { ...remind, message: 'Reminder\n/approvals/%E0%A4%A' })).toMatchObject({ kind: 'variant', id: null })
+  })
+
+  it('resolves a pending batch post to its approval, ignoring invalid and sheet-scoped messages', () => {
+    const table = 'meta_record_subscription_notifications'
+    const base = { sheet_id: '', record_id: '', event_type: 'notification.sent' }
+    const message = 'Fill in this batch\n/multitable/sheet%201/batch?batchInstance=apv-1'
+    expect(ownershipBasis(table, { ...base, message })).toMatchObject({ target: 'approval_instances', id: 'apv-1' })
+    expect(ownershipBasis(table, { ...base, sheet_id: 'source', message })).toMatchObject({ target: 'meta_sheets', id: 'source' })
+    for (const malformed of [message + '&extra=1', message.replace('sheet%201', '%E0%A4%A'), message.replace('sheet%201', '..')]) {
+      expect(ownershipBasis(table, { ...base, message: malformed })).toMatchObject({ kind: 'variant', id: null })
+    }
   })
 })
