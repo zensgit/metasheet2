@@ -12,13 +12,19 @@ const delegated = 'authorization-operation-delegated.db.test.ts'
 const storedPause = 'honors a stored pause on preview, commit, replay, and receipt reads with the original token'
 const resumedPreview = 'refuses a stale preview after pausing and re-enabling the same audience'
 export const baseline = Object.freeze([
-  { file: 'authorization-operation-fence.db.test.ts', min: 43, required: [
+  { file: 'authorization-operation-fence.db.test.ts', min: 49, required: [
     'accepts the registered N78 inbound foreign key with the integrated B2 profile',
     'refuses unregistered inbound foreign key without weakening the original profile',
     'refuses renamed N78 foreign key without weakening the original profile',
     'rejects a changed body on a known public function',
     'holds every attested table in EXCLUSIVE mode and leaves work timeouts active',
     'returns retryable busy without waiting when an old writer holds a table',
+    'accepts both archive guards or their complete rollback and rejects the intermediate migration',
+    'refuses missing archive binding guard without weakening the original profile',
+    'refuses missing archive reservation guard without weakening the original profile',
+    'refuses changed archive reservation guard body without weakening the original profile',
+    'refuses changed archive binding guard settings without weakening the original profile',
+    'refuses extra archive binding guard overload without weakening the original profile',
     'accepts the migrated handoff guard, the original guard and the preceding schema',
     'refuses changed handoff guard body without weakening the original profile',
     'refuses changed handoff guard execution settings without weakening the original profile',

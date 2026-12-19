@@ -40,12 +40,12 @@ describe('useTodoCountsRealtime', () => {
     disconnectSpy.mockClear()
   })
 
-  async function mountAndSubscribe(received: (payload: unknown) => void, onTasksCountsUpdated?: () => void) {
+  async function mountAndSubscribe(received: (payload: unknown) => void, onTasksCountsUpdated?: () => void, onReconnected?: () => void) {
     const { useTodoCountsRealtime } = await import('../src/todo/useTodoCountsRealtime')
     let reconnect: (() => Promise<unknown>) | null = null
     const Component = defineComponent({
       setup() {
-        reconnect = useTodoCountsRealtime({ onCountsUpdated: received, onTasksCountsUpdated }).reconnect
+        reconnect = useTodoCountsRealtime({ onCountsUpdated: received, onTasksCountsUpdated, onReconnected }).reconnect
         return () => h('div')
       },
     })
@@ -71,6 +71,40 @@ describe('useTodoCountsRealtime', () => {
     expect(received).not.toHaveBeenCalled()
     socketHandlers.get('todo:counts-updated')!({ count: 2, sources: { task: 'ok' } })
     expect(received).toHaveBeenCalledTimes(1)
+  })
+
+  it('invalidates on reconnect without a following event, but not on the first connect', async () => {
+    const received = vi.fn()
+    const reconnected = vi.fn()
+    await mountAndSubscribe(received, undefined, reconnected)
+    const connect = socketHandlers.get('connect')!
+
+    connect()
+    expect(reconnected).not.toHaveBeenCalled()
+    connect()
+
+    expect(reconnected).toHaveBeenCalledTimes(1)
+    expect(received).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale socket reconnect after account replacement and hears only the replacement', async () => {
+    const reconnected = vi.fn()
+    await mountAndSubscribe(vi.fn(), undefined, reconnected)
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    const oldConnect = socketHandlers.get('connect')!
+    oldConnect()
+
+    notifyAuthPrincipalChange()
+    await nextTick()
+    expect(ioSpy).toHaveBeenCalledTimes(2)
+    oldConnect()
+    expect(reconnected).not.toHaveBeenCalled()
+
+    const replacementConnect = socketHandlers.get('connect')!
+    replacementConnect()
+    expect(reconnected).not.toHaveBeenCalled()
+    replacementConnect()
+    expect(reconnected).toHaveBeenCalledTimes(1)
   })
 
   // Mutation guard (P3 hygiene, 2026-09-19, re-run this round rather than carried forward):

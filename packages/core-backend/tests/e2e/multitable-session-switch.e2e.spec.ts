@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext, type Locator, type Page } from '@
 import {
   AUTH_STORAGE_KEYS,
   captureEditingCells,
+  createView,
   getRecord,
   makeAuthClient,
   resolveSecondE2EAuthToken,
@@ -43,6 +44,53 @@ async function edit(cell: Locator, previous: string, value: string) {
   await expect(editor).toHaveValue(value)
   await editor.press('Enter')
   await expect(editor).toHaveCount(0)
+}
+
+async function startCalendarDrag(page: Page, target: Locator) {
+  const viewport = { width: 1920, height: 1200 }
+  await page.setViewportSize(viewport)
+  const source = page.locator('.meta-calendar__event').filter({ hasText: 'Alpha' })
+  const sourceText = source.locator('.meta-calendar__event-copy')
+  await expect(source).toHaveAttribute('draggable', 'true')
+  await expect(sourceText).toBeVisible()
+  await expect(target).toBeVisible()
+  await sourceText.scrollIntoViewIfNeeded()
+  await target.scrollIntoViewIfNeeded()
+
+  const readBoxes = async () => {
+    const [sourceBox, targetBox] = await Promise.all([sourceText.boundingBox(), target.boundingBox()])
+    return sourceBox && targetBox ? { sourceBox, targetBox } : null
+  }
+  const nextLayoutFrame = () => page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+  await expect.poll(async () => {
+    const before = await readBoxes()
+    if (!before) return false
+    await nextLayoutFrame()
+    const after = await readBoxes()
+    return after !== null && JSON.stringify(before) === JSON.stringify(after)
+  }).toBe(true)
+
+  const boxes = await readBoxes()
+  if (!boxes) throw new Error('Calendar drag endpoints must be visible')
+  const { sourceBox, targetBox } = boxes
+  for (const box of [sourceBox, targetBox]) {
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height)
+  }
+
+  const from = { x: sourceBox.x + sourceBox.width / 2, y: sourceBox.y + sourceBox.height / 2 }
+  const targetX = targetBox.x + targetBox.width / 2
+  const targetY = targetBox.y + targetBox.height / 2
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move(from.x + 8, from.y + 8, { steps: 4 })
+  await page.mouse.move(targetX - 4, targetY, { steps: 10 })
+  await page.mouse.move(targetX + 4, targetY, { steps: 2 })
+  await expect(target).toHaveClass(/meta-calendar__cell--drag-over/)
 }
 
 async function queueTwoEdits(grid: Awaited<ReturnType<typeof openGrid>>, switchTo?: string) {
@@ -140,4 +188,112 @@ test('Keeps a queued edit when a late reply arrives after an organization change
     version: version + 2,
   })
   expect(patches.count()).toBe(2)
+})
+
+test('Calendar drag started before an account switch cannot write on the new calendar', async ({ page, request }) => {
+  await page.clock.setFixedTime(new Date('2026-01-15T12:00:00.000Z'))
+  const grid = await seedEditingGrid(page, request)
+  const calendar = await createView(grid.client, grid.sheetId, 'Calendar', 'calendar', {
+    dateFieldId: grid.date,
+    titleFieldId: grid.text,
+  })
+  await page.goto(`/multitable/${grid.sheetId}/${calendar.id}`)
+  const calendarGrid = page.locator('.meta-calendar__grid')
+  await expect(calendarGrid).toBeVisible()
+  await expect(page.locator('.meta-calendar__event').filter({ hasText: 'Alpha' })).toBeVisible()
+  const previousCalendar = await calendarGrid.elementHandle()
+  expect(previousCalendar).not.toBeNull()
+
+  const initial = await getRecord(grid.client, grid.sheetId, grid.a)
+  const other = await secondAccount(request, grid.client)
+  const secondClient = makeAuthClient(request, other)
+  expect(await getRecord(secondClient, grid.sheetId, grid.a)).toMatchObject({
+    id: grid.a,
+    version: initial.version,
+    data: { [grid.date]: '2026-01-01' },
+  })
+
+  type PatchBody = {
+    sheetId?: string
+    viewId?: string
+    changes?: Array<{ recordId?: string, fieldId?: string, value?: unknown, expectedVersion?: number }>
+  }
+  const mutations: PatchBody[] = []
+  let rejectMutations = true
+  let sentAsSecondAccount = false
+  await page.route(url => url.pathname === '/api/multitable/patch' || url.pathname === '/api/multitable/patch/', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    sentAsSecondAccount = route.request().headers().authorization === `Bearer ${other}`
+    mutations.push(route.request().postDataJSON() as PatchBody)
+    if (rejectMutations) {
+      await route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: false, error: { code: 'FORBIDDEN', message: 'Synthetic stale-drag rejection' } }),
+      })
+      return
+    }
+    await route.continue()
+  })
+
+  const target = page.locator('.meta-calendar__cell:not(.meta-calendar__cell--outside)').filter({
+    has: page.locator('.meta-calendar__day-num', { hasText: /^20$/ }),
+  })
+  await startCalendarDrag(page, target)
+  await switchAccount(page, other)
+
+  const refreshed = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return response.request().method() === 'GET' && url.pathname === '/api/multitable/view'
+      && url.searchParams.get('viewId') === calendar.id && url.searchParams.get('search') === 'Alpha'
+      && response.request().headers().authorization === `Bearer ${other}`
+  })
+  await page.evaluate(() => {
+    const search = document.querySelector<HTMLInputElement>('.meta-toolbar__search-input')
+    if (!search) throw new Error('Calendar search input is required')
+    search.value = 'Alpha'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect((await refreshed).ok()).toBe(true)
+  await expect(page.locator('.meta-calendar__event').filter({ hasText: 'Alpha' })).toBeVisible()
+  expect(await getRecord(secondClient, grid.sheetId, grid.a)).toMatchObject({
+    id: grid.a,
+    version: initial.version,
+    data: { [grid.date]: '2026-01-01' },
+  })
+
+  await target.dispatchEvent('drop')
+  await page.mouse.up()
+  expect(await getRecord(secondClient, grid.sheetId, grid.a)).toMatchObject({
+    id: grid.a,
+    version: initial.version,
+    data: { [grid.date]: '2026-01-01' },
+  })
+  expect(mutations).toEqual([])
+  expect(await previousCalendar!.evaluate(element => element.isConnected)).toBe(false)
+
+  rejectMutations = false
+  await startCalendarDrag(page, target)
+  await page.mouse.up()
+  await expect.poll(() => mutations.length).toBe(1)
+  await expect.poll(() => getRecord(secondClient, grid.sheetId, grid.a)).toMatchObject({
+    id: grid.a,
+    version: initial.version + 1,
+    data: { [grid.date]: '2026-01-20' },
+  })
+  expect(mutations).toHaveLength(1)
+  expect(sentAsSecondAccount).toBe(true)
+  expect(mutations[0]).toEqual({
+    sheetId: grid.sheetId,
+    viewId: calendar.id,
+    changes: [{
+      recordId: grid.a,
+      fieldId: grid.date,
+      value: '2026-01-20',
+      expectedVersion: initial.version,
+    }],
+  })
 })

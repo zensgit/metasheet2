@@ -73,6 +73,7 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   b6cfd470ec576ac8: { where: 'multitable/derived-write-fence.ts checked derived values after a single-record patch', klass: 'derived' },
   '972ae67e158b779e': { where: 'multitable/auto-number-service.ts backfill', klass: 'system-field' },
   bd624b8f017b4fc6: { where: 'routes/univer-meta.ts key of a deleted field', klass: 'field-removed' },
+  a057729a0bfb582a: { where: 'services/elearning-assignment-results-snapshot.ts refresh', klass: 'system-sheet' },
   'e426edb96b3ddea6': { where: 'routes/univer-meta.ts people directory sync', klass: 'system-sheet' },
 }
 

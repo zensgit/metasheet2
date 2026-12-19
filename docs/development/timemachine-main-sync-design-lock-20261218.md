@@ -17,8 +17,18 @@
 
 仅在独立工作树运行本地合成回归、结构检查和独立审阅。保留原有数据库、APFS、归档、凭据和工作树。无外部指标采集、原生演练、staging 或部署。通过本地门槛不代表远端 CI 或实际恢复通过。上线前仍按[同一归档双场景约定](timemachine-same-archive-two-scenario-design-lock-20261010.md)重新固定源和镜像，核实复核范围及回滚条件。
 
-## 启用前单独验证的路径
+## 12 月 18 日的静态发现（见下方复现结果）
 
 助手建空表时，`business-assistant-empty-table.ts` 的 `createStructure` 在插表前对新 ID 调用 `fenceWriterEntry`。归档和写围栏同时开启时，`canonical-sheet-fence.ts` 的 `assertNoActiveWriterBlock` 要求 READ COMMITTED 且必须有一条表记录。新 ID 查不到行。跟进表还会先遇到 `routes/business-assistant-follow-up.ts` 指定的 SERIALIZABLE 隔离级别。静态审阅预计两条路径都会被拒绝，未通过真实库复现。
 
 同时启用前需分别验证新建、跟进和已有表写入。禁止移除已有表保护、跳过缺行判断或降低事务隔离级别来消除冲突。本次保持开关默认关闭。
+
+## 2026-12-19 补充约定
+
+基线改为 `a933175fdd97fc186d859bc8727d6e8d4ebd60a2`。原 #6314 的 `ad60beb2b` 和各子分支历史均保留。按原依赖顺序合入父分支，只在引入新入口的层级追加相应登记。#7275 和 #6366 独立。合流 #7275 时还要逐项保留 `scripts/ops/phase5-required-samples-contract.test.mjs` 两侧用例并核对零跳过计数。
+
+- 权限操作校验完整的 public 函数目录。归档绑定与清理锚点迁移必须成对识别。保留完整撤回后的旧基线，拒绝中间态、缺失、重载及定义漂移。普通写入、D21、隔离级别和锁集合不变。
+- 组织引用、用户写入、动态 SQL、模块加载与安全事件按实际可达点登记。复核写入函数及其依赖后再更新摘要。墓碑清理表名在发出 SQL 前受运行时限制。归档测试夹具按实际依赖应用 Yjs 和权限版本迁移，检查持久化副作用及拒绝后的状态。
+- 两种助手路径均已在隔离 PostgreSQL 复现 409。仅在归档和写围栏同时开启时走新表初始化分支。通过数据库两次探测确认同一事务，获取规范表锁后建立关联。只有该事务新插入一行、身份与所属库匹配且无恢复写阻断，才允许初始化。新表视图的写入语句同时核对事务、行版本、表、所属库、存活及阻断状态。保存点撤回后的替代表不能继承授权。跟进保持 SERIALIZABLE，已有表继续走原有围栏，默认开关及 OFF 顺序不变。
+
+在 `23f52f4b5` 的 `packages/core-backend/src` 下，`routes/univer-meta.ts:6466,7296,17628`、`multitable/provisioning.ts:603,624` 及 `services/elearning-assignment-results-snapshot.ts:66` 的其他创建入口仍需在启用前分别核实首次插入和 ID 复用语义。这是静态风险，不能从助手用例推断这些入口已通过。详见[验证增补](timemachine-main-sync-validation-20261218.md#2026-12-19)。

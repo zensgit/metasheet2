@@ -57,6 +57,7 @@ const EXPECTED_TAG_ORDER = [
   'elearning-publish:lock',
   'elearning-publish:load-request',
   'elearning-publish:load-media',
+  'elearning-publish:load-existing-exam',
   'elearning-publish:insert-course',
   'elearning-publish:insert-version',
   'elearning-publish:set-draft-pointer',
@@ -398,6 +399,19 @@ describe('elearning course publish source SQL order', () => {
 })
 
 describe('elearning course publish input closure', () => {
+  it('accepts a published exam reference as an exclusive input and hashes the selected exam', () => {
+    const { passScore, maxAttempts, questions, ...common } = baseInput()
+    const selected = { ...common, existingExamId: 'ea000001-0000-4000-8000-000000000001' }
+    const reused = canonicalizeElearningCoursePublishInput(selected)
+    const changed = canonicalizeElearningCoursePublishInput({
+      ...selected, existingExamId: 'ea000002-0000-4000-8000-000000000002',
+    })
+    expect(hashElearningCoursePublishRequest(reused)).not.toBe(hashElearningCoursePublishRequest(changed))
+    for (const extra of [{ passScore }, { maxAttempts }, { questions }, { existingExamId: 'bad' }]) {
+      expectCode(() => canonicalizeElearningCoursePublishInput({ ...selected, ...extra }), 'invalid_input')
+    }
+  })
+
   it('names the advisory lock from org and request id', () => {
     expect(elearningCoursePublishLockKey(ORG, REQUEST)).toBe(`elearning-publish:${ORG}:${REQUEST}`)
     expect(elearningCoursePublishLockKey(ORG, REQUEST)).not.toBe(
@@ -927,7 +941,7 @@ describe('publishElearningCourse', () => {
     expect(raw.questionCount).toBe(1)
     expect(raw.totalScore).toBe(10)
     expect(mem.lockKeys).toEqual([elearningCoursePublishLockKey(ORG, REQUEST)])
-    expect(mem.queries.map((sql) => tagOf(sql))).toEqual([...EXPECTED_TAG_ORDER])
+    expect(mem.queries.map((sql) => tagOf(sql))).toEqual(EXPECTED_TAG_ORDER.filter(tag => tag !== 'elearning-publish:load-existing-exam'))
     expect(mem.params[0][0]).toBe(elearningCoursePublishLockKey(ORG, REQUEST))
     const insertCourse = mem.params[mem.queries.findIndex((sql) => tagOf(sql) === 'elearning-publish:insert-course')]
     expect(insertCourse[0]).toBe(raw.courseId)

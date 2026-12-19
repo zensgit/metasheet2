@@ -24,9 +24,9 @@ const reviewed = (text: string): ViewMutationDisposition[] => sites(text).map(si
 describe('bounded recovery archive view mutation companion', () => {
   it('accounts for every current candidate/caller and exact count without stale dispositions', () => {
     expect(checkViewMutationLedger(actual, ledger)).toEqual([])
-    expect(actual.filter(site => site.kind === 'mutation')).toHaveLength(14)
-    expect(actual.filter(site => site.kind === 'mutation').reduce((sum, site) => sum + site.count, 0)).toBe(15)
-    expect(actual.filter(site => site.kind === 'caller')).toHaveLength(39)
+    expect(actual.filter(site => site.kind === 'mutation')).toHaveLength(16)
+    expect(actual.filter(site => site.kind === 'mutation').reduce((sum, site) => sum + site.count, 0)).toBe(17)
+    expect(actual.filter(site => site.kind === 'caller')).toHaveLength(44)
   })
 
   it('includes actual finite config restore, Kysely backfill and new-sheet copy', () => {
