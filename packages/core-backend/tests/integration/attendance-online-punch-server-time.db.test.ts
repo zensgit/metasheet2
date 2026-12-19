@@ -72,4 +72,78 @@ describe('ordinary online punch server time (whole-file real HTTP/PostgreSQL)', 
     expect(forged.body.error.code).toBe('PUNCH_SOURCE_RESERVED')
     expect(await fixture.counts(actor.userId)).toEqual({ events: 0, records: 0, requests: 0, operations: 0 })
   })
+
+  // minPunchIntervalMinutes refuses a punch when the user's latest punch has the same type and is
+  // inside the interval. Final request approval appends an `adjustment` event stamped at approval
+  // time; it is not a punch and must neither reset nor short-circuit the interval.
+  describe('minimum punch interval ignores request adjustment events', () => {
+    const base = Date.parse('2026-08-21T09:00:00.000Z')
+    const at = (minutes: number) => new Date(base + minutes * 60_000).toISOString()
+    let priorInterval: unknown
+    beforeAll(async () => {
+      const current = await fixture.request('/api/attendance/settings', admin.token, undefined, 'GET')
+      expect(current.status).toBe(200)
+      priorInterval = current.body.data.minPunchIntervalMinutes
+      await fixture.configure(admin.token, { minPunchIntervalMinutes: 10 })
+    })
+    afterAll(async () => {
+      punchClock.setOnlinePunchInstantForTests(null)
+      await fixture.configure(admin.token, { minPunchIntervalMinutes: typeof priorInterval === 'number' ? priorInterval : 1 })
+    })
+    async function punchAt(actor: { token: string }, eventType: 'check_in' | 'check_out', minutes: number) {
+      punchClock.setOnlinePunchInstantForTests(at(minutes))
+      return fixture.request('/api/attendance/punch', actor.token, { orgId: fixture.orgId, eventType, timezone: 'UTC', operationId: randomUUID() })
+    }
+    // Same row shape as the final-approval writer: event_type 'adjustment', source 'request'.
+    async function seedApprovalAdjustment(userId: string, minutes: number) {
+      await fixture.pool.query(
+        `INSERT INTO attendance_events (id, user_id, org_id, work_date, occurred_at, event_type, source, timezone, location, meta)
+         VALUES ($1, $2, $3, '2026-08-21', $4, 'adjustment', 'request', 'UTC', '{}'::jsonb, $5::jsonb)`,
+        [randomUUID(), userId, fixture.orgId, at(minutes), JSON.stringify({ requestId: randomUUID(), requestType: 'time_correction' })],
+      )
+    }
+    async function eventTypes(userId: string) {
+      const result = await fixture.pool.query('SELECT event_type FROM attendance_events WHERE user_id=$1 ORDER BY occurred_at', [userId])
+      return result.rows.map(row => row.event_type)
+    }
+    function expectTooSoon(response: Awaited<ReturnType<typeof fixture.request>>) {
+      expect(response.status).toBe(429)
+      expect(response.body.error.code).toBe('PUNCH_TOO_SOON')
+    }
+
+    it('still refuses a same-type punch inside the interval when an adjustment is the latest event', async () => {
+      const actor = await fixture.user()
+      expect((await punchAt(actor, 'check_in', 0)).status).toBe(200)
+      await seedApprovalAdjustment(actor.userId, 1)
+      expectTooSoon(await punchAt(actor, 'check_in', 2))
+      expect(await eventTypes(actor.userId)).toEqual(['check_in', 'adjustment'])
+    })
+    it('refuses a same-type punch inside the interval without adjustments (unchanged)', async () => {
+      const actor = await fixture.user()
+      expect((await punchAt(actor, 'check_in', 0)).status).toBe(200)
+      expectTooSoon(await punchAt(actor, 'check_in', 2))
+      expect(await eventTypes(actor.userId)).toEqual(['check_in'])
+    })
+    it('allows the other punch type inside the interval (unchanged)', async () => {
+      const actor = await fixture.user()
+      expect((await punchAt(actor, 'check_in', 0)).status).toBe(200)
+      expect((await punchAt(actor, 'check_out', 2)).status).toBe(200)
+      expect(await eventTypes(actor.userId)).toEqual(['check_in', 'check_out'])
+    })
+    it('compares with the latest punch of any type, not the latest punch of the same type', async () => {
+      const actor = await fixture.user()
+      expect((await punchAt(actor, 'check_in', 0)).status).toBe(200)
+      expect((await punchAt(actor, 'check_out', 2)).status).toBe(200)
+      await seedApprovalAdjustment(actor.userId, 3)
+      expect((await punchAt(actor, 'check_in', 4)).status).toBe(200)
+      expect(await eventTypes(actor.userId)).toEqual(['check_in', 'check_out', 'adjustment', 'check_in'])
+    })
+    it('measures the interval from the punch, not from a later adjustment', async () => {
+      const actor = await fixture.user()
+      expect((await punchAt(actor, 'check_in', 0)).status).toBe(200)
+      await seedApprovalAdjustment(actor.userId, 5)
+      expect((await punchAt(actor, 'check_in', 11)).status).toBe(200)
+      expect(await eventTypes(actor.userId)).toEqual(['check_in', 'adjustment', 'check_in'])
+    })
+  })
 })
