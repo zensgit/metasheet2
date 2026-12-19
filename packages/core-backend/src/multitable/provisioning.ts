@@ -606,9 +606,11 @@ async function provisionArchiveSheet(
       return sheet
     }
     if (insert.rowCount != null && insert.rowCount !== 0) throw new SheetWriterBlockedError(sheetId, null)
+    // A row that wins this race was absent at the locked check. Surface any durable block, then refuse adoption.
+    await assertNoActiveWriterBlock(query, sheetId)
+    throw new SheetWriterBlockedError(sheetId, null)
   }
 
-  // A competing insert that won the key must also pass existing-sheet admission.
   await assertNoActiveWriterBlock(query, sheetId)
   return reuseExisting ? loadActiveSheet(query, sheetId, { xid }) : null
 }
