@@ -100,6 +100,10 @@ native('genuine archive admission at actual records REST and SDK entries', () =>
     expect(revisions.length).toBe(isBulk ? 2 : 1)
     expect(revisions.every(row => row.action === (isCreate ? 'create' : isDelete ? 'delete' : 'update') && row.source === (entry.startsWith('SDK') ? 'plugin' : 'rest') && row.actor_id === (entry.startsWith('SDK') ? null : f.identity.actorId))).toBe(true)
     const oldRecords = rows(before, 'meta_records'), newRecords = rows(after, 'meta_records')
+    // Every physical row in this fresh database must have its own server-minted Yjs identity.
+    const incarnations = newRecords.map(row => row.yjs_incarnation)
+    expect(incarnations).toEqual(newRecords.map(() => expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)))
+    expect(new Set(incarnations).size).toBe(newRecords.length)
     const affected = isCreate ? newRecords.filter(row => !oldRecords.some(old => old.id === row.id)) : newRecords.filter(row => [subject.id, ...(isBulk ? [second.id] : [])].includes(String(row.id)))
     if (isDelete) {
       expect(affected.length).toBe(0)

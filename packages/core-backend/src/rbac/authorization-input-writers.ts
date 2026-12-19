@@ -189,6 +189,7 @@ export const AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS: readonly AuthorizationInput
   exemption({ id: 'DX-17', file: `${SRC}/auth/strict-login-grant-store.ts`, form: 'template_substitution', count: 6, reachableTables: ['directory_connection_login_scope', 'user_external_identity_evidence', 'user_external_identity_login_grants', 'user_session_revocations', 'user_sessions'], reason: 'schema-qualified strict login scope, revocation and session writes named by imported or same-file constants' }),
   exemption({ id: 'DX-18', file: `${SRC}/auth/admin-grant-local-credential.ts`, form: 'template_substitution', count: 3, reachableTables: ['user_local_credential_establishments', 'user_session_revocations'], reason: 'schema-qualified credential watermark and establishment writes; the users update is the separate checked writer' }),
   exemption({ id: 'DX-19', file: `${SRC}/auth/strict-login-grant-bundle.ts`, form: 'template_substitution', count: 2, reachableTables: ['admin_login_grant_command_receipts', 'user_external_identity_login_grants'], reason: 'cold consumed-proof bundle inserts only the receipt and grants named by imported constants' }),
+  exemption({ id: 'DX-20', file: `${SRC}/multitable/meta-tombstone-retention-admission.ts`, form: 'template_substitution', count: 2, reachableTables: ['meta_field_value_tombstones', 'meta_link_tombstones'], reason: 'group and loose tombstone deletes after an exact two-table check before discovery' }),
 ])
 
 /**

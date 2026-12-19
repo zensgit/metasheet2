@@ -51,7 +51,13 @@
           </select>
         </label>
       </div>
-      <p v-if="loading" class="todo-center__status" role="status">{{ isZh ? '加载中…' : 'Loading…' }}</p>
+      <p
+        v-if="loading"
+        class="todo-center__status"
+        :class="{ 'todo-center__status--background': groups.length > 0 }"
+        role="status"
+        data-testid="todo-center-loading"
+      >{{ isZh ? '加载中…' : 'Loading…' }}</p>
       <p v-else-if="incomplete" data-testid="todo-more-failed" role="status" class="todo-center__status todo-center__status--unavailable">
         {{ isZh ? '部分任务未能载入，当前仅显示已加载的待办。' : 'Some tasks could not be loaded. Only available items are shown.' }}
         <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
@@ -223,7 +229,8 @@
 // Both clear the rendered state synchronously on transition so the departing principal's list never
 // lingers for the width of the new read.
 //
-// The list refreshes on a count signal. It has no pending selection to erase.
+// The list refreshes on a count signal and after a reconnect. Final complete task reads retire absent
+// or ineligible pre-submit quick actions; partial reads preserve them.
 // Permission or account changes invalidate the list and the socket subscription.
 // Block pushes until the auth funnel has finished writing the new session.
 //
@@ -371,7 +378,7 @@ function hasSession(): boolean {
 const { isZh } = useLocale()
 const auth = useAuth()
 const features = useFeatureFlags()
-const { activeId, confirmId, notice, complete, reset } = useQuickTask(refresh)
+const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(refresh)
 let listSession = readAuthSessionSignature()
 
 function canFinish(item: RenderableItem): boolean {
@@ -517,6 +524,14 @@ function isQuickApprovalEligible(item: RenderableItem): boolean {
     && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
 }
 
+function retireIneligibleQuickTask(): void {
+  retireUnlessEligible(id => {
+    const taskGroup = groups.value.find(group => group.source === 'task')
+    if (!taskGroup || taskGroup.status !== 'ok') return false
+    return taskGroup.items.some(item => item.id === id && canFinish(item))
+  })
+}
+
 function retireIneligibleQuickApproval(): void {
   decision.value?.retireUnlessEligible(id => {
     const approvalGroup = groups.value.find(group => group.source === 'approval')
@@ -568,6 +583,8 @@ async function refresh(): Promise<void> {
       applyResult(result)
     }
     if (!filters.value.includes(source.value)) chooseSource('all')
+    // Only the final unfiltered list can establish that a later-page task has disappeared.
+    if (!incomplete.value) retireIneligibleQuickTask()
     page.value = Math.min(restore?.page ?? page.value, totalPages.value)
     loading.value = false
     if (restore && countFor(source.value) !== null) {
@@ -598,9 +615,10 @@ function handleCountsUpdated(_payload: TodoCountsUpdatedPayload): void {
   void refresh()
 }
 
-// A task write sends one signal per recipient, so a bulk write is a burst. The first signal opens a
-// window of `TASKS_SIGNAL_WINDOW_MS`, the signals inside it are absorbed, and one `refresh()` runs when
-// it closes. Same length as the tasks badge's window; the badge keeps its own.
+// Task signals and reconnects share one window. A task write sends one signal per recipient, so a bulk
+// write is a burst. The first signal opens a window of `TASKS_SIGNAL_WINDOW_MS`, signals inside it are
+// absorbed, and one `refresh()` runs when it closes. Same length as the tasks badge's window; the badge
+// keeps its own.
 let taskSignalWindow: ReturnType<typeof setTimeout> | null = null
 
 function closeTaskSignalWindow(): void {
@@ -620,7 +638,7 @@ function handleTasksCountsUpdated(): void {
 
 // Isolated for the same reason `ApprovalTodoBadge.vue` isolates this call — see file-level note.
 try {
-  useTodoCountsRealtime({ onCountsUpdated: handleCountsUpdated, onTasksCountsUpdated: handleTasksCountsUpdated })
+  useTodoCountsRealtime({ onCountsUpdated: handleCountsUpdated, onTasksCountsUpdated: handleTasksCountsUpdated, onReconnected: handleTasksCountsUpdated })
 } catch {
   // No realtime refresh for this session; refresh() on mount and on auth transitions still keeps
   // the list current.
@@ -680,6 +698,7 @@ defineExpose({ refresh })
 
 <style scoped>
 .todo-center {
+  position: relative;
   padding: 16px 24px;
 }
 
@@ -708,6 +727,14 @@ defineExpose({ refresh })
 
 .todo-center__status--unavailable {
   color: var(--el-color-warning, #e6a23c);
+}
+
+/* Background reads must not move a row between pointer down and pointer up. */
+.todo-center__status--background {
+  position: absolute;
+  inset-inline-end: 24px;
+  top: 20px;
+  pointer-events: none;
 }
 
 .todo-center__toolbar,

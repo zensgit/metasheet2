@@ -11,6 +11,7 @@ import {
 } from './elearning-course-lifecycle-policy'
 import { assertElearningCoursePublishReadiness } from './elearning-course-publish-readiness-policy'
 import { normalizeElearningCourseVersionItems } from './elearning-course-version-items-policy'
+import { REUSABLE_EXAM_FROM, REUSABLE_EXAM_WINDOW } from './elearning-reusable-exam'
 import { ELEARNING_MEDIA_MIME } from './elearning-media-validation'
 import {
   ELEARNING_WATCH_POLICY_VERSION,
@@ -38,12 +39,15 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const QUESTION_TYPES = ['single_choice', 'multiple_choice', 'true_false'] as const
-const INPUT_KEYS = [
+const COMMON_INPUT_KEYS = [
   'orgId',
   'actorId',
   'requestId',
   'title',
   'mediaId',
+] as const
+const INPUT_KEYS = [
+  ...COMMON_INPUT_KEYS,
   'passScore',
   'maxAttempts',
   'questions',
@@ -55,6 +59,7 @@ const OPTION_KEYS = ['id', 'text'] as const
 export type ElearningCoursePublishErrorCode =
   | 'invalid_input'
   | 'media_unavailable'
+  | 'exam_unavailable'
   | 'conflict'
   | 'unavailable'
 
@@ -92,16 +97,21 @@ export interface PublishElearningCourseQuestion {
   explanation?: string | null
 }
 
-export interface PublishElearningCourseInput {
+interface CoursePublishBase {
   orgId: string
   actorId: string
   requestId: string
   title: string
   mediaId: string
+}
+
+export type PublishElearningCourseInput = CoursePublishBase & ({
+  existingExamId: string
+} | {
   passScore: number
   maxAttempts: number
   questions: PublishElearningCourseQuestion[]
-}
+})
 
 export interface PublishElearningCourseOptions {
   watchChallengeEnabled?: boolean
@@ -132,17 +142,12 @@ interface CanonicalQuestion {
   explanation: string | null
 }
 
-interface CanonicalInput {
-  orgId: string
-  actorId: string
-  requestId: string
-  title: string
-  mediaId: string
+type CanonicalInput = CoursePublishBase & ({ existingExamId: string } | {
   passScore: number
   maxAttempts: number
   questions: CanonicalQuestion[]
   totalScore: number
-}
+})
 
 export function elearningCoursePublishLockKey(orgId: string, requestId: string): string {
   return `elearning-publish:${orgId}:${requestId}`
@@ -311,12 +316,15 @@ function canonicalizeQuestion(input: unknown): CanonicalQuestion {
 
 export function canonicalizeElearningCoursePublishInput(input: unknown): CanonicalInput {
   if (!isPlainObject(input)) fail('invalid_input')
-  requireExactKeys(input, INPUT_KEYS)
+  requireExactKeys(input, 'existingExamId' in input ? [...COMMON_INPUT_KEYS, 'existingExamId'] : INPUT_KEYS)
   const orgId = requireBoundedText(input.orgId, ELEARNING_COURSE_PUBLISH_ACTOR_MAX)
   const actorId = requireBoundedText(input.actorId, ELEARNING_COURSE_PUBLISH_ACTOR_MAX)
   const requestId = requireUuid(input.requestId)
   const title = requireBoundedText(input.title, ELEARNING_COURSE_PUBLISH_TITLE_MAX)
   const mediaId = requireUuid(input.mediaId)
+  if ('existingExamId' in input) {
+    return { orgId, actorId, requestId, title, mediaId, existingExamId: requireUuid(input.existingExamId) }
+  }
   const passScore = asFiniteNumber(input.passScore)
   if (passScore === null || passScore < 0) fail('invalid_input')
   const maxAttempts = asSafeInt(input.maxAttempts)
@@ -344,6 +352,10 @@ export function canonicalizeElearningCoursePublishInput(input: unknown): Canonic
 }
 
 function canonicalizeElearningCoursePublishRequestV1(input: CanonicalInput): string {
+  if ('existingExamId' in input) {
+    return deepSortedJson({ domain: ELEARNING_COURSE_PUBLISH_REQUEST_DOMAIN, version: 1,
+      mediaId: input.mediaId, title: input.title, existingExamId: input.existingExamId })
+  }
   return deepSortedJson({
     domain: 'elearning.course.publish.request.v1',
     maxAttempts: input.maxAttempts,
@@ -430,16 +442,10 @@ export async function publishElearningCourse(
   const requestHash = hashElearningCoursePublishRequest(canonical)
   const courseId = randomUUID()
   const courseVersionId = randomUUID()
-  const examId = randomUUID()
+  const examId = 'existingExamId' in canonical ? canonical.existingExamId : randomUUID()
   const videoItemId = randomUUID()
   const examItemId = randomUUID()
   const requestRowId = randomUUID()
-  const questionRows = canonical.questions.map((question, index) => ({
-    question,
-    position: index + 1,
-    questionId: randomUUID(),
-    revisionId: randomUUID(),
-  }))
   const watchChallengePolicy = options.watchChallengeEnabled === true
     ? {
         revision: ELEARNING_SIMPLE_WATCH_CHALLENGE_POLICY_REVISION,
@@ -496,6 +502,28 @@ export async function publishElearningCourse(
         fail('media_unavailable')
       }
 
+      let questionCount: number
+      let totalScore: number
+      if ('existingExamId' in canonical) {
+        // Evaluate the deadline after acquiring both locks, even if the wait crossed the deadline.
+        const selected = await tx.query(`/* elearning-publish:load-existing-exam */
+          WITH locked AS MATERIALIZED (
+            SELECT e.window_ends_at, stats.question_count, stats.total_score ${REUSABLE_EXAM_FROM}
+            WHERE e.org_id=$1 AND e.id=$2 AND e.status='published'
+            FOR SHARE OF e, p
+          )
+          SELECT e.question_count, e.total_score FROM locked e WHERE ${REUSABLE_EXAM_WINDOW}`, [canonical.orgId, examId])
+        const existing = selected.rows[0]
+        if (!existing) fail('exam_unavailable')
+        const count = asSafeInt(existing.question_count)
+        const score = asSafeInt(existing.total_score)
+        if (count === null || count < 1 || score === null || score < 1) fail('unavailable')
+        questionCount = count
+        totalScore = score
+      } else {
+        questionCount = canonical.questions.length
+        totalScore = canonical.totalScore
+      }
       const [videoItem, examItem] = normalizeElearningCourseVersionItems([
         {
           articleRevisionId: null,
@@ -566,54 +594,57 @@ export async function publishElearningCourse(
       )
       if ((drafted.rowCount ?? 0) !== 1) fail('unavailable')
 
-      await tx.query(
-        `/* elearning-publish:insert-exam */
-         INSERT INTO elearning_exams
-           (id, org_id, title, status, pass_score, max_attempts, created_by)
-         VALUES ($1, $2, $3, 'draft', $4, $5, $6)`,
-        [
-          examId,
-          canonical.orgId,
-          canonical.title,
-          canonical.passScore,
-          canonical.maxAttempts,
-          canonical.actorId,
-        ],
-      )
-
-      for (const row of questionRows) {
+      if ('questions' in canonical) {
         await tx.query(
-          `/* elearning-publish:insert-question */
-           INSERT INTO elearning_questions (id, org_id, created_by)
-           VALUES ($1, $2, $3)`,
-          [row.questionId, canonical.orgId, canonical.actorId],
-        )
-        await tx.query(
-          `/* elearning-publish:insert-revision */
-           INSERT INTO elearning_question_revisions (
-             id, org_id, question_id, revision, question_type, prompt, options,
-             answer_key, explanation, points, created_by
-           ) VALUES ($1, $2, $3, 1, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10)`,
+          `/* elearning-publish:insert-exam */
+           INSERT INTO elearning_exams
+             (id, org_id, title, status, pass_score, max_attempts, created_by)
+           VALUES ($1, $2, $3, 'draft', $4, $5, $6)`,
           [
-            row.revisionId,
+            examId,
             canonical.orgId,
-            row.questionId,
-            row.question.questionType,
-            row.question.prompt,
-            JSON.stringify(row.question.options),
-            JSON.stringify({ correct: row.question.correctOptionIds }),
-            row.question.explanation,
-            row.question.points,
+            canonical.title,
+            canonical.passScore,
+            canonical.maxAttempts,
             canonical.actorId,
           ],
         )
-        await tx.query(
-          `/* elearning-publish:insert-exam-question */
-           INSERT INTO elearning_exam_questions
-             (org_id, exam_id, question_revision_id, position, points)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [canonical.orgId, examId, row.revisionId, row.position, row.question.points],
-        )
+
+        for (const [index, question] of canonical.questions.entries()) {
+          const row = { question, position: index + 1, questionId: randomUUID(), revisionId: randomUUID() }
+          await tx.query(
+            `/* elearning-publish:insert-question */
+             INSERT INTO elearning_questions (id, org_id, created_by)
+             VALUES ($1, $2, $3)`,
+            [row.questionId, canonical.orgId, canonical.actorId],
+          )
+          await tx.query(
+            `/* elearning-publish:insert-revision */
+             INSERT INTO elearning_question_revisions (
+               id, org_id, question_id, revision, question_type, prompt, options,
+               answer_key, explanation, points, created_by
+             ) VALUES ($1, $2, $3, 1, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10)`,
+            [
+              row.revisionId,
+              canonical.orgId,
+              row.questionId,
+              row.question.questionType,
+              row.question.prompt,
+              JSON.stringify(row.question.options),
+              JSON.stringify({ correct: row.question.correctOptionIds }),
+              row.question.explanation,
+              row.question.points,
+              canonical.actorId,
+            ],
+          )
+          await tx.query(
+            `/* elearning-publish:insert-exam-question */
+             INSERT INTO elearning_exam_questions
+               (org_id, exam_id, question_revision_id, position, points)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [canonical.orgId, examId, row.revisionId, row.position, row.question.points],
+          )
+        }
       }
 
       await tx.query(
@@ -649,14 +680,16 @@ export async function publishElearningCourse(
         [examItem.itemId, canonical.orgId, courseVersionId, examItem.examId],
       )
 
-      const publishedExam = await tx.query(
-        `/* elearning-publish:publish-exam */
-         UPDATE elearning_exams
-            SET status = 'published', updated_at = now()
-          WHERE org_id = $1 AND id = $2 AND status = 'draft'`,
-        [canonical.orgId, examId],
-      )
-      if ((publishedExam.rowCount ?? 0) !== 1) fail('unavailable')
+      if ('questions' in canonical) {
+        const publishedExam = await tx.query(
+          `/* elearning-publish:publish-exam */
+           UPDATE elearning_exams
+              SET status = 'published', updated_at = now()
+            WHERE org_id = $1 AND id = $2 AND status = 'draft'`,
+          [canonical.orgId, examId],
+        )
+        if ((publishedExam.rowCount ?? 0) !== 1) fail('unavailable')
+      }
 
       try {
         assertElearningCoursePublishReadiness({
@@ -752,8 +785,8 @@ export async function publishElearningCourse(
           videoItemId,
           examItemId,
           examId,
-          canonical.questions.length,
-          canonical.totalScore,
+          questionCount,
+          totalScore,
         ],
       )
 
@@ -763,8 +796,8 @@ export async function publishElearningCourse(
         videoItemId,
         examItemId,
         examId,
-        questionCount: canonical.questions.length,
-        totalScore: canonical.totalScore,
+        questionCount,
+        totalScore,
       })
     } catch (error) {
       if (error instanceof ElearningCoursePublishError) throw error

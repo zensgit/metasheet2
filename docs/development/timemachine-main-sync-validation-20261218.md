@@ -52,3 +52,41 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 ## 仍有条件的项目
 
 助手建表兼容性见同步约定。后续各层保留原父子关系，按每个新提交单独检查 CI。本记录不授予合入、部署或启用许可。原生恢复、同归档两段演练、staging、回滚与清理尚无本轮运行证据，仍待平台明确复核。
+
+## 2026-12-19
+
+### 旧头的失败及归因
+
+原 #6314 `ad60beb2b5920c4c4be780212549abd9ea55f896` 有 79 成功、9 失败、2 跳过。主线从 `603aa74a` 前进 8 个提交到 `a933175f`，与原分支有 12 条重叠路径。合并时逐项核对组织写入闭包，重新计算双方改动涉及的摘要。代码检查点为 `e0f5e7826`、`d339cb7f3` 和 `23f52f4b5`。下列本地结果按执行阶段记录，不能移作新头的远端结果。
+
+- [Authorization Operation](https://github.com/zensgit/metasheet2/actions/runs/50251709079) 四个 PostgreSQL 版本均为 44 个 fence、17 个 fullschema、13 个 delegated、8 个 exception、1 个 role-provenance 失败。归档迁移 `zzzz20261001120000` 新增函数，`zzzz20261007120000` 改变预约保护函数体。实际目录与已登记目录不符，权限操作拒绝，浏览器也收到 503。逐版本回退两项后恢复原摘要。补入实测的五个完整目录摘要，覆盖 PG 14–17 的 UTF-8 C 和 PG 16 的 en_US.utf8/2.41。强制收集迁移中间态及漂移反例。
+- [Plugin System Tests](https://github.com/zensgit/metasheet2/actions/runs/50251708572) 的四个子任务失败，汇总任务随之失败。六份单测暴露墓碑动态删除、手工 HTTP 脚本用户写入、加载关系、组织引用及安全事件登记差异。审批库同时检出组织清单及安全事件目录漂移。核对新增表、六个引用列、外键和 15 项写入摘要，助手变更后再核对其中三项。
+- 归档三套夹具的 9 + 12 + 12 个失败已在隔离 PG 15 复现。21 个缺 `yjs_incarnation`，12 个缺 `sheet_permission_versions`。补真实迁移，纳入 Yjs 表快照，断言权限版本在变更、相同输入、仅改名时分别为 2、1、无行。
+- 助手空表和跟进表在原逻辑下均返回 409。测试进程内的隔离合成用例现返回 201，并验证重放。独立审阅发现保存点回滚后外层事务号仍可能相同，修正后用竞争事务重建相同 ID，确认写入被拒绝。保留已有表、缺行、阻断、冲突、自动提交和隔离级别反例。
+
+### 本地证据与复核
+
+在隔离 Linux 工作副本使用冻结锁文件、pnpm 10.33.0、Node 20.20.2，双版本套件另用 24.14.1。使用独立的合成数据库。各组有交叉，不合计为唯一用例数。
+
+| 范围 | 结果 |
+| --- | --- |
+| `node scripts/ops/permission-authorization-operation-realdb.mjs` | 修复阶段 PG 14、15、17 通过。并发运行时 PG 16 有一次返回 AUTHORIZATION_INPUT_BUSY，预期 STALE_PREVIEW。合入主线后使用全新 PG 16 单独完整运行通过。每个通过版本含 144 数据库、517 单元，并验证变体、反例及期限。运行器自身 `node --test scripts/ops/permission-authorization-operation-realdb.test.mjs` 8/8 |
+| 浏览器、审批和归档 | PG 16 Chromium 2/2。安全事件模式 PG 14、15 各 12/12。合入主线后 PG 14 审批 47/47，归档原三套 149/149，相邻视图分享、保留和写入 137/137 |
+| 助手与守卫 | PG 15 定向 43/43。PG 16 `node scripts/ops/business-assistant-realdb.mjs` 5 文件 71/71 零跳过。`23f52f4b5` 上六份失败守卫及六份相邻测试共 726/726 |
+| 契约和构建 | 9 文件 196/196，含 Phase 5 两套 24/24。首次缺 jq，补本地工具后完整重测。`pnpm validate:all`、`pnpm openapi:guard` 通过 |
+| 子分支 | 合入主线的 #6326、#6370 隔离预演各 408/408 守卫和 25/25 加载器测试。组合代码 Node 20、24 各 76/76 资源测试（含 36 项 wire）和 61/61 OFF 与视图检查。两套资源 TypeScript 配置通过，工作流 163/163 |
+
+独立复核覆盖权限目录、组织写入、归档夹具、助手事务及子分支登记。#6326 增补远端启动器、TLS 工具的可达关系，以及五处只返回 HTTP 错误的调用。#6370 增补三个对象服务加载器引用。#6334、#6369 无额外登记。叠加 PR 的目标分支可能不触发完整 Plugin 测试，发布后按各自 SHA 查收。
+
+### 自然调度与验收限制
+
+下表为 UTC 定时任务。括号内为解压后 `phase5.json` 的 SHA-256 前 12 位，供定位原工件。
+
+| 日期与采集器 | Nightly | External | Regression |
+| --- | --- | --- | --- |
+| 12-18 `2f5f35723` | [50206620124](https://github.com/zensgit/metasheet2/actions/runs/50206620124) (246b9f4e3e0a) | [50205859743](https://github.com/zensgit/metasheet2/actions/runs/50205859743) (9cb96a887541) | [50206084771](https://github.com/zensgit/metasheet2/actions/runs/50206084771) (e5880ea75a01) |
+| 12-19 `a933175fd` | [50429356094](https://github.com/zensgit/metasheet2/actions/runs/50429356094) (4b86cd197f18) | [50428857594](https://github.com/zensgit/metasheet2/actions/runs/50428857594) (10d27cac08ec) | [50429005768](https://github.com/zensgit/metasheet2/actions/runs/50429005768) (0b1884f6dd6a) |
+
+六次均为 4 通过、7 NA，整体失败。`cache_counter_evidence` 中通用命中与未命中仅有声明，RBAC 命中和两类未命中序列为零。可用请求总量为零，来源为 none。插件重载、快照创建和恢复的 P95/P99 均缺样。保留 80% 门槛，零请求继续阻断。
+
+工件缺 `cache_producer`，无法关联实例、构建、运行时长和六类后端事件。现有证据不能区分真实请求不足、空实现、RBAC 旁路、Redis 状态或采集实例偏差。须等后端和采集器共同运行才可根据后续自然调度归因，且不能倒推历史。未部署、未预热、未补流。平台复核未确认，原生演练和 staging 继续 HOLD。未运行同一归档双场景，未获得真实恢复、回滚与清理证据。

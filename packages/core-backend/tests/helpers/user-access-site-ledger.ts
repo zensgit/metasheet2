@@ -44,6 +44,10 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/scripts/dingtalk-corp-backfill.ts': { sites: { rowLock: 1, factWrite: 1, declaration: 1 }, state: 'declares', note: 'declares every user of the reviewed plan exclusive before the identity maintenance lock, the table locks and the user rows' },
   'packages/core-backend/scripts/seed-rbac.ts': { sites: { write: 1, factWrite: 2 }, state: 'ops-script' },
   'packages/core-backend/scripts/verify-recovery-archive-server.mts': { sites: { write: 1 }, state: 'ops-script' },
+  'packages/core-backend/scripts/verify-recovery-local-manual-http.ts': {
+    sites: { write: 1 }, state: 'ops-script',
+    note: 'Seeds the manual actor through the backup driver’s source runtime. The helper takes a query handle and does not establish database ownership itself.',
+  },
   'packages/core-backend/scripts/verify-recovery-local-startup.mts': { sites: { write: 1 }, state: 'ops-script' },
   'packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts': {
     sites: { write: 26 },
@@ -168,6 +172,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/admin-users.ts': { sites: { rowLock: 1, write: 3, factHelper: 7, lockHelper: 2, declaration: 6 }, state: 'declares', note: 'Declared: single and bulk grant switch, status change (subject exclusive, operator shared), password reset, the delegated role change (subject exclusive, operator shared) and the profile update that locks the user row. Not declared: the profile update of one statement, which locks no row first, and the transactions that lock the operator row and write no table of user facts: scope templates, delegation activation, member groups.' },
   'packages/core-backend/src/routes/attendance-admin.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/routes/auth.ts': { sites: { rowLock: 1, write: 2, declaration: 2 }, state: 'declares', note: 'Declared: forced password change (exclusive) and the ordinary DingTalk session issue (shared, the account is only read). Not declared: the password sign-in session, registered by one statement of its own, and the last sign-in time write.' },
+  'packages/core-backend/src/routes/elearning-assignment-results.ts': {
+    sites: { rowLock: 1, declaration: 1 },
+    state: 'declares',
+    note: 'The results reader and exporter declare the actor shared before locking the account, membership and session.',
+  },
   'packages/core-backend/src/routes/multitable-batch-push.ts': {
     sites: { rowLock: 1 },
     state: 'reader-unverified',

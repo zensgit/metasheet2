@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { deriveCapabilities, type ResolvedRequestAccess } from './access'
 import { isApprovalProjectionBaseId } from './approval-projection-constants'
 import { readBusinessAssistantMode } from './business-assistant-policy'
-import { fenceWriterEntry } from './canonical-sheet-fence'
 import { configCreateDiff, fieldCreateDiff, recordConfigRevision } from './config-revision-recorder'
 import { emptyTableSchema } from './business-assistant-table-schema'
 export { emptyTableSchema } from './business-assistant-table-schema'
@@ -11,7 +10,7 @@ import { isElearningProjectionBaseIdCandidate } from './elearning-projection-con
 import { sanitizeFieldProperty } from './field-codecs'
 import { deriveViewPermissions } from './permission-derivation'
 import { loadViewPermissionScopeMap, resolveBaseReadableForAccess, resolveSheetCapabilitiesForAccess } from './permission-service'
-import { createSheet, createView, type MultitableProvisioningQueryFn as Query } from './provisioning'
+import { createAssistantSheet, type MultitableProvisioningQueryFn as Query } from './provisioning'
 import { loadDatabaseFreshRecoveryAccess } from './recovery-authorization-stability'
 import { lockRecordLinkActorAuthorityRowsOnQuery } from '../services/approval-record-link-txn-auth'
 
@@ -97,43 +96,46 @@ export interface EmptyTablePlatform {
 
 export async function createStructure(query: Query, platform: EmptyTablePlatform, draft: Definition, actorId: string, batchId: string) {
   const sheetId = `sheet_${randomUUID()}`
-  await fenceWriterEntry(query, sheetId)
-  await platform.acquireLinkTargetMaterializationLock(query, sheetId)
-  if (await platform.validateSheetCreateNoRetroactiveCrossBaseLink(query, sheetId, draft.baseId)) {
-    throw new EmptyTableError(409, 'CONFLICT', 'The target structure changed. Retry confirmation.')
-  }
-  const result = await createSheet({ query, sheetId, baseId: draft.baseId, name: draft.name })
-  if (!result.created) throw new Error('Sheet creation conflict')
-
   const fieldIds = new Map<string, string>()
-  for (const [order, item] of draft.fields.entries()) {
-    const fieldId = `fld_${randomUUID()}`
-    const property = sanitizeFieldProperty(item.type,
-      item.type === 'select' ? { options: item.options.map(value => ({ value })) } : {})
-    await query(
-      'INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
-      [fieldId, sheetId, item.name, item.type, JSON.stringify(property), order],
-    )
-    await recordConfigRevision(query, {
-      sheetId, actorId, batchId, entityType: 'field', entityId: fieldId, action: 'create',
-      ...fieldCreateDiff({ name: item.name, type: item.type, property, order }),
-    })
-    fieldIds.set(item.name, fieldId)
-  }
   const gridId = `view_${randomUUID()}`
-  for (const [index, view] of draftViews(draft).entries()) {
-    const viewId = view.type === 'grid' ? gridId : `view_${randomUUID()}`
-    const fieldId = view.groupField && fieldIds.get(view.groupField)
-    const result = await createView({
-      query, sheetId, viewId, name: view.name, type: view.type, createdAtOffsetMicros: index,
-      groupInfo: fieldId ? { fieldId } : {}, config: fieldId ? { groupFieldId: fieldId } : {},
-    })
-    if (!result.created) throw new Error('View creation conflict')
-    await recordConfigRevision(query, {
-      sheetId, actorId, batchId, entityType: 'view', entityId: viewId, action: 'create',
-      ...configCreateDiff({ ...result.view }, platform.viewHistoryKeys),
-    })
-  }
+  await createAssistantSheet({ query, sheetId, baseId: draft.baseId, name: draft.name }, {
+    async prepare() {
+      await platform.acquireLinkTargetMaterializationLock(query, sheetId)
+      if (await platform.validateSheetCreateNoRetroactiveCrossBaseLink(query, sheetId, draft.baseId)) {
+        throw new EmptyTableError(409, 'CONFLICT', 'The target structure changed. Retry confirmation.')
+      }
+    },
+    async createFields() {
+      for (const [order, item] of draft.fields.entries()) {
+        const fieldId = `fld_${randomUUID()}`
+        const property = sanitizeFieldProperty(item.type,
+          item.type === 'select' ? { options: item.options.map(value => ({ value })) } : {})
+        await query(
+          'INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+          [fieldId, sheetId, item.name, item.type, JSON.stringify(property), order],
+        )
+        await recordConfigRevision(query, {
+          sheetId, actorId, batchId, entityType: 'field', entityId: fieldId, action: 'create',
+          ...fieldCreateDiff({ name: item.name, type: item.type, property, order }),
+        })
+        fieldIds.set(item.name, fieldId)
+      }
+      return draftViews(draft).map((view, index) => {
+        const fieldId = view.groupField && fieldIds.get(view.groupField)
+        return {
+          viewId: view.type === 'grid' ? gridId : `view_${randomUUID()}`,
+          name: view.name, type: view.type, createdAtOffsetMicros: index,
+          groupInfo: fieldId ? { fieldId } : {}, config: fieldId ? { groupFieldId: fieldId } : {},
+        }
+      })
+    },
+    async recordView(view) {
+      await recordConfigRevision(query, {
+        sheetId, actorId, batchId, entityType: 'view', entityId: view.id, action: 'create',
+        ...configCreateDiff({ ...view }, platform.viewHistoryKeys),
+      })
+    },
+  })
   return { sheetId, viewId: gridId, fieldIds }
 }
 

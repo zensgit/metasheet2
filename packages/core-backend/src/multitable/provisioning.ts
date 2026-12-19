@@ -7,7 +7,8 @@ import {
   type EnsureFieldsOverwriteMode,
 } from './ensureFieldsOverwriteMode'
 import { assertRichLongTextToggleAllowed, mapFieldType, sanitizeFieldProperty } from './field-codecs'
-import { fenceWriterEntry } from './canonical-sheet-fence'
+import { acquireCanonicalSheetFence, fenceWriterEntry, SheetWriterBlockedError } from './canonical-sheet-fence'
+import { assertInTransaction } from './pg-transaction-guard'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions } from './authz-version-protocol'
 import { isSystemSheetKind, STOCK_PREP_OVERVIEW_SHEET_KIND } from './system-sheet-predicate'
 import {
@@ -535,6 +536,64 @@ async function insertSheetRow(
   )
 }
 
+/**
+ * The assistant initializes fields and views in the transaction that creates the
+ * sheet. An existing-sheet fence cannot see a row before INSERT, and a follow-up
+ * draft uses SERIALIZABLE. Only an INSERT that won the unique key establishes
+ * ownership, even if the transaction snapshot predates a conflicting creator.
+ */
+export async function createAssistantSheet(
+  input: { query: MultitableProvisioningQueryFn; sheetId: string; baseId: string; name: string },
+  layout: {
+    prepare: () => Promise<void>
+    createFields: () => Promise<Omit<CreateViewInput, 'query' | 'sheetId'>[]>
+    recordView: (view: MultitableProvisioningView) => Promise<void>
+  },
+): Promise<void> {
+  const { query, sheetId, baseId, name } = input
+  let initial: { xid: string; xmin: string; baseId: string } | undefined
+  if (process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true' && process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true') {
+    let xid: unknown
+    try {
+      await assertInTransaction({ query: async (sql, params) => {
+        const result = await query(sql, params)
+        const rows = result.rows as Record<string, unknown>[]
+        xid = rows[0]?.xid
+        return { rows, rowCount: result.rowCount ?? null }
+      } }, 'assistant_sheet_creation')
+    } catch {
+      throw new SheetWriterBlockedError(sheetId, null)
+    }
+    if (typeof xid !== 'string' || !xid) throw new SheetWriterBlockedError(sheetId, null)
+    await acquireCanonicalSheetFence(query, sheetId)
+    await layout.prepare()
+    const inserted = await query(
+      `INSERT INTO public.meta_sheets (id, base_id, name, description)
+       SELECT $1, $2, $3, NULL WHERE pg_current_xact_id()::text = $4
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id, base_id, xmin::text AS xmin, recovery_writer_state`,
+      [sheetId, baseId, name.trim(), xid],
+    )
+    const row = inserted.rows[0] as Record<string, unknown> | undefined
+    if (inserted.rowCount !== 1 || row?.id !== sheetId || row.base_id !== baseId || row.recovery_writer_state !== null ||
+        typeof row.xmin !== 'string' || !row.xmin) {
+      throw new SheetWriterBlockedError(sheetId, null)
+    }
+    initial = { xid, xmin: row.xmin, baseId }
+  } else {
+    await fenceWriterEntry(query, sheetId)
+    await layout.prepare()
+    const result = await createSheet({ query, sheetId, baseId, name })
+    if (!result.created) throw new Error('Sheet creation conflict')
+  }
+  for (const view of await layout.createFields()) {
+    const bound = { ...view, query, sheetId }
+    const result = initial ? await insertViewRow(bound, initial) : await createView(bound)
+    if (!result.created) throw new Error('View creation conflict')
+    await layout.recordView(result.view)
+  }
+}
+
 export async function createSheet(
   input: EnsureSheetInput,
 ): Promise<CreateSheetResult> {
@@ -834,24 +893,45 @@ export async function createView(
   input: CreateViewInput,
 ): Promise<CreateViewResult> {
   await fenceWriterEntry(input.query, input.sheetId)
-  const insert = await input.query(
-    `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
+  return insertViewRow(input)
+}
+
+async function insertViewRow(
+  input: CreateViewInput,
+  initial?: { xid: string; xmin: string; baseId: string },
+): Promise<CreateViewResult> {
+  const values = [
+    input.viewId,
+    input.sheetId,
+    input.name.trim(),
+    input.type || 'grid',
+    JSON.stringify(normalizeJson(input.filterInfo)),
+    JSON.stringify(normalizeJson(input.sortInfo)),
+    JSON.stringify(normalizeJson(input.groupInfo)),
+    JSON.stringify(Array.isArray(input.hiddenFieldIds) ? input.hiddenFieldIds : []),
+    JSON.stringify(normalizeJson(input.config)),
+    input.createdAtOffsetMicros ?? null,
+  ]
+  // Only this private insert can consume an initial-sheet binding. Recheck it in
+  // the INSERT itself: a savepoint rollback can lose both the row and its fence
+  // while the outer xid survives. A replacement row must never inherit admission.
+  const insert = initial
+    ? await input.query(
+      `INSERT INTO public.meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
+       SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, now() + (COALESCE($10::int, 0) * interval '1 microsecond')
+       FROM public.meta_sheets
+       WHERE id = $2 AND base_id = $11 AND deleted_at IS NULL AND recovery_writer_state IS NULL
+         AND pg_current_xact_id()::text = $12 AND xmin::text = $13
+       ON CONFLICT (id) DO NOTHING`,
+      [...values, initial.baseId, initial.xid, initial.xmin],
+    )
+    : await input.query(
+      `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, now() + (COALESCE($10::int, 0) * interval '1 microsecond'))
      ON CONFLICT (id) DO NOTHING`,
-    [
-      input.viewId,
-      input.sheetId,
-      input.name.trim(),
-      input.type || 'grid',
-      JSON.stringify(normalizeJson(input.filterInfo)),
-      JSON.stringify(normalizeJson(input.sortInfo)),
-      JSON.stringify(normalizeJson(input.groupInfo)),
-      JSON.stringify(Array.isArray(input.hiddenFieldIds) ? input.hiddenFieldIds : []),
-      JSON.stringify(normalizeJson(input.config)),
-      input.createdAtOffsetMicros ?? null,
-    ],
-  )
-
+      values,
+    )
+  if (initial && insert.rowCount !== 1) throw new SheetWriterBlockedError(input.sheetId, null)
   if ((insert.rowCount ?? 0) === 0) {
     return { created: false, view: null }
   }
