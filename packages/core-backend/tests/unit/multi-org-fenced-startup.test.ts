@@ -117,4 +117,39 @@ describe('MO-A2b fenced startup', () => {
     expect(exitOnLatch).toHaveBeenCalledTimes(1)
     expect(exitCode).toBe(75)
   }, 60_000)
+
+  it('starts fenced when the latch cannot be read, and restarts (code 75) once it reads not down (round 6 A2B-1b)', async () => {
+    if (!await canListen()) return
+    let latch: MultiOrgLatch = 'unreachable'
+    let reads = 0
+    let exitCode: number | undefined
+    const exitOnLatch = vi.fn((code: number) => { exitCode = code })
+    const server = await startWith(async () => { reads += 1; return latch }, { pollMs: 25, exitOnLatch })
+    const business = await get(server, '/api/plugins')
+    expect(business.status).toBe(503)
+    expect(JSON.parse(business.body).error.code).toBe('MULTI_ORG_LATCHED')
+    expect((await get(server, '/health')).status).not.toBe(503)
+    expect(started.calls).toEqual([])
+    // Still unreadable: it keeps reading and keeps serving nothing.
+    for (let i = 0; i < 8; i++) await new Promise(resolve => setTimeout(resolve, 25))
+    expect(reads).toBeGreaterThan(1)
+    expect(exitOnLatch).not.toHaveBeenCalled()
+    latch = 'absent'
+    for (let i = 0; i < 200 && exitCode === undefined; i++) await new Promise(resolve => setTimeout(resolve, 25))
+    expect(exitOnLatch).toHaveBeenCalledTimes(1)
+    expect(exitCode).toBe(75)
+    expect(started.calls).toEqual([])
+  }, 60_000)
+
+  it('stays fenced without restarting when the unreadable latch then reads down', async () => {
+    if (!await canListen()) return
+    let latch: MultiOrgLatch = 'unreachable'
+    const exitOnLatch = vi.fn()
+    const server = await startWith(async () => latch, { pollMs: 25, exitOnLatch })
+    latch = 'latched'
+    for (let i = 0; i < 12; i++) await new Promise(resolve => setTimeout(resolve, 25))
+    expect((await get(server, '/api/plugins')).status).toBe(503)
+    expect(exitOnLatch).not.toHaveBeenCalled()
+    expect(started.calls).toEqual([])
+  }, 60_000)
 })

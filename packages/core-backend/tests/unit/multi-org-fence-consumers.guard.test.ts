@@ -100,7 +100,7 @@ function startOnceBody(): { body: string; branch: number } {
   expect(start).toBeGreaterThan(0)
   expect(end).toBeGreaterThan(start)
   const body = source.slice(start, end)
-  return { body, branch: body.indexOf('if (await this.multiOrgFence.check()) {') }
+  return { body, branch: body.indexOf('if (await this.multiOrgFence.checkAtStartup()) {') }
 }
 
 const START_CALL = /(?<![\w.])((?:this\.)?[\w.]*?(?:start[A-Z]\w*|startWorkers?|initialize\w*|activateLoadedPlugins|setInterval|subscribe|listenHttp|init)\s*\()/g
@@ -131,7 +131,11 @@ describe('MO-A2b fenced consumers (X.8 E1 closed list)', () => {
     expect(fenced).toContain('await shutdownWorkflowEngine()')
     expect(fenced).toContain('await this.listenHttp()')
     expect(fenced.trimEnd().endsWith('return')).toBe(true)
-    expect(body.slice(branch).indexOf('this.multiOrgFence.start()')).toBeGreaterThan(fenced.length)
+    // Inside the fenced branch the latch is re-read only by a provisional fence (round 6 A2B-1b); the unfenced path
+    // starts re-reading right after the branch.
+    expect(fenced.match(/this\.multiOrgFence\.start\(\)/g)).toHaveLength(1)
+    expect(fenced).toContain('if (this.multiOrgFence.isProvisional()) this.multiOrgFence.start()')
+    expect(body.slice(branch + fenced.length).indexOf('this.multiOrgFence.start()')).toBeGreaterThan(0)
   })
 
   it('pins every consumer start after the check (a new one must be added here)', () => {
