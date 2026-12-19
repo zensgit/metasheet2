@@ -1,6 +1,6 @@
 /**
  * MO-S2b 攻击测试第 4 轮（2026-12-16）的 3 处红项收进仓库，用例体与断言未改；只有第 3 例的临时源码副本多拷一份
- * plugins/plugin-after-sales/lib（审批快照两行现在也绑了售后插件的载荷构造函数，副本里没有它会算不出摘要）。修复：tests/org-isolation/ownership.ts 认复合父键
+ * 行绑定的插件文件（审批快照两行现在也绑了售后与考勤插件的载荷构造函数，副本里没有它们会算不出摘要）。修复：tests/org-isolation/ownership.ts 认复合父键
  * 与整型键；persisted-references.ts 把两列审批快照和 meta_records.data 的真实 SQL 写库器绑进 writer，另有写库点闭世界守卫
  * （tests/org-isolation/json-writer-sites.ts）。
  *
@@ -59,8 +59,13 @@ suite('MO-S2b cross-organization ownership and E11 writer closure attacks (repro
     }
     fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'))
     fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'))
-    // Repository copy: the approval snapshot rows now also bind the after-sales plugin's payload builder.
-    fs.cpSync(path.join(repo, 'plugins/plugin-after-sales/lib'), path.join(scratch, 'plugins/plugin-after-sales/lib'), { recursive: true })
+    // Every plugin file a row binds (the approval snapshot rows bind the after-sales and attendance payload builders).
+    const pluginFiles = new Set(Object.values(PERSISTED_REFERENCES).flatMap(row => row.writer ? ([] as Array<{ file: string }>).concat(row.writer as never) : [])
+      .map(binding => binding.file).filter(file => file.startsWith('plugins/')))
+    // The whole plugin (what its files require is in their closures), without node_modules.
+    for (const plugin of new Set([...pluginFiles].map(file => file.split('/').slice(0, 2).join('/')))) {
+      fs.cpSync(path.join(repo, plugin), path.join(scratch, plugin), { recursive: true, filter: source => !source.includes(`${path.sep}node_modules`) })
+    }
     return scratch
   }
 

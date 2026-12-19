@@ -207,8 +207,13 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     for (const file of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(backend, file), path.join(be, file))
     fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'))
     fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'))
-    // The approval snapshot rows also bind the after-sales plugin's payload builder (attack round 4).
-    fs.cpSync(path.join(repo, 'plugins/plugin-after-sales/lib'), path.join(scratch, 'plugins/plugin-after-sales/lib'), { recursive: true })
+    // Every plugin file a row binds (the approval snapshot rows bind the after-sales and attendance payload builders).
+    const pluginFiles = new Set(Object.values(PERSISTED_REFERENCES).flatMap(row => row.writer ? ([] as Array<{ file: string }>).concat(row.writer as never) : [])
+      .map(binding => binding.file).filter(file => file.startsWith('plugins/')))
+    // The whole plugin (what its files require is in their closures), without node_modules.
+    for (const plugin of new Set([...pluginFiles].map(file => file.split('/').slice(0, 2).join('/')))) {
+      fs.cpSync(path.join(repo, plugin), path.join(scratch, plugin), { recursive: true, filter: source => !source.includes(`${path.sep}node_modules`) })
+    }
     return scratch
   }
   function patch(root: string, file: string, from: string, to: string): void {
@@ -282,23 +287,51 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     }
   })
 
-  it('E11 closed world: a new SQL writer of a bound column outside its binding is reported, and binding it clears it (negative case)', () => {
+  it('E11 closed world: a new writer of a bound column outside its binding is reported in every shape, and binding it clears it (negative case)', () => {
     const scratch = scratchBackend()
     try {
+      // Plain SQL; Kysely with the table name behind a cast; a spliced SET (attack round 5); and a plugin (attack round 5).
       const probe = 'packages/core-backend/src/services/e11-probe-writer.ts'
       fs.writeFileSync(path.join(scratch, probe), [
-        'export async function probeWriter(query: (sql: string, params: unknown[]) => Promise<unknown>): Promise<void> {',
+        'type Query = (sql: string, params: unknown[]) => Promise<unknown>',
+        'export async function probeWriter(query: Query): Promise<void> {',
         "  await query('UPDATE approval_instances SET policy_snapshot = $2::jsonb WHERE id = $1', ['apv', JSON.stringify({ reviewerUserId: 'u' })])",
         '}',
+        'export async function probeCastWriter(db: any): Promise<void> {',
+        "  await db.updateTable('approval_instances' as never).set({ policy_snapshot: JSON.stringify({ reviewerUserId: 'u' }) } as never).execute()",
+        '}',
+        'export async function probeSplicedWriter(query: Query): Promise<void> {',
+        '  const sets: string[] = []',
+        '  sets.push(`policy_snapshot = $1`)',
+        "  await query(`UPDATE approval_instances SET ${sets.join(', ')} WHERE id = $2`, [JSON.stringify({ reviewerUserId: 'u' }), 'apv'])",
+        '}',
+        '',
+      ].join('\n'))
+      const pluginProbe = 'plugins/plugin-e11-probe/index.cjs'
+      fs.mkdirSync(path.join(scratch, 'plugins/plugin-e11-probe'), { recursive: true })
+      fs.writeFileSync(path.join(scratch, pluginProbe), [
+        'async function pluginProbeWriter(client) {',
+        "  await client.query('INSERT INTO approval_instances (id, policy_snapshot) VALUES ($1, $2)', ['apv', JSON.stringify({ reviewerUserId: 'u' })])",
+        '}',
+        'module.exports = { pluginProbeWriter }',
         '',
       ].join('\n'))
       const key = 'approval_instances.policy_snapshot'
       const rows = { [key]: PERSISTED_REFERENCES[key] }
       // One program over the whole scratch backend (the probe included) serves both checks.
       const program = programOf(scratch, rows)
-      expect(unboundJsonWriterSites(scratch, rows, program)).toEqual([`${key} | ${probe} | probeWriter`])
-      const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), { kind: 'function' as const, file: probe, symbol: 'probeWriter' }] } }
-      expect(unboundJsonWriterSites(scratch, bound, program)).toEqual([])
+      expect(unboundJsonWriterSites(scratch, rows, program)).toEqual([
+        `${key} | ${probe} | probeCastWriter`,
+        `${key} | ${probe} | probeSplicedWriter`,
+        `${key} | ${probe} | probeWriter`,
+        `${key} | ${pluginProbe} | pluginProbeWriter`,
+      ].sort())
+      const probes = [
+        ...['probeWriter', 'probeCastWriter', 'probeSplicedWriter'].map(symbol => ({ kind: 'function' as const, file: probe, symbol })),
+        { kind: 'function' as const, file: pluginProbe, symbol: 'pluginProbeWriter' },
+      ]
+      const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), ...probes] } }
+      expect(unboundJsonWriterSites(scratch, bound, programOf(scratch, bound))).toEqual([])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
   }, 300_000)
 
