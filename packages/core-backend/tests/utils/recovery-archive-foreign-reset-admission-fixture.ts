@@ -21,6 +21,7 @@ export const FOREIGN_RESET_EXTRA_MIGRATIONS = [
   'zzzz20260413100000_create_record_permissions',
   'zzzz20260413130000_create_formula_dependencies',
   'zzzz20260430163000_add_meta_record_modified_by',
+  'zzzz20260501100000_create_yjs_state_tables',
   'zzzz20260505103000_create_meta_record_subscriptions',
   'zzzz20260505110000_create_meta_field_auto_number_sequences',
   'zzzz20260612140000_add_meta_record_locked',
@@ -36,6 +37,9 @@ export const FOREIGN_RESET_EXTRA_MIGRATIONS = [
   'zzzz20260828130000_add_recovery_archive_legal_hold_authority',
   'zzzz20260828131000_create_recovery_archive_restore_jobs',
   'zzzz20260915160000_create_recovery_archive_derived_effects',
+  // Reset returns the deleted incarnation and reads linked records' document epochs in the same transaction.
+  'zzzz20261122190000_create_meta_record_yjs_control',
+  'zzzz20261127103000_record_yjs_incarnation',
 ] as const
 export const FOREIGN_RESET_MIGRATIONS = [...new Set([...OWNED_CLAIM_MIGRATIONS, ...ATTACHMENT_ADMISSION_EXTRA_MIGRATIONS, ...FOREIGN_RESET_EXTRA_MIGRATIONS])].sort()
 export type NativeHook = (sql: string, params: unknown[] | undefined, client: PoolClient,

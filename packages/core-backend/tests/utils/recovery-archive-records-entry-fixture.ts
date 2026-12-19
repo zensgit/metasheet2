@@ -30,12 +30,18 @@ export async function reached(promise: Promise<unknown>) {
 type Depth = { active: boolean; parent: Depth | undefined }
 type Hook = (phase: 'claim' | 'operation', sql: string, params: unknown[] | undefined, client: PoolClient) => Promise<void>
 const additions = [
+  // The real D21 triggers need both subject tables and the watched user and sheet columns.
+  'zzzz20260114110000_create_user_orgs_table',
+  'zzzz20260411120000_create_user_namespace_admissions',
+  'zzzz20260723140000_add_users_activation_status_and_local_password_set',
   'zzzz20260826124000_create_recovery_archive_crypto_registry',
   'zzzz20260827120000_add_recovery_archive_coverage_binding',
   'zzzz20260918130000_create_recovery_archive_prepared_captures',
   'zzzz20260919130000_extend_archive_nonce_object_identity',
   'zzzz20261001120000_add_archive_abandoned_object_bindings',
   'zzzz20261007120000_amend_recovery_archive_cleanup_anchor',
+  'zzzz20261022150000_add_meta_sheets_grid_export_closure',
+  'zzzz20261106110500_add_authorization_version_rows',
 ]
 
 /** Own native scratch scope; hooks run only AFTER the original fulfilled SQL, never substitute it. */

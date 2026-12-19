@@ -85,6 +85,14 @@
           </button>
         </div>
 
+        <ElearningBankQuestionForm
+          v-if="selectedBankId"
+          :key="selectedBankId"
+          :disabled="busy || pipelineFrozen"
+          :is-zh="isZh"
+          @save="addQuestion"
+        />
+
         <form class="assessment-row" @submit.prevent="void importQuestions()">
           <label class="assessment-field assessment-field--grow">
             <span>{{ elearningLabel('assessment.importFile', isZh) }}</span>
@@ -131,7 +139,7 @@
               <span>{{ elearningAssessmentRevision(question.revision, isZh) }}</span>
               <span>{{ elearningQuestionPoints(question.points, isZh) }}</span>
             </span>
-            <span>
+            <span v-if="question.questionType !== 'short_answer'">
               {{ elearningLabel('assessment.correctAnswers', isZh) }}:
               {{ question.correctOptionIds.join(', ') }}
             </span>
@@ -317,14 +325,16 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import ElearningBankQuestionForm from './ElearningBankQuestionForm.vue'
 import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import {
   ElearningApiError,
   getElearningCapabilities,
-  type ElearningQuestionType,
+  type ElearningExamQuestionType,
 } from '../services/elearning'
 import {
+  createElearningBankQuestion,
   createElearningQuestionBank,
   importElearningQuestionBankXlsx,
   isElearningAssessmentAdminReady,
@@ -333,6 +343,7 @@ import {
   publishElearningFixedPaper,
   publishElearningPaperExam,
   type ElearningAdminQuestionRevision,
+  type ElearningBankQuestionInput,
   type ElearningExamDisclosurePolicy,
   type ElearningFixedPaperResult,
   type ElearningPaperExamResult,
@@ -350,7 +361,7 @@ import {
   elearningQuestionPoints,
 } from './elearningLabels'
 
-type BusyAction = 'loading' | 'create_bank' | 'load_questions' | 'import' | 'paper' | 'exam'
+type BusyAction = 'loading' | 'create_bank' | 'create_question' | 'load_questions' | 'import' | 'paper' | 'exam'
 
 const BANK_PAGE_SIZE = 50
 const QUESTION_PAGE_SIZE = 100
@@ -499,6 +510,29 @@ async function createBank(): Promise<void> {
   })
 }
 
+async function addQuestion(question: ElearningBankQuestionInput, clearDraft: () => void): Promise<void> {
+  if (!ready.value || pipelineFrozen.value || !selectedBankId.value) return
+  await runAction('create_question', async () => {
+    await createElearningBankQuestion(selectedBankId.value, question, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    clearDraft()
+    try {
+      const lastPage = Math.ceil((questionTotal.value + 1) / QUESTION_PAGE_SIZE)
+      await loadQuestions(lastPage)
+      if (!draftSession.isCurrent()) return
+      const bank = banks.value.find(item => item.bankId === selectedBankId.value)
+      if (bank) bank.questionCount = questionTotal.value
+    } catch {
+      if (!draftSession.isCurrent()) return
+      statusTone.value = 'error'
+      status.value = isZh.value ? '题目已保存，请刷新题库查看。' : 'Question saved. Refresh the bank to see it.'
+      return
+    }
+    statusTone.value = 'info'
+    status.value = isZh.value ? '题目已保存到题库。' : 'Question saved to the bank.'
+  })
+}
+
 function onXlsxFileChange(event: Event): void {
   const input = event.target as HTMLInputElement
   xlsxFile.value = input.files && input.files[0] ? input.files[0] : null
@@ -631,7 +665,8 @@ function resetPaperFlow(): void {
   status.value = ''
 }
 
-function questionTypeLabel(type: ElearningQuestionType): string {
+function questionTypeLabel(type: ElearningExamQuestionType): string {
+  if (type === 'short_answer') return isZh.value ? '简答题' : 'Short answer'
   if (type === 'single_choice') return elearningLabel('admin.questionTypeSingle', isZh.value)
   if (type === 'multiple_choice') return elearningLabel('admin.questionTypeMultiple', isZh.value)
   return elearningLabel('admin.questionTypeTrueFalse', isZh.value)

@@ -52,6 +52,7 @@
     "packages/core-backend/src/routes/elearning-analytics.ts",
     "packages/core-backend/src/routes/elearning-app-installation.ts",
     "packages/core-backend/src/routes/elearning-assessment-admin.ts",
+    "packages/core-backend/src/routes/elearning-assignment-results.ts",
     "packages/core-backend/src/routes/elearning-content.ts",
     "packages/core-backend/src/routes/elearning-credit.ts",
     "packages/core-backend/src/routes/elearning-enrollment.ts",
@@ -136,8 +137,11 @@
       "root": "packages/core-backend/src/services/task-scheduler.ts",
       "members": [
         "packages/core-backend/scripts/start-recovery-local.mts",
+        "packages/core-backend/scripts/start-recovery-remote.mts",
         "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
         "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+        "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+        "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
         "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
         "packages/core-backend/scripts/verify-timemachine-workbench.mts",
         "packages/core-backend/src/index.ts",
@@ -153,6 +157,11 @@
           "require"
         ],
         [
+          "packages/core-backend/scripts/start-recovery-remote.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
           "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
           "packages/core-backend/src/index.ts",
           "dynamic-import"
@@ -161,6 +170,16 @@
           "packages/core-backend/scripts/verify-recovery-archive-server.mts",
           "packages/core-backend/src/index.ts",
           "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
         ],
         [
           "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
@@ -198,8 +217,11 @@
       "root": "packages/core-backend/src/services/task-notification-delivery-worker.ts",
       "members": [
         "packages/core-backend/scripts/start-recovery-local.mts",
+        "packages/core-backend/scripts/start-recovery-remote.mts",
         "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
         "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+        "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+        "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
         "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
         "packages/core-backend/scripts/verify-timemachine-workbench.mts",
         "packages/core-backend/src/index.ts",
@@ -216,6 +238,11 @@
           "require"
         ],
         [
+          "packages/core-backend/scripts/start-recovery-remote.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
           "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
           "packages/core-backend/src/index.ts",
           "dynamic-import"
@@ -224,6 +251,16 @@
           "packages/core-backend/scripts/verify-recovery-archive-server.mts",
           "packages/core-backend/src/index.ts",
           "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
         ],
         [
           "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
@@ -387,6 +424,13 @@
       "kind": "import-type"
     },
     {
+      "from": "packages/core-backend/scripts/verify-recovery-local-seeded-control.ts",
+      "to": "packages/core-backend/tests/utils/recovery-archive-process-worker.ts",
+      "specifier": "../tests/utils/recovery-archive-process-worker",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
       "from": "packages/core-backend/scripts/verify-recovery-local-startup.mts",
       "to": "packages/core-backend/tests/utils/recovery-archive-durable-fixture.ts",
       "specifier": "../tests/utils/recovery-archive-durable-fixture.ts",
@@ -434,6 +478,27 @@
       "specifier": "../tests/utils/recovery-local-backup-driver-safety",
       "typeOnly": true,
       "kind": "import-type"
+    },
+    {
+      "from": "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+      "to": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "specifier": "../tests/utils/recovery-late-manual-finalizer.ts",
+      "typeOnly": false,
+      "kind": "require"
+    },
+    {
+      "from": "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+      "to": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "specifier": "../tests/utils/recovery-late-manual-finalizer",
+      "typeOnly": true,
+      "kind": "import-type"
+    },
+    {
+      "from": "packages/core-backend/scripts/verify-recovery-openbao.mts",
+      "to": "packages/core-backend/tests/utils/recovery-resource-tls.ts",
+      "specifier": "../tests/utils/recovery-resource-tls",
+      "typeOnly": false,
+      "kind": "import"
     },
     {
       "from": "packages/core-backend/tests/utils/recovery-archive-durable-fixture.ts",
@@ -699,6 +764,48 @@
       "to": "packages/core-backend/tests/utils/recovery-archive-v2-claim-fixture.ts",
       "specifier": "./recovery-archive-v2-claim-fixture",
       "typeOnly": false,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-abandoned-object-cleanup.ts",
+      "specifier": "../../src/multitable/recovery-archive-abandoned-object-cleanup",
+      "typeOnly": false,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-crypto.ts",
+      "specifier": "../../src/multitable/recovery-archive-crypto",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-expired-builder.ts",
+      "specifier": "../../src/multitable/recovery-archive-expired-builder",
+      "typeOnly": false,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-manual-finalization.ts",
+      "specifier": "../../src/multitable/recovery-archive-manual-finalization",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-prepared-upload.ts",
+      "specifier": "../../src/multitable/recovery-archive-prepared-upload",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-seals.ts",
+      "specifier": "../../src/multitable/recovery-archive-seals",
+      "typeOnly": true,
       "kind": "import"
     },
     {
@@ -1200,7 +1307,7 @@
   "resolutionInputs": [
     {
       "path": "packages/core-backend/package.json",
-      "sha256": "a31b07e4a2d9531c1fa8b293676b1e34fd8fd0d0217b9cf64b07f7fcb53a358c"
+      "sha256": "0e0a7e146e4987412f1d9060af654cfd441a91e2a0a9a2bd4d0dbf2885cf45e5"
     },
     {
       "path": "packages/core-backend/tsconfig.json",

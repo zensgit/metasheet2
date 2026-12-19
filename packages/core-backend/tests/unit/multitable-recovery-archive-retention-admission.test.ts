@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 vi.mock('../../src/db/pg', () => ({ query: vi.fn(), transaction: vi.fn() }))
 
+import { sweepProtectedTombstoneRetention } from '../../src/multitable/meta-tombstone-retention-admission'
 import { query as dbQuery, transaction as dbTransaction } from '../../src/db/pg'
 import {
   startMetaRevisionRetention,
@@ -66,6 +67,16 @@ function harness(input: {
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); vi.resetAllMocks() })
 
 describe('G3 archive source tombstone retention admission', () => {
+  test('rejects an unregistered table before interpolating it into discovery or DELETE', async () => {
+    const h = harness()
+    // A JavaScript caller can pass a value outside the TypeScript union.
+    await expect(sweepProtectedTombstoneRetention(
+      h.query, { days: 30, batchSize: 2 }, 'users' as never, h.transaction,
+    )).rejects.toMatchObject({ code })
+    expect(h.outside).toEqual([])
+    expect(h.events).toEqual([])
+  })
+
   test('selected injected query without an owned runner refuses before discovery or DELETE', async () => {
     selected()
     const h = harness()

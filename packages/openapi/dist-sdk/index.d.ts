@@ -10421,12 +10421,81 @@ export interface paths {
          * Report e-learning master and capability flags
          * @description Plugin route. JWT session is required by the global `/api` gate.
          *     Returns `{ enabled, capabilities }` with keys content, assignment,
-         *     assessment, incentive, analytics, media, enrollment. V0.1 readiness is enabled
+         *     assessment, incentive, analytics, media, enrollment, and an optional
+         *     assignmentResultsExport capability for managers. V0.1 readiness is enabled
          *     plus content/assignment/assessment/media only; incentive and analytics
          *     stay parked. Secondary master-off after registration is a values-free
          *     404 FEATURE_DISABLED (no flag names, no capabilities object).
          */
         get: operations["getElearningCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/cohorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List learning assignments whose complete roster the caller may export
+         * @description Requires a live organization-bound session and learning management authority.
+         *     A delegated manager needs tracking access and scope over every learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         *     A page may be empty while nextCursor points to more assignments.
+         */
+        get: operations["listElearningAssignmentResultCohorts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignments/{assignmentId}/result-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or refresh the caller's private learning results sheet
+         * @description Exports one row for every learner in the selected assignment. Results reflect
+         *     current attainment for the assigned course version. Repeating the same export
+         *     preserves the sheet and row identities. The caller must confirm the roster count.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         */
+        post: operations["exportElearningAssignmentResults"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/exports/{sheetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the caller's private learning results sheet
+         * @description Returns saved native rows after checking the caller's current authority
+         *     over the assignment and every stored learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         */
+        get: operations["getElearningAssignmentResultAnalysis"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10903,7 +10972,9 @@ export interface paths {
          * @description Admin composite publish. RBAC `elearning:admin`. Requires watch gate plus
          *     ASSESSMENT. JSON limit 1 MiB (just over is values-free 413 payload_too_large).
          *     Actor/org are injected from JWT, never from the body. Unknown top-level
-         *     keys are invalid_input. Learner responses never echo answer keys.
+         *     keys are invalid_input. Select a published fixed-paper exam from the current
+         *     organization using existingExamId, or provide inline questions and scoring rules.
+         *     A linked exam retains its published settings. Learner responses never echo answer keys.
          */
         post: operations["publishElearningCourse"];
         delete?: never;
@@ -11040,7 +11111,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Find published fixed-paper exams available to link to a video course
+         * @description Requires elearning:admin in the current organization. Results contain exam metadata only.
+         */
+        get: operations["listElearningPublishedExams"];
         put?: never;
         /**
          * Publish exam rules bound to an immutable paper
@@ -11413,6 +11488,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/elearning/admin/scope-courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search published courses the current teacher may manage for self-enrollment
+         * @description Requires content and write access. Results are limited to the active organization, course ownership or a scope grant, or an organization-wide administrator. Search accepts a literal case-insensitive title substring or an exact course ID.
+         */
+        get: operations["listElearningScopeCourses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search people a teacher can include in the selected course audience
+         * @description Requires course scope authority and write access. Results are active organization members. Delegated teachers see only people covered by their active department scopes.
+         */
+        get: operations["searchElearningCourseScopeAssignees"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search eligible people, departments and positions by name or pinyin
+         * @description Requires course scope authority and write access. Delegated teachers see only people and departments in their active management scopes. Position choices require global e-learning administration. An empty query lists choices. Chinese display names match full pinyin or initials.
+         */
+        get: operations["searchElearningCourseScopeOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/elearning/courses/{courseId}/scope": {
         parameters: {
             query?: never;
@@ -11420,7 +11555,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read the active course visibility rules for editing
+         * @description Requires content, write access and course scope authority. A delegated teacher may only read an audience inside their management scope. Revision zero represents a course with no configured audience.
+         */
+        get: operations["getElearningCourseScope"];
         /**
          * Append and activate a course visibility-scope revision
          * @description L2 content operation. RBAC requires `elearning:write` or
@@ -26322,6 +26461,59 @@ export interface components {
             media: boolean;
             /** @description Reported from ELEARNING_ENROLLMENT_ENABLED. Requires content and gates audit-only self-study registration. */
             enrollment: boolean;
+            /**
+             * @description Available for managers when private assignment result export is enabled.
+             * @enum {boolean}
+             */
+            assignmentResultsExport?: true;
+        };
+        ElearningAssignmentResultCohortPage: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            cohorts: {
+                /** Format: uuid */
+                assignmentId: string;
+                /** Format: uuid */
+                courseVersionId: string;
+                courseVersionTitle: string;
+                /** Format: date-time */
+                assignedAt: string;
+                memberCount: number;
+            }[];
+            nextCursor: string | null;
+        };
+        ElearningAssignmentResultExport: {
+            baseId: string;
+            sheetId: string;
+            total: number;
+            created: number;
+            updated: number;
+            unchanged: number;
+        };
+        ElearningAssignmentResultAnalysis: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            courseVersionTitle: string;
+            /** Format: date-time */
+            assignedAt: string;
+            total: number;
+            fields: {
+                id: string;
+                name: string;
+                /** @enum {string} */
+                type: "string" | "dateTime" | "number";
+            }[];
+            records: {
+                id: string;
+                data: {
+                    [key: string]: (string | null) | number;
+                };
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: date-time */
+                updatedAt: string;
+            }[];
         };
         ElearningAppInstallation: {
             /** @enum {string} */
@@ -26951,7 +27143,25 @@ export interface components {
             status: "published";
             totalPoints: number;
         };
-        ElearningCoursePublishRequest: {
+        ElearningCoursePublishRequest: components["schemas"]["ElearningInlineCoursePublishRequest"] | components["schemas"]["ElearningExistingExamCoursePublishRequest"];
+        ElearningExistingExamCoursePublishRequest: {
+            requestId: components["schemas"]["ElearningUuid"];
+            title: string;
+            mediaId: components["schemas"]["ElearningUuid"];
+            existingExamId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningPublishedExamList: {
+            items: {
+                examId: components["schemas"]["ElearningUuid"];
+                title: string;
+                questionCount: number;
+                totalScore: number;
+            }[];
+            page: number;
+            pageSize: number;
+            total: number;
+        };
+        ElearningInlineCoursePublishRequest: {
             requestId: components["schemas"]["ElearningUuid"];
             title: string;
             mediaId: components["schemas"]["ElearningUuid"];
@@ -27159,6 +27369,8 @@ export interface components {
             includeChildren?: false;
         };
         ElearningScopeUpdateRequest: {
+            /** @description If supplied, replace the audience only when this is the current revision. Use zero for the first edit. */
+            expectedRevision?: number;
             reason: string;
             /** @description Empty array is the explicit auditable visible-to-nobody revision. */
             rules: components["schemas"]["ElearningScopeRule"][];
@@ -27215,6 +27427,8 @@ export interface components {
             attemptNo: number;
             /** @enum {string} */
             status: "started" | "submitted" | "awaiting_manual" | "graded" | "expired";
+            /** @description Final points earned across objective and manually graded questions. Returned only for a graded attempt when includeGradedScore is true. */
+            earnedScore?: number;
             /** @description Objective-question score once auto-grading has run; null before submission. */
             autoScore: number | null;
             /** @description Maximum score available on the frozen paper; null until final grading completes. */
@@ -30250,6 +30464,125 @@ export interface operations {
             };
         };
     };
+    listElearningAssignmentResultCohorts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                courseVersionId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of eligible assignment cohorts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultCohortPage"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    exportElearningAssignmentResults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assignmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expectedMemberCount: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Private sheet identity and row change counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultExport"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            /** @description Roster changed since confirmation, or the snapshot cannot be updated safely. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        error: "ROSTER_CHANGED" | "conflict";
+                    };
+                };
+            };
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningAssignmentResultAnalysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private native analysis sheet. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultAnalysis"];
+                };
+            };
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     listElearningCreditRules: {
         parameters: {
             query?: never;
@@ -31029,7 +31362,7 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Exam/publish surface flags off */
             404: components["responses"]["ElearningError"];
-            /** @description media_unavailable or conflict */
+            /** @description media_unavailable, exam_unavailable or conflict */
             409: components["responses"]["ElearningError"];
             /** @description JSON body exceeds 1 MiB */
             413: {
@@ -31316,6 +31649,36 @@ export interface operations {
             /** @description internal_error */
             500: components["responses"]["ElearningError"];
             /** @description unavailable */
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningPublishedExams: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive literal substring of the exam title. */
+                q?: string;
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching published exams. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPublishedExamList"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
         };
     };
@@ -31895,6 +32258,161 @@ export interface operations {
             503: components["responses"]["ElearningError"];
         };
     };
+    listElearningScopeCourses: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching course choices, ordered by title and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            courseId: components["schemas"]["ElearningUuid"];
+                            title: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeAssignees: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching people, ordered by display name and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            name: string | null;
+                            email: string | null;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeOptions: {
+        parameters: {
+            query: {
+                type: "user" | "department" | "position";
+                q?: string;
+                limit?: number;
+                /** @description Number of matching authorized choices to skip. Supply zero for the first page. */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching choices, ordered by label and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description Present on requests with offset and true when another matching choice follows this page. */
+                        hasMore?: boolean;
+                        items: {
+                            id: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningCourseScope: {
+        parameters: {
+            query?: {
+                /** @description Include current directory labels for the saved rules. */
+                includeLabels?: boolean;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current revision and its complete audience. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        courseId: components["schemas"]["ElearningUuid"];
+                        revision: number;
+                        rules: components["schemas"]["ElearningScopeRule"][];
+                        /** @description Display information available for saved people and departments within the teacher's current directory scope. A missing label preserves the saved rule. */
+                        labels?: {
+                            /** @enum {string} */
+                            subjectType: "department" | "user";
+                            subjectRef: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     setElearningCourseScope: {
         parameters: {
             query?: never;
@@ -31927,6 +32445,8 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Content surface flags off, course not found, or audience subject not found */
             404: components["responses"]["ElearningError"];
+            /** @description scope_conflict when the supplied revision is stale, or scope_busy while another course operation holds its lock. No changes are applied. */
+            409: components["responses"]["ElearningError"];
             /** @description unsupported_subject for role rules without org-scoped role membership */
             422: components["responses"]["ElearningError"];
             /** @description internal_error */
@@ -31937,7 +32457,10 @@ export interface operations {
     };
     listMyElearningCourses: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include final earnedScore on the current learner's latest attempt when grading is complete. */
+                includeGradedScore?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

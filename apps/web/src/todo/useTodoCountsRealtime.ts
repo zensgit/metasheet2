@@ -49,6 +49,8 @@ interface UseTodoCountsRealtimeOptions {
   /** `tasks:counts-updated` on the same socket: a bare signal that something changed. Nothing is read
    *  from its payload. Without this callback the event is not listened to. */
   onTasksCountsUpdated?: () => void
+  /** A later connect may have missed events while disconnected; the first connect does not call this. */
+  onReconnected?: () => void
 }
 
 function stripApiSuffix(pathname: string): string {
@@ -136,8 +138,12 @@ export function useTodoCountsRealtime(options: UseTodoCountsRealtimeOptions) {
           transports: ['websocket', 'polling'],
           auth: { token },
         })
-        // The per-user room is entered by the server at connect, so a reconnect needs nothing more.
-        reconnectHandle = installRealtimeReconnect(nextSocket)
+        // The server re-enters the per-user room; the owner re-reads anything missed while away.
+        reconnectHandle = installRealtimeReconnect(nextSocket, {
+          onReconnected: () => {
+            if (socket === nextSocket) options.onReconnected?.()
+          },
+        })
 
         nextSocket.on('todo:counts-updated', (payload: unknown) => {
           if (socket !== nextSocket) return

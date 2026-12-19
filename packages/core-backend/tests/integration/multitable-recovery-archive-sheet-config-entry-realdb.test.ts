@@ -78,6 +78,22 @@ native('genuine archive admission at existing sheet_config REST entries', () => 
     await f.save(code, { before, after, response, clients: f.control.clients, activeTransactions: f.control.activeTransactions, commits: f.control.commits })
     return after
   }
+  function expectConfigSideEffects(entry: Entry, before: State, after: State, sheetId: string, changed: boolean) {
+    // D21 takes the version lock with one explicit bump even for a no-op. Only a changed
+    // access-control column fires the second bump. Renames never touch the version row.
+    expect(before.rows.sheet_permission_versions).toEqual([])
+    expect(Object.keys(after.rows)).toEqual(Object.keys(before.rows))
+    for (const table of Object.keys(before.rows)) {
+      if (changed && (table === 'meta_sheets' || table === 'meta_config_revisions')) continue
+      if (table === 'sheet_permission_versions' && entry !== 'SHEET_RENAME') {
+        const versions = rows(after, table)
+        expect(versions).toEqual([{ sheet_id: sheetId, version: changed ? 2 : 1, updated_at: expect.any(String) }])
+        expect(Number.isFinite(Date.parse(String(versions[0]!.updated_at)))).toBe(true)
+      } else expect(after.rows[table]).toEqual(before.rows[table])
+    }
+    expect(after.chainSequence).toEqual(before.chainSequence)
+    expect(after.physical).toEqual(before.physical)
+  }
   function positive(entry: Entry, before: State, after: State, response: Response, sheetId = current().sheetId) {
     const f = current(), prior = sheet(before, sheetId), next = sheet(after, sheetId), column = columns[entry], key = keys[entry], value = changedValue(entry)
     expect(response).toEqual(success(entry, before, sheetId))
@@ -97,10 +113,7 @@ native('genuine archive admission at existing sheet_config REST entries', () => 
     })
     expect(Number.isFinite(Date.parse(String(revision.created_at)))).toBe(true)
     expect(newRevisions.filter(row => oldIds.has(row.id))).toEqual(oldRevisions)
-    // These actual config-only writers do not mint a record operation/seq/section seal, even fence ON.
-    for (const table of Object.keys(before.rows).filter(name => !['meta_sheets', 'meta_config_revisions'].includes(name))) expect(after.rows[table]).toEqual(before.rows[table])
-    expect(after.chainSequence).toEqual(before.chainSequence)
-    expect(after.physical).toEqual(before.physical)
+    expectConfigSideEffects(entry, before, after, sheetId, true)
   }
   async function session(userId: string): Promise<Session> {
     const result = await current().query('SELECT id,role,permissions FROM users WHERE id=$1', [userId])
@@ -280,7 +293,9 @@ native('genuine archive admission at existing sheet_config REST entries', () => 
   test.each(entries)('%s no-op succeeds without new config history, sequence or physical changes', async entry => {
     const f = current(), before = await f.snapshot(), value = sheet(before, f.sheetId)[columns[entry]]
     const response = await execute(entry, f.sheetId, payload(entry, value)), after = await observe('NO_OP', before, response)
-    expect(response).toEqual(success(entry, before, f.sheetId, value)); expect(after).toEqual(before); expect(f.control.commits).toBe(1)
+    expect(response).toEqual(success(entry, before, f.sheetId, value))
+    expectConfigSideEffects(entry, before, after, f.sheetId, false)
+    expect(f.control.commits).toBe(1)
   })
   test.each(entries)('%s real database non-management actor is forbidden before any write', async entry => {
     const f = current(); actor = operator

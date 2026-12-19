@@ -1194,6 +1194,29 @@ const privateGradeRoute: Exemption = {
 }
 
 const COVERED: Record<string, CoveredFile> = {
+  'routes/elearning-assignment-results.ts': {
+    minHandlers: 3,
+    minInScope: 1,
+    exempt: {
+      'GET /api/elearning/assignment-results/exports/:sheetId': {
+        reason: 'The private export reader verifies the owner and locks the target, then checks its live base and sheet '
+          + 'and the complete assignment scope before reading the stored rows. An absent binding is a 404.',
+        stillTrue: h => batchGateOrder(h.code, 'const { sheetId } = req.params',
+          'const result = await readAssignmentResultsAnalysis(tx, actor, sheetId)',
+          "if (!result) throw new ExportRequestError(404, 'not_found')")
+          && batchGateOrder(functionCode('services/elearning-assignment-results-analysis.ts', 'readAssignmentResultsAnalysis'),
+            'await lockResultSnapshotTarget(tx, discovered)', 'const binding = await loadAssignmentResultsBinding(query, { sheetId })',
+            'if (!binding || binding.orgId !== actor.orgId || binding.actorId !== actor.actorId',
+            '|| binding.assignmentId !== discovered.assignmentId) return null',
+            'await authorizeElearningAssignmentResultsInTransaction(tx, context, binding.learnerIds)',
+            'FROM meta_records WHERE sheet_id = $1', '[sheetId, ids, ASSIGNMENT_RESULTS_SYSTEM_OWNER]')
+          && batchGateOrder(functionCode('multitable/elearning-assignment-results-identity.ts', 'loadAssignmentResultsBinding'),
+            'JOIN meta_bases base ON base.id = binding.base_id AND base.deleted_at IS NULL',
+            'JOIN meta_sheets sheet ON sheet.id = binding.sheet_id AND sheet.base_id = base.id AND sheet.deleted_at IS NULL',
+            'if (result.rows.length !== 1) return null'),
+      },
+    },
+  },
   'routes/elearning-gradebook.ts': {
     minHandlers: 11,
     minInScope: 11,

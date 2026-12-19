@@ -156,6 +156,27 @@
       "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
     ],
     [
+      "packages/core-backend/scripts/start-recovery-remote.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/start-recovery-remote.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/start-recovery-remote.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
       "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
       "createRequire",
       "loader-reference",
@@ -242,6 +263,76 @@
     ],
     [
       "packages/core-backend/scripts/verify-recovery-local-backup.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-backup.mts",
+      "require",
+      "loader-reference",
+      "runManualTargetChild",
+      "7e62694915f0ac0260d03b2ab2ce19f0efc3270c8a2ce7bf0941b0258dae38b3"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
       "require",
       "loader-reference",
       "require",
@@ -4692,6 +4783,51 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/multitable/recovery-archive-object-server.ts",
+      "symbol": "handle",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "2f5297b98d54aa057cb4f2451d4d03f28ced481befcbc8b71f1f17a84cd521b9",
+      "coverage": "excluded",
+      "reason": "The local error helper sends HTTP 403 for an access refusal without emitting a log or audit event."
+    },
+    {
+      "file": "packages/core-backend/src/multitable/recovery-archive-object-server.ts",
+      "symbol": "handle",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "a4f50b661b3abca4e1dd9977df8fb7fe1c1e5c293d5c624de60cbdcc843958d5",
+      "coverage": "excluded",
+      "reason": "The local error helper sends HTTP 404 for an unsupported method or path without emitting a log or audit event."
+    },
+    {
+      "file": "packages/core-backend/src/multitable/recovery-archive-object-server.ts",
+      "symbol": "handle",
+      "category": "warning-or-error",
+      "ordinal": 3,
+      "sha256": "c6ef87482d052c77cb80994af29390772c04e739d62d11c6b626d4005e333946",
+      "coverage": "excluded",
+      "reason": "The local error helper sends HTTP 415 for an unsupported media type or encoding without emitting a log or audit event."
+    },
+    {
+      "file": "packages/core-backend/src/multitable/recovery-archive-object-server.ts",
+      "symbol": "handle",
+      "category": "warning-or-error",
+      "ordinal": 4,
+      "sha256": "9d983c5773c745515a0ac8cec1fb68eea6d394d87d03ce0c7f757068685d7554",
+      "coverage": "excluded",
+      "reason": "The local error helper sends HTTP 413 for a request exceeding the wire limit without emitting a log or audit event."
+    },
+    {
+      "file": "packages/core-backend/src/multitable/recovery-archive-object-server.ts",
+      "symbol": "handle",
+      "category": "warning-or-error",
+      "ordinal": 5,
+      "sha256": "f336dfe05ce8dc987f6e6bab36a5a49d522fe89d5825fa5b42a3860d997ba3a4",
+      "coverage": "excluded",
+      "reason": "The local error helper sends HTTP 422 for a failed resource operation without emitting a log or audit event."
+    },
+    {
       "file": "packages/core-backend/src/multitable/stock-preparation-handoff-notifier.ts",
       "symbol": "sendStockPreparationHandoffNotificationToDestinations",
       "category": "warning-or-error",
@@ -5129,7 +5265,7 @@
       "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8acf4bfa226bc852289fc6b20c6245b623751612eb7575825cc7f409f1d2055b",
+      "sha256": "e7bdfc8b97a6ef3e0fbcae600fd5b019f08cf3941db93dc21a56c9ceef6ac65b",
       "coverage": "pending_other_source"
     },
     {
@@ -5298,6 +5434,14 @@
       "category": "authorization-writer",
       "ordinal": 19,
       "sha256": "08c24ae1ffcff20c084d56df8668b8eec0e70f1b07067edaafea1af79a150173",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
+      "category": "authorization-writer",
+      "ordinal": 20,
+      "sha256": "65cebcdb6cf5fb7d19850473aba5bd1fc262391405c383a871f815a2ff6e6532",
       "coverage": "pending_other_source"
     },
     {
