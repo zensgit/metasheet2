@@ -438,7 +438,8 @@ import { adminRoleMembersRouter } from './routes/admin-role-members'
 import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
 import { adminDirectoryRouter } from './routes/admin-directory'
 import { adminOrgsRouter } from './routes/admin-orgs'
-import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence, multiOrgFenceMiddleware } from './org/multi-org-fence'
+import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
+import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { isMultiOrgStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
@@ -4130,6 +4131,14 @@ export class MetaSheetServer {
     return this.httpServer.address()
   }
 
+  /** Register signal handlers only for real runtime, not test runners (the normal and the fenced start share it). */
+  private registerProcessSignals(): void {
+    if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
+      process.on('SIGINT', () => this.stopForSignal('SIGINT'))
+    }
+  }
+
   private stopForSignal(signal: 'SIGTERM' | 'SIGINT'): void {
     void this.stop(signal).then(
       () => process.exit(0),
@@ -4669,10 +4678,7 @@ export class MetaSheetServer {
       await shutdownWorkflowEngine()
       this.installGlobalErrorHandler()
       await this.listenHttp()
-      if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-        process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
-        process.on('SIGINT', () => this.stopForSignal('SIGINT'))
-      }
+      this.registerProcessSignals()
       return
     }
     // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.
@@ -5892,11 +5898,7 @@ export class MetaSheetServer {
       this.stopNotificationRetention = startNotificationRetention({ logger: this.logger })
     }
 
-    // Register signal handlers only for real runtime, not test runners.
-    if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-      process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
-      process.on('SIGINT', () => this.stopForSignal('SIGINT'))
-    }
+    this.registerProcessSignals()
 
     if (startElearningMediaWorkers && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       this.stopElearningMediaWorkers = startElearningMediaWorkers()

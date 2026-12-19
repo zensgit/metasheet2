@@ -20,7 +20,8 @@ const logger = new Logger('AdminDirectoryDepartmentBindingRoutes')
 // MO-A2b: compatibility mode keeps `default` (the request is not read); strict mode takes the verified session
 // organization only, and answers 403 SESSION_ORG_REQUIRED without one (src/org/directory-acting-org.ts).
 function resolveOrgId(req: Request, res: Response, options: MultiOrgModeOptions): string | null {
-  return requireDirectoryActingOrg(req, res, options)?.orgId ?? null
+  const acting = requireDirectoryActingOrg(req, res, options)
+  return acting ? acting.orgId : null
 }
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

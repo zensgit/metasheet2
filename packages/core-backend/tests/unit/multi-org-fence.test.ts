@@ -6,7 +6,8 @@
  */
 import type { NextFunction, Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { MULTI_ORG_FENCE_EXEMPT_PREFIXES, MultiOrgFence, multiOrgFenceMiddleware } from '../../src/org/multi-org-fence'
+import { MultiOrgFence } from '../../src/org/multi-org-fence'
+import { MULTI_ORG_FENCE_EXEMPT_PREFIXES, multiOrgFenceMiddleware } from '../../src/routes/multi-org-fence-middleware'
 import type { MultiOrgLatch } from '../../src/org/multi-org-mode'
 
 function run(fence: MultiOrgFence, path: string) {
