@@ -39,6 +39,10 @@ class CoolingDown(RuntimeError):
     """No upstream request has been made."""
 
 
+class ClassifierUnavailable(RuntimeError):
+    """Local classification failed before a provider vote was allowed."""
+
+
 def completion(reply, model):
     if reply['model'] != model or len(reply['choices']) != 1:
         raise ValueError()
@@ -55,8 +59,8 @@ def completion(reply, model):
 
 SHORT_LABELS = {
     'C': '有效行数', 'D': '待确认数', 'E': '归档批数', 'F': '改版复查',
-    'G': '现场变化', 'H': '快照差异', 'I': '缺档零件', 'J': '交接进度',
-    'K': '仓库完成', 'Z': '操作限定或其他',
+    'G': '现场变化', 'H': '快照差异', 'I': '零件主档缺失', 'J': '交接进度',
+    'K': '仓库完成', 'Z': '筛选/操作/其他',
 }
 
 
@@ -76,10 +80,10 @@ def compact_prompt(labels, prompt):
         if len(letters) < len(labels):
             # Grammar restricts the next token. Keep the policy for Z explicit
             # even in a two-way vote, and leave the question intact.
-            menu = ''.join(letter + SHORT_LABELS[letter] for letter in letters)
-            return menu + ':' + json.dumps(board_question(labels, prompt), ensure_ascii=False)
+            menu = ' '.join(letter + SHORT_LABELS[letter] for letter in letters)
+            return '备料问句分类 ' + menu + '。只答字母:' + json.dumps(board_question(labels, prompt), ensure_ascii=False)
     if labels is PURCHASE_LABELS and content.startswith(PURCHASE_PROMPT):
-        return 'A未回复B未完成Z操作限定或其他:' + content[len(PURCHASE_PROMPT):]
+        return '采购分类A没回复 B没完成 Z筛选/操作/其他。只答字母:' + content[len(PURCHASE_PROMPT):]
     return content
 
 
@@ -226,9 +230,13 @@ class Gateway:
     def local_suggestion(self, labels, prompt):
         # No provider call, reservation of the inference slot or change to the
         # circuit. The backend still authenticates, rate limits and audits.
-        intent = local_board_intent(labels, prompt)
+        intent = local_board_intent(labels, prompt, semantic=getattr(self.resolver, 'probe', None) is not None,
+                                    lexicon=getattr(self.resolver, 'lexicon', None))
         if self.resolver is not None and (labels is BOARD_LABELS or labels is PURCHASE_LABELS):
-            intent = self.resolver.resolve(board_question(labels, prompt), intent).intent
+            decision = self.resolver.resolve(board_question(labels, prompt), intent)
+            if decision.source in ('index_error', 'probe_error'):
+                raise ClassifierUnavailable()
+            intent = decision.intent
         if intent is not None:
             return self.response(intent, {'prompt_tokens': 0, 'completion_tokens': 0})
 

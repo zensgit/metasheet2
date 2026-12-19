@@ -49,3 +49,29 @@ python3 -B qian-p50-direct.py --model baseline --single
 实际采集需指定独立的 `--output` 路径，以及明确的 `--profile` 或本机 MLX 模型的 `--model-dir` 与 `--bundle-sha256`。MLX 使用已安装的 mlx-lm 和经过核对的本地文件。目录摘要算法见 `directory_digest`。三组匿名槽位分别为 `baseline`、`candidate-a` 和 `candidate-b`。使用 `--resume` 时必须保持题库、槽位、批大小及本机配置一致。回环接口无法识别同一别名背后的权重更换，换权重后请新建输出文件。
 
 `node qian-p50-compare.mjs baseline.ndjson candidate-a.ndjson candidate-b.ndjson` 比较三组同批大小的完整结果。默认每次十题。单题测量需在采集与比较命令中同时使用 `--single`，预热不计入测量。分批耗时不能作为单次请求延迟。请将索引、模型和断点文件保存在版本库外。
+
+## P5.1 本地语义复核
+
+默认仍使用规则和 TF-IDF。单独启用向量索引时沿用 P5.0。只有同时指定 `--index-dir` 和 `--probe-dir` 才会启动第二个分类器，邻近目录不会触发加载。第二个分类器通过本机子进程接收原始单轮问题，不读取表格数据。输入范围和操作限制优先。强冲突、超时或非法回包会要求澄清。只有问句本身支持所选查询，且两种本机分类结果相符时，才允许补充判断。
+
+在 `scripts/ops` 下用新目录采集独立的 500 道合成题并查看分项结果。
+
+```bash
+out="$(mktemp -d)"
+python3 -B qian-p51-capture.py "$out/observations.ndjson"
+node qian-p51-report.mjs "$out/observations.ndjson"
+```
+
+每行绑定题库摘要和题号。计分器拒绝不同题库、重复题号和额外字段。本地分类器故障时，适配器返回 HTTP 503，离线报告记为不可用。范围不明确时仍返回澄清。计分成功表示输入完整，质量目标见 `meetsTarget`。默认命令的分数仅反映离线基线。
+
+### 可选的第二个本地分类器
+
+使用兼容的本机因果解码器，并预装 MLX、mlx-lm、tokenizers 和 NumPy。操作员在版本库外准备独立目录。子目录 `model` 仅含 `config.json`、`tokenizer.json` 和 `model.safetensors` 三个普通文件。在其上级放置来自可信独立渠道的 `probe-model.json`，包含正整数 `layer`（使用的前若干层）和 `size`（隐藏层维度），以及以这三个文件名为键、以小写 SHA-256 值为内容的 `files` 对象。
+
+运行 `python3 -B qian-p51-probe.py build "$bundle"`，从独立的 576 条合成训练样例生成 `probe.npz` 与 `probe.json`。适配器和采集脚本都接受 `--index-dir "$index" --probe-dir "$bundle"`。两套索引须分别准备。启用前可用 `python3 -B qian-local-adapter.py --check --index-dir "$index" --probe-dir "$bundle"` 核对本地加载。更换模型或训练样本后请在新目录重建。模型和观测文件保留在本机。
+
+需要额外核对问题主题和查询范围时，在新的模型目录运行 `python3 -B qian-p51-probe.py build-read "$bundle"`。它复用同一批合成样例和向量，生成带两项评分的分类包。原有 `build` 和旧版分类包仍可用。两种模式的词表都从已校验的训练样例生成，不采集用户问题。
+
+整表采购未回复和未完成的统计分开处理。遇到跨表、指定人员、额外筛选或要求写入时，小千会请用户澄清。分类请求连同排队最多等待两秒，超时回复不会用于下一次提问。
+
+CI 用模拟输出验证投票、独立子进程、错误恢复、索引校验和计分逻辑。真实模型的准确率与时延需要在对应运行环境单独测量。

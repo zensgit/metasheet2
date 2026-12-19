@@ -1,8 +1,9 @@
 """Read-only board suggestions. Match a single subject and predicate before inference."""
 import re
 import unicodedata
+from typing import NamedTuple
 
-from qian_context import focus_read
+from qian_context import focus_read, reporting_read
 from qian_read_scope import out_of_scope
 
 from qian_concepts import (
@@ -55,6 +56,7 @@ BUYER_PREAMBLE = re.compile(
 # Consume whole words. An unrecognised supplier or material before the
 # purchase subject must not silently disappear from a broader search.
 REPLY_WORDS = re.compile(
+    r'我在翻|捋一?捋|按外购明细|问了一圈|回执|会(?:议)?上要|'
     r'备料表|数一数|能查到|尚未填写|未填写|没填写|没有填写|'
     r'瞅瞅|看看|现有|事项|发了询问以后|发过询问后|'
     r'从外(?:面|头|边)买(?:来)?|想看一?下|'
@@ -238,6 +240,8 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
+    r'底下(?=(?:归档|存档)记录的?批次总数)|开始到现在(?=(?:一共|共)?(?:做过)?(?:几|多少)批归档[?。 ]*$)|'
+    r'(?:应|该)?填(?:几|多少|哪个部门)[?。 ]*$|'
     r'交给哪|现由哪|得确认|下(?:的|已|留有|共有)|最后两(?:次|批|份|版)|'
     r'是否已(?:经)?完成.{0,6}交接|开始备料|这[儿里]|交到哪|'
     r'拢共|传递到|存下来|做过几批|刚从现场|'
@@ -327,6 +331,24 @@ def context_clauses(q):
     return q
 
 
+# The board can answer these closed totals with the corresponding
+# exception list. Capture the predicate only after matching every word,
+# so a selector, a second request or a requested field cannot be dropped.
+_REPLY_TOTAL = re.compile(
+    r'(?:(?:按|就)?(?:这张单子|这单|本单|当前备料单)(?:看|算)?[, ]*)?'
+    r'(?:还?(?:欠|差)(?:多少|几)[条项笔](?:采购|外购)(?:的)?(?:答复|回复|回音)|'
+    r'(?:采购|外购)(?:这边|那边|那头|这头)?还?有(?:多少|几)[条项笔]还?没(?:有)?(?:吱声|回话|回音|回复))'
+    r'(?:[, ]*我(?:得|要)?报个数)?[呀呢啊?。 ]*',
+)
+_PURCHASE_TOTAL = re.compile(
+    r'(?:请|帮我|麻烦)?(?:看一?下|查一?下|告诉我|报一?下)?'
+    r'(?:当前|现在|目前|这单|本单|这个项目)?(?:备料(?:单|表)?(?:里|中|上)?)?'
+    r'(?:采购|外购)(?:这边|那边|项|明细|行)?(?:还|尚)?(?:未|没|没有)'
+    r'(?P<status>回复|回话|答复|回应|反馈|完成|完结|办完|结项|收尾)'
+    r'(?:的)?(?:总数|数量|条数|笔数|项数|行数)(?:查一?下|是多少|有多少|查得到吗|给我看一?下)?[?。 ]*',
+)
+
+
 def read_phrasing(q):
     # Strip only closed, non-filtering lead-ins. In particular, "only"
     # remains a qualifier unless the entire read names one built-in status.
@@ -360,6 +382,12 @@ def read_phrasing(q):
         q = 'how many purchases are unfinished?'
     if re.fullmatch(r'(?:请问)?采购(?:仍|还)?在办理中(?:的)?(?:物料|外购件|条目)(?:一共|总共)?有(?:多少|几)[件行项条]?[?。]?', q):
         q = '采购未完成的外购件有多少?'
+    total = _PURCHASE_TOTAL.fullmatch(q)
+    if total:
+        awaiting_reply = total['status'] in ('回复', '回话', '答复', '回应', '反馈')
+        q = '还有几条采购没回复' if awaiting_reply else '还有几条采购没完成'
+    elif _REPLY_TOTAL.fullmatch(q):
+        q = '还有几条采购没回复'
     # Colloquial completion predicates must refer to the unqualified
     # purchase list. A material or supplier name makes this rewrite fail.
     if re.search(r'采购|外购|外采', q) and re.search(r'哪些|哪几[件项行条]', q):
@@ -421,6 +449,17 @@ def read_phrasing(q):
 
 def field_phrasing(q):
     """Resolve field names and passive states without discarding their arguments."""
+    # Only normalize a reported total or a state. Keep each argument and
+    # leave imperative forms and any following qualifiers to the vetoes.
+    if re.search(r'行数|条数|批数|总数', q):
+        q = re.sub(r'(?:应(?:该)?|该)填(?=几[条行批]?[?。 ]*$|多少[条行批]?[?。 ]*$)', '有', q)
+    if COUNT.search(q):
+        q = re.sub(r'按(?:归档|存档)批次?算(?=是?(?:多少|几)批[?。 ]*$)', '按批次算', q)
+        if not re.search(r'请|帮|给我|麻烦|把|将', q):
+            q = re.sub(r'存进(?:去?了(?=(?:多少|几)批[?。 ]*$)|去(?=(?:多少|几)批了[?。 ]*$))', '存档了', q)
+    q = re.sub(r'^(?:从?外(?:边|面|头)?)?买的(?:那些|这批)?(?:东西|料件?|物料)(?=[, 。])', '外购件', q)
+    q = re.sub(r'^before i (?:call|meet with) (purchasing|procurement), '
+               r'((?:which|what) (?:items|lines|parts) on )their list\b', r'\2the \1 list', q)
     if WAREHOUSE.search(q):
         # Possessives referring back to the warehouse step. Do not extend
         # this to an unspecified team's records.
@@ -443,6 +482,8 @@ def field_phrasing(q):
     if ACTIVE.search(q) and ROWS.search(q) and COUNT.search(q):
         q = re.sub(r'按(?:当前|目前)?有效的?口径算', '按有效口径', q)
     if PURCHASE_TOPIC.search(q):
+        q = re.sub(r'(?:还得|仍需)接着办的(?=采购(?:具体)?有?哪几[笔项件][啊呀呢吗?。 ]*$)', '尚未办完的', q)
+        q = re.sub(r'(?<=等)(?:对方|人家)回(?:个)?(?:消息|信儿?)', '回复', q)
         q = re.sub(r'(等着?|没等到)(?:对方|人家)(?=回(?:复|话|信|消息)|答复)', r'\1', q)
         q = re.sub(r'(?<=采购)工作还?(?=有哪|中)', '事项', q)
         q = re.sub(r"(?:isn't|is not) (?:yet )?complete(?: yet)?\b", 'is incomplete', q)
@@ -458,6 +499,9 @@ def catalog_context(q):
         q = re.sub(r'(零件|子件|部件)库里', r'\1资料库中', q)
     if re.search(r'(?:零件|子件|部件)(?:的)?(?:档案|记录)', q) and missing_record(q):
         q = re.sub(r'清单没拉成|拉清单时', '拉取清单时', q)
+    if LIVE.search(q) and re.search(r'(?:^|[, ])哪些(?:零件|子件|部件)因(?:没|未)建物料档案', q):
+        q = re.sub(r'^我(?:要|想)?找建档的同事核一?下[, ]+', '', q)
+        q = re.sub(r'(?:没|未)建物料档案', '缺物料档案', q)
     if not BOM.search(q):
         return q
     if missing_record(q):
@@ -475,7 +519,7 @@ def active_count_scope(q):
     # Only explicit exclusion of inactive rows is equivalent to the
     # standard count. Never strip an instruction to void a row.
     if COUNT.search(q) and ROWS.search(q):
-        q = re.sub(r'^(?:备料(?:表|单)?(?:里|上|中)?)?已?作废的(?:行|记录|明细)?不算[,。 ]+',
+        q = re.sub(r'^(?:备料(?:表|单)?(?:里|上|中)?)?已?作废(?:的(?:行|记录|明细)?|行)不算[,。 ]+',
                    '有效备料行,', q)
     if not (COUNT.search(q) and ROWS.search(q) and ACTIVE.search(q)):
         return q
@@ -514,28 +558,218 @@ def restricted_review(q):
     # between "which" and "prep rows" cannot be silently discarded.
     if not REVIEW.search(q):
         return False
-    for match in re.finditer(r'哪(?:些|几[条项行]?)([^,。?!、]{1,30}?)备料(?:行|明细|记录|条目)', q):
+    for match in re.finditer(r'哪(?:些|几[条项行]?)([^,。?!、]{0,30}?)备料(?:行|明细|记录|条目)', q):
         modifier = re.sub(r'\s+', '', match[1])
         if not re.fullmatch(r'(?:因(?:为)?(?:bom|物料清单)(?:变更|换版|改版|更新)后?)?'
                             r'(?:(?:待|要|需|需要)?(?:再|重新|回看)?(?:核对|复查|复核|检查|核实)的?)?', modifier):
             return True
     for match in re.finditer(r'\b(?:which|what) ((?:[\w-]+ ){1,4})(?:prep|preparation) (?:rows|lines|entries)\b', q):
-        if match[1] not in ('stock ', 'material ', 'of the ', 'of the stock ', 'of the material '):
+        if match[1] not in ('stock ', 'material ', 'of the ', 'of the stock ', 'of the material ', 'our material ', 'our stock '):
             return True
     return False
 
 
-def local_board_intent(labels, prompt):
+def local_board_intent(labels, prompt, *, semantic=False, lexicon=None):
     """Return None only when a model vote could still help."""
     if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
         return None
     raw = board_question(labels, prompt)
-    q = unicodedata.normalize('NFKC', raw).strip().casefold().replace('’', "'")
+    q = normalise_read(raw)
     if not q or len(q) > 240 or re.search(r'[\x00-\x1f\u200b-\u200f]', q):
         return 'clarify'
     if out_of_scope(q):
         return 'clarify'
     q = focus_read(q)
+    intent = _read_intent(q, semantic)
+    if not semantic or intent != 'clarify':
+        return intent
+    # Only the semantic path can reconsider a syntactically ambiguous
+    # read. The original focused text must contain a single complete read.
+    from qian_evidence import conversational_read
+    if _can_reconsider(q) and (conversational_read(q, lexicon) or state_read(q, lexicon)):
+        return None
+    proposed = agreement_read(q, lexicon)
+    if proposed:
+        return ReadCandidate(proposed)
+    topic = scoped_subject(q, lexicon)
+    return TopicHint(topic) if topic else 'clarify'
+
+
+class TopicHint(NamedTuple):
+    """A partial reading requires the independently trained scope check."""
+    name: str
+
+
+def scoped_subject(question, lexicon):
+    from qian_evidence import subject_read
+    if not lexicon or out_of_scope(question):
+        return None
+    q = reporting_read(normalise_read(question))
+    if ARCHIVE.search(q):
+        q = re.sub(r' since we started this (?:job|project)(?=[?. ]*$)', '', q)
+    # Comparison operands do not specify a reporting window. Keep every
+    # modifier outside these fixed comparisons for the boundary checks.
+    scope = q
+    if LIVE.search(q):
+        scope = re.sub(r'\b(?:right |just )?before (?:the (?:pull|refresh|live (?:data )?refresh)|i did that|and after)\b',
+                       'prior state', scope)
+    if ARCHIVE.search(q):
+        scope = re.sub(r'\b(?:just )?before it\b', 'preceding it', scope)
+        scope = re.sub(r'\bacross the (?:latest|newest|last) two (?:archived )?(?:batches|snapshots)\b',
+                       'between snapshots', scope)
+    if re.search(r'主档|主数据|建档|master records?', q):
+        scope = re.sub(r"\btheir (?=master records? (?:(?:were|are) missing|weren't there)\b)", 'the ', scope)
+        # A missing entry that caused a failed read describes a state.
+        # Preserve any separate request to create or update that entry.
+        scope = re.sub(r'(主数据|主档)(?:没|未)录入(?=而?(?:导入|拉取|读取|取数)失败)', r'\1缺失', scope)
+    if not _can_reconsider(scope):
+        return None
+    return subject_read(q, lexicon)
+
+
+class ReadCandidate(NamedTuple):
+    """A tentative label cannot be returned as a final local intent."""
+    name: str
+
+
+def normalise_read(question):
+    return unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
+
+
+def agreement_read(question, lexicon):
+    if not lexicon:
+        return None
+    from qian_evidence import agreement_candidate, complete_read
+    q = normalise_read(question)
+    if not 0 < len(q) <= 240 or out_of_scope(q):
+        return None
+    q = reporting_read(q)
+    # A current project reference and standard descriptions of the result
+    # are not selectors. Preserve any following names, dates or quantities.
+    scope = re.sub(r'整个项目(?=的|里|中|现|有|备料|一共)', '当前项目', q)
+    scope = re.sub(r'(?:这|当前|本|这个|咱们?的?)项目(?=哪些|哪几|最新|末两|现阶段|现在|待确认|还在|还有|等着|先后|走到|留下的|因 ?bom|留有|需确认|从头|下现有)',
+                   '当前项目的', scope)
+    scope = re.sub(r'项目(?:例会|周报|日报|概况|简报|复盘)', '汇报', scope)
+    scope = re.sub(r'\b(?:my|our|the) project (?=update|report|meeting|review)', '', scope)
+    scope = re.sub(r'\bcan you remind me (?=how many|which|what)', '', scope)
+    scope = re.sub(r'(?:移交给|交接到了?)(?=哪个部门|谁|哪一?个?组|哪一步)', '移交到', scope)
+    scope = re.sub(r'只要(?=一?个?(?:合计|总|行|批)数)|按(?:当前)?有效行(?:统计|计算|算)', '', scope)
+    if re.search(r'标为待(?:复核|复查)的', q) and BOM.search(q):
+        scope = re.sub(r'标为(?=待(?:复核|复查)的)', '列为', scope)
+    if re.search(r'\bstoreroom\b', q):
+        scope = re.sub(r'\bstoreroom\b', 'warehouse', scope)
+    if re.search(r'\b(?:warehouse|stockroom|storeroom)\b', q):
+        scope = re.sub(r'\bhow much of the (?:prep )?work\b', 'how far along', scope)
+    scope = re.sub(r'备料范围内|按批(?:次)?计算', '', scope)
+    # Disambiguate references to the comparison operand or unit without
+    # editing the question used for the actual roles and slot coverage.
+    scope = re.sub(r'按行数(?:来)?算(?=是|有|[?。 ,]|$)', '按行数', scope)
+    scope = re.sub(r'\bchange to the bom\b', 'bom revision', scope)
+    scope = re.sub(r'项目(?=留的备料归档|从头到现在|下现有归档)', '本单', scope)
+    scope = re.sub(r'\b(?:the )?one before it\b', 'the prior one', scope)
+    scope = re.sub(r'\bcompared (?:with|to) (?:just )?before it\b', 'comparison', scope)
+    if BOM.search(q):
+        scope = re.sub(r'项目明细(?=待复核|待复查|要复核|需复核)', '备料明细', scope)
+    scope = re.sub(r'\bpart numbers (?=failed to load because their master records)', 'parts ', scope)
+    scope = re.sub(r'(?:备料清单|备料单)交给采购了(?=[,。])', '采购手上', scope)
+    # An active-row total already excludes voided rows. Preserve the
+    # full question when deciding which single read it describes.
+    if re.search(r'有效|作废|valid|voided|active', q):
+        scope = re.sub(r'^(?:按最新状态统计|按有效行统计)[, ]|(?:剔掉|剔除|去掉)作废的', '有效', scope)
+        scope = re.sub(r'\bexcluding voided (?:lines|rows)\b', 'active rows', scope)
+    scope = re.sub(r'\btheir (?=(?:part|component) master records?\b)', 'the ', scope)
+    if ARCHIVE.search(q) or re.search(r'档案|入档', q):
+        scope = re.sub(r'按批(?:次)?统计', '按批数', scope)
+        scope = re.sub(r'前一(?=[张批份次版])', '上一', scope)
+        scope = re.sub(r'入档(?=的?(?:批次|记录|快照))', '归档', scope)
+        scope = re.sub(r'只要(?=合计数字|合计数|总批数|批次数)', '', scope)
+    if LIVE.search(q) or re.search(r'\blive\b.*\brefresh\b', q):
+        scope = re.sub(r'\b(?:from )?(?:just )?before (?:and|to) (?:just )?after\b', 'comparison', scope)
+        scope = re.sub(r'\bdifferent from what was on it before(?=[.?! ]*$)', 'different', scope)
+        scope = re.sub(r'^i missed the (?=(?:last |latest )?(?:refresh|sync)\b)', '', scope)
+    # Treat a negated registration as a state only in a lookup failure.
+    # The original request still has to supply all of the read's roles.
+    if re.search(r'取数|取到数|读取失败|拉取失败|取不到', q):
+        scope = re.sub(r'(?<=没有)建档|(?<=尚未)建档', '主档', scope)
+    if not _can_reconsider(scope):
+        return None
+    return agreement_candidate(q, lexicon) or complete_read(q, lexicon)
+
+
+def state_read(question, lexicon):
+    """A provider may confirm one complete state query after both local votes."""
+    if not lexicon:
+        return None
+    q = normalise_read(question)
+    if out_of_scope(q) or not _can_reconsider(q):
+        return None
+    from qian_evidence import conversational_read, unknown_argument
+    label = conversational_read(q, lexicon, extended=True)
+    if label and readings(q) <= {label} and not unknown_argument(q, label, lexicon):
+        return label
+    return None
+
+
+def _can_reconsider(q):
+    # In a one-topic status question the pronoun can refer to the team.
+    # Keep the original question for all evidence and classifier checks.
+    scope = q
+    if (WAREHOUSE.search(q) or PURCHASE_TOPIC.search(q)) and not re.search(r'项目|单子|工单|project|job', q):
+        scope = re.sub(r'他们(?=的?(?:那一步|已完成|还没|答复))|\btheir (?=part\b)', '', scope)
+    scope = re.sub(r'(?:^|(?<=[,。 ]))项目下(?=现有)|(?<=这)项目(?=[里眼])|(?<=本)项目(?=尚)', '', scope)
+    scope = re.sub(r'项目(?=例会|周报|早会)', '', scope)
+    scope = re.sub(r'(?:当前|这个|本|这)项目(?=在用的?备料|在库房|所有已归档|里采购)', '当前项目的', scope)
+    modifiers = re.sub(r'\bjust the (?=(?:number|valid rows)\b)|只要(?=数字)', '', q)
+    # Check all vetoes. Disambiguate only bounded phrases whose meaning
+    # is established by the adjacent words. No general exception for
+    # "before", archive/confirm verbs, or text following the first read.
+    modifiers = re.sub(r'目前(?=一共)', '现在', modifiers)
+    actions = re.sub(r'移交到(?=哪(?:里|儿|个|一步)|什么程度)', '移交进度到', q)
+    unsupported = q
+    modifiers = re.sub(r'作废的别算|不算作废的|作废的先?撇开', '有效的', modifiers)
+    modifiers = re.sub(r'按(?:当前)?(?:生效|有效)的明细算|按行算(?=[, ])', '按行数', modifiers)
+    # Bind the possessive to the parts themselves. An intervening phrase
+    # could instead name a team, line or project.
+    scope = re.sub(r"\b((?:parts|components) (?:(?:that |which )?failed (?:to load|the catalog lookup)|"
+                   r"we (?:couldn't|could not) (?:pull|retrieve|fetch) data for) because )"
+                   r'their (?=(?:master|catalog) (?:records?|entries)\b)', r'\1the ', scope)
+    if LIVE.search(q) or ARCHIVE.search(q):
+        unsupported = re.sub(r'增减(?:和|或|及)修改(?=[?。 ]|$)', '增减和改动', q)
+    if WAREHOUSE.search(q):
+        scope = re.sub(r'\btheir (?=end of the work\b)', 'its ', scope)
+    if PURCHASE_TOPIC.search(q):
+        scope = re.sub(r'(?<=收到)他们的(?=回复|答复|反馈)', '', scope)
+        modifiers = re.sub(r'\b(?:waiting for|left for) (?:procurement|purchasing) to close out\b',
+                           'unfinished purchases', modifiers)
+        modifiers = re.sub(r'\bfirst (?=reply\b)', '', modifiers)
+    modifiers = re.sub(r'只要(?=批数|行数|总数)|按(?:现在|当前)?(?:生效|有效)的?行?来?算', '', modifiers)
+    if BOM.search(q):
+        modifiers = re.sub(r'\bshould (?=go through another (?:review|check))', 'need to ', modifiers)
+        modifiers = re.sub(r'再查(?=一遍)|(?<=被标出来要)再看', '复查', modifiers)
+        modifiers = re.sub(r'(?<!物料)库里(?=根本没登记|没这条记录)', '物料库里', modifiers)
+    if LIVE.search(q):
+        modifiers = re.sub(r'\bbefore and after\b|\b(?:just )?before (?:the )?(?:live )?refresh\b',
+                           'refresh comparison', modifiers)
+    else:
+        modifiers = re.sub(r'^(?:quick check )?before (?:my |the |our |we )?'
+                           r'(?:shift ends|call|meeting|review|start the review)[,.] ', '', modifiers)
+    if ARCHIVE.search(q):
+        if re.search(r'(?:最新|最近)(?:的)?(?:那|一)?批', q) and DIFF.search(q):
+            unsupported = unsupported.replace('前一批', '上一批')
+        modifiers = re.sub(r'归档库里|档案库里', '归档里', modifiers)
+        actions = re.sub(r'有(几|多少)批快照存进档案了(?=[?。 ]*$)', r'有\1批快照已存档', actions)
+        actions = re.sub(r'\btaken an archive snapshot of\b', 'saved a snapshot of', actions)
+        scope = re.sub(r'^从项目开始算起(?=[, ])', '从开始算起', scope)
+        modifiers = re.sub(r'(?<=多少批次)批量|(?<=几次)批量', '', modifiers)
+        modifiers = re.sub(r'\bacross the (?:two (?:newest|latest|most recent)|(?:last|latest) two) '
+                           r'(?:batches|snapshots|saves|archived copies)\b',
+                           'between snapshots', modifiers)
+    return not (ACTION.search(actions) or scoped_vote('read', q) == 'clarify' or named_project(scope)
+                or restricted_review(q) or QUALIFIER.search(modifiers) or OUT_OF_SCOPE.search(modifiers)
+                or UNSUPPORTED.search(unsupported))
+
+
+def _read_intent(q, semantic):
     if PENDING_CHECK.fullmatch(q):
         return 'unfinished_purchases'
     # "点一下" can mean click. Only a closed count of batches within
@@ -597,7 +831,8 @@ def local_board_intent(labels, prompt):
         # function is supported, a reply from an arbitrary name is not.
         if re.search(r'\bfrom (?!(?:(?:our|the) )?(?:buyers?|procurement|purchasing|this project|this job)\b)\w+', q):
             return 'clarify'
-        if COMPLETION.search(q) and not NEGATIVE.search(q) and not topics:
+        if COMPLETION.search(q) and not NEGATIVE.search(q) and not topics and not (
+                semantic and re.search(r'\bstill (?:have|need) to\b', q)):
             return 'clarify'
     if ((PENDING.search(q) and (HANDOFF.search(q) or WAREHOUSE.search(q))) or
             (PURCHASE_TOPIC.search(re.sub(r'物料(?:清单|库|主档|主数据|档案)', '', q))
@@ -629,7 +864,8 @@ def local_board_intent(labels, prompt):
         # A free-form request with no board subject cannot name a supported read.
         if not (archive or live or PURCHASE_TOPIC.search(q) or WAREHOUSE.search(q)
                 or BOM.search(q) or ROWS.search(q) or PENDING.search(q)
-                or re.search(r'确认|环节|派到|部门|轮到|\b(?:decision|handover|buyer|parts?)s?\b', q)):
+                or re.search(r'确认|环节|派到|部门|轮到|\b(?:decision|handover|buyer|parts?)s?\b', q)
+                or semantic and re.search(r'拍板|待定|经办|留底|档案|\b(?:departments?|handoffs?|archives?)\b', q)):
             return 'clarify'
         return None
     intent = topics.pop()

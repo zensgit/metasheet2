@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 
+from qian_read_scope import out_of_scope
+
 # Bind to the question-only templates in stock-preparation-intent.ts and
 # routes/business-assistant.ts. Unknown templates, including row prompts, fail closed.
 TEMPLATES = {
@@ -23,7 +25,7 @@ PURCHASE_TOPIC = re.compile(
 )
 REPLY = re.compile(
     r'回[应复音话信答覆馈执]|答复|反馈|答信|表态|没回|未回|没答|未答|没给.{0,4}说法'
-    r'|\b(repl\w+|respons\w*|respond\w*|answer\w*|feedback|unanswered|heard back|hear back|got back|gotten back)\b', re.I,
+    r'|\b(repl\w+|responses?|respond\w*|answer\w*|feedback|unanswered|heard back|hear back|got back|gotten back)\b', re.I,
 )
 COMPLETION = re.compile(
     r'完成|完结|办完|勾选|做完|办结|搞定|收尾|打勾|没勾|未勾|结案'
@@ -302,7 +304,9 @@ EXTRA_CONSTRAINT = re.compile(
     r'|(?:^|\b(?:please|you|then|and) )\s*(?:tick|check|complete) (?!whether|if\b).{0,56}'
     r'\b(?:checks?|checkbox(?:es)?|box|boxes|flags?)\b|'
     r'多个项目|项目之间|跨.{0,4}项目|(?:两个|三个|各个|每个|其余|别的|其他|其它|别家|另.{0,3}个)项目'
-    r'|(?:^|[，。！；,;!]|请|麻烦|帮忙|帮我|替我|给我|顺便|统一|都|批量|全部)\s*'
+    r'|\b(?:group|sort|break down|filter|split)\b.{0,80}\b(?:by|according to)\b'
+    r'|(?:刚才|上次|前面|之前)(?:的)?(?:那|这|上)?(?:一|几)?(?:份|项|个|次)?(?:结果|回答|答复|列表|清单)'
+    r'|(?:^|[，。！；,;!]|请|麻烦|帮忙|帮我|替我|给我|顺便|统一|都|批量|全部|你现在|立即|马上|现在就|需要你)\s*'
     r'(?:勾选|打[勾钩]|勾上)(?=.{0,24}(?:仓库|库房|采购|外购|完成|字段|选框|物料|记录|标记))'
     r'|(?:把|将).{0,16}(?:批次|这批|该批|当前批|备料单)(?:也|都|直接|全部)?(?:归档|存档)(?:吧|吗|一下|了|[。？?!！]|$)'
     r'|(?:^|[,.。!！;；]|请|帮我|替我|直接|现在就?|立刻|马上|立即|先|再|开始)\s*'
@@ -339,5 +343,7 @@ def decode(labels, prompt, token):
     intent = choices_for(labels)[token]
     if labels is BOARD_LABELS or labels is PURCHASE_LABELS:
         question = board_question(labels, prompt)
+        if out_of_scope(question):
+            return 'clarify'
         return scoped_vote(checked_intent(intent, question), question)
     return intent
