@@ -190,6 +190,8 @@ export interface CreateTaskInput {
   source?: CreateTaskSource
   /** Package 2: the dispatch's retry key, sent only with `source`. Sent only when given; never `null`. */
   dispatchKey?: string
+  /** C3: one ordinary create attempt's retry key. Never combined with source or dispatchKey. */
+  createKey?: string
 }
 
 /** The record a dispatched task comes from. `viewId` is sent only when given. */
@@ -217,6 +219,7 @@ export const CREATE_TASK_VALIDATION_CODES = [
   'INVALID_SOURCE',
   'INVALID_DISPATCH_KEY',
   'SOURCE_NOT_READABLE',
+  'INVALID_CREATE_KEY',
 ] as const
 export type CreateTaskValidationCode = (typeof CREATE_TASK_VALIDATION_CODES)[number]
 
@@ -532,12 +535,14 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
     body.source = source
   }
   if (input.dispatchKey !== undefined) body.dispatchKey = input.dispatchKey
+  if (input.createKey !== undefined) body.createKey = input.createKey
 
   let response: Response
   try {
     response = await apiFetch('/api/tasks', {
       method: 'POST',
       body: JSON.stringify(body),
+      ...(input.createKey !== undefined ? { assertAuthSession: todoSessionGuard() } : {}),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -561,6 +566,9 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   const okBody = await safeJson(response)
   if (okBody && typeof okBody === 'object' && typeof (okBody as Record<string, unknown>).id === 'string') {
     const { id, version, reused, sourceLinked } = okBody as Record<string, unknown>
+    if (input.createKey !== undefined && ((id as string).trim() === '' || !isPositiveInteger(version))) {
+      return { kind: 'error', status: response.status }
+    }
     if (version !== undefined && !isPositiveInteger(version)) return { kind: 'error', status: response.status }
     const result: { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean } = { kind: 'ok', id: id as string }
     if (version !== undefined) result.version = version as number
@@ -1318,10 +1326,15 @@ async function sendWrite(
   path: string,
   method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   body?: unknown,
+  assertAuthSession?: () => void,
 ): Promise<{ ok: true; body: unknown; status: number } | { ok: false; failure: WriteFailure }> {
   let response: Response
   try {
-    response = await apiFetch(path, body === undefined ? { method } : { method, body: JSON.stringify(body) })
+    response = await apiFetch(path, {
+      method,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(assertAuthSession ? { assertAuthSession } : {}),
+    })
   } catch {
     return { ok: false, failure: { kind: 'error', status: 0 } }
   }
@@ -1803,7 +1816,7 @@ function listItemResult(sent: { ok: true; body: unknown; status: number }): Task
  *  list is a no-op, still 200. */
 export async function addTaskToList(id: string, taskId: string): Promise<TaskListItemResult> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
-  const sent = await sendWrite(listPath(id, '/items'), 'POST', { taskId })
+  const sent = await sendWrite(listPath(id, '/items'), 'POST', { taskId }, todoSessionGuard())
   return sent.ok ? listItemResult(sent) : sent.failure
 }
 

@@ -1,0 +1,100 @@
+"""Serve a local Qian classifier on a private Unix socket."""
+import argparse
+import json
+import os
+import socketserver
+import stat
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+from qian_models import ClassifierUnavailable, Gateway, configured
+from qian_semantics import VIEW_LABELS, validated_prompt
+
+SLOT = threading.Lock()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def respond(self, status, data):
+        raw = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if self.path != '/v1/chat/completions' or not 0 < length <= 16384:
+                raise ValueError()
+            labels, prompt = validated_prompt(json.loads(self.rfile.read(length)), self.server.gateway.provider.model)
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
+            return self.respond(400, {'error': 'Unsupported assistant request'})
+        try:
+            local = self.server.gateway.local_suggestion(labels, prompt)
+        except ClassifierUnavailable:
+            return self.respond(503, {'error': 'Classifier unavailable'})
+        if local is not None:
+            return self.respond(200, local)
+        if not SLOT.acquire(blocking=False):
+            return self.respond(503, {'error': 'Busy'})
+        started = time.monotonic()
+        kind = 'brief' if isinstance(labels, list) else 'view' if labels is VIEW_LABELS else 'board'
+        try:
+            result = self.server.gateway.complete(labels, prompt)
+            print(time.strftime('%FT%T'), kind, result['usage'], round(time.monotonic()-started, 2), flush=True)
+            self.respond(200, result)
+        except Exception:
+            self.respond(503, {'error': 'Model unavailable'})
+        finally:
+            SLOT.release()
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        conn.settimeout(10)
+        return conn, addr
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', type=Path)
+    parser.add_argument('--socket', type=Path, help='Choose a new path inside a private directory')
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--index-dir', type=Path, help='Explicitly enable a trusted local vector index')
+    parser.add_argument('--probe-dir', type=Path, help='Cross-check the vector index with a local semantic classifier')
+    args = parser.parse_args()
+    if args.probe_dir is not None and args.index_dir is None:
+        parser.error('--probe-dir requires --index-dir')
+    gateway = Gateway(configured(args.profile))
+    if args.index_dir is not None:
+        from qian_confidence import installed
+        gateway.resolver = installed(args.index_dir, probe_dir=args.probe_dir)
+    if args.check:
+        print(gateway.provider.evidence_alias)
+    elif not args.socket:
+        parser.error('--socket is required to start the listener')
+    else:
+        endpoint = args.socket
+        directory = endpoint.parent.stat()
+        if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+            parser.error('Expected a private socket directory owned by this user')
+        with Server(str(endpoint), Handler) as server:
+            server.gateway = gateway
+            opened = endpoint.lstat()
+            try:
+                server.serve_forever()
+            finally:
+                if endpoint.exists():
+                    current = endpoint.lstat()
+                    if stat.S_ISSOCK(current.st_mode) and os.path.samestat(opened, current):
+                        endpoint.unlink()

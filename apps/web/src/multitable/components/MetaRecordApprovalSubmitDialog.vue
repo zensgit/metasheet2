@@ -65,7 +65,8 @@
 
         <div class="meta-approval__body">
           <p v-if="previewOnly" class="meta-approval__hint" data-testid="batch-dry-run-notice">{{ isZh ? '仅试跑已保存配置：不创建批次、不启动流程、不通知接收人，也不修改表格数据。请填写用于预览的发起内容。' : 'Rehearse saved settings only: no batch or workflow is created, no recipients are notified and no table data is changed. Enter sample request information.' }}</p>
-          <div v-if="!previewOnly && hasRouter && canManageTemplates" class="meta-approval__hint" data-testid="record-approval-simple-setup">
+          <slot name="scope" :submitting="submitting" />
+          <div v-if="!linkedTemplates && !previewOnly && hasRouter && canManageTemplates" class="meta-approval__hint" data-testid="record-approval-simple-setup">
             <RouterLink to="/approval-templates/quick-start" target="_blank" rel="noopener">
               {{ isZh ? '创建简易流程（新窗口）' : 'Create a simple workflow (new window)' }}
             </RouterLink>
@@ -251,7 +252,7 @@
             :disabled="!canSubmit"
             data-testid="record-approval-submit"
             @click="onSubmit"
-          >{{ previewOnly ? (submitting ? (isZh ? '试跑中…' : 'Running…') : batchRoutePreview ? (isZh ? '重新试跑' : 'Run again') : (isZh ? '开始试跑' : 'Run rehearsal')) : submitting ? l('approval.submitting') : submitBatch ? (batchRoutePreview ? (isZh ? '确认下推' : 'Confirm push') : (isZh ? '预览流转对象' : 'Preview recipients')) : l('approval.submit') }}</MtButton>
+          >{{ previewOnly ? (submitting ? (isZh ? '试跑中…' : 'Running…') : batchRoutePreview ? (isZh ? '重新试跑' : 'Run again') : (isZh ? '开始试跑' : 'Run rehearsal')) : submitting ? l('approval.submitting') : submitBatch ? (batchRoutePreview ? confirmLabel : (isZh ? '预览流转对象' : 'Preview recipients')) : l('approval.submit') }}</MtButton>
         </div>
       </div>
     </div>
@@ -301,6 +302,10 @@ const props = defineProps<{
   initialTemplateId?: string
   lockTemplate?: boolean
   managedFieldIds?: string[]
+  /** Strict server-scoped roster. Never fall back to all templates when the sheet has no links. */
+  linkedTemplates?: MetaApprovalTemplateSummary[]
+  scopeKey?: string
+  scopeInvalid?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -310,6 +315,9 @@ const emit = defineEmits<{
 }>()
 
 const { isZh } = useLocale()
+const confirmLabel = computed(() => props.linkedTemplates
+  ? (isZh.value ? '确认发起' : 'Confirm start')
+  : (isZh.value ? '确认下推' : 'Confirm push'))
 const l = (key: MetaRecordLabelKey) => recordLabel(key, isZh.value)
 // Same (non-throwing `inject`) idiom MetaRecordInspector uses: several frozen drawer specs mount this
 // tree with no router installed, so the instance link is rendered only when a router really exists.
@@ -487,6 +495,7 @@ const missingRequired = computed(() => visibleFormFields.value.some((field) => {
 
 const canSubmit = computed(() => Boolean(
   selectedTemplateId.value
+  && !props.scopeInvalid
   && !templatesLoading.value
   && !templatesUnavailable.value
   && !formLoading.value
@@ -551,7 +560,7 @@ async function loadTemplates(): Promise<void> {
     // pageSize is the route's ceiling: its DEFAULT is 20, which would silently truncate the picker (there
     // is no paging and, by design, no free-text id fallback here). `templatesTruncated` says so if even
     // the ceiling fills up.
-    const result = await props.client.listApprovalTemplates({
+    const result = props.linkedTemplates ? { data: props.linkedTemplates } : await props.client.listApprovalTemplates({
       status: 'published',
       pageSize: RECORD_APPROVAL_TEMPLATE_PAGE_SIZE,
     })
@@ -559,7 +568,7 @@ async function loadTemplates(): Promise<void> {
     templates.value = result.data
     // A configured template can be outside the first list page. Resolve that exact readable
     // template rather than leaving a locked picker empty or silently selecting another workflow.
-    if (props.initialTemplateId && !templates.value.some(template => template.id === props.initialTemplateId)) {
+    if (!props.linkedTemplates && props.initialTemplateId && !templates.value.some(template => template.id === props.initialTemplateId)) {
       const configured = await (props.loadTemplate ?? props.client.getApprovalTemplate.bind(props.client))(props.initialTemplateId)
       if (loadVersion !== activeLoadVersion) return
       if (configured.status === 'published') templates.value.push({ id: configured.id, name: configured.name ?? l('approval.templatePlaceholder'), status: 'published' })
@@ -615,7 +624,7 @@ function buildFormData(): Record<string, unknown> {
   return pruneHiddenFormData(visibilitySchema.value, typedFormData.value)
 }
 
-watch(() => JSON.stringify([props.visible, selectedTemplateId.value, typedFormData.value]), () => { batchRoutePreview.value = null; batchRoutePreviewKey.value = '' })
+watch(() => JSON.stringify([props.visible, selectedTemplateId.value, typedFormData.value, props.scopeKey]), () => { batchRoutePreview.value = null; batchRoutePreviewKey.value = '' })
 
 async function onSubmit(): Promise<void> {
   if (!canSubmit.value) return
