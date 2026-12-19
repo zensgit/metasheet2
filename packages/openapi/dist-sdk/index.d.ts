@@ -13262,6 +13262,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/confirmation-decisions/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read stock-preparation confirmation ledger readiness
+         * @description Read-only, values-free inspection of the confirmation ledger for the authenticated tenant. Requires `stock-prep:read`; platform administrators and `stock-prep:admin` also pass. `stock-prep:operate` alone and `integration:write` do not pass. The CLI sends no query parameters. The Web client also sends `tenantId` and `workspaceId`, which are accepted by the server allowlist but intentionally are not CLI parameters. A missing or incomplete ledger is a successful 200 inspection, not an error and not an instruction to provision it. Failures use `{ ok: false, error: { code, message, details } }`.
+         */
+        get: operations["readStockPreparationConfirmationDecisionReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/confirmation-decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a project's stock-preparation confirmation queue
+         * @description Read-only, values-free queue for one business project. Requires `stock-prep:read`; platform administrators and `stock-prep:admin` also pass. `stock-prep:operate` alone and `integration:write` do not pass. The CLI sends only `projectNo` and optionally `status`. The Web client also sends `tenantId` and `workspaceId`, which are accepted by the server allowlist but intentionally are not CLI parameters. Filtering is applied before all counts are calculated. The response has a second `ok` inside the outer envelope's `data`. `byStatus` and `byResolutionAction` are dynamic count maps; `byStatus` can contain `unknown`. Queue rows retain fingerprints and presence booleans, never the corresponding values. When displaying rows, the CLI projects only decision ID, conflict type, status, and resolution action. Failures use `{ ok: false, error: { code, message, details } }`.
+         */
+        get: operations["listStockPreparationConfirmationDecisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a project's stock-preparation handoff status
+         * @description Read-only, values-free turn status for one business project. Requires `stock-prep:read`; platform administrators and `stock-prep:admin` also pass the permission gate. `stock-prep:operate` alone and `integration:write` do not pass. The CLI sends only `projectNo`. The Web client also sends `tenantId` and `workspaceId`, which are accepted by the server allowlist but intentionally are not CLI parameters. This endpoint additionally proves the caller's tenant and membership, so a successful queue response does not imply handoff authorization. Handler identities are not returned. `isCurrentHandler` is only the server-computed cursor turn signal, not field-write permission or approval. `terminal: true` means the cursor is on the final step; only `completed: true` means the handoff has advanced past it. With no persisted cursor, a configured chain starts at zero-based `stepIndex: 0`; this does not prove that the business project exists. An unconfigured or differently scoped chain returns the `configured: false` 200 branch before any handoff storage access. An unavailable store is 501, not an unconfigured chain. Failures use `{ ok: false, error: { code, message, details } }`.
+         */
+        get: operations["getStockPreparationHandoffStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/notification-endpoints": {
         parameters: {
             query?: never;
@@ -33838,6 +33898,289 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readStockPreparationConfirmationDecisionReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ledger readiness. `confirmation_decision_missing` means the ledger is absent, `confirmation_decision_existing` means every required field is present, and `confirmation_decision_incomplete` means the ledger exists but fields are missing. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            ready: boolean;
+                            present: boolean;
+                            /** @enum {string} */
+                            mode: "confirmation_decision_missing" | "confirmation_decision_existing" | "confirmation_decision_incomplete";
+                            missingFields: string[];
+                            evidence: {
+                                objectId: string;
+                                fieldCount: number;
+                                missingFieldCount: number;
+                            };
+                        };
+                    };
+                };
+            };
+            /** @description An unsupported query field (`CONFIRMATION_DECISION_READINESS_REQUEST_INVALID`) or no resolvable tenant (`TENANT_REQUIRED`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The multitable provisioning API needed for inspection is unavailable (`TARGET_PROVISIONING_API_UNAVAILABLE`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listStockPreparationConfirmationDecisions: {
+        parameters: {
+            query: {
+                /** @description Business project number. Missing or empty values produce 400. */
+                projectNo: string;
+                /** @description Optional status filter. Omit it to read the whole project queue. */
+                status?: "pending" | "confirmed" | "superseded";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The filtered queue and its counts. `rowCount` is the number of returned rows. `parkedCount` counts the confirmed `manual_hold` subset and is not added to `rowCount`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {boolean} */
+                            ok: true;
+                            rowCount: number;
+                            /** @description Dynamic status-to-count map; an `unknown` key is possible. */
+                            byStatus: {
+                                [key: string]: number;
+                            };
+                            /** @description Dynamic resolution-action-to-count map. */
+                            byResolutionAction: {
+                                [key: string]: number;
+                            };
+                            parkedCount: number;
+                            rows: {
+                                decisionId: string | null;
+                                conflictType: string | null;
+                                /** @description Stored status; unknown or missing values are preserved. */
+                                status: string | null;
+                                resolutionAction: string | null;
+                                inputFingerprint: string | null;
+                                sourceRevisionPresent: boolean;
+                                confirmedByPresent: boolean;
+                                confirmedAtPresent: boolean;
+                                notesPresent: boolean;
+                                resolvedValuePresent: boolean;
+                                resolvedAuxValuePresent: boolean;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Missing `projectNo`, an unsupported query field (`CONFIRMATION_DECISION_LIST_REQUEST_INVALID`), or no resolvable tenant (`TENANT_REQUIRED`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The confirmation ledger has not been provisioned (`CONFIRMATION_DECISION_TARGET_NOT_READY`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The bounded read rejects when the 50th page of 500 rows is still full: 25,000 rows have been read and more may exist (`CONFIRMATION_DECISION_LIST_LIMIT_EXCEEDED`). No partial queue is returned. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `status` is outside the allowed vocabulary (`CONFIRMATION_DECISION_STATUS_INVALID`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The records API returned a non-array page (`CONFIRMATION_DECISION_RECORDS_API_INVALID`). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The required records or provisioning API is unavailable (`CONFIRMATION_DECISION_RECORDS_API_UNAVAILABLE` or `CONFIRMATION_DECISION_PROVISIONING_API_UNAVAILABLE`). */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getStockPreparationHandoffStatus: {
+        parameters: {
+            query: {
+                /** @description Business project handle: 1-80 characters, beginning with an ASCII letter or digit; subsequent characters may also be `.`, `_`, `-`, or `/`. */
+                projectNo: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Handoff status. The `configured: false` branch has empty steps, zero `stepCount`, null cursor fields, and `isCurrentHandler: false`, without accessing handoff storage. The configured branch reports cursor, terminal, completion, and notification state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {boolean} */
+                            configured: false;
+                            projectNo: string;
+                            steps: Record<string, never>[];
+                            /** @enum {integer} */
+                            stepCount: 0;
+                            /** @enum {integer|null} */
+                            stepIndex: null;
+                            /** @enum {string|null} */
+                            currentStepKey: null;
+                            /** @enum {boolean} */
+                            terminal: false;
+                            /** @enum {boolean} */
+                            completed: false;
+                            /** @enum {boolean} */
+                            isCurrentHandler: false;
+                            /** @enum {integer|null} */
+                            notifiedStepIndex: null;
+                            /** @enum {boolean} */
+                            notificationsConfigured: false;
+                            /** @enum {string|null} */
+                            resendableStepKey: null;
+                            lostStepKeys: string[];
+                        } | {
+                            /** @enum {boolean} */
+                            configured: true;
+                            projectNo: string;
+                            steps: {
+                                /** @enum {string} */
+                                key: "prep_entry" | "process" | "planning" | "technical" | "production" | "final_review";
+                                order: number;
+                                handlerCount: number;
+                            }[];
+                            stepCount: number;
+                            /** @description Zero-based cursor; defaults to 0 when no cursor is stored. */
+                            stepIndex: number;
+                            /**
+                             * @description Null after completion; otherwise the current step key.
+                             * @enum {string|null}
+                             */
+                            currentStepKey: "prep_entry" | "process" | "planning" | "technical" | "production" | "final_review" | null;
+                            /** @description True only when the incomplete cursor is on the final step. */
+                            terminal: boolean;
+                            /** @description True when the cursor has advanced past the final step. */
+                            completed: boolean;
+                            isCurrentHandler: boolean;
+                            notifiedStepIndex: number | null;
+                            notificationsConfigured: boolean;
+                            /** @enum {string|null} */
+                            resendableStepKey: "prep_entry" | "process" | "planning" | "technical" | "production" | "final_review" | null;
+                            lostStepKeys: ("prep_entry" | "process" | "planning" | "technical" | "production" | "final_review")[];
+                        };
+                    };
+                };
+            };
+            /** @description Missing `projectNo` (`STOCK_PREPARATION_HANDOFF_REQUEST_INVALID`), an invalid project handle (`STOCK_PREPARATION_HANDOFF_PROJECT_NO_INVALID`), or an unsupported query field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Permission or tenant/member validation failed. This includes insufficient stock-prep permission, tenant mismatch or absence, an unknown principal, and `OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The server handoff configuration is invalid (`STOCK_PREPARATION_HANDOFF_CONFIG_INVALID`). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The tenant principal directory (`OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE`) or the handoff store (`STOCK_PREPARATION_HANDOFF_STORE_UNAVAILABLE`) is unavailable. The store check occurs only after a chain is found to be configured for the caller's tenant. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
         };
     };

@@ -1,0 +1,40 @@
+name: metasheet-cli
+
+on:
+  pull_request:
+    paths:
+      - tools/cli/**
+      - packages/openapi/**
+      - packages/core-backend/src/routes/auth.ts
+      - packages/core-backend/src/routes/stock-preparation-row-handoffs.ts
+      - plugins/plugin-integration-core/lib/http-routes.cjs
+      - plugins/plugin-integration-core/lib/stock-preparation-confirmation-decisions.cjs
+      - plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/metasheet-cli.yml
+  merge_group:
+  workflow_dispatch:
+
+jobs:
+  cli:
+    name: cli (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @metasheet/cli...
+      - run: pnpm --filter @metasheet/cli test
+      - run: node tools/cli/dist/index.js --help
+      - run: node tools/cli/dist/index.js --version
