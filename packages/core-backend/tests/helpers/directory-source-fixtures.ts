@@ -38,7 +38,7 @@ export interface SeedDirectorySourceOptions {
 async function sourceOf(query: FixtureQuery, orgId: string, provider: string, tenantKey: string): Promise<Row> {
   const result = await query(
     `SELECT id, state, slot, tenant_claim, revision FROM org_directory_sources
-      WHERE org_id = $1 AND provider = $2 AND tenant_key = $3`,
+      WHERE org_id = $1 AND lower(provider) = lower($2) AND lower(tenant_key) = lower($3)`,
     [orgId, provider, tenantKey],
   )
   if (!result.rows[0]) throw new Error(`no directory source for ${orgId}/${provider}/${tenantKey}`)
@@ -77,7 +77,7 @@ export async function markSourceUnboundForTest(query: FixtureQuery, sourceId: st
   await query(
     `UPDATE directory_integrations i SET status = 'inactive', sync_enabled = false
        FROM org_directory_sources s
-      WHERE s.id = $1 AND i.org_id = s.org_id AND i.provider = s.provider AND i.corp_id = s.tenant_key`,
+      WHERE s.id = $1 AND i.org_id = s.org_id AND lower(i.provider) = lower(s.provider) AND lower(i.corp_id) = lower(s.tenant_key)`,
     [sourceId],
   )
   const updated = await query(
@@ -92,7 +92,7 @@ export async function retireConnectionsForTest(query: FixtureQuery, sourceId: st
   await query(
     `UPDATE directory_integrations i SET status = 'inactive', sync_enabled = false
        FROM org_directory_sources s
-      WHERE s.id = $1 AND i.org_id = s.org_id AND i.provider = s.provider AND i.corp_id = s.tenant_key`,
+      WHERE s.id = $1 AND i.org_id = s.org_id AND lower(i.provider) = lower(s.provider) AND lower(i.corp_id) = lower(s.tenant_key)`,
     [sourceId],
   )
 }
