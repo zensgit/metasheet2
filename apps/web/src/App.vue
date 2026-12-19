@@ -340,6 +340,7 @@ import ApprovalBatchTransferNavEntry from './approvals/components/ApprovalBatchT
 import WorkCenterNav from './todo/WorkCenterNav.vue'
 import { onTodoSessionChange } from './todo/session'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
+import { useDirectorySearchViewport } from './composables/useDirectorySearchViewport'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
 import { hasOrgChipName, orgChipDisplayName, resolveShellOrgChipState } from './components/layout/shellOrgChipState'
@@ -383,6 +384,8 @@ setMultitableApiErrorLocaleResolver(() => isZh.value)
 const showNav = computed(() => {
   return route.meta?.hideNavbar !== true
 })
+
+useDirectorySearchViewport()
 
 const mobileNavOpen = ref(false)
 const mobileNavToggle = ref<HTMLButtonElement | null>(null)
