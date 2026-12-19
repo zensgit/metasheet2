@@ -31,7 +31,9 @@ function assertParentAttached(): void {
 
 function registerChild(child: ChildProcess): ChildProcess {
   ownedChildren.add(child)
-  child.once('exit', () => ownedChildren.delete(child))
+  child.once('exit', (code, signal) => {
+    if (code === 0 && signal === null) ownedChildren.delete(child)
+  })
   return child
 }
 
@@ -75,14 +77,15 @@ export interface ManualTargetInput {
   }
 }
 
-async function send(message: ({ kind: 'manual-target-done' } & ManualTargetResult) | { kind: 'manual-target-error'; code: string; frames: string[] }): Promise<void> {
+async function send(message: ({ kind: 'manual-target-done' } & ManualTargetResult)
+  | { kind: 'manual-target-error'; code: string; frames: string[]; cleanupPid?: number }): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     if (!process.send) return reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_IPC_MISSING'))
     process.send(message, undefined, undefined, (error) => error ? reject(error) : resolve())
   })
 }
 
-async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
+async function run(input: ManualTargetInput, confirmCleanup: () => void): Promise<ManualTargetResult> {
   assertParentAttached()
   assert.ok(input.scenario === 'process-crash' || input.scenario === 'stale-worker',
     'RECOVERY_LOCAL_BACKUP_MANUAL_SCENARIO_REFUSED')
@@ -193,6 +196,7 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
       const killed = new Promise<NodeJS.Signals | null>(resolve => service!.once('exit', (_code, signal) => resolve(signal)))
       assert.equal(service.kill('SIGKILL'), true)
       assert.equal(await killed, 'SIGKILL')
+      ownedChildren.delete(service) // Only this verified fault injection permits a signalled exit.
       service = undefined
       await waitForNoListener(port)
       const stopped = await readJob(query, jobId)
@@ -282,9 +286,10 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
       if (service) await stopLauncher(service, false)
     } finally {
       input.local.recoverySecret.fill(0)
-      await pool.end()
-      await poolManager.close()
+      try { await pool.end() }
+      finally { await poolManager.close() }
     }
+    if (ownedChildren.size === 0) confirmCleanup()
   }
 }
 
@@ -568,9 +573,10 @@ if (process.connected === false) void onParentDisconnect()
 process.once('message', (input: ManualTargetInput) => {
   void (async () => {
     activeSecret = input.local.recoverySecret
+    let cleanupPid: number | undefined
     try {
       assertParentAttached()
-      const result = await run(input)
+      const result = await run(input, () => { cleanupPid = process.pid })
       assertParentAttached()
       await send({ kind: 'manual-target-done', ...result })
     } catch (error) {
@@ -581,7 +587,7 @@ process.once('message', (input: ManualTargetInput) => {
         ? [...(error.stack ?? '').matchAll(/\/(verify-recovery-local-manual-(?:http\.ts|target\.mts)):(\d+)/g)]
           .map((match) => `${match[1]}:${match[2]}`) : []
       if (!parentCancellation.signal.aborted && process.connected !== false) {
-        await send({ kind: 'manual-target-error', code, frames }).catch(() => {})
+        await send({ kind: 'manual-target-error', code, frames, cleanupPid }).catch(() => {})
       }
     } finally {
       activeSecret?.fill(0)
