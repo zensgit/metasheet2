@@ -221,8 +221,12 @@
           @click="void viewResult(course)"
         >{{ sessionOrgText('View result', '查看成绩') }}</button>
       </div>
-      <p v-if="startErrorVersion === course.courseVersionId && status && !pageCourse"
-         class="elearning-status elearning-status--error" role="alert" data-testid="elearning-learner-status">
+      <p
+        v-if="startErrorVersion === course.courseVersionId && status && !pageCourse"
+        class="elearning-status elearning-status--error"
+        role="alert"
+        data-testid="elearning-learner-status"
+      >
         {{ explainOrgContext(status) }}
       </p>
 
