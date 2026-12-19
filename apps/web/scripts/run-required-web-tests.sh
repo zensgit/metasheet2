@@ -2313,6 +2313,7 @@ exec npx vitest run \
   tests/qian-batch-clarification.spec.ts \
   tests/qian-weekly-scenarios.spec.ts \
   tests/stock-prep-general-chat.spec.ts \
+  tests/stock-prep-model-center.spec.ts \
   tests/stock-prep-board-assistant-answers.spec.ts \
   tests/stock-prep-board-assistant-interpret.spec.ts \
   tests/stock-prep-bom-review.spec.ts \
