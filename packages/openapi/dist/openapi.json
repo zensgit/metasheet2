@@ -45211,6 +45211,13 @@
                         "canPublish": {
                           "type": "boolean"
                         },
+                        "canManagePhone": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ],
+                          "description": "Present only for an active platform administrator when directory phones are enabled"
+                        },
                         "page": {
                           "type": "integer"
                         },
@@ -45254,6 +45261,51 @@
                                 "type": "string",
                                 "nullable": true,
                                 "description": "Address published for this organization"
+                              },
+                              "phone": {
+                                "description": "Omitted for hidden or unpublished numbers and when disabled. Administrative access does not override visibility.",
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "level",
+                                      "value"
+                                    ],
+                                    "properties": {
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "masked"
+                                        ]
+                                      },
+                                      "value": {
+                                        "type": "string",
+                                        "pattern": "^\\*{3} \\*{4} [0-9]{4}$"
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "level",
+                                      "value"
+                                    ],
+                                    "properties": {
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "full"
+                                        ]
+                                      },
+                                      "value": {
+                                        "type": "string",
+                                        "pattern": "^\\+?[0-9]{7,15}$"
+                                      }
+                                    }
+                                  }
+                                ]
                               }
                             }
                           }
@@ -45347,6 +45399,561 @@
           },
           "409": {
             "description": "Session organization missing or contact changed"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        }
+      }
+    },
+    "/api/employee-directory/phone-settings": {
+      "get": {
+        "operationId": "getDirectoryPhoneSettings",
+        "summary": "Read phone visibility settings in the session organization",
+        "description": "Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Without memberId the response has published false and rule null.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "memberId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current organization version and visibility settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "version",
+                        "defaultLevel",
+                        "published",
+                        "rule"
+                      ],
+                      "properties": {
+                        "version": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "defaultLevel": {
+                          "type": "string",
+                          "enum": [
+                            "hidden",
+                            "masked",
+                            "full"
+                          ]
+                        },
+                        "published": {
+                          "type": "boolean"
+                        },
+                        "allViewersUnavailable": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ],
+                          "description": "Only present when the saved personal list is nonempty and none of its viewers are active members of this organization."
+                        },
+                        "rule": {
+                          "description": "Null inherits the organization default. An individual rule overrides that default for all viewers.",
+                          "type": "object",
+                          "nullable": true,
+                          "additionalProperties": false,
+                          "required": [
+                            "other",
+                            "viewers"
+                          ],
+                          "properties": {
+                            "other": {
+                              "type": "string",
+                              "enum": [
+                                "hidden",
+                                "masked",
+                                "full"
+                              ]
+                            },
+                            "viewers": {
+                              "type": "array",
+                              "description": "Each viewer ID must be unique and active in this organization when saved.",
+                              "maxItems": 100,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "id",
+                                  "level"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 255
+                                  },
+                                  "level": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hidden",
+                                      "masked",
+                                      "full"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Active platform administrator in the session organization required"
+          },
+          "404": {
+            "description": "Feature disabled or member unavailable in the session organization"
+          },
+          "409": {
+            "description": "Session organization required"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveDirectoryPhoneSettings",
+        "summary": "Apply a previewed change in the session organization",
+        "description": "Send the exact preview request with its proof. A conflict requires a new preview.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "version",
+                      "defaultLevel",
+                      "proof"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "defaultLevel": {
+                        "type": "string",
+                        "enum": [
+                          "hidden",
+                          "masked",
+                          "full"
+                        ]
+                      },
+                      "proof": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "version",
+                      "memberId",
+                      "rule",
+                      "proof"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "memberId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "rule": {
+                        "description": "Null inherits the organization default. An individual rule overrides that default for all viewers.",
+                        "type": "object",
+                        "nullable": true,
+                        "additionalProperties": false,
+                        "required": [
+                          "other",
+                          "viewers"
+                        ],
+                        "properties": {
+                          "other": {
+                            "type": "string",
+                            "enum": [
+                              "hidden",
+                              "masked",
+                              "full"
+                            ]
+                          },
+                          "viewers": {
+                            "type": "array",
+                            "description": "Each viewer ID must be unique and active in this organization when saved.",
+                            "maxItems": 100,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "id",
+                                "level"
+                              ],
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255
+                                },
+                                "level": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hidden",
+                                    "masked",
+                                    "full"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "phone": {
+                        "description": "Omit to keep the published number, use null to withdraw it or supply a number to publish it.",
+                        "type": "string",
+                        "nullable": true,
+                        "pattern": "^\\+?[0-9]{7,15}$"
+                      },
+                      "viewerId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "proof": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Change saved with the new organization version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "saved",
+                        "version"
+                      ],
+                      "properties": {
+                        "saved": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings or proof format"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Active platform administrator in the session organization required"
+          },
+          "404": {
+            "description": "Feature disabled or member unavailable in the session organization"
+          },
+          "409": {
+            "description": "Missing session organization, stale version or mismatched preview proof"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        }
+      }
+    },
+    "/api/employee-directory/phone-settings/preview": {
+      "post": {
+        "operationId": "previewDirectoryPhoneSettings",
+        "summary": "Preview visibility changes without publishing or returning a phone number",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "version",
+                      "defaultLevel"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "defaultLevel": {
+                        "type": "string",
+                        "enum": [
+                          "hidden",
+                          "masked",
+                          "full"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "version",
+                      "memberId",
+                      "rule"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "memberId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "rule": {
+                        "description": "Null inherits the organization default. An individual rule overrides that default for all viewers.",
+                        "type": "object",
+                        "nullable": true,
+                        "additionalProperties": false,
+                        "required": [
+                          "other",
+                          "viewers"
+                        ],
+                        "properties": {
+                          "other": {
+                            "type": "string",
+                            "enum": [
+                              "hidden",
+                              "masked",
+                              "full"
+                            ]
+                          },
+                          "viewers": {
+                            "type": "array",
+                            "description": "Each viewer ID must be unique and active in this organization when saved.",
+                            "maxItems": 100,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "id",
+                                "level"
+                              ],
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255
+                                },
+                                "level": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hidden",
+                                    "masked",
+                                    "full"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "phone": {
+                        "description": "Omit to keep the published number, use null to withdraw it or supply a number to publish it.",
+                        "type": "string",
+                        "nullable": true,
+                        "pattern": "^\\+?[0-9]{7,15}$"
+                      },
+                      "viewerId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "proof",
+                        "expanded",
+                        "reduced",
+                        "full",
+                        "masked",
+                        "hidden"
+                      ],
+                      "properties": {
+                        "proof": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "expanded": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "reduced": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "full": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "masked": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "hidden": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "viewerLevel": {
+                          "type": "string",
+                          "enum": [
+                            "hidden",
+                            "masked",
+                            "full"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Active platform administrator in the session organization required"
+          },
+          "404": {
+            "description": "Feature disabled or member unavailable in the session organization"
+          },
+          "409": {
+            "description": "Missing session organization or stale version"
           },
           "503": {
             "description": "Directory unavailable"
