@@ -960,6 +960,121 @@ describe('ElearningLearnerView', () => {
     expect(h.submitExam).not.toHaveBeenCalled()
   })
 
+  it('opens a valid exam from a stale exam bookmark without blocking the navigation', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(), routes: [{ path: '/learn', component: ElearningLearnerView }],
+    })
+    await router.push({ path: '/learn', query: { exam: VERSION_B } })
+    h.list.mockResolvedValue({ courses: [completedVideoCourse()] })
+    const root = mountView(router)
+    await flushUi()
+    expect(h.startExam).not.toHaveBeenCalled()
+    courseQuery<HTMLButtonElement>(root, COURSE, 'elearning-start-exam').click()
+    await flushUi(60)
+    expect(router.currentRoute.value.query).toEqual({ exam: VERSION })
+    expect(root.querySelector('[data-testid="elearning-exam-form"]')).not.toBeNull()
+    expect(h.startExam).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['save', 'submit'])('shows the other device’s confirmed result after a %s conflict', async (action) => {
+    h.list.mockResolvedValueOnce({ courses: [completedVideoCourse()] })
+      .mockResolvedValue({ courses: [gradedCourse({ autoScore: 0, earnedScore: 0, totalScore: 10, passed: false })] })
+    const conflict = new ElearningApiError('conflict', 409)
+    if (action === 'save') h.saveExam.mockRejectedValue(conflict)
+    else h.submitExam.mockRejectedValue(conflict)
+    const root = mountView()
+    await flushUi()
+    courseQuery<HTMLButtonElement>(root, COURSE, 'elearning-start-exam').click()
+    await flushUi()
+    selectOption(root, 'a')
+    await flushUi()
+    if (action === 'submit') {
+      root.querySelector<HTMLButtonElement>('[data-testid="elearning-submit-exam"]')!.click()
+      await confirmSubmit(root)
+    }
+    await flushUi(30)
+    expect(root.querySelector('[data-testid="elearning-result-page"]')?.textContent).toContain('得分 0 / 10')
+    expect(root.querySelector('[data-testid="elearning-exam-form"]')).toBeNull()
+    expect(h.submitExam).toHaveBeenCalledTimes(action === 'submit' ? 1 : 0)
+    expect(h.startExam).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains answers when a conflict cannot be confirmed as a submitted attempt', async () => {
+    h.list.mockResolvedValue({ courses: [completedVideoCourse()] })
+    h.saveExam.mockRejectedValue(new ElearningApiError('conflict', 409))
+    const root = mountView()
+    await flushUi()
+    courseQuery<HTMLButtonElement>(root, COURSE, 'elearning-start-exam').click()
+    await flushUi()
+    selectOption(root, 'a')
+    await flushUi()
+    root.querySelector<HTMLButtonElement>('[data-testid="elearning-back-to-course"]')!.click()
+    await flushUi(30)
+    expect(root.querySelector<HTMLInputElement>('input[value="a"]')?.checked).toBe(true)
+    expect(h.saveExam).toHaveBeenCalledTimes(2)
+    expect(h.submitExam).not.toHaveBeenCalled()
+  })
+
+  it('retries the unsaved draft on return after both autosave and submit fail', async () => {
+    h.list.mockResolvedValue({ courses: [completedVideoCourse()] })
+    let rejectSave!: (error: unknown) => void
+    h.saveExam.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSave = reject }))
+      .mockRejectedValueOnce(new ElearningApiError('unavailable', 503))
+    h.submitExam.mockRejectedValue(new ElearningApiError('unavailable', 503))
+    const root = mountView()
+    const find = (name: string) => root.querySelector<HTMLButtonElement>(`[data-testid="elearning-${name}"]`)
+    await flushUi()
+    find('start-exam')!.click()
+    await flushUi()
+    selectOption(root, 'a')
+    await flushUi()
+    find('submit-exam')!.click()
+    await confirmSubmit(root)
+    rejectSave(new ElearningApiError('unavailable', 503))
+    await flushUi(30)
+    expect(h.submitExam).toHaveBeenCalledTimes(1)
+    find('back-to-course')!.click()
+    await flushUi(30)
+    expect(h.saveExam).toHaveBeenCalledTimes(2)
+    expect(root.querySelector<HTMLInputElement>('input[value="a"]')?.checked).toBe(true)
+    find('back-to-course')!.click()
+    await flushUi(30)
+    expect(h.saveExam).toHaveBeenCalledTimes(3)
+    expect(h.saveExam).toHaveBeenLastCalledWith(ATTEMPT, { [Q1]: ['a'] }, expect.any(Function))
+    expect(find('exam-page')).toBeNull()
+    expect(h.submitExam).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes the latest grade when the other device has taken a second exam', async () => {
+    h.list.mockResolvedValueOnce({ courses: [gradedCourse({ autoScore: 10, totalScore: 10 })] })
+      .mockResolvedValue({ courses: [gradedCourse({
+        attemptId: ATTEMPT_B, attemptNo: 2, autoScore: 2, earnedScore: 7, totalScore: 10,
+      })] })
+    const root = mountView()
+    await flushUi()
+    courseQuery<HTMLButtonElement>(root, COURSE, 'elearning-view-result').click()
+    await flushUi(30)
+    const result = root.querySelector('[data-testid="elearning-result-page"]')
+    expect(result?.textContent).toContain('第 2 次考试')
+    expect(result?.textContent).toContain('7 / 10')
+    expect(h.startExam).not.toHaveBeenCalled()
+    expect(h.submitExam).not.toHaveBeenCalled()
+  })
+
+  it('recovers the result link on a stale device when the last attempt was used elsewhere', async () => {
+    h.list.mockResolvedValueOnce({ courses: [completedVideoCourse()] })
+      .mockResolvedValue({ courses: [gradedCourse({ autoScore: 10, totalScore: 10 })] })
+    h.startExam.mockRejectedValue(new ElearningApiError('max_attempts', 409))
+    const root = mountView()
+    await flushUi()
+    courseQuery<HTMLButtonElement>(root, COURSE, 'elearning-start-exam').click()
+    await flushUi(30)
+    expect(courseEl(root, COURSE).textContent).toContain('考试次数已用完')
+    expect(courseEl(root, COURSE).querySelector('[data-testid="elearning-view-result"]')).not.toBeNull()
+    expect(h.startExam).toHaveBeenCalledTimes(1)
+    expect(h.submitExam).not.toHaveBeenCalled()
+  })
+
   it('opens the final result from the course without starting or consuming another attempt', async () => {
     h.list.mockResolvedValue({ courses: [gradedCourse({ autoScore: 2, earnedScore: 8, totalScore: 10 })] })
     const root = mountView()
@@ -1507,6 +1622,8 @@ describe('ElearningLearnerView', () => {
     await flushUi()
 
     selectOption(root, 'a')
+    root.querySelector<HTMLButtonElement>('[data-testid="elearning-next-question"]')!.click()
+    await nextTick()
     const shortAnswer = root.querySelector(
       '[data-testid="elearning-short-answer"]',
     ) as HTMLTextAreaElement

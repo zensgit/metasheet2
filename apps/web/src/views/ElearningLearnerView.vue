@@ -427,6 +427,7 @@ let finishingTicketRenewal = false
 let viewMounted = false
 let watchStartPending = false
 let pendingDraft: ElearningExamAnswers | null = null
+let unsavedDraft = false
 let saveWork: Promise<void> = Promise.resolve()
 let examEpoch = 0
 let statusSource: 'draft' | null = null
@@ -1139,6 +1140,7 @@ async function handleAttemptExpired(
   }
   if (options.lockActiveAttempt) {
     pendingDraft = null
+    unsavedDraft = false
     examLocked.value = true
     examEpoch += 1
     clearExamDeadline()
@@ -1153,6 +1155,29 @@ async function handleAttemptExpired(
       /* Preserve the authoritative expiry message if the follow-up refresh fails. */
     }
   }
+  return true
+}
+
+async function reconcileExamConflict(error: unknown, attempt: string, epoch: number): Promise<boolean> {
+  if (!(error instanceof ElearningApiError) || error.code !== 'conflict' || !ownsDraftSave(attempt, epoch)) return false
+  try {
+    await refreshCourses()
+  } catch {
+    return false
+  }
+  if (!ownsDraftSave(attempt, epoch) || !draftSession.isCurrent()) return false
+  const course = pageCourse.value
+  const latest = course?.exam.latestAttempt
+  if (!course || course.courseVersionId !== examCourseVersionId.value || latest?.attemptId !== attempt
+    || (latest.status !== 'graded' && latest.status !== 'awaiting_manual')) return false
+  // Another device already submitted this paper. Never retry writes to a final attempt.
+  examEpoch += 1
+  clearExamDeadline()
+  pendingDraft = null
+  unsavedDraft = false
+  paper.value = null
+  clearStatus()
+  if (!busy.value || examLocked.value) await open('result', course, true)
   return true
 }
 
@@ -1181,7 +1206,10 @@ async function runPendingDraftSave(): Promise<void> {
     try {
       const result = await saveElearningExamAnswers(currentAttempt, payload, draftSession.fetch)
       if (!draftSession.isCurrent()) return
-      if (ownsDraftSave(currentAttempt, epoch)) applyExamDeadline(result.deadlineAt)
+      if (ownsDraftSave(currentAttempt, epoch)) {
+        unsavedDraft = pendingDraft !== null
+        applyExamDeadline(result.deadlineAt)
+      }
       clearOwnedDraftSaveError(currentAttempt, epoch)
     } catch (error) {
       if (!draftSession.isCurrent()) return
@@ -1191,6 +1219,7 @@ async function runPendingDraftSave(): Promise<void> {
         lockActiveAttempt: true,
         refresh: true,
       })) return
+      if (await reconcileExamConflict(error, currentAttempt, epoch)) return
       applyDraftSaveFailure(error, currentAttempt, epoch)
       if (pendingDraft === null) return
     }
@@ -1199,6 +1228,7 @@ async function runPendingDraftSave(): Promise<void> {
 
 function queueDraftSave(): void {
   if (examLocked.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
+  unsavedDraft = true
   pendingDraft = canonicalDraft()
   saveWork = saveWork.then(runPendingDraftSave, runPendingDraftSave)
 }
@@ -1309,16 +1339,16 @@ watch(pageCourse, course => {
 })
 
 async function saveBeforeLeave(): Promise<boolean> {
-  if (!paper.value || !draftSession.isCurrent()) return true
+  if (!paper.value || examCourseVersionId.value !== pageCourse.value?.courseVersionId || !draftSession.isCurrent()) return true
   if (busy.value) return false
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (statusSource === 'draft') {
+    if (unsavedDraft) {
       queueDraftSave()
       await awaitExamDraftSaves()
     }
-    return statusSource !== 'draft'
+    return !unsavedDraft
   } finally {
     busy.value = false
   }
@@ -1331,9 +1361,10 @@ async function leavePage(): Promise<void> {
 }
 
 async function viewResult(course: ElearningLearnerAssessmentCourse): Promise<void> {
-  if (busy.value || !draftSession.isCurrent() || statusSource === 'draft') return
+  if (busy.value || !draftSession.isCurrent() || unsavedDraft) return
   clearStatus()
   await open('result', course)
+  await refreshResult()
 }
 
 async function refreshResult(): Promise<void> {
@@ -1361,7 +1392,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (examEpoch !== epochBeforeDraftDrain || statusSource === 'draft' || !draftSession.isCurrent()) return
+    if (examEpoch !== epochBeforeDraftDrain || unsavedDraft || !draftSession.isCurrent()) return
     clearStatus()
     const latest = course.exam.latestAttempt
     const resume = latest?.status === 'started' ? latest.attemptId
@@ -1408,6 +1439,12 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
     if (!draftSession.isCurrent()) return
     if (error instanceof ElearningApiError && error.code === 'max_attempts') {
       exhausted.value.add(course.courseVersionId)
+      try {
+        await refreshCourses()
+      } catch {
+        // Keep the attempt limit visible even if the result is temporarily unavailable.
+      }
+      if (!draftSession.isCurrent()) return
       writeStatus(sessionOrgText('No attempts left.', '考试次数已用完。'), 'error')
       startErrorVersion.value = course.courseVersionId
       return
@@ -1448,6 +1485,7 @@ async function submitExam(): Promise<void> {
     clearExamDeadline()
     paper.value = null
     pendingDraft = null
+    unsavedDraft = false
     clearStatus()
     const course = pageCourse.value
     if (course && course.courseVersionId === examCourseVersionId.value) await open('result', course, true)
@@ -1460,6 +1498,7 @@ async function submitExam(): Promise<void> {
       lockActiveAttempt: true,
       refresh: true,
     })) return
+    if (await reconcileExamConflict(error, currentAttempt, currentEpoch)) return
     if (!paper.value && examResult.value) {
       writeStatus(sessionOrgText('Submitted. Course refresh failed.', '已交卷，暂时无法刷新课程。无需重新交卷。'), 'error')
       return
