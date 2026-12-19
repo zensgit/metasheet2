@@ -18740,6 +18740,44 @@ attendanceIntegrationDescribe(
       }
     }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
 
+    it('calendar policy on import: leg D, role filter, work day to rest day, prepare + /import/commit', async () => {
+      // A role filter matches through the scope loader's user_roles join, not the user ID.
+      const workDate = mondayOf(2030, 4)
+      const userR = randomUUID()
+      const controlN = randomUUID()
+      const roleId = `calendar-import-role-${randomUUID()}`
+      let ctx: CalendarImportCtx | undefined
+      try {
+        ctx = await setupCalendarImportOrg([userR, controlN])
+        await ctx.pool.query('INSERT INTO roles (id, name) VALUES ($1, $2)', [roleId, 'Calendar import role'])
+        await ctx.pool.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [userR, roleId])
+        await putCalendarImportOverrides(ctx, [{
+          date: workDate,
+          filters: { roles: [roleId] },
+          effective: { isWorkingDay: false, label: 'calendar policy on import D', source: 'role' },
+        }])
+        const rows = [lateRow(userR, workDate), lateRow(controlN, workDate)]
+
+        const previewItems = await previewCalendarImport(ctx, rows)
+        const previewR = previewItems.find((item) => item?.userId === userR)
+        const previewN = previewItems.find((item) => item?.userId === controlN)
+        expect(previewR?.isWorkday, JSON.stringify(previewItems)).toBe(false)
+        expect(Number(previewR?.lateMinutes), JSON.stringify(previewItems)).toBe(0)
+        expect(previewN?.isWorkday, JSON.stringify(previewItems)).toBe(true)
+        expect(Number(previewN?.lateMinutes), JSON.stringify(previewItems)).toBe(20)
+
+        await commitCalendarImport(ctx, rows, 'commit')
+        const recordR = await readCalendarImportRecord(ctx, userR, workDate)
+        const recordN = await readCalendarImportRecord(ctx, controlN, workDate)
+        expect(recordN, 'control user N does not have the role').toEqual({ isWorkday: true, lateMinutes: 20, status: 'late' })
+        expect(recordR, 'user R: the role override turns the work day into a rest day').toEqual({ isWorkday: false, lateMinutes: 0, status: 'off' })
+      } finally {
+        await ctx?.pool.query('DELETE FROM user_roles WHERE role_id = $1', [roleId]).catch(() => {})
+        await ctx?.pool.query('DELETE FROM roles WHERE id = $1', [roleId]).catch(() => {})
+        await teardownCalendarImportOrg(ctx)
+      }
+    }, CALENDAR_IMPORT_TEST_TIMEOUT_MS)
+
     it('calendar policy on import: leg C, past the prefetch span cap, prepare + /import/commit', async () => {
       // The span cap only applies at its default when the env override is unset.
       expect(process.env.ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS ?? '').toBe('')
@@ -18759,6 +18797,17 @@ attendanceIntegrationDescribe(
         }])
         // Two rows for C, 373 days apart, so the import span exceeds the 366-day prefetch cap.
         const rows = [lateRow(userC, workDate), lateRow(userC, farWorkDate), lateRow(controlN, workDate)]
+
+        // Anchor: preview resolves per row with no caps, so it is what the past-cap commit must match.
+        const previewItems = await previewCalendarImport(ctx, rows)
+        const previewC = previewItems.find((item) => item?.userId === userC && item?.workDate === workDate)
+        const previewCFar = previewItems.find((item) => item?.userId === userC && item?.workDate === farWorkDate)
+        const previewN = previewItems.find((item) => item?.userId === controlN)
+        expect(previewC?.isWorkday, JSON.stringify(previewItems)).toBe(false)
+        expect(Number(previewC?.lateMinutes), JSON.stringify(previewItems)).toBe(0)
+        expect(previewCFar?.isWorkday, JSON.stringify(previewItems)).toBe(true)
+        expect(Number(previewCFar?.lateMinutes), JSON.stringify(previewItems)).toBe(20)
+        expect(previewN?.isWorkday, JSON.stringify(previewItems)).toBe(true)
 
         await commitCalendarImport(ctx, rows, 'commit')
         const recordN = await readCalendarImportRecord(ctx, controlN, workDate)
