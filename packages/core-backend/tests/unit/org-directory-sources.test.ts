@@ -37,6 +37,7 @@ describe('MO-A1b refusal codes', () => {
       ['23514', 'ods_local_bound', 409, 'DIRECTORY_SOURCE_LOCAL_FIXED'],
       ['23514', 'ods_empty_key', 422, 'DIRECTORY_SOURCE_EMPTY_KEY'],
       ['23514', 'org_closed', 409, 'ORG_CLOSED'],
+      ['23503', 'org_not_registered', 404, 'ORG_NOT_FOUND'],
       // The index and trigger behind the same two rules, and the switch table's own refusals.
       ['23505', 'ods_one_slot', 409, 'DIRECTORY_PROVIDER_SLOT_TAKEN'],
       ['23514', 'ods_triple_immutable', 409, 'DIRECTORY_SOURCE_TRIPLE_IMMUTABLE'],

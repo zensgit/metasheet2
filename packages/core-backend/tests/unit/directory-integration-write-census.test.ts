@@ -474,7 +474,7 @@ describe('census of statements that write directory_integrations', () => {
   it('positive control: a gated write taken out of the gate fails the census', () => {
     const create = withText(SOURCE, SYNC, (text) => edited(
       text,
-      /runGatedPullSourceWrite\(\s*\{ orgId: DEFAULT_ORG_ID, provider: DEFAULT_PROVIDER, corpId: normalized\.corpId, enforce: 'flagged' \},\s*insert,\s*\)/,
+      /runGatedPullSourceWrite\(\s*\{ orgId, provider: DEFAULT_PROVIDER, corpId: normalized\.corpId, enforce: 'flagged' \},\s*insert,\s*\)/,
       'insert({ query }).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))',
     ))
     expect(census(create).join('\n')).toContain(`(insert in createDirectoryIntegration) is not the write callback of ${GATE_FUNCTION}`)
