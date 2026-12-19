@@ -186,8 +186,56 @@ async function recheckMissingRecord(
   return recordRows.length === 0
 }
 
+const READ_TIMEZONE_COMPANIONS_SQL = `
+  SELECT record_id::text AS record_id, timezone
+  FROM attendance_timezone_context_companions
+  WHERE org_id = $1 AND record_id = ANY($2::uuid[])
+`
+
 /**
- * Locks and rechecks every frozen record target in verified plan order.
+ * A day frozen after prepare (a timezone companion row) keeps its zone: refuse
+ * any existing-record write whose zone differs from the companion's. Call only
+ * after every existing record holds its row lock: the companion insert trigger
+ * takes a share lock on its record, so no companion can be inserted for these
+ * records from then until this transaction ends. Missing-record writes need no
+ * read, because a companion always references an existing record.
+ *
+ * Known limit: this read uses the transaction snapshot. A companion committed
+ * after the snapshot and before the row lock, by a writer that does not also
+ * write the record row (the operator legacy repair, READ COMMITTED), is not
+ * visible here and raises no serialization error. Operating rule: do not run
+ * the legacy repair while an import is queued or running.
+ */
+async function frozenTimezonesMatch(
+  trx: AttendanceW4TransactionClientV1,
+  writes: readonly LegacyImportRecordWritePlanV1[],
+): Promise<boolean> {
+  const existingWrites = writes.filter(
+    legacyImportRecordWriteExpectsExistingRecordV1,
+  )
+  if (existingWrites.length === 0) return true
+  // A verified plan binds every record write to the plan org.
+  const orgId = existingWrites[0].orgId
+  if (existingWrites.some((write) => write.orgId !== orgId)) return false
+  const writeTimezoneByRecordId = new Map(
+    existingWrites.map((write) => [write.recordId, write.timezone]),
+  )
+  const companionRows = (
+    await trx.query(READ_TIMEZONE_COMPANIONS_SQL, [
+      orgId,
+      [...writeTimezoneByRecordId.keys()],
+    ])
+  ).rows as QueryRow[]
+  return companionRows.every(
+    (row) =>
+      typeof row.timezone === 'string' &&
+      writeTimezoneByRecordId.get(String(row.record_id)) === row.timezone,
+  )
+}
+
+/**
+ * Locks and rechecks every frozen record target in verified plan order, then
+ * reads the timezone companions of the existing targets in one batch.
  * SQL errors intentionally escape to the governing whole-transaction retry.
  */
 export async function lockAndRecheckAttendanceLegacyRecordPreconditionsV1(
@@ -200,7 +248,7 @@ export async function lockAndRecheckAttendanceLegacyRecordPreconditionsV1(
       : await recheckMissingRecord(trx, write)
     if (!matches) return false
   }
-  return true
+  return frozenTimezonesMatch(trx, plan.recordWrites)
 }
 
 const LOCK_EXISTING_GROUP_SQL = `
