@@ -136,12 +136,17 @@ async function run(input: ManualRollbackInput): Promise<ManualRollbackResult> {
     }, 'RECOVERY_LOCAL_ROLLBACK_HTTP_MISMATCH')
     await server.stop('RECOVERY_LOCAL_ROLLBACK_COMPLETE')
     assert.equal(server.getAddress(), null, 'RECOVERY_LOCAL_ROLLBACK_LISTENER_RETAINED')
-    const listening = await new Promise<boolean>(resolve => {
+    const listening = await new Promise<boolean>((resolve, reject) => {
       const socket = connect({ host: '127.0.0.1', port: address.port })
-      const done = (value: boolean) => { socket.destroy(); resolve(value) }
-      socket.setTimeout(500, () => done(false))
-      socket.once('connect', () => done(true))
-      socket.once('error', () => done(false))
+      const finish = (connected?: boolean) => {
+        socket.destroy()
+        if (connected === undefined) reject(new Error('RECOVERY_LOCAL_ROLLBACK_LISTENER_UNCONFIRMED'))
+        else resolve(connected)
+      }
+      socket.setTimeout(500)
+      socket.once('connect', () => finish(true))
+      socket.once('error', (error: NodeJS.ErrnoException) => finish(error.code === 'ECONNREFUSED' ? false : undefined))
+      socket.once('timeout', () => finish())
     })
     assert.equal(listening, false, 'RECOVERY_LOCAL_ROLLBACK_LISTENER_RESIDUE')
     assert.deepEqual(await snapshot(pool, input.identity.sheetId), before,
