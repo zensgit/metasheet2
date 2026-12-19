@@ -166,6 +166,23 @@ describe('Task OpenAPI parity', () => {
     }
   })
 
+  it('C3 accepts an optional ordinary createKey and rejects null or record-dispatch combinations', () => {
+    const ajv = new Ajv({ strict: false, validateFormats: false })
+    ajv.addSchema(source, 'tasks')
+    const valid = ajv.getSchema('tasks#/paths/~1api~1tasks/post/requestBody/content/application~1json/schema')!
+    const createKey = '9d4c1b7e-2f3a-4c5d-8e6f-0a1b2c3d4e5f'
+    expect(valid({ title: 't' })).toBe(true)
+    expect(valid({ title: 't', createKey })).toBe(true)
+    expect(valid({ title: 't', createKey: null })).toBe(false)
+    expect(valid({ title: 't', createKey: 'short' })).toBe(false)
+    expect(valid({ title: 't', createKey: 'k'.repeat(65) })).toBe(false)
+    expect(valid({ title: 't', createKey, source: { sheetId: 'sht_1', recordId: 'rec_1' } })).toBe(false)
+    expect(valid({ title: 't', createKey, dispatchKey: 'dispatch-key' })).toBe(false)
+    const operation = source.paths['/api/tasks'].post as Operation
+    expect(operation.responses?.['409']?.content?.['application/json']?.schema)
+      .toEqual({ $ref: '#/components/schemas/TaskError' })
+  })
+
   it('rejects enabling daily reminders while explicitly clearing the time zone', () => {
     const ajv = new Ajv({ strict: false, validateFormats: false })
     ajv.addSchema(source, 'tasks')

@@ -305,6 +305,34 @@ describe('createTask', () => {
     expect(body).toEqual({ title: 'x', assignees: ['u1', 'u2'], completionMode: 'any' })
   })
 
+  it('C3 sends createKey only when supplied and classifies its documented errors', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1 }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'ok', id: 't1', version: 1 })
+    expect(JSON.parse(lastCall()[1]?.body as string)).toEqual({ title: 'x', createKey: 'ordinary-key' })
+
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_CREATE_KEY' } }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'validation', code: 'INVALID_CREATE_KEY' })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'error', status: 409 })
+  })
+
+  it('C3 rejects malformed keyed success bodies and preserves normal keyed and keyless success', async () => {
+    for (const body of [
+      { id: ' \t ', version: 1 },
+      { id: 't1' },
+      { id: 't1', version: 0 },
+      { id: 't1', version: 1.5 },
+      { id: 't1', version: '1' },
+    ]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, body))
+      await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'error', status: 200 })
+    }
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1 }))
+    await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'ok', id: 't1', version: 1 })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1' }))
+    await expect(createTask({ title: 'x' })).resolves.toEqual({ kind: 'ok', id: 't1' })
+  })
+
   it('resolves ok with the created id on 200 (the backend does NOT echo the full row)', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 't1' }))
     await expect(createTask({ title: 'x' })).resolves.toEqual({ kind: 'ok', id: 't1' })
