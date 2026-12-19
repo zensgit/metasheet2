@@ -2349,6 +2349,7 @@ exec npx vitest run \
   workflowHubView \
   xlsx-mapping \
   yidaInitializationClient \
+  yidaInitializationRouteContract \
   yidaMappingCheck \
   yidaTargetSettings \
   yjs-awareness-presence.spec.ts \
