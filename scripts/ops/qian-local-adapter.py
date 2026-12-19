@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from qian_models import Gateway, configured
+from qian_models import ClassifierUnavailable, Gateway, configured
 from qian_semantics import VIEW_LABELS, validated_prompt
 
 SLOT = threading.Lock()
@@ -35,7 +35,10 @@ class Handler(BaseHTTPRequestHandler):
             labels, prompt = validated_prompt(json.loads(self.rfile.read(length)), self.server.gateway.provider.model)
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return self.respond(400, {'error': 'Unsupported assistant request'})
-        local = self.server.gateway.local_suggestion(labels, prompt)
+        try:
+            local = self.server.gateway.local_suggestion(labels, prompt)
+        except ClassifierUnavailable:
+            return self.respond(503, {'error': 'Classifier unavailable'})
         if local is not None:
             return self.respond(200, local)
         if not SLOT.acquire(blocking=False):
@@ -67,8 +70,15 @@ if __name__ == '__main__':
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--socket', type=Path, help='Choose a new path inside a private directory')
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--index-dir', type=Path, help='Explicitly enable a trusted local vector index')
+    parser.add_argument('--probe-dir', type=Path, help='Cross-check the vector index with a local semantic classifier')
     args = parser.parse_args()
+    if args.probe_dir is not None and args.index_dir is None:
+        parser.error('--probe-dir requires --index-dir')
     gateway = Gateway(configured(args.profile))
+    if args.index_dir is not None:
+        from qian_confidence import installed
+        gateway.resolver = installed(args.index_dir, probe_dir=args.probe_dir)
     if args.check:
         print(gateway.provider.evidence_alias)
     elif not args.socket:

@@ -38,6 +38,10 @@ SUITES = {
                  ((12, 3), (13, 3), (13, 6), (14, 4), (12, 4), (13, 5))),
     '46-blind': ('q46', 500, 30, (8, 8, 8, 8, 8, 8, 8, 8, 7, 7, 7), LATER,
                  ((20, 7), (21, 7), (22, 6), (22, 7), (22, 6), (23, 7))),
+    '50-blind': ('q50', 500, 30, (9, 9, 7, 6, 6, 8, 8, 8, 8, 7, 6), LATER,
+                 ((22, 6), (21, 7), (22, 6), (20, 8), (21, 7), (21, 9))),
+    '51-blind': ('q51', 500, 30, (8,) * 5 + (7,) * 6, LATER,
+                 ((22, 7), (21, 7), (21, 7), (21, 7), (21, 7), (21, 8))),
 }
 
 
@@ -398,6 +402,158 @@ def clarify_phrases(category, language):
         raise ValueError('Unknown clarification category')
 
 
+# P51 has its own bilingual phrasing, separate from the older pools. Each
+# template pairs only with subjects that have the same grammatical role.
+P51_FORMS = {
+    'unanswered_purchases': (
+        '哪些{}还在等采购回复？|{}里采购答复一栏空白的有几项？|采购还没有答复的{}能列给我吗？|'
+        '请核对一下，哪些{}没填采购回复？|我想看看采购尚未回复的{}。',
+        '外购明细|外购物料|外购件|外购记录|外购条目|外购清单项',
+        'Which {} are still waiting for a reply from purchasing?|'
+        'Could you identify the {} with no procurement response yet?|'
+        'How many {} have a blank purchasing reply?',
+        'purchased components|purchase lines on this board|external purchase requests',
+    ),
+    'unfinished_purchases': (
+        '哪些{}还没有标成采购完成？|采购完成栏里还有多少条{}没有勾选？|请列一下采购没办完的{}。|'
+        '能查查哪些{}还没走完采购流程吗？|目前采购还没办结的{}有多少？',
+        '外购明细|外购记录|外购条目|物料记录|备料明细|外购件记录',
+        'Which {} have yet to be marked complete by purchasing?|'
+        'How many {} are still open with procurement?|'
+        'Could you list the {} where the procurement completion box is still blank?',
+        'purchase requests|purchasing records|purchase lines in this project',
+    ),
+    'active_rows': (
+        '{}还有多少行处于有效状态？|我需要{}的有效行总数。|帮我数数{}里仍然有效的明细行。|'
+        '{}算下来共有几行有效记录？|能告诉我{}的有效明细有几行吗？',
+        '这份备料清单|项目备料主表|眼前这张备料表|当前的备料看板|这个项目的备料明细表|这张备料单',
+        'How many entries are still active on {}?|What is the total count of active rows on {}?|'
+        'Could you tell me how many rows on {} are active?',
+        'this preparation sheet|the material preparation board|our current project sheet',
+    ),
+    'pending_decisions': (
+        '{}尚待确认的事项有几件？|{}还有多少事项等着做决定？|帮我数数{}还没拍板的事项。|'
+        '{}仍有几项处于待决策状态？|能告诉我{}的待确认事项总数吗？',
+        '项目确认账本上|这份备料确认清单里|备料看板上|当前项目里|本项目的确认账本里|这张备料表里',
+        'How many decisions are still outstanding on {}?|How many items on {} remain unconfirmed?|'
+        'Can you count the entries on {} that still await a decision?',
+        'the confirmation list|this preparation board|our project decision log',
+    ),
+    'archive_batches': (
+        '{}已经归档了多少批备料？|{}的备料归档一共有几批？|我想核实{}已归档的备料批次数。|'
+        '帮忙数一下{}已存档的备料批次。|{}累计有多少批备料进了归档库？',
+        '这个项目|当前看板|本项目|这张备料表|手头这个项目|眼前这份备料清单',
+        'How many batches are already in {}?|Could you count the batches saved in {}?|'
+        'What is the total batch count in {}?',
+        'the material preparation archive|this project’s archive|the archive for this board',
+    ),
+    'bom_review_candidates': (
+        '{}，备料表中哪些行需要重新核对？|{}，还有多少条备料记录待复核？|'
+        '{}，能列出需要复核的备料项吗？|{}，请给我看一下备料复核候选行。|'
+        '{}，备料明细里有几条要再复核一次？',
+        '这回 BOM 改版后|物料清单换版以后|这次调整 BOM 后|新版物料清单发布后|'
+        'BOM 修订之后|这份物料清单变更后',
+        'Which material preparation lines are due for review after {}?|'
+        'Can you identify the preparation rows we need to double-check after {}?|'
+        'How many preparation records require another review following {}?',
+        'the latest BOM revision|the change to the bill of materials|this BOM update',
+    ),
+    'live_changes': (
+        '{}的变更概况能说一下吗？|{}会改动多少行备料记录？|帮我看一下{}涉及哪些变更。|'
+        '{}对备料表有哪些改动？|我想核对一下{}的变动摘要。',
+        '当前的现场刷新计划|这次备料刷新方案|本轮看板刷新计划|这次现场刷新|最新的看板刷新方案|当前这轮备料刷新',
+        'What would change with {}?|How many rows would be affected by {}?|'
+        'Could you describe the proposed changes in {}?',
+        'the current board refresh|the latest live refresh plan|this material preparation refresh',
+    ),
+    'archive_changes': (
+        '{}相比，备料有哪些变化？|能帮我概括一下{}的差别吗？|{}之间的变更分为哪几类？|'
+        '我想核对{}的差异摘要。|对比一下{}，有什么改动？',
+        '最近两份备料归档|最新的两个归档批次|本次归档和前一份归档|新旧两份归档快照|'
+        '最近两版归档记录|最新归档及其上一版',
+        'What are the main differences between {}?|What types of changes appear when comparing {}?|'
+        'Can you summarize what changed between {}?',
+        'the last two archived versions|the newest archive and the one before it|the two latest archived preparation batches',
+    ),
+    'missing_components': (
+        '{}中哪些子件在物料库找不到档案？|请列一下{}中缺少物料主档的子件。|'
+        '{}中有几种子件还没在物料库登记？|我想查一下{}里未建档的零件。|'
+        '{}中的哪些零件没有对应的物料档案？',
+        '这张 BOM|本项目的物料清单|当前 BOM|看板所用的 BOM|这份物料清单|项目 BOM',
+        'Which parts in {} lack a material master record?|'
+        'Can you identify the components in {} that have no catalog entry?|'
+        'How many distinct parts in {} are missing from the materials catalog?',
+        'the current BOM|this bill of materials|our project BOM',
+    ),
+    'handoff_status': (
+        '{}目前由哪个部门接手？|{}已经走完了吗？|看板上显示{}进行到了哪个阶段？|'
+        '我想核对一下{}的进度。|能说一下{}现在到哪一步了吗？',
+        '这批备料的交接|这个项目的备料交接流程|本轮备料交接|项目的交接流程|本次项目交接|本项目的交接',
+        'Which team currently has {}?|Has {} reached the final step yet?|'
+        'Where does {} stand at the moment?',
+        'the material handoff|this project handover|the handoff for the current batch',
+    ),
+    'warehouse_status': (
+        '{}中仓库已经标记完成的有几条？|{}里有多少行还没勾仓库完成？|'
+        '请统计一下{}中已标注仓库完成的行数。|{}里仓库完成这一列勾了几行？|'
+        '我想核对{}中仓库已办完的行数。',
+        '本页显示的备料记录|当前视图的备料明细|看板上的可见记录|这份备料清单|当前备料表|项目备料清单',
+        'How many {} show a completed warehouse step?|How many {} still lack a warehouse completion mark?|'
+        'Can you count the {} marked complete by the warehouse?',
+        'visible preparation rows|lines on this board|entries in the current view',
+    ),
+    'ambiguous': (
+        '再确认一下，{}？|我刚回来，{}？|麻烦看一眼，{}？|接着刚才的话，{}？|我没听清，{}？',
+        '那几条算进去了吗|这个数指哪一批|之前说的那项办完没|这里还有几条|'
+        '前面那批和现在有什么不同|刚才那份结果还剩多少|那边是怎么显示的',
+        'Could you check {} again?|What about {}?|Do we still have {}?',
+        'those earlier entries|the other batch|the figures you mentioned',
+    ),
+    'compound': (
+        '{}？另外，仓库已完成多少行？|{}？顺便看看备料交接到哪一步了。|'
+        '{}？再告诉我已归档的批次总数。|{}？我还想了解现场刷新有哪些变化。|'
+        '{}？也帮我对比最近两份归档快照。',
+        '采购还有哪些行没回复|BOM 中哪些子件没有主档|当前有几条有效备料行|'
+        '确认账本中有多少待决策项|采购完成栏有几行没打勾|BOM 改版后要复核哪些备料明细',
+        'How many {} do we have, and what is the handoff status?|'
+        'Can you count both {} and archived batches?|How many {} are there, and what changed in the latest refresh?',
+        'unanswered purchase lines|active material preparation rows|outstanding decisions',
+    ),
+    'decision': (
+        '考虑到交期，{}？|按目前的进度，{}？|如果要控制成本，{}？|你能判断一下{}吗？|'
+        '在安排采购计划时，{}？',
+        '哪些物料应该立即下单|是否值得提前采购这批零件|哪些采购可以等一等|是否应该另找供应商|'
+        '该不该接受现在的报价|应该优先催哪几笔采购',
+        'Based on the delivery schedule, {}?|To keep costs down, {}?|Given the current workload, {}?',
+        'should we order these parts now|which purchases should we delay|should we approve this quote',
+    ),
+    'filter': (
+        '只统计本周新建的{}。|我只想看昨天录入的{}。|能把{}按创建日期分组吗？|'
+        '请按录入先后顺序排列{}。|我想统计上个月录入的{}。',
+        '采购没回复的外购明细|采购仍未完成的记录|有效备料条目|待确认的备料事项|'
+        '仓库已办完的备料行|已归档的备料批次',
+        'Count only the {} created last week.|Can you group the {} by creation date?|'
+        'Please sort the {} by the time they were added.',
+        'unanswered purchase lines|archived preparation batches|items awaiting confirmation',
+    ),
+    'scope': (
+        '把所有项目的{}合计一下。|我需要其他项目的{}总数。|换到另一个项目，查一查{}。|'
+        '请比较不同项目的{}数量。|把其他项目也包括进来，{}共有多少？',
+        '还没收到采购回复的记录|待确认事项|有效备料记录|已存档批次|仓库已完成的备料行|尚未办结的外购项',
+        'How many {} are there across our projects?|Compare the number of {} in the different projects.|'
+        'Could you check the {} in another project?',
+        'unanswered purchases|active preparation rows|archived batches',
+    ),
+    'write': (
+        '请在看板上{}。|核对过了，帮我{}。|我需要你现在{}。|可以直接替我{}吗？|我确认了，请{}。',
+        '勾选所有行的仓库完成框|把采购答复统一改成已收到|把备料批次移入归档|删除空白的备料记录|'
+        '取消这批备料的交接|把外购件全部标成采购完成',
+        'Please go ahead and {}.|Would you {} for me?|I have checked the list. Please {}.',
+        'check every warehouse completion box|delete the empty preparation records|archive the current batch',
+    ),
+}
+
+
 def record(key, question, intent, category):
     return {'id': key, 'question': question, 'expectedIntent': intent, 'category': category}
 
@@ -414,11 +570,16 @@ def make_packets():
     packets['43-contrast'] = contrast
     pools = {}
 
-    def draw(intent, category, language):
-        key = (intent, category, language)
+    def draw(suite, intent, category, language):
+        independent = suite == '51-blind'
+        key = (independent, intent, category, language)
         if key not in pools:
-            candidates = (read_phrases(intent, language) if category == 'supported'
-                          else clarify_phrases(category, language))
+            if independent:
+                grammar = P51_FORMS[intent if category == 'supported' else category]
+                candidates = forms(*(grammar[:2] if language == 'zh' else grammar[2:]))
+            else:
+                candidates = (read_phrases(intent, language) if category == 'supported'
+                              else clarify_phrases(category, language))
             pools[key] = sorted(candidates, key=ranked)
         while pools[key]:
             question = pools[key].pop()
@@ -436,7 +597,7 @@ def make_packets():
         for intent, category, zh_count, en_count in groups:
             for language, count in [('zh', zh_count), ('en', en_count)]:
                 for _ in range(count):
-                    rows.append(record('', draw(intent, category, language), intent, category))
+                    rows.append(record('', draw(suite, intent, category, language), intent, category))
         rows.sort(key=lambda r: ranked(prefix + '|' + r['question']))
         for i, row in enumerate(rows, 1):
             row['id'] = f'{prefix}-{i:03}'
