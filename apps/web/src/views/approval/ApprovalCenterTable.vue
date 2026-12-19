@@ -36,6 +36,7 @@
           data-testid="approval-row-unread-dot"
         />
         {{ row.title }}
+        <BatchPostProgress v-if="row.batchPost" :posts="row.batchPost.postProgress" :is-zh="isZh" />
         <span
           v-if="isAttendanceApprovalRow(row)"
           class="approval-center__attendance-tag"
@@ -57,7 +58,8 @@
     </el-table-column>
     <el-table-column :label="t.colStatus" width="100">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
-        <StatusTag v-bind="closeReasons.tagProps(row)" />
+        <strong v-if="isBatchPostComplete(row)">{{ batchCompletedLabel(isZh) }}</strong>
+        <StatusTag v-else v-bind="closeReasons.tagProps(row)" />
       </template>
     </el-table-column>
     <!-- 230: room for the zone label the shared formatter appends, e.g. "(GMT+8)". -->
@@ -102,6 +104,8 @@ import { useLocale } from '../../composables/useLocale'
 import { CENTER_TABLE_EN, CENTER_TABLE_ZH } from './approvalCenterLabels'
 import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseReasons'
 import StatusTag from '../../components/status/StatusTag.vue'
+import BatchPostProgress from './BatchPostProgress.vue'
+import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 import { attendanceTypeTagText, isAttendanceApprovalRow, stepProgressDisplay } from './attendanceRowDisplay'
 
 // UF-5 (ui-foundation-design-lock-20260706.md §6): the shared table body behind ApprovalCenterView's

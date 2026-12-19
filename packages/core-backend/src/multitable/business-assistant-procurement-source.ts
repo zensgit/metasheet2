@@ -111,8 +111,15 @@ export async function resolveAssistantProcurementContext(
   if (!occurrenceRead && intent !== 'all_purchases') required.push(bindings.procurementReply)
   if (aggregate) {
     const extra = []
-    if (source.filters.supplier) extra.push(bindings.ext_supplier)
+    if (source.filters.report) {
+      extra.push(bindings.procurementDone, bindings.procurementReply, bindings.ext_delivery_date)
+      if (source.filters.report === 'suppliers') extra.push(bindings.ext_supplier)
+    }
+    if (source.filters.supplier || source.filters.groupSupplier) extra.push(bindings.ext_supplier)
     if (source.filters.replyDateFrom || source.filters.replyDateTo) extra.push(bindings.procurementReplyDate)
+    if (source.filters.deliveryWindow || source.filters.deliveryFrom || source.filters.deliveryTo) extra.push(bindings.ext_delivery_date)
+    if (source.filters.deliveryWindow === 'overdue') extra.push(bindings.procurementDone)
+    if (source.filters.sumCny) extra.push(bindings.ext_amount_cny)
     if (extra.some(id => !id || !display[id]?.visible)) {
       throw new EmptyTableError(422, 'PURCHASE_FILTER_UNAVAILABLE', 'A requested purchase filter is unavailable')
     }

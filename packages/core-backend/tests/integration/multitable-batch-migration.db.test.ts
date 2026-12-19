@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { up as upPush, down as downPush } from '../../src/db/migrations/zzzz20261213070000_multitable_batch_push'
 import { up as upResults, down as downResults } from '../../src/db/migrations/zzzz20261213080000_multitable_batch_results'
 import { up as upWorkflow, down as downWorkflow } from '../../src/db/migrations/zzzz20261213090000_multitable_batch_workflow_config'
+import { up as upLinks, down as downLinks } from '../../src/db/migrations/zzzz20261215090000_multitable_batch_workflow_links'
 import { up as upHandlers, down as downHandlers } from '../../src/db/migrations/zzzz20261213100000_multitable_batch_handler_results'
 
 if (process.env.EXPECT_DB === '1' && !process.env.DATABASE_URL) throw new Error('Batch migration acceptance requires DATABASE_URL')
@@ -77,6 +78,30 @@ describe.runIf(process.env.DATABASE_URL)('generic batch migration and downgrade 
       expect((await sql`SELECT handler_results FROM multitable_batch_push_groups ORDER BY position`.execute(tx)).rows).toEqual([{ handler_results: null }, { handler_results: null }])
       await downHandlers(tx); await upHandlers(tx)
       expect(await batchSnapshot(tx)).toEqual(before)
+    })
+  })
+  it.each(['setting', 'snapshot'] as const)('allows an empty link rollback but preserves every workflow %s', async kind => {
+    await isolated(async tx => {
+      await legacyBatches(tx)
+      await upHandlers(tx)
+      await sql`CREATE TABLE meta_sheets(id text PRIMARY KEY); INSERT INTO meta_sheets VALUES('sheet')`.execute(tx)
+      const before = await batchSnapshot(tx)
+      await upLinks(tx)
+      await downLinks(tx)
+      expect(await batchSnapshot(tx)).toEqual(before)
+      await upLinks(tx)
+      if (kind === 'setting') {
+        await sql`INSERT INTO multitable_batch_workflow_links(sheet_id,version,links,updated_by)
+          VALUES('sheet',1,'[{"templateId":"published"}]','sender')`.execute(tx)
+      } else {
+        await sql`UPDATE multitable_batch_pushes SET workflow_config='{"templateLink":{"templateId":"published"}}'`.execute(tx)
+      }
+      const current = await batchSnapshot(tx)
+      await sql`SAVEPOINT refused_link_downgrade`.execute(tx)
+      await expect(downLinks(tx)).rejects.toThrow('Cannot downgrade while associated workflows or their batches exist')
+      await sql`ROLLBACK TO SAVEPOINT refused_link_downgrade`.execute(tx)
+      expect(await batchSnapshot(tx)).toEqual(current)
+      expect((await sql`SELECT * FROM multitable_batch_workflow_links`.execute(tx)).rows).toHaveLength(kind === 'setting' ? 1 : 0)
     })
   })
   it.each(['config', 'group'] as const)('refuses downgrade after a scoped %s without losing any snapshot or receipt', async kind => {

@@ -42,7 +42,8 @@
         </el-button>
       </template>
       <template v-if="approval" #meta>
-        <StatusTag v-bind="approvalStatusTagProps(approval)" />
+        <strong v-if="isBatchPostComplete(approval)">{{ batchCompletedLabel(isZh) }}</strong>
+        <StatusTag v-else v-bind="approvalStatusTagProps(approval)" />
         <!-- B1-03: 已等待 aging — glanceable next to the status tag, only while still pending. -->
         <el-tag
           v-if="approval.status === 'pending'"
@@ -156,7 +157,8 @@
           </div>
 
           <StockPrepFlowContext v-if="approval.stockPreparationHandoffId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" />
-          <BatchPushContext v-if="approval.multitableBatchGroupId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
+          <BatchPostProgress v-if="approval.batchPost" :posts="approval.batchPost.postProgress" :is-zh="isZh" />
+          <BatchPushContext v-if="showBatchSource(approval, currentUserId)" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
           <section v-if="personalSubmissions.length" class="approval-detail__responses" data-testid="approval-independent-results">
             <h3>{{ t.independentResponses }}</h3>
             <div v-for="result in personalSubmissions" :key="JSON.stringify([result.nodeKey, result.entryEpoch, result.actorId])">
@@ -597,6 +599,7 @@
                request is actually in flight spins/disables — the rest of the bar stays usable
                (and a detail/history refresh no longer spins the whole bar). -->
           <div class="approval-detail__actions-primary">
+            <BatchFillLink v-if="approval.batchPost?.postLabel && actionsEnabled && canAct" :row="approval" :is-zh="isZh" />
             <el-button
               v-if="canHandle"
               type="primary"
@@ -730,7 +733,7 @@
         </template>
         <template v-else>
           <el-alert
-            :title="t.ended"
+            :title="isBatchPostComplete(approval) ? batchCompletedLabel(isZh) : t.ended"
             type="info"
             show-icon
             :closable="false"
@@ -1296,6 +1299,9 @@ import ApprovalCommentsPanel from './ApprovalCommentsPanel.vue'
 import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
 import StockPrepFlowContext from './StockPrepFlowContext.vue'
 import BatchPushContext from './BatchPushContext.vue'
+import BatchPostProgress from './BatchPostProgress.vue'
+import BatchFillLink from './BatchFillLink.vue'
+import { batchCompletedLabel, batchSubmitLabel, isBatchPostComplete, isBatchPostStep, showBatchSource, visibleHandlerResults } from './batchPost'
 import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
 import { cameFromTodo } from '../../todo/todoReturn'
@@ -1315,7 +1321,7 @@ const grammar = computed(() => memberActionDialogGrammar(isZh.value))
 // F4-S1: the add-sign dialog's placement / after-sign / aggregation copy for the current locale.
 const addSignCopy = computed(() => addSignPlacementCopy(isZh.value))
 const templateStore = useApprovalTemplateStore()
-const { canAct, permissions: approvalAccess } = useApprovalPermissions()
+const { canAct, canManageTemplates, permissions: approvalAccess } = useApprovalPermissions()
 const actionCommentInputRef = ref<{ focus: () => void } | null>(null)
 const MEMBER_ACTION_DIALOG_WIDTH = 'min(480px, calc(100vw - 32px))'
 const MEMBER_ACTION_FOCUSABLE_SELECTOR = [
@@ -1646,7 +1652,7 @@ const detailTables = computed<Record<string, DetailDisplayTable>>(() => {
 // approval center's own attendance detection (`isAttendanceApproval` in ApprovalCenterView.vue).
 const ATTENDANCE_SNAPSHOT_INSTANT_KEYS = ['requestedInAt', 'requestedOutAt'] as const
 const isAttendanceSourcedApproval = computed(() => !!approval.value && isAttendanceApproval(approval.value))
-const personalSubmissions = computed(() => (approval.value?.independentHandlerResults ?? []).map(result => ({
+const personalSubmissions = computed(() => visibleHandlerResults(approval.value, currentUserId.value).map(result => ({
   ...result,
   fields: buildDisplayFields(approval.value?.formSchema, result.values, {
     isZh: isZh.value, resolveUserName: getResolvedUserName,
@@ -1841,7 +1847,7 @@ const isCancelRound = computed(() => isCancelRoundWorkflow(approval.value))
 const canDecideAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
 const canOpenAttendance = computed(() => canDecideAttendance.value || approvalAccess?.value?.permissions.includes('attendance:read'))
 const isHandlerNode = computed(() => approval.value?.currentNodeType === 'handler')
-const canHandle = computed(() => isHandlerNode.value && !isAttendanceSourcedApproval.value && !isCancelRound.value
+const canHandle = computed(() => isHandlerNode.value && !isBatchPostStep(approval.value) && !isAttendanceSourcedApproval.value && !isCancelRound.value
   && canAct.value && approval.value?.canDecideCurrentNode === true && approval.value.status === 'pending'
   && Number.isSafeInteger(approval.value.version) && (approval.value.version ?? -1) >= 0)
 const canDecidePrimary = computed(() =>
@@ -2028,7 +2034,7 @@ watch(
   () => {
     const ids: string[] = []
     for (const a of approval.value?.assignments ?? []) ids.push(a.assigneeId)
-    for (const result of approval.value?.independentHandlerResults ?? []) {
+    for (const result of visibleHandlerResults(approval.value, currentUserId.value)) {
       ids.push(result.actorId, ...collectFormUserIds(approval.value?.formSchema ?? null, result.values))
     }
     for (const item of store.history) {
@@ -2363,6 +2369,9 @@ function statusTagType(status: string) {
 
 function actionLabel(action: string, metadata?: Record<string, unknown>) {
   if (isAutomaticHandlerAction(action, metadata)) return t.value.autoHandled
+  if (action === 'handle' && approval.value?.batchPost?.postProgress.some(post => post.nodeKey === metadata?.nodeKey)) {
+    return batchSubmitLabel(isZh.value)
+  }
   if (action === 'approve' && metadata?.autoApproved) return t.value.autoPassed
   // 撤销锁 P-2 / lock:131: a cancel round the SYSTEM closed writes a `reject` row whose bounded
   // close-reason token (`cancelRoundCloseReason`, whitelisted onto the history DTO) is what tells it
@@ -3364,7 +3373,9 @@ async function loadDetailPage() {
     // `pinnedGraph`/the current+upcoming synthesis can walk the FROZEN graph. Kept as an
     // ADDITIONAL fetch (not a replacement) so `nodeLabel`'s existing history lookups keep using
     // the live template exactly as before.
-    if (detail.templateVersionId) {
+    // The version endpoint is admin-only. A post assignee already has the pinned scope and
+    // participant projection in the instance, so opening the fill task needs no admin request.
+    if (detail.templateVersionId && (!detail.batchPost || canManageTemplates?.value)) {
       templateFetches.push(templateStore.loadVersion(detail.templateId, detail.templateVersionId).catch(() => undefined))
     }
     await Promise.all(templateFetches)
