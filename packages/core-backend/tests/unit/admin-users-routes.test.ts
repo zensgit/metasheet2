@@ -5333,6 +5333,32 @@ describe('admin-users routes', () => {
       expect(pgMocks.capture?.some(([, sql]) => /\b(?:INSERT|UPDATE|DELETE)\b/.test(sql))).toBe(false)
     })
 
+    it('falls back to a directory integration when the registry is not installed (42P01; review round 6 A2B-3b)', async () => {
+      const original = pgMocks.query.getMockImplementation()!
+      pgMocks.query.mockImplementation(async (sql: string, binds?: unknown[]) => {
+        if (sql.includes('FROM orgs')) throw Object.assign(new Error('relation "orgs" does not exist'), { code: '42P01' })
+        if (sql.includes('FROM directory_integrations WHERE org_id = $1')) return { rows: binds?.[0] === other ? [{ found: 1 }] : [] }
+        return original(sql, binds)
+      })
+      const known = await invokeRoute('post', '/api/admin/users', { body: { ...user, attendanceOrgId: other } })
+      expect(known.statusCode, JSON.stringify(known.body)).toBe(200)
+      expect(known.body).toMatchObject({ data: { attendanceOnboarding: { orgId: other } } })
+      const missing = await invokeRoute('post', '/api/admin/users', { body: { ...user, username: 'aoi9-missing', attendanceOrgId: 'org-aoi9-missing' } })
+      expect(missing.statusCode).toBe(404)
+      expect(missing.body).toMatchObject({ error: { code: 'ATTENDANCE_ORG_NOT_FOUND' } })
+      const reads = pgMocks.capture?.filter(([, sql]) => sql.includes('FROM orgs') || sql.includes('FROM directory_integrations WHERE org_id'))
+      expect(reads?.map(([, sql, binds]) => [sql.includes('FROM orgs') ? 'orgs' : 'directory_integrations', binds])).toEqual([
+        ['orgs', [other]], ['directory_integrations', [other]], ['orgs', ['org-aoi9-missing']], ['directory_integrations', ['org-aoi9-missing']],
+      ])
+      // Any other failure of the registry read is not taken for a missing registry.
+      pgMocks.query.mockImplementation(async (sql: string, binds?: unknown[]) => {
+        if (sql.includes('FROM orgs')) throw Object.assign(new Error('connection reset'), { code: '08006' })
+        return original(sql, binds)
+      })
+      const broken = await invokeRoute('post', '/api/admin/users', { body: { ...user, username: 'aoi9-broken', attendanceOrgId: other } })
+      expect(broken.statusCode).not.toBe(200)
+    })
+
     // Hash the ordered pool/client SQL (including whitespace), binds, status and JSON body
     // from main a78ec4822. Only the two independently generated UUIDs are substituted.
     const selectorDigest = '4bead85625666c20d932359c505e483ff90073116e9130692c1cc05f155d8852'
