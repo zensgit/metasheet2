@@ -31,7 +31,7 @@
 - 组织引用、用户写入、动态 SQL、模块加载与安全事件按实际可达点登记。复核写入函数及其依赖后再更新摘要。墓碑清理表名在发出 SQL 前受运行时限制。归档测试夹具按实际依赖应用 Yjs 和权限版本迁移，检查持久化副作用及拒绝后的状态。
 - 两种助手路径均已在隔离 PostgreSQL 复现 409。仅在归档和写围栏同时开启时走新表初始化分支。通过数据库两次探测确认同一事务，获取规范表锁后建立关联。只有该事务新插入一行、身份与所属库匹配且无恢复写阻断，才允许初始化。新表视图的写入语句同时核对事务、行版本、表、所属库、存活及阻断状态。保存点撤回后的替代表不能继承授权。跟进保持 SERIALIZABLE，已有表继续走原有围栏，默认开关及 OFF 顺序不变。
 
-在 `23f52f4b5` 的 `packages/core-backend/src` 下，`routes/univer-meta.ts:6466,7296`、`multitable/provisioning.ts:603,624` 及 `services/elearning-assignment-results-snapshot.ts:66` 的其他创建入口仍需在启用前分别核实首次插入和 ID 复用语义。`7296` 的 seed helper 在普通 `POST /sheets` 事务内已覆盖，其其他调用方仍需单独核实。这是静态风险，不能从助手或普通建表用例推断其他入口已通过。详见[验证增补](timemachine-main-sync-validation-20261218.md#2026-12-19)。
+在 `23f52f4b5` 的 `packages/core-backend/src` 下，`routes/univer-meta.ts:6466,7296` 及 `services/elearning-assignment-results-snapshot.ts:66` 等其他创建入口仍需在启用前分别核实首次插入和 ID 复用语义。`7296` 的 seed helper 在普通 `POST /sheets` 事务内已覆盖，其其他调用方仍需单独核实。复制表与共享 provisioning 已分别处理，不能从其用例推断其余入口已通过。详见[验证增补](timemachine-main-sync-validation-20261218.md#2026-12-19)。
 
 ### TM-01 普通建表
 
@@ -42,6 +42,10 @@
 `POST /api/multitable/sheets/:sheetId/copy` 在任何源表行锁前一次取得源表、新 ID 和外链目标的全部规范锁，仍按表 ID 排序。只有归档和写围栏同时精确等于 `true` 时才走复制专用的新表准入。源表和外链目标继续使用已有表准入，要求 READ COMMITTED 且无持久写阻断。目标 ID 必须完全未占用。软删行、阻断行和插入时发生的唯一键竞争都会拒绝。
 
 首次插入必须属于检查空置 ID 的事务，并返回 ID、所属 Base、`xmin` 和空的阻断状态。初始化前和完成后重查事务号、`xmin`、表 ID、Base、存活和阻断状态。保存点撤回后出现的同 ID、同 Base 替代表无法通过首次校验。复制写入、成功审计和去重账本通过该事务一起提交，拒绝审计由路由单独记录。去重重放沿用已有路径。两开关仍默认关闭，原生恢复和 staging 保持 HOLD。
+
+### TM-01 共享 provisioning 首建
+
+模板安装的 `createSheet` 和备料项目表、插件对象的 `ensureSheet` 共用首建入口。仅在归档和写围栏两个开关都精确等于 `true` 时，入口要求 READ COMMITTED 的真实事务，持有目标表规范锁后区分已占用 ID 与真正缺行。已占用行继续执行持久阻断检查；模板安装保持只新建，插件对象保持既有表的系统种类和归属规则，软删行不能重新创建。缺行时仅接受同事务插入恰好一行且 ID、Base、`xmin`、存活和空阻断状态匹配的结果，之后才初始化字段及视图。锁内确认缺行后若旧写者抢先插入，即使赢家没有阻断也拒绝接管；只有锁内检查时已存在的合法行才可沿用。OFF 分支的原 SQL 和调用顺序不变。默认开关和原生、staging HOLD 不变。
 
 ## 同日主线追加考勤镜像围栏
 
