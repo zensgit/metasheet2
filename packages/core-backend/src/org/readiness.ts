@@ -15,7 +15,7 @@ export interface DirectorySourcesBlockers {
    *  Enforcing mode binds claim 0 only; one row per organization and enterprise, and a claim whose holder is gone is
    *  handed over (`ods_claim_handover`), so nothing else carries another number. */
   enterpriseInSeveralOrganizations: number
-  /** Source rows with an empty enterprise key. */
+  /** Source rows whose enterprise key is empty or only whitespace (any: spaces, tabs, newlines). */
   emptyEnterpriseKey: number
   /** Enterprises (organization, provider, key; case-folded) with more than one sync-enabled connection. */
   severalSyncConnections: number
@@ -42,7 +42,7 @@ export interface DirectorySourcesReadiness {
 
 const BLOCKER_SQL = `SELECT
   (SELECT count(*) FROM org_directory_sources WHERE tenant_claim <> 0) AS tenant_conflict,
-  (SELECT count(*) FROM org_directory_sources WHERE btrim(tenant_key) = '') AS empty_key,
+  (SELECT count(*) FROM org_directory_sources WHERE tenant_key ~ '^[[:space:]]*$') AS empty_key,
   (SELECT count(*) FROM (SELECT 1 FROM directory_integrations WHERE sync_enabled
       GROUP BY org_id, lower(provider), lower(corp_id) HAVING count(*) > 1) s) AS sync_split,
   (SELECT count(*) FROM (SELECT DISTINCT j.org_id, lower(j.provider), lower(j.corp_id) FROM directory_integrations j
