@@ -269,6 +269,19 @@ describe('reserveAiUsage (review-fix F1 — reserve-then-settle)', () => {
     // zero-usage row: prompt + completion token params are both 0
     expect(insert!.params.filter((param) => param === 0).length).toBeGreaterThanOrEqual(2)
   })
+
+  it('preserves the long call grace window when a short call sweeps the ledger', async () => {
+    const { calls, pool } = reservePool([{ user_daily_tokens: 0, user_weekly_tokens: 0, instance_daily_usd: 0 }])
+    const long = await reserveAiUsage(pool, { ...input, staleAfterMs: 300_000 })
+    const custom = await reserveAiUsage(pool, { ...input, staleAfterMs: 180_000 })
+    const short = await reserveAiUsage(pool, input)
+    expect('reservationId' in custom && custom.reservationId).toMatch(/^aiu_long_/)
+    expect('reservationId' in long && long.reservationId).toMatch(/^aiu_long_/)
+    expect('reservationId' in short && short.reservationId).not.toMatch(/^aiu_long_/)
+    const sweep = calls.filter(call => call.sql.includes("'abandoned'"))[2]
+    expect(sweep.params).toEqual([75_000, 'aiu_long_', 300_000])
+    expect(sweep.sql).toContain('NOT starts_with(id, $2) OR occurred_at < now() - ($3::bigint')
+  })
 })
 
 describe('settleAiUsageReservation (review-fix F1)', () => {

@@ -105,6 +105,8 @@ const CENSUS: Readonly<Record<string, CensusEntry>> = {
   // system_configs.value of is_encrypted rows — ConfigService SecretManager (rotateKey re-seal + its cipher)
   [`${CS}/services/ConfigService.ts :: encrypt`]: { count: 1, stores: ['system_configs'] },
   [`${CS}/services/ConfigService.ts :: createCipheriv`]: { count: 1, stores: ['system_configs'] },
+  // Organization model settings use the same encrypted system_configs.value rows.
+  [`${CS}/services/qian-model-vault.ts :: encryptStoredSecretValue`]: { count: 1, stores: ['system_configs'] },
   // one-off backfill scripts over stores already in the catalog
   [`${SCRIPTS}/encrypt-dingtalk-destination-secrets.ts :: normalizeStoredSecretValue`]: { count: 2, stores: ['dingtalk_group_destinations'] },
   [`${SCRIPTS}/encrypt-dingtalk-integration-secrets.ts :: normalizeStoredSecretValue`]: { count: 1, stores: ['directory_integrations', 'attendance_integrations'] },

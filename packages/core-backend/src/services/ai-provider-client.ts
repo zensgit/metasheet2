@@ -164,6 +164,8 @@ function extractText(provider: AiProvider, body: unknown): string | null {
 
 export interface AiPreflightReady {
   ok: true
+  /** A deployment-approved target used in place of the global endpoint for this operation. */
+  routeBaseUrl?: string
   provider: AiProvider
   model: string
   caps: AiProviderCaps
@@ -180,6 +182,10 @@ export interface AiPreflightBlocked {
 export type AiPreflightResult = AiPreflightReady | AiPreflightBlocked
 
 export class AiProviderClient {
+  // The optional local bridge is scoped to a tester, never a deployment-wide
+  // provider. Only a scoped Qian client may use these reserved aliases.
+  protected permitsTestBridge(): boolean { return false }
+
   private fetchFn: typeof fetch
   private priceTable: Record<string, AiModelPrice>
 
@@ -202,6 +208,10 @@ export class AiProviderClient {
     }
     const provider = readiness.provider
     const model = readiness.model
+    if (provider === AI_LOCAL_PROVIDER && ['qian-chat-v1', 'qian-local-v1'].includes(model)
+        && !this.permitsTestBridge()) {
+      return { ok: false, message: 'This test model requires a scoped assistant session.' }
+    }
 
     // Double-confirm gate (E-12): readiness alone never authorizes spend.
     const confirm = typeof env[AI_CONFIRM_LIVE_REQUESTS_ENV] === 'string' ? env[AI_CONFIRM_LIVE_REQUESTS_ENV]!.trim() : ''
