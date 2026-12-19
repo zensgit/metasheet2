@@ -45,7 +45,8 @@ async function close(server) {
   });
 }
 
-async function runPhase5Validation(metricsText) {
+async function runPhase5Validation(metricsText, latencyText = metricsText) {
+  let requests = 0;
   const dir = await mkdtemp(path.join(os.tmpdir(), 'phase5-required-samples-'));
   const outputPath = path.join(dir, 'phase5.json');
   const server = createServer((req, res) => {
@@ -56,7 +57,7 @@ async function runPhase5Validation(metricsText) {
     }
 
     res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
-    res.end(metricsText);
+    res.end(++requests === 1 ? metricsText : latencyText);
   });
 
   try {
@@ -72,7 +73,7 @@ async function runPhase5Validation(metricsText) {
       },
     );
     const json = JSON.parse(await readFile(outputPath, 'utf8'));
-    return { ...result, json };
+    return { ...result, json, requests };
   } finally {
     await close(server);
     await rm(dir, { recursive: true, force: true });
@@ -120,6 +121,7 @@ test('keeps overall status pass when required latency samples satisfy thresholds
   assert.equal(result.json.summary.na, 0);
   assert.equal(result.json.summary.passed, 11);
   assert.equal(result.json.counters.cache_counter_evidence, null);
+  assert.equal(result.json.counters.cache_producer, null);
 });
 
 test('distinguishes missing cache samples and enforces the inclusive 80 percent boundary', async () => {
@@ -216,5 +218,86 @@ test('reports missing cache samples separately from measured zero and preserves 
     assert.match((await run('regression-check', base, current)).stdout, /cache_hit_rate N\/A/);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('binds diagnostics to the cache scrape across separate synthetic backend processes', async () => {
+  async function scrape(implementation, read = true) {
+    const child = await execFileResult(process.execPath, ['--require', 'tsx/cjs', '-e', `
+      const { cache } = require('./src/cache-init.ts');
+      const { installMetrics } = require('./src/metrics/metrics.ts');
+      const app = require('express')();
+      installMetrics(app);
+      (async () => {
+        if (${read}) await cache.get('synthetic-private-key');
+        const response = await require('supertest')(app).get('/metrics/prom').expect(200);
+        process.stdout.write('BEGIN-PROM\\n' + response.text);
+      })().catch(() => process.exit(1));
+    `], {
+      cwd: path.join(repoRoot, 'packages/core-backend'),
+      env: { PATH: process.env.PATH, NODE_ENV: 'test', CACHE_TYPE: implementation, METASHEET_BUILD_COMMIT: 'a'.repeat(40) },
+    });
+    assert.equal(child.code, 0);
+    const raw = child.stdout.split('BEGIN-PROM\n')[1];
+    assert.ok(raw);
+    return raw;
+  }
+
+  const first = await scrape('null');
+  const second = await scrape('memory');
+  const a = await runPhase5Validation(first, second + passingLatencySamples);
+  const b = await runPhase5Validation(second, first + passingLatencySamples);
+  const idle = await runPhase5Validation(await scrape('memory', false));
+  assert.equal(idle.json.summary.na, 7);
+  assert.equal(idle.json.counters.cache_hit_rate_source, 'none');
+  assert.deepEqual(idle.json.counters.cache_counter_evidence, {
+    cache_hits_total: 'declared_only', cache_miss_total: 'declared_only',
+    rbac_perm_cache_hits_total: 'zero', rbac_perm_cache_miss_total: 'zero', rbac_perm_cache_misses_total: 'zero',
+  });
+  assert.deepEqual(idle.json.counters.cache_counter_evidence, a.json.counters.cache_counter_evidence);
+  assert.deepEqual(idle.json.counters.cache_producer.events, {
+    memory_read: 0, redis_read: 0, null_bypass: 0, read_error: 0, redis_unavailable: 0, rbac_bypass: 0,
+  });
+  for (const report of [a, b, idle]) {
+    assert.equal(report.requests, 2);
+    assert.equal(report.code, 1);
+    assert.equal(report.json.summary.overall_status, 'fail');
+    assert.equal(report.json.metrics_url, '[redacted]');
+    assert.ok(!JSON.stringify(report.json).includes('synthetic-private-key'));
+  }
+  const left = a.json.counters.cache_producer;
+  const right = b.json.counters.cache_producer;
+  assert.match(left.instance, /^[a-f0-9]{24}$/);
+  assert.match(right.instance, /^[a-f0-9]{24}$/);
+  assert.notEqual(left.instance, right.instance);
+  assert.equal(left.build, right.build);
+  assert.equal(left.plugin_initial, 'null');
+  assert.equal(left.events.null_bypass, 1);
+  assert.equal(right.plugin_initial, 'memory');
+  assert.equal(right.events.memory_read, 1);
+  assert.equal(a.json.counters.cache_total, 0);
+  assert.equal(b.json.counters.cache_total, 1);
+  assert.equal(a.json.assertions.find(x => x.metric === 'cache_hit_rate').status, 'na');
+  assert.equal(b.json.assertions.find(x => x.metric === 'cache_hit_rate').status, 'fail');
+});
+
+test('does not echo the scrape target or upstream body when the latency request fails', async () => {
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    res.writeHead(++requests === 1 ? 200 : 503);
+    res.end(requests === 1 ? passingCounters : 'synthetic-private-response');
+  });
+  try {
+    const url = await listen(server);
+    const result = await execFileResult('bash', ['scripts/phase5-full-validate.sh', url], {
+      cwd: repoRoot, env: { ...process.env, METRICS_AUTH_HEADER: '', EXTRA_CURL_HEADER: '' },
+      timeout: 60_000,
+    });
+    assert.equal(requests, 2);
+    assert.equal(result.code, 1);
+    assert.ok(!result.stderr.includes(url));
+    assert.ok(!result.stderr.includes('synthetic-private-response'));
+  } finally {
+    await close(server);
   }
 });
