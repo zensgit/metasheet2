@@ -865,6 +865,14 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
   })
 
   describe('named two-session cases', () => {
+    // Organizations the round-5 two-session cases start from, registered here while the registry is still open: each of
+    // those cases then runs on its own (vitest -t) and in any order relative to the case that closes the registry.
+    const fixture = { rebind: `rebind-${uid()}`, owner: `e5-own-${uid()}`, other: `e5-oth-${uid()}` }
+    beforeAll(async () => {
+      expect(await rules(pool)).toMatchObject({ registry: 'open', isolation: 'shadow' })
+      for (const id of Object.values(fixture)) await member(pool, id)
+    })
+
     it('membership vs closing its organization: the close waits for the write; a write after the close is refused', async () => {
       const first = `race-${uid()}`, second = `race-${uid()}`
       await member(pool, first); await member(pool, second)
@@ -947,8 +955,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
     })
 
     it('a directory source bound again vs closing its organization: the close waits and is refused; after the close the binding waits and is refused (round 5 A2A-1b)', async () => {
-      const id = `rebind-${uid()}`
-      await member(pool, id)
+      const id = fixture.rebind
       const conn = await connection(pool, id)
       await pool.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [conn])
       const unbind = () => pool.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [id])
@@ -1013,24 +1020,27 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
 
     // Last: it enforces isolation on the scratch database for good (and latches it).
     it('evidence vs the isolation switch: the switch waits for a disposition in flight and sees it; evidence after the switch waits and is refused (round 5 A2A-4, E5)', async () => {
-      // The registry is closed for good by now: two organizations it already holds.
-      const owner = 'default'
-      const other = String((await q(`SELECT org_id FROM orgs WHERE org_id <> 'default' AND status = 'active' ORDER BY org_id LIMIT 1`))[0].org_id)
+      const { owner, other } = fixture
       const table = 'integration_stock_prep_project_write_lock'
       await pool.query(`DELETE FROM ${table}`)
       await pool.query(`INSERT INTO org_scoped_tables (table_name, anchor_column, null_policy, key_column) VALUES ($1, 'tenant_id', 'forbidden', 'scope_key')`, [table])
       await pool.query(`INSERT INTO ${table} (scope_key, generation_token, tenant_id) VALUES ('r1', 't', $1)`, [owner])
       await evidence(pool, table, 'r1', owner, 'creator')
-      await setRule(pool, 'single_home', 'enforcing')
-      await setRule(pool, 'directory_sources', 'enforcing')
-      expect(await rules(pool)).toMatchObject({ registry: 'closed', isolation: 'shadow' })
-      const switchOn = (runner: Runner) => setRule(runner, 'isolation', 'enforcing')
+      expect(await rules(pool)).toMatchObject({ isolation: 'shadow', multi_org_data: 'absent' })
+      // The switch command takes what it stands on in its own transaction (registry closed — unless an earlier case
+      // already closed it — and the two rules enforcing), then the switch itself: the session waits only on that.
+      const switchOn = async (runner: Runner) => {
+        await runner.query(`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry' AND mode = 'open'`)
+        await setRule(runner, 'single_home', 'enforcing')
+        await setRule(runner, 'directory_sources', 'enforcing')
+        return { switched: setRule(runner, 'isolation', 'enforcing') }
+      }
       const [a, b] = [await client(), await client()]
       try {
         // (1) A disposition is written first: the switch waits for it, then compares with it and is refused.
         await a.query('BEGIN'); await evidence(a, table, 'r1', other, 'owner-approved', 'disposition')
         await b.query('BEGIN')
-        const switching = switchOn(b).then(() => null, (e: PgError) => e)
+        const switching = (await switchOn(b)).switched.then(() => null, (e: PgError) => e)
         await expectWaiting(b)
         await a.query('COMMIT')
         expect(await switching).toMatchObject({ code: '23514', constraint: 'oir_isolation_evidence_drift' })
@@ -1038,7 +1048,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         expect(await rules(pool)).toMatchObject({ isolation: 'shadow', multi_org_data: 'absent' })
         // The backfill run again materializes the verdict; now the switch goes first and evidence waits for it.
         await pool.query(`UPDATE ${table} SET tenant_id = $1 WHERE scope_key = 'r1'`, [other])
-        await b.query('BEGIN'); await switchOn(b)
+        await b.query('BEGIN'); await (await switchOn(b)).switched
         await a.query('BEGIN')
         const writing = evidence(a, table, 'r1', owner, 'late-approval', 'disposition').then(() => null, (e: PgError) => e)
         await expectWaiting(a)
@@ -1049,7 +1059,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         await a.query('ROLLBACK').catch(() => undefined); await b.query('ROLLBACK').catch(() => undefined)
         await a.end(); await b.end()
       }
-      expect(await rules(pool)).toMatchObject({ isolation: 'enforcing', multi_org_data: 'latched' })
+      expect(await rules(pool)).toMatchObject({ registry: 'closed', isolation: 'enforcing', multi_org_data: 'latched' })
       expect(await blockers(pool, table)).toEqual({ checked: true, unattributed: '0', unresolved: '0', drift: '0' })
     })
   })
