@@ -247,6 +247,8 @@ export default defineConfig({
       'tests/integration/directory-sync-run-lease.db.test.ts',
       // MO-A1a directory sources: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-directory-sources.db.test.ts',
+      // MO-A1b enforcing mode and the source commands: own scratch database; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-directory-sources-enforcing.db.test.ts',
       // MO-S2b manifests vs the migrated schema: own scratch database; approval-db lane of plugin-tests.yml.
       'tests/integration/org-reference-manifests.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
