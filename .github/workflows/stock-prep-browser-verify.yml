@@ -93,6 +93,7 @@ jobs:
                 apps/web/src/components/integration/stockPreparation/*|\
                 apps/web/src/components/AssistantLauncher.vue|\
                 apps/web/src/components/AssistantSidePanel.vue|\
+                apps/web/src/multitable/api/assistantModelCenter.ts|\
                 apps/web/src/multitable/api/batch-push.ts|\
                 apps/web/src/multitable/api/beforeSend.ts|\
                 apps/web/src/multitable/api/businessAssistantDrafts.ts|\

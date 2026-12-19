@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,14 +49,21 @@ describe('project board general chat', () => {
     vi.stubGlobal('fetch', transport)
     transport.mockImplementation(async () => reply(answer))
     db.reserve.mockResolvedValue({ reserved: true, reservationId: 'reservation' })
-    db.query.mockResolvedValue({ rows: [{ business_assistant_disabled: false }] })
+    db.query.mockImplementation(async (sql: string, params?: string[]) => ({
+      rows: sql.includes('system_configs')
+        ? (params?.[0]?.startsWith('qian_model_policy:') ? [{
+          value: JSON.stringify({ tester: createHash('sha256').update(JSON.stringify(['org', 'member'])).digest('hex') }),
+          is_encrypted: false,
+        }] : [])
+        : [{ business_assistant_disabled: false }],
+    }))
     const access = { userId: 'member', permissions: ['multitable:read'], isAdminRole: false }
     db.authority.mockResolvedValue(access)
     db.permission.mockResolvedValue({ access, capabilities: { canRead: true }, sheetLiveness: 'live' })
     const app = express()
     app.use(express.json())
     app.use((req, _res, next) => {
-      if (req.get('x-fixture') !== 'anonymous') Object.assign(req, { user: { id: 'member', perms: access.permissions } })
+      if (req.get('x-fixture') !== 'anonymous') Object.assign(req, { authenticatedTenantId: 'org', user: { id: 'member', perms: access.permissions } })
       if (req.get('x-fixture') === 'api') Object.assign(req, { apiTokenId: 'api' })
       if (req.get('x-fixture') === 'other') Object.assign(req, { user: { id: 'other', perms: access.permissions } })
       if (req.get('x-fixture') === 'another-tenant') req.authenticatedTenantId = 'another-tenant'
@@ -94,7 +102,11 @@ describe('project board general chat', () => {
       messages: [{ role: 'user', content: 'Qian general chat v1.\n' + JSON.stringify({ question, history }) }],
     })
     expect(db.permission).toHaveBeenCalledTimes(2)
-    expect(db.query.mock.calls.map(([sql]) => sql)).toEqual(Array(2).fill(expect.stringContaining('business_assistant_disabled')))
+    expect(db.query.mock.calls.map(([sql]) => sql).filter(sql => !sql.includes('user_orgs'))).toEqual([
+      expect.stringContaining('business_assistant_disabled'), expect.stringContaining('system_configs'),
+      expect.stringContaining('system_configs'),
+      expect.stringContaining('business_assistant_disabled'),
+    ])
     expect(db.reserve.mock.calls[0][1]).toMatchObject({
       userId: 'member', sheetId: 's1', action: 'suggest', recordId: null, staleAfterMs: 300_000,
     })

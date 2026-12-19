@@ -63,6 +63,7 @@ jobs:
           node --test scripts/ops/qian-model-capture.test.mjs scripts/ops/qian-model-pilot.test.mjs
           pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-interpret.test.ts tests/unit/business-assistant-purchase-query.test.ts --retry=0
           pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-chat.test.ts tests/unit/ai-usage-ledger.test.ts --retry=0
+          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/stock-prep-model-center.test.ts tests/unit/stock-prep-model-settings.test.ts tests/unit/qian-endpoints.test.ts tests/unit/qian-model-vault.test.ts tests/unit/qian-purchase-analysis.test.ts --retry=0
           node scripts/ops/qian-nlu-eval.mjs --output-dir artifacts/qian-nlu
       - name: Run DB migrations
         env:

@@ -7,11 +7,16 @@ import {
   readStockPreparationProjectBoard, type StockPreparationFillTarget, type StockPreparationProjectBoard,
 } from '../src/services/integration/stockPreparation/projectBoard'
 
+const center = vi.hoisted(() => vi.fn())
+const analyze = vi.hoisted(() => vi.fn())
 const brief = vi.hoisted(() => vi.fn())
 const unexpectedRequest = vi.hoisted(() => vi.fn())
 vi.mock('../src/utils/api', () => ({ apiFetch: unexpectedRequest }))
 vi.mock('../src/multitable/api/client', () => ({
-  multitableClient: { procurementBrief: brief, interpretStockPreparationAssistant: unexpectedRequest, listBases: unexpectedRequest },
+  multitableClient: {
+    assistantModelCenter: center, analyzeAssistantPurchases: analyze,
+    procurementBrief: brief, interpretStockPreparationAssistant: unexpectedRequest, listBases: unexpectedRequest,
+  },
 }))
 vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({ readStockPreparationProjectBoard: vi.fn() }))
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('zh-CN') }) }))
@@ -50,6 +55,8 @@ afterEach(() => {
   vi.mocked(readChangeExplanation).mockReset()
   unexpectedRequest.mockReset()
   brief.mockReset()
+  center.mockReset()
+  analyze.mockReset()
 })
 function board(): StockPreparationProjectBoard {
   return {
@@ -414,7 +421,7 @@ describe('optional model advice', () => {
     read.mockResolvedValue({ ...board(), fillTarget: target })
     followUp.mockResolvedValue({
       kind: 'answer', choice: { ...target, projectFieldId: 'p', fieldId: 'm', value: '外购' },
-      reviewed: 4, matched: 2, viewName: '采购', distinctMaterials: null, rows: [],
+      reviewed: 4, matched: 2, viewName: '采购', distinctMaterials: null, rows: [], projectTotal: true,
       report: {
         kind: 'daily', today: '2026-12-15', through: '2026-12-21', timeZone: 'Asia/Shanghai',
         totals: { total: 2, completed: 1, overdue: 0, dueSoon: 1, undated: 0, awaiting: 1, unclearReply: 0, unknown: 0 },
@@ -483,6 +490,34 @@ describe('optional model advice', () => {
     await Promise.resolve()
     await nextTick()
     expect(root.querySelector('[role=status]')?.textContent).toContain('17')
+  })
+
+  it.each([true, false])('keeps analysis of the same report when advice arrives (analysis first %s)', async first => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'synthetic-session')
+    try {
+      center.mockResolvedValueOnce({
+        cloudChat: true, cloudModelId: 'a'.repeat(64), cloudHost: 'test.invalid', cloudResults: true,
+      })
+      const { root, resolve } = await start()
+      let answer!: () => void
+      analyze.mockImplementationOnce(() => new Promise(done => {
+        answer = () => done({ available: true, answer: '建议核对到期记录' })
+      }))
+      root.querySelector<HTMLButtonElement>('[data-testid="qian-public-analysis"] button')!.click()
+      if (first) {
+        answer()
+        await vi.waitFor(() => expect(root.textContent).toContain('建议核对到期记录'))
+      }
+      resolve({ action: null })
+      await vi.waitFor(() => expect(root.textContent).toContain('模型建议暂不可用'))
+      expect(analyze.mock.calls[0].at(-1).aborted).toBe(false)
+      if (!first) answer()
+      await vi.waitFor(() => expect(root.textContent).toContain('建议核对到期记录'))
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
   })
 
   it('drops delayed advice across a project change', async () => {
