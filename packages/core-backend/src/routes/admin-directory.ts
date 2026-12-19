@@ -229,7 +229,8 @@ function sendDirectoryFailure(res: Response, error: unknown, code: string, fallb
   // MO-A1b: a directory-source rule refused the write (stable code and fixed sentence from the constraint name; the
   // details carry ids, counts and constraint names only).
   if (error instanceof DirectorySourceRefusedError) {
-    if (error.status === 422) jsonError(res, 422, error.code, error.message, error.details)
+    if (error.status === 404) jsonError(res, 404, error.code, error.message, error.details)
+    else if (error.status === 422) jsonError(res, 422, error.code, error.message, error.details)
     // The one 5xx refusal (the switch row is missing) answers its fixed sentence as a literal.
     else if (error.status === 503) jsonError(res, 503, 'DIRECTORY_SOURCES_RULE_MISSING', 'The directory source switch is missing from the database; nothing was changed.')
     else jsonError(res, 409, error.code, error.message, error.details)
@@ -803,8 +804,28 @@ export function adminDirectoryRouter(): Router {
       return
     }
 
+    // MO-A1b: with the switch variable exactly 'true' a platform administrator may name the organization; the registry
+    // decides whether it may hold a connection. Off, the connection is created in `default` as before, and naming another
+    // organization is refused rather than ignored.
+    const requestedOrgId = (req.body as Record<string, unknown> | undefined)?.orgId
+    let orgId: string | undefined
+    if (requestedOrgId !== undefined && requestedOrgId !== null) {
+      const trimmed = typeof requestedOrgId === 'string' ? requestedOrgId.trim() : ''
+      if (!trimmed || trimmed.length > 128) {
+        jsonError(res, 400, 'DIRECTORY_ORG_ID_INVALID', 'orgId must be a non-empty organization id')
+        return
+      }
+      if (trimmed !== 'default') {
+        if (!isDirectorySourceCommandsEnabled()) {
+          jsonError(res, 409, MULTI_ORG_DISABLED_CODE, MULTI_ORG_DISABLED_MESSAGE)
+          return
+        }
+        orgId = trimmed
+      }
+    }
+
     try {
-      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never, { actorId: adminUserId })
+      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never, { actorId: adminUserId, orgId })
       await refreshDirectoryIntegrationSchedule(integration.id)
       jsonOk(res, { integration })
     } catch (error) {

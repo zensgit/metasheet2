@@ -95,6 +95,16 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
   const create = (corp: string, extra: Row = {}) => sent(api().post(`${BASE}/integrations`).send(createBody(corp, extra)))
   const runsOf = async (integrationId: string): Promise<number> => Number((await q('SELECT count(*) AS n FROM directory_sync_runs WHERE integration_id = $1', [integrationId]))[0].n)
   const accountsOf = async (integrationId: string): Promise<number> => Number((await q('SELECT count(*) AS n FROM directory_accounts WHERE integration_id = $1', [integrationId]))[0].n)
+  /**
+   * A direct source insert needs its organization in the registry once MO-A2a is in (`ods_org_fk`); a connection insert
+   * registers it by itself while the registry is open. No-op before MO-A2a.
+   */
+  let hasRegistry: boolean | undefined
+  async function registerOrg(org: string): Promise<string> {
+    hasRegistry ??= (await q(`SELECT to_regclass('public.orgs') IS NOT NULL AS has`))[0].has === true
+    if (hasRegistry) await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'auto', 'test') ON CONFLICT (org_id) DO NOTHING`, [org])
+    return org
+  }
   async function account(integrationId: string, corp: string): Promise<void> {
     const key = `u-${uid()}`
     await q(`INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name)
@@ -180,7 +190,7 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       const blockersOf = async (): Promise<unknown> => { const a = await enforce('enforcing'); expect(a.status).toBe(409); expect(codeOf(a)).toBe('DIRECTORY_SOURCES_NOT_READY'); return a.body.error?.details?.blockers }
       expect(await blockersOf()).toEqual(['oir_sources_tenant_conflict'])
 
-      const emptyOrg = `o-${uid()}`
+      const emptyOrg = await registerOrg(`o-${uid()}`)
       await q(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by) VALUES ($1, 'dingtalk', '  ', 0, 'test', 'test')`, [emptyOrg])
       const splitOrg = `o-${uid()}`
       const splitCorp = `corp-split-${uid()}`
@@ -409,7 +419,7 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
       expect(direct.constraint).toBe('ods_one_live_source')
       expect(await mapped(direct)).toBe('DIRECTORY_PROVIDER_SLOT_TAKEN')
       const empty = await failure(pool.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
-        VALUES ($1, 'dingtalk', ' ', 0, 'test', 'test')`, [`o-${uid()}`]))
+        VALUES ($1, 'dingtalk', ' ', 0, 'test', 'test')`, [await registerOrg(`o-${uid()}`)]))
       expect(empty.constraint).toBe('ods_empty_key')
       expect(await mapped(empty)).toBe('DIRECTORY_SOURCE_EMPTY_KEY')
       const removed = await failure(pool.query(`DELETE FROM org_isolation_rules WHERE rule = 'directory_sources'`))
@@ -425,6 +435,74 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
         expect(error.code).toBe('55000')
       } finally {
         await db.destroy()
+      }
+    })
+  })
+
+  describe('per-organization connection create (MO-A2a registry)', () => {
+    const registered = async (status: 'active' | 'closed' = 'active'): Promise<string> => {
+      const org = `o-reg-${uid()}`
+      await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'auto', 'test')`, [org])
+      if (status === 'closed') await q(`UPDATE orgs SET status = 'closed', closed_at = now() WHERE org_id = $1`, [org])
+      return org
+    }
+    const orgsCount = async (): Promise<number> => Number((await q('SELECT count(*) AS n FROM orgs'))[0].n)
+
+    it('with the switch variable on, a platform administrator creates a connection in a registered organization', async () => {
+      const org = await registered()
+      const answer = await create(`corp-${uid()}`, { orgId: org })
+      expect(answer.status).toBe(200)
+      expect((answer.body.data as { integration: { orgId: string } }).integration.orgId).toBe(org)
+      expect(await q(`SELECT org_id, state, slot FROM org_directory_sources WHERE org_id = $1`, [org])).toEqual([{ org_id: org, state: 'bound', slot: 0 }])
+    })
+
+    it('refuses an organization the registry does not hold (404 ORG_NOT_FOUND) without registering it, and a closed one (409 ORG_CLOSED)', async () => {
+      const before = await orgsCount()
+      const unknown = `o-unknown-${uid()}`
+      const missing = await create(`corp-${uid()}`, { orgId: unknown })
+      expect(missing.status).toBe(404)
+      expect(codeOf(missing)).toBe('ORG_NOT_FOUND')
+      expect(await orgsCount()).toBe(before)
+      expect(await q('SELECT 1 FROM directory_integrations WHERE org_id = $1', [unknown])).toEqual([])
+      const closed = await registered('closed')
+      const refused = await create(`corp-${uid()}`, { orgId: closed })
+      expect(refused.status).toBe(409)
+      expect(codeOf(refused)).toBe('ORG_CLOSED')
+      // The database says the same to a writer that skips the service.
+      const direct = await failure(seedDirectorySource(fq, closed, `corp-${uid()}`))
+      expect(direct.constraint).toBe('org_closed')
+      expect(await mapped(direct)).toBe('ORG_CLOSED')
+    })
+
+    it('with the switch variable off, naming an organization is refused (409 MULTI_ORG_DISABLED) and default still works; a malformed id is 400', async () => {
+      const org = await registered()
+      process.env[SWITCH_ENV] = 'false'
+      try {
+        const answer = await create(`corp-${uid()}`, { orgId: org })
+        expect(answer.status).toBe(409)
+        expect(codeOf(answer)).toBe('MULTI_ORG_DISABLED')
+        expect(await q('SELECT 1 FROM directory_integrations WHERE org_id = $1', [org])).toEqual([])
+      } finally {
+        process.env[SWITCH_ENV] = 'true'
+      }
+      for (const orgId of ['', '   ', 42, 'x'.repeat(129)]) expect(codeOf(await create(`corp-${uid()}`, { orgId }))).toBe('DIRECTORY_ORG_ID_INVALID')
+    })
+
+    it('enforcing: two organizations take one enterprise through the route, the second is told DIRECTORY_CORP_BOUND_ELSEWHERE', async () => {
+      const [orgA, orgB] = [await registered(), await registered()]
+      const corp = `corp-${uid()}`
+      await setMode('enforcing')
+      try {
+        expect((await create(corp, { orgId: orgA })).status).toBe(200)
+        const second = await create(corp.toUpperCase(), { orgId: orgB })
+        expect(second.status).toBe(409)
+        expect(codeOf(second)).toBe('DIRECTORY_CORP_BOUND_ELSEWHERE')
+        const concurrent = `corp-race-${uid()}`
+        const answers = await Promise.all([create(concurrent, { orgId: orgA }), create(concurrent, { orgId: orgB })])
+        // orgA already has a live source, so its own attempt is refused by the slot rule; orgB may take the enterprise.
+        expect(answers.map(codeOf).sort()).toEqual([undefined, 'DIRECTORY_PROVIDER_SLOT_TAKEN'].sort())
+      } finally {
+        await setMode('shadow')
       }
     })
   })
@@ -537,7 +615,8 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
   describe('the latch (E14, E14b) — last: latches the scratch database', () => {
     it('once multi-organization data is latched, enforcing cannot return to shadow: 409 DIRECTORY_SOURCES_LATCHED', async () => {
       expect((await enforce('enforcing')).status).toBe(200)
-      await q(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'test')`)
+      await q(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'test')
+        ON CONFLICT (rule) DO UPDATE SET mode = 'latched', changed_by = 'test'`)
       const back = await enforce('shadow')
       expect(back.status).toBe(409)
       expect(codeOf(back)).toBe('DIRECTORY_SOURCES_LATCHED')

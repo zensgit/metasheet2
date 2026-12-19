@@ -36,7 +36,7 @@ export function isDirectorySourceCommandsEnabled(): boolean {
 export const MULTI_ORG_DISABLED_CODE = 'MULTI_ORG_DISABLED' as const
 export const MULTI_ORG_DISABLED_MESSAGE = 'Directory source commands are not enabled on this deployment; nothing was changed.'
 
-type RefusalStatus = 409 | 422 | 503
+type RefusalStatus = 404 | 409 | 422 | 503
 
 /** A refusal with a stable code and a fixed sentence. `details` carries ids, counts and constraint names only. */
 export class DirectorySourceRefusedError extends Error {
@@ -67,6 +67,7 @@ const HAS_HISTORY: RefusalSpec = { status: 409, code: 'DIRECTORY_SOURCE_HAS_HIST
 const LOCAL_FIXED: RefusalSpec = { status: 409, code: 'DIRECTORY_SOURCE_LOCAL_FIXED', message: 'The local directory source cannot be unbound, rebound or discarded.' }
 const EMPTY_KEY: RefusalSpec = { status: 422, code: 'DIRECTORY_SOURCE_EMPTY_KEY', message: 'A directory source needs an enterprise key.' }
 const ORG_CLOSED: RefusalSpec = { status: 409, code: 'ORG_CLOSED', message: 'The organization is closed.' }
+const ORG_NOT_FOUND: RefusalSpec = { status: 404, code: 'ORG_NOT_FOUND', message: 'The organization is not in the registry.' }
 const LATCHED: RefusalSpec = { status: 409, code: 'DIRECTORY_SOURCES_LATCHED', message: 'Directory sources cannot return to shadow mode once multi-organization data exists.' }
 const RULE_MISSING: RefusalSpec = { status: 503, code: 'DIRECTORY_SOURCES_RULE_MISSING', message: 'The directory source switch is missing from the database; nothing was changed.' }
 
@@ -98,6 +99,7 @@ export const DIRECTORY_SOURCE_REFUSALS: Readonly<Record<string, RefusalSpec>> = 
   ods_local_bound: LOCAL_FIXED,
   ods_empty_key: EMPTY_KEY,
   org_closed: ORG_CLOSED,
+  org_not_registered: ORG_NOT_FOUND,
   oir_latched: LATCHED,
   oir_missing: RULE_MISSING,
 })
@@ -162,6 +164,19 @@ export async function resolveDirectorySourceRefusal(
   ).catch(() => null)
   if (!held) return refusal
   return held.rows[0]?.elsewhere === true ? refusal : refuse(SLOT_TAKEN, undefined, refusal.constraint)
+}
+
+/**
+ * MO-A1b per-organization connection create: the organization must be in the registry (MO-A2a `orgs`) and not closed.
+ * A plain read before the write: the insert that follows is checked again by the database, which refuses a closed
+ * organization under a row lock (`org_closed`). An unknown id is refused here rather than registered as `auto` by the
+ * connection's registration trigger.
+ */
+export async function assertDirectoryConnectionOrgOpen(orgId: string, reader: Queryable = pool): Promise<void> {
+  const result = await reader.query('SELECT status FROM orgs WHERE org_id = $1', [orgId])
+  const status = result.rows[0]?.status
+  if (status === undefined) throw refuse(ORG_NOT_FOUND)
+  if (status === 'closed') throw refuse(ORG_CLOSED)
 }
 
 // ---- source rows ------------------------------------------------------------------------------------------------
