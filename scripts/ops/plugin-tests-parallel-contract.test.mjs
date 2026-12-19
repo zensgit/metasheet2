@@ -163,6 +163,18 @@ const syntheticPreviewRealDbStep = {
     + '  --reporter=verbose\n',
 }
 
+const resourceStep = {
+  name: 'Time Machine test resource adapters',
+  run: 'pnpm --filter @metasheet/core-backend exec vitest run \\\n'
+    + '  tests/unit/multitable-recovery-openbao-custody.test.ts \\\n'
+    + '  tests/unit/multitable-recovery-archive-remote-object-store.test.ts \\\n'
+    + '  tests/unit/multitable-recovery-remote-composition.test.ts \\\n'
+    + '  tests/unit/multitable-recovery-resource-config.test.ts \\\n'
+    + '  tests/unit/multitable-recovery-resource-launchers.test.ts\n'
+    + 'pnpm --filter @metasheet/core-backend exec tsc --noEmit -p scripts/tsconfig.recovery-resources.json\n'
+    + 'pnpm --filter @metasheet/core-backend exec tsc --noEmit -p scripts/tsconfig.recovery-resource-transport.json\n',
+}
+
 const phase5CacheStep = {
   name: 'Run Phase 5 cache and required sample contracts',
   run: 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs scripts/ops/phase5-required-samples-contract.test.mjs\n',
@@ -294,6 +306,10 @@ function assertParallelWorkflow(doc) {
         'Keep the synthetic integration preview real-DB step immediately after the original lane')
     }
     if (suite === 'unit') {
+      const backendIndex = actual.findIndex(step => step.name === 'Run core-backend tests')
+      assert.ok(backendIndex >= 0, 'Keep the core-backend test step')
+      assert.deepEqual(actual.splice(backendIndex + 1, 1), [resourceStep],
+        'Keep resource adapter tests and type checks immediately after the core-backend tests')
       const installLogIndex = actual.findIndex(step => step.name === 'Upload install log on failure')
       assert.ok(installLogIndex >= 0, 'Keep the unit install log step')
       assert.deepEqual(actual.splice(installLogIndex + 1, 1), [phase5CacheStep],
@@ -1034,6 +1050,9 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
     doc => { delete doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').env.TEST_DATABASE_URL },
     doc => { const step = doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration'); step.run = step.run.replace('archive-owned-cleanup-realdb', 'archive-owned-claim-realdb') },
+    doc => { doc.jobs.unit.steps.find(step => step.name === resourceStep.name).if = false },
+    doc => { doc.jobs.unit.steps.find(step => step.name === resourceStep.name).run += ' || true' },
+    doc => { doc.jobs.unit.steps.push(structuredClone(resourceStep)) },
     doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).if = false },
     doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).run = 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs\n' },
     doc => { doc.jobs.unit.steps.push(structuredClone(phase5CacheStep)) },

@@ -137,6 +137,7 @@
       "root": "packages/core-backend/src/services/task-scheduler.ts",
       "members": [
         "packages/core-backend/scripts/start-recovery-local.mts",
+        "packages/core-backend/scripts/start-recovery-remote.mts",
         "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
         "packages/core-backend/scripts/verify-recovery-archive-server.mts",
         "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
@@ -152,6 +153,11 @@
       "edges": [
         [
           "packages/core-backend/scripts/start-recovery-local.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/start-recovery-remote.mts",
           "packages/core-backend/src/index.ts",
           "require"
         ],
@@ -211,6 +217,7 @@
       "root": "packages/core-backend/src/services/task-notification-delivery-worker.ts",
       "members": [
         "packages/core-backend/scripts/start-recovery-local.mts",
+        "packages/core-backend/scripts/start-recovery-remote.mts",
         "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
         "packages/core-backend/scripts/verify-recovery-archive-server.mts",
         "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
@@ -227,6 +234,11 @@
       "edges": [
         [
           "packages/core-backend/scripts/start-recovery-local.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/start-recovery-remote.mts",
           "packages/core-backend/src/index.ts",
           "require"
         ],
@@ -480,6 +492,13 @@
       "specifier": "../tests/utils/recovery-late-manual-finalizer",
       "typeOnly": true,
       "kind": "import-type"
+    },
+    {
+      "from": "packages/core-backend/scripts/verify-recovery-openbao.mts",
+      "to": "packages/core-backend/tests/utils/recovery-resource-tls.ts",
+      "specifier": "../tests/utils/recovery-resource-tls",
+      "typeOnly": false,
+      "kind": "import"
     },
     {
       "from": "packages/core-backend/tests/utils/recovery-archive-durable-fixture.ts",
