@@ -206,4 +206,66 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant blank table throu
       .toEqual([{ sheet_id: null, view_id: null }])
     expect((await commit(id)).status).toBe(201)
   })
+
+  it('creates a blank sheet and both initial views under archive fencing', async () => {
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    const id = await makeDraft()
+    const response = await commit(id)
+    expect(response.status).toBe(201)
+    const { sheetId } = response.body.data
+    expect((await q('SELECT type FROM meta_views WHERE sheet_id=$1 ORDER BY type', [sheetId])).rows)
+      .toEqual([{ type: 'grid' }, { type: 'kanban' }])
+    expect((await commit(id)).status).toBe(200)
+  })
+
+  it('refuses collisions, blocked rows, missing rows and stale snapshots on ordinary view writes', async () => {
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    const { createAssistantSheet, createView } = await import('../../src/multitable/provisioning')
+    const sheetId = `sheet_${randomUUID()}`
+    const viewId = `view_${randomUUID()}`
+    const layout = { prepare: vi.fn(async () => {}), createFields: vi.fn(async () => []), recordView: vi.fn() }
+    const blocked = { code: 'SHEET_WRITER_BLOCKED' }
+    await expect(createAssistantSheet({ query: q, sheetId, baseId, name: 'isolated' }, layout)).rejects.toMatchObject(blocked)
+    expect(layout.prepare).not.toHaveBeenCalled()
+    await pools.get().transaction(async ({ query }) => {
+      const view = { query, sheetId, viewId, name: 'regular' }
+      await expect(createView(view)).rejects.toMatchObject(blocked)
+      await query('INSERT INTO meta_sheets (id,base_id,name) VALUES ($1,$2,$3)', [sheetId, baseId, 'original'])
+      await expect(createAssistantSheet({ query, sheetId, baseId, name: 'collision' }, layout)).rejects.toMatchObject(blocked)
+      expect(layout.createFields).not.toHaveBeenCalled()
+      await query("UPDATE meta_sheets SET recovery_writer_state='applying' WHERE id=$1", [sheetId])
+      await expect(createView(view)).rejects.toMatchObject(blocked)
+      await query('UPDATE meta_sheets SET recovery_writer_state=NULL WHERE id=$1', [sheetId])
+      expect((await createView(view)).created).toBe(true)
+    })
+    await pools.get().transaction(async ({ query }) => {
+      await query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+      await expect(createView({ query, sheetId, viewId: `view_${randomUUID()}`, name: 'stale' })).rejects.toMatchObject(blocked)
+    })
+    expect((await q('SELECT id FROM meta_views WHERE sheet_id=$1', [sheetId])).rows).toEqual([{ id: viewId }])
+  })
+
+  it('cannot initialize a replacement sheet after rolling back its creation savepoint', async () => {
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    const { createAssistantSheet } = await import('../../src/multitable/provisioning')
+    const sheetId = `sheet_${randomUUID()}`
+    const recordView = vi.fn()
+    await pools.get().transaction(async ({ query }) => {
+      await query('SAVEPOINT before_sheet')
+      await expect(createAssistantSheet({ query, sheetId, baseId, name: 'first' }, {
+        prepare: async () => {},
+        async createFields() {
+          await query('ROLLBACK TO SAVEPOINT before_sheet')
+          await q('INSERT INTO meta_sheets (id,base_id,name) VALUES ($1,$2,$3)', [sheetId, baseId, 'replacement'])
+          return [{ viewId: `view_${randomUUID()}`, name: 'unexpected' }]
+        },
+        recordView,
+      })).rejects.toMatchObject({ code: 'SHEET_WRITER_BLOCKED' })
+    })
+    expect(recordView).not.toHaveBeenCalled()
+    expect((await q('SELECT id FROM meta_views WHERE sheet_id=$1', [sheetId])).rows).toEqual([])
+  })
 })

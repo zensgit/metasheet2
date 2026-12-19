@@ -389,6 +389,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "meta_record_yjs_updates": {"class":"O-parent","owner":"MO-H3","parent":"record_id -> meta_records","note":"chain via meta_records"},
   "meta_records": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "meta_records_trash": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
+  "meta_recovery_archive_abandoned_bindings": {"class":"O-parent","owner":"MO-H1","parent":"generation_id -> meta_recovery_archives","note":"archive generation via the composite foreign key to the staging row"},
   "meta_recovery_archive_attachment_refs": {"class":"O-parent","owner":"MO-H1","parent":"generation_id -> meta_recovery_archives","note":"chain via meta_recovery_archives"},
   "meta_recovery_archive_attachment_stages": {"class":"O-parent","owner":"MO-H1","parent":"base_id -> meta_bases","note":"chain via meta_bases"},
   "meta_recovery_archive_coverage_items": {"class":"O-parent","owner":"MO-H1","parent":"generation_id -> meta_recovery_archives","note":"chain via meta_recovery_archives"},

@@ -140,6 +140,8 @@
         "packages/core-backend/scripts/start-recovery-local.mts",
         "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
         "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+        "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+        "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
         "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
         "packages/core-backend/scripts/verify-timemachine-workbench.mts",
         "packages/core-backend/src/index.ts",
@@ -163,6 +165,16 @@
           "packages/core-backend/scripts/verify-recovery-archive-server.mts",
           "packages/core-backend/src/index.ts",
           "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
         ],
         [
           "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
@@ -202,6 +214,8 @@
         "packages/core-backend/scripts/start-recovery-local.mts",
         "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
         "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+        "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+        "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
         "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
         "packages/core-backend/scripts/verify-timemachine-workbench.mts",
         "packages/core-backend/src/index.ts",
@@ -226,6 +240,16 @@
           "packages/core-backend/scripts/verify-recovery-archive-server.mts",
           "packages/core-backend/src/index.ts",
           "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
         ],
         [
           "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
@@ -389,6 +413,13 @@
       "kind": "import-type"
     },
     {
+      "from": "packages/core-backend/scripts/verify-recovery-local-seeded-control.ts",
+      "to": "packages/core-backend/tests/utils/recovery-archive-process-worker.ts",
+      "specifier": "../tests/utils/recovery-archive-process-worker",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
       "from": "packages/core-backend/scripts/verify-recovery-local-startup.mts",
       "to": "packages/core-backend/tests/utils/recovery-archive-durable-fixture.ts",
       "specifier": "../tests/utils/recovery-archive-durable-fixture.ts",
@@ -434,6 +465,20 @@
       "from": "packages/core-backend/scripts/verify-recovery-local-startup.mts",
       "to": "packages/core-backend/tests/utils/recovery-local-backup-driver-safety.ts",
       "specifier": "../tests/utils/recovery-local-backup-driver-safety",
+      "typeOnly": true,
+      "kind": "import-type"
+    },
+    {
+      "from": "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+      "to": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "specifier": "../tests/utils/recovery-late-manual-finalizer.ts",
+      "typeOnly": false,
+      "kind": "require"
+    },
+    {
+      "from": "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+      "to": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "specifier": "../tests/utils/recovery-late-manual-finalizer",
       "typeOnly": true,
       "kind": "import-type"
     },
@@ -701,6 +746,48 @@
       "to": "packages/core-backend/tests/utils/recovery-archive-v2-claim-fixture.ts",
       "specifier": "./recovery-archive-v2-claim-fixture",
       "typeOnly": false,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-abandoned-object-cleanup.ts",
+      "specifier": "../../src/multitable/recovery-archive-abandoned-object-cleanup",
+      "typeOnly": false,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-crypto.ts",
+      "specifier": "../../src/multitable/recovery-archive-crypto",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-expired-builder.ts",
+      "specifier": "../../src/multitable/recovery-archive-expired-builder",
+      "typeOnly": false,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-manual-finalization.ts",
+      "specifier": "../../src/multitable/recovery-archive-manual-finalization",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-prepared-upload.ts",
+      "specifier": "../../src/multitable/recovery-archive-prepared-upload",
+      "typeOnly": true,
+      "kind": "import"
+    },
+    {
+      "from": "packages/core-backend/tests/utils/recovery-late-manual-finalizer.ts",
+      "to": "packages/core-backend/src/multitable/recovery-archive-seals.ts",
+      "specifier": "../../src/multitable/recovery-archive-seals",
+      "typeOnly": true,
       "kind": "import"
     },
     {

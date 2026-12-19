@@ -24,11 +24,14 @@
  * wires (not hand-built helper calls — see the wire-vs-fixture rule).
  */
 import express, { type Express } from 'express'
+import type { QueryResultRow } from 'pg'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
+import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { deleteFixtureAuthorizationVersions } from '../utils/multitable-db-fixture-cleanup'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -57,6 +60,18 @@ const FLD_LOCKED_CROSS = `fld_toctou_locked_cross_${TS}`
 const FLD_LOCKED_CREATE = `fld_toctou_locked_create_${TS}`
 
 const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
+
+async function deleteSheetFixtures(sheetIds: string[], baseIds: string[]): Promise<void> {
+  await q('DELETE FROM meta_config_revisions WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM formula_dependencies WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_views WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_bases WHERE id = ANY($1::text[])', [baseIds])
+  await deleteFixtureAuthorizationVersions(q, sheetIds)
+  expect((await q('SELECT sheet_id FROM meta_config_revisions WHERE sheet_id = ANY($1::text[])', [sheetIds])).rows).toEqual([])
+}
 
 function buildApp(userId: string): Express {
   const a = express()
@@ -136,7 +151,6 @@ describeIfDatabase('②a wall — sheet-create TOCTOU close (§2a.4-c, real DB)'
   })
 
   afterAll(async () => {
-    await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [FUTURE_SEED_SAME])
     const allSheets = [
       SHEET_A,
       FUTURE_CROSS,
@@ -147,11 +161,7 @@ describeIfDatabase('②a wall — sheet-create TOCTOU close (§2a.4-c, real DB)'
       FUTURE_LOCKED_CROSS,
       FUTURE_LOCKED_FIELD,
     ]
-    await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_views WHERE sheet_id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_bases WHERE id = ANY($1::text[])', [[BASE_A, BASE_B]]).catch(() => {})
+    await deleteSheetFixtures(allSheets, [BASE_A, BASE_B])
   })
 
   test('sentinel: DATABASE_URL set', () => { expect(process.env.DATABASE_URL).toBeTruthy() })
@@ -292,5 +302,394 @@ describeIfDatabase('②a wall — sheet-create TOCTOU close (§2a.4-c, real DB)'
     expect((fieldRes.rows as Array<{ property: { foreignSheetId?: string } }>)[0]?.property?.foreignSheetId).toBe(
       FUTURE_LOCKED_FIELD,
     )
+  })
+})
+
+
+
+describeIfDatabase('TM-01 — ordinary sheet create with archive writer admission (real DB)', () => {
+  const baseId = 'base_tm01_' + TS
+  const otherBaseId = 'base_tm01_other_' + TS
+  const name = 'TM-01 ordinary sheet'
+  const sheetIds: string[] = []
+  let app: Express
+  const noStructure = { sheets: 0, views: 0, revisions: 0, fields: 0, records: 0 }
+  const existingSheetOnly = { ...noStructure, sheets: 1 }
+  const createdStructure = { ...existingSheetOnly, views: 1, revisions: 1 }
+
+  function newSheetId(tag: string): string {
+    const id = ['sheet', 'tm01', tag, TS].join('_')
+    sheetIds.push(id)
+    return id
+  }
+
+  const postSheet = (id: string, description = 'Ordinary sheet', targetBaseId = baseId, seed = false) =>
+    request(app).post('/api/multitable/sheets')
+      .send({ id, baseId: targetBaseId, name, description, seed })
+      .timeout({ deadline: 8000 })
+
+  async function structureCounts(id: string, query = q) {
+    const result = await query(
+      `SELECT
+         (SELECT count(*)::int FROM meta_sheets WHERE id = $1) AS sheets,
+         (SELECT count(*)::int FROM meta_views WHERE sheet_id = $1) AS views,
+         (SELECT count(*)::int FROM meta_config_revisions WHERE sheet_id = $1) AS revisions,
+         (SELECT count(*)::int FROM meta_fields WHERE sheet_id = $1) AS fields,
+         (SELECT count(*)::int FROM meta_records WHERE sheet_id = $1) AS records`,
+      [id],
+    )
+    return result.rows[0]
+  }
+
+  async function waitForCanonicalFenceWaiters(blockerPid: number, count: number): Promise<void> {
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline) {
+      const result = await q(
+        `SELECT count(*)::int AS waiters FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query ILIKE '%pg_advisory_xact_lock%' AND $1 = ANY(pg_blocking_pids(pid))`,
+        [blockerPid],
+      )
+      if (result.rows[0].waiters === count) return
+      await sleep(25)
+    }
+    throw new Error('Sheet create did not wait on the canonical fence')
+  }
+
+  beforeAll(async () => {
+    app = buildApp(USER)
+    await q('INSERT INTO meta_bases (id, name) VALUES ($1, $2), ($3, $4)', [
+      baseId, 'TM-01 Base', otherBaseId, 'TM-01 Other Base',
+    ])
+  })
+
+  beforeEach(() => {
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  afterAll(() => deleteSheetFixtures(sheetIds, [baseId, otherBaseId]))
+
+  test('creates a fresh sheet with one default view and one view-create revision', async () => {
+    const id = newSheetId('plain')
+    const description = 'Ordinary sheet'
+    const res = await postSheet(id, description)
+    expect([res.status, res.body.error?.code]).toEqual([200, undefined])
+    expect(res.body).toEqual({ ok: true, data: { sheet: { id, baseId, name, description, seeded: false } } })
+    expect(await structureCounts(id)).toEqual(createdStructure)
+
+    const sheet = await q('SELECT base_id, name, description, recovery_writer_state FROM meta_sheets WHERE id = $1', [id])
+    expect(sheet.rows).toEqual([{ base_id: baseId, name, description, recovery_writer_state: null }])
+
+    const view = await q(
+      `SELECT id, name, type, filter_info AS "filterInfo", sort_info AS "sortInfo", group_info AS "groupInfo",
+              hidden_field_ids AS "hiddenFieldIds", config FROM meta_views WHERE sheet_id = $1`,
+      [id],
+    )
+    const defaultView = {
+      name: '默认视图', type: 'grid', filterInfo: {}, sortInfo: {}, groupInfo: {}, hiddenFieldIds: [], config: {},
+    }
+    expect(view.rows).toEqual([{ id: expect.any(String), ...defaultView }])
+
+    const revision = await q(
+      `SELECT entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source
+         FROM meta_config_revisions WHERE sheet_id = $1`,
+      [id],
+    )
+    expect(revision.rows).toEqual([{
+      entity_type: 'view',
+      entity_id: view.rows[0].id,
+      action: 'create',
+      before: null,
+      after: defaultView,
+      changed_keys: Object.keys(defaultView),
+      batch_id: expect.any(String),
+      actor_id: USER,
+      source: 'mutation',
+    }])
+  })
+
+  test('creates the seed template, default view and config revision with both flags on', async () => {
+    const id = newSheetId('seeded')
+    const description = 'Seeded sheet'
+    const res = await postSheet(id, description, baseId, true)
+    expect([res.status, res.body.error?.code]).toEqual([200, undefined])
+    expect(res.body.data.sheet).toEqual({ id, name, description, baseId, seeded: true })
+    expect(await structureCounts(id)).toEqual({ ...createdStructure, fields: 6, records: 5 })
+
+    const view = await q('SELECT id, name, type FROM meta_views WHERE sheet_id = $1', [id])
+    expect(view.rows).toEqual([{ id: expect.any(String), name: '默认视图', type: 'grid' }])
+    const revisions = await q(
+      'SELECT entity_type, entity_id, action, source, actor_id FROM meta_config_revisions WHERE sheet_id = $1',
+      [id],
+    )
+    expect(revisions.rows).toEqual([{
+      entity_type: 'view', entity_id: view.rows[0].id, action: 'create', source: 'mutation', actor_id: USER,
+    }])
+    const fields = await q('SELECT name, type FROM meta_fields WHERE sheet_id = $1 ORDER BY "order"', [id])
+    expect(fields.rows).toEqual([
+      { name: '产品名称', type: 'string' },
+      { name: '数量', type: 'number' },
+      { name: '单价', type: 'number' },
+      { name: '总价', type: 'formula' },
+      { name: '优先级', type: 'select' },
+      { name: '关联', type: 'string' },
+    ])
+    const dependencies = await q(
+      `SELECT formula.name AS formula, input.name AS input, dependencies.depends_on_sheet_id
+         FROM formula_dependencies dependencies
+         JOIN meta_fields formula ON formula.sheet_id = dependencies.sheet_id AND formula.id = dependencies.field_id
+         JOIN meta_fields input ON input.sheet_id = dependencies.sheet_id AND input.id = dependencies.depends_on_field_id
+        WHERE dependencies.sheet_id = $1 ORDER BY input."order"`,
+      [id],
+    )
+    expect(dependencies.rows).toEqual([
+      { formula: '总价', input: '数量', depends_on_sheet_id: null },
+      { formula: '总价', input: '单价', depends_on_sheet_id: null },
+    ])
+    const totals = await q(
+      `SELECT (records.data->>formula.id)::int AS total
+         FROM meta_records records
+         JOIN meta_fields formula ON formula.sheet_id = records.sheet_id AND formula.type = 'formula'
+        WHERE records.sheet_id = $1 ORDER BY total`,
+      [id],
+    )
+    expect(totals.rows).toEqual([960, 1000, 3000, 3000, 3000].map(total => ({ total })))
+  })
+
+  test('refuses view initialization after the newly inserted sheet is replaced across a savepoint', async () => {
+    const id = newSheetId('replacement')
+    const pool = poolManager.get()
+    const transaction = pool.transaction.bind(pool)
+    let originalXmin: string | undefined
+    let replacementXmin: string | undefined
+    let viewInsertRows: number | null | undefined
+    const replaceSheet = vi.spyOn(pool, 'transaction').mockImplementationOnce(handler =>
+      transaction(client =>
+        handler({
+          ...client,
+          async query<Row extends QueryResultRow>(...args: Parameters<typeof client.query>) {
+            const [sql, params] = args
+            if (typeof sql === 'string' && sql.startsWith('INSERT INTO public.meta_sheets ') && params?.[0] === id) {
+              await client.query('SAVEPOINT tm01_create')
+              const result = await client.query<Row>(...args)
+              const first = await client.query<{ xmin: string }>(
+                'SELECT xmin::text AS xmin FROM public.meta_sheets WHERE id = $1',
+                [id],
+              )
+              originalXmin = first.rows[0]?.xmin
+              await client.query('ROLLBACK TO SAVEPOINT tm01_create')
+              // The route connection is still checked out. This transaction commits on another connection.
+              replacementXmin = await transaction(async ({ query }) => {
+                await query("SET LOCAL lock_timeout = '2s'")
+                const replacement = await query<{ xmin: string }>(
+                  `INSERT INTO public.meta_sheets (id, base_id, name, recovery_writer_state)
+                   VALUES ($1, $2, 'Replacement sheet', NULL) RETURNING xmin::text AS xmin`,
+                  [id, baseId],
+                )
+                return replacement.rows[0]?.xmin
+              })
+              return result
+            }
+            const result = await client.query<Row>(...args)
+            if (typeof sql === 'string' && /^INSERT INTO (?:public\.)?meta_views /.test(sql) && params?.[1] === id) {
+              viewInsertRows = result.rowCount
+            }
+            return result
+          },
+        }),
+      ),
+    )
+    try {
+      const res = await postSheet(id)
+      expect(originalXmin).toEqual(expect.any(String))
+      expect(replacementXmin).toEqual(expect.any(String))
+      expect(replacementXmin).not.toBe(originalXmin)
+      expect(viewInsertRows).toBe(0)
+      expect([res.status, res.body.error?.code]).toEqual([409, 'RECOVERY_IN_PROGRESS'])
+      const sheet = await q('SELECT name, base_id, recovery_writer_state FROM meta_sheets WHERE id = $1', [id])
+      expect(sheet.rows).toEqual([{ name: 'Replacement sheet', base_id: baseId, recovery_writer_state: null }])
+      expect(await structureCounts(id)).toEqual(existingSheetOnly)
+    } finally {
+      replaceSheet.mockRestore()
+    }
+  })
+
+  test('serializes concurrent creates of the same ID and commits only the winner', async () => {
+    const id = newSheetId('concurrent')
+    const client = await poolManager.get().getInternalPool().connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [canonicalSheetFenceKey(id)])
+      const blocker = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      const pending = Promise.all([postSheet(id, 'First request'), postSheet(id, 'Second request')])
+      try {
+        await waitForCanonicalFenceWaiters(blocker.rows[0].pid, 2)
+      } finally {
+        await client.query('ROLLBACK')
+        await pending
+      }
+      const [first, second] = await pending
+      expect([first.status, second.status].sort()).toEqual([200, 409])
+      const winner = first.status === 200 ? first : second
+      const loser = first.status === 409 ? first : second
+      expect(loser.body.error.code).toBe('CONFLICT')
+      const persisted = await q('SELECT name, description FROM meta_sheets WHERE id = $1', [id])
+      expect(persisted.rows).toEqual([{ name, description: winner.body.data.sheet.description }])
+      expect(await structureCounts(id)).toEqual(createdStructure)
+    } finally {
+      client.release()
+    }
+  })
+
+  test.each([
+    { tag: 'live', deletedAt: null },
+    { tag: 'soft-deleted', deletedAt: new Date('2026-01-01T00:00:00Z') },
+  ])('preserves the $tag sheet on an ID collision', async ({ tag, deletedAt }) => {
+    const id = newSheetId(tag)
+    await q(
+      'INSERT INTO meta_sheets (id, base_id, name, description, deleted_at) VALUES ($1, $2, $3, $4, $5)',
+      [id, otherBaseId, 'Existing sheet', 'Existing description', deletedAt],
+    )
+
+    const res = await postSheet(id)
+    expect([res.status, res.body.error?.code]).toEqual([409, 'CONFLICT'])
+    const sheet = await q('SELECT base_id, name, description, deleted_at FROM meta_sheets WHERE id = $1', [id])
+    expect(sheet.rows).toEqual([{
+      base_id: otherBaseId, name: 'Existing sheet', description: 'Existing description', deleted_at: deletedAt,
+    }])
+    expect(await structureCounts(id)).toEqual(existingSheetOnly)
+  })
+
+  test('observes a durable writer block committed while waiting on the canonical fence', async () => {
+    const id = newSheetId('blocked')
+    const client = await poolManager.get().getInternalPool().connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [canonicalSheetFenceKey(id)])
+      const blocker = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      const pending = postSheet(id).then(res => res)
+      try {
+        await waitForCanonicalFenceWaiters(blocker.rows[0].pid, 1)
+        await client.query(
+          "INSERT INTO meta_sheets (id, base_id, name, recovery_writer_state) VALUES ($1, $2, $3, 'applying')",
+          [id, baseId, 'Blocked sheet'],
+        )
+        await client.query('COMMIT')
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        await pending
+      }
+      const res = await pending
+      expect([res.status, res.body.error?.code]).toEqual([409, 'RECOVERY_IN_PROGRESS'])
+      const sheet = await q('SELECT name, recovery_writer_state FROM meta_sheets WHERE id = $1', [id])
+      expect(sheet.rows).toEqual([{ name: 'Blocked sheet', recovery_writer_state: 'applying' }])
+      expect(await structureCounts(id)).toEqual(existingSheetOnly)
+    } finally {
+      client.release()
+    }
+  })
+
+  test('refuses to materialize a preexisting cross-base link and allows the same-base target', async () => {
+    const source = newSheetId('link_source')
+    const target = newSheetId('link_target')
+    const fieldId = 'fld_tm01_' + TS
+    const property = { foreignSheetId: target }
+    await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $3)', [source, otherBaseId, 'Link source'])
+    await q(
+      `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
+       VALUES ($1, $2, 'Future link', 'link', $3::jsonb, 1)`,
+      [fieldId, source, JSON.stringify(property)],
+    )
+
+    const rejected = await postSheet(target)
+    expect([rejected.status, rejected.body.error?.code]).toEqual([400, 'VALIDATION_ERROR'])
+    expect(await structureCounts(target)).toEqual(noStructure)
+    expect((await q('SELECT property FROM meta_fields WHERE id = $1', [fieldId])).rows).toEqual([{ property }])
+
+    const accepted = await postSheet(target, 'Same-base target', otherBaseId)
+    expect([accepted.status, accepted.body.error?.code]).toEqual([200, undefined])
+    expect(await structureCounts(target)).toEqual(createdStructure)
+  })
+
+  test('rolls back the sheet, view and revision after a late PostgreSQL error and can retry', async () => {
+    const id = newSheetId('rollback')
+    const pool = poolManager.get()
+    const transaction = pool.transaction.bind(pool)
+    let beforeFailure: Awaited<ReturnType<typeof structureCounts>> | undefined
+    const failBeforeCommit = vi.spyOn(pool, 'transaction').mockImplementationOnce(handler =>
+      transaction(async client => {
+        const result = await handler(client)
+        beforeFailure = await structureCounts(id, client.query)
+        await client.query('SELECT 1 / 0')
+        return result
+      }),
+    )
+    try {
+      const rejected = await postSheet(id)
+      expect([rejected.status, rejected.body.error?.code]).toEqual([500, 'INTERNAL_ERROR'])
+      expect(beforeFailure).toEqual(createdStructure)
+      expect(await structureCounts(id)).toEqual(noStructure)
+    } finally {
+      failBeforeCommit.mockRestore()
+    }
+
+    const accepted = await postSheet(id)
+    expect([accepted.status, accepted.body.error?.code]).toEqual([200, undefined])
+    expect(await structureCounts(id)).toEqual(createdStructure)
+  })
+
+  test('refuses a fresh sheet in a serializable transaction', async () => {
+    const id = newSheetId('serializable')
+    const pool = poolManager.get()
+    const transaction = pool.transaction.bind(pool)
+    const forceSerializable = vi.spyOn(pool, 'transaction').mockImplementationOnce(handler =>
+      transaction(async client => {
+        await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+        return handler(client)
+      }),
+    )
+    try {
+      const res = await postSheet(id)
+      expect([res.status, res.body.error?.code]).toEqual([409, 'RECOVERY_IN_PROGRESS'])
+      expect(await structureCounts(id)).toEqual(noStructure)
+    } finally {
+      forceSerializable.mockRestore()
+    }
+  })
+
+  test('writer fence OFF creates the sheet while the canonical lock is held', async () => {
+    const id = newSheetId('fence_off')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'false')
+    const client = await poolManager.get().getInternalPool().connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [canonicalSheetFenceKey(id)])
+      const res = await postSheet(id)
+      expect([res.status, res.body.error?.code]).toEqual([200, undefined])
+      expect(await structureCounts(id)).toEqual(createdStructure)
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  test.each([
+    ['archive flag off', 'true'],
+    ['both flags off', 'false'],
+  ])('creates the same empty sheet with %s', async (label, fenceFlag) => {
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'false')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', fenceFlag)
+    const id = newSheetId(label.replaceAll(' ', '_'))
+
+    const res = await postSheet(id)
+    expect([res.status, res.body.error?.code]).toEqual([200, undefined])
+    expect(await structureCounts(id)).toEqual(createdStructure)
   })
 })

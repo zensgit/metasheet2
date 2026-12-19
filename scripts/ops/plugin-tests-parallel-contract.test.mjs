@@ -507,6 +507,18 @@ function assertParallelWorkflow(doc) {
         }
       }
       if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
+        // Require the archive proofs in the reviewed order before comparing the original step digest.
+        const archiveLine = name => '  tests/integration/multitable-recovery-archive-' + name + '-realdb.test.ts \\\n'
+        const archiveProofs = [
+          'bounded-source', 'owned-claim', 'owned-capture', 'attachment-admission', 'source-deletion',
+          'records-entry', 'sheet-config-entry', 'provisioning-first-create', 'view-share-entry', 'foreign-reset-admission',
+          'retention-admission', 'fresh-writer-admission', 'owned-composer', 'owned-cleanup',
+        ].map(archiveLine).join('')
+        assert.ok(step.run.includes(archiveLine('writer-block') + archiveProofs + archiveLine('legal-hold-authority')))
+        assert.equal(step.env.TEST_DATABASE_URL, step.env.DATABASE_URL)
+        delete step.env.TEST_DATABASE_URL
+        step.run = step.run.replace(archiveProofs, '')
+
         const reviewedPredecessor = '  tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \\\n'
         const reviewedSuite = '  tests/integration/stock-preparation-row-handoffs.db.test.ts \\\n'
         const flowSuite = '  tests/integration/stock-preparation-handoff-flow.db.test.ts \\\n'
@@ -1020,6 +1032,8 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(line) && step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { delete doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').env.TEST_DATABASE_URL },
+    doc => { const step = doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration'); step.run = step.run.replace('archive-owned-cleanup-realdb', 'archive-owned-claim-realdb') },
     doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).if = false },
     doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).run = 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs\n' },
     doc => { doc.jobs.unit.steps.push(structuredClone(phase5CacheStep)) },

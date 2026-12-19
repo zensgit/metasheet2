@@ -248,6 +248,76 @@
       "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
     ],
     [
+      "packages/core-backend/scripts/verify-recovery-local-backup.mts",
+      "require",
+      "loader-reference",
+      "runManualTargetChild",
+      "7e62694915f0ac0260d03b2ab2ce19f0efc3270c8a2ce7bf0941b0258dae38b3"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
       "packages/core-backend/scripts/verify-recovery-local-startup.mts",
       "createRequire",
       "loader-reference",
@@ -5150,7 +5220,7 @@
       "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8acf4bfa226bc852289fc6b20c6245b623751612eb7575825cc7f409f1d2055b",
+      "sha256": "e7bdfc8b97a6ef3e0fbcae600fd5b019f08cf3941db93dc21a56c9ceef6ac65b",
       "coverage": "pending_other_source"
     },
     {
@@ -5319,6 +5389,14 @@
       "category": "authorization-writer",
       "ordinal": 19,
       "sha256": "08c24ae1ffcff20c084d56df8668b8eec0e70f1b07067edaafea1af79a150173",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
+      "category": "authorization-writer",
+      "ordinal": 20,
+      "sha256": "65cebcdb6cf5fb7d19850473aba5bd1fc262391405c383a871f815a2ff6e6532",
       "coverage": "pending_other_source"
     },
     {

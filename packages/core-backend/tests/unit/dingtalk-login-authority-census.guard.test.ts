@@ -97,6 +97,17 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
     }
   })
 
+  it('limits both protected retention deletes to the two tombstone tables before any query', () => {
+    const file = src + 'multitable/meta-tombstone-retention-admission.ts'
+    const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true)
+    const sweep = source.statements.find((node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === 'sweepProtectedTombstoneRetention')
+    expect(sweep?.body?.statements.slice(0, 2).map(statement => statement.getText(source))).toEqual([
+      'if (!transaction) throw new TombstoneRetentionAdmissionError()',
+      "if (table !== 'meta_field_value_tombstones' && table !== 'meta_link_tombstones') throw new TombstoneRetentionAdmissionError()",
+    ])
+  })
+
   it('keeps the accepted gate predicates at their named sites and the reviewed repair CLI single-purpose', () => {
     for (const [file, markers] of fences) for (const marker of markers) expect(read(file), `${file} ${marker}`).toContain(marker)
     expect(read('scripts/ops/backfill-dingtalk-corp-identities.sh')).toMatch(/^\s*exec node [^\n]+\/scripts\/dingtalk-corp-backfill\.ts"[^\n]+"\$\{REVIEWED_PLAN\}"$/m)

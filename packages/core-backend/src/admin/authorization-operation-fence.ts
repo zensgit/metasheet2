@@ -18,11 +18,15 @@ export const AUTHORIZATION_OPERATION_SCHEMA_PROFILE = 'eb063ac64c15cc8072093aa37
 // PG 17.12, Windows Chinese (Simplified)_China.936, UTF8. Measured on a clean
 // 537-migration database with a non-superuser database and public schema owner.
 // Keep the original owner_trusted=false bits for the 224 extension functions.
-const PG17_WINDOWS_EXTENSION_BASE = '5d42135220f7f6e1ff7b3db8a634a39da111321b0804de03727086da6740d5aa'
+const PG17_WINDOWS_EXTENSION_BASES = new Set([
+  '5d42135220f7f6e1ff7b3db8a634a39da111321b0804de03727086da6740d5aa',
+  // Same Windows profile with both archive guards below, replayed from the PG 17.12 catalog.
+  'a929043e5515cd8b5f434adb0f4054d4051f4f1414800b7c74fadb8d6751ac6b',
+])
 const PG17_WINDOWS_EXTENSION_MEMBERS = 'fbf1553f105f1f76b45594c8da262eb6c149a9370cb0b0ac0318de9af9438756'
 const SUPPORTED_SCHEMA_PROFILES = new Set([
   AUTHORIZATION_OPERATION_SCHEMA_PROFILE,
-  PG17_WINDOWS_EXTENSION_BASE,
+  ...PG17_WINDOWS_EXTENSION_BASES,
   // PostgreSQL 14, UTF-8 C with LF bodies and trusted public schema CREATE grants.
   '19ef5b595d055ebd269bf58a4b8cd4312d95d022f4a2dcb9285c55d82346607d',
   // PostgreSQL 15, UTF-8 C with LF bodies.
@@ -33,6 +37,16 @@ const SUPPORTED_SCHEMA_PROFILES = new Set([
   '1f2b2c96c6854cc87d374bf136f43f1b441a8dc8ed563cdd25a8a8fd0175adb1',
   // PostgreSQL 17, UTF-8 C with LF bodies.
   '052c717a45feea6acd4cf5f2711917f4b1e59eef8d1c31aa3bb82c6c1a3e037f',
+  // zzzz20261001120000 adds the abandoned-binding guard and zzzz20261007120000
+  // replaces the reservation guard. Both are archive-only. Pin the full base
+  // catalog including BOTH function definitions, keeping the predecessor profiles
+  // for rollback. Neither partial migration is admitted. LF, UTF-8 C, PG 14–17.
+  '4e342c5540f40bd5fd5ecad017da4c28ae82cc592f01189e55aa4735220a6482',
+  'ab337af45c234ea2652ccd0832465c88c79e48f14f0aba9f4b5b850dc55eba68',
+  '5f0ee6e18881d565b5129ff385df7f31c2c4ac90cedb9d0d280dae92a604294e',
+  '6d3718f533458aabd133a27da20d9355de029e3d59805eb3fcc77ae381f0e4c1',
+  // PostgreSQL 16, en_US.utf8/2.41, LF, same two archive migrations.
+  'cea5765ac12c5763251ae7fab664fe89805022e1f91df74e2180dabbe247e292',
 ])
 export class AuthorizationOperationFenceUnavailable extends Error {
   readonly status = 503
@@ -362,7 +376,7 @@ export async function inspectAuthorizationOperationSchema(query: AuthorizationIn
   const digest = schemaDigest({ database, rows })
   const baseDigest = ordinaryTables && !SUPPORTED_SCHEMA_PROFILES.has(digest) ? readBaseProfile(database, rows) : undefined
   const ordinary = ordinaryTables && (rows[7].every(row => row.owner_trusted === true)
-    || (baseDigest === PG17_WINDOWS_EXTENSION_BASE
+    || (baseDigest !== undefined && PG17_WINDOWS_EXTENSION_BASES.has(baseDigest)
       && schemaDigest((await query(PG17_WINDOWS_EXTENSION_QUERY)).rows) === PG17_WINDOWS_EXTENSION_MEMBERS))
   // This code bumps D21's version rows in every authorization write, so the D21 addition (its rows on
   // the fenced tables and the version table's profile) must match on every path, including a

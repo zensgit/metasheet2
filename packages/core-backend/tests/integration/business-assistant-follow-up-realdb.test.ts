@@ -1165,4 +1165,15 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     expect((await list(r,auth(reader))).body.data.items).toEqual([])
     expect((await list(r,auth(reader),true)).status).toBe(403)
   })
+
+  it('creates the follow-up sheet under archive fencing in the serializable route', async () => {
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    const id = await makeDraft()
+    const response = await commit(id)
+    expect(response.status).toBe(201)
+    const result: Result = response.body.data
+    expect((await list(result)).body.data.items).toHaveLength(2)
+    expect((await commit(id)).status).toBe(200)
+  })
 })

@@ -5,8 +5,12 @@ import { createBusinessAssistantRoutes } from './business-assistant'
 import { businessAssistantEmptyTableRouter } from './business-assistant-empty-table'
 import { ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, isAssignmentResultsStorageId } from '../multitable/assignment-results-identity-protection'
 import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
+import { bindRecoveryArchiveOwnedCleanup } from '../multitable/recovery-archive-owned-cleanup'
+import type { Pool } from 'pg'
+import type { RecoveryArchiveCaptureLimits } from '../multitable/recovery-archive-bounded-source'
 import type { Request, Response } from 'express'
 import { randomUUID, createHash } from 'crypto'
+import { bindAttachmentMetadataAdmission, AttachmentMetadataAdmissionError } from '../multitable/attachment-metadata-admission'
 import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -527,7 +531,7 @@ import { withAutomationEventId } from '../multitable/automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from '../multitable/automation-producer-emit'
 import { createRecoveryArchiveWorkerRecordEvents, enqueueRecoveryMutationEvent } from '../multitable/recovery-mutation-events'
 import type { RecoveryArchiveWorkerApplyCallbacks } from '../multitable/recovery-archive-async-restore'
-import type { TransactionalQueryable } from '../multitable/pg-transaction-guard'
+import { assertInTransaction, type TransactionalQueryable } from '../multitable/pg-transaction-guard'
 import { listAutomationDingTalkGroupDeliveries } from '../multitable/dingtalk-group-delivery-service'
 import { listAutomationDingTalkPersonDeliveries, parseDingTalkPersonDeliveryStatusFilter } from '../multitable/dingtalk-person-delivery-service'
 import {
@@ -8204,10 +8208,19 @@ export function createRecoveryArchiveManualFinalization(transaction: RecoveryArc
 export function createRecoveryArchiveManualCommand(
   transaction: RecoveryArchivePreparedUploadInput['transaction'], runtime: RecoveryArchivePreviewRuntime,
   policy?: RecoveryArchiveManualAdmissionPolicy,
+  owned?: { pool: Pick<Pool, 'connect' | 'options'>; limits: RecoveryArchiveCaptureLimits },
 ) {
   return bindRecoveryArchiveManualCommand(transaction, bindRecoveryArchiveScopeAuthorization(
     (query, sheetId, authority) => hasFullTableReadAccess(undefined, query, sheetId, authority.access, authority.capabilities),
-  ), runtime, policy, (storageKey) => getAttachmentStorageService().readContentAddressed(storageKey))
+  ), runtime, policy, (storageKey) => getAttachmentStorageService().readContentAddressed(storageKey),
+  owned ? { ...owned, readContentAddressedBounded: (storageKey, maxBytes) => getAttachmentStorageService().readContentAddressedBounded(storageKey, maxBytes) } : undefined)
+}
+
+/** Internal operator command: canonical fresh full-read and management, no caller authority adapter. */
+export function createRecoveryArchiveOwnedCleanup(options: Parameters<typeof bindRecoveryArchiveOwnedCleanup>[0]) {
+  return bindRecoveryArchiveOwnedCleanup(options, bindRecoveryArchiveScopeAuthorization(
+    (query, sheetId, authority) => hasFullTableReadAccess(undefined, query, sheetId, authority.access, authority.capabilities),
+  ))
 }
 
 /** Production worker authorization uses the same conservative read policy as HTTP recovery. */
@@ -8958,9 +8971,11 @@ export interface UniverMetaRouterOptions {
   readonly recoveryArchiveAuditedReplayHorizonMs?: number
   readonly recoveryArchiveAsyncResumeHorizonMs?: number
   readonly recoveryArchiveManualPolicy?: RecoveryArchiveManualAdmissionPolicy
+  readonly recoveryArchiveManualCaptureLimits?: RecoveryArchiveCaptureLimits
 }
 
 export interface RecoveryArchiveRouterDatabaseRuntime {
+  readonly nativePool?: Pick<Pool, 'connect' | 'options'>
   readonly transaction: RecoveryArchiveRestoreJobTransaction
   readonly query: RecoveryArchiveRestoreJobQuery
   readonly transactionDepthProbe: RecoveryArchivePreviewRuntime['transactionDepth']
@@ -14411,7 +14426,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   const manualCapture = options.recoveryArchiveRuntime
     ? createRecoveryArchiveManualCommand(recoveryArchiveRestoreTransaction, options.recoveryArchiveRuntime,
-        options.recoveryArchiveManualPolicy)
+        options.recoveryArchiveManualPolicy,
+        options.recoveryArchiveDatabaseRuntime?.nativePool && options.recoveryArchiveManualCaptureLimits
+          ? { pool: options.recoveryArchiveDatabaseRuntime.nativePool, limits: options.recoveryArchiveManualCaptureLimits } : undefined)
     : undefined
   registerRecoveryArchiveRestoreOwnerRoutes(router, {
     resolveContext: resolveRecoveryArchiveRestoreOwnerContext,
@@ -17605,10 +17622,41 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
-        // D-H1: sheet provisioning writes meta_sheets + default meta_views (and may seed records).
-        // Fence-before-check on the new sheet id before the link-target lock and source INSERTs.
-        // Flag-off ⇒ no-op / byte-identical.
-        await fenceWriterEntry(query, sheetId)
+        // A new sheet has no authority row for the ordinary writer admission.
+        // Bind this transaction to the row it actually inserts before creating a view.
+        const freshCreation = process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true'
+          && process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true'
+        let creationXid: string | undefined
+        if (freshCreation) {
+          await acquireCanonicalSheetFence(query, sheetId)
+          let existingRows: unknown[] = []
+          try {
+            const isolation = await query('SHOW transaction_isolation')
+            if (isolation.rows.length !== 1 ||
+                (isolation.rows[0] as { transaction_isolation?: unknown }).transaction_isolation !== 'read committed') {
+              throw new SheetWriterBlockedError(sheetId, null)
+            }
+            await assertInTransaction({ query: async (sql, params) => {
+              const result = await query(sql, params)
+              const rows = result.rows as Record<string, unknown>[]
+              creationXid = rows[0]?.xid as string | undefined
+              return { rows, rowCount: result.rowCount ?? null }
+            } }, 'sheet_creation')
+            const found = await query('SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1', [sheetId])
+            if (found.rows.length > 1) throw new SheetWriterBlockedError(sheetId, null)
+            existingRows = found.rows
+          } catch {
+            throw new SheetWriterBlockedError(sheetId, null)
+          }
+          if (!creationXid) throw new SheetWriterBlockedError(sheetId, null)
+          if (existingRows.length !== 0) {
+            const existing = existingRows[0] as { recovery_writer_state?: unknown } | null | undefined
+            if (existing?.recovery_writer_state === null) throw new ConflictError(`Sheet already exists: ${sheetId}`)
+            throw new SheetWriterBlockedError(sheetId, null)
+          }
+        } else {
+          await fenceWriterEntry(query, sheetId)
+        }
 
         // ②a §2a.4-c TOCTOU close: reject if creating this sheet (with this resolved baseId) would
         // retroactively make an EXISTING link field cross-base (a link previously pointed at this
@@ -17623,14 +17671,28 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           throw new CrossBaseLinkError(retroactiveCrossBase)
         }
 
-        const insert = await query(
-          `INSERT INTO meta_sheets (id, base_id, name, description)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (id) DO NOTHING`,
-          [sheetId, baseId, name, description],
-        )
+        const insert = freshCreation
+          ? await query(
+            `INSERT INTO public.meta_sheets (id, base_id, name, description)
+             SELECT $1, $2, $3, $4 WHERE pg_current_xact_id()::text = $5
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id, base_id, xmin::text AS xmin, recovery_writer_state`,
+            [sheetId, baseId, name, description, creationXid],
+          )
+          : await query(
+            `INSERT INTO meta_sheets (id, base_id, name, description)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (id) DO NOTHING`,
+            [sheetId, baseId, name, description],
+          )
         if ((insert as any).rowCount === 0) {
           throw new ConflictError(`Sheet already exists: ${sheetId}`)
+        }
+        const created = insert.rows[0] as { id?: unknown; base_id?: unknown; xmin?: unknown; recovery_writer_state?: unknown } | undefined
+        if (freshCreation && (insert.rowCount !== 1 || created?.id !== sheetId ||
+            created.base_id !== baseId || typeof created.xmin !== 'string' || !created.xmin ||
+            created.recovery_writer_state !== null)) {
+          throw new SheetWriterBlockedError(sheetId, null)
         }
 
         // Every sheet needs at least one view to be openable. A plain
@@ -17639,13 +17701,28 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // GET /views — does not lazily create a default view (#1670). Seed the
         // same default Grid view the /views fallback would create.
         const defaultViewId = buildId('view')
-        const defaultViewInsert = await query(
-          `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
-           ON CONFLICT (id) DO NOTHING
-           RETURNING id`,
-          [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}'],
-        )
+        const defaultViewInsert = freshCreation
+          ? await query(
+            `INSERT INTO public.meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
+             SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb
+             FROM public.meta_sheets
+             WHERE id = $2 AND base_id = $10 AND deleted_at IS NULL AND recovery_writer_state IS NULL
+               AND pg_current_xact_id()::text = $11 AND xmin::text = $12
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id`,
+            [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}', baseId, creationXid, created!.xmin],
+          )
+          : await query(
+            `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id`,
+            [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}'],
+          )
+        if (freshCreation && (defaultViewInsert.rowCount !== 1 ||
+            (defaultViewInsert.rows[0] as { id?: unknown } | undefined)?.id !== defaultViewId)) {
+          throw new SheetWriterBlockedError(sheetId, null)
+        }
         if (((defaultViewInsert as any).rows ?? []).length > 0) {
           await recordConfigRevision(query, {
             sheetId,
@@ -21342,7 +21419,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           const userIdRaw = req.user?.sub || req.user?.userId || req.user?.id || 'anonymous'
           const userId = typeof userIdRaw === 'number' ? String(userIdRaw) : userIdRaw
           const { row: attachmentRow } = await storeAttachmentShared({
-            query: pool.query.bind(pool),
+            query: bindAttachmentMetadataAdmission({
+              query: pool.query.bind(pool),
+              transaction: (work) => pool.transaction(work),
+              request: req,
+              sheetId,
+              recordId,
+              fieldId,
+              mapFieldType,
+            }),
             storage,
             sheetId,
             recordId,
@@ -21358,6 +21443,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             },
           })
         } catch (err) {
+          if (err instanceof AttachmentMetadataAdmissionError) {
+            return res.status(err.status).json({ ok: false, error: err.error })
+          }
           if (err instanceof ValidationError) {
             return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
           }
@@ -21607,6 +21695,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     } catch (err) {
       // D-1c slice ⑤: maps the transaction's zero-row RETURNING fail-closed NotFoundError to 404,
       // mirroring the /views/:viewId/submit route's identical NotFoundError -> 404 handling (:14748-14750).
+      if (
+        process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true'
+        && process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true'
+        && err instanceof SheetWriterBlockedError
+        && sendWriterFenceConflict(res, err)
+      ) return
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
