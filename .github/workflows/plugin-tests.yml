@@ -2876,6 +2876,7 @@ jobs:
             tests/integration/org-reference-manifests-attacks-round5.db.test.ts \
             tests/integration/org-reference-manifests-regression-round5.db.test.ts \
             tests/integration/org-registry.db.test.ts \
+            tests/integration/org-lifecycle.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

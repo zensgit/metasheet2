@@ -230,6 +230,8 @@ const grantDbFiles = [
   'tests/integration/org-reference-manifests-regression-round5.db.test.ts',
   // MO-A2a organization registry (own scratch database, all migrations).
   'tests/integration/org-registry.db.test.ts',
+  // MO-A2b organization lifecycle (own scratch database, all migrations).
+  'tests/integration/org-lifecycle.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
