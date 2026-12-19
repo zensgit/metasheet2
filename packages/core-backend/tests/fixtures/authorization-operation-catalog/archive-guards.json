@@ -1,0 +1,30 @@
+[
+  {
+    "nspname": "public",
+    "proname": "meta_recovery_archive_abandoned_binding_guard",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": [
+      "search_path=pg_catalog, public"
+    ],
+    "definition": "CREATE OR REPLACE FUNCTION public.meta_recovery_archive_abandoned_binding_guard()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\nBEGIN\n  IF TG_OP<>'INSERT' THEN\n    RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='archive_abandoned_binding_immutable';\n  END IF;\n  PERFORM 1 FROM public.meta_recovery_archives a\n    JOIN public.meta_recovery_archive_staging_objects s ON s.generation_id=a.generation_id\n    WHERE a.generation_id=NEW.generation_id AND s.staging_object_id=NEW.staging_object_id\n      AND a.owner_kind=NEW.owner_kind AND a.owner_id=NEW.owner_id AND a.owner_fence=NEW.owner_fence\n      AND a.state='building' AND a.build_status='active' AND a.coverage_status='incomplete'\n      AND a.lease_expires_at>clock_timestamp()\n      AND date_trunc('milliseconds',a.expires_at)=NEW.expires_at\n      AND s.object_state='pending' AND s.key_id=a.key_id\n    FOR UPDATE OF a;\n  IF NOT FOUND THEN\n    RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='archive_abandoned_binding_owner_refused';\n  END IF;\n  RETURN NEW;\nEND$function$\n",
+    "owner_trusted": true
+  },
+  {
+    "nspname": "public",
+    "proname": "meta_recovery_archives_claim_anchor_reservation_guard",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": [
+      "search_path=pg_catalog, public"
+    ],
+    "definition": "CREATE OR REPLACE FUNCTION public.meta_recovery_archives_claim_anchor_reservation_guard()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\n    BEGIN\n      -- Reservation arm needs no operation lock (parent is still future). The\n      -- compatibility arm KEY SHAREs sheet/op/seq so a parent that appears after\n      -- BEFORE INSERT cannot be deleted out from under COMMIT.\n      IF EXISTS (\n        SELECT 1\n          FROM public.meta_recovery_archive_snapshot_reservations reservation\n         WHERE reservation.generation_id = NEW.generation_id\n           AND reservation.sheet_id = NEW.sheet_id\n           AND reservation.source_vector_hash = NEW.source_vector_hash\n           AND reservation.owner_kind = NEW.owner_kind\n           AND reservation.owner_id = NEW.owner_id\n           AND reservation.owner_fence = NEW.owner_fence\n           AND reservation.ordinal = 10\n           AND reservation.reservation_kind = 'archive_snapshot'\n           AND reservation.operation_id = NEW.anchor_operation_id\n           AND reservation.endpoint_seq = NEW.anchor_seq\n      ) THEN\n        RETURN NULL;\n      END IF;\n\n      -- Cleanup ownership is mutable; the reserved future anchor remains bound to its\n      -- immutable original producer. This is referential integrity, not authorization.\n      IF NEW.state = 'building' AND NEW.build_status = 'abandoned'\n         AND NEW.coverage_status = 'incomplete' AND NEW.owner_kind = 'archive_cleanup'\n         AND NEW.owner_fence > 1 AND NEW.owner_id IS NOT NULL\n         AND length(btrim(NEW.owner_id)) > 0 AND NEW.lease_expires_at > clock_timestamp()\n         AND EXISTS (\n           SELECT 1 FROM public.meta_recovery_archive_snapshot_reservations r\n            WHERE r.generation_id = NEW.generation_id\n            GROUP BY r.generation_id\n           HAVING count(*) = 10\n              AND array_agg(r.ordinal ORDER BY r.ordinal) = ARRAY[1,2,3,4,5,6,7,8,9,10]\n              AND count(DISTINCT r.operation_id) = 10\n              AND bool_and(r.sheet_id = NEW.sheet_id AND r.source_vector_hash = NEW.source_vector_hash\n                AND r.owner_kind = 'archive_builder' AND r.owner_id = NEW.generation_id::text\n                AND r.owner_fence = 1 AND r.created_at = NEW.created_at AND r.endpoint_seq > 0)\n              AND count(DISTINCT r.reservation_kind) FILTER (WHERE r.ordinal < 10) = 1\n              AND bool_and(r.reservation_kind IN ('section_bootstrap','section_checkpoint')) FILTER (WHERE r.ordinal < 10)\n              AND array_agg(r.section_kind ORDER BY r.ordinal) FILTER (WHERE r.ordinal < 10)\n                = ARRAY['schema','records','links','field_value_tombstones','link_tombstones',\n                  'auto_number','attachments_index','permission_evidence','views_config']::text[]\n              AND bool_and(r.endpoint_seq < NEW.anchor_seq) FILTER (WHERE r.ordinal < 10)\n              AND bool_and(r.reservation_kind = 'archive_snapshot' AND r.section_kind IS NULL\n                AND r.operation_id = NEW.anchor_operation_id AND r.endpoint_seq = NEW.anchor_seq)\n                FILTER (WHERE r.ordinal = 10)\n         ) THEN\n        RETURN NULL;\n      END IF;\n\n      PERFORM 1\n        FROM public.meta_record_history_operations operation\n       WHERE operation.sheet_id = NEW.sheet_id\n         AND operation.operation_id = NEW.anchor_operation_id\n         AND operation.endpoint_seq = NEW.anchor_seq\n       FOR KEY SHARE;\n\n      IF FOUND THEN\n        RETURN NULL;\n      END IF;\n\n      RAISE EXCEPTION USING\n        ERRCODE = '23514',\n        MESSAGE = 'recovery_archive_binding_invalid';\n    END\n    $function$\n",
+    "owner_trusted": true
+  }
+]

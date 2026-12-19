@@ -18,11 +18,15 @@ export const AUTHORIZATION_OPERATION_SCHEMA_PROFILE = 'eb063ac64c15cc8072093aa37
 // PG 17.12, Windows Chinese (Simplified)_China.936, UTF8. Measured on a clean
 // 537-migration database with a non-superuser database and public schema owner.
 // Keep the original owner_trusted=false bits for the 224 extension functions.
-const PG17_WINDOWS_EXTENSION_BASE = '5d42135220f7f6e1ff7b3db8a634a39da111321b0804de03727086da6740d5aa'
+const PG17_WINDOWS_EXTENSION_BASES = new Set([
+  '5d42135220f7f6e1ff7b3db8a634a39da111321b0804de03727086da6740d5aa',
+  // Same Windows profile with both archive guards below, replayed from the PG 17.12 catalog.
+  'a929043e5515cd8b5f434adb0f4054d4051f4f1414800b7c74fadb8d6751ac6b',
+])
 const PG17_WINDOWS_EXTENSION_MEMBERS = 'fbf1553f105f1f76b45594c8da262eb6c149a9370cb0b0ac0318de9af9438756'
 const SUPPORTED_SCHEMA_PROFILES = new Set([
   AUTHORIZATION_OPERATION_SCHEMA_PROFILE,
-  PG17_WINDOWS_EXTENSION_BASE,
+  ...PG17_WINDOWS_EXTENSION_BASES,
   // PostgreSQL 14, UTF-8 C with LF bodies and trusted public schema CREATE grants.
   '19ef5b595d055ebd269bf58a4b8cd4312d95d022f4a2dcb9285c55d82346607d',
   // PostgreSQL 15, UTF-8 C with LF bodies.
@@ -372,7 +376,7 @@ export async function inspectAuthorizationOperationSchema(query: AuthorizationIn
   const digest = schemaDigest({ database, rows })
   const baseDigest = ordinaryTables && !SUPPORTED_SCHEMA_PROFILES.has(digest) ? readBaseProfile(database, rows) : undefined
   const ordinary = ordinaryTables && (rows[7].every(row => row.owner_trusted === true)
-    || (baseDigest === PG17_WINDOWS_EXTENSION_BASE
+    || (baseDigest !== undefined && PG17_WINDOWS_EXTENSION_BASES.has(baseDigest)
       && schemaDigest((await query(PG17_WINDOWS_EXTENSION_QUERY)).rows) === PG17_WINDOWS_EXTENSION_MEMBERS))
   // This code bumps D21's version rows in every authorization write, so the D21 addition (its rows on
   // the fenced tables and the version table's profile) must match on every path, including a
