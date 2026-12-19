@@ -12277,12 +12277,12 @@ export interface paths {
         };
         /**
          * Read phone visibility settings in the session organization
-         * @description Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Without memberId the response has published false and rule null.
+         * @description Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Use either memberId or scope=groups. With neither parameter the response has published false and rule null.
          */
         get: operations["getDirectoryPhoneSettings"];
         /**
          * Apply a previewed change in the session organization
-         * @description Send the exact preview request with its proof. A conflict requires a new preview.
+         * @description Send the previewed change with its proof. Changes in the version or relevant relationships require a fresh preview.
          */
         put: operations["saveDirectoryPhoneSettings"];
         post?: never;
@@ -33687,6 +33687,8 @@ export interface operations {
         parameters: {
             query?: {
                 memberId?: string;
+                /** @description Request group rules and eligible departments and roles. Cannot be combined with memberId. */
+                scope?: "groups";
             };
             header?: never;
             path?: never;
@@ -33713,7 +33715,7 @@ export interface operations {
                              * @enum {boolean}
                              */
                             allViewersUnavailable?: true;
-                            /** @description Null inherits the organization default. An individual rule overrides that default for all viewers. */
+                            /** @description Null uses the group rules, then the organization default when none apply. An individual rule overrides both. */
                             rule: {
                                 /** @enum {string} */
                                 other: "hidden" | "masked" | "full";
@@ -33724,11 +33726,74 @@ export interface operations {
                                     level: "hidden" | "masked" | "full";
                                 }[];
                             } | null;
+                        } | {
+                            version: number;
+                            /** @description Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number. */
+                            groups: {
+                                owner: {
+                                    /** @enum {string} */
+                                    kind: "all";
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "department";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "role";
+                                    id: string;
+                                    /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                                    members: string[];
+                                };
+                                viewers: ({
+                                    /** @enum {string} */
+                                    kind: "all" | "sameDepartment" | "manager";
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "department";
+                                    /** Format: uuid */
+                                    id: string;
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "role";
+                                    id: string;
+                                    /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                                    members: string[];
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                })[];
+                                /** @enum {string} */
+                                other: "hidden" | "masked" | "full";
+                            }[];
+                            /** @description Active departments from the session organization's unique active local directory. */
+                            departments: {
+                                /** Format: uuid */
+                                id: string;
+                                name: string;
+                            }[];
+                            roles: {
+                                id: string;
+                                name: string;
+                                members: {
+                                    id: string;
+                                    name: string | null;
+                                    /**
+                                     * @description The previous role selection has expired. The administrator must explicitly select this member again.
+                                     * @enum {boolean}
+                                     */
+                                    needsReview?: true;
+                                }[];
+                            }[];
+                            unresolved: number;
                         };
                     };
                 };
             };
-            /** @description Invalid query */
+            /** @description Invalid query or both memberId and scope supplied */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -33749,7 +33814,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Feature disabled or member unavailable in the session organization */
+            /** @description Feature disabled or referenced member, department or role unavailable in the session organization */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -33789,7 +33854,7 @@ export interface operations {
                 } | {
                     version: number;
                     memberId: string;
-                    /** @description Null inherits the organization default. An individual rule overrides that default for all viewers. */
+                    /** @description Null uses the group rules, then the organization default when none apply. An individual rule overrides both. */
                     rule: {
                         /** @enum {string} */
                         other: "hidden" | "masked" | "full";
@@ -33803,6 +33868,50 @@ export interface operations {
                     /** @description Omit to keep the published number, use null to withdraw it or supply a number to publish it. */
                     phone?: string | null;
                     viewerId?: string;
+                    proof: string;
+                } | {
+                    version: number;
+                    /** @description Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number. */
+                    groups: {
+                        owner: {
+                            /** @enum {string} */
+                            kind: "all";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                        };
+                        viewers: ({
+                            /** @enum {string} */
+                            kind: "all" | "sameDepartment" | "manager";
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        })[];
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                    }[];
                     proof: string;
                 };
             };
@@ -33846,14 +33955,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Feature disabled or member unavailable in the session organization */
+            /** @description Feature disabled or referenced member, department or role unavailable in the session organization */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Missing session organization, stale version or mismatched preview proof */
+            /** @description Missing session organization, stale version, changed relationships or mismatched preview proof */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -33885,7 +33994,7 @@ export interface operations {
                 } | {
                     version: number;
                     memberId: string;
-                    /** @description Null inherits the organization default. An individual rule overrides that default for all viewers. */
+                    /** @description Null uses the group rules, then the organization default when none apply. An individual rule overrides both. */
                     rule: {
                         /** @enum {string} */
                         other: "hidden" | "masked" | "full";
@@ -33899,11 +34008,54 @@ export interface operations {
                     /** @description Omit to keep the published number, use null to withdraw it or supply a number to publish it. */
                     phone?: string | null;
                     viewerId?: string;
+                } | {
+                    version: number;
+                    /** @description Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number. */
+                    groups: {
+                        owner: {
+                            /** @enum {string} */
+                            kind: "all";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                        };
+                        viewers: ({
+                            /** @enum {string} */
+                            kind: "all" | "sameDepartment" | "manager";
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        })[];
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                    }[];
                 };
             };
         };
         responses: {
-            /** @description Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result. */
+            /** @description Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result. Group previews count only published numbers without individual exceptions. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -33921,6 +34073,14 @@ export interface operations {
                             hidden: number;
                             /** @enum {string} */
                             viewerLevel?: "hidden" | "masked" | "full";
+                            /** @description Member and viewer pairs with conflicting levels in the same tier */
+                            conflicts?: number;
+                            /** @description Cards with no visible audience after combining rules */
+                            empty?: number;
+                            /** @description Member and viewer pairs with unresolved relationships */
+                            unresolved?: number;
+                            /** @description Expired role selections that require explicit confirmation before saving */
+                            reconfirm?: number;
                         };
                     };
                 };
@@ -33946,7 +34106,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Feature disabled or member unavailable in the session organization */
+            /** @description Feature disabled or referenced member, department or role unavailable in the session organization */
             404: {
                 headers: {
                     [name: string]: unknown;

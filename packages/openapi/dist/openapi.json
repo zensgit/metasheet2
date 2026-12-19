@@ -45410,7 +45410,7 @@
       "get": {
         "operationId": "getDirectoryPhoneSettings",
         "summary": "Read phone visibility settings in the session organization",
-        "description": "Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Without memberId the response has published false and rule null.",
+        "description": "Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Use either memberId or scope=groups. With neither parameter the response has published false and rule null.",
         "security": [
           {
             "bearerAuth": []
@@ -45424,6 +45424,17 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 255
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "Request group rules and eligible departments and roles. Cannot be combined with memberId.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "groups"
+              ]
             }
           }
         ],
@@ -45446,48 +45457,22 @@
                       ]
                     },
                     "data": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "version",
-                        "defaultLevel",
-                        "published",
-                        "rule"
-                      ],
-                      "properties": {
-                        "version": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "defaultLevel": {
-                          "type": "string",
-                          "enum": [
-                            "hidden",
-                            "masked",
-                            "full"
-                          ]
-                        },
-                        "published": {
-                          "type": "boolean"
-                        },
-                        "allViewersUnavailable": {
-                          "type": "boolean",
-                          "enum": [
-                            true
-                          ],
-                          "description": "Only present when the saved personal list is nonempty and none of its viewers are active members of this organization."
-                        },
-                        "rule": {
-                          "description": "Null inherits the organization default. An individual rule overrides that default for all viewers.",
+                      "oneOf": [
+                        {
                           "type": "object",
-                          "nullable": true,
                           "additionalProperties": false,
                           "required": [
-                            "other",
-                            "viewers"
+                            "version",
+                            "defaultLevel",
+                            "published",
+                            "rule"
                           ],
                           "properties": {
-                            "other": {
+                            "version": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "defaultLevel": {
                               "type": "string",
                               "enum": [
                                 "hidden",
@@ -45495,25 +45480,276 @@
                                 "full"
                               ]
                             },
-                            "viewers": {
+                            "published": {
+                              "type": "boolean"
+                            },
+                            "allViewersUnavailable": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ],
+                              "description": "Only present when the saved personal list is nonempty and none of its viewers are active members of this organization."
+                            },
+                            "rule": {
+                              "description": "Null uses the group rules, then the organization default when none apply. An individual rule overrides both.",
+                              "type": "object",
+                              "nullable": true,
+                              "additionalProperties": false,
+                              "required": [
+                                "other",
+                                "viewers"
+                              ],
+                              "properties": {
+                                "other": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hidden",
+                                    "masked",
+                                    "full"
+                                  ]
+                                },
+                                "viewers": {
+                                  "type": "array",
+                                  "description": "Each viewer ID must be unique and active in this organization when saved.",
+                                  "maxItems": 100,
+                                  "uniqueItems": true,
+                                  "items": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "id",
+                                      "level"
+                                    ],
+                                    "properties": {
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      },
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hidden",
+                                          "masked",
+                                          "full"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "version",
+                            "groups",
+                            "departments",
+                            "roles",
+                            "unresolved"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "groups": {
                               "type": "array",
-                              "description": "Each viewer ID must be unique and active in this organization when saved.",
-                              "maxItems": 100,
-                              "uniqueItems": true,
+                              "description": "Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number.",
+                              "maxItems": 20,
                               "items": {
                                 "type": "object",
                                 "additionalProperties": false,
                                 "required": [
-                                  "id",
-                                  "level"
+                                  "owner",
+                                  "viewers",
+                                  "other"
                                 ],
                                 "properties": {
-                                  "id": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 255
+                                  "owner": {
+                                    "oneOf": [
+                                      {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                          "kind"
+                                        ],
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "all"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                          "kind",
+                                          "id"
+                                        ],
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "department"
+                                            ]
+                                          },
+                                          "id": {
+                                            "type": "string",
+                                            "format": "uuid"
+                                          }
+                                        }
+                                      },
+                                      {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                          "kind",
+                                          "id",
+                                          "members"
+                                        ],
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "role"
+                                            ]
+                                          },
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 255
+                                          },
+                                          "members": {
+                                            "type": "array",
+                                            "description": "Explicitly selected active members of this organization. Role membership is rechecked on each read.",
+                                            "minItems": 1,
+                                            "maxItems": 100,
+                                            "uniqueItems": true,
+                                            "items": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 255
+                                            }
+                                          }
+                                        }
+                                      }
+                                    ]
                                   },
-                                  "level": {
+                                  "viewers": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 10,
+                                    "items": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "additionalProperties": false,
+                                          "required": [
+                                            "kind",
+                                            "level"
+                                          ],
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "all",
+                                                "sameDepartment",
+                                                "manager"
+                                              ]
+                                            },
+                                            "level": {
+                                              "type": "string",
+                                              "enum": [
+                                                "hidden",
+                                                "masked",
+                                                "full"
+                                              ]
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "object",
+                                          "additionalProperties": false,
+                                          "required": [
+                                            "kind",
+                                            "id",
+                                            "level"
+                                          ],
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "department"
+                                              ]
+                                            },
+                                            "id": {
+                                              "type": "string",
+                                              "format": "uuid"
+                                            },
+                                            "level": {
+                                              "type": "string",
+                                              "enum": [
+                                                "hidden",
+                                                "masked",
+                                                "full"
+                                              ]
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "object",
+                                          "additionalProperties": false,
+                                          "required": [
+                                            "kind",
+                                            "id",
+                                            "members",
+                                            "level"
+                                          ],
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "enum": [
+                                                "role"
+                                              ]
+                                            },
+                                            "id": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 255
+                                            },
+                                            "members": {
+                                              "type": "array",
+                                              "description": "Explicitly selected active members of this organization. Role membership is rechecked on each read.",
+                                              "minItems": 1,
+                                              "maxItems": 100,
+                                              "uniqueItems": true,
+                                              "items": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 255
+                                              }
+                                            },
+                                            "level": {
+                                              "type": "string",
+                                              "enum": [
+                                                "hidden",
+                                                "masked",
+                                                "full"
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "other": {
                                     "type": "string",
                                     "enum": [
                                       "hidden",
@@ -45523,10 +45759,86 @@
                                   }
                                 }
                               }
+                            },
+                            "departments": {
+                              "type": "array",
+                              "description": "Active departments from the session organization's unique active local directory.",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            },
+                            "roles": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "id",
+                                  "name",
+                                  "members"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 255
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "members": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "required": [
+                                        "id",
+                                        "name"
+                                      ],
+                                      "properties": {
+                                        "id": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 255
+                                        },
+                                        "name": {
+                                          "type": "string",
+                                          "nullable": true
+                                        },
+                                        "needsReview": {
+                                          "type": "boolean",
+                                          "enum": [
+                                            true
+                                          ],
+                                          "description": "The previous role selection has expired. The administrator must explicitly select this member again."
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "unresolved": {
+                              "type": "integer",
+                              "minimum": 0
                             }
                           }
                         }
-                      }
+                      ]
                     }
                   }
                 }
@@ -45534,7 +45846,7 @@
             }
           },
           "400": {
-            "description": "Invalid query"
+            "description": "Invalid query or both memberId and scope supplied"
           },
           "401": {
             "description": "Authentication required"
@@ -45543,7 +45855,7 @@
             "description": "Active platform administrator in the session organization required"
           },
           "404": {
-            "description": "Feature disabled or member unavailable in the session organization"
+            "description": "Feature disabled or referenced member, department or role unavailable in the session organization"
           },
           "409": {
             "description": "Session organization required"
@@ -45556,7 +45868,7 @@
       "put": {
         "operationId": "saveDirectoryPhoneSettings",
         "summary": "Apply a previewed change in the session organization",
-        "description": "Send the exact preview request with its proof. A conflict requires a new preview.",
+        "description": "Send the previewed change with its proof. Changes in the version or relevant relationships require a fresh preview.",
         "security": [
           {
             "bearerAuth": []
@@ -45615,7 +45927,7 @@
                         "maxLength": 255
                       },
                       "rule": {
-                        "description": "Null inherits the organization default. An individual rule overrides that default for all viewers.",
+                        "description": "Null uses the group rules, then the organization default when none apply. An individual rule overrides both.",
                         "type": "object",
                         "nullable": true,
                         "additionalProperties": false,
@@ -45673,6 +45985,229 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 255
+                      },
+                      "proof": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "version",
+                      "groups",
+                      "proof"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "groups": {
+                        "type": "array",
+                        "description": "Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number.",
+                        "maxItems": 20,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "owner",
+                            "viewers",
+                            "other"
+                          ],
+                          "properties": {
+                            "owner": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "all"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "department"
+                                      ]
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "format": "uuid"
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "members"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "role"
+                                      ]
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 255
+                                    },
+                                    "members": {
+                                      "type": "array",
+                                      "description": "Explicitly selected active members of this organization. Role membership is rechecked on each read.",
+                                      "minItems": 1,
+                                      "maxItems": 100,
+                                      "uniqueItems": true,
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            "viewers": {
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 10,
+                              "items": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "kind",
+                                      "level"
+                                    ],
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "all",
+                                          "sameDepartment",
+                                          "manager"
+                                        ]
+                                      },
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hidden",
+                                          "masked",
+                                          "full"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "kind",
+                                      "id",
+                                      "level"
+                                    ],
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "department"
+                                        ]
+                                      },
+                                      "id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                      },
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hidden",
+                                          "masked",
+                                          "full"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "kind",
+                                      "id",
+                                      "members",
+                                      "level"
+                                    ],
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "role"
+                                        ]
+                                      },
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      },
+                                      "members": {
+                                        "type": "array",
+                                        "description": "Explicitly selected active members of this organization. Role membership is rechecked on each read.",
+                                        "minItems": 1,
+                                        "maxItems": 100,
+                                        "uniqueItems": true,
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 255
+                                        }
+                                      },
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hidden",
+                                          "masked",
+                                          "full"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "other": {
+                              "type": "string",
+                              "enum": [
+                                "hidden",
+                                "masked",
+                                "full"
+                              ]
+                            }
+                          }
+                        }
                       },
                       "proof": {
                         "type": "string",
@@ -45738,10 +46273,10 @@
             "description": "Active platform administrator in the session organization required"
           },
           "404": {
-            "description": "Feature disabled or member unavailable in the session organization"
+            "description": "Feature disabled or referenced member, department or role unavailable in the session organization"
           },
           "409": {
-            "description": "Missing session organization, stale version or mismatched preview proof"
+            "description": "Missing session organization, stale version, changed relationships or mismatched preview proof"
           },
           "503": {
             "description": "Directory unavailable"
@@ -45805,7 +46340,7 @@
                         "maxLength": 255
                       },
                       "rule": {
-                        "description": "Null inherits the organization default. An individual rule overrides that default for all viewers.",
+                        "description": "Null uses the group rules, then the organization default when none apply. An individual rule overrides both.",
                         "type": "object",
                         "nullable": true,
                         "additionalProperties": false,
@@ -45865,6 +46400,224 @@
                         "maxLength": 255
                       }
                     }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "version",
+                      "groups"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "groups": {
+                        "type": "array",
+                        "description": "Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number.",
+                        "maxItems": 20,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "owner",
+                            "viewers",
+                            "other"
+                          ],
+                          "properties": {
+                            "owner": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "kind"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "all"
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "department"
+                                      ]
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "format": "uuid"
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "members"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "role"
+                                      ]
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 255
+                                    },
+                                    "members": {
+                                      "type": "array",
+                                      "description": "Explicitly selected active members of this organization. Role membership is rechecked on each read.",
+                                      "minItems": 1,
+                                      "maxItems": 100,
+                                      "uniqueItems": true,
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            "viewers": {
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 10,
+                              "items": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "kind",
+                                      "level"
+                                    ],
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "all",
+                                          "sameDepartment",
+                                          "manager"
+                                        ]
+                                      },
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hidden",
+                                          "masked",
+                                          "full"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "kind",
+                                      "id",
+                                      "level"
+                                    ],
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "department"
+                                        ]
+                                      },
+                                      "id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                      },
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hidden",
+                                          "masked",
+                                          "full"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                      "kind",
+                                      "id",
+                                      "members",
+                                      "level"
+                                    ],
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "role"
+                                        ]
+                                      },
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      },
+                                      "members": {
+                                        "type": "array",
+                                        "description": "Explicitly selected active members of this organization. Role membership is rechecked on each read.",
+                                        "minItems": 1,
+                                        "maxItems": 100,
+                                        "uniqueItems": true,
+                                        "items": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 255
+                                        }
+                                      },
+                                      "level": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hidden",
+                                          "masked",
+                                          "full"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "other": {
+                              "type": "string",
+                              "enum": [
+                                "hidden",
+                                "masked",
+                                "full"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
                   }
                 ]
               }
@@ -45873,7 +46626,7 @@
         },
         "responses": {
           "200": {
-            "description": "Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result.",
+            "description": "Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result. Group previews count only published numbers without individual exceptions.",
             "content": {
               "application/json": {
                 "schema": {
@@ -45932,6 +46685,26 @@
                             "masked",
                             "full"
                           ]
+                        },
+                        "conflicts": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Member and viewer pairs with conflicting levels in the same tier"
+                        },
+                        "empty": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Cards with no visible audience after combining rules"
+                        },
+                        "unresolved": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Member and viewer pairs with unresolved relationships"
+                        },
+                        "reconfirm": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "Expired role selections that require explicit confirmation before saving"
                         }
                       }
                     }
@@ -45950,7 +46723,7 @@
             "description": "Active platform administrator in the session organization required"
           },
           "404": {
-            "description": "Feature disabled or member unavailable in the session organization"
+            "description": "Feature disabled or referenced member, department or role unavailable in the session organization"
           },
           "409": {
             "description": "Missing session organization or stale version"

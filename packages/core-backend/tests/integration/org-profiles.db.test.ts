@@ -17,6 +17,7 @@ import * as logosMigration from '../../src/db/migrations/zzzz20261208120000_crea
 import { employeeDirectoryRouter } from '../../src/routes/employee-directory'
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { orgProfileRouter } from '../../src/routes/org-profile'
+import { directoryPhoneGroups } from '../fixtures/directory-phone-groups'
 import { LOGO_PNG, LOGO_JPEG } from '../fixtures/org-profile-logo'
 import { usePinnedServer } from '../utils/pinned-server'
 
@@ -367,6 +368,244 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
       expect(res.body.data).toEqual({ saved: true, version: body.version + 1 })
       return result
     }
+
+    describe('department, role and manager visibility', () => {
+      const fixture = directoryPhoneGroups(org)
+      const all = { kind: 'all' }
+      const sales = { kind: 'department', id: fixture.sales }
+      const support = { kind: 'department', id: fixture.support }
+      const role = (...members: string[]) => ({ kind: 'role', id: fixture.role, members })
+      const full = { ...all, level: 'full' }
+      const same = { kind: 'sameDepartment', level: 'full' }
+      const group = (owner: object, ...viewers: object[]) => ({ owner, viewers, other: 'hidden' })
+      const scope = path + '?scope=groups'
+      const groups = async () => (await call('get', scope, admin).expect(200)).body.data
+      const visible = { ...card, phone: { level: 'full', value: phone } }
+      const masked = { ...card, phone: { level: 'masked', value: '*** **** 0177' } }
+      let colleague: string
+
+      beforeEach(async () => {
+        await fixture.seed(raw, ADMIN, MEMBER, ACCOUNT, OTHER, DISABLED)
+        colleague = tokenFor(ACCOUNT, 'admin', org)
+        await save({ version: 0, memberId: ADMIN, phone, rule: null })
+      })
+
+      afterEach(async () => { await fixture.cleanup(raw) })
+
+      it('scopes the catalogue to active local departments and current organization role holders', async () => {
+        const data = await groups()
+        // Earlier provisioning cases can legitimately add other roles to these same users.
+        const roles = data.roles.filter((entry: { id: string }) => entry.id === fixture.role)
+        expect({ ...data, roles }).toEqual({
+          version: 1, groups: [], unresolved: expect.any(Number),
+          departments: expect.arrayContaining([{ id: fixture.sales, name: 'Sales' }, { id: fixture.support, name: 'Support' }]),
+          roles: [{ id: fixture.role, name: fixture.role, members: expect.arrayContaining(
+            [ADMIN, MEMBER, ACCOUNT].map(id => ({ id, name: id })),
+          ) }],
+        })
+        expect(data.departments).toHaveLength(2)
+        expect(roles[0].members).toHaveLength(3)
+        expect(JSON.stringify(data)).not.toContain(phone)
+      })
+
+      it('rejects forged scope, unknown enums, malformed selectors and foreign or inactive references', async () => {
+        const body = { version: 1, groups: [group(sales, same)] }
+        await call('get', scope, member).expect(403)
+        await call('get', scope + '&memberId=' + ADMIN, admin).expect(400)
+        await call('post', path + '/preview', member, { body }).expect(403)
+        const { proof } = await preview(body)
+        await call('put', path, member, { body: { ...body, proof } }).expect(403)
+        await call('put', path, admin, { body: { ...body, proof, groups: [] } }).expect(409)
+        for (const invalid of [
+          [group({ kind: 'manager' }, full)], [group(all, { kind: 'job', level: 'full' })],
+          [group({ ...sales, id: 'Sales' }, full)], [group({ kind: 'sameDepartment' }, full)],
+          [group(all, { ...same, level: 'public' })], [{ ...group(all, full), other: 'public' }],
+          [group({ ...sales, orgId: ORG_B }, full)], [group(all)], [group(all, ...Array(11).fill(full))],
+          [group({ kind: 'role', id: fixture.role }, full)], [group(role(), full)],
+          [group(role(MEMBER, MEMBER), full)], [group(role(...Array.from({ length: 101 }, (_, i) => 'u-' + i)), full)],
+          Array(21).fill(group(all, full)),
+        ]) {
+          await call('post', path + '/preview', admin, { body: { version: 1, groups: invalid } }).expect(400)
+        }
+        const foreign = { ...sales, id: fixture.foreignSales }
+        await raw.query('DELETE FROM user_roles WHERE role_id=$1 AND user_id=$2', [fixture.role, ACCOUNT])
+        for (const invalid of [foreign, role(OTHER), role(DISABLED), role(ACCOUNT)]) {
+          for (const rule of [group(invalid, full), group(all, { ...invalid, level: 'full' })]) {
+            await call('post', path + '/preview', admin, { body: { version: 1, groups: [rule] } }).expect(404)
+          }
+        }
+        expect((await groups()).groups).toEqual([])
+      })
+
+      it('uses current primary departments for both sides and drops withdrawn phones immediately', async () => {
+        const rules = [group(sales, same, { ...support, level: 'masked' })]
+        await save({ version: 1, groups: rules })
+        expect((await groups()).groups).toEqual(rules)
+        expect((await read(member)).items).toEqual([visible])
+        expect((await read(colleague)).items).toEqual([masked])
+        await fixture.assign(raw, MEMBER, fixture.sales, false)
+        await fixture.assign(raw, MEMBER, fixture.support)
+        expect((await read(member)).items).toEqual([masked])
+        await fixture.assign(raw, ADMIN, fixture.sales, false)
+        await fixture.assign(raw, ADMIN, fixture.support)
+        expect((await read(member)).items).toEqual([card])
+        await save({ version: 2, groups: [group(support, same)] })
+        expect((await read(member)).items).toEqual([visible])
+        await fixture.assign(raw, MEMBER, fixture.support, false)
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+        await save({ version: 3, memberId: ADMIN, phone: null, rule: null })
+        expect((await read(member)).items).toEqual([card])
+        const audit = await raw.query('SELECT operation, member_id FROM directory_phone_changes WHERE org_id=$1 AND version=2', [org])
+        expect(audit.rows).toEqual([{ operation: 'groups', member_id: null }])
+      })
+
+      it('binds the proof to actual relationships even when two viewers trade places with equal counts', async () => {
+        const body = { version: 1, groups: [group(all, same)] }
+        const initial = await preview(body)
+        await fixture.assign(raw, MEMBER, fixture.sales, false)
+        await fixture.assign(raw, MEMBER, fixture.support)
+        await fixture.assign(raw, ACCOUNT, fixture.support, false)
+        await fixture.assign(raw, ACCOUNT, fixture.sales, true, true)
+        const replacement = await preview(body)
+        expect(replacement).toEqual({ ...initial, proof: expect.any(String) })
+        expect(replacement.proof).not.toEqual(initial.proof)
+        await call('put', path, admin, { body: { ...body, proof: initial.proof } }).expect(409)
+        expect(await groups()).toMatchObject({ version: 1, groups: [] })
+        await call('put', path, admin, { body: { ...body, proof: replacement.proof } }).expect(200)
+        expect((await read(member)).items).toEqual([card])
+        expect((await read(colleague)).items).toEqual([visible])
+      })
+
+      it('requires one non-self manager whose own unique primary department matches the owner', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        await save({ version: 2, groups: [group(all, { kind: 'manager', level: 'full' })] })
+        // An unpublished manager without their own supervisor does not affect any card.
+        expect((await groups()).unresolved).toBe(0)
+        expect((await read(member)).items).toEqual([visible])
+        await fixture.assign(raw, ACCOUNT, fixture.support, false)
+        await fixture.assign(raw, ACCOUNT, fixture.sales, true, true)
+        expect((await read(member)).items).toEqual([card])
+        expect((await read(colleague)).items).toEqual([card])
+        await fixture.assign(raw, MEMBER, fixture.sales, true, false)
+        await fixture.assign(raw, ACCOUNT, fixture.sales, false, true)
+        await fixture.assign(raw, ACCOUNT, fixture.support)
+        expect((await read(colleague)).items).toEqual([card])
+        await fixture.assign(raw, ACCOUNT, fixture.sales, false, false)
+        await fixture.assign(raw, ADMIN, fixture.sales, true, true)
+        expect((await read(admin)).items).toEqual([card])
+        await fixture.assign(raw, ADMIN, fixture.sales, true, false)
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+      })
+
+      it('hides on ambiguous primary assignments, missing local authority or disabled directories despite a full default', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        await save({ version: 2, groups: [group(sales, same)] })
+        expect((await read(member)).items).toEqual([visible])
+        await fixture.assign(raw, MEMBER, fixture.support)
+        expect((await read(member)).items).toEqual([card])
+        await fixture.assign(raw, MEMBER, fixture.support, false)
+        await fixture.assign(raw, ADMIN, fixture.support)
+        expect((await read(member)).items).toEqual([card])
+        await fixture.assign(raw, ADMIN, fixture.support, false)
+        await fixture.assign(raw, ADMIN, fixture.sales, false)
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+        await fixture.assign(raw, ADMIN, fixture.sales)
+        expect((await read(member)).items).toEqual([visible])
+        await raw.query('UPDATE directory_accounts SET external_user_id=$3 WHERE integration_id=$1 AND external_user_id=$2',
+          [fixture.local, MEMBER, OTHER])
+        expect((await read(member)).items).toEqual([card])
+        await raw.query('UPDATE directory_accounts SET external_user_id=$3 WHERE integration_id=$1 AND external_user_id=$2',
+          [fixture.local, OTHER, MEMBER])
+        expect((await read(member)).items).toEqual([visible])
+        await raw.query("UPDATE directory_integrations SET status='disabled' WHERE id=$1", [fixture.local])
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+      })
+
+      it('checks explicit role selections for both sides and refuses stale grants or a departed colleague', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        const rules = [group(role(ADMIN), { ...role(MEMBER), level: 'full' })]
+        await save({ version: 2, groups: rules })
+        expect((await read(member)).items).toEqual([visible])
+        expect((await read(colleague)).items).toEqual([card])
+        expect((await read(admin)).items).toEqual([card])
+        const body = { version: 3, groups: rules }
+        const { proof } = await preview(body)
+        await raw.query('DELETE FROM user_roles WHERE role_id=$1 AND user_id=$2', [fixture.role, MEMBER])
+        await call('put', path, admin, { body: { ...body, proof } }).expect(409)
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+        await raw.query('INSERT INTO user_roles(user_id, role_id) VALUES ($1, $2)', [MEMBER, fixture.role])
+        expect((await read(member)).items).toEqual([card])
+        await call('put', path, admin, { body: { ...body, proof } }).expect(409)
+        await save(body)
+        expect((await read(member)).items).toEqual([visible])
+        // The directory synchronizer can attempt an upsert even when enrollment stays active.
+        await raw.query(`INSERT INTO user_orgs (user_id,org_id,is_active) VALUES ($1,$2,true)
+          ON CONFLICT (user_id,org_id) DO UPDATE SET is_active=true WHERE user_orgs.is_active IS DISTINCT FROM true`,
+        [MEMBER, org])
+        expect((await read(member)).items).toEqual([visible])
+        const next = { version: 4, groups: rules }
+        const old = await preview(next)
+        // Neither an unchanged status nor activity in another organization changes this grant.
+        await setMembership(MEMBER, org, true)
+        await setMembership(MEMBER, ORG_B, true)
+        await setMembership(MEMBER, ORG_B, false)
+        expect(await preview(next)).toEqual(old)
+        expect((await read(member)).items).toEqual([visible])
+        await setMembership(MEMBER, org, false)
+        await call('get', dir, member).expect(409)
+        await setMembership(MEMBER, org, true)
+        expect((await read(member)).items).toEqual([card])
+        await call('put', path, admin, { body: { ...next, proof: old.proof } }).expect(409)
+        expect((await groups()).roles).toContainEqual(expect.objectContaining({
+          id: fixture.role, members: expect.arrayContaining([{ id: MEMBER, name: MEMBER, needsReview: true }]),
+        }))
+        expect((await save(next)).reconfirm).toBe(1)
+        expect((await read(member)).items).toEqual([visible])
+      })
+
+      it('does not treat a revoked owner role as a non-match that restores a broader organization default', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        await save({ version: 2, groups: [group(role(ACCOUNT), { ...all, level: 'masked' })] })
+        expect((await read(member)).items).toEqual([visible])
+        await save({ version: 3, groups: [group(role(ADMIN), { ...all, level: 'masked' })] })
+        // Older readers only know default_level. A rolling upgrade must not expose inherited numbers.
+        const legacy = await raw.query('SELECT default_level FROM directory_phone_policies WHERE org_id=$1', [org])
+        expect(legacy.rows).toEqual([{ default_level: 'hidden' }])
+        expect((await settings()).defaultLevel).toBe('full')
+        expect((await read(member)).items).toEqual([masked])
+        await raw.query('DELETE FROM user_roles WHERE role_id=$1 AND user_id=$2', [fixture.role, ADMIN])
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+      })
+
+      it('takes the strictest overlapping row and rule, while personal exceptions override both', async () => {
+        const rules = [group(role(ADMIN), { ...role(MEMBER), level: 'masked' }, full), group(sales, full)]
+        const result = await save({ version: 1, groups: rules })
+        expect(result.conflicts).toBeGreaterThan(0)
+        expect((await read(member)).items).toEqual([masked])
+        expect((await read(colleague)).items).toEqual([visible])
+        await save({ version: 2, memberId: ADMIN, rule: { viewers: [], other: 'hidden' } })
+        expect((await read(member)).items).toEqual([card])
+        expect(await preview({ version: 3, groups: [] })).toMatchObject({ expanded: 0, reduced: 0, full: 0, masked: 0, hidden: 0 })
+        const restored = await save({ version: 3, memberId: ADMIN, rule: null, viewerId: MEMBER })
+        expect(restored.viewerLevel).toBe('masked')
+        expect((await read(member)).items).toEqual([masked])
+        await save({ version: 4, groups: [] })
+        expect((await read(member)).items).toEqual([card])
+      })
+
+      it('reports an empty intersection of same-priority restrictions and hides the card number from everyone', async () => {
+        const rules = [group(all, { ...sales, level: 'full' }), group(all, { ...support, level: 'full' })]
+        await save({ version: 1, defaultLevel: 'full' })
+        const result = await save({ version: 2, groups: rules })
+        expect(result).toMatchObject({ empty: 1, reduced: 3, full: 0, masked: 0, hidden: 3 })
+        for (const token of [admin, member, colleague]) expect((await read(token)).items).toEqual([card])
+      })
+    })
 
     it('never derives a directory phone from login and preserves the original response with the switch off', async () => {
       await raw.query("UPDATE users SET mobile='+12025550178' WHERE id=$1", [ADMIN])

@@ -1260,6 +1260,13 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       reason: "Same unrelated RoleFieldPolicy (plugin.ts) system: the `editability` ternary alone (its sibling `visibility` ternary contributes only a single 'hidden' occurrence, below the 2-member cluster floor).",
     },
     {
+      file: 'apps/web/src/components/directory/EmployeePhoneGroups.vue',
+      members: ['hidden', 'required'],
+      nearSymbol: "const newViewer = (): Scope => ({ kind: 'sameDepartment', level: 'hidden'",
+      symbolWindow: 0,
+      reason: 'The Vue model requires a value and a new same-department viewer defaults to hidden phone numbers.',
+    },
+    {
       file: 'apps/web/src/multitable/components/MetaSheetPermissionManager.vue',
       members: ['hidden', 'readonly'],
       nearSymbol: 'setFieldTemplateDraft',
@@ -1466,6 +1473,7 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       'apps/web/src/approvals/components/ApprovalGraphNodeConfigEditor.vue',
       'apps/web/src/approvals/simpleWorkflow.ts',
       'apps/web/src/approvals/templateAuthoring.ts',
+      'apps/web/src/components/directory/EmployeePhoneGroups.vue',
       'apps/web/src/multitable/components/MetaSheetPermissionManager.vue',
       'apps/web/src/multitable/utils/meta-permission-labels.ts',
       'apps/web/src/types/approval.ts',
