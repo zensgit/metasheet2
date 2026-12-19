@@ -542,6 +542,54 @@ describe('W-08 复制为新行', () => {
     expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(true)
   })
 
+  it.each(['success', 'failure'])('ignores a copy %s that arrives after switching sheets', async (outcome) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    const record = { id: 'rec_wb_copy', version: 1, data: {} }
+    let finishCopy!: () => void
+    const response = new Promise<{ record: typeof record }>((resolve, reject) => {
+      finishCopy = outcome === 'success' ? () => resolve({ record }) : () => reject(new Error('Copy failed'))
+    })
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(response)
+    const copy = (captured.MetaGridTable!.onDuplicateRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    gridMock.loadViewData.mockClear()
+    finishCopy()
+    await copy
+
+    expect(gridMock.loadViewData).not.toHaveBeenCalled()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps a copied record out of the inspector after switching views during its lookup', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    const record = { id: 'rec_wb_copy', version: 1, data: {} }
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record })
+    let finishLookup!: () => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise(resolve => {
+      finishLookup = () => resolve({ record, rowActions: MANUAL_ACTIONS })
+    }))
+    const copy = (captured.MetaGridTable!.onDuplicateRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_wb_copy', { sheetId: 'sheet_wb', viewId: 'view_wb' })
+
+    workbenchMock.activeViewId.value = 'view_other'
+    await flushUi()
+    finishLookup()
+    await copy
+    await flushUi()
+
+    expect((captured.MetaRecordInspector!.record as { id: string } | null)?.id).not.toBe('rec_wb_copy')
+  })
+
   it('asks, calls POST /records/:recordId/manual-copy for the selected row, and opens the new row', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())

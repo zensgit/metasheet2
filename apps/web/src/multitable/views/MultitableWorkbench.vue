@@ -3772,7 +3772,7 @@ async function onPatchCell(recordId: string, fieldId: string, value: unknown, ve
   if (resolvePatchFailureRoute(failure) === 'conflict') return
   showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
 }
-function beginAlternativeViewRowEdit(recordId: string) {
+function beginRowViewOperation(recordId: string) {
   const writeIdentity = beginRowEdit()
   if (!writeIdentity) return null
   const generation = rowsOwnerGeneration.value
@@ -3797,7 +3797,7 @@ async function onTimelinePatchDates(payload: {
   startValue: string
   endValue: string
 }) {
-  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  const edit = beginRowViewOperation(payload.recordId)
   if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
@@ -3828,7 +3828,7 @@ async function onHierarchyReparentRecord(payload: {
   parentFieldId: string
   parentRecordId: string | null
 }) {
-  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  const edit = beginRowViewOperation(payload.recordId)
   if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
@@ -4076,18 +4076,22 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
   if (!sourceId) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
   if (rowCopyPending.value) return
+  const operation = beginRowViewOperation(sourceId)
+  if (!operation) return
   const question = manualRowLabel('confirm.copy', isZh.value)
   if (!window.confirm(expectedParent ? `${manualRowDestinationText(expectedParent, isZh.value)}\n${question}` : question)) return
   rowCopyPending.value = true
   try {
     const { record } = await workbench.client.copyAsManualRow(sourceId, {
-      sheetId: workbench.activeSheetId.value || undefined,
+      sheetId: operation.sheetId,
       ...(expectedParent ? { expectedParent } : {}),
     })
+    if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
-    if (record?.id) await resolveDeepLink(record.id)
+    if (record?.id) await resolveDeepLink(record.id, { isCurrentOpen: operation.isCurrent })
   } catch (error: any) {
+    if (!operation.isCurrent()) return
     showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
       ? manualRowLabel('parent.selectChild', isZh.value)
       : error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
@@ -7435,6 +7439,7 @@ async function resolveDeepLink(recordId: string, options?: {
   highlightCommentId?: string | null
   markReadCommentId?: string | null
   targetFieldId?: string | null
+  isCurrentOpen?: () => boolean
   isCurrentEvidence?: () => boolean
   isCurrentRefresh?: () => boolean
 }) {
@@ -7444,8 +7449,8 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
-  if (isCurrentEvidence?.() === false) return
+  const { isCurrentOpen, isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
+  if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false) return
   const selectOpts = { ...recordOptions, open: true }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
@@ -7460,7 +7465,7 @@ async function resolveDeepLink(recordId: string, options?: {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
+    if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentRefresh && deepLinkedRecord.value?.id === recordId && deepLinkedRecord.value.version > ctx.record.version) return
@@ -7496,7 +7501,7 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch {
-    if (isCurrentRefresh?.() === false) return
+    if (isCurrentOpen?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
