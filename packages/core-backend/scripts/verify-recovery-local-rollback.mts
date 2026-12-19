@@ -9,6 +9,8 @@ import { join } from 'node:path'
 import type { Pool } from 'pg'
 
 const require = createRequire(import.meta.url)
+const { ROLLBACK_OFF_RESPONSES, ROLLBACK_REQUIRED_ARCHIVE_TABLES, ROLLBACK_SCOPED_TABLES } =
+  require('./verify-recovery-local-rollback-contract.ts') as typeof import('./verify-recovery-local-rollback-contract')
 
 export interface ManualRollbackInput {
   readonly databaseName: string
@@ -28,14 +30,13 @@ async function snapshot(pool: Pool, sheetId: string) {
        AND left(tablename, length('meta_recovery_'))='meta_recovery_' ORDER BY tablename`,
   )
   const names = tables.rows.map(row => row.tablename)
-  for (const required of ['meta_recovery_archives', 'meta_recovery_archive_jobs',
-    'meta_recovery_archive_job_chunks', 'meta_recovery_archive_nonce_reservations']) {
+  for (const required of ROLLBACK_REQUIRED_ARCHIVE_TABLES) {
     assert.ok(names.includes(required), 'RECOVERY_LOCAL_ROLLBACK_TABLE_MISSING')
   }
   const result: Array<{ table: string; count: number; digest: string }> = []
-  for (const table of [...names, 'meta_records', 'meta_record_revisions', 'multitable_attachments']) {
+  for (const table of [...names, ...ROLLBACK_SCOPED_TABLES]) {
     assert.match(table, /^(?:meta|multitable)_[a-z0-9_]+$/)
-    const scoped = table === 'meta_records' || table === 'meta_record_revisions' || table === 'multitable_attachments'
+    const scoped = ROLLBACK_SCOPED_TABLES.includes(table)
     const rows = await pool.query(
       `SELECT to_jsonb(entry) AS value FROM public."${table}" entry
         ${scoped ? 'WHERE sheet_id=$1' : ''} ORDER BY to_jsonb(entry)::text`,
@@ -118,14 +119,7 @@ async function run(input: ManualRollbackInput): Promise<ManualRollbackResult> {
       catalog: { status: catalog.status, body: await catalog.json() },
       preview: { status: preview.status, body: await preview.json() },
     }
-    assert.deepEqual(responses, {
-      catalog: { status: 503, body: { ok: false, error: {
-        code: 'RECOVERY_ARCHIVE_CATALOG_DISABLED', message: 'Archive recovery is disabled.',
-      } } },
-      preview: { status: 503, body: { ok: false, error: {
-        code: 'RECOVERY_ARCHIVE_RUNTIME_UNAVAILABLE', message: 'Archive recovery runtime is unavailable.',
-      } } },
-    }, 'RECOVERY_LOCAL_ROLLBACK_HTTP_MISMATCH')
+    assert.deepEqual(responses, ROLLBACK_OFF_RESPONSES, 'RECOVERY_LOCAL_ROLLBACK_HTTP_MISMATCH')
     await server.stop('RECOVERY_LOCAL_ROLLBACK_COMPLETE')
     assert.equal(server.getAddress(), null, 'RECOVERY_LOCAL_ROLLBACK_LISTENER_RETAINED')
     const listening = await new Promise<boolean>((resolve, reject) => {
