@@ -5047,11 +5047,23 @@ export function adminUsersRouter(): Router {
         // does NOT auto-create an anchor for an unrecognized org id — that is the alternate
         // (auto-vivify) reading the PR body flags as NOT shipped; this one ships fail-closed
         // ("静默 fallback = 契约 bug").
-        // MO-A2b: an organization exists when the registry (MO-A2a) holds it and it is not closed.
-        const orgAnchor = await query<{ found: number }>(
-          `SELECT 1 AS found FROM orgs WHERE org_id = $1 AND status <> 'closed'`,
-          [cleanExplicitAttendanceOrgId],
-        )
+        // MO-A2b: an organization exists when the registry (MO-A2a) holds it and it is not closed. An image that runs
+        // before the MO-A2a migration has no registry (42P01): there it exists, as before, when it has a directory
+        // integration (round 6 A2B-3b).
+        const orgAnchorParams = [cleanExplicitAttendanceOrgId]
+        let orgAnchor: { rows: { found: number }[] }
+        try {
+          orgAnchor = await query<{ found: number }>(
+            `SELECT 1 AS found FROM orgs WHERE org_id = $1 AND status <> 'closed'`,
+            orgAnchorParams,
+          )
+        } catch (error) {
+          if ((error as { code?: unknown })?.code !== '42P01') throw error
+          orgAnchor = await query<{ found: number }>(
+            'SELECT 1 AS found FROM directory_integrations WHERE org_id = $1 LIMIT 1',
+            orgAnchorParams,
+          )
+        }
         if (orgAnchor.rows.length === 0) {
           return jsonError(res, 404, 'ATTENDANCE_ORG_NOT_FOUND', 'attendanceOrgId does not match a known org')
         }

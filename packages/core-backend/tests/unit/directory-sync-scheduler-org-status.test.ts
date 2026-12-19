@@ -86,6 +86,38 @@ describe('MO-A2b directory sync scheduler and organization status', () => {
     expect(scheduler.unschedule).toHaveBeenCalledWith('directory-sync:dir-1')
   })
 
+  it('another replica suspends the organization: this replica\'s job reads the status when it fires, skips and drops itself (review round 6)', async () => {
+    // Two replicas hold the same job. Replica B ran the suspension and refreshed its own schedule; replica A did not.
+    const replicaA = createSchedulerMock()
+    pgMocks.query.mockResolvedValueOnce({ rows: [row('dir-1', { org_inactive: false })] })
+    await startDirectorySyncScheduler({ scheduler: replicaA as never })
+    const fire = replicaA.schedule.mock.calls[0][2] as () => Promise<void>
+    replicaA.getJob.mockReturnValue({ id: 'directory-sync:dir-1', options: { timezone: 'UTC' } })
+    // Control: while the organization is active, a firing job syncs.
+    pgMocks.query.mockResolvedValueOnce({ rows: [row('dir-1', { org_inactive: false })] })
+    directoryMocks.syncDirectoryIntegration.mockResolvedValueOnce(undefined)
+    await fire()
+    expect(directoryMocks.syncDirectoryIntegration).toHaveBeenCalledTimes(1)
+    // The suspension committed on replica B: replica A's job fires, reads the row, and does not sync.
+    pgMocks.query.mockResolvedValueOnce({ rows: [row('dir-1', { org_inactive: true })] })
+    await fire()
+    expect(directoryMocks.syncDirectoryIntegration).toHaveBeenCalledTimes(1)
+    expect(replicaA.unschedule).toHaveBeenCalledWith('directory-sync:dir-1')
+    expect(pgMocks.query.mock.calls.at(-1)![0]).toMatch(/AS org_inactive/)
+  })
+
+  it('a failed read at fire time keeps today\'s behavior: the sync runs under the id', async () => {
+    const scheduler = createSchedulerMock()
+    pgMocks.query.mockResolvedValueOnce({ rows: [row('dir-1', { org_inactive: false })] })
+    await startDirectorySyncScheduler({ scheduler: scheduler as never })
+    const fire = scheduler.schedule.mock.calls[0][2] as () => Promise<void>
+    pgMocks.query.mockRejectedValueOnce(new Error('connection reset'))
+    directoryMocks.syncDirectoryIntegration.mockResolvedValueOnce(undefined)
+    await fire()
+    expect(directoryMocks.syncDirectoryIntegration).toHaveBeenCalledWith('dir-1', 'system:directory-sync-scheduler', 'scheduler')
+    expect(scheduler.unschedule).not.toHaveBeenCalled()
+  })
+
   it('falls back to today\'s statement where the registry is not installed', async () => {
     const scheduler = createSchedulerMock()
     pgMocks.query

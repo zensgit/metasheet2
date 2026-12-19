@@ -253,6 +253,11 @@ export default defineConfig({
       'tests/integration/org-registry.db.test.ts',
       // MO-A2b organization lifecycle: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-lifecycle.db.test.ts',
+      // MO-A2b review round 6: directory administration by acting organization and compatibility responses (real
+      // database), and the fallback acceptance (its own scratch database, latched); approval-db lane of plugin-tests.yml.
+      'tests/integration/directory-acting-org.db.test.ts',
+      'tests/integration/directory-compat-responses.db.test.ts',
+      'tests/integration/multi-org-latch-fallback.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
