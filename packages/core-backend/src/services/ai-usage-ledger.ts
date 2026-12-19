@@ -32,8 +32,8 @@
  *  - Stale-reservation safety: a crash between reserve and settle leaves an
  *    `in_flight` row counted against quota. The next reserve (any subject —
  *    the '__instance__' lock is always held first, so the global sweep is
- *    race-free) settles reservations older than the caller's staleAfterMs
- *    (requestTimeoutMs + 60s grace) to zero-usage status='abandoned'.
+ *    race-free) settles stale reservations to zero-usage status='abandoned'.
+ *    Long local calls retain their own grace window even during a short call's sweep.
  *  - Never persists prompt or completion text; `error` is redacted pre-insert.
  */
 
@@ -69,6 +69,11 @@ export type AiUsageLedgerStatus =
 
 /** Grace added on top of requestTimeoutMs before an in_flight reservation is sweepable. */
 export const AI_USAGE_RESERVATION_GRACE_MS = 60_000
+export const AI_LOCAL_CHAT_TIMEOUT_MS = 240_000
+const longReservationMs = AI_LOCAL_CHAT_TIMEOUT_MS + AI_USAGE_RESERVATION_GRACE_MS
+// The existing text id lets all workers identify an in-flight long call
+// without persisting the prompt or changing the ledger schema.
+const longReservationPrefix = 'aiu_long_'
 
 export interface AiUsageLedgerEntry {
   /** Caller-fixed id (reservation rows need it for the later settle); defaults to a fresh `aiu_` uuid. */
@@ -299,8 +304,9 @@ export async function reserveAiUsage(
           SET status = 'abandoned', prompt_tokens = 0, completion_tokens = 0,
               estimated_cost_usd = 0, error = 'reservation abandoned: not settled within the stale grace window'
         WHERE status = 'in_flight'
-          AND occurred_at < now() - ($1::bigint * interval '1 millisecond')`,
-      [Math.max(0, Math.round(input.staleAfterMs))],
+          AND occurred_at < now() - ($1::bigint * interval '1 millisecond')
+          AND (NOT starts_with(id, $2) OR occurred_at < now() - ($3::bigint * interval '1 millisecond'))`,
+      [Math.max(0, Math.round(input.staleAfterMs)), longReservationPrefix, longReservationMs],
     )
 
     // No-overshoot: count THIS reservation's own conservative estimate at admission so a single
@@ -330,7 +336,11 @@ export async function reserveAiUsage(
       return { reserved: false, reason: decision.reason }
     }
 
-    const reservationId = `aiu_${randomUUID()}`
+    // Enterprise chat can use a shorter custom timeout than the local bridge.
+    // Protect any call that could still be running during a short worker's sweep.
+    const timeout = input.staleAfterMs - AI_USAGE_RESERVATION_GRACE_MS
+    const prefix = timeout > AI_USAGE_RESERVATION_GRACE_MS ? longReservationPrefix : 'aiu_'
+    const reservationId = prefix + randomUUID()
     await insertAiUsageLedgerEntry(query, {
       id: reservationId,
       subjectKey: input.subjectKey,

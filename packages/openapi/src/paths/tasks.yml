@@ -70,8 +70,13 @@ paths:
                 anyOf:
                   - { $ref: '#/components/schemas/ErrorResponse' }
                   - { $ref: '#/components/schemas/ElearningError' }
+        '409':
+          description: The create key belongs to a different payload or a deleted task
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '422':
-          description: Unprocessable entity
+          description: Unprocessable entity, including an invalid createKey or a createKey combined with source/dispatchKey
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
@@ -345,6 +350,48 @@ paths:
               schema: { $ref: '#/components/schemas/TaskError' }
         '422':
           description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/events:
+    get:
+      summary: List task activity
+      operationId: listTaskEvents
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
+      responses:
+        '200':
+          description: A cursor-paginated page of task activity with no payload or entity identifiers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskActivityPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Missing, deleted, cross-org or invisible task
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: INVALID_LIMIT or INVALID_CURSOR for malformed or repeated values, INVALID_OFFSET for offset alone, INVALID_CURSOR for cursor with offset; checked after task visibility
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }

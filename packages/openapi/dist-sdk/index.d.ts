@@ -20787,6 +20787,23 @@ export interface paths {
         patch: operations["updateTask"];
         trace?: never;
     };
+    "/api/tasks/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List task activity */
+        get: operations["listTaskEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/complete": {
         parameters: {
             query?: never;
@@ -28244,6 +28261,17 @@ export interface components {
                 baseId: string | null;
             };
         };
+        TaskActivityEvent: {
+            /** @enum {string} */
+            eventType: "created" | "title_changed" | "description_changed" | "due_changed" | "start_changed" | "remind_changed" | "assignee_added" | "assignee_removed" | "follower_added" | "follower_removed" | "completion_mode_changed" | "self_completed" | "self_reopened" | "completed" | "completed_by_any" | "reopened" | "deleted" | "left" | "parent_set" | "parent_cleared" | "commented" | "attachment_added" | "attachment_removed" | "field_value_changed" | "list_added" | "list_removed" | "group_changed" | "milestone_set" | "milestone_cleared" | "dependency_added" | "dependency_removed" | "recurrence_set" | "recurrence_cleared" | "recurrence_spawned";
+            /** Format: date-time */
+            occurredAt: string;
+            actorName: string | null;
+        };
+        TaskActivityPage: {
+            items: components["schemas"]["TaskActivityEvent"][];
+            nextCursor: string | null;
+        };
         TaskCreate: {
             title: string;
             assignees?: string[];
@@ -28264,6 +28292,8 @@ export interface components {
                 baseId?: string | null;
             };
             dispatchKey?: string;
+            /** @description Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey. */
+            createKey?: string;
         };
         TaskCreated: {
             id: string;
@@ -37032,7 +37062,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description The create key belongs to a different payload or a deleted task */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity, including an invalid createKey or a createKey combined with source/dispatchKey */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -37417,6 +37456,68 @@ export interface operations {
                 };
             };
             /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskEvents: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A cursor-paginated page of task activity with no payload or entity identifiers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskActivityPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Missing, deleted, cross-org or invisible task */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description INVALID_LIMIT or INVALID_CURSOR for malformed or repeated values, INVALID_OFFSET for offset alone, INVALID_CURSOR for cursor with offset; checked after task visibility */
             422: {
                 headers: {
                     [name: string]: unknown;

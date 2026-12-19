@@ -255,9 +255,11 @@ export class AutomationLogService {
    * List executions across rules with optional filters (A2 read-only runs API).
    * `status` is the LEGACY stored value — the route resolves C1↔legacy (and the
    * "future-state → empty" case) before calling, so this stays a plain equality.
+   * `excludeSheetIds` (AOI-13): leave out the executions of these sheets; executions without a sheet stay in.
+   * Empty or absent adds nothing to the statement.
    */
   async listExecutions(
-    filters: { sheetId?: string; ruleId?: string; status?: string; limit?: number } = {},
+    filters: { sheetId?: string; ruleId?: string; status?: string; limit?: number; excludeSheetIds?: readonly string[] } = {},
   ): Promise<AutomationExecution[]> {
     const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200)
     let q = db.selectFrom('multitable_automation_executions').selectAll()
@@ -269,6 +271,11 @@ export class AutomationLogService {
     if (filters.sheetId) q = q.where('sheet_id', '=', filters.sheetId)
     if (filters.ruleId) q = q.where('rule_id', '=', filters.ruleId)
     if (filters.status) q = q.where('status', '=', filters.status)
+    const excluded = filters.excludeSheetIds ?? []
+    if (excluded.length > 0) {
+      // `NOT IN` alone would also drop the NULL-sheet rows (NULL NOT IN (...) is not true).
+      q = q.where((eb) => eb.or([eb('sheet_id', 'is', null), eb('sheet_id', 'not in', [...excluded])]))
+    }
     const rows = await q.orderBy('created_at', 'desc').limit(limit).execute()
     return rows.map(toExecution)
   }
