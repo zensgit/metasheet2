@@ -1,3 +1,4 @@
+import { types as pgTypes } from 'pg'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   RecoveryArchiveApplicationComposition,
@@ -64,12 +65,12 @@ describe('same-archive two-scenario qualification', () => {
 })
 
 // Mocked orchestration only: no listener, subprocess, database, filesystem provider or native claim.
-function fixture(mode: 'normal' | 'binding-writes' | 'chunk-writes' | 'invalid-claim'
+function fixture(mode: 'normal' | 'binding-writes' | 'binding-writes-bigint' | 'chunk-writes' | 'invalid-claim'
   | 'binding-allows' | 'chunk-allows' | 'aborted' | 'transaction' | 'waiting' = 'normal') {
   vi.clearAllMocks()
   const controller = new AbortController()
   const claimed: RecoveryArchiveRestoreJobWorkerClaim[] = []
-  let recordValue = 1
+  let recordValue = mode === 'binding-writes-bigint' ? 2n ** 53n : 1n
   let sequenceValue = '10'
   let firstApplied = false
   let expiryReads = 0
@@ -89,7 +90,11 @@ function fixture(mode: 'normal' | 'binding-writes' | 'chunk-writes' | 'invalid-c
     }
     if (sql.includes('SELECT chunk_index')) return { rows: firstChunks, rowCount: 2 }
     if (sql.includes('meta_record_chain_seq')) return { rows: [{ last_value: sequenceValue, is_called: true }], rowCount: 1 }
-    return { rows: [{ value: { stable: sql.includes('"meta_records"') ? recordValue : 1 } }], rowCount: 1 }
+    const recordJson = `{"stable": ${sql.includes('"meta_records"') ? recordValue : 1n}}`
+    const value = sql.includes('to_jsonb(entry)::text AS value')
+      ? recordJson
+      : pgTypes.getTypeParser(pgTypes.builtins.JSONB)(recordJson)
+    return { rows: [{ value }], rowCount: 1 }
   })
   const transaction = vi.fn()
   const probe = { currentTransactionDepth: () => mode === 'transaction' ? 1 : 0 }
@@ -111,7 +116,7 @@ function fixture(mode: 'normal' | 'binding-writes' | 'chunk-writes' | 'invalid-c
       return {}
     }
     if (mode === 'binding-allows') return {}
-    if (mode === 'binding-writes') recordValue++
+    if (mode === 'binding-writes' || mode === 'binding-writes-bigint') recordValue++
     throw new RecoveryArchiveRestoreJobError(mode === 'invalid-claim'
       ? 'RECOVERY_ARCHIVE_RESTORE_JOB_INVALID_INPUT' : 'RECOVERY_ARCHIVE_RESTORE_JOB_LEASE_LOST')
   })
@@ -159,6 +164,13 @@ describe('genuine stale-worker scenario orchestration', () => {
   ] as const)('refuses %s', async (mode, code) => {
     const f = fixture(mode)
     await expect(runGenuineStaleWorkerScenario(f.input)).rejects.toThrow(code)
+    expect(mocks.finalize).not.toHaveBeenCalled()
+  })
+  it('refuses a stale binding that changes a bigint by one above the safe integer limit', async () => {
+    const f = fixture('binding-writes-bigint')
+    await expect(runGenuineStaleWorkerScenario(f.input))
+      .rejects.toThrow('RECOVERY_LOCAL_STALE_WORKER_BINDING_CHANGED_STATE')
+    expect(mocks.execute).toHaveBeenCalledTimes(1)
     expect(mocks.finalize).not.toHaveBeenCalled()
   })
   it('honors parent cancellation before takeover', async () => {

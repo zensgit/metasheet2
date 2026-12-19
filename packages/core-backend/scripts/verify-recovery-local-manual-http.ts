@@ -41,6 +41,7 @@ export async function createAndCaptureManualFixture(input: {
   readonly recordId: string
   readonly recordIds: readonly string[]
   readonly attachmentBytes: Buffer
+  readonly attachmentMetadata: { readonly filename: string; readonly mimeType: string }
   readonly generationId: string
 }> {
   const actorId = randomUUID()
@@ -53,6 +54,7 @@ export async function createAndCaptureManualFixture(input: {
   const recordIds = Array.from({ length: 5001 }, (_, index) => `${input.prefix}_manual_record_${String(index).padStart(5, '0')}`)
   const recordId = recordIds[2500]
   const attachmentBytes = Buffer.from('synthetic-backup-attachment')
+  const attachmentMetadata = { filename: 'synthetic.bin', mimeType: 'application/octet-stream' }
   await input.runtime.query(
     `INSERT INTO public.users
       (id, email, name, password_hash, role, permissions, is_active, activation_status,
@@ -87,13 +89,14 @@ export async function createAndCaptureManualFixture(input: {
   const { LocalStorageProvider } = require('../src/services/StorageService.ts') as typeof import('../src/services/StorageService')
   const attachmentStore = new LocalStorageProvider(input.attachmentPath)
   const uploaded = await attachmentStore.uploadContentAddressed(attachmentBytes, {
-    filename: 'synthetic.bin', contentType: 'application/octet-stream',
+    filename: attachmentMetadata.filename, contentType: attachmentMetadata.mimeType,
   })
   await input.runtime.query(
     `INSERT INTO public.multitable_attachments
       (id, sheet_id, storage_file_id, filename, mime_type, size, storage_path, storage_provider)
-     VALUES ($1, $2, $3, 'synthetic.bin', 'application/octet-stream', $4, $5, 'local')`,
-    [attachmentId, sheetId, `${input.prefix}_manual_file`, attachmentBytes.length, uploaded.path],
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'local')`,
+    [attachmentId, sheetId, `${input.prefix}_manual_file`, attachmentMetadata.filename,
+      attachmentMetadata.mimeType, attachmentBytes.length, uploaded.path],
   )
   await input.runtime.query(
     `INSERT INTO public.meta_records (id, sheet_id, data, version, created_by, modified_by)
@@ -110,7 +113,7 @@ export async function createAndCaptureManualFixture(input: {
     runtime: input.runtime, archive: input.archive, identity: { sheetId, actorId }, keyId: input.keyId,
   })
   return { actorId, password, baseId, sheetId, fieldId, attachmentFieldId,
-    attachmentId, recordId, recordIds, attachmentBytes, generationId }
+    attachmentId, recordId, recordIds, attachmentBytes, attachmentMetadata, generationId }
 }
 
 export async function captureLocalManualArchive(input: {

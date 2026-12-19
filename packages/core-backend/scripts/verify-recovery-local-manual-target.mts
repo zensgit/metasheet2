@@ -31,7 +31,9 @@ function assertParentAttached(): void {
 
 function registerChild(child: ChildProcess): ChildProcess {
   ownedChildren.add(child)
-  child.once('exit', () => ownedChildren.delete(child))
+  child.once('exit', (code, signal) => {
+    if (code === 0 && signal === null) ownedChildren.delete(child)
+  })
   return child
 }
 
@@ -67,16 +69,23 @@ export interface ManualTargetInput {
   readonly attachmentFieldId: string
   readonly attachmentId: string
   readonly attachmentBytes: Uint8Array
+  readonly attachmentMetadata: {
+    readonly filename: string
+    readonly mimeType: string
+    readonly plaintextSha256: string
+    readonly sourceVersion: string
+  }
 }
 
-async function send(message: ({ kind: 'manual-target-done' } & ManualTargetResult) | { kind: 'manual-target-error'; code: string; frames: string[] }): Promise<void> {
+async function send(message: ({ kind: 'manual-target-done' } & ManualTargetResult)
+  | { kind: 'manual-target-error'; code: string; frames: string[]; cleanupPid?: number }): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     if (!process.send) return reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_IPC_MISSING'))
     process.send(message, undefined, undefined, (error) => error ? reject(error) : resolve())
   })
 }
 
-async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
+async function run(input: ManualTargetInput, confirmCleanup: () => void): Promise<ManualTargetResult> {
   assertParentAttached()
   assert.ok(input.scenario === 'process-crash' || input.scenario === 'stale-worker',
     'RECOVERY_LOCAL_BACKUP_MANUAL_SCENARIO_REFUSED')
@@ -102,6 +111,18 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
     return pool.query(text, values)
   }
   let service: ChildProcess | undefined
+  let port: number | undefined
+  let listenerCheckFailed = false
+  const checkListener = async (expected: 'locked' | 'listening' | 'stopped' | 'absent') => {
+    assert.ok(port !== undefined)
+    // A rejected check must stay failed even if the port becomes free during teardown.
+    listenerCheckFailed = true
+    if (expected === 'listening') await waitForListener(port)
+    else if (expected === 'stopped') await waitForNoListener(port)
+    else assert.equal(await canConnect(port), false, expected === 'locked'
+      ? 'RECOVERY_LOCAL_BACKUP_MANUAL_PRE_UNLOCK_LISTENER' : 'RECOVERY_LOCAL_BACKUP_MANUAL_LISTENER_RESIDUE')
+    listenerCheckFailed = false
+  }
   try {
     const identity = await query(`SELECT current_database() AS database_name,
       (SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid`)
@@ -122,12 +143,12 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
     const rollbackInput = { databaseName: input.databaseName, identity: input.identity,
       password: input.password, generationId: input.generationId }
     const offBefore = await probeFlagOff(rollbackInput, appConfig, targetRoot)
-    const port = await reserveLoopbackPort()
+    port = await reserveLoopbackPort()
     service = launch(recoveryConfig, appConfig, targetRoot, port)
     await waitForLocked(service)
-    assert.equal(await canConnect(port), false, 'RECOVERY_LOCAL_BACKUP_MANUAL_PRE_UNLOCK_LISTENER')
+    await checkListener('locked')
     await writePipeSecret(service, input.local.recoverySecret)
-    await waitForListener(port)
+    await checkListener('listening')
     const origin = `http://127.0.0.1:${port}`
     const login = await fetch(`${origin}/api/auth/login`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.any([parentCancellation.signal, AbortSignal.timeout(120_000)]),
@@ -148,7 +169,7 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
     if (input.scenario === 'stale-worker') {
       await stopLauncher(service, true)
       service = undefined
-      await waitForNoListener(port)
+      await checkListener('stopped')
       const planned = await readJob(query, jobId)
       assert.equal(planned.state, 'planned', 'RECOVERY_LOCAL_STALE_WORKER_SETUP_ALREADY_CLAIMED')
       assert.equal(planned.completed_count, '0')
@@ -187,8 +208,9 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
       const killed = new Promise<NodeJS.Signals | null>(resolve => service!.once('exit', (_code, signal) => resolve(signal)))
       assert.equal(service.kill('SIGKILL'), true)
       assert.equal(await killed, 'SIGKILL')
+      ownedChildren.delete(service) // Only this verified fault injection permits a signalled exit.
       service = undefined
-      await waitForNoListener(port)
+      await checkListener('stopped')
       const stopped = await readJob(query, jobId)
       assert.equal(stopped.completed_count, '5000')
       assert.equal(stopped.block_fence, first.block_fence)
@@ -199,9 +221,9 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
       await waitForJob(query, jobId, row => row.lease_expired === true)
       service = launch(recoveryConfig, appConfig, targetRoot, port)
       await waitForLocked(service)
-      assert.equal(await canConnect(port), false)
+      await checkListener('locked')
       await writePipeSecret(service, input.local.recoverySecret)
-      await waitForListener(port)
+      await checkListener('listening')
       const takenOver = await waitForJob(query, jobId, row => BigInt(row.worker_fence) > BigInt(stopped.worker_fence))
       assert.equal(takenOver.state, 'applying')
       assert.equal(typeof takenOver.worker_owner_id, 'string')
@@ -239,16 +261,16 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
     await assertRestoredRows(query, input)
     if (service) await stopLauncher(service, true)
     service = undefined
-    await waitForNoListener(port)
+    await checkListener('stopped')
     // The slow lease/takeover profile is immutable. C drains terminal derived effects only.
     const drainConfig = join(targetRoot, 'recovery-drain-config.json')
     await writeFile(drainConfig, `${JSON.stringify({ ...recoveryProfile, workerIntervalMs: 10 })}\n`,
       { flag: 'wx', mode: 0o600 })
     service = launch(drainConfig, appConfig, targetRoot, port)
     await waitForLocked(service)
-    assert.equal(await canConnect(port), false)
+    await checkListener('locked')
     await writePipeSecret(service, input.local.recoverySecret)
-    await waitForListener(port)
+    await checkListener('listening')
     await waitForDerivedEffects(query, jobId)
     assert.deepEqual(await readJob(query, jobId), done, 'RECOVERY_LOCAL_BACKUP_MANUAL_DRAIN_JOB_CHANGED')
     assert.deepEqual(await readChunks(query, jobId), chunks, 'RECOVERY_LOCAL_BACKUP_MANUAL_DRAIN_CHUNKS_CHANGED')
@@ -259,18 +281,10 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
       WHERE sheet_id=$1 AND operation_id=$2::uuid`, [input.identity.sheetId, done.terminal_operation_id])).rows,
     terminalOperation.rows)
     await assertRestoredRows(query, input)
-    const metadata = await query(
-      'SELECT storage_path FROM public.multitable_attachments WHERE id=$1 AND sheet_id=$2',
-      [input.attachmentId, input.identity.sheetId],
-    )
-    assert.equal(metadata.rows.length, 1)
-    const storagePath = (metadata.rows[0] as { storage_path?: unknown }).storage_path
-    assert.equal(typeof storagePath, 'string')
-    const recovered = await getAttachmentStorageService().readContentAddressed(storagePath as string)
-    assert.deepEqual(Buffer.from(recovered.bytes), Buffer.from(input.attachmentBytes))
+    await assertRestoredAttachment(query, input, path => getAttachmentStorageService().readContentAddressed(path))
     await stopLauncher(service, true)
     service = undefined
-    assert.equal(await canConnect(port), false, 'RECOVERY_LOCAL_BACKUP_MANUAL_LISTENER_RESIDUE')
+    await checkListener('absent')
     const offAfter = await probeFlagOff(rollbackInput, appConfig, targetRoot)
     assert.deepEqual(offAfter.responses, offBefore.responses, 'RECOVERY_LOCAL_ROLLBACK_HTTP_PARITY_FAILED')
     assert.equal(offAfter.tableCount, offBefore.tableCount)
@@ -284,8 +298,12 @@ async function run(input: ManualTargetInput): Promise<ManualTargetResult> {
       if (service) await stopLauncher(service, false)
     } finally {
       input.local.recoverySecret.fill(0)
-      await pool.end()
-      await poolManager.close()
+      try { await pool.end() }
+      finally { await poolManager.close() }
+    }
+    if (ownedChildren.size === 0 && !listenerCheckFailed && !parentCancellation.signal.aborted) {
+      if (port !== undefined) await checkListener('absent')
+      confirmCleanup()
     }
   }
 }
@@ -342,6 +360,39 @@ async function assertRestoredRows(query: RecoveryArchiveRestoreJobQuery, input: 
   assert.deepEqual(rows, input.recordIds.map(id => ({ id,
     data: { [input.fieldId]: 'captured', [input.attachmentFieldId]: id === input.recordId ? [input.attachmentId] : [] },
     version: id === input.recordId ? 4 : 3, restores: id === input.recordId ? 2 : 1 })))
+}
+async function assertRestoredAttachment(query: RecoveryArchiveRestoreJobQuery,
+  input: Pick<ManualTargetInput, 'identity' | 'generationId' | 'recordId' | 'attachmentFieldId'
+    | 'attachmentId' | 'attachmentBytes' | 'attachmentMetadata'>,
+  readContentAddressed: (path: string) => Promise<{ bytes: Uint8Array }>): Promise<void> {
+  // The applied stage identifies the adopted storage object for this captured attachment.
+  const { rows } = await query(`SELECT a.record_id, a.field_id, a.filename, a.mime_type, a.size::text AS size_bytes,
+      a.storage_provider, a.deleted_at, a.blob_purged_at, a.blob_purge_claimed_at, a.storage_file_id, a.storage_path,
+      s.object_id::text AS adopted_id, s.plaintext_sha256 AS stage_sha256,
+      s.source_version AS stage_source_version, s.size_bytes::text AS stage_size_bytes
+    FROM public.multitable_attachments a
+    JOIN public.meta_recovery_archive_attachment_stages s
+      ON s.attachment_id=a.id AND s.sheet_id=a.sheet_id
+    WHERE a.id=$1 AND a.sheet_id=$2 AND s.actor_id=$3::uuid AND s.generation_id=$4::uuid
+      AND s.record_id=$5 AND s.field_id=$6 AND s.state='applied'`,
+  [input.attachmentId, input.identity.sheetId, input.identity.actorId, input.generationId,
+    input.recordId, input.attachmentFieldId])
+  const expected = input.attachmentMetadata
+  const sizeBytes = String(input.attachmentBytes.byteLength)
+  const row = rows[0] as Record<string, unknown> | undefined
+  assert.ok(rows.length === 1 && row
+    && row.record_id === input.recordId && row.field_id === input.attachmentFieldId
+    && row.filename === expected.filename && row.mime_type === expected.mimeType && row.size_bytes === sizeBytes
+    && row.storage_provider === 'local' && row.deleted_at === null
+    && row.blob_purged_at === null && row.blob_purge_claimed_at === null
+    && row.stage_sha256 === expected.plaintextSha256 && row.stage_source_version === expected.sourceVersion
+    && row.stage_size_bytes === sizeBytes && typeof row.adopted_id === 'string' && row.adopted_id.length > 0
+    && row.storage_file_id === row.adopted_id
+    && row.storage_path === `${row.adopted_id}/sha256-${expected.plaintextSha256}`,
+  'RECOVERY_LOCAL_BACKUP_MANUAL_ATTACHMENT_METADATA_MISMATCH')
+  const recovered = await readContentAddressed(row.storage_path)
+  assert.ok(Buffer.from(recovered.bytes).equals(input.attachmentBytes),
+    'RECOVERY_LOCAL_BACKUP_MANUAL_ATTACHMENT_BYTES_MISMATCH')
 }
 async function waitForDerivedEffects(query: RecoveryArchiveRestoreJobQuery, jobId: string): Promise<void> {
   const deadline = Date.now() + 120_000
@@ -439,12 +490,17 @@ async function reserveLoopbackPort(): Promise<number> {
 
 async function canConnect(port: number): Promise<boolean> {
   assertParentAttached()
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const socket = connect({ host: '127.0.0.1', port })
-    const finish = (connected: boolean) => { socket.destroy(); resolve(connected) }
-    socket.setTimeout(500, () => finish(false))
+    const finish = (connected?: boolean) => {
+      socket.destroy()
+      if (connected === undefined) reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_LISTENER_UNCONFIRMED'))
+      else resolve(connected)
+    }
+    socket.setTimeout(500)
     socket.once('connect', () => finish(true))
-    socket.once('error', () => finish(false))
+    socket.once('error', (error: NodeJS.ErrnoException) => finish(error.code === 'ECONNREFUSED' ? false : undefined))
+    socket.once('timeout', () => finish())
   })
 }
 
@@ -537,9 +593,10 @@ if (process.connected === false) void onParentDisconnect()
 process.once('message', (input: ManualTargetInput) => {
   void (async () => {
     activeSecret = input.local.recoverySecret
+    let cleanupPid: number | undefined
     try {
       assertParentAttached()
-      const result = await run(input)
+      const result = await run(input, () => { cleanupPid = process.pid })
       assertParentAttached()
       await send({ kind: 'manual-target-done', ...result })
     } catch (error) {
@@ -550,7 +607,7 @@ process.once('message', (input: ManualTargetInput) => {
         ? [...(error.stack ?? '').matchAll(/\/(verify-recovery-local-manual-(?:http\.ts|target\.mts)):(\d+)/g)]
           .map((match) => `${match[1]}:${match[2]}`) : []
       if (!parentCancellation.signal.aborted && process.connected !== false) {
-        await send({ kind: 'manual-target-error', code, frames }).catch(() => {})
+        await send({ kind: 'manual-target-error', code, frames, cleanupPid }).catch(() => {})
       }
     } finally {
       activeSecret?.fill(0)

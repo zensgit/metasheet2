@@ -85,7 +85,7 @@ export type ArchiveProcessWorkerMessage =
       lifecycle: RecoveryArchiveWorkerLifecycle[]
       terminal: { state: string; completedCount: string }
     }
-  | { kind: 'error'; code: string }
+  | { kind: 'error'; code: string; cleanupPid?: number }
 
 /**
  * Values-free code for a refused derived attempt. A RECOVERY_* code is suffixed with the SQLSTATEs the
@@ -138,7 +138,7 @@ const objectStore: RecoveryArchiveObjectStoreProvider = {
   async deleteExpired() { throw new Error('archive_process_unexpected_object_delete') },
 }
 
-async function run(input: ArchiveProcessWorkerInput): Promise<void> {
+async function run(input: ArchiveProcessWorkerInput, confirmCleanup: () => void): Promise<void> {
   if (process.env.METASHEET_REAL_DB_TEST_STEP !== '1' || !process.env.DATABASE_URL) {
     throw new Error('archive_process_realdb_harness_missing')
   }
@@ -387,16 +387,18 @@ async function run(input: ArchiveProcessWorkerInput): Promise<void> {
     localSession?.lock()
     input.local?.recoverySecret.fill(0)
     await pool.end()
+    confirmCleanup()
   }
 }
 
 if (process.env.METASHEET_ARCHIVE_PROCESS_FIXTURE === '1' && process.send) {
   process.once('message', (input: ArchiveProcessWorkerInput) => {
-    void run(input).catch(async (error: unknown) => {
+    let cleanupPid: number | undefined
+    void run(input, () => { cleanupPid = process.pid }).catch(async (error: unknown) => {
       const code = typeof error === 'object' && error !== null && 'code' in error
         && typeof error.code === 'string' && /^RECOVERY_ARCHIVE_[A-Z_]+$/.test(error.code)
         ? error.code : 'archive_process_worker_failed'
-      await send({ kind: 'error', code })
+      await send({ kind: 'error', code, cleanupPid })
       process.exitCode = 1
     }).finally(() => {
       if (process.connected) process.disconnect()

@@ -30,7 +30,8 @@ async function snapshot(query: RecoveryArchiveRestoreJobQuery) {
   const state: Array<{ table: string; count: number; digest: string }> = []
   for (const table of names) {
     assert.match(table, /^[a-z_][a-z0-9_]*$/, 'RECOVERY_LOCAL_STALE_WORKER_SNAPSHOT_TABLE_REFUSED')
-    const rows = await query(`SELECT to_jsonb(entry) AS value FROM public."${table}" entry
+    // Keep PostgreSQL numeric precision when hashing the snapshot.
+    const rows = await query(`SELECT to_jsonb(entry)::text AS value FROM public."${table}" entry
       ORDER BY to_jsonb(entry)::text`)
     state.push({ table, count: rows.rows.length,
       digest: createHash('sha256').update(JSON.stringify(rows.rows)).digest('hex') })
