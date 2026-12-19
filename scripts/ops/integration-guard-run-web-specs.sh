@@ -230,6 +230,8 @@ pnpm --filter @metasheet/web exec vitest run \
   tests/qian-nlu-follow-up.spec.ts \
   tests/qian-purchase-boundaries.spec.ts \
   tests/qian-purchase-query-language.spec.ts \
+  tests/qian-batch-clarification.spec.ts \
+  tests/qian-weekly-scenarios.spec.ts \
   tests/stock-prep-board-assistant-answers.spec.ts \
   tests/stock-prep-board-assistant-interpret.spec.ts \
   tests/stock-prep-bom-review.spec.ts \
