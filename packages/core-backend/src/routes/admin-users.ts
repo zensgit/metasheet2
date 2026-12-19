@@ -521,6 +521,7 @@ type DelegatedScopeTemplateMemberGroupRow = {
 type AuditRangeBoundaryMode = 'start' | 'end'
 
 type CreateUserRequestBody = {
+  onboardingMode?: 'create' | 'invite'
   email?: string
   username?: string
   mobile?: string
@@ -631,7 +632,7 @@ const ADMIN_USER_PROFILE_SELECT = `
   employee_no AS "employeeNo",
   department,
   position,
-  hire_date AS "hireDate",
+  to_char(hire_date, 'YYYY-MM-DD') AS "hireDate",
   role,
   is_active,
   is_admin,
@@ -2176,7 +2177,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
         u.employee_no AS "employeeNo",
         u.department,
         u.position,
-        u.hire_date AS "hireDate",
+        to_char(u.hire_date, 'YYYY-MM-DD') AS "hireDate",
         u.role,
         u.is_active,
         u.is_admin,
@@ -2206,7 +2207,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
         u.employee_no AS "employeeNo",
         u.department,
         u.position,
-        u.hire_date AS "hireDate",
+        to_char(u.hire_date, 'YYYY-MM-DD') AS "hireDate",
         u.role,
         u.is_active,
         u.is_admin,
@@ -4880,6 +4881,19 @@ export function adminUsersRouter(): Router {
     }
   })
 
+  r.get('/api/admin/users/profile-options', authenticate, async (req: Request, res: Response) => {
+    if (!await ensurePlatformAdmin(req, res)) return
+    try {
+      const { rows } = await query(`SELECT
+        array_agg(DISTINCT department ORDER BY department) FILTER (WHERE trim(department) <> '') AS departments,
+        array_agg(DISTINCT position ORDER BY position) FILTER (WHERE trim(position) <> '') AS positions
+        FROM users WHERE deleted_at IS NULL`)
+      return jsonOk(res, { departments: rows[0]?.departments || [], positions: rows[0]?.positions || [] })
+    } catch (error) {
+      return sendAdminUsersServerFailure(req, res, 'USER_PROFILE_OPTIONS_FAILED', 'Failed to load profile options', error)
+    }
+  })
+
   r.post('/api/admin/users', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -4887,6 +4901,12 @@ export function adminUsersRouter(): Router {
     try {
       const body = (req.body || {}) as CreateUserRequestBody
       const cleanEmail = typeof body.email === 'string' ? sanitizeEmail(body.email) : ''
+      if (body.onboardingMode !== undefined && body.onboardingMode !== 'create' && body.onboardingMode !== 'invite') {
+        return jsonError(res, 400, 'INVALID_ONBOARDING_MODE', 'Invalid onboarding mode')
+      }
+      if (body.onboardingMode === 'invite' && !cleanEmail) {
+        return jsonError(res, 400, 'INVITE_EMAIL_REQUIRED', 'An invitation requires an email address')
+      }
       const cleanUsername = typeof body.username === 'string' ? sanitizeUsername(body.username) : null
       const cleanMobile = typeof body.mobile === 'string' ? sanitizeMobile(body.mobile) : null
       const cleanEmployeeNo = typeof body.employeeNo === 'string' ? sanitizeOptionalProfileText(body.employeeNo, 64) : null
@@ -5163,36 +5183,38 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 500, 'USER_CREATE_FAILED', 'User created but failed to load access snapshot')
       }
 
-      const inviteToken = cleanEmail
-        ? issueInviteToken({
-          userId,
-          email: cleanEmail,
-          presetId: preset?.id || null,
-        })
-        : null
-      if (cleanEmail && inviteToken) {
-        await recordInvite({
-          userId,
-          email: cleanEmail,
-          presetId: preset?.id || null,
-          productMode: preset?.productMode || 'platform',
-          roleId: roleId || preset?.roleId || null,
-          invitedBy: adminUserId,
-          inviteToken,
-        })
+      // Account creation has already committed. Explicit invites keep the login packet
+      // if signing or recording fails, without handing out an unusable link.
+      let issuedInvite: string | null = null
+      if (cleanEmail && body.onboardingMode !== 'create') {
+        try {
+          const inviteToken = issueInviteToken({ userId, email: cleanEmail, presetId: preset?.id || null })
+          const entry = await recordInvite({
+            userId,
+            email: cleanEmail,
+            presetId: preset?.id || null,
+            productMode: preset?.productMode || 'platform',
+            roleId: roleId || preset?.roleId || null,
+            invitedBy: adminUserId,
+            inviteToken,
+          })
+          if (entry || body.onboardingMode === undefined) issuedInvite = inviteToken
+        } catch (error) {
+          if (body.onboardingMode !== 'invite') throw error
+        }
       }
 
       return jsonOk(res, {
         ...snapshot,
         actorId: adminUserId,
         temporaryPassword: requestedPassword.length === 0 ? password : undefined,
-        inviteToken,
+        inviteToken: issuedInvite,
         onboarding: buildOnboardingPacket({
           email: cleanEmail || null,
           accountLabel,
           temporaryPassword: requestedPassword.length === 0 ? password : null,
           preset,
-          inviteToken,
+          inviteToken: issuedInvite,
         }),
         attendanceOnboarding,
       })

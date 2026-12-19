@@ -452,7 +452,7 @@ export function buildCreateUserAuthorization(input: {
   const admissionNamespaces = readAdmissionNamespaceList(input.admissionNamespaces)
   const directPermissionCodes = uniqueStrings(input.directPermissionCodes.filter((code) => code.trim().length > 0))
   const inheritedPermissionCodes = uniqueStrings(input.inheritedPermissionCodes.filter((code) => code.trim().length > 0))
-  const platformAdminAuthority = input.roleId === 'admin'
+  const platformAdminAuthority = input.roleId === 'admin' || input.createPayload.role === 'admin'
   const fingerprint = authorizationFingerprint({
     kind: 'create-user',
     targetName: input.targetName,
