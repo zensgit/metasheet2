@@ -1116,8 +1116,8 @@ describe('the real app assembly (index.ts) registers this route behind the globa
  */
 describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', () => {
   const SCOPE = new Set(['setupMiddleware', 'constructor'])
-  const FROZEN_SAFE_COUNT = 67
-  const FROZEN_SAFE_HASH = '020d537665c9f9b30581484c70cc4b3a728a95e9abea15616f090d905fa257db'
+  const FROZEN_SAFE_COUNT = 69
+  const FROZEN_SAFE_HASH = '39834f7f1d2ad8932ae02cd381a7ac699a38f297232ccd8df8ffda89b96e54b7'
   // Frozen census as a LITERAL (owner + gate P2): deriving it live from the
   // same source it partitions makes UNKNOWN-empty vacuous (a novel this-use is
   // auto-added to SAFE). With the literal, a novel this-use lands in UNKNOWN.
@@ -1189,7 +1189,9 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>IfStatement>Block>IfStatement>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#1",
       // MO-A2b: the multi-organization fence (constructor field and its stop-on-latch callback; the setupMiddleware mount).
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#0",
+      "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#1",
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>VoidExpression>CallExpression>PropertyAccessExpression>CallExpression>PropertyAccessExpression//.stop//#0",
+      "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>VoidExpression>CallExpression>PropertyAccessExpression>CallExpression>PropertyAccessExpression//.stop//#1",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.multiOrgFence//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.multiOrgFence//#0",
   ])

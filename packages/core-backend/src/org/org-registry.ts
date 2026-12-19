@@ -38,8 +38,14 @@ export const CLOSE_REGISTRY_CONFIRMATION = 'I understand that closing the organi
 /** Ids the API refuses because they name a route segment of /api/admin/orgs. */
 export const RESERVED_ORGANIZATION_IDS: readonly string[] = Object.freeze(['registry'])
 
-/** The strict shape of an id created through the API, as the database checks it (`orgs_api_shape`). */
-export const API_ORGANIZATION_ID = /^[!-~]{1,64}$/
+/**
+ * The shape of an id created through the API. The database holds API ids to printable ASCII (`orgs_api_shape`); the API
+ * is stricter, because every organization command addresses the id as one path segment (/api/admin/orgs/:orgId/...):
+ * a letter or digit first, then letters, digits and the unreserved marks `.`, `_`, `~`, `-` — no `/`, `?`, `#`, `%` or
+ * `\`, and never `.` or `..` (round 6 A2B-4: `..` and `a/b` were created and could then not be addressed).
+ */
+export const API_ORGANIZATION_ID = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$/
+const API_ORGANIZATION_ID_SENTENCE = 'The organization id must start with a letter or digit and use only letters, digits, ".", "_", "~" or "-", at most 64 characters'
 
 export class OrgRegistryError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -111,7 +117,7 @@ export interface CreateOrganizationInput {
  */
 export async function createOrganization(client: RegistryClient, input: CreateOrganizationInput): Promise<OrganizationRow> {
   if (!API_ORGANIZATION_ID.test(input.orgId) || RESERVED_ORGANIZATION_IDS.includes(input.orgId.toLowerCase())) {
-    throw new OrgRegistryError(400, 'ORG_ID_INVALID', 'The organization id must be printable ASCII, at most 64 characters')
+    throw new OrgRegistryError(400, 'ORG_ID_INVALID', API_ORGANIZATION_ID_SENTENCE)
   }
   try {
     const row = (await client.query(

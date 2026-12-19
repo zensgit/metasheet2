@@ -232,6 +232,10 @@ const grantDbFiles = [
   'tests/integration/org-registry.db.test.ts',
   // MO-A2b organization lifecycle (own scratch database, all migrations).
   'tests/integration/org-lifecycle.db.test.ts',
+  // MO-A2b review round 6: directory by acting organization, compatibility responses, fallback acceptance (own scratch).
+  'tests/integration/directory-acting-org.db.test.ts',
+  'tests/integration/directory-compat-responses.db.test.ts',
+  'tests/integration/multi-org-latch-fallback.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {

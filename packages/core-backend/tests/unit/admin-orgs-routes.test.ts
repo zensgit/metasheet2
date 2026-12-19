@@ -19,7 +19,7 @@ const rbacMocks = vi.hoisted(() => ({ isAdmin: vi.fn() }))
 vi.mock('../../src/rbac/service', async (importOriginal) => ({ ...(await importOriginal<object>()), isAdmin: rbacMocks.isAdmin }))
 
 import { adminOrgsRouter } from '../../src/routes/admin-orgs'
-import { CLOSE_REGISTRY_CONFIRMATION, CREATE_ORGANIZATION_CONFIRMATION } from '../../src/org/org-registry'
+import { API_ORGANIZATION_ID, CLOSE_REGISTRY_CONFIRMATION, CREATE_ORGANIZATION_CONFIRMATION } from '../../src/org/org-registry'
 
 type Stub = { statusCode: number; body: unknown; status(code: number): Stub; json(body: unknown): Stub; setHeader(): Stub; headersSent: boolean }
 type Layer = { route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: (req: Request, res: Response, next: (e?: unknown) => void) => unknown }> } }
@@ -122,12 +122,17 @@ describe('MO-A2b /api/admin/orgs', () => {
 
   it('refuses a reserved or malformed id without writing', async () => {
     fakeTransaction()
-    for (const orgId of ['registry', 'REGISTRY', 'has space', 'x'.repeat(65)]) {
+    // round 6 A2B-4: every id must be addressable as one path segment of /api/admin/orgs/:orgId/...
+    for (const orgId of ['registry', 'REGISTRY', 'has space', 'x'.repeat(65), '..', '.', '.hidden', 'a/b', 'a\\b', 'a?b', 'a#b', 'a%2Fb', '-lead', '_lead', 'é']) {
       const res = await call('post', '/', { user: PLATFORM_ADMIN, body: { ...validCreate, orgId, confirmOrgId: orgId } })
       expect(res.statusCode, orgId).toBe(400)
       expect(res.body).toMatchObject({ error: { code: 'ORG_ID_INVALID' } })
     }
     expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
+
+  it('accepts ids made of letters, digits and the unreserved marks, starting with a letter or digit', () => {
+    for (const orgId of ['acme', 'Acme-01', 'a.b', 'a_b', 'a~b', '0', 'x'.repeat(64)]) expect(API_ORGANIZATION_ID.test(orgId), orgId).toBe(true)
   })
 
   it('creates the organization with its profile row in one transaction, audits it, and adds no membership', async () => {

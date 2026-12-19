@@ -85,12 +85,15 @@ async function getScheduleRow(integrationId: string): Promise<DirectoryScheduleR
 // the immutable `row.id` in the closure — fixes that without changing reschedule-in-place
 // semantics (job stats/runCount survive a rename, matching every other cron-only edit).
 // Mirrors the existing `readIntegrationNameForAlert` fallback convention in directory-sync.ts.
-async function resolveScheduledIntegrationName(integrationId: string): Promise<string> {
+// MO-A2b (review round 6): the same fire-time read also carries the organization's status. Every replica holds its own
+// job, and the organization commands refresh only the schedules of the replica that ran them, so a job that fires on
+// another replica reads the row and skips — dropping its own job — once the integration's organization is suspended or
+// closed. A failed read keeps today's behavior (the id stands in for the name; the sync decides).
+async function readScheduledRow(integrationId: string): Promise<DirectoryScheduleRow | null> {
   try {
-    const currentRow = await getScheduleRow(integrationId)
-    return currentRow?.name || integrationId
+    return await getScheduleRow(integrationId)
   } catch {
-    return integrationId
+    return null
   }
 }
 
@@ -168,7 +171,13 @@ async function applySchedule(row: DirectoryScheduleRow | null, options: ApplySch
   // pre-§7.8 hardcoded literal every existing integration schedules under today.
   const timezone = resolveDirectoryScheduleTimezone(row.schedule_timezone)
   const scheduleHandler = async () => {
-    await runScheduledSync(row.id, await resolveScheduledIntegrationName(row.id))
+    const currentRow = await readScheduledRow(row.id)
+    if (currentRow?.org_inactive === true) {
+      logger.info(`Skipped scheduled directory sync for ${row.id}: its organization is not active`)
+      await applySchedule(currentRow)
+      return
+    }
+    await runScheduledSync(row.id, currentRow?.name || row.id)
   }
   try {
     // `SchedulerServiceImpl.reschedule()` only swaps the cron expression — it keeps the
@@ -178,7 +187,7 @@ async function applySchedule(row: DirectoryScheduleRow | null, options: ApplySch
     // process restarts. Detect that and fall through to unschedule+schedule (a fresh job,
     // fresh options) instead of reschedule-in-place; an unchanged timezone keeps the
     // existing reschedule-in-place path (job stats/runCount survive, matching every other
-    // cron-only edit — see the P3-2 comment on `resolveScheduledIntegrationName`).
+    // cron-only edit — see the P3-2 comment on `readScheduledRow`).
     const existingTimezone = resolveDirectoryScheduleTimezone(existingJob?.options?.timezone)
     if (existingJob && existingTimezone === timezone) {
       await scheduler.reschedule(jobName, cronExpression)
