@@ -432,6 +432,8 @@ import { adminRoleMembersRouter } from './routes/admin-role-members'
 import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
 import { adminDirectoryRouter } from './routes/admin-directory'
 import { adminOrgsRouter } from './routes/admin-orgs'
+import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence, multiOrgFenceMiddleware } from './org/multi-org-fence'
+import { isMultiOrgStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
 import { adminDirectoryRoutingPolicyRouter } from './routes/admin-directory-routing-policy'
@@ -548,6 +550,16 @@ export interface MetaSheetServerOptions {
   readonly createRecoveryArchiveComposition?: RecoveryArchiveApplicationCompositionFactory
   readonly startupSignal?: AbortSignal
   readonly manageProcessSignals?: boolean
+  /**
+   * MO-A2b: passed by code only (tests). Production entry points pass nothing: the latch is read from the database,
+   * strict mode needs the build seal, and a process that finds the latch down exits so its supervisor restarts it.
+   */
+  readonly multiOrg?: {
+    readonly readLatch?: () => Promise<MultiOrgLatch>
+    readonly buildCompleteOverride?: boolean
+    readonly pollMs?: number
+    readonly exitOnLatch?: (code: number) => void
+  }
 }
 
 // 按项目导出物料 Excel: lazily imports `xlsx` (same lazy-import discipline as routes/univer-meta.ts's
@@ -812,6 +824,8 @@ export class MetaSheetServer {
   private readonly recoveryArchiveApplication: RecoveryArchiveApplication
   private readonly startupSignal?: AbortSignal
   private readonly manageProcessSignals: boolean
+  /** MO-A2b / X.8 E1: what this process knows about the multi-organization latch (src/org/multi-org-fence.ts). */
+  private readonly multiOrgFence: MultiOrgFence
 
   // IoC Container
   private injector: Injector
@@ -843,6 +857,19 @@ export class MetaSheetServer {
     )
     this.startupSignal = options.startupSignal
     this.manageProcessSignals = options.manageProcessSignals !== false
+    const multiOrg = options.multiOrg ?? {}
+    const exitOnLatch = multiOrg.exitOnLatch ?? ((code: number) => process.exit(code))
+    this.multiOrgFence = new MultiOrgFence({
+      readLatch: multiOrg.readLatch ?? (() => readMultiOrgLatch((sql, params) => poolManager.get().query(sql, params))),
+      strict: () => isMultiOrgStrict(process.env, { buildCompleteOverride: multiOrg.buildCompleteOverride }),
+      pollMs: multiOrg.pollMs,
+      // Found the latch down while running: every further business request is already answered 503; stop like a
+      // SIGTERM (realtime, schedulers and workers drain) and exit, so the supervisor restarts this process fenced.
+      onFenced: (latch) => {
+        this.logger.error(`MULTI_ORG_LATCHED: the multi-organization latch is ${latch} and this process is not in strict mode; stopping`)
+        void this.stop('MULTI_ORG_LATCHED').then(() => exitOnLatch(MULTI_ORG_LATCHED_EXIT_CODE), () => exitOnLatch(1))
+      },
+    })
 
     // 创建核心API
     const coreAPI = this.createCoreAPI()
@@ -2029,6 +2056,10 @@ export class MetaSheetServer {
     // SERVER_STOPPING and its connection is closed; requests admitted before go on. After CORS, so a
     // cross-origin page can read the answer.
     this.app.use((request, response, next) => this.clientConnectionShutdown.fence(request, response, next))
+
+    // MO-A2b / X.8 E1: once the multi-organization latch is down and this process is not in strict mode, every business
+    // API path is answered 503 MULTI_ORG_LATCHED (health, session and platform-organization endpoints excepted).
+    this.app.use(multiOrgFenceMiddleware(this.multiOrgFence))
 
     // API responses should always opt out of MIME sniffing, including early 4xx replies.
     this.app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
@@ -4196,6 +4227,7 @@ export class MetaSheetServer {
   }
 
   private async stopOnce(signal: string): Promise<void> {
+    this.multiOrgFence.stop()
     // Latch/abort synchronously, then await below before DB teardown. PluginLoader
     // unloadAll does not await its hooks and is not an adequate draining barrier.
     // The realtime record documents stop in the first stretch, next to the other drains and not
@@ -4601,6 +4633,27 @@ export class MetaSheetServer {
         this.logger.warn(`Failed to load config from IoC container, using default/env port: ${this.port}`, e as Error)
       }
     }
+
+    // MO-A2b / X.8 E1: read the multi-organization latch before anything that takes work starts. A process that is
+    // not in strict mode and finds it down serves only health, session and platform-organization endpoints: no
+    // realtime server, no plugin and no background consumer below is started (closed list:
+    // tests/unit/multi-org-fence-consumers.guard.test.ts).
+    if (await this.multiOrgFence.check()) {
+      this.logger.error(`MULTI_ORG_LATCHED: the multi-organization latch is ${this.multiOrgFence.latchState()} and this process is not in strict mode; business endpoints answer 503 and no consumer is started`)
+      // The BPMN runtime is the one consumer that starts outside this method: routes/workflow.ts initializes its engine
+      // when the module loads (ENABLE_BPMN_RUNTIME; its timer poller needs ENABLE_BPMN_TIMER_POLLER). Stop it here; a
+      // stopped engine starts no poller and resumes no instance even if its initialization is still in flight.
+      await shutdownWorkflowEngine()
+      this.installGlobalErrorHandler()
+      await this.listenHttp()
+      if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+        process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
+        process.on('SIGINT', () => this.stopForSignal('SIGINT'))
+      }
+      return
+    }
+    // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.
+    this.multiOrgFence.start()
 
     // 初始化可观测性（可选）
     const observabilityConfig = loadObservabilityConfig()
@@ -5794,6 +5847,41 @@ export class MetaSheetServer {
 
     this.installGlobalErrorHandler()
 
+    await this.listenHttp()
+
+    try {
+      this.assertStartupNotCancelled()
+      // The injected worker is deliberately activated only after the HTTP listener is live.
+      this.recoveryArchiveApplication.startWorker()
+    } catch (error) {
+      await this.stop('RECOVERY_ARCHIVE_RESTORE_WORKER_BOOT_FAILED')
+      throw error
+    }
+
+    // Background tasks (after server starts listening)
+    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      this.stopOperationAuditRetention = startOperationAuditRetention({ logger: this.logger })
+      this.stopAuditPartitionEnsure = startAuditLogPartitionEnsure({ logger: this.logger })
+      this.stopMultitableAttachmentCleanup = startMultitableAttachmentCleanup({ logger: this.logger })
+      this.stopMetaRevisionRetention = startMetaRevisionRetention({ logger: this.logger })
+      this.stopFilesOrphanBlobRetention = startFilesOrphanBlobRetention({ logger: this.logger })
+      this.stopMultitableAttachmentBlobPurge = startMultitableAttachmentBlobPurge({ logger: this.logger })
+      this.stopNotificationRetention = startNotificationRetention({ logger: this.logger })
+    }
+
+    // Register signal handlers only for real runtime, not test runners.
+    if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
+      process.on('SIGINT', () => this.stopForSignal('SIGINT'))
+    }
+
+    if (startElearningMediaWorkers && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      this.stopElearningMediaWorkers = startElearningMediaWorkers()
+    }
+  }
+
+  /** Binds the HTTP server (the normal start and the fenced start share it). */
+  private async listenHttp(): Promise<void> {
     this.assertStartupNotCancelled()
     this.logger.info('Starting HTTP server listen phase...')
     await new Promise<void>((resolve, reject) => {
@@ -5835,36 +5923,6 @@ export class MetaSheetServer {
         this.httpServer.listen(this.port, onListening)
       }
     })
-
-    try {
-      this.assertStartupNotCancelled()
-      // The injected worker is deliberately activated only after the HTTP listener is live.
-      this.recoveryArchiveApplication.startWorker()
-    } catch (error) {
-      await this.stop('RECOVERY_ARCHIVE_RESTORE_WORKER_BOOT_FAILED')
-      throw error
-    }
-
-    // Background tasks (after server starts listening)
-    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-      this.stopOperationAuditRetention = startOperationAuditRetention({ logger: this.logger })
-      this.stopAuditPartitionEnsure = startAuditLogPartitionEnsure({ logger: this.logger })
-      this.stopMultitableAttachmentCleanup = startMultitableAttachmentCleanup({ logger: this.logger })
-      this.stopMetaRevisionRetention = startMetaRevisionRetention({ logger: this.logger })
-      this.stopFilesOrphanBlobRetention = startFilesOrphanBlobRetention({ logger: this.logger })
-      this.stopMultitableAttachmentBlobPurge = startMultitableAttachmentBlobPurge({ logger: this.logger })
-      this.stopNotificationRetention = startNotificationRetention({ logger: this.logger })
-    }
-
-    // Register signal handlers only for real runtime, not test runners.
-    if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-      process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
-      process.on('SIGINT', () => this.stopForSignal('SIGINT'))
-    }
-
-    if (startElearningMediaWorkers && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-      this.stopElearningMediaWorkers = startElearningMediaWorkers()
-    }
   }
 
   private assertStartupNotCancelled(): void {

@@ -227,6 +227,8 @@ export class BPMNWorkflowEngine extends EventEmitter {
   // Tracks the currently in-flight `startTimerProcessor` tick (or a resolved promise when
   // none is running/the poller is env-gated off) so `shutdown()` can drain it before returning.
   private timerProcessorTick: Promise<void> = Promise.resolve()
+  /** Set by shutdown(): an initialize() still in flight then starts no poller and resumes no instance (MO-A2b fence). */
+  private stopped = false
   private httpTaskEgressPolicy: EgressPolicy
   private httpTaskResolveAddresses: EgressAddressResolver
   private httpTaskTransport: PinnedEgressTransport
@@ -1570,6 +1572,7 @@ export class BPMNWorkflowEngine extends EventEmitter {
   }
 
   private startTimerProcessor(): void {
+    if (this.stopped) return
     // Env-gate (owner ruling 2026-08-05, Plan B — refs #4770/#4779): this poller is a
     // dormant-subsystem side-effect channel (unconditional per-minute `bpmn_timer_jobs`
     // query against the shared `db` pool) and stays OFF unless explicitly enabled. See
@@ -1786,6 +1789,7 @@ export class BPMNWorkflowEngine extends EventEmitter {
    * Resume active instances on startup
    */
   private async resumeActiveInstances(): Promise<void> {
+    if (this.stopped) return
     try {
       const activeInstances = await db
         .selectFrom('bpmn_process_instances')
@@ -2055,6 +2059,7 @@ export class BPMNWorkflowEngine extends EventEmitter {
    */
   async shutdown(): Promise<void> {
     this.logger.info('Shutting down BPMN Workflow Engine')
+    this.stopped = true
 
     // Stop all timer jobs — including the minute poller registered by
     // `startTimerProcessor` under `TIMER_PROCESSOR_JOB_KEY` (only present when the poller

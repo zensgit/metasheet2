@@ -12,7 +12,9 @@
  *   organizations exist), a process that is not strict must not serve business data, take realtime work or consume
  *   jobs: it would read and write without an organization predicate. Turning the environment switch off can stop the
  *   service; it can never reopen global reads (B.1 "闩"). The latch is read fail-closed: a database where the
- *   registry exists but the latch row is missing, or a read that fails, counts as latched.
+ *   registry exists but the latch row (or the switch table) is missing counts as latched. A read that cannot reach the
+ *   database at all is `unreachable`: such a process can read and write nothing, and its next successful read decides
+ *   (multi-org-fence.ts re-reads every few seconds).
  *
  * Tests reach strict mode only through `buildCompleteOverride`, which code passes to a router or server factory;
  * production entry points never pass it, and tests/unit/multi-org-mode.guard.test.ts pins that no other production
@@ -38,9 +40,10 @@ export function isMultiOrgStrict(env: NodeJS.ProcessEnv = process.env, options: 
  * - `not_installed`: the registry does not exist yet (an image that runs before the MO-A2a migration); nothing can be
  *   latched there.
  * - `absent` / `latched`: the row's mode.
- * - `unknown`: the registry exists but the row is missing, or the read failed. Treated as latched (fail closed).
+ * - `unknown`: the registry exists but the row or the switch table is missing. Treated as latched (fail closed).
+ * - `unreachable`: the read failed (no database). Not fenced by itself; the next successful read decides.
  */
-export type MultiOrgLatch = 'not_installed' | 'absent' | 'latched' | 'unknown'
+export type MultiOrgLatch = 'not_installed' | 'absent' | 'latched' | 'unknown' | 'unreachable'
 
 export type LatchQuery = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>
 
@@ -56,7 +59,7 @@ export async function readMultiOrgLatch(query: LatchQuery): Promise<MultiOrgLatc
     if (row?.mode === 'latched') return 'latched'
     return 'unknown'
   } catch {
-    return 'unknown'
+    return 'unreachable'
   }
 }
 
