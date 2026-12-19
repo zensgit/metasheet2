@@ -7,7 +7,8 @@
  *
  * - AT STARTUP the server reads the latch before it starts anything that consumes work. A fenced process answers 503
  *   `MULTI_ORG_LATCHED` on every business endpoint (session and platform-administration endpoints excepted, so an
- *   operator can still sign in, read the readiness report and run the organization commands) and starts no realtime
+ *   operator can still sign in, read the readiness report and run the organization commands; the middleware is
+ *   src/routes/multi-org-fence-middleware.ts) and starts no realtime
  *   server, no plugin and no background consumer at all (src/index.ts, `startOnce`; the closed list of consumers is
  *   pinned by tests/unit/multi-org-fence-consumers.guard.test.ts).
  * - WHILE RUNNING the process re-reads the latch every few seconds. When it finds the latch down (and it is not
@@ -21,20 +22,8 @@
  * database at startup starts unfenced (it can read and write nothing) and re-reads from the start; its first successful
  * read decides, and finding the latch down stops it as above.
  */
-import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { isFencedByLatch, type MultiOrgLatch } from './multi-org-mode'
 
-/** Paths a fenced process still serves: health, session endpoints, and the platform commands that recover the service. */
-export const MULTI_ORG_FENCE_EXEMPT_PREFIXES: readonly string[] = Object.freeze([
-  '/health',
-  '/api/health',
-  '/api/auth',
-  '/api/admin/orgs',
-  '/api/admin/directory/sources',
-])
-
-export const MULTI_ORG_LATCHED_CODE = 'MULTI_ORG_LATCHED'
-export const MULTI_ORG_LATCHED_MESSAGE = 'Multi-organization data is latched and this server is not in strict mode'
 /** The exit code of a process that stopped because it found the latch down; its supervisor restarts it fenced. */
 export const MULTI_ORG_LATCHED_EXIT_CODE = 75
 
@@ -100,20 +89,5 @@ export class MultiOrgFence {
 
   latchState(): MultiOrgLatch {
     return this.latch
-  }
-}
-
-function exempt(path: string): boolean {
-  const lower = path.toLowerCase()
-  return MULTI_ORG_FENCE_EXEMPT_PREFIXES.some(prefix => lower === prefix || lower.startsWith(`${prefix}/`))
-}
-
-/** Answers 503 MULTI_ORG_LATCHED for every API path but the exempt ones while the process is fenced. */
-export function multiOrgFenceMiddleware(fence: MultiOrgFence): RequestHandler {
-  return (req: Request, res: Response, next: NextFunction) => {
-    if (!fence.isFenced() || exempt(req.path)) return next()
-    if (!req.path.toLowerCase().startsWith('/api/') && req.path.toLowerCase() !== '/api') return next()
-    res.setHeader('Cache-Control', 'no-store')
-    res.status(503).json({ ok: false, error: { code: MULTI_ORG_LATCHED_CODE, message: MULTI_ORG_LATCHED_MESSAGE } })
   }
 }

@@ -24,7 +24,8 @@ const logger = new Logger('AdminDirectoryRoutingPolicyRoutes')
 // MO-A2b: compatibility mode keeps `default` (the request is not read); strict mode takes the verified session
 // organization only, and answers 403 SESSION_ORG_REQUIRED without one (src/org/directory-acting-org.ts).
 function resolveOrgId(req: Request, res: Response, options: MultiOrgModeOptions): string | null {
-  return requireDirectoryActingOrg(req, res, options)?.orgId ?? null
+  const acting = requireDirectoryActingOrg(req, res, options)
+  return acting ? acting.orgId : null
 }
 
 /** Mirrors the `orp_purpose_chk` CHECK — the §6 closed purpose set. */

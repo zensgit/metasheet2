@@ -64,7 +64,8 @@ const logger = new Logger('AdminDirectoryLocalRoutes')
 // MO-A2b: compatibility mode keeps `default` (the request is not read); strict mode takes the verified session
 // organization only, and answers 403 SESSION_ORG_REQUIRED without one (src/org/directory-acting-org.ts).
 function resolveLocalDirectoryOrgId(req: Request, res: Response, options: MultiOrgModeOptions): string | null {
-  return requireDirectoryActingOrg(req, res, options)?.orgId ?? null
+  const acting = requireDirectoryActingOrg(req, res, options)
+  return acting ? acting.orgId : null
 }
 
 function readErrorMessage(error: unknown, fallback: string): string {

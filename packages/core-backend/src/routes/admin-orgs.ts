@@ -61,7 +61,11 @@ function answering(scope: string, handler: Handler): RequestHandler {
     } catch (error) {
       if (res.headersSent) return
       if (error instanceof OrgRegistryError) {
-        jsonError(res, error.status, error.code, error.message)
+        // Literal statuses only: a refusal's fixed sentence is a 4xx; anything else is one fixed 503 sentence.
+        if (error.status === 400) jsonError(res, 400, error.code, error.message)
+        else if (error.status === 404) jsonError(res, 404, error.code, error.message)
+        else if (error.status === 409) jsonError(res, 409, error.code, error.message)
+        else jsonError(res, 503, 'ORG_REGISTRY_UNAVAILABLE', 'The organization registry is not available')
         return
       }
       logger.error(`organization ${scope} failed: ${failureToken(error)}`)
