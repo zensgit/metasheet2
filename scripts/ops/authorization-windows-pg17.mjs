@@ -165,7 +165,8 @@ export function checkReport(report, file, titles) {
     assert.equal(selected.length, 1, 'Missing or duplicate case: ' + title)
     assert.equal(selected[0].status, 'passed', 'Selected case did not pass: ' + title)
   }
-  assert.equal(report.numPassedTests, titles.length)
+  // Vitest 1.6 counts filtered-out tests as passes in its top-level summary.
+  assert.equal(suite.assertionResults.filter(test => test.status === 'passed').length, titles.length)
 }
 
 async function runCases(dir, lane) {
