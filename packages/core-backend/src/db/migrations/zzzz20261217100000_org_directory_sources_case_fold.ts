@@ -337,11 +337,22 @@ END $$`,
 
 const UP: readonly string[] = [FOLD_LOCK, ...CONVERGE, ...FUNCTIONS]
 
-// `down` restores MO-A1a's exact-spelling keys. Sources and run pins stay folded (MO-A1a accepts folded rows), so the
-// one state it cannot go back to is a connection that spells its enterprise in other than lower case: its exact-spelling
-// foreign key would have no source. Such a database rolls forward instead.
+// `down` restores MO-A1a's exact-spelling keys, and like every down of this plan it runs only from a pure shadow state:
+// - refused first once multi-organization data is latched (ADR v5 B.0 rule 1, I-23);
+// - refused while `directory_sources` is not `shadow` (B.2's down): the merged functions compare exact spellings, so
+//   putting them back under enforcing would reopen what this repair closed;
+// - refused while a connection spells its enterprise in other than lower case: sources and run pins stay folded (MO-A1a
+//   accepts folded rows), so that connection's exact-spelling foreign key would have no source. Such a database rolls
+//   forward instead.
+// Unbound sources need no refusal here (MO-A1a's own down has it): this down keeps every source row and its decision.
 const DOWN_ALLOWED = `DO $$
 BEGIN
+  IF EXISTS (SELECT 1 FROM org_isolation_rules WHERE rule = 'multi_org_data' AND mode = 'latched') THEN
+    RAISE EXCEPTION 'MO-A1a case-fold down refused: multi-organization data is latched' USING ERRCODE = '55000';
+  END IF;
+  IF EXISTS (SELECT 1 FROM org_isolation_rules WHERE rule = 'directory_sources' AND mode <> 'shadow') THEN
+    RAISE EXCEPTION 'MO-A1a case-fold down refused: directory sources are not in shadow mode' USING ERRCODE = '55000';
+  END IF;
   IF EXISTS (SELECT 1 FROM directory_integrations WHERE provider <> lower(provider) OR corp_id <> lower(corp_id)) THEN
     RAISE EXCEPTION 'MO-A1a case-fold down refused: a connection spells its enterprise in other than lower case'
       USING ERRCODE = '55000';
