@@ -494,7 +494,8 @@ describe('AOI-12 gate placement in the approval service', () => {
       expect(sorted(gated)).toEqual(sorted(allowed.filter((verb) => !NOT_GATED.includes(verb))))
 
       // The verb gate lets a verb through only when it is in that set: its allow condition is exactly
-      // the set lookup, so no verb outside the set (and outside this gate) reaches a cancel round.
+      // the set lookup. Where the dispatch calls the verb gate is not pinned here; the real-DB outlet
+      // suite covers it (its action-gate case and its allow-set member pin).
       const verbGate = tree.statements.find(
         (statement): statement is ts.FunctionDeclaration =>
           ts.isFunctionDeclaration(statement) && statement.name?.text === 'assertCancelRoundActionAllowed',
@@ -923,7 +924,9 @@ describe('AOI-14 census: the plugin reaches the entry port at two bound decision
       // check, or the declaration. A write to either object or to a property of it (assignment,
       // compound assignment, update, delete, destructuring target), a method call on it, handing it to
       // a call (Object.assign, Object.defineProperty or anything else), a spread, an alias or a return
-      // turns this red.
+      // turns this red. The walk reads the source: a target in parentheses and a pattern in a loop head
+      // are followed. Code built at run time is not read: the 'never rebound' row below keeps `eval` out
+      // of the file.
       const calls = callsOf(method)
       expect(calls).toHaveLength(1)
       const handler = enclosingFunction(calls[0])
@@ -948,9 +951,13 @@ describe('AOI-14 census: the plugin reaches the entry port at two bound decision
         if (!((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node)) {
           return `not a property read (${ts.SyntaxKind[parent.kind]})`
         }
-        // The whole access chain rooted at the name: `request.a.b`.
+        // The whole access chain rooted at the name: `request.a.b`. Parentheses around it do not make a
+        // write a read: `(request.a) = ...` is followed out to the assignment.
         let top: ts.Expression = parent
-        while ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent)) && top.parent.expression === top) {
+        while (
+          ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent)) && top.parent.expression === top)
+          || ts.isParenthesizedExpression(top.parent)
+        ) {
           top = top.parent
         }
         const outer = top.parent
@@ -972,9 +979,11 @@ describe('AOI-14 census: the plugin reaches the entry port at two bound decision
         ) {
           pattern = pattern.parent
         }
-        if (pattern !== top && ts.isBinaryExpression(pattern.parent) && pattern.parent.left === pattern && isAssignment(pattern.parent.operatorToken.kind)) {
-          return 'destructuring target'
-        }
+        const holder = pattern.parent
+        const assigned = ts.isBinaryExpression(holder) && holder.left === pattern && isAssignment(holder.operatorToken.kind)
+        // `for ([request.a] of ...)`: the loop head assigns through the pattern.
+        const looped = (ts.isForInStatement(holder) || ts.isForOfStatement(holder)) && holder.initializer === pattern
+        if (pattern !== top && (assigned || looped)) return 'destructuring target'
         return 'read'
       }
       const uses: string[] = []
@@ -986,15 +995,60 @@ describe('AOI-14 census: the plugin reaches the entry port at two bound decision
         ts.forEachChild(node, visit)
       }
       visit(handler.body!)
-      const allowed = (use: string) => / (read|declaration|refusal check) at /.test(use)
+      // Matched at the start of the entry: what follows ` at ` is source text and may hold any words.
+      const allowed = (use: string) => /^(?:request|tripScope): (?:read|declaration|refusal check) at /.test(use)
       expect(uses.filter((use) => !allowed(use))).toEqual([])
       // Positive control: the walk sees the two declarations, the two refusal checks and the reads.
-      expect(uses.filter((use) => / declaration at /.test(use))).toHaveLength(2)
-      expect(uses.filter((use) => / refusal check at /.test(use))).toHaveLength(2)
+      expect(uses.filter((use) => /^(?:request|tripScope): declaration at /.test(use))).toHaveLength(2)
+      expect(uses.filter((use) => /^(?:request|tripScope): refusal check at /.test(use))).toHaveLength(2)
       expect(uses.some((use) => use.startsWith('request: read at request.documentInstanceId'))).toBe(true)
       expect(uses.some((use) => use.startsWith('tripScope: read at tripScope.orgId'))).toBe(true)
     })
   }
+
+  it('the resolver, the loaders and the mapper are each declared once in the plugin, only ever called, and never rebound', () => {
+    // The rows above pin the text of each call. A function, parameter or variable of the same name
+    // declared closer to the call (inside a handler, or in the route block) would be called in its
+    // place with that text unchanged; so would the outer name once something else is assigned to it.
+    // So each name has one declaration in the file, and every other reference to it is a call: an
+    // assignment target in any form, an alias or an argument is red. A `with` block and a direct `eval`
+    // rebind a name without declaring it (the file is not in strict mode), so the file has neither.
+    const CALLED = ['resolveAttendanceRouteScope', 'loadCancelRoundRequestRow', 'loadCancelRoundRequestForViewer', 'toCancelRoundRequest']
+    const PINNED = [...CALLED, PORT]
+    const declared: Record<string, number> = Object.fromEntries(PINNED.map((name) => [name, 0]))
+    const called: Record<string, number> = Object.fromEntries(CALLED.map((name) => [name, 0]))
+    const other: string[] = []
+    const rebinders: string[] = []
+    const scan = (node: ts.Node): void => {
+      const declares =
+        ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)
+        || ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isParameter(node)
+      if (declares && node.name && ts.isIdentifier(node.name) && PINNED.includes(node.name.text)) declared[node.name.text] += 1
+      if (ts.isIdentifier(node) && CALLED.includes(node.text)) {
+        const parent = node.parent
+        // Not a reference: the declared name itself (counted above), a property name or an object key.
+        const key = ts.isBindingElement(parent) && parent.propertyName === node
+        const named =
+          (ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent) || ts.isClassDeclaration(parent) || ts.isClassExpression(parent)
+            || ts.isVariableDeclaration(parent) || ts.isBindingElement(parent) || ts.isParameter(parent)
+            || ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent))
+          && parent.name === node
+        if (!named && !key) {
+          if (ts.isCallExpression(parent) && parent.expression === node) called[node.text] += 1
+          else other.push(`${node.text}: ${ts.SyntaxKind[parent.kind]} at ${textOf(parent, tree).slice(0, 80)}`)
+        }
+      }
+      const evalName = ts.isIdentifier(node) && node.text === 'eval' && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+      if (ts.isWithStatement(node) || evalName) rebinders.push(textOf(evalName ? node.parent : node, tree).slice(0, 80))
+      ts.forEachChild(node, scan)
+    }
+    scan(tree)
+    expect(declared).toEqual(Object.fromEntries(PINNED.map((name) => [name, 1])))
+    expect(other).toEqual([])
+    expect(rebinders).toEqual([])
+    // Positive control: the walk sees the calls the rows above pin.
+    for (const name of CALLED) expect(called[name], name).toBeGreaterThan(0)
+  })
 
   it('the loaders find the request row by its id and the org they are handed, and nothing else', () => {
     const initializerOf = (name: string) => {
