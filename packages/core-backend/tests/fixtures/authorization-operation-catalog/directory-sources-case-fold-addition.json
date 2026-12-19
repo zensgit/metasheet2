@@ -278,7 +278,7 @@
     "provolatile": "v",
     "proparallel": "u",
     "proconfig": null,
-    "definition": "CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  IF NEW.source_org_id IS DISTINCT FROM OLD.source_org_id OR NEW.source_provider IS DISTINCT FROM OLD.source_provider\n     OR NEW.source_tenant_key IS DISTINCT FROM OLD.source_tenant_key THEN\n    RAISE EXCEPTION 'the source of a sync run is fixed' USING ERRCODE = '23514', CONSTRAINT = 'dsr_source_fixed';\n  END IF;\n  RETURN NEW;\nEND $function$\n",
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  IF NEW.integration_id IS DISTINCT FROM OLD.integration_id\n     OR NEW.source_org_id IS DISTINCT FROM OLD.source_org_id OR NEW.source_provider IS DISTINCT FROM OLD.source_provider\n     OR NEW.source_tenant_key IS DISTINCT FROM OLD.source_tenant_key THEN\n    RAISE EXCEPTION 'the source of a sync run is fixed' USING ERRCODE = '23514', CONSTRAINT = 'dsr_source_fixed';\n  END IF;\n  RETURN NEW;\nEND $function$\n",
     "owner_trusted": true
    }
   ]
