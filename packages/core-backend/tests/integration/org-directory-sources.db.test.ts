@@ -774,6 +774,9 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       })
       await inTransaction(async c => {
         await allowed(c)
+        // Earlier groups left conflicts in this shared database, so the switch guard would refuse; this case is about
+        // the switch's state, so the guard steps aside inside the rolled-back transaction.
+        await c.query('ALTER TABLE org_isolation_rules DISABLE TRIGGER oir_sources_guard')
         await c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'`)
         await expect(caseFold.down(kysely(c))).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/not in shadow mode/) })
       })
