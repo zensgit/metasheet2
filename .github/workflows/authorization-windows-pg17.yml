@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-authorization-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   windows-pg17:
     runs-on: windows-2022
@@ -38,8 +42,15 @@ jobs:
           run_install: false
       - name: Install locked workspace dependencies
         run: pnpm install --frozen-lockfile
-      - name: Start PostgreSQL 17.12 and migrate as the ordinary database owner
-        run: node scripts/ops/authorization-windows-pg17.mjs prepare
+      - name: Download and verify PostgreSQL 17.12
+        timeout-minutes: 8
+        run: node scripts/ops/authorization-windows-pg17.mjs download
+      - name: Initialize and start the isolated Windows database cluster
+        timeout-minutes: 5
+        run: node scripts/ops/authorization-windows-pg17.mjs initialize
+      - name: Migrate the fixture databases as the ordinary database owner
+        timeout-minutes: 12
+        run: node scripts/ops/authorization-windows-pg17.mjs migrate
       - name: Verify role assignment, ordinary user denial, direct grants and audit rollback
         run: node scripts/ops/authorization-windows-pg17.mjs authorization
       - name: Verify B3 and B4 handler and approval transitions on the migrated database

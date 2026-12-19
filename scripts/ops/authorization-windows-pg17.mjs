@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { closeSync, createReadStream, openSync } from 'node:fs'
 import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
@@ -52,8 +52,10 @@ export const cases = {
   ],
 }
 
-const invoke = (executable, args, env = process.env) => {
-  const child = spawnSync(executable, args, { cwd: backend, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
+const invoke = (executable, args, env = process.env, timeout = 180_000) => {
+  const child = spawnSync(executable, args, {
+    cwd: backend, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout, windowsHide: true,
+  })
   if (child.error) throw child.error
   if (child.status !== 0) {
     // GitHub masks the random fixture passwords. Do not dump a full test report or server log.
@@ -108,30 +110,61 @@ const credentials = () => {
   return value
 }
 
-async function prepare() {
+async function download() {
   const dir = await mkdtemp(path.join(process.env.RUNNER_TEMP, 'ms-pg17-'))
   await appendFile(process.env.GITHUB_ENV, 'MS_PG17_FIXTURE=' + dir + '\n')
   const zip = path.join(dir, 'postgres.zip')
-  invoke('curl.exe', ['--fail', '--location', '--proto', '=https', '--retry', '3', '--max-time', '420',
-    '--silent', '--show-error', '--output', zip, archive])
+  console.log('Downloading the pinned EDB binary archive')
+  invoke('curl.exe', ['--fail', '--location', '--proto', '=https', '--retry', '2',
+    '--connect-timeout', '20', '--max-time', '160', '--retry-max-time', '225',
+    '--silent', '--show-error', '--output', zip, archive], process.env, 250_000)
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(zip)) hash.update(chunk)
   assert.equal(hash.digest('hex'), sha256, 'PostgreSQL binary archive checksum mismatch')
+  console.log('Archive verified. Extracting PostgreSQL bin, lib and share')
   invoke('tar.exe', ['-xf', zip, '-C', dir, 'pgsql/bin', 'pgsql/lib', 'pgsql/share'])
+  console.log(invoke(binary(dir, 'postgres'), ['--version']).trim())
+}
 
+async function startServer(dir, data, port) {
+  const ctlLog = path.join(dir, 'pg-ctl.log')
+  const fd = openSync(ctlLog, 'w')
+  let child
+  try {
+    // The Windows server launcher may inherit standard handles in its child.
+    // Use a regular file so a long-lived server cannot keep a Node pipe open.
+    child = spawnSync(binary(dir, 'pg_ctl'), ['-D', data, '-l', path.join(dir, 'postgres.log'),
+      '-w', '-t', '60', '-o', `-h 127.0.0.1 -p ${port}`, 'start'], {
+      cwd: backend, stdio: ['ignore', fd, fd], timeout: 90_000, windowsHide: true,
+    })
+  } finally {
+    closeSync(fd)
+  }
+  if (child.error || child.status !== 0) {
+    const log = await readFile(ctlLog, 'utf8')
+    console.error(log.slice(-1500))
+    throw child.error ?? new Error(`pg_ctl exited with ${child.status}`)
+  }
+}
+
+async function initialize(dir) {
   const port = await localPort()
   const bootstrap = credentials()
   const password = credentials()
   const pwfile = path.join(dir, 'init.pw')
   const data = path.join(dir, 'data')
   await writeFile(pwfile, bootstrap + '\n', { flag: 'wx' })
-  invoke(binary(dir, 'initdb'), ['-D', data, '-U', 'postgres', '--auth=scram-sha-256', '--pwfile=' + pwfile,
-    '--locale-provider=libc', '--locale=' + locale, '--encoding=UTF8', '--lc-messages=C'])
-  await rm(pwfile)
-  invoke(binary(dir, 'pg_ctl'), ['-D', data, '-l', path.join(dir, 'postgres.log'), '-w',
-    '-o', `-h 127.0.0.1 -p ${port}`, 'start'])
+  console.log('Initializing an isolated UTF8 cluster with the Chinese Windows locale')
+  try {
+    invoke(binary(dir, 'initdb'), ['-D', data, '-U', 'postgres', '--auth=scram-sha-256', '--pwfile=' + pwfile,
+      '--locale-provider=libc', '--locale=' + locale, '--encoding=UTF8', '--lc-messages=C'])
+  } finally {
+    await rm(pwfile)
+  }
+  console.log('Starting PostgreSQL on loopback')
+  await startServer(dir, data, port)
+  console.log('PostgreSQL started; creating the synthetic databases')
   const admin = 'postgresql://postgres:' + bootstrap + '@127.0.0.1:' + port + '/'
-  const base = 'postgresql://' + owner + ':' + password + '@127.0.0.1:' + port + '/'
   const databases = [fence, compat, approvals]
   await connected(admin + 'postgres', async db => {
     await db.query(`CREATE ROLE ${owner} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`)
@@ -142,6 +175,21 @@ async function prepare() {
   })
   for (const name of databases) {
     await connected(admin + name, db => db.query(`ALTER SCHEMA public OWNER TO ${owner}; REVOKE CREATE ON SCHEMA public FROM PUBLIC`))
+  }
+  await writeFile(path.join(dir, 'fixture.json'), JSON.stringify({ port, password }), { flag: 'wx' })
+}
+
+async function readFixture(dir) {
+  const { port, password } = JSON.parse(await readFile(path.join(dir, 'fixture.json'), 'utf8'))
+  assert.ok(Number.isInteger(port) && port > 1024 && port < 65536 && /^[0-9a-f]{48}$/.test(password))
+  console.log('::add-mask::' + password)
+  return 'postgresql://' + owner + ':' + password + '@127.0.0.1:' + port + '/'
+}
+
+async function migrateDatabases(dir) {
+  const base = await readFixture(dir)
+  for (const name of [fence, compat, approvals]) {
+    console.log('Applying the complete migration set in ' + name)
     const env = { ...process.env, DATABASE_URL: base + name }
     const migrate = ['--import', 'tsx', 'src/db/migrate.ts']
     invoke(process.execPath, [...migrate, '--latest'], env)
@@ -151,7 +199,6 @@ async function prepare() {
     console.log(`${name}: ${applied} applied, 0 pending`)
     await connected(base + name, db => verifyDatabase(db, name))
   }
-  await writeFile(path.join(dir, 'fixture.json'), JSON.stringify({ port, password }), { flag: 'wx' })
 }
 
 export function checkReport(report, file, titles) {
@@ -170,10 +217,7 @@ export function checkReport(report, file, titles) {
 }
 
 async function runCases(dir, lane) {
-  const { port, password } = JSON.parse(await readFile(path.join(dir, 'fixture.json'), 'utf8'))
-  assert.ok(Number.isInteger(port) && port > 1024 && port < 65536 && /^[0-9a-f]{48}$/.test(password))
-  console.log('::add-mask::' + password)
-  const base = 'postgresql://' + owner + ':' + password + '@127.0.0.1:' + port + '/'
+  const base = await readFixture(dir)
   const config = lane === 'authorization' ? 'vitest.authorization-operation-realdb.config.ts' : 'vitest.integration.config.ts'
   for (const [database, stem, titles] of cases[lane]) {
     const env = { ...process.env, DATABASE_URL: base + database, EXPECT_DB: '1',
@@ -204,7 +248,7 @@ async function main(command) {
     assert.ok(!Object.keys(process.env).some(key => /^(?:PERMISSION_COMMAND_|MIGRATION_|DATABASE_URL$)/i.test(key)),
       'No inherited test variants, migration overrides or database URLs allowed')
   }
-  if (command === 'prepare') return prepare()
+  if (command === 'download') return download()
   const dir = process.env.MS_PG17_FIXTURE
   assert.equal(path.dirname(dir), path.resolve(process.env.RUNNER_TEMP))
   assert.match(path.basename(dir), /^ms-pg17-[a-zA-Z0-9]{6}$/)
@@ -216,6 +260,8 @@ async function main(command) {
     if (pid) invoke(binary(dir, 'pg_ctl'), ['-D', data, '-m', 'fast', '-w', 'stop'])
     return rm(dir, { recursive: true, force: true, maxRetries: 5 })
   }
+  if (command === 'initialize') return initialize(dir)
+  if (command === 'migrate') return migrateDatabases(dir)
   assert.ok(Object.hasOwn(cases, command))
   await runCases(dir, command)
 }
