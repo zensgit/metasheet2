@@ -240,6 +240,27 @@ suite('MO-A2b directory administration by acting organization (real database, st
     expect((await query('SELECT status FROM directory_integrations WHERE id = $1', [ids.intB])).rows[0].status).toBe('active')
   })
 
+  it('reads an integration id given in any other shape the way the service does, and checks that one (round 6 recheck A2B-5a/5b)', async () => {
+    const strict = app(true)
+    const wrong: string[] = []
+    for (const shape of [[ids.intB], [` ${ids.intB} `], { id: ids.intB }, 12345] as unknown[]) {
+      for (const call of [
+        { method: 'put', path: '/dingtalk/work-notification', body: { integrationId: shape, agentId: '77776666' } },
+        { method: 'post', path: '/dingtalk/work-notification/test', body: { integrationId: shape, agentId: '77776666' } },
+        { method: 'post', path: '/integrations/test', body: { integrationId: shape } },
+      ] as Call[]) {
+        const res = await send(strict, call)
+        if (res.status !== 404 || res.body?.error?.code !== 'DIRECTORY_INTEGRATION_NOT_FOUND') wrong.push(`${call.method} ${call.path} ${JSON.stringify(shape)} -> ${res.status} ${res.body?.error?.code ?? ''}`)
+      }
+    }
+    expect(wrong, 'calls that reached the service with another organization\'s integration').toEqual([])
+    const config = (await query('SELECT config FROM directory_integrations WHERE id = $1', [ids.intB])).rows[0].config as Record<string, unknown>
+    expect(config.workNotificationAgentId).toBe('11112222')
+    // The acting organization's own id in the same shape passes the check (the service then decides).
+    const own = await send(strict, { method: 'put', path: '/dingtalk/work-notification', body: { integrationId: [ids.intA], agentId: '77776666' } })
+    expect(own.body?.error?.code).not.toBe('DIRECTORY_INTEGRATION_NOT_FOUND')
+  })
+
   it('leaves organization B out of the lists, and creates in organization A', async () => {
     const strict = app(true)
     for (const census of Object.values(CENSUS)) {

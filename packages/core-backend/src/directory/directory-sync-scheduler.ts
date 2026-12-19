@@ -87,12 +87,13 @@ async function getScheduleRow(integrationId: string): Promise<DirectoryScheduleR
 // MO-A2b (review round 6): the same fire-time read also carries the organization's status. Every replica holds its own
 // job, and the organization commands refresh only the schedules of the replica that ran them, so a job that fires on
 // another replica reads the row and skips — dropping its own job — once the integration's organization is suspended or
-// closed. A failed read keeps today's behavior (the id stands in for the name; the sync decides).
-async function readScheduledRow(integrationId: string): Promise<DirectoryScheduleRow | null> {
+// closed. A read that fails decides nothing: the tick is skipped (fail closed; the next tick reads again), since the
+// status it could not read may be a suspension (review round 7).
+async function readScheduledRow(integrationId: string): Promise<{ ok: true; row: DirectoryScheduleRow | null } | { ok: false }> {
   try {
-    return await getScheduleRow(integrationId)
+    return { ok: true, row: await getScheduleRow(integrationId) }
   } catch {
-    return null
+    return { ok: false }
   }
 }
 
@@ -155,7 +156,12 @@ async function applySchedule(row: DirectoryScheduleRow | null, options: ApplySch
   // pre-§7.8 hardcoded literal every existing integration schedules under today.
   const timezone = resolveDirectoryScheduleTimezone(row.schedule_timezone)
   const scheduleHandler = async () => {
-    const currentRow = await readScheduledRow(row.id)
+    const read = await readScheduledRow(row.id)
+    if (!read.ok) {
+      logger.warn(`Skipped scheduled directory sync for ${row.id}: its organization status could not be read`)
+      return
+    }
+    const currentRow = read.row
     if (currentRow?.org_inactive === true) {
       logger.info(`Skipped scheduled directory sync for ${row.id}: its organization is not active`)
       await applySchedule(currentRow)
