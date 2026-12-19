@@ -13327,6 +13327,101 @@ attendanceIntegrationDescribe(
     }
   })
 
+  it('canonical work date normalizes row dates before scope and selection (real DB)', async () => {
+    if (!baseUrl) return
+    const dbUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
+    if (!dbUrl) return
+    const runSuffix = Date.now().toString(36)
+    const orgId = randomUUID()
+    const year = 3600 + (Number.parseInt(runSuffix.slice(-4), 36) % 1000)
+    const firstOfMarch = new Date(Date.UTC(year, 2, 1))
+    const monday = new Date(firstOfMarch)
+    while (monday.getUTCDay() !== 1) monday.setUTCDate(monday.getUTCDate() + 1)
+    const D = monday.toISOString().slice(0, 10)
+    const nonPaddedWorkDate = D.split('-').map(part => String(Number(part))).join('-')
+    const slashWorkDate = D.split('-').map(part => String(Number(part))).join('/')
+    const userAId = randomUUID()
+    const userBId = randomUUID()
+    const userCId = randomUUID()
+    await ensureActiveImportIdentitiesForTest([userAId, userBId, userCId], orgId)
+    const previousRbacBypass = process.env.RBAC_BYPASS
+    const pool = new Pool({ connectionString: dbUrl })
+    try {
+      process.env.RBAC_BYPASS = 'true'
+      const tokenRes = await requestJson(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(userAId)}&tenantId=${encodeURIComponent(orgId)}&roles=admin&perms=attendance:read,attendance:write,attendance:admin`)
+      const token = (tokenRes.body as { token?: string } | undefined)?.token
+      expect(token).toBeTruthy()
+      if (!token) return
+      const orgHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'x-org-id': orgId }
+      const ruleRes = await requestJson(`${baseUrl}/api/attendance/rules/default`, {
+        method: 'PUT',
+        headers: orgHeaders,
+        body: JSON.stringify({ orgId, timezone: 'UTC', workStartTime: '09:00', workEndTime: '18:00', lateGraceMinutes: 10 }),
+      })
+      expect(ruleRes.status, ruleRes.raw).toBe(200)
+
+      const fields = { firstInAt: `${D}T09:30:00Z`, lastOutAt: `${D}T18:00:00Z` }
+      const importRes = await requestJson(`${baseUrl}/api/attendance/import`, {
+        method: 'POST',
+        headers: orgHeaders,
+        body: JSON.stringify({
+          orgId,
+          userId: userAId,
+          mode: 'override',
+          rows: [
+            { userId: userAId, workDate: nonPaddedWorkDate, fields },
+            { userId: userBId, workDate: D, fields },
+          ],
+        }),
+      })
+      expect(importRes.status, importRes.raw).toBe(200)
+
+      const readRecord = async (userId: string) => {
+        const recordsRes = await requestJson(
+          `${baseUrl}/api/attendance/records?userId=${encodeURIComponent(userId)}&from=${D}&to=${D}`,
+          { headers: { Authorization: `Bearer ${token}`, 'x-org-id': orgId } },
+        )
+        expect(recordsRes.status, recordsRes.raw).toBe(200)
+        const items = (recordsRes.body as { data?: { items?: any[] } } | undefined)?.data?.items ?? []
+        return items.find((record) => String(record?.work_date || '').slice(0, 10) === D)
+      }
+
+      const controlRecord = await readRecord(userBId)
+      expect(controlRecord, 'canonical control record present').toBeTruthy()
+      expect(Number(controlRecord?.late_minutes)).toBe(20)
+      expect(controlRecord?.is_workday).toBe(true)
+
+      const nonPaddedRecord = await readRecord(userAId)
+      expect(nonPaddedRecord, 'non-padded work date record present').toBeTruthy()
+      expect(String(nonPaddedRecord?.work_date || '').slice(0, 10)).toBe(D)
+      expect(Number(nonPaddedRecord?.late_minutes)).toBe(20)
+      expect(nonPaddedRecord?.is_workday).toBe(true)
+
+      const slashImportRes = await requestJson(`${baseUrl}/api/attendance/import`, {
+        method: 'POST',
+        headers: orgHeaders,
+        body: JSON.stringify({
+          orgId,
+          userId: userCId,
+          mode: 'override',
+          rows: [{ userId: userCId, workDate: slashWorkDate, fields }],
+        }),
+      })
+      expect(slashImportRes.status, slashImportRes.raw).toBe(200)
+      const slashRecord = await readRecord(userCId)
+      expect(slashRecord, 'slash work date record present').toBeTruthy()
+      expect(String(slashRecord?.work_date || '').slice(0, 10)).toBe(D)
+      expect(Number(slashRecord?.late_minutes)).toBe(20)
+      expect(slashRecord?.is_workday).toBe(true)
+    } finally {
+      await pool.query('DELETE FROM attendance_records WHERE user_id IN ($1, $2, $3)', [userAId, userBId, userCId]).catch(() => {})
+      await pool.query('DELETE FROM attendance_rules WHERE org_id = $1', [orgId]).catch(() => {})
+      await pool.end().catch(() => {})
+      if (previousRbacBypass === undefined) delete process.env.RBAC_BYPASS
+      else process.env.RBAC_BYPASS = previousRbacBypass
+    }
+  })
+
   it('exposes persisted-timezone workday context for holiday overrides and shift schedules', async () => {
     if (!baseUrl) return
     const pool = settingsRowPool as Pool

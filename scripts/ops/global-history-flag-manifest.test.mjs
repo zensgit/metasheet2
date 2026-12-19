@@ -571,6 +571,8 @@ function globalHistoryFlagsInSource() {
     ...grepFlagTokens('STOCK_PREP_MEMBERS_PAGE_[A-Z_0-9]*'),
   ].filter((t) => t.endsWith('_ENABLED') && !t.endsWith('_ENABLED_ENV'))
   const qianReview = grepFlagTokens('QIAN_STOCK_REVIEW_TARGETS', { file: 'packages/core-backend/src/multitable/stock-preparation-bom-occurrence.ts' })
+  const qianPublicModels = grepFlagTokens('STOCK_PREP_ASSISTANT_PUBLIC_MODELS_ENABLED', { file: 'packages/core-backend/src/services/stock-prep-models.ts' })
+  const qianEndpoints = grepFlagTokens('STOCK_PREP_ASSISTANT_ENDPOINTS', { file: 'packages/core-backend/src/services/qian-endpoints.ts' })
   const stockPrepBoardAssistant = grepFlagTokens('STOCK_PREP_BOARD_ASSISTANT_[A-Z_0-9]*ENABLED', { file: 'plugins/plugin-integration-core/lib/http-routes.cjs' })
   // 批次标识 BI-1b (R-65): the pull-batch switch, read by the plugin lanes helper only. PLUGIN LIB ONLY (planner
   // decision P-9): the host never reads it (ruling C10) and its band module names it in a comment, which would defeat
@@ -630,7 +632,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...employeeDirectory, ...localMemberProfile, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...employeeDirectory, ...localMemberProfile, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {

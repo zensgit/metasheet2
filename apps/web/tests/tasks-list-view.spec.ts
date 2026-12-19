@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 
+const CREATE_KEY = /^[0-9a-f-]{36}$/
+
 const h = vi.hoisted(() => ({
   loadTasksContext: vi.fn(),
   listTasks: vi.fn(),
@@ -602,7 +604,7 @@ describe('TasksView create / complete / reopen mutations', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flush()
 
-    expect(h.createTask).toHaveBeenCalledWith({ title: 'New task', completionMode: 'all' })
+    expect(h.createTask).toHaveBeenCalledWith({ title: 'New task', completionMode: 'all', createKey: expect.stringMatching(CREATE_KEY) })
     expect(h.listTasks).toHaveBeenCalledTimes(2)
     // P3: a successful mutation nudges the nav badge instead of waiting out its poll window.
     expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -1131,6 +1133,7 @@ describe('TasksView create form — optional due date', () => {
       await submit(el)
       expect(sentBody()).toEqual({
         title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
+        createKey: expect.stringMatching(CREATE_KEY),
       })
       const draft = createDraftValues(el)
       expect(shown(el, testid)?.matches(':disabled')).toBe(false)
@@ -1172,6 +1175,7 @@ describe('TasksView create form — optional due date', () => {
       await submit(el)
       const body = {
         title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'any',
+        createKey: expect.stringMatching(CREATE_KEY),
       }
       expect(h.createTask.mock.calls).toEqual([[body], [body]])
       const draft = createDraftValues(el)
@@ -1358,7 +1362,11 @@ describe('TasksView create form — optional due date', () => {
       await flush(16)
       await submit(el)
       expect(h.createTask).toHaveBeenCalledTimes(2)
-      expect(h.createTask.mock.calls[1][0]).toEqual(h.createTask.mock.calls[0][0])
+      const body = {
+        title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
+        createKey: expect.stringMatching(CREATE_KEY),
+      }
+      expect(h.createTask.mock.calls).toEqual([[body], [body]])
       first.resolve({ kind: 'ok', id: 'old-task' })
       await flush(16)
       expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Shared title')
@@ -1473,6 +1481,7 @@ describe('TasksView create form — optional due date', () => {
       await submit(el)
       const body = {
         title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
+        createKey: expect.stringMatching(CREATE_KEY),
       }
       expect(h.createTask.mock.calls).toEqual([[body]])
       expect(shown(el, 'tasks-create-due-error')?.textContent?.trim()).toBe(TASKS_ZH.createDueZoneUnavailable)
@@ -1511,6 +1520,7 @@ describe('TasksView create form — optional due date', () => {
       await submit(el)
       const body = {
         title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
+        createKey: expect.stringMatching(CREATE_KEY),
       }
       expect(h.createTask.mock.calls).toEqual([[body]])
       expect(shown(el, 'tasks-create-error')?.textContent?.trim()).toBe(TASKS_ZH.createFailed)
@@ -1541,8 +1551,11 @@ describe('TasksView create form — optional due date', () => {
     await submit(el)
 
     const body = sentBody()
-    expect(Object.keys(body).sort()).toEqual(['completionMode', 'dueDate', 'dueTime', 'timeZone', 'title'])
-    expect(body).toEqual({ title: 'New task', completionMode: 'all', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'Asia/Shanghai' })
+    expect(Object.keys(body).sort()).toEqual(['completionMode', 'createKey', 'dueDate', 'dueTime', 'timeZone', 'title'])
+    expect(body).toEqual({
+      title: 'New task', completionMode: 'all', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'Asia/Shanghai',
+      createKey: expect.stringMatching(CREATE_KEY),
+    })
     expect('remindAt' in body).toBe(false)
   })
 
@@ -1556,8 +1569,11 @@ describe('TasksView create form — optional due date', () => {
     await setControl(el, 'tasks-create-due-date', '2031-03-04')
     await submit(el)
 
-    expect(sentBody()).toEqual({ title: 'New task', completionMode: 'all', dueDate: '2031-03-04', timeZone: 'Europe/Berlin' })
-    expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'dueDate', 'timeZone', 'title'])
+    expect(sentBody()).toEqual({
+      title: 'New task', completionMode: 'all', dueDate: '2031-03-04', timeZone: 'Europe/Berlin',
+      createKey: expect.stringMatching(CREATE_KEY),
+    })
+    expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'createKey', 'dueDate', 'timeZone', 'title'])
   })
 
   it('a time control value with seconds is sent in the minutes form', async () => {
@@ -1586,7 +1602,7 @@ describe('TasksView create form — optional due date', () => {
     await setControl(el, 'tasks-create-due-time', '09:30')
     await submit(el)
 
-    expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'title'])
+    expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'createKey', 'title'])
     expect(h.resolveViewerTimeZone).not.toHaveBeenCalled()
   })
 
@@ -1642,7 +1658,7 @@ describe('TasksView create form — optional due date', () => {
     h.createTask.mockResolvedValue({ kind: 'ok', id: 't9' })
     await setControl(el, 'tasks-create-due-date', '')
     await submit(el)
-    expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'title'])
+    expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'createKey', 'title'])
     expect(shown(el, 'tasks-create-due-error')).toBeNull()
   })
 
