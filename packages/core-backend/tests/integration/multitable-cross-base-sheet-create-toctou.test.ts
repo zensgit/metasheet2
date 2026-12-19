@@ -31,6 +31,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { deleteFixtureAuthorizationVersions } from '../utils/multitable-db-fixture-cleanup'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -59,6 +60,18 @@ const FLD_LOCKED_CROSS = `fld_toctou_locked_cross_${TS}`
 const FLD_LOCKED_CREATE = `fld_toctou_locked_create_${TS}`
 
 const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
+
+async function deleteSheetFixtures(sheetIds: string[], baseIds: string[]): Promise<void> {
+  await q('DELETE FROM meta_config_revisions WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM formula_dependencies WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_views WHERE sheet_id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [sheetIds])
+  await q('DELETE FROM meta_bases WHERE id = ANY($1::text[])', [baseIds])
+  await deleteFixtureAuthorizationVersions(q, sheetIds)
+  expect((await q('SELECT sheet_id FROM meta_config_revisions WHERE sheet_id = ANY($1::text[])', [sheetIds])).rows).toEqual([])
+}
 
 function buildApp(userId: string): Express {
   const a = express()
@@ -138,7 +151,6 @@ describeIfDatabase('②a wall — sheet-create TOCTOU close (§2a.4-c, real DB)'
   })
 
   afterAll(async () => {
-    await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [FUTURE_SEED_SAME])
     const allSheets = [
       SHEET_A,
       FUTURE_CROSS,
@@ -149,11 +161,7 @@ describeIfDatabase('②a wall — sheet-create TOCTOU close (§2a.4-c, real DB)'
       FUTURE_LOCKED_CROSS,
       FUTURE_LOCKED_FIELD,
     ]
-    await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_views WHERE sheet_id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [allSheets]).catch(() => {})
-    await q('DELETE FROM meta_bases WHERE id = ANY($1::text[])', [[BASE_A, BASE_B]]).catch(() => {})
+    await deleteSheetFixtures(allSheets, [BASE_A, BASE_B])
   })
 
   test('sentinel: DATABASE_URL set', () => { expect(process.env.DATABASE_URL).toBeTruthy() })
@@ -364,15 +372,7 @@ describeIfDatabase('TM-01 — ordinary sheet create with archive writer admissio
     vi.unstubAllEnvs()
   })
 
-  afterAll(async () => {
-    await q('DELETE FROM meta_config_revisions WHERE sheet_id = ANY($1::text[])', [sheetIds])
-    await q('DELETE FROM formula_dependencies WHERE sheet_id = ANY($1::text[])', [sheetIds])
-    await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [sheetIds])
-    await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [sheetIds])
-    await q('DELETE FROM meta_views WHERE sheet_id = ANY($1::text[])', [sheetIds])
-    await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [sheetIds])
-    await q('DELETE FROM meta_bases WHERE id = ANY($1::text[])', [[baseId, otherBaseId]])
-  })
+  afterAll(() => deleteSheetFixtures(sheetIds, [baseId, otherBaseId]))
 
   test('creates a fresh sheet with one default view and one view-create revision', async () => {
     const id = newSheetId('plain')
