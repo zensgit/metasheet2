@@ -593,6 +593,13 @@ function assertParallelWorkflow(doc) {
         const cancelRoundDecisionAddition = '  tests/integration/attendance-cancel-round-decision-session-org.db.test.ts \\\n'
         assert.equal(step.run.split(cancelRoundDecisionAddition).length - 1, 1, 'Cancel-round decision session-org DB suite must run exactly once')
         assert.ok(step.run.includes(adminConfigAddition + cancelRoundDecisionAddition), 'Keep the cancel-round decision suite right after admin config')
+        // AOI-13 (attendance org isolation): explicit additive suite. The mirror read fence real-DB suite runs
+        // whole-file right after the cancel-round decision suite; the frozen original command is otherwise preserved
+        // byte-for-byte.
+        const mirrorFenceAddition = '  tests/integration/attendance-mirror-fence-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(mirrorFenceAddition).length - 1, 1, 'Mirror fence session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(cancelRoundDecisionAddition + mirrorFenceAddition), 'Keep the mirror fence suite right after cancel-round decision')
+        step.run = step.run.replace(mirrorFenceAddition, '')
         step.run = step.run.replace(cancelRoundDecisionAddition, '')
         step.run = step.run.replace(adminConfigAddition, '')
         step.run = step.run.replace(reportAddition, '')
@@ -863,6 +870,7 @@ for (const [file, predecessor] of [
   ['tests/integration/attendance-report-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-admin-config-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-cancel-round-decision-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-mirror-fence-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-timezone-display-browser.db.test.ts', 'tests/integration/attendance-multitimezone-browser.db.test.ts'],
 ]) {
   test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
