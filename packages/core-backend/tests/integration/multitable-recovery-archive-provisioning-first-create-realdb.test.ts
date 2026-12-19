@@ -15,6 +15,7 @@ import {
 } from '../../src/multitable/provisioning'
 import { STOCK_PREP_OVERVIEW_SHEET_KIND } from '../../src/multitable/system-sheet-predicate'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { deleteFixtureAuthorizationVersions } from '../utils/multitable-db-fixture-cleanup'
 
 if (!process.env.DATABASE_URL?.trim()) throw new Error('ARCHIVE_PROVISIONING_DATABASE_URL_REQUIRED')
 
@@ -70,6 +71,7 @@ describe('archive writer admission for first-time sheet provisioning', () => {
     await query('DELETE FROM meta_multitable_template_installs WHERE actor_id = $1', [actorId])
     await query('DELETE FROM meta_bases WHERE id = ANY($1::text[]) AND owner_id = $2', [baseIds, actorId])
     await query('DELETE FROM users WHERE id = $1', [actorId])
+    await deleteFixtureAuthorizationVersions(query, sheetIds, [actorId])
 
     const remnants = await query(`
       SELECT (SELECT count(*)::int FROM meta_sheets WHERE id = ANY($1::text[]) OR base_id = ANY($2::text[])) AS sheets,

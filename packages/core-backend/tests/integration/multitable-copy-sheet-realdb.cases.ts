@@ -91,6 +91,11 @@ import { MultitableSheetScopeError } from '../../src/multitable/plugin-scope'
 import { loadDeniedRecordIds } from '../../src/multitable/permission-service'
 import type { QueryFn } from '../../src/multitable/record-service'
 import { invalidateUserPerms } from '../../src/rbac/service'
+import {
+  deleteFixtureAuthorizationVersions,
+  deleteFixturePermissionCodes,
+  seedFixturePermissionCodes,
+} from '../utils/multitable-db-fixture-cleanup'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -146,6 +151,8 @@ export function defineCopySheetRealDbCases(): void {
   const VIEW_2 = `view_cps_2_${TS}`
 
   const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
+  const permissionDescription = `CPS test ${TS}`
+  let insertedPermissionCodes: string[] = []
 
   let app: Express
   let currentUserId = ADMIN
@@ -211,9 +218,9 @@ export function defineCopySheetRealDbCases(): void {
       })
       app.use('/api/multitable', createMultitableCopySheetRoutes())
 
-      for (const code of ['multitable:read', 'multitable:write', 'multitable:base:write']) {
-        await q(`INSERT INTO permissions (code, name, description) VALUES ($1, $1, 'CPS test') ON CONFLICT (code) DO NOTHING`, [code])
-      }
+      insertedPermissionCodes = await seedFixturePermissionCodes(
+        q, ['multitable:read', 'multitable:write', 'multitable:base:write'], permissionDescription,
+      )
       for (const id of ALL_USERS) {
         await q(
           `INSERT INTO users (id, email, name, password_hash, role, permissions, is_active, is_admin)
@@ -335,23 +342,40 @@ export function defineCopySheetRealDbCases(): void {
     })
 
     afterAll(async () => {
-      const ids = ((await q('SELECT id FROM meta_sheets WHERE base_id = $1', [BASE])).rows as Array<{ id: string }>).map((r) => r.id)
-      const viewIds = ((await q('SELECT id FROM meta_views WHERE sheet_id = ANY($1::text[])', [ids])).rows as Array<{ id: string }>).map((r) => r.id)
-      for (const [table, col, values] of [
-        ['record_permissions', 'sheet_id', ids], ['field_permissions', 'sheet_id', ids], ['spreadsheet_permissions', 'sheet_id', ids],
-        ['meta_view_permissions', 'view_id', viewIds], ['meta_record_revisions', 'sheet_id', ids], ['meta_config_revisions', 'sheet_id', ids],
-        ['operation_audit_logs', 'resource_id', ids], ['plugin_multitable_object_registry', 'sheet_id', ids],
-        ['formula_dependencies', 'sheet_id', ids], ['meta_field_auto_number_sequences', 'sheet_id', ids],
-      ] as const) {
-        await q(`DELETE FROM ${table} WHERE ${col} = ANY($1::text[])`, [values]).catch(() => {})
-      }
-      await q('DELETE FROM meta_multitable_template_installs WHERE actor_id = ANY($1::text[])', [ALL_USERS]).catch(() => {})
-      await q('DELETE FROM meta_sheets WHERE base_id = $1', [BASE]).catch(() => {}) // cascades fields / records / links / views
-      await q('DELETE FROM meta_bases WHERE id = $1', [BASE]).catch(() => {})
-      await q('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [ALL_USERS]).catch(() => {})
-      await q('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [ALL_USERS]).catch(() => {})
-      await q('DELETE FROM users WHERE id = ANY($1::text[])', [ALL_USERS]).catch(() => {})
       emitSpy?.mockRestore()
+      await poolManager.get().transaction(async ({ query }) => {
+        const sheets = await query<{ id: string }>('SELECT id FROM meta_sheets WHERE base_id = $1', [BASE])
+        const ids = sheets.rows.map(({ id }) => id)
+        const views = await query<{ id: string }>('SELECT id FROM meta_views WHERE sheet_id = ANY($1::text[])', [ids])
+        const viewIds = views.rows.map(({ id }) => id)
+        const operations = await query<{ sheet_id: string; operation_id: string }>(
+          `SELECT sheet_id, operation_id FROM meta_record_history_operations
+            WHERE sheet_id = ANY($1::text[]) ORDER BY endpoint_seq DESC`,
+          [ids],
+        )
+        for (const { sheet_id, operation_id } of operations.rows) {
+          await query('SELECT public.meta_record_history_operations_prune($1, $2::uuid)', [sheet_id, operation_id])
+        }
+        for (const [table, col, values] of [
+          ['record_permissions', 'sheet_id', ids], ['field_permissions', 'sheet_id', ids], ['spreadsheet_permissions', 'sheet_id', ids],
+          ['meta_view_permissions', 'view_id', viewIds], ['meta_record_revisions', 'sheet_id', ids], ['meta_config_revisions', 'sheet_id', ids],
+          ['operation_audit_logs', 'resource_id', ids], ['plugin_multitable_object_registry', 'sheet_id', ids],
+          ['formula_dependencies', 'sheet_id', ids], ['meta_field_auto_number_sequences', 'sheet_id', ids],
+        ] as const) {
+          await query(`DELETE FROM ${table} WHERE ${col} = ANY($1::text[])`, [values])
+        }
+        await query('DELETE FROM meta_multitable_template_installs WHERE actor_id = ANY($1::text[])', [ALL_USERS])
+        await query('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [ids]) // cascades fields / records / links / views
+        await query('DELETE FROM meta_bases WHERE id = $1', [BASE])
+        await query('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [ALL_USERS])
+        await query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [ALL_USERS])
+        await query('DELETE FROM users WHERE id = ANY($1::text[])', [ALL_USERS])
+        await deleteFixturePermissionCodes(query, insertedPermissionCodes, permissionDescription)
+        await deleteFixtureAuthorizationVersions(query, ids, ALL_USERS)
+        expect((await query(
+          'SELECT operation_id FROM meta_record_history_operations WHERE sheet_id = ANY($1::text[])', [ids],
+        )).rows).toEqual([])
+      })
     })
 
     test('G1 non-admin writer on a row-level sheet → 403 COPY_SOURCE_NOT_FULLY_READABLE, no count, one refusal audit row (copy + dry-run)', async () => {
@@ -822,7 +846,8 @@ export function defineCopySheetRealDbCases(): void {
 
       async function expectNoCopyArtifacts(sheetId: string) {
         for (const table of ['meta_fields', 'meta_views', 'meta_records', 'meta_config_revisions',
-          'meta_record_revisions', 'formula_dependencies', 'spreadsheet_permissions', 'record_permissions', 'field_permissions']) {
+          'meta_record_revisions', 'meta_record_history_operations', 'formula_dependencies',
+          'spreadsheet_permissions', 'record_permissions', 'field_permissions']) {
           expect((await q(`SELECT 1 FROM ${table} WHERE sheet_id = $1`, [sheetId])).rows, table).toEqual([])
         }
         expect((await q('SELECT 1 FROM meta_multitable_template_installs WHERE sheet_ids @> ARRAY[$1]::text[]', [sheetId])).rows).toEqual([])
