@@ -128,6 +128,12 @@ The first published witness head `1e13fe0333182cc411ac54c5241cb2dae4fc5b7b` reac
 
 The follow-up wrapper-only repair raises the child deadline to 300 seconds and the Vitest deadline to 330 seconds, preserving the 30-second termination margin, all 19 exact TAP count assertions, zero-skipped requirement, and each validator shell's own 60-second cap. The isolated Node 20.20.2 focused guard passed, with its 19/19 TAP assertion, in 39.094 seconds; focused typecheck, ESLint and diff-check passed. The repair still needs exact-new-head remote CI.
 
+## 2026-12-19 OFF listener closure witness
+
+Independent review found that the OFF rollback child accepted a 500 ms socket timeout or any socket error as proof its listener had closed. The parent probes a different ON port and cannot supply this missing OFF observation. The local rollback script now follows the existing ON probe: only `ECONNREFUSED` confirms closure; a successful connection reports listener residue, while timeout, an uncoded error or another error code reports `RECOVERY_LOCAL_ROLLBACK_LISTENER_UNCONFIRMED`. The error is carried through the existing values-free IPC path. SQL and attachment snapshots and resource cleanup remain in place.
+
+Before the script repair, four new negative cases failed and ten cases passed; the connected-listener case already rejected. On the repaired parent source `d61690ba5317ce795c609cfcd2a3f9ac34e1a897`, seven related files passed 87/87 with zero skips on each of Node 20.20.2 and 24.14.1. The whole OFF attachment witness file passed 14/14, the adjacent runtime closure passed 60/60, and the acceptance-script and test type checks plus `git diff --check` passed. Independent review ran the exact 14-case file on Node 20.20.2; changing only the timeout outcome back to success made the timeout refusal case fail (13 pass, 1 fail), and restoring the patch returned 14/14. No native backup, APFS restore, staging flag or customer data was used. This local evidence does not qualify the held native and staging gates; the new head still needs remote CI.
+
 ## Remaining gates
 
 | Gate | Verdict |
