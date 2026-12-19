@@ -978,6 +978,49 @@ export function defineCopySheetRealDbCases(): void {
         expect((await q('SELECT 1 FROM meta_sheets WHERE id = $1', [copiedId])).rows).toEqual([])
         await expectNoCopyArtifacts(copiedId)
       })
+
+      test('rolls back views, grants and success audits when final sheet admission fails', async () => {
+        const successAudits = (query: QueryFn, sheetId: string) => query(
+          "SELECT action FROM operation_audit_logs WHERE metadata->>'targetSheetId' = $1 ORDER BY action",
+          [sheetId],
+        )
+        const refusalAudits = () => q(
+          `SELECT 1 FROM operation_audit_logs
+           WHERE resource_id = $1 AND actor_id = $2 AND action = 'multitable.sheet.copy' AND metadata @> $3::jsonb`,
+          [SRC, ADMIN, JSON.stringify({ ok: false, statusCode: 409, errorCode: 'RECOVERY_IN_PROGRESS', mode: 'copy' })],
+        )
+        const refusalsBefore = (await refusalAudits()).rows.length
+        let copiedId = ''
+        let viewIds: string[] = []
+        let grants: unknown
+        let audits: unknown
+        querySpy = watchCopyTransaction(async (phase, sql, params, query) => {
+          if (phase !== 'after' || !sql.includes("'multitable.sheet.copy-source'")) return
+          copiedId = (JSON.parse(String(params[2])) as { targetSheetId: string }).targetSheetId
+          const views = await query('SELECT id FROM meta_views WHERE sheet_id = $1', [copiedId])
+          viewIds = (views.rows as { id: string }[]).map(({ id }) => id)
+          grants = (await query(
+            `SELECT (SELECT COUNT(*)::int FROM spreadsheet_permissions WHERE sheet_id = $1) AS sheet_grants,
+                    (SELECT COUNT(*)::int FROM record_permissions WHERE sheet_id = $1) AS record_grants,
+                    (SELECT COUNT(*)::int FROM meta_view_permissions WHERE view_id = ANY($2::text[])) AS view_grants`,
+            [copiedId, viewIds],
+          )).rows[0]
+          audits = (await successAudits(query, copiedId)).rows
+          await query("UPDATE meta_sheets SET recovery_writer_state = 'applying' WHERE id = $1", [copiedId])
+        })
+
+        const res = await copy(SRC, { withData: true, permissionMode: 'inherit', name: `Archive-late-block-${TS}` })
+        expect(res.status, JSON.stringify(res.body)).toBe(409)
+        expect(res.body.error.code).toBe('RECOVERY_IN_PROGRESS')
+        expect(viewIds).toHaveLength(2)
+        expect(grants).toEqual({ sheet_grants: 5, record_grants: 5, view_grants: 1 })
+        expect(audits).toEqual([{ action: 'multitable.sheet.copy' }, { action: 'multitable.sheet.copy-source' }])
+        expect((await q('SELECT 1 FROM meta_sheets WHERE id = $1', [copiedId])).rows).toEqual([])
+        expect((await q('SELECT 1 FROM meta_view_permissions WHERE view_id = ANY($1::text[])', [viewIds])).rows).toEqual([])
+        expect((await successAudits(q, copiedId)).rows).toEqual([])
+        expect((await refusalAudits()).rows).toHaveLength(refusalsBefore + 1)
+        await expectNoCopyArtifacts(copiedId)
+      })
     })
 
     test('G16 ledger not migrated: the real server answers 42703 on the ledger read and two identical intents race → both 503 COPY_TEMPORARILY_UNAVAILABLE, zero sheets, no ledger row; the same intent copies once the column is back', async () => {

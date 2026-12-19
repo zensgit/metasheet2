@@ -885,7 +885,6 @@ async function copyInsideTransaction(
   await assertLinkTargetsLive(query, plan)
 
   // ⑥ 新表（provenance 三列 + 行级开关 + remap 后的规则）。
-  const sheetValues = '$1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::timestamptz'
   const sheetParams = [
     plan.newSheetId,
     plan.source.baseId,
@@ -897,15 +896,25 @@ async function copyInsideTransaction(
     plan.copiedFromKind,
     startedAt.toISOString(),
   ]
-  const insertSheet = await query(
-    `INSERT INTO ${creationXid ? 'public.meta_sheets' : 'meta_sheets'}
+  const insertSheet = creationXid
+    ? await query(
+      `INSERT INTO public.meta_sheets
        (id, base_id, name, description, row_level_read_permissions_enabled, conditional_read_rules,
         copied_from_sheet_id, copied_from_kind, copied_at)
-     ${creationXid ? `SELECT ${sheetValues} WHERE pg_current_xact_id()::text = $10` : `VALUES (${sheetValues})`}
+     SELECT $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::timestamptz WHERE pg_current_xact_id()::text = $10
      ON CONFLICT (id) DO NOTHING
-     RETURNING id${creationXid ? ', base_id, xmin::text AS xmin, recovery_writer_state' : ''}`,
-    creationXid ? [...sheetParams, creationXid] : sheetParams,
-  )
+     RETURNING id, base_id, xmin::text AS xmin, recovery_writer_state`,
+      [...sheetParams, creationXid],
+    )
+    : await query(
+      `INSERT INTO meta_sheets
+       (id, base_id, name, description, row_level_read_permissions_enabled, conditional_read_rules,
+        copied_from_sheet_id, copied_from_kind, copied_at)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::timestamptz)
+     ON CONFLICT (id) DO NOTHING
+     RETURNING id`,
+      sheetParams,
+    )
   if (insertSheet.rows.length === 0) throw new CopySheetError(409, 'CONFLICT')
   let creationXmin: string | undefined
   if (creationXid) {

@@ -117,7 +117,9 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 
 在 #6314 的 `a2b1982f0` 源码上，以现有真实 HTTP 路由和全新合成 PostgreSQL 14 复现。两个开关均精确等于 `true`，含外链的源表在 `withData=false` 和 `withData=true` 下都返回 409 `RECOVERY_IN_PROGRESS`，均应返回 201。失败发生在首次写入新表前对新 ID 调用已有表准入时。依赖按冻结锁文件安装，使用 Node 20.20.2、pnpm 10.33.0 和现有 multitable-db 迁移排除项。
 
-修复后，现有 `multitable-conditional-rule-enforce-realdb.test.ts` 入口 50/50 通过、零跳过，包含 10 项新增 G17。两个正例验证外链、数据及公式重算、排序锁集和去重重放。拒绝用例覆盖源表及外链目标阻断、已有目标 ID（有效、软删、阻断）、空置检查后发生的竞争插入，以及保存点撤回后的同 ID、同 Base 替代表。失效记录链接返回 422 后，新表、字段、视图、记录、权限、修订、成功审计和去重账本均无残留。相邻普通建表套件 `multitable-cross-base-sheet-create-toctou.test.ts` 21/21 通过、零跳过。
+修复后，现有 `multitable-conditional-rule-enforce-realdb.test.ts` 入口 51/51 通过、零跳过，包含 11 项新增 G17。两个正例验证外链、数据及公式重算、排序锁集和去重重放。拒绝用例覆盖源表及外链目标阻断、已有目标 ID（有效、软删、阻断）、空置检查后发生的竞争插入，以及保存点撤回后的同 ID、同 Base 替代表。失效记录链接返回 422 后，新表、字段、视图、记录、权限、修订、成功审计和去重账本均无残留。晚期反例在第二条成功审计之后设置新表写阻断，确认视图、权限、两条成功审计和去重账本均无残留，保留独立的拒绝审计。相邻普通建表套件 `multitable-cross-base-sheet-create-toctou.test.ts` 21/21 通过、零跳过。
+
+独立审阅在初版修复上发现两项 CI 守卫失败，本地复现。修订版将两种 INSERT 写成静态 SQL，并逐字校验 OFF 语句和既有审计载荷、写入参数。组织引用登记仅重算 `operation_audit_logs.meta` 与 `operation_audit_logs.metadata` 的复制事务闭包摘要。授权输入写入守卫 198/198，组织引用静态守卫 18/18，合成 PostgreSQL 14 的组织引用数据库对照 5/5，均零跳过。
 
 复制单元测试及相邻写路径、准入、字段围栏和视图登记守卫共 10 份 298/298。后端 `type-check` 和额外纳入 G17 用例模块的 TypeScript 检查均通过。测试收尾时，合成夹具的 Base、用户、表、审计、账本及其他数据库会话均为零，随后清理了该批次的容器和数据卷。
 
