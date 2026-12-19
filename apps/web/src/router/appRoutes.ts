@@ -286,6 +286,12 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Notification Settings', titleZh: '通知设置', requiresAuth: true }
   },
   {
+    path: '/employee-directory',
+    name: 'employee-directory',
+    component: () => import('../views/EmployeeDirectoryView.vue'),
+    meta: { title: 'Employee Directory', titleZh: '内部通讯录', requiresAuth: true },
+  },
+  {
     path: '/admin/users',
     name: 'user-management',
     component: () => import('../views/UserManagementView.vue'),

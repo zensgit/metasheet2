@@ -3,6 +3,7 @@
     <header class="my-apps-landing__hero">
       <p class="my-apps-landing__eyebrow">我的应用</p>
       <h1>欢迎回来</h1>
+      <router-link class="my-apps-landing__section-link" to="/employee-directory">内部通讯录</router-link>
       <p class="my-apps-landing__subtitle">
         从这里进入你可以使用的应用，或者继续打开最近用过的多维表。
       </p>

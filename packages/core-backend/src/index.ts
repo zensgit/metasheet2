@@ -427,6 +427,7 @@ import {
 } from './services/elearning-analytics-export'
 import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
+import { employeeDirectoryRouter } from './routes/employee-directory'
 import { adminUsersRouter } from './routes/admin-users'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
 import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
@@ -2464,6 +2465,7 @@ export class MetaSheetServer {
         socket: this.yjsSocketMetricsSource?.getMetrics() ?? null,
       }),
     }))
+    this.app.use(employeeDirectoryRouter())
     this.app.use(adminUsersRouter())
     this.app.use(adminRoleMembersRouter())
     // Enterprise profile: the caller's own organizations (read) and the session organization (administrator edit).

@@ -18,6 +18,7 @@ const directoryStyleSources = import.meta.glob<string>([
   '!../src/components/directory/DirectoryConnectionDisablePanel.vue',
   '!../src/components/directory/DirectoryIntegrationIdentityPanel.vue',
   '!../src/components/directory/DirectoryOptionPicker.vue',
+  '!../src/components/directory/DirectoryQuickSearch.vue',
 ], { eager: true, query: '?raw', import: 'default' })
 
 const directoryStyleComponents: Record<string, object> = {
