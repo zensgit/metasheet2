@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from qian_models import Gateway, configured
+from qian_models import ClassifierUnavailable, Gateway, configured
 from qian_semantics import VIEW_LABELS, validated_prompt
 
 SLOT = threading.Lock()
@@ -35,7 +35,10 @@ class Handler(BaseHTTPRequestHandler):
             labels, prompt = validated_prompt(json.loads(self.rfile.read(length)), self.server.gateway.provider.model)
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return self.respond(400, {'error': 'Unsupported assistant request'})
-        local = self.server.gateway.local_suggestion(labels, prompt)
+        try:
+            local = self.server.gateway.local_suggestion(labels, prompt)
+        except ClassifierUnavailable:
+            return self.respond(503, {'error': 'Classifier unavailable'})
         if local is not None:
             return self.respond(200, local)
         if not SLOT.acquire(blocking=False):

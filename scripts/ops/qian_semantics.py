@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 
+from qian_read_scope import out_of_scope
+
 # Bind to the question-only templates in stock-preparation-intent.ts and
 # routes/business-assistant.ts. Unknown templates, including row prompts, fail closed.
 TEMPLATES = {
@@ -341,5 +343,7 @@ def decode(labels, prompt, token):
     intent = choices_for(labels)[token]
     if labels is BOARD_LABELS or labels is PURCHASE_LABELS:
         question = board_question(labels, prompt)
+        if out_of_scope(question):
+            return 'clarify'
         return scoped_vote(checked_intent(intent, question), question)
     return intent

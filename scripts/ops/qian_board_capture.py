@@ -10,7 +10,7 @@ def observe(gateway, key, question):
     ready = time.monotonic()
     source = 'local'
     try:
-        reply = gateway.local_suggestion(*task, require_available=True)
+        reply = gateway.local_suggestion(*task)
         if reply is None:
             source = 'model'
         result = reply or gateway.complete(*task)

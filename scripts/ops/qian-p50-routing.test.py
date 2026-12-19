@@ -6,7 +6,7 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from qian_confidence import Decision, Resolver
-from qian_models import CoolingDown, Gateway, LocalTfidf, model_letters
+from qian_models import ClassifierUnavailable, CoolingDown, Gateway, LocalTfidf, model_letters
 from qian_semantics import BRIEF_ACTIONS, PURCHASE_LABELS, VIEW_LABELS, board_task
 from qian_vectors import Match
 
@@ -181,7 +181,8 @@ class Routing(unittest.TestCase):
                 self.index.lookup.side_effect = error
                 self.assertEqual(self.resolver.resolve(INDIRECT, None), Decision('clarify', 'index_error'))
                 for q in (INDIRECT, EXPLICIT):
-                    self.assertEqual(content(self.gateway.local_suggestion(*board_task(q))), 'clarify')
+                    with self.assertRaises(ClassifierUnavailable):
+                        self.gateway.local_suggestion(*board_task(q))
         self.provider.infer.assert_not_called()
         self.assertEqual(self.gateway.failures, 0)
 

@@ -176,6 +176,37 @@ class BundleTests(unittest.TestCase):
             encoder.assert_not_called()
 
     @unittest.skipUnless(importlib.util.find_spec('numpy'), 'Optional NumPy index algebra')
+    def test_topic_and_scope_share_the_checked_features_and_archive(self):
+        import numpy as np
+        from qian_probe_client import _vote
+        labels = dict(probe.training_rows(probe.CLASSES))
+        basis = np.eye(len(probe.CLASSES), dtype=np.float32)
+        encoder = Mock()
+        encoder.tokens.side_effect = lambda q: [labels[q]]
+        encoder.features.side_effect = lambda batch: basis[[row[0] for row in batch]]
+        with patch.object(probe, 'Encoder', return_value=encoder):
+            probe.build(self.bundle, with_scope=True)
+            self.assertEqual(encoder.tokens.call_count, len(labels))
+            classifier = probe.Probe(self.bundle)
+            for q, label in list(labels.items())[::48]:
+                vote = _vote([1, *classifier.predict(q)], 1)
+                self.assertEqual(vote.intent, probe.CLASSES[label])
+                if vote.intent == 'clarify':
+                    self.assertLess(vote.scope, .05)
+                else:
+                    self.assertEqual(vote.topic, vote.intent)
+                    self.assertGreater(min(vote.strength, vote.gap, vote.scope), .95)
+
+        with patch.object(probe, 'Encoder') as load:
+            for bad in [basis[:, :-1], basis.astype(np.float64), basis * np.nan]:
+                np.savez(self.archive, weights=classifier.weights, features=classifier.x, reads=bad)
+                meta = probe.metadata(self.archive, self.spec, len(labels), with_scope=True)
+                self.metadata.write_text(json.dumps(meta))
+                with self.assertRaisesRegex(ValueError, 'Invalid classifier weights'):
+                    probe.Probe(self.bundle)
+            load.assert_not_called()
+
+    @unittest.skipUnless(importlib.util.find_spec('numpy'), 'Optional NumPy index algebra')
     def test_invalid_feature_or_weight_arrays_are_rejected(self):
         import numpy as np
         for a in [np.eye(2), np.eye(3, dtype=np.float32), np.full((2, 2), np.nan, dtype=np.float32),

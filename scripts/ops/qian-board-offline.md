@@ -62,12 +62,16 @@ python3 -B qian-p51-capture.py "$out/observations.ndjson"
 node qian-p51-report.mjs "$out/observations.ndjson"
 ```
 
-每行绑定题库摘要和题号。计分器拒绝不同题库、重复题号和额外字段。离线报告把分类器故障记为不可用，即使对话端已安全地返回澄清。计分成功表示输入完整，质量目标见 `meetsTarget`。默认命令的分数仅反映离线基线。
+每行绑定题库摘要和题号。计分器拒绝不同题库、重复题号和额外字段。本地分类器故障时，适配器返回 HTTP 503，离线报告记为不可用。范围不明确时仍返回澄清。计分成功表示输入完整，质量目标见 `meetsTarget`。默认命令的分数仅反映离线基线。
 
 ### 可选的第二个本地分类器
 
 使用兼容的本机因果解码器，并预装 MLX、mlx-lm、tokenizers 和 NumPy。操作员在版本库外准备独立目录。子目录 `model` 仅含 `config.json`、`tokenizer.json` 和 `model.safetensors` 三个普通文件。在其上级放置来自可信独立渠道的 `probe-model.json`，包含正整数 `layer`（使用的前若干层）和 `size`（隐藏层维度），以及以这三个文件名为键、以小写 SHA-256 值为内容的 `files` 对象。
 
 运行 `python3 -B qian-p51-probe.py build "$bundle"`，从独立的 576 条合成训练样例生成 `probe.npz` 与 `probe.json`。适配器和采集脚本都接受 `--index-dir "$index" --probe-dir "$bundle"`。两套索引须分别准备。启用前可用 `python3 -B qian-local-adapter.py --check --index-dir "$index" --probe-dir "$bundle"` 核对本地加载。更换模型或训练样本后请在新目录重建。模型和观测文件保留在本机。
+
+需要额外核对问题主题和查询范围时，在新的模型目录运行 `python3 -B qian-p51-probe.py build-read "$bundle"`。它复用同一批合成样例和向量，生成带两项评分的分类包。原有 `build` 和旧版分类包仍可用。两种模式的词表都从已校验的训练样例生成，不采集用户问题。
+
+整表采购未回复和未完成的统计分开处理。遇到跨表、指定人员、额外筛选或要求写入时，小千会请用户澄清。分类请求连同排队最多等待两秒，超时回复不会用于下一次提问。
 
 CI 用模拟输出验证投票、独立子进程、错误恢复、索引校验和计分逻辑。真实模型的准确率与时延需要在对应运行环境单独测量。
