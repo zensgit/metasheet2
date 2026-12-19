@@ -188,7 +188,7 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
       createField: vi.fn(), preparePersonField: vi.fn(), updateField: vi.fn(), deleteField: vi.fn(),
       createView: vi.fn(), deleteView: vi.fn(), patchRecords: vi.fn(), submitForm: vi.fn(), updateView: vi.fn(),
       getConfigHistory: vi.fn().mockResolvedValue([]), deleteSheet: vi.fn(),
-      createManualRow: vi.fn(), copyAsManualRow: vi.fn(),
+      createManualRow: vi.fn(), copyAsManualRow: vi.fn(), getManualRowCopyPreview: vi.fn(),
       aggregateView: vi.fn().mockResolvedValue({ aggregates: {} }),
       countManualRowParentDependents: vi.fn().mockResolvedValue({ count: 0 }),
       patchManualRowFields: vi.fn().mockResolvedValue({ updated: [{ recordId: 'rec_wb_manual', version: 4 }] }),
@@ -618,6 +618,81 @@ describe('W-08 复制为新行', () => {
     await (captured.MetaRecordInspector!.onManualCopy as () => Promise<void>)()
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('reason.disabled', false))
+  })
+})
+
+describe('bringing selected values into a manual supplementary row form', () => {
+  const input = (fieldId: string) => dialog()?.querySelector<HTMLInputElement>(`[data-manual-row-field="${fieldId}"] input`)
+  const submit = () => dialog()?.querySelector<HTMLButtonElement>('[data-action="manual-row-dialog-submit"]')
+  const status = () => dialog()?.querySelector('[data-testid="manual-row-dialog-prefill"]')?.textContent?.trim()
+  const prefill = (recordId: string) => (captured.MetaGridTable!.onPrefillManualRow as (id: string) => Promise<void>)(recordId)
+
+  beforeEach(async () => {
+    useLocale().setLocale('zh-CN')
+    await mount('grid', withBlock())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+  })
+
+  it('loads typed values without a write and creates once only after confirmation', async () => {
+    expect(captured.MetaGridTable!['can-prefill-manual-row']).toBe(true)
+    workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: {
+      [F.name]: 'Synthetic source', [F.total]: 4.5, [F.raw]: 0, [F.notes]: 'Not a core template field', [F.key]: 'old-source-key',
+    } })
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    await prefill('other-row')
+    expect(workbenchMock.client.getManualRowCopyPreview).not.toHaveBeenCalled()
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(workbenchMock.client.getManualRowCopyPreview).toHaveBeenCalledWith('sheet_wb', 'rec_wb_plm')
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    expect(status()).toContain('已带入')
+    expect(input(F.name)?.value).toBe('Synthetic source')
+    expect(input(F.total)?.value).toBe('4.5')
+    expect(input(F.raw)?.value).toBe('0')
+    expect(input(F.notes)?.value).toBe('')
+    expect(input(F.key)).toBeNull()
+    input(F.name)!.value = 'Synthetic revised'
+    input(F.name)!.dispatchEvent(new Event('input', { bubbles: true }))
+    submit()?.click()
+    submit()?.click()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb', { [F.name]: 'Synthetic revised', [F.total]: 4.5, [F.raw]: 0 })
+  })
+
+  it('keeps the form blank and editable if the server refuses the source', async () => {
+    workbenchMock.client.getManualRowCopyPreview.mockRejectedValue(new Error('Source unavailable'))
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(status()).toContain('无法读取所选行的内容')
+    expect(input(F.name)?.value).toBe('')
+    expect(input(F.name)?.disabled).toBe(false)
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'sheet change'])('discards an in-flight prefill after %s', async (change) => {
+    let resolvePreview!: () => void
+    workbenchMock.client.getManualRowCopyPreview.mockReturnValueOnce(new Promise(resolve => {
+      resolvePreview = () => resolve({ data: { [F.name]: 'Stale source' } })
+    }))
+    const load = prefill('rec_wb_plm')
+    await flushUi()
+    expect(status()).toContain('正在读取')
+    expect(document.activeElement).toBe(dialog())
+    expect(input(F.name)?.disabled).toBe(true)
+    expect(submit()?.disabled).toBe(true)
+    if (change === 'cancel') dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    else workbenchMock.activeSheetId.value = 'other-sheet'
+    await flushUi()
+    expect(dialog()).toBeNull()
+
+    resolvePreview()
+    await load
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
   })
 })
 

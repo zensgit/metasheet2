@@ -117,6 +117,22 @@ function copyItem() {
 }
 
 describe('copy selected record from the row header', () => {
+  it('offers a distinct prefill action when enabled for the selected row', async () => {
+    useLocale().setLocale('zh-CN')
+    const onDuplicateRecord = vi.fn()
+    const onPrefillManualRow = vi.fn()
+    const root = mountGrid({ selectedRecordId: 'r1', canCopySelectedRecord: true, canPrefillManualRow: true, onDuplicateRecord, onPrefillManualRow })
+    expect(rightClick(rowHeader(dataRows(root)[0]))).toBe(true)
+    await nextTick()
+    const items = [...document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]')]
+    expect(items.map(item => item.textContent?.trim())).toEqual(['复制为新行', '带入新增表单'])
+    expect(onPrefillManualRow).not.toHaveBeenCalled()
+    items[1].click()
+    expect(onPrefillManualRow).toHaveBeenCalledOnce()
+    expect(onPrefillManualRow).toHaveBeenCalledWith('r1')
+    expect(onDuplicateRecord).not.toHaveBeenCalled()
+  })
+
   it.each(['flat', 'grouped'])('offers one explicit action on the selected %s row', async variant => {
     useLocale().setLocale('zh-CN')
     const onCopySelectedRecord = vi.fn()
@@ -137,6 +153,7 @@ describe('copy selected record from the row header', () => {
     expect(rightClick(rowHeader(selected))).toBe(true)
     await nextTick()
     expect(copyItem()?.textContent?.trim()).toBe('复制为新行')
+    expect(document.querySelectorAll('.context-menu [role="menuitem"]')).toHaveLength(1)
     expect(onCopySelectedRecord).not.toHaveBeenCalled()
     expect(onSelectionChange).not.toHaveBeenCalled()
     copyItem()?.click()
