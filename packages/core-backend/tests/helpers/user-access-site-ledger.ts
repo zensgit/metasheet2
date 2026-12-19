@@ -194,6 +194,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/elearning-direct-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-question-practice-postgres.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-training-plan-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/stock-prep-model-settings.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Model configuration changes verify the active administrator account, role grant and organization membership with FOR SHARE.' },
   'packages/core-backend/src/services/stock-preparation-members.ts': { sites: { factWrite: 5 }, state: 'writer-unverified' },
   'packages/core-backend/vitest.authorization-operation-realdb.config.ts': { sites: { write: 1 }, state: 'test-config', note: 'A build-time source transform used only by a real-database test configuration.' },
   'plugins/plugin-attendance/index.cjs': { sites: { rowLock: 7 }, state: 'plugin' },
