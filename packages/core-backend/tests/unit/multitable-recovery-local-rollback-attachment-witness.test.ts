@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
+import { ROLLBACK_OFF_RESPONSES, ROLLBACK_REQUIRED_ARCHIVE_TABLES, ROLLBACK_SCOPED_TABLES } from '../../scripts/verify-recovery-local-rollback-contract'
 
 const responses = {
   catalog: { status: 503, body: { ok: false, error: {
@@ -67,11 +68,13 @@ async function fixture(
   })
   // Execute the real rollback functions with simulated server/SQL/HTTP and owned temporary files.
   const run = new Function('dependencies', `
-    const { assert, createHash, constants, lstat, open, readdir, join, require, process, fetch, connect } = dependencies
+    const { assert, createHash, constants, lstat, open, readdir, join, require, process, fetch, connect,
+      ROLLBACK_OFF_RESPONSES, ROLLBACK_REQUIRED_ARCHIVE_TABLES, ROLLBACK_SCOPED_TABLES } = dependencies
     ${program.outputText}
     return run
   `)({
     assert, createHash, constants, open, readdir, join,
+    ROLLBACK_OFF_RESPONSES, ROLLBACK_REQUIRED_ARCHIVE_TABLES, ROLLBACK_SCOPED_TABLES,
     lstat: async (path: string, options?: { bigint: boolean }) => {
       const stat = options?.bigint ? await lstat(path, { bigint: true }) : await lstat(path)
       if (stableTimestamps && options?.bigint) Object.assign(stat, { mtimeNs: 0n, ctimeNs: 0n })
@@ -119,7 +122,7 @@ describe('local flag-off rollback attachment witness', () => {
     try {
       const result = await f.run()
       expect(result.responses).toEqual(responses)
-      expect(Number.isSafeInteger(result.tableCount) && result.tableCount >= 6).toBe(true)
+      expect(result.tableCount).toBe(7)
       expect(f.end).toHaveBeenCalledTimes(1)
       if (!present) await expect(lstat(f.attachmentPath)).rejects.toMatchObject({ code: 'ENOENT' })
       expect(f.destroy).toHaveBeenCalledTimes(1)
