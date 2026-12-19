@@ -111,6 +111,18 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
     return pool.query(text, values)
   }
   let service: ChildProcess | undefined
+  let port: number | undefined
+  let listenerCheckFailed = false
+  const checkListener = async (expected: 'locked' | 'listening' | 'stopped' | 'absent') => {
+    assert.ok(port !== undefined)
+    // A rejected check must stay failed even if the port becomes free during teardown.
+    listenerCheckFailed = true
+    if (expected === 'listening') await waitForListener(port)
+    else if (expected === 'stopped') await waitForNoListener(port)
+    else assert.equal(await canConnect(port), false, expected === 'locked'
+      ? 'RECOVERY_LOCAL_BACKUP_MANUAL_PRE_UNLOCK_LISTENER' : 'RECOVERY_LOCAL_BACKUP_MANUAL_LISTENER_RESIDUE')
+    listenerCheckFailed = false
+  }
   try {
     const identity = await query(`SELECT current_database() AS database_name,
       (SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid`)
@@ -131,12 +143,12 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
     const rollbackInput = { databaseName: input.databaseName, identity: input.identity,
       password: input.password, generationId: input.generationId }
     const offBefore = await probeFlagOff(rollbackInput, appConfig, targetRoot)
-    const port = await reserveLoopbackPort()
+    port = await reserveLoopbackPort()
     service = launch(recoveryConfig, appConfig, targetRoot, port)
     await waitForLocked(service)
-    assert.equal(await canConnect(port), false, 'RECOVERY_LOCAL_BACKUP_MANUAL_PRE_UNLOCK_LISTENER')
+    await checkListener('locked')
     await writePipeSecret(service, input.local.recoverySecret)
-    await waitForListener(port)
+    await checkListener('listening')
     const origin = `http://127.0.0.1:${port}`
     const login = await fetch(`${origin}/api/auth/login`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.any([parentCancellation.signal, AbortSignal.timeout(120_000)]),
@@ -157,7 +169,7 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
     if (input.scenario === 'stale-worker') {
       await stopLauncher(service, true)
       service = undefined
-      await waitForNoListener(port)
+      await checkListener('stopped')
       const planned = await readJob(query, jobId)
       assert.equal(planned.state, 'planned', 'RECOVERY_LOCAL_STALE_WORKER_SETUP_ALREADY_CLAIMED')
       assert.equal(planned.completed_count, '0')
@@ -198,7 +210,7 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
       assert.equal(await killed, 'SIGKILL')
       ownedChildren.delete(service) // Only this verified fault injection permits a signalled exit.
       service = undefined
-      await waitForNoListener(port)
+      await checkListener('stopped')
       const stopped = await readJob(query, jobId)
       assert.equal(stopped.completed_count, '5000')
       assert.equal(stopped.block_fence, first.block_fence)
@@ -209,9 +221,9 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
       await waitForJob(query, jobId, row => row.lease_expired === true)
       service = launch(recoveryConfig, appConfig, targetRoot, port)
       await waitForLocked(service)
-      assert.equal(await canConnect(port), false)
+      await checkListener('locked')
       await writePipeSecret(service, input.local.recoverySecret)
-      await waitForListener(port)
+      await checkListener('listening')
       const takenOver = await waitForJob(query, jobId, row => BigInt(row.worker_fence) > BigInt(stopped.worker_fence))
       assert.equal(takenOver.state, 'applying')
       assert.equal(typeof takenOver.worker_owner_id, 'string')
@@ -249,16 +261,16 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
     await assertRestoredRows(query, input)
     if (service) await stopLauncher(service, true)
     service = undefined
-    await waitForNoListener(port)
+    await checkListener('stopped')
     // The slow lease/takeover profile is immutable. C drains terminal derived effects only.
     const drainConfig = join(targetRoot, 'recovery-drain-config.json')
     await writeFile(drainConfig, `${JSON.stringify({ ...recoveryProfile, workerIntervalMs: 10 })}\n`,
       { flag: 'wx', mode: 0o600 })
     service = launch(drainConfig, appConfig, targetRoot, port)
     await waitForLocked(service)
-    assert.equal(await canConnect(port), false)
+    await checkListener('locked')
     await writePipeSecret(service, input.local.recoverySecret)
-    await waitForListener(port)
+    await checkListener('listening')
     await waitForDerivedEffects(query, jobId)
     assert.deepEqual(await readJob(query, jobId), done, 'RECOVERY_LOCAL_BACKUP_MANUAL_DRAIN_JOB_CHANGED')
     assert.deepEqual(await readChunks(query, jobId), chunks, 'RECOVERY_LOCAL_BACKUP_MANUAL_DRAIN_CHUNKS_CHANGED')
@@ -272,7 +284,7 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
     await assertRestoredAttachment(query, input, path => getAttachmentStorageService().readContentAddressed(path))
     await stopLauncher(service, true)
     service = undefined
-    assert.equal(await canConnect(port), false, 'RECOVERY_LOCAL_BACKUP_MANUAL_LISTENER_RESIDUE')
+    await checkListener('absent')
     const offAfter = await probeFlagOff(rollbackInput, appConfig, targetRoot)
     assert.deepEqual(offAfter.responses, offBefore.responses, 'RECOVERY_LOCAL_ROLLBACK_HTTP_PARITY_FAILED')
     assert.equal(offAfter.tableCount, offBefore.tableCount)
@@ -289,7 +301,10 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
       try { await pool.end() }
       finally { await poolManager.close() }
     }
-    if (ownedChildren.size === 0) confirmCleanup()
+    if (ownedChildren.size === 0 && !listenerCheckFailed && !parentCancellation.signal.aborted) {
+      if (port !== undefined) await checkListener('absent')
+      confirmCleanup()
+    }
   }
 }
 
@@ -475,12 +490,17 @@ async function reserveLoopbackPort(): Promise<number> {
 
 async function canConnect(port: number): Promise<boolean> {
   assertParentAttached()
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const socket = connect({ host: '127.0.0.1', port })
-    const finish = (connected: boolean) => { socket.destroy(); resolve(connected) }
-    socket.setTimeout(500, () => finish(false))
+    const finish = (connected?: boolean) => {
+      socket.destroy()
+      if (connected === undefined) reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_LISTENER_UNCONFIRMED'))
+      else resolve(connected)
+    }
+    socket.setTimeout(500)
     socket.once('connect', () => finish(true))
-    socket.once('error', () => finish(false))
+    socket.once('error', (error: NodeJS.ErrnoException) => finish(error.code === 'ECONNREFUSED' ? false : undefined))
+    socket.once('timeout', () => finish())
   })
 }
 

@@ -66,6 +66,7 @@ function fixture(exitCode: number, forkError?: Error, reportError = false, recei
 type Role = 'manual' | 'worker'
 type Failure = 'business' | 'pool' | 'manager' | 'launcher' | 'launcher-signal' | 'launcher-error' | 'mismatched-pid' | 'bad-code'
   | 'early-only' | 'sessions' | 'identity' | 'signal' | 'late-error' | 'late-exit' | 'timeout'
+  | 'listener' | 'probe-timeout' | 'probe-error' | 'prior-residue'
 
 // Run the actual IPC handler and failure-finally path in an isolated Node child.
 // Replace all database, service, custody and filesystem IO before evaluating it.
@@ -73,8 +74,9 @@ function forkFailingChild(role: Role, failure: Failure) {
   const path = role === 'manual' ? '../../scripts/verify-recovery-local-manual-target.mts'
     : '../utils/recovery-archive-process-worker.ts'
   const parsed = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ESNext, true)
+  const functions = ['run', 'send', 'registerChild', 'assertParentAttached', 'onParentDisconnect', 'waitForNoListener', 'canConnect']
   const statements = parsed.statements.filter(statement =>
-    ts.isFunctionDeclaration(statement) && ['run', 'send', 'registerChild', 'assertParentAttached', 'onParentDisconnect'].includes(statement.name?.text ?? '')
+    ts.isFunctionDeclaration(statement) && functions.includes(statement.name?.text ?? '')
     || statement.getText(parsed).startsWith("process.once('message'")
     || statement.getText(parsed).startsWith('if (process.env.METASHEET_ARCHIVE_PROCESS_FIXTURE'))
   const program = ts.transpileModule(statements.map(s => s.getText(parsed)).join('\n'), {
@@ -100,7 +102,26 @@ function forkFailingChild(role: Role, failure: Failure) {
     }
     const poolManager = { async close() { stages.push('manager'); if (mode === 'manager') throw new Error('manager failed') } }
     const writeFile = async () => {}, probeFlagOff = async () => ({}), reserveLoopbackPort = async () => 1
-    const waitForLocked = async () => { throw new Error('RECOVERY_LOCAL_SYNTHETIC_FAILURE') }
+    const waitForLocked = async () => { if (mode !== 'prior-residue') throw new Error('RECOVERY_LOCAL_SYNTHETIC_FAILURE') }
+    const waitForListener = async () => {}, writePipeSecret = async () => {}
+    const fetch = async () => ({ status: 200, json: async () => ({ data: { token: 'synthetic' } }) })
+    let now = 0
+    const Date = { now: () => now }, delay = async () => { now += 10_000 }
+    const connect = ({ port }) => {
+      assert.equal(port, 1)
+      const socket = Object.assign(new EventEmitter(), { setTimeout() {}, destroy() {} })
+      queueMicrotask(() => {
+        if (stages.includes('launcher')) {
+          const checked = stages.includes('probe')
+          stages.push('probe')
+          if (mode === 'listener' || (mode === 'prior-residue' && !checked)) return socket.emit('connect')
+          if (mode === 'probe-timeout') return socket.emit('timeout')
+          if (mode === 'probe-error') return socket.emit('error', { code: 'EMFILE' })
+        }
+        socket.emit('error', { code: 'ECONNREFUSED' })
+      })
+      return socket
+    }
     const stopLauncher = async child => {
       if (mode === 'launcher-signal') child.emit('exit', null, 'SIGTERM')
       else if (mode === 'launcher-error') child.emit('exit', 1, null)
@@ -118,10 +139,11 @@ function forkFailingChild(role: Role, failure: Failure) {
     ;(require => {
       const launch = () => registerChild(new EventEmitter())
       ${program.outputText}
-    })(() => ({ Pool, poolManager }))`], {
+    })(() => ({ Pool, poolManager, restoreImportedManualArchiveOverHttp: async () => 'job' }))`], {
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced',
     env: { NODE_ENV: 'test', DATABASE_URL: 'synthetic', JWT_SECRET: 'synthetic',
-      ATTACHMENT_PATH: '/owned/target/attachments', MULTITABLE_RECOVERY_ARCHIVE_ENABLED: 'true',
+      ATTACHMENT_PATH: failure === 'prior-residue' ? '/owned/stale-target/attachments' : '/owned/target/attachments',
+      MULTITABLE_RECOVERY_ARCHIVE_ENABLED: 'true',
       MULTITABLE_ENABLE_WRITER_FENCE: 'true', METASHEET_REAL_DB_TEST_STEP: '1', METASHEET_ARCHIVE_PROCESS_FIXTURE: '1' },
   })
 }
@@ -151,6 +173,7 @@ function cleanupFixture(role: Role, failure: Failure = 'business') {
   const names = { source: 'source', target: 'target', staleTarget: 'stale_target' }
   const identity = { name: names.target, oid: '12', owner: 'owner', system_identifier: '123' }
   const recoverySecret = new Uint8Array(32).fill(1)
+  const root = failure === 'prior-residue' ? '/owned/stale-target' : '/owned/target'
   const admin = {
     async query(sql: string) {
       if (sql.includes('pg_control_system')) {
@@ -179,8 +202,9 @@ function cleanupFixture(role: Role, failure: Failure = 'business') {
     require: { resolve: () => 'synthetic' }, process: { env: {} }, args: { workRoot: '/owned' },
     workerPath: 'synthetic', manualTargetPath: 'synthetic', jwtSecret: 'synthetic',
     targetUrl: new URL('postgresql://synthetic@127.0.0.1:9/target'), recoverySecret,
-    input: { scenario: 'process-crash', phase: 'finish', backupDigest: 'a'.repeat(64), databaseName: 'target',
-      expectedDatabaseName: 'target', local: { archivePath: '/owned/target/archive', custodyPath: '/owned/target/custody', recoverySecret } },
+    input: { scenario: failure === 'prior-residue' ? 'stale-worker' : 'process-crash', phase: 'finish',
+      backupDigest: 'a'.repeat(64), databaseName: 'target', expectedDatabaseName: 'target',
+      identity: { actorId: 'synthetic' }, local: { archivePath: join(root, 'archive'), custodyPath: join(root, 'custody'), recoverySecret } },
     custodySessions: new Set(), sourceCreated: false, targetCreated: true, staleTargetCreated: false,
     ownedDatabases: new Map([[names.target, identity]]), sourceRuntime: undefined, staleTargetRuntime: undefined,
     targetRuntime: { pool: { async end() { events.push('parent-pool') } } },
@@ -195,12 +219,21 @@ describe('local backup parent process cleanup', () => {
     const error = role === 'manual' ? 'RECOVERY_LOCAL_SYNTHETIC_FAILURE' : 'RECOVERY_LOCAL_TRANSACTION_FAILED'
     await expect(f.run()).rejects.toThrow(error)
     if (role === 'worker') expect(f.messages.map(message => message.code)).toEqual([error, 'archive_process_worker_failed'])
-    expect(f.messages.at(-1)?.stages).toEqual(role === 'manual' ? ['launcher', 'pool', 'manager'] : ['release', 'lock', 'pool'])
+    expect(f.messages.at(-1)?.stages).toEqual(role === 'manual' ? ['launcher', 'pool', 'manager', 'probe'] : ['release', 'lock', 'pool'])
     expect(f.events).toEqual(['exit:1', 'parent-pool', 'identity', 'sessions', 'DROP DATABASE "target"', 'absent',
       'rm:/owned', 'sessions', 'admin'])
     expect(f.children.size).toBe(0)
     expect(f.recoverySecret.every(byte => byte === 0)).toBe(true)
   })
+
+  it.each(['listener', 'probe-timeout', 'probe-error', 'prior-residue'] as const)(
+    'withholds cleanup after launcher exit 0 if listener absence is unproven at %s', async failure => {
+      const f = cleanupFixture('manual', failure)
+      await expect(f.run()).rejects.toThrow('RECOVERY_LOCAL_BACKUP_CLEANUP_FAILED')
+      expect(f.messages.at(-1)?.stages).toEqual(failure === 'prior-residue'
+        ? ['launcher', 'probe', 'pool', 'manager'] : ['launcher', 'pool', 'manager', 'probe'])
+      expect(f.events).toEqual(['exit:1', 'parent-pool', 'sessions', 'admin'])
+    })
 
   it.each([
     ['manual', 'launcher'], ['manual', 'launcher-signal'], ['manual', 'manager'], ['manual', 'pool'],
