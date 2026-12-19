@@ -73,9 +73,11 @@ must match its own digest.
 
 Migration `zzzz20261217100000_org_directory_sources_case_fold` (attack round 4) keys a connection to its source by the
 case-folded enterprise: it adds two generated columns to `directory_integrations` (`source_provider` = lower(provider),
-`source_tenant_key` = lower(corp_id)), re-creates `di_source_fk` and `di_source_live_fk` on them, and replaces the bodies
-of `public.mo_di_triple_change` and `public.mo_dsr_pin_source`. `dsr_source_live_fk` is dropped and re-created with the
-same definition; triggers and the other five functions are unchanged. The file holds the resulting addition rows (seven
+`source_tenant_key` = lower(corp_id)), re-creates `di_source_fk` and `di_source_live_fk` on them, replaces the bodies
+of `public.mo_di_triple_change` and `public.mo_dsr_pin_source`, and re-creates the `dsr_pin_source` trigger to fire on
+`UPDATE OF status` as well as on INSERT (attack round 5: a run promoted to running by UPDATE is claimed too).
+`dsr_source_live_fk` is dropped and re-created with the same definition; the other six triggers and five functions are
+unchanged. The file holds the resulting addition rows (seven
 columns, three foreign keys, seven triggers, seven functions), read the same way as above on PostgreSQL 14.24. Its digest
 is the second member of `DIRECTORY_SOURCES_CATALOG_ADDITIONS`; the fence accepts either shape, so an image of either side of
 the repair runs against a database on either side, and rejects a half-applied one.

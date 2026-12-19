@@ -408,7 +408,7 @@ describe.each(manifest.snapshots)('measured PostgreSQL $major authorization cata
 // 14.24). Absent is accepted (an image that runs before the migration); present must match one of the two in full.
 const directorySourcesAdditions = [
   { name: 'MO-A1a', file: 'directory-sources-addition.json', digest: '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07', counts: [0, 5, 3, 0, 7, 0, 0, 7] },
-  { name: 'MO-A1a case-fold', file: 'directory-sources-case-fold-addition.json', digest: '848a1f016c2d3146ea6ce3c0e7aa03ca61eca54807c8753f29b169fd947e9f6a', counts: [0, 7, 3, 0, 7, 0, 0, 7] },
+  { name: 'MO-A1a case-fold', file: 'directory-sources-case-fold-addition.json', digest: '192a1e9907a9037201a8a9cebb680af8b8c6b2dceccf126594a642aac5a068b0', counts: [0, 7, 3, 0, 7, 0, 0, 7] },
 ].map(addition => ({ ...addition, rows: (JSON.parse(readFileSync(new URL(addition.file, fixtureRoot), 'utf8')) as { rows: CatalogRow[][] }).rows }))
 const withDirectorySources = (rows: CatalogRow[][], addition: CatalogRow[][]) =>
   rows.map((section, index) => [...section, ...addition[index]])
@@ -426,18 +426,19 @@ describe.each(directorySourcesAdditions)('measured $name directory-sources addit
 })
 
 describe('the case-fold repair against MO-A1a', () => {
-  it('differs exactly in the two new columns, the two connection foreign keys and the two replaced functions', () => {
+  it('differs exactly in the two new columns, the two connection foreign keys, the run-pin trigger and the two replaced functions', () => {
     const [merged, folded] = directorySourcesAdditions.map(addition => addition.rows)
     const keyOf = (row: CatalogRow) => JSON.stringify(row)
     const changed = folded.map((section, index) => ({
-      added: section.filter(row => !merged[index].map(keyOf).includes(keyOf(row))).map(row => String(row.attname ?? row.conname ?? row.proname)),
-      removed: merged[index].filter(row => !section.map(keyOf).includes(keyOf(row))).map(row => String(row.attname ?? row.conname ?? row.proname)),
+      added: section.filter(row => !merged[index].map(keyOf).includes(keyOf(row))).map(row => String(row.attname ?? row.conname ?? row.tgname ?? row.proname)),
+      removed: merged[index].filter(row => !section.map(keyOf).includes(keyOf(row))).map(row => String(row.attname ?? row.conname ?? row.tgname ?? row.proname)),
     }))
     expect(changed[1]).toEqual({ added: ['source_provider', 'source_tenant_key'], removed: [] })
     expect(changed[2]).toEqual({ added: ['di_source_fk', 'di_source_live_fk'], removed: ['di_source_fk', 'di_source_live_fk'] })
+    expect(changed[4]).toEqual({ added: ['dsr_pin_source'], removed: ['dsr_pin_source'] })
     expect(changed[7].added.sort()).toEqual(['mo_di_triple_change', 'mo_dsr_pin_source'])
     expect(changed[7].removed.sort()).toEqual(['mo_di_triple_change', 'mo_dsr_pin_source'])
-    for (const index of [0, 3, 4, 5, 6]) expect(changed[index], `section ${index}`).toEqual({ added: [], removed: [] })
+    for (const index of [0, 3, 5, 6]) expect(changed[index], `section ${index}`).toEqual({ added: [], removed: [] })
   })
 })
 

@@ -2,6 +2,8 @@
 // (tests/org-isolation/json-writer-sites.ts). Measured in attack round 4 (2026-12-16 report, 2026-12-17 count): 272 writer
 // sites (row | file | enclosing function) across 118 rows; 274 across 118 rows after main 89fa743e4, whose #7313 added the
 // elearning assignment-results snapshot (meta_fields.property in `provision`, meta_records.data in `writeRows`).
+// Attack round 5 (2026-12-19) widened the scan to plugins/, spliced SETs and cast Kysely table names: 278 across
+// 117 rows (the attacked rows bound instead; three earlier false positives from `{…} as never` gone).
 // A reference field added in one of these writers does not change the row's pinned digest, so these rows' `refs` rest on
 // review, not on the guard — this list says exactly where.
 //
@@ -16,26 +18,33 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "approval_assignments.metadata | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.advanceSequentialQueue",
   "approval_assignments.metadata | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.dispatchAction",
   "approval_assignments.metadata | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.insertAssignments",
+  "approval_assignments.metadata | plugins/plugin-attendance/index.cjs | replaceAttendanceApprovalAssignments",
   "approval_comments.mentions | packages/core-backend/src/services/approval-comment-service.ts | createApprovalComment",
   "approval_comments.mentions | packages/core-backend/src/services/approval-comment-service.ts | deleteApprovalComment",
   "approval_comments.mentions | packages/core-backend/src/services/approval-comment-service.ts | editApprovalComment",
   "approval_instances.form_snapshot | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.applyHandlerFieldWrites",
   "approval_instances.form_snapshot | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createApproval",
   "approval_instances.form_snapshot | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createCancelRoundInstance",
+  "approval_instances.form_snapshot | plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance",
   "approval_instances.requester_snapshot | packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts | AfterSalesApprovalBridgeService.submitRefundApproval",
   "approval_instances.requester_snapshot | packages/core-backend/src/services/ApprovalBridgeService.ts | ApprovalBridgeService.upsertPlmMirror",
   "approval_instances.requester_snapshot | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createApproval",
   "approval_instances.requester_snapshot | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createCancelRoundInstance",
+  "approval_instances.requester_snapshot | plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance",
   "approval_instances.subject_snapshot | packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts | AfterSalesApprovalBridgeService.submitRefundApproval",
   "approval_instances.subject_snapshot | packages/core-backend/src/services/ApprovalBridgeService.ts | ApprovalBridgeService.upsertPlmMirror",
   "approval_instances.subject_snapshot | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createApproval",
   "approval_instances.subject_snapshot | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createCancelRoundInstance",
+  "approval_instances.subject_snapshot | plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance",
   "approval_metrics.node_breakdown | packages/core-backend/src/services/ApprovalMetricsService.ts | ApprovalMetricsService.mutateBreakdown",
   "approval_metrics.node_breakdown | packages/core-backend/src/services/ApprovalMetricsService.ts | ApprovalMetricsService.recordInstanceStart",
   "approval_published_definitions.runtime_graph | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.publishTemplate",
   "approval_records.metadata | packages/core-backend/src/routes/approvals.ts | approvalsRouter",
   "approval_records.metadata | packages/core-backend/src/services/ApprovalBridgeService.ts | ApprovalBridgeService.dispatchAction",
   "approval_records.metadata | packages/core-backend/src/services/approval-comment-service.ts | insertApprovalCommentPointerRecord",
+  "approval_records.metadata | plugins/plugin-attendance/index.cjs | activate",
+  "approval_records.metadata | plugins/plugin-attendance/index.cjs | activate.executeRequestDecisionInTransaction",
+  "approval_records.metadata | plugins/plugin-attendance/index.cjs | activate.executeShiftSwapConsent",
   "approval_rounds.policy_snapshot_at_decision | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.closeCancelRoundSystemTerminalInTxn",
   "approval_rounds.policy_snapshot_at_decision | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.redeemCancelRoundInTxn",
   "approval_template_versions.approval_graph | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.cloneTemplate",
@@ -198,10 +207,7 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_views.sort_info | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter",
   "multitable_api_tokens.scopes | packages/core-backend/src/multitable/api-token-service.ts | ApiTokenService.createToken",
   "multitable_api_tokens.scopes | packages/core-backend/src/multitable/api-token-service.ts | ApiTokenService.rotateToken",
-  "multitable_automation_approval_bridges.action_fingerprint | packages/core-backend/src/multitable/automation-approval-bridge-service.ts | AutomationApprovalBridgeService.claimCompletion",
-  "multitable_automation_approval_bridges.action_fingerprint | packages/core-backend/src/multitable/automation-approval-bridge-service.ts | AutomationApprovalBridgeService.markBridgeFailed",
   "multitable_automation_approval_bridges.action_fingerprint | packages/core-backend/src/multitable/automation-approval-bridge-service.ts | AutomationApprovalBridgeService.startApproval",
-  "multitable_automation_approval_bridges.trigger_event | packages/core-backend/src/multitable/automation-approval-bridge-service.ts | AutomationApprovalBridgeService.claimCompletion",
   "multitable_automation_executions.rule_snapshot | packages/core-backend/src/multitable/automation-log-service.ts | AutomationLogService.record",
   "multitable_automation_executions.rule_snapshot | packages/core-backend/src/multitable/automation-log-service.ts | AutomationLogService.recordSyntheticPreviewSummary",
   "multitable_automation_executions.rule_snapshot | packages/core-backend/src/multitable/automation-log-service.ts | AutomationLogService.recordWithQuery",
