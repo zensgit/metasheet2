@@ -84,6 +84,10 @@ export function createYidaSheetSourceHostDependencies(): YidaSheetSourceDependen
       const result = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = $2', [sheetId, recordId])
       return result.rows as Array<{ id: string; data: unknown }>
     },
+    async loadSelectedRecords(sheetId: string, ids: readonly string[]) {
+      const result = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, ids])
+      return result.rows as Array<{ id: string; data: unknown }>
+    },
     async loadRecords(sheetId: string, limit: number) {
       const result = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC LIMIT $2',
         [sheetId, limit])

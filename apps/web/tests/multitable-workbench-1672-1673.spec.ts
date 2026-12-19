@@ -82,7 +82,8 @@ vi.mock('../src/multitable/components/MetaBusinessAssistantFollowUp.vue', () => 
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
   default: defineComponent({
     emits: ['selection-change'],
-    setup(_, { emit }) {
+    setup(_, { emit, expose }) {
+      expose({ displayedRecords: gridMock.displayedRecords })
       return () => h('button', {
         'data-stub-MetaGridTable': 'true',
         onClick: () => emit('selection-change', ['rec_1']),
@@ -102,7 +103,6 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({ default: st
 vi.mock('../src/multitable/components/MetaCalendarView.vue', () => ({ default: stubComponent('MetaCalendarView') }))
 vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({ default: stubComponent('MetaTimelineView') }))
 vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: stubComponent('MetaSheetViewRail') }))
-vi.mock('../src/multitable/components/MetaToolbar.vue', () => ({ default: stubComponent('MetaToolbar') }))
 // W2 S3: MultitableWorkbench.vue now renders MetaRecordInspector.vue directly (MetaRecordDrawer.vue
 // is a deprecated thin compat shell no longer mounted by the workbench, OD-W2-7=b).
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: stubComponent('MetaRecordInspector') }))
@@ -163,6 +163,7 @@ function createWorkbenchMock() {
 function createGridMock() {
   return {
     fields: ref(fields), rows: ref([]), loading: ref(false),
+    displayedRecords: ref([]), rowsMatchQuery: ref(true),
     currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }),
     visibleFields: ref(fields), sortRules: ref([]), filterRules: ref([]),
@@ -256,7 +257,7 @@ describe('MultitableWorkbench #1672 / #1673', () => {
     await flushUi()
     expect(container!.querySelector('[data-stub-MetaBusinessAssistantFollowUp]')).toBeTruthy()
     expect(container!.querySelector('[data-stub-MetaGridTable]')).toBeNull()
-    expect(container!.querySelector('[data-stub-MetaToolbar]')).toBeNull()
+    expect(container!.querySelector('.meta-toolbar')).toBeNull()
     container!.querySelector<HTMLButtonElement>('[data-action="open-business-assistant"]')!.click()
     await flushUi()
     const panel = container!.querySelector('[data-testid="business-assistant"]')
@@ -272,16 +273,26 @@ describe('MultitableWorkbench #1672 / #1673', () => {
     try {
       workbenchMock.capabilities.value.stockPreparationRowHandoffs = true
       workbenchMock.client.listStockPrepHandoffs = vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: [] })
-      gridMock.rows.value = [{ id: 'rec_1', data: { fld_1: 'Material' } }]
+      gridMock.rows.value = [{ id: 'rec_1', version: 1, data: { fld_1: 'Material' } }]
+      gridMock.displayedRecords.value = [{ id: 'rec_1', version: 1 }]
       await mountWorkbench()
-      const opener = () => container!.querySelector('[data-testid="sp-target-open"]')
-      expect(opener()).toBeTruthy()
+      const push = () => container!.querySelector('[data-testid="sp-push-open"]')
+      expect(container!.querySelector('[data-testid="sp-target-open"]')).toBeNull()
+      const tools = container!.querySelector('.meta-toolbar__left')!
+      expect(tools).toBeTruthy()
+      // Fields, sort, filter and group precede the one push menu. Undo and redo follow it.
+      expect(tools.querySelectorAll('button')[4]).toBe(push())
+      expect(tools.textContent).not.toContain('推送与配置')
+      expect(container!.querySelectorAll('[data-testid="sp-push-open"]')).toHaveLength(1)
       container!.querySelector<HTMLButtonElement>('[data-stub-MetaGridTable]')!.click()
       await flushUi()
-      expect(opener()?.textContent).toContain('已选 1 条')
+      expect(push()?.getAttribute('title')).toContain('已选 1 条')
+      gridMock.rowsMatchQuery.value = false
+      await flushUi()
+      expect(push()?.getAttribute('title')).not.toContain('已选')
       capsMock.canExport.value = false
       await flushUi()
-      expect(opener()).toBeNull()
+      expect(push()).toBeNull()
     } finally {
       integrationAdmin = false
       if (previous === null) localStorage.removeItem('auth_token')

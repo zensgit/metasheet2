@@ -1114,7 +1114,10 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     const route = source.split("router.post('/batch-push-context/:instanceId/results'")[1].split('\n  })')[0]
     const [before, guarded] = route.split('const preWriteGuard = async (q: BatchQuery) => {')
     expect(before).toMatch(/const before = await resultAuthority\(req, query, group, \[row\.id\]\)\s+if \(!before\.editable\.includes\(row\.id\)\) denied\(\)/)
-    expect(before).toContain('const changesByRecord = batchResultChanges(row, group.result_fields,')
+    expect(before).toContain('const post = postFor(storedGroup, input.nodeKey, access.userId!)')
+    expect(before).toContain('result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey)')
+    expect(before).toContain('const draftFields = post ? post.fields.map(field => ({ ...field, required: false })) : group.result_fields')
+    expect(before).toContain('const changesByRecord = batchResultChanges(row, draftFields,')
     // The recheck must use the transaction query, not the pool query used for the preflight.
     const [guard, writes] = guarded.split('\n          }')
     const authorityLock = guard.indexOf('await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q,')
@@ -1128,7 +1131,7 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     const checked = guard.slice(recheck, receipt)
     expect(checked).toContain("if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()")
     expect(checked).toMatch(/recordPermissionScopes\.clear\(\)\s+for \(const \[id, scope\] of fresh\.grants\) recordPermissionScopes\.set\(id, scope\)/)
-    expect(writes).toContain('if (active.independent) await pool.transaction(({ query }) => preWriteGuard(query))')
+    expect(writes).toContain('if (active.independent && !post) await pool.transaction(({ query }) => preWriteGuard(query))')
     expect(writes).toMatch(/else await writer\.patchRecords\(\{[^}]*recordPermissionScopes, changesByRecord, preWriteGuard,/)
   })
 
@@ -1338,6 +1341,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
         'to the owner in the PR; NOT covered by this lock.',
       'multitable/approval-record-projection-service.ts':
         'OUT OF SCOPE — approval projection INSERTs a system-authored row.',
+      'services/elearning-assignment-results-snapshot.ts':
+        'OUT OF SCOPE — the export checks the entire assignment roster and projects course results into a fixed system-owned sheet.',
       'services/elearning-stats-multitable-projection.ts':
         'OUT OF SCOPE — e-learning stats projection INSERTs a system-authored row.',
     }

@@ -51,7 +51,13 @@
           </select>
         </label>
       </div>
-      <p v-if="loading" class="todo-center__status" role="status">{{ isZh ? '加载中…' : 'Loading…' }}</p>
+      <p
+        v-if="loading"
+        class="todo-center__status"
+        :class="{ 'todo-center__status--background': groups.length > 0 }"
+        role="status"
+        data-testid="todo-center-loading"
+      >{{ isZh ? '加载中…' : 'Loading…' }}</p>
       <p v-else-if="incomplete" data-testid="todo-more-failed" role="status" class="todo-center__status todo-center__status--unavailable">
         {{ isZh ? '部分任务未能载入，当前仅显示已加载的待办。' : 'Some tasks could not be loaded. Only available items are shown.' }}
         <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
@@ -223,7 +229,8 @@
 // Both clear the rendered state synchronously on transition so the departing principal's list never
 // lingers for the width of the new read.
 //
-// The list refreshes on a count signal. It has no pending selection to erase.
+// The list refreshes on a count signal and after a reconnect. Final complete task reads retire absent
+// or ineligible pre-submit quick actions; partial reads preserve them.
 // Permission or account changes invalidate the list and the socket subscription.
 // Block pushes until the auth funnel has finished writing the new session.
 //
@@ -258,7 +265,7 @@
 //     message itself no longer needs to repeat which internal bucket failed. Same discriminability
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
 import { compareTodoItems } from '../todoSort'
 import { loadAdditionalTasks, PAGE_SIZE } from '../todoPages'
@@ -276,6 +283,7 @@ import { canDispatchTasks } from '../../tasks/tasksAccess'
 import { useQuickTask } from '../useQuickTask'
 
 interface RenderableItem extends PendingItem {
+  normalizedTitle: string
   // Precomputed once per `applyResult()` call (not re-evaluated per render in the template) —
   // whether `href` is safe to hand to `router-link`. See the HREF GUARD file-level note.
   navigable: boolean
@@ -371,7 +379,7 @@ function hasSession(): boolean {
 const { isZh } = useLocale()
 const auth = useAuth()
 const features = useFeatureFlags()
-const { activeId, confirmId, notice, complete, reset } = useQuickTask(refresh)
+const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(refresh)
 let listSession = readAuthSessionSignature()
 
 function canFinish(item: RenderableItem): boolean {
@@ -406,7 +414,7 @@ function rememberPosition(event: MouseEvent, href: string): void {
   rememberTodoPosition(href, { source: source.value, sort: sort.value, query: query.value, page: page.value, scrollTop })
 }
 
-const groups = ref<TodoGroup[]>([])
+const groups = shallowRef<TodoGroup[]>([])
 const loadFailed = ref(false)
 
 function sourceLabel(source: string): string {
@@ -424,15 +432,24 @@ const filteredGroups = computed(() => {
     if (group.status !== 'ok') return group
     return {
       ...group,
-      items: group.items.filter(item => item.title.normalize('NFKC').toLowerCase().includes(term)),
+      items: group.items.filter(item => item.normalizedTitle.includes(term)),
     }
   })
 })
 const selected = computed(() => filteredGroups.value.filter(g => source.value === 'all' || g.source === source.value))
 const noMatches = computed(() => keyword.value && !loading.value && selected.value.length > 0 && countFor(source.value) === 0)
-const sorted = computed(() => selected.value
+const updatedOrder = computed(() => groups.value
   .flatMap(group => group.status === 'ok' ? group.items : [])
-  .sort((a, b) => compareTodoItems(a, b, sort.value)))
+  .sort((a, b) => compareTodoItems(a, b, 'updated')))
+const dueOrder = computed(() => groups.value
+  .flatMap(group => group.status === 'ok' ? group.items : [])
+  .sort((a, b) => compareTodoItems(a, b, 'due')))
+const sorted = computed(() => {
+  const term = keyword.value
+  const order = sort.value === 'due' ? dueOrder.value : updatedOrder.value
+  return order.filter(item => (source.value === 'all' || item.source === source.value)
+    && (!term || item.normalizedTitle.includes(term)))
+})
 const totalPages = computed(() => Math.max(1, Math.ceil(sorted.value.length / PAGE_SIZE)))
 
 watch(query, () => goToPage(1))
@@ -496,7 +513,12 @@ function applyResult(response: TodoItemsResponse | null): void {
           // Discoverable, not silent — see HREF GUARD file-level note.
           console.error(`[todo-center] source "${source}" produced a non-site-relative href; rendering item "${item.id}" inert instead of linking to it: ${item.href}`)
         }
-        return { ...item, navigable, cancelRound: isCancelRoundWorkflow(item) }
+        return {
+          ...item,
+          normalizedTitle: item.title.normalize('NFKC').toLowerCase(),
+          navigable,
+          cancelRound: isCancelRoundWorkflow(item),
+        }
       }),
   }))
   retireIneligibleQuickApproval()
@@ -515,6 +537,14 @@ function openDecision(id: string) {
 function isQuickApprovalEligible(item: RenderableItem): boolean {
   return item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
     && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
+}
+
+function retireIneligibleQuickTask(): void {
+  retireUnlessEligible(id => {
+    const taskGroup = groups.value.find(group => group.source === 'task')
+    if (!taskGroup || taskGroup.status !== 'ok') return false
+    return taskGroup.items.some(item => item.id === id && canFinish(item))
+  })
 }
 
 function retireIneligibleQuickApproval(): void {
@@ -568,6 +598,8 @@ async function refresh(): Promise<void> {
       applyResult(result)
     }
     if (!filters.value.includes(source.value)) chooseSource('all')
+    // Only the final unfiltered list can establish that a later-page task has disappeared.
+    if (!incomplete.value) retireIneligibleQuickTask()
     page.value = Math.min(restore?.page ?? page.value, totalPages.value)
     loading.value = false
     if (restore && countFor(source.value) !== null) {
@@ -598,9 +630,10 @@ function handleCountsUpdated(_payload: TodoCountsUpdatedPayload): void {
   void refresh()
 }
 
-// A task write sends one signal per recipient, so a bulk write is a burst. The first signal opens a
-// window of `TASKS_SIGNAL_WINDOW_MS`, the signals inside it are absorbed, and one `refresh()` runs when
-// it closes. Same length as the tasks badge's window; the badge keeps its own.
+// Task signals and reconnects share one window. A task write sends one signal per recipient, so a bulk
+// write is a burst. The first signal opens a window of `TASKS_SIGNAL_WINDOW_MS`, signals inside it are
+// absorbed, and one `refresh()` runs when it closes. Same length as the tasks badge's window; the badge
+// keeps its own.
 let taskSignalWindow: ReturnType<typeof setTimeout> | null = null
 
 function closeTaskSignalWindow(): void {
@@ -620,7 +653,7 @@ function handleTasksCountsUpdated(): void {
 
 // Isolated for the same reason `ApprovalTodoBadge.vue` isolates this call — see file-level note.
 try {
-  useTodoCountsRealtime({ onCountsUpdated: handleCountsUpdated, onTasksCountsUpdated: handleTasksCountsUpdated })
+  useTodoCountsRealtime({ onCountsUpdated: handleCountsUpdated, onTasksCountsUpdated: handleTasksCountsUpdated, onReconnected: handleTasksCountsUpdated })
 } catch {
   // No realtime refresh for this session; refresh() on mount and on auth transitions still keeps
   // the list current.
@@ -680,6 +713,7 @@ defineExpose({ refresh })
 
 <style scoped>
 .todo-center {
+  position: relative;
   padding: 16px 24px;
 }
 
@@ -708,6 +742,14 @@ defineExpose({ refresh })
 
 .todo-center__status--unavailable {
   color: var(--el-color-warning, #e6a23c);
+}
+
+/* Background reads must not move a row between pointer down and pointer up. */
+.todo-center__status--background {
+  position: absolute;
+  inset-inline-end: 24px;
+  top: 20px;
+  pointer-events: none;
 }
 
 .todo-center__toolbar,

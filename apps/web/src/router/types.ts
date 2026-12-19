@@ -75,6 +75,7 @@ export const AppRouteNames = {
   // Attendance routes
   ATTENDANCE: 'attendance',
   MULTITABLE_HOME: 'multitable-home',
+  MULTITABLE_LEARNING_RESULTS: 'multitable-learning-results',
   MULTITABLE_TEMPLATES: 'multitable-templates',
   MULTITABLE_TEMPLATE_DETAIL: 'multitable-template-detail',
   MULTITABLE: 'multitable',
@@ -157,6 +158,7 @@ export interface AppRouteParams {
   'approval-history': Record<string, never>
   'attendance': Record<string, never>
   'multitable-home': Record<string, never>
+  'multitable-learning-results': { sheetId: string }
   'multitable-templates': Record<string, never>
   'multitable-template-detail': { templateId: string }
   'multitable': { sheetId: string; viewId: string }
@@ -456,6 +458,7 @@ export const ROUTE_PATHS = {
   // Attendance
   ATTENDANCE: '/attendance',
   MULTITABLE_HOME: '/multitable',
+  MULTITABLE_LEARNING_RESULTS: '/multitable/learning-results/:sheetId',
   MULTITABLE_TEMPLATES: '/multitable/templates',
   // Static 'templates' segment outranks MULTITABLE's ':sheetId' param in
   // vue-router scoring, so this never shadows /multitable/:sheetId/:viewId.

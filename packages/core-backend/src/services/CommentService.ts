@@ -4,6 +4,7 @@ import {
   ICollabService,
   ILogger,
   type CommentAddressRecord,
+  type CommentCreateInput,
   type CommentInboxItem,
   type CommentInboxScope,
   type CommentMentionCandidate,
@@ -11,6 +12,7 @@ import {
   type CommentQueryOptions,
   type CommentReactionSummary,
   type CommentUnreadSummary,
+  type CommentUpdateInput,
 } from '../di/identifiers'
 import type { CollabService } from './CollabService'
 import { db } from '../db/db'
@@ -19,6 +21,7 @@ import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } 
 import { insertCommittedAuditKysely, type OapiWriteAuditContext } from '../multitable/oapi-write-audit'
 import { notifyRecordSubscribersWithKysely } from '../multitable/record-subscription-service'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
+import { userDisplayNameOnly } from '../utils/user-display-name-only'
 import {
   escapeMentionLikeTerm,
   MENTION_CANDIDATES_MAX_ITEMS,
@@ -113,6 +116,7 @@ export interface Comment {
   targetFieldId: string | null
   content: string
   authorId: string
+  authorName?: string
   parentId?: string
   resolved: boolean
   createdAt: string
@@ -305,10 +309,7 @@ export class CommentService {
    * stored directly. Otherwise, mentions are auto-parsed from `data.content`
    * using the `@[Display Name](user-id)` format.
    */
-  async updateComment(commentId: string, userId: string, data: {
-    content: string
-    mentions?: string[]
-  }): Promise<Comment> {
+  async updateComment(commentId: string, userId: string, data: CommentUpdateInput): Promise<Comment> {
     const existing = await this.getRequiredCommentRow(commentId)
     const normalizedUserId = this.normalizeUserId(userId)
     this.assertCommentAuthor(existing, normalizedUserId, 'Only the author can edit this comment')
@@ -350,7 +351,7 @@ export class CommentService {
       })
     }
 
-    return comment
+    return this.writeResponse(comment, data.includeAuthorNames)
   }
 
   async deleteComment(commentId: string, userId: string): Promise<void> {
@@ -385,14 +386,7 @@ export class CommentService {
    * stored directly. Otherwise, mentions are auto-parsed from `data.content`
    * using the `@[Display Name](user-id)` format.
    */
-  async createComment(data: {
-    spreadsheetId: string
-    rowId: string
-    fieldId?: string
-    content: string
-    authorId: string
-    parentId?: string
-    mentions?: string[]
+  async createComment(data: CommentCreateInput & {
     /** OAPI-2a (§6): present only for a token comment-create → committed audit row inserted atomically with the comment (fail-closed). No-op for session. */
     oapiAudit?: OapiWriteAuditContext
   }): Promise<Comment> {
@@ -513,7 +507,7 @@ export class CommentService {
       this.logger.warn('Failed to notify record subscribers for comment', error as Error)
     }
 
-    return comment
+    return this.writeResponse(comment, data.includeAuthorNames)
   }
 
   async getComments(spreadsheetId: string, options?: CommentQueryOptions): Promise<{ items: Comment[]; total: number }> {
@@ -544,7 +538,7 @@ export class CommentService {
     const totalObj = await query.select(({ fn }) => fn.countAll<number>().as('c')).executeTakeFirst()
     const total = totalObj ? Number((totalObj as { c: string | number }).c) : 0
 
-    const rows = await query.selectAll().orderBy('created_at', 'asc').limit(limit).offset(offset).execute()
+    const rows = await query.selectAll().orderBy('created_at', 'asc').orderBy('id', 'asc').limit(limit).offset(offset).execute()
 
     const items = rows.map((row) => this.mapRowToComment(row))
     // Hydrate emoji reactions (B6). Single grouped query over the page's ids;
@@ -562,8 +556,46 @@ export class CommentService {
     if (labelAuthorId) {
       await this.hydrateOwnMentionLabels(items, labelAuthorId)
     }
+    if (options?.includeAuthorNames) await this.hydrateAuthorNames(items)
 
     return { items, total }
+  }
+
+  private async writeResponse(comment: Comment, includeAuthorNames?: boolean): Promise<Comment> {
+    if (!includeAuthorNames) return comment
+    // Record, sheet and mention notifications still reference the original comment.
+    const response = { ...comment }
+    try {
+      await this.hydrateAuthorNames([response])
+    } catch {
+      // A missing display label must not turn a committed write into a retry.
+      this.logger.warn('Failed to load comment author name after write')
+    }
+    return response
+  }
+
+  // Only authors of comments on the already filtered page. Keep exact ids when resolving names.
+  private async hydrateAuthorNames(items: Comment[]): Promise<void> {
+    const ids = [...new Set(items.map((item) => item.authorId).filter((id) => id.trim()))]
+    if (ids.length === 0) return
+
+    const rows = await db
+      .selectFrom('users')
+      .select(['id', 'name'])
+      .where('id', 'in', ids)
+      .where('is_active', '=', true)
+      .execute()
+
+    const names = new Map<string, string>()
+    for (const row of rows) {
+      const name = userDisplayNameOnly(row.id, row.name)
+      if (name) names.set(row.id, name)
+    }
+
+    for (const item of items) {
+      const name = names.get(item.authorId)
+      if (name) item.authorName = name
+    }
   }
 
   /**
@@ -780,7 +812,7 @@ export class CommentService {
    */
   async getInbox(
     userId: string,
-    options: Pick<CommentQueryOptions, 'limit' | 'offset'> | undefined,
+    options: Pick<CommentQueryOptions, 'limit' | 'offset' | 'includeAuthorNames'> | undefined,
     scope: CommentInboxScope,
   ): Promise<{ items: CommentInboxItem[]; total: number }> {
     const limit = Math.min(200, Math.max(1, Number(options?.limit ?? 50)))
@@ -868,10 +900,9 @@ export class CommentService {
       .offset(offset)
       .execute()
 
-    return {
-      items: rows.map((row) => this.mapInboxRowToComment(row as unknown as CommentInboxRow)),
-      total,
-    }
+    const items = rows.map((row) => this.mapInboxRowToComment(row as unknown as CommentInboxRow))
+    if (options?.includeAuthorNames) await this.hydrateAuthorNames(items)
+    return { items, total }
   }
 
   /** #5831 part B: counts only inside `scope` (required; missing or empty ⇒ 0 without a query). */

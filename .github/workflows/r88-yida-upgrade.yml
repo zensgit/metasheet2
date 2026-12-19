@@ -1,0 +1,39 @@
+name: R88 YiDa upgrade
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/r88-yida-upgrade.yml'
+      - 'scripts/ops/r88-yida-*.mjs'
+      - 'scripts/ops/r88-v15-acceptance-*'
+      - 'scripts/ops/metasheet-r88-*'
+      - 'scripts/ops/web-dist-retain-assets.mjs'
+      - 'docs/operations/r88-yida-*'
+      - 'docs/operations/r88-v15-post-install-acceptance.md'
+
+permissions:
+  contents: read
+
+jobs:
+  offline-kit:
+    name: Offline installer and read-only acceptance (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - name: Preserve signed-off file bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: Exercise synthetic upgrade, recovery and both switch policies
+        run: node --test scripts/ops/r88-yida-upgrade.test.mjs scripts/ops/r88-yida-acceptance-readonly.test.mjs
+      - name: Verify Windows PowerShell startup switch handling
+        if: runner.os == 'Windows'
+        run: node --test scripts/ops/metasheet-r88-yida-switches.test.mjs

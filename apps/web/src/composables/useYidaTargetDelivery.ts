@@ -1,0 +1,352 @@
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
+import { randomUuid } from '../utils/uuid'
+import { YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
+  type YidaOwnerObservation, type YidaOwnerPreview } from '../services/integration/yidaOwner'
+import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
+
+type Exclusion = 'filtered' | 'duplicate' | 'denied' | 'review'
+export interface YidaDelivery {
+  readonly key: string
+  readonly setting: YidaTargetSetting
+  readonly recordId: string
+  readonly label: string
+  readonly round: number
+  preview?: YidaOwnerPreview
+  hideContent?: boolean
+  excluded?: Exclusion
+  blockedByHistory?: boolean
+  selected?: boolean
+  checked?: boolean
+  confirmation?: YidaOwnerApprovalInput
+  authorizing?: boolean
+  approvalUnknown?: boolean
+  grant?: YidaOwnerApproval
+  observed?: YidaOwnerObservation
+  submitted?: boolean
+  retryChecked?: boolean
+  retrySubmissionId?: string
+  retryNeedsObservation?: boolean
+  uncertain?: boolean
+  error?: string
+}
+
+interface DeliveryProps {
+  client: YidaOwnerClient
+  settings: readonly YidaTargetSetting[]
+  selectedIds: readonly string[]
+  labels: Readonly<Record<string, string>>
+}
+
+export function deliverySize(items: readonly YidaDelivery[]) {
+  const rows = new Set(items.map(i => i.recordId)).size
+  const targets = new Set(items.map(i => i.setting.targetRef)).size
+  return `${rows} 行 · ${targets} 个目标 · ${items.length} 项`
+}
+
+function markFailure(item: YidaDelivery, error: unknown) {
+  const code = error instanceof YidaOwnerClientError ? error.code : ''
+  // A lost read permission can also surface as a conflict or a masked submission
+  // failure. A later grant lookup only proves metadata, never source readability.
+  item.hideContent = true
+  item.selected = false
+  item.excluded = 'review'
+  if (code.endsWith('_DENIED')) {
+    item.excluded = 'denied'
+    item.error = '无权访问此项或来源已不可用，请核对权限并重新预览。'
+  } else if (code.endsWith('_IDENTITY_RESERVED')) {
+    item.excluded = 'duplicate'
+    item.error = '此目标已有授权或投递，请先核对。未提交的有效授权须撤销或等它过期。'
+  } else if (code.endsWith('_CONFLICT')) {
+    item.error = '配置、权限或记录已变化，请重新预览。'
+  } else {
+    item.error = code ? `操作未完成（${code}），请核对后重新预览。` : '操作未完成，请核对后重新预览。'
+  }
+  return !code || /_(?:UNAVAILABLE|CANCELLED|RESPONSE_INVALID)$/u.test(code)
+}
+
+function revocable(item: YidaDelivery) {
+  return item.grant?.status === 'approved' && !item.grant.revoked && !item.uncertain && !item.observed?.delivery
+}
+
+function retain(item: YidaDelivery) {
+  if (item.authorizing || item.approvalUnknown || item.uncertain) return true
+  if (item.observed?.delivery) return item.observed.delivery.status !== 'not_sent'
+  if (item.submitted && !item.observed) return true
+  return !!item.grant && (item.grant.status === 'admitted' || (revocable(item) && item.grant.expiresAt > Date.now()))
+}
+
+function accept(item: YidaDelivery, result: YidaOwnerObservation) {
+  const grant = result.approval
+  if (grant.operationId !== item.preview?.operationId || grant.rowKey !== item.preview.rowKey
+    || grant.targetRef !== item.setting.targetRef || grant.grantId !== item.grant?.grantId) throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID')
+  item.grant = grant; item.observed = result; item.uncertain = false; item.retryChecked = false; item.excluded = undefined
+}
+
+export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boolean) => void, hideLabel: (id: string) => void) {
+  const lifetime = new AbortController()
+  const { signal } = lifetime
+  function failure(item: YidaDelivery, error: unknown) {
+    if (!signal.aborted) hideLabel(item.recordId)
+    return markFailure(item, error)
+  }
+  const busy = ref(false)
+  const progress = ref('')
+  const active = shallowRef<YidaDelivery[]>([])
+  const history = shallowRef<YidaDelivery[]>([])
+  const review = shallowRef<readonly YidaDelivery[] | null>(null)
+  const queue = shallowRef<readonly YidaDelivery[]>([])
+  let individualList = true
+  const round = ref(0)
+  const rows = computed(() => [...new Set(props.selectedIds)])
+  const selectedRows = computed(() => new Set(rows.value))
+  const selectedTargets = computed(() => new Map(props.settings.filter(s => s.enabled).map(s => [s.targetRef, s])))
+  const groups = computed(() => Array.from(new Set(active.value.map(item => item.setting.targetRef)), targetRef => {
+    const entries = active.value.filter(item => item.setting.targetRef === targetRef)
+    return { key: targetRef, title: entries[0].setting.name, entries, pickable: entries.filter(eligible), historical: false }
+  }).concat(history.value.length ? [{
+    key: 'history', title: '历史记录', entries: history.value, pickable: [], historical: true,
+  }] : []))
+  const eligibleItems = computed(() => active.value.filter(eligible))
+  const selected = computed(() => eligibleItems.value.filter(item => item.selected))
+  const approved = computed(() => queue.value.filter(sendable))
+  const clock = ref(Date.now())
+  const tick = () => { clock.value = Date.now() }
+  // Keep the displayed queue accurate at expiry, including after a background tab wakes up.
+  watchEffect(cleanup => {
+    const now = clock.value
+    let expiry = Infinity
+    for (const item of [...active.value, ...history.value]) {
+      const deadline = item.grant?.expiresAt
+      if (deadline && deadline > now) expiry = Math.min(expiry, deadline)
+    }
+    if (Number.isFinite(expiry)) {
+      const timer = window.setTimeout(tick, Math.max(1, expiry - Date.now()))
+      cleanup(() => window.clearTimeout(timer))
+    }
+  })
+  window.addEventListener('focus', tick)
+  onBeforeUnmount(() => { lifetime.abort(); window.removeEventListener('focus', tick) })
+
+  // Retain in-flight requests for reconciliation, but never derive a send list from history.
+  function reset() {
+    round.value++
+    review.value = null; queue.value = []; individualList = true; progress.value = ''
+    history.value = [...history.value, ...active.value].filter(retain)
+    for (const item of history.value) { item.checked = false; item.retryChecked = false; item.selected = false }
+    active.value = []
+  }
+  watch(() => JSON.stringify([props.selectedIds, props.settings.map(s => [s.sheetId, s.targetRef, s.version, s.enabled])]), reset, { flush: 'sync' })
+
+  function current(item: YidaDelivery) {
+    const setting = selectedTargets.value.get(item.setting.targetRef)
+    return selectedRows.value.has(item.recordId) && setting?.sheetId === item.setting.sheetId && setting.version === item.setting.version
+  }
+  function eligible(item: YidaDelivery) {
+    return item.round === round.value && current(item) && !!item.preview && !item.grant && !item.authorizing && !item.excluded
+  }
+  function unexpired(grant: YidaOwnerApproval) {
+    return grant.expiresAt > Math.max(clock.value, Date.now())
+  }
+  function sendable(item: YidaDelivery) {
+    const grant = item.grant
+    return !!grant && item.round === round.value && !item.submitted && !item.uncertain && !item.hideContent && current(item)
+      && grant.status === 'approved' && !grant.revoked && grant.remainingAttempts === 1 && unexpired(grant)
+  }
+  function retryable(item: YidaDelivery) {
+    return current(item) && !!item.submitted && !item.retryNeedsObservation && !item.uncertain && item.observed?.retryAvailable === true
+      && item.observed.delivery?.status === 'prepared' && !!item.grant && !item.grant.revoked && unexpired(item.grant)
+  }
+  function status(item: YidaDelivery) {
+    if (item.authorizing) return '正在授权'
+    if (item.approvalUnknown) return current(item) ? '授权结果待核对' : '历史授权结果待核对，不能加入当前清单'
+    if (item.uncertain) return '结果待核实，已暂停发送'
+    const state = item.observed?.delivery?.status
+    if (state === 'acknowledged') return '已收到成功应答，业务结果待核实'
+    if (state === 'outcome_unknown') return '结果未知，请核对宜搭，禁止重发'
+    if (state === 'dispatching') return '发送中，请稍后核对'
+    if (state === 'not_sent') return '未发送'
+    if (state === 'prepared') return item.observed?.retryAvailable ? '明确失败' : '已受理，结果待核实'
+    if (item.submitted && revocable(item)) return '记录中未见投递，请先撤销原授权再预览'
+    if (item.submitted && !item.observed) return '已提交，结果待核实'
+    if (item.grant?.revoked || item.grant?.status === 'revoked') return '已撤销'
+    if (item.grant && !unexpired(item.grant)) return '授权已过期，请重新预览'
+    if (item.excluded === 'filtered') return '不在目标范围，已跳过'
+    if (item.excluded === 'duplicate') return '重复，已跳过'
+    if (item.excluded === 'denied') return '无权'
+    if (item.excluded) return '待核对'
+    if (!current(item) || item.round !== round.value) return revocable(item) ? '历史授权，重新预览前请先撤销' : '不在本次清单'
+    if (item.hideContent && revocable(item)) return '请撤销原授权后重新预览'
+    if (item.grant) return sendable(item) ? '已授权，待发送' : '请核对授权状态'
+    return item.preview ? '可授权' : '正在生成预览'
+  }
+  function summary(entries: readonly YidaDelivery[]) {
+    const counts = { filtered: 0, duplicate: 0, denied: 0, review: 0 }
+    for (const item of entries) if (item.excluded) counts[item.excluded]++
+    return `可授权 ${entries.filter(eligible).length} · 已过滤 ${counts.filtered} · 重复 ${counts.duplicate} · 无权 ${counts.denied} · 待核对 ${counts.review}`
+  }
+  async function process(task: (generation: number) => Promise<void>) {
+    if (busy.value || signal.aborted) return
+    busy.value = true; setBusy(true); tick()
+    try { await task(round.value) } finally { if (!signal.aborted) { busy.value = false; setBusy(false) } }
+  }
+  function preview() {
+    if (busy.value || review.value) return
+    reset()
+    // A lost authorization response has no grant id. After the configuration
+    // changes its old command cannot be replayed. Let the server check occupancy
+    // for the new version instead of permanently suppressing that preview.
+    const retained = new Set(history.value.filter(i => !i.approvalUnknown || current(i)).map(i => i.key))
+    active.value = [...selectedTargets.value.values()].flatMap(setting => rows.value.map(recordId => {
+      const key = setting.targetRef + '-' + recordId
+      const item = shallowReactive<YidaDelivery>({ key, setting, recordId, round: round.value, label: props.labels[recordId] || recordId })
+      if (retained.has(key)) {
+        item.blockedByHistory = true
+        item.excluded = 'duplicate'
+        item.error = '已有授权或投递，请先核对历史记录。'
+      }
+      return item
+    }))
+    return process(async generation => {
+      const seen = new Set<string>()
+      const pending = active.value.filter(i => !i.excluded)
+      for (const [index, item] of pending.entries()) {
+        if (signal.aborted || generation !== round.value) return
+        progress.value = `正在预览 ${index + 1}/${pending.length}`
+        const { sheetId, targetRef, version, config } = item.setting
+        try {
+          const draft = await props.client.settingDraft({ sheetId, targetRef, version, recordId: item.recordId }, signal)
+          if (signal.aborted || generation !== round.value) return
+          if (!draft) { item.excluded = 'filtered'; continue }
+          const sourceKey = JSON.stringify([targetRef, draft.operationId, draft.rows[0].rowKey])
+          if (seen.has(sourceKey)) {
+            item.excluded = 'duplicate'; item.error = '同一目标已包含该来源项。'; continue
+          }
+          seen.add(sourceKey)
+          const result = await props.client.preview({ operationId: draft.operationId, rowKey: draft.rows[0].rowKey, targetRef }, signal)
+          if (result.target.appType !== config.target.appType || result.target.formUuid !== config.target.formUuid
+            || Object.keys(result.payload).some(key => !config.fieldMap.some(entry => entry.target === key))) {
+            throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID')
+          }
+          if (!signal.aborted && generation === round.value) item.preview = result
+        } catch (error) { failure(item, error) }
+      }
+      if (generation === round.value) progress.value = ''
+    })
+  }
+
+  function beginReview() {
+    if (!busy.value && selected.value.length) review.value = Object.freeze([...selected.value])
+  }
+
+  async function requestApproval(item: YidaDelivery) {
+    const preview = item.preview!
+    item.authorizing = true; item.checked = false; item.selected = false; item.error = ''
+    try {
+      // Same command on explicit recovery. No local storage and no implicit approval replay.
+      item.confirmation ??= Object.freeze({ operationId: preview.operationId, rowKey: preview.rowKey,
+        targetRef: preview.target.targetRef, planDigest: preview.planDigest, rowPayloadDigest: preview.rowPayloadDigest,
+        confirmationId: randomUuid(), acknowledgeOnce: true, ttlMs: 900000 })
+      item.grant = await props.client.approve(item.confirmation, signal)
+      // A successful live approval authenticates the exact preview again.
+      item.hideContent = item.grant.status !== 'approved' || item.grant.revoked || item.round !== round.value || !current(item)
+      item.approvalUnknown = false; item.excluded = undefined
+    } catch (error) {
+      item.approvalUnknown = failure(item, error)
+      if (item.approvalUnknown) item.error = '授权结果未确认。请先核对，必要时按原确认号重试授权，不会自动发送。'
+    } finally { item.authorizing = false }
+  }
+
+  function confirmReview() {
+    const frozen = review.value
+    if (!frozen || !frozen.length || busy.value || !frozen.every(eligible)) return
+    review.value = null
+    queue.value = []
+    individualList = false
+    return process(async generation => {
+      for (const [index, item] of frozen.entries()) {
+        if (generation !== round.value || signal.aborted || !eligible(item)) return
+        progress.value = `正在授权 ${index + 1}/${frozen.length}`
+        await requestApproval(item)
+      }
+      if (generation !== round.value || signal.aborted) return
+      // Keep the exact order and membership. Only sendable grants are displayed.
+      // Recovery may make a member ready, but cannot add to a newer list.
+      queue.value = frozen
+      const pending = frozen.filter(item => item.approvalUnknown).length
+      const ready = approved.value.length
+      progress.value = `已授权 ${ready} 项 · 失败或失效 ${frozen.length - ready - pending} 项 · 授权待核对 ${pending} 项`
+    })
+  }
+  function authorize(item: YidaDelivery) {
+    if (review.value || !item.checked || (!eligible(item) && !(item.approvalUnknown && current(item)))) return
+    const recovering = item.approvalUnknown
+    return process(async generation => {
+      progress.value = ''
+      await requestApproval(item)
+      if (generation !== round.value || signal.aborted || recovering) return
+      if (!sendable(item) && !(individualList && item.approvalUnknown)) return
+      // A later individual action starts its own list; do not extend a confirmed batch.
+      queue.value = individualList ? [...queue.value, item] : [item]
+      individualList = true
+    })
+  }
+  async function submit(item: YidaDelivery, again: boolean) {
+    if (signal.aborted || !item.grant || (again ? !item.retryChecked || !retryable(item) : !sendable(item))) return
+    item.error = ''; item.retryChecked = false
+    item.submitted = true; item.uncertain = true
+    if (again) item.retryNeedsObservation = true
+    try {
+      if (again) item.retrySubmissionId ??= randomUuid()
+      const input = { grantId: item.grant.grantId, submissionId: again ? item.retrySubmissionId! : randomUuid() }
+      const result = again ? await props.client.retry({ ...input, acknowledgeOnce: true }, signal) : await props.client.submit(input, signal)
+      accept(item, result)
+    } catch (error) {
+      if (failure(item, error)) {
+        item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
+      }
+    }
+  }
+  function sendApproved(single?: YidaDelivery) {
+    if (review.value) return
+    const frozen = single ? [single] : approved.value.filter(sendable)
+    if (!frozen.length) { tick(); return }
+    return process(async generation => {
+      for (const [index, item] of frozen.entries()) {
+        if (generation !== round.value || signal.aborted) return
+        progress.value = `正在发送 ${index + 1}/${frozen.length}`
+        await submit(item, false)
+      }
+      if (generation !== round.value || signal.aborted) return
+      const acknowledged = frozen.filter(i => i.observed?.delivery?.status === 'acknowledged').length
+      const failed = frozen.filter(i => i.observed?.retryAvailable === true).length
+      progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${frozen.length - acknowledged - failed} 项`
+    })
+  }
+  function retry(item: YidaDelivery) {
+    return process(async () => { progress.value = ''; await submit(item, true) })
+  }
+  function observe(item: YidaDelivery) {
+    return process(async () => {
+      if (!item.grant) return
+      item.error = ''; progress.value = ''
+      try {
+        const result = await props.client.observe(item.grant.grantId, signal)
+        accept(item, result)
+        item.retryNeedsObservation = false
+      } catch (error) { failure(item, error); item.uncertain = true }
+    })
+  }
+  function revoke(item: YidaDelivery) {
+    return process(async () => {
+      if (!item.grant || !revocable(item)) return
+      item.error = ''; progress.value = ''
+      try {
+        const result = await props.client.revoke(item.grant.grantId, signal)
+        if (result.status !== 'revoked' || !result.revoked) throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID')
+        accept(item, { approval: result, delivery: null })
+      } catch (error) { failure(item, error); item.uncertain = true }
+    })
+  }
+  return { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
+    current, eligible, observe, preview, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
+}

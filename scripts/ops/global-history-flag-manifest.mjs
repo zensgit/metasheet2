@@ -729,6 +729,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts:21-26',
   },
   {
+    key: 'ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED', 'ELEARNING_ASSIGNMENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Default OFF. Enables private export of a complete authorized assignment roster and its pinned course-version results to a system-managed multitable. Existing shares and API tokens cannot open the export.',
+    source: 'packages/core-backend/src/elearning/assignment-results-export-flag.ts#isElearningAssignmentResultsExportEnabled',
+  },
+  {
     key: 'ELEARNING_ASSIGNMENT_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -811,6 +821,26 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       'Online self-study enrollment gate. Default OFF; exact literal \'true\' only. Enrollment records learner intent but never grants course access or creates assignment effects.',
     source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_ENROLLMENT_ENABLED',
+  },
+  {
+    key: 'ELEARNING_GRADE_SHARING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED', 'ELEARNING_ASSESSMENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allow grade table owners to grant named organization members viewer or editor access.',
+    source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_GRADE_SHARING_ENABLED',
+  },
+  {
+    key: 'ELEARNING_ASSIGNEE_PINYIN_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Enables full pinyin and initials for names in the authorized e-learning assignee directory. Default OFF.',
+    source: 'packages/core-backend/src/elearning/feature-flags.ts#ELEARNING_ASSIGNEE_PINYIN_ENABLED',
   },
   {
     key: 'ELEARNING_AUDIENCE_SCAN_TIMEOUT_MS',

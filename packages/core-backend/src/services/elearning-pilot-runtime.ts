@@ -9,6 +9,7 @@
  */
 import type { Request, RequestHandler } from 'express'
 import { Router, type Router as ExpressRouter } from 'express'
+import { userAccessTransaction } from '../auth/user-access-transaction'
 
 import {
   isElearningAnalyticsSurfaceEnabled,
@@ -18,6 +19,7 @@ import {
 import { authenticate } from '../middleware/auth'
 import { rbacGuard, rbacGuardAny } from '../rbac/rbac'
 import { createElearningAnalyticsRouter } from '../routes/elearning-analytics'
+import { createElearningAssignmentResultsRouter } from '../routes/elearning-assignment-results'
 import { createElearningCreditRouter } from '../routes/elearning-credit'
 import { createElearningContentRouter } from '../routes/elearning-content'
 import { createElearningEnrollmentRouter } from '../routes/elearning-enrollment'
@@ -530,7 +532,8 @@ export function createElearningPilotRuntime(
     getElearningDepartmentStats:
       opts.getElearningDepartmentStats ?? getElearningDepartmentStats,
   }) : null
-  if (!portal && !practice && !enrollment && !inner && !credit && !profile && !analytics) return null
+  const results = createElearningAssignmentResultsRouter({ db: { transaction: userAccessTransaction }, env })
+  if (!portal && !practice && !enrollment && !inner && !credit && !profile && !analytics && !results) return null
 
   const router = Router()
   router.use('/api/elearning', opts.authenticate ?? authenticate)
@@ -542,5 +545,6 @@ export function createElearningPilotRuntime(
   if (credit) router.use(credit)
   if (profile) router.use(profile)
   if (analytics) router.use(analytics)
+  if (results) router.use(results)
   return { router }
 }

@@ -67,7 +67,9 @@ export type YidaOwnerIssueConfirmWritebackInput = Readonly<{ ledgerIds?: readonl
 export type YidaOwnerPrepareDraftInput = Readonly<{ config: unknown; rowsText: string; allocation?: unknown; targetRef?: string; sourceBinding?: unknown }>
 export type YidaOwnerProveDraftOwnerInput = Readonly<{ targetRef?: string }>
 export type YidaOwnerPreviewInput = Readonly<{ operationId: string; rowKey: string; targetRef?: string }>
-export type YidaOwnerApproveInput = YidaOwnerPreviewInput & Readonly<{ confirmationId: string; ttlMs?: number }>
+export type YidaOwnerApproveInput = YidaOwnerPreviewInput & Readonly<{
+  confirmationId: string; ttlMs?: number; planDigest?: string; rowPayloadDigest?: string
+}>
 export type YidaOwnerGrantInput = Readonly<{ grantId: string }>
 export type YidaOwnerSubmitInput = YidaOwnerGrantInput & Readonly<{ submissionId: string; retryConfirmed?: true }>
 // CURSOR_STALE (Y9 sweep): the owner recovery entry's cursor was issued under another listed target set. It is the one
@@ -207,7 +209,7 @@ function record(value: unknown, keys: readonly string[], required = keys): Row {
 }
 function id(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
+    || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail('INPUT')
   return value
 }
 function actor(value: unknown): YidaOwnerActor {
@@ -442,7 +444,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
         run.dependencies.add(pending)
         try { return await pending } finally { run.dependencies.delete(pending) }
       }
-      async function checked<R>(operation: () => Promise<R>): Promise<R> {
+      const checked = async <R>(operation: () => Promise<R>): Promise<R> => {
         checkpoint()
         const result = await tracked(operation())
         checkpoint()
@@ -619,8 +621,13 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
     },
     approve(context: YidaOwnerActor, supplied: YidaOwnerApproveInput) {
       return input(() => {
-        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef'], ['operationId', 'rowKey', 'confirmationId'])
+        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'],
+          ['operationId', 'rowKey', 'confirmationId'])
         if (Object.hasOwn(parsed, 'targetRef') && !multiTargetOn()) fail('INPUT')
+        if (Object.hasOwn(parsed, 'planDigest') || Object.hasOwn(parsed, 'rowPayloadDigest')) {
+          if (!Object.hasOwn(parsed, 'targetRef') || typeof parsed.planDigest !== 'string' || typeof parsed.rowPayloadDigest !== 'string'
+            || !/^[0-9a-f]{64}$/.test(parsed.planDigest) || !/^[0-9a-f]{64}$/.test(parsed.rowPayloadDigest)) fail('INPUT')
+        }
         return { ...parsed, operationId: id(parsed.operationId), rowKey: id(parsed.rowKey), confirmationId: id(parsed.confirmationId),
           ...(Object.hasOwn(parsed, 'targetRef') ? { targetRef: id(parsed.targetRef) } : {}) }
       }, parsed => execute(context, {}, true, authority => authority.approvals.approve(parsed)))

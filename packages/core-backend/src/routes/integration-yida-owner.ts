@@ -8,7 +8,6 @@ import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnection
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
-import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../integration/yida-owner-http-observation'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
 import {
   parseYidaSheetSourceInput, readYidaSheetSourceRows, yidaSheetSourceErrorCode, type YidaSheetSourceBinding,
@@ -131,7 +130,7 @@ function record(value: unknown, keys: readonly string[], optional: readonly stri
 }
 function literalId(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail()
+    || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail()
   return value
 }
 // Pasted credential text (appKey/appSecret/systemToken/userId). The connection test exchanges it and L4
@@ -425,7 +424,7 @@ function formReadView(value: unknown, includeRejection: boolean) {
     if (Object.hasOwn(field, 'required') && field.required !== true) fail()
     if (typeof field.fieldId !== 'string' || !YIDA_FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !YIDA_COMPONENT.test(field.componentName)
-      || typeof field.label !== 'string' || field.label.length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(field.label)
+      || typeof field.label !== 'string' || field.label.length > 256 || /\p{Cc}/u.test(field.label)
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !YIDA_FIELD_ID.test(field.parentId)))) fail()
     seen.add(field.fieldId)
     return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId,
@@ -696,10 +695,14 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   }))
   router.post('/approvals', route(201, async (req, owner) => {
     const multi = multiTargetEnabled()
-    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'], multi ? ['ttlMs', 'targetRef'] : ['ttlMs'])
+    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
+      multi ? ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'] : ['ttlMs'])
     if (input.acknowledgeOnce !== true) fail()
+    const reviewed = Object.hasOwn(input, 'planDigest') || Object.hasOwn(input, 'rowPayloadDigest')
+    if (reviewed && !Object.hasOwn(input, 'targetRef')) fail()
     const result = await port.approve(owner, { operationId: id(input.operationId), rowKey: id(input.rowKey),
       confirmationId: id(input.confirmationId), ...(Object.hasOwn(input, 'ttlMs') ? { ttlMs: integer(input.ttlMs, 1, 900000) } : {}),
+      ...(reviewed ? { planDigest: digest(input.planDigest), rowPayloadDigest: digest(input.rowPayloadDigest) } : {}),
       ...(Object.hasOwn(input, 'targetRef') ? { targetRef: id(input.targetRef) } : {}) })
     return dto(() => metadata(result, true))
   }))
@@ -756,7 +759,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   })))
   // Resolve the authoritative target list before any sheet read. The server owns the configuration,
   // bindings and preview, the client selects only one version and one record per operation.
-  function settingRoute(kind: 'list' | 'save' | 'state' | 'draft') {
+  function settingRoute(kind: 'list' | 'save' | 'state' | 'draft' | 'history' | 'review') {
     return whenMultiTarget(route(200, async (req, owner, signal) => {
       if (!sheetSource || !initializationPort?.targets || !targetSettings) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
       const data = await initializationPort.targets(owner, { signal })
@@ -767,6 +770,20 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
           return draft(result)
         })
       if (kind === 'list') return perform({ kind, sheetId: literalId(record(req.body, ['sheetId']).sheetId) })
+      if (kind === 'history' || kind === 'review') {
+        const body = record(req.body, ['sheetId', 'targetRef', 'version', ...(kind === 'history'
+          ? ['recordIds'] : ['recordId', 'ledgerId', 'reviewToken', 'confirmReviewed'])])
+        const scope = { sheetId: literalId(body.sheetId), targetRef: id(body.targetRef), version: integer(body.version, 1, 2147483647) }
+        if (kind === 'review') {
+          if (body.confirmReviewed !== true) fail()
+          return perform({ kind, ...scope, recordId: literalId(body.recordId), ledgerId: id(body.ledgerId),
+            reviewToken: digest(body.reviewToken) })
+        }
+        if (!Array.isArray(body.recordIds) || !body.recordIds.length || body.recordIds.length > 20) fail()
+        const recordIds = body.recordIds.map(literalId)
+        if (new Set(recordIds).size !== recordIds.length) fail()
+        return perform({ kind, ...scope, recordIds })
+      }
       if (kind === 'draft') {
         const body = record(req.body, ['sheetId', 'targetRef', 'version', 'recordId'])
         if (!sendEnabled()) fail('YIDA_OWNER_RUNTIME_DISABLED')
@@ -791,6 +808,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   router.post('/target-settings/save', settingRoute('save'))
   router.post('/target-settings/state', settingRoute('state'))
   router.post('/target-settings/draft', settingRoute('draft'))
+  router.post('/target-settings/history', settingRoute('history'))
+  router.post('/target-settings/review', settingRoute('review'))
   router.get('/targets', whenMultiTarget(route(200, async (req, owner, signal) => {
     empty(req.body)
     if (!initializationPort?.targets) fail('YIDA_OWNER_HTTP_UNAVAILABLE')

@@ -7,6 +7,8 @@ export const ELEARNING_ANALYTICS_ENABLED = 'ELEARNING_ANALYTICS_ENABLED' as cons
 export const ELEARNING_MEDIA_ENABLED = 'ELEARNING_MEDIA_ENABLED' as const
 export const ELEARNING_WATCH_CHALLENGE_ENABLED = 'ELEARNING_WATCH_CHALLENGE_ENABLED' as const
 export const ELEARNING_ENROLLMENT_ENABLED = 'ELEARNING_ENROLLMENT_ENABLED' as const
+export const ELEARNING_GRADE_SHARING_ENABLED = 'ELEARNING_GRADE_SHARING_ENABLED' as const
+export const ELEARNING_ASSIGNEE_PINYIN_ENABLED = 'ELEARNING_ASSIGNEE_PINYIN_ENABLED' as const
 
 export const ELEARNING_FLAG_NAMES = [
   ELEARNING_ENABLED,
@@ -18,6 +20,8 @@ export const ELEARNING_FLAG_NAMES = [
   ELEARNING_MEDIA_ENABLED,
   ELEARNING_WATCH_CHALLENGE_ENABLED,
   ELEARNING_ENROLLMENT_ENABLED,
+  ELEARNING_GRADE_SHARING_ENABLED,
+  ELEARNING_ASSIGNEE_PINYIN_ENABLED,
 ] as const
 
 export type ElearningFlagName = (typeof ELEARNING_FLAG_NAMES)[number]
@@ -110,6 +114,10 @@ export function isElearningAssessmentSurfaceEnabled(
     isElearningContentSurfaceEnabled(env)
     && isElearningFlagEnabled(ELEARNING_ASSESSMENT_ENABLED, env)
   )
+}
+
+export function isElearningGradeSharingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isElearningAssessmentSurfaceEnabled(env) && isElearningFlagEnabled(ELEARNING_GRADE_SHARING_ENABLED, env)
 }
 
 /** Learner exam runtime additionally needs the media/watch capability. */

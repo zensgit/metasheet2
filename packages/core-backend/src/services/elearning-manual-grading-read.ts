@@ -273,7 +273,7 @@ SELECT count(*)::bigint AS scope_count
    AND scope.user_id = $2
    AND scope.revoked_at IS NULL`
 
-const SCOPE_CTE = `WITH RECURSIVE allowed_departments AS (
+export const SCOPE_CTE = `WITH RECURSIVE allowed_departments AS (
   SELECT
     scope.directory_integration_id AS integration_id,
     scope.directory_department_id AS department_id,
@@ -310,7 +310,7 @@ const SCOPE_CTE = `WITH RECURSIVE allowed_departments AS (
     AND NOT child.id = ANY(parent.path)
 )`
 
-const SCOPE_ATTEMPT_FILTER = `(
+export const SCOPE_ATTEMPT_FILTER = `(
   $2::text IS NULL
   OR EXISTS (
     SELECT 1
@@ -421,7 +421,7 @@ SELECT kind, question_revision_id, score, max_score, seq, details,
    AND attempt_id = $2
  ORDER BY seq ASC`
 
-async function withAuthorizedRead<T>(
+export async function withAuthorizedRead<T>(
   db: ElearningManualGradingReadDb,
   input: { orgId: string; actorId: string; isGlobalAdmin: boolean },
   read: (

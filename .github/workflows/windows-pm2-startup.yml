@@ -9,12 +9,30 @@ on:
     paths:
       - 'scripts/ops/attendance-onprem-start-pm2.ps1'
       - 'scripts/ops/attendance-onprem-start-pm2.test.mjs'
+      - 'scripts/ops/metasheet-r88-test-*.mjs'
+      - 'scripts/ops/r89-windows-yida-build.mjs'
+      - 'scripts/ops/Prepare-Offline.ps1'
+      - 'scripts/ops/__tests__/Prepare-Offline.tests.ps1'
+      - 'scripts/ops/multitable-onprem-yida*.mjs'
+      - 'scripts/ops/multitable-onprem-apply-package.ps1'
+      - 'scripts/ops/multitable-onprem-deploy-launcher.ps1'
+      - 'scripts/ops/metasheet-r88-yida-switches.test.mjs'
+      - 'docs/operations/r88-yida-switches.cjs'
       - '.github/workflows/windows-pm2-startup.yml'
   push:
     branches: [main, develop]
     paths:
       - 'scripts/ops/attendance-onprem-start-pm2.ps1'
       - 'scripts/ops/attendance-onprem-start-pm2.test.mjs'
+      - 'scripts/ops/metasheet-r88-test-*.mjs'
+      - 'scripts/ops/r89-windows-yida-build.mjs'
+      - 'scripts/ops/Prepare-Offline.ps1'
+      - 'scripts/ops/__tests__/Prepare-Offline.tests.ps1'
+      - 'scripts/ops/multitable-onprem-yida*.mjs'
+      - 'scripts/ops/multitable-onprem-apply-package.ps1'
+      - 'scripts/ops/multitable-onprem-deploy-launcher.ps1'
+      - 'scripts/ops/metasheet-r88-yida-switches.test.mjs'
+      - 'docs/operations/r88-yida-switches.cjs'
       - '.github/workflows/windows-pm2-startup.yml'
 
 permissions:
@@ -43,6 +61,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20.x
+      - name: Verify the offline dependency cache with synthetic archives
+        shell: pwsh
+        run: |
+          & '${{ matrix.shell }}' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Prepare-Offline.tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run native PM2 startup regression
         shell: pwsh
         env:
@@ -50,3 +73,10 @@ jobs:
         run: |
           node --test scripts/ops/attendance-onprem-start-pm2.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check package recovery and YiDa switch handling on Windows
+        if: matrix.shell == 'powershell.exe'
+        shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: node --test scripts/ops/metasheet-r88-test-package.test.mjs scripts/ops/metasheet-r88-yida-switches.test.mjs scripts/ops/multitable-onprem-yida.test.mjs

@@ -35,6 +35,7 @@ export default defineConfig({
       'tests/integration/multitable-batch-config-proposals.db.test.ts',
       'tests/integration/multitable-batch-config-reuse.db.test.ts',
       'tests/integration/multitable-batch-config-locks.db.test.ts',
+      'tests/integration/multitable-batch-workflow-links.db.test.ts',
       'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',
@@ -1369,6 +1370,12 @@ export default defineConfig({
       'tests/integration/attendance-self-service-session-org.db.test.ts',
       'tests/integration/attendance-report-session-org.db.test.ts',
       'tests/integration/attendance-admin-config-session-org.db.test.ts',
+      'tests/integration/attendance-cancel-round-decision-session-org.db.test.ts',
+      // AOI-13 (attendance org isolation): the mirror read fence end to end. Boots a real MetaSheetServer with
+      // the attendance plugin, lets the plugin provision its mirror sheets and reads them back through the
+      // multitable routes for two organizations; meaningless without real PostgreSQL.
+      // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
+      'tests/integration/attendance-mirror-fence-session-org.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the
@@ -2122,6 +2129,11 @@ export default defineConfig({
       // management-scope rechecks. Excluded from no-DB collection and wired whole-file
       // post-migrate in plugin-tests.yml.
       'tests/integration/elearning-analytics-export.db.test.ts',
+      // Assignment export uses real source authority, snapshots and standard session rows.
+      // All three files run together after migrate in plugin-tests.yml.
+      'tests/integration/elearning-assignment-results-source.db.test.ts',
+      'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
+      'tests/integration/elearning-assignment-results-http.db.test.ts',
       // E-learning L3.5 objective practice authority requires real PostgreSQL
       // for immutable sessions/answers, request replay, and wrong-book projection.
       // Excluded from no-DB collection and wired whole-file post-migrate.

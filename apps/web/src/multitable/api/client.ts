@@ -2301,7 +2301,12 @@ export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'inte
   intent: AssistantPurchaseFollowUpSource['intent'] | 'all_purchases'
   fieldId: string
   projectFieldId: string
-  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string }
+  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string; deliveryFrom?: string; deliveryTo?: string; sumCny?: true
+    deliveryWindow?: 'thisWeek' | 'nextWeek' | 'throughMonthEnd' | 'monthEnd' | 'overdue'
+    tier?: 'urgent' | 'attention' | 'routine'
+    report?: 'risk' | 'suppliers' | 'daily'
+    groupSupplier?: true
+  }
 }
 
 export interface BusinessAssistantAiFieldsExplanation {
@@ -3404,6 +3409,13 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async procurementBrief(sheetId: string, focus: 'overdue' | 'soon' | 'verify' | 'waiting' | 'routine'): Promise<{ action: string | null }> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/procurement-brief`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ focus }),
+    })
+    return this.parseJson(res)
+  }
+
   async interpretStockPreparationAssistant(sheetId: string, question: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
@@ -4412,13 +4424,44 @@ export class MultitableApiClient implements CommentsApiClient {
   // --- Comments (uses /api/comments) ---
   async listComments(params: { containerId: string; targetId: string; targetFieldId?: string | null } | MetaCommentsScope): Promise<{ comments: MultitableComment[] }> {
     const normalized = normalizeCommentsParams(params)
-    const res = await this.fetch(`/api/comments${qs({
-      spreadsheetId: normalized.containerId,
-      rowId: normalized.targetId,
-      fieldId: normalized.targetFieldId ?? undefined,
-    })}`)
-    const data = await this.parseJson<{ comments?: RawComment[]; items?: RawComment[] }>(res)
-    return normalizeCommentsList(data)
+    const session = readAuthSessionSignature()
+    if (session === 'invalid') return { comments: [] }
+    const readPage = async (limit?: number, offset?: number) => {
+      const res = await this.fetch(`/api/comments${qs({
+        spreadsheetId: normalized.containerId,
+        rowId: normalized.targetId,
+        fieldId: normalized.targetFieldId ?? undefined,
+        limit,
+        offset,
+      })}`)
+      return this.parseJson<{ comments?: RawComment[]; items?: RawComment[]; total?: number; limit?: number; offset?: number }>(res)
+    }
+
+    let page = await readPage()
+    if (readAuthSessionSignature() !== session) return { comments: [] }
+    if (page?.total === undefined) return normalizeCommentsList(page)
+    const { total, limit = total } = page
+    if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(limit) || limit <= 0) return { comments: [] }
+
+    // A row denial returns a successful empty page. Never publish a partial thread from
+    // before that denial, or join a reply to a parent from a different session or scope.
+    const comments: MultitableComment[] = []
+    const ids = new Set<string>()
+    while (true) {
+      const offset = comments.length
+      const batch = normalizeCommentsList(page).comments
+      if (page?.total !== total || (page.limit ?? total) !== limit || (page.offset ?? 0) !== offset
+        || batch.length !== Math.min(limit, total - offset)) return { comments: [] }
+      for (const item of batch) {
+        if (!item.id || ids.has(item.id) || item.containerId !== normalized.containerId || item.targetId !== normalized.targetId
+          || (normalized.targetFieldId && item.targetFieldId !== normalized.targetFieldId)) return { comments: [] }
+        ids.add(item.id)
+        comments.push(item)
+      }
+      if (comments.length === total) return { comments }
+      page = await readPage(limit, comments.length)
+      if (readAuthSessionSignature() !== session) return { comments: [] }
+    }
   }
 
   async createComment(input: {

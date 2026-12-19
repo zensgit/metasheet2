@@ -155,6 +155,8 @@ function createWorkbenchMock() {
 
 function createGridMock() {
   return {
+    captureWriteIdentity: vi.fn(() => ({ principal: 'account-a', tenant: 'org-a', orgClaim: '' })),
+    isWriteIdentityCurrent: vi.fn(() => true),
     fields: ref([]), rows: ref([]), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }), visibleFields: ref([]), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
@@ -201,6 +203,18 @@ describe('MultitableWorkbench bulk-delete: report actual per-record results, not
     expect(typeof onBulkDelete).toBe('function')
     return onBulkDelete
   }
+
+  it('ignores a stale row response from a partial bulk delete after the owner changes', async () => {
+    gridMock.deleteRecord = vi.fn(async (rid: string) => rid === 'r1')
+    const onBulkDelete = await mountAndGetBulkDelete()
+    const pending = onBulkDelete(['r1', 'r2'])
+    expect(gridMock.deleteRecord).toHaveBeenCalledTimes(2)
+    gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+    await pending
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(gridMock.reloadCurrentPage).not.toHaveBeenCalled()
+  })
 
   it('all records fail: no green toast, a red toast, and the grid reloads to reconcile', async () => {
     gridMock.deleteRecord = vi.fn().mockResolvedValue(false)

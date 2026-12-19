@@ -46,7 +46,7 @@
         {{ treeDiagnostics.join(' ') }}
       </div>
       <div
-        v-if="canEdit && draggingRecordId"
+        v-if="canEdit && draggingRecordId && rootDropVisible"
         class="meta-hierarchy__root-drop"
         role="button"
         tabindex="0"
@@ -86,8 +86,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, reactive, ref, watch, type PropType, type VNode } from 'vue'
-import type { MetaField, MetaHierarchyViewConfig, MetaRecord, MultitableCommentPresenceSummary } from '../types'
+import { computed, defineComponent, h, onBeforeUnmount, reactive, ref, watch, type PropType, type VNode } from 'vue'
+import type { MetaField, MetaHierarchyViewConfig, MetaRecord, MultitableCommentPresenceSummary, PersonSummary } from '../types'
 import { formatFieldDisplay } from '../utils/field-display'
 import { isSingleValueLinkField, resolveHierarchyViewConfig } from '../utils/view-config'
 import { useLocale } from '../../composables/useLocale'
@@ -124,6 +124,7 @@ const props = defineProps<{
   canEdit?: boolean
   canComment?: boolean
   viewConfig?: Record<string, unknown> | null
+  personSummaries?: Record<string, Record<string, PersonSummary[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
 }>()
 
@@ -144,6 +145,8 @@ const hierarchyDraft = reactive<Required<MetaHierarchyViewConfig>>({
 const pendingConfigKey = ref<string | null>(null)
 const expandedIds = ref<Set<string>>(new Set())
 const draggingRecordId = ref<string | null>(null)
+const rootDropVisible = ref(false)
+let rootDropFrame: number | null = null
 const dragWarning = ref<string | null>(null)
 const { isZh } = useLocale()
 const commentsChipLabel = computed(() => commentLabel('comment.title', isZh.value))
@@ -244,7 +247,14 @@ function onPickOrphanMode(event: Event) {
 
 function titleForRow(row: MetaRecord): string {
   if (!titleField.value) return row.id
-  const display = formatFieldDisplay({ field: titleField.value, value: row.data[titleField.value.id], isZh: isZh.value })
+  const display = formatFieldDisplay({
+    field: titleField.value,
+    value: row.data[titleField.value.id],
+    personSummaries: titleField.value.type === 'createdBy' || titleField.value.type === 'modifiedBy'
+      ? props.personSummaries?.[row.id]?.[titleField.value.id]
+      : undefined,
+    isZh: isZh.value,
+  })
   return display === '-' || display === '—' ? row.id : display
 }
 
@@ -285,18 +295,40 @@ function descendantIdsOf(recordId: string): Set<string> {
   return descendants
 }
 
+function cancelRootDrop(): void {
+  if (rootDropFrame !== null) {
+    window.cancelAnimationFrame(rootDropFrame)
+    rootDropFrame = null
+  }
+  rootDropVisible.value = false
+}
+
+function scheduleRootDrop(): void {
+  cancelRootDrop()
+  rootDropFrame = window.requestAnimationFrame(() => {
+    rootDropFrame = null
+    rootDropVisible.value = props.canEdit === true && draggingRecordId.value !== null
+  })
+}
+
+onBeforeUnmount(cancelRootDrop)
+
 function onDragStartRecord(recordId: string): void {
   if (!props.canEdit) return
   draggingRecordId.value = recordId
   dragWarning.value = null
+  scheduleRootDrop()
 }
 
 function onDragEndRecord(): void {
   draggingRecordId.value = null
+  cancelRootDrop()
 }
 
 function onDropRecord(payload: { recordId: string; parentRecordId: string | null }): void {
+  cancelRootDrop()
   if (!props.canEdit || !hierarchyDraft.parentFieldId) return
+  if (!draggingRecordId.value || draggingRecordId.value !== payload.recordId) return
   const record = props.rows.find((row) => row.id === payload.recordId)
   if (!record) return
   if (payload.parentRecordId === payload.recordId) {

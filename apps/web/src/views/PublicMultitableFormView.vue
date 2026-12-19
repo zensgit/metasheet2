@@ -2,13 +2,13 @@
   <main class="public-multitable-form">
     <section class="public-multitable-form__card">
       <header class="public-multitable-form__header">
-        <p class="public-multitable-form__eyebrow">Public multitable form</p>
+        <p class="public-multitable-form__eyebrow">{{ label('public.multitableForm') }}</p>
         <h1>{{ title }}</h1>
         <p v-if="subtitle" class="public-multitable-form__subtitle">{{ subtitle }}</p>
       </header>
 
       <div v-if="loading || redirectingToDingTalk" class="public-multitable-form__state">
-        {{ redirectingToDingTalk ? 'Redirecting to DingTalk sign-in…' : 'Loading form…' }}
+        {{ redirectingToDingTalk ? label('public.redirectingToDingTalk') : label('public.loadingForm') }}
       </div>
       <div v-else-if="loadError" class="public-multitable-form__state public-multitable-form__state--error">
         <p class="public-multitable-form__state-message">{{ loadError }}</p>
@@ -17,14 +17,14 @@
         <!-- A4: author-customizable thank-you. Title/body are author DATA and
              are rendered as PLAIN TEXT interpolation (never v-html) — this page
              is public + unauthenticated, so author content must not execute.
-             Falls back to the default English copy when unset. -->
+             Falls back to the localized default when unset. -->
         <h2>{{ confirmationTitle }}</h2>
         <p>{{ confirmationBody }}</p>
         <p v-if="submissionResult.record?.id" class="public-multitable-form__record-id">
-          Record ID: <code>{{ submissionResult.record.id }}</code>
+          {{ label('public.recordId') }}: <code>{{ submissionResult.record.id }}</code>
         </p>
         <MtButton class="public-multitable-form__button" variant="primary" @click="resetForm">
-          Submit another response
+          {{ label('public.submitAnotherResponse') }}
         </MtButton>
       </div>
       <MetaFormView
@@ -50,6 +50,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useLocale } from '../composables/useLocale'
+import { formShareLabel, type MetaFormShareLabelKey } from '../multitable/utils/meta-form-share-labels'
 import type { FormSubmitResult, MetaFormContext } from '../multitable/types'
 import { multitableClient } from '../multitable/api/client'
 import MetaFormView from '../multitable/components/MetaFormView.vue'
@@ -68,6 +70,11 @@ const props = defineProps<{
   prefillQuery?: Record<string, string>
 }>()
 
+const { isZh } = useLocale()
+function label(key: MetaFormShareLabelKey): string {
+  return formShareLabel(key, isZh.value)
+}
+
 const context = ref<MetaFormContext | null>(null)
 const loading = ref(true)
 const loadError = ref<string | null>(null)
@@ -79,24 +86,23 @@ const submissionResult = ref<FormSubmitResult | null>(null)
 const formKey = ref(0)
 const redirectingToDingTalk = ref(false)
 
-const title = computed(() => context.value?.view?.name || context.value?.sheet?.name || 'Public multitable form')
+const title = computed(() => context.value?.view?.name || context.value?.sheet?.name || label('public.multitableForm'))
 const subtitle = computed(() => {
-  if (!context.value) return 'Loading secure form access...'
+  if (!context.value) return loading.value ? label('public.loadingSecureAccess') : ''
   const parts = [context.value.sheet?.name, context.value.view?.name].filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-  return parts.length ? parts.join(' · ') : 'Submit this form anonymously.'
+  return parts.length ? parts.join(' · ') : label('public.anonymousSubmit')
 })
 const submissionMessage = computed(() => {
-  if (!submissionResult.value) return 'Your response has been saved.'
+  if (!submissionResult.value) return label('public.responseSaved')
   return submissionResult.value.mode === 'update'
-    ? 'Your response has been updated successfully.'
-    : 'Your response has been submitted successfully.'
+    ? label('public.responseUpdated')
+    : label('public.responseSubmitted')
 })
 
-// A4: author thank-you copy. Author DATA — rendered as plain text. Default
-// English copy when unset (preserves today's behavior).
+// A4: author thank-you copy. Author DATA — rendered as plain text.
 const confirmationTitle = computed(() => {
   const title = context.value?.formLayout?.confirmation?.title
-  return typeof title === 'string' && title.trim() ? title : 'Submission received'
+  return typeof title === 'string' && title.trim() ? title : label('public.submissionReceived')
 })
 const confirmationBody = computed(() => {
   const body = context.value?.formLayout?.confirmation?.body
@@ -136,10 +142,10 @@ async function loadForm(): Promise<void> {
   try {
     const publicToken = props.publicToken?.trim()
     if (!publicToken) {
-      throw new Error('Missing public token')
+      throw new Error(label('public.missingToken'))
     }
     if (!props.sheetId || !props.viewId) {
-      throw new Error('Missing multitable route params')
+      throw new Error(label('public.missingMultitableRouteParams'))
     }
     context.value = await multitableClient.loadFormContext({
       sheetId: props.sheetId,
@@ -152,7 +158,7 @@ async function loadForm(): Promise<void> {
       if (launched) return
     }
     context.value = null
-    loadError.value = readPublicFormErrorMessage(error, 'Failed to load public form')
+    loadError.value = readPublicFormErrorMessage(error, label('public.loadFailed'))
   } finally {
     if (!redirectingToDingTalk.value) {
       loading.value = false
@@ -164,7 +170,7 @@ async function onSubmit(data: Record<string, unknown>): Promise<void> {
   if (!context.value || submitting.value) return
   const publicToken = props.publicToken?.trim()
   if (!publicToken) {
-    submitError.value = 'Missing public token'
+    submitError.value = label('public.missingToken')
     return
   }
 
@@ -192,7 +198,7 @@ async function onSubmit(data: Record<string, unknown>): Promise<void> {
       const launched = await launchDingTalkSignIn()
       if (launched) return
     }
-    submitError.value = readPublicFormErrorMessage(error, 'Failed to submit public form')
+    submitError.value = readPublicFormErrorMessage(error, label('public.submitFailed'))
     fieldErrors.value = readFieldErrors(error)
   } finally {
     submitting.value = false

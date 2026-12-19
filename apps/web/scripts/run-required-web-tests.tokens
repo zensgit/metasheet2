@@ -20,6 +20,7 @@ approval-attachment-refs
 approval-attachment-upload
 approval-attachment-upload-process
 approval-authoring-history
+approval-batch-post
 approval-canvas-commands
 approval-canvas-inspector-a11y
 approval-canvas-viewport
@@ -132,6 +133,7 @@ approvalDepartmentPicker
 approvalDetailPolish
 approvalMetricsTopnReport
 approvalMetricsView
+approvalMobileDetailActions
 approvalMobileI18n
 approvalMobileResponsive
 approvalNavBatchTransferEntry
@@ -477,6 +479,7 @@ multitable-richtext-editor-mention
 multitable-richtext-longtext
 multitable-richtext-mention
 multitable-richtext-wiring
+multitable-role-workspace
 multitable-rollup-aggregation-fe
 multitable-run-integration-job-editor
 multitable-scoped-permissions
@@ -512,6 +515,7 @@ multitable-workbench-restore-wiring
 multitable-workbench-sheet-delete
 multitable-workbench-view
 multitable-workbench.spec.ts
+multitable-workflow-links
 multitable-yjs-cell-binding
 multitable-yjs-cell-editor
 multitable-yjs-scalar-cell
@@ -614,6 +618,7 @@ StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaPushHistory
 StockPreparationYidaTargets
 stockPrepPermissionMatrix
 tasks-api-m3.spec.ts
@@ -676,6 +681,7 @@ tests/elearning-content-learner.spec.ts
 tests/elearning-credit-admin.spec.ts
 tests/elearning-credit-client.spec.ts
 tests/elearning-credit-wallet.spec.ts
+tests/elearning-gradebook.spec.ts
 tests/elearning-learner-view.spec.ts
 tests/elearning-learning-profile-client.spec.ts
 tests/elearning-learning-profile-section.spec.ts
@@ -687,17 +693,21 @@ tests/elearning-portal-learner.spec.ts
 tests/elearning-practice-admin.spec.ts
 tests/elearning-practice-client.spec.ts
 tests/elearning-practice-learner.spec.ts
+tests/elearning-results-export.spec.ts
 tests/elearning-routes.spec.ts
 tests/elearning-session-fetch-callsites.spec.ts
+tests/elearning-shared-grade-table.spec.ts
 tests/elearning-title-admin.spec.ts
 tests/gateway-diagnostics.spec.ts
 tests/multitable-assistant-follow-up.spec.ts
 tests/multitable-business-assistant.spec.ts
 tests/network-unavailable-copy.spec.ts
+tests/qian-batch-clarification.spec.ts
 tests/qian-nlu-board.spec.ts
 tests/qian-nlu-follow-up.spec.ts
 tests/qian-purchase-boundaries.spec.ts
 tests/qian-purchase-query-language.spec.ts
+tests/qian-weekly-scenarios.spec.ts
 tests/stock-prep-board-assistant-answers.spec.ts
 tests/stock-prep-board-assistant-interpret.spec.ts
 tests/stock-prep-bom-review.spec.ts
@@ -736,6 +746,7 @@ webhook-target-hint
 workflowHubView
 xlsx-mapping
 yidaInitializationClient
+yidaInitializationRouteContract
 yidaMappingCheck
 yidaTargetSettings
 yjs-awareness-presence.spec.ts

@@ -4,9 +4,7 @@
       <div>
         <p class="multitable-home__eyebrow">Multitable</p>
         <h1>多维表</h1>
-        <p class="multitable-home__subtitle">
-          打开 Base、继续清洗表或从模板开始。
-        </p>
+        <p class="multitable-home__subtitle">打开 Base、继续清洗表或从模板开始。</p>
       </div>
       <MtButton class="multitable-home__refresh" :disabled="loading" @click="refreshHomeData">
         {{ loading ? '刷新中...' : '刷新' }}
@@ -88,11 +86,11 @@
       <div class="multitable-home__panel-head">
         <div>
           <h2>可访问的 Base</h2>
-          <p v-if="bases.length" class="multitable-home__panel-subtitle">
-            {{ baseSearch.trim() || favoritesOnly ? `显示 ${visibleBases.length} / ${bases.length} 个` : `${bases.length} 个` }}
+          <p v-if="decoratedBases.length" class="multitable-home__panel-subtitle">
+            {{ baseSearch.trim() || favoritesOnly ? `显示 ${visibleBases.length} / ${decoratedBases.length} 个` : `${decoratedBases.length} 个` }}
           </p>
         </div>
-        <label v-if="bases.length" class="multitable-home__search">
+        <label v-if="decoratedBases.length" class="multitable-home__search">
           <span>搜索 Base</span>
           <input
             v-model="baseSearch"
@@ -103,7 +101,7 @@
         </label>
       </div>
 
-      <div v-if="bases.length" class="multitable-home__toolbar">
+      <div v-if="decoratedBases.length" class="multitable-home__toolbar">
         <div role="group" aria-label="筛选多维表">
           <button type="button" :aria-pressed="!favoritesOnly" @click="favoritesOnly = false">全部</button>
           <button type="button" :aria-pressed="favoritesOnly" @click="favoritesOnly = true">我的收藏 ({{ favoriteBases.length }})</button>
@@ -132,19 +130,25 @@
           </button>
         </div>
       </div>
-      <div v-if="loading" class="multitable-home__state">正在加载多维表...</div>
-      <div v-else-if="!bases.length" class="multitable-home__empty">
+      <div v-if="loading || (gradesLoading && !decoratedBases.length)" class="multitable-home__state">正在加载多维表...</div>
+      <div v-else-if="!decoratedBases.length" class="multitable-home__empty">
         暂无可访问的 Base。你可以新建一个，或从数据工厂/考勤等业务入口生成多维表。
       </div>
       <div v-else-if="!visibleBases.length" class="multitable-home__empty">
         {{ favoritesOnly && !favoriteBases.length ? '还没有收藏的多维表。回到“全部”，点击多维表上的星标即可收藏。' : '没有匹配的 Base。请调整搜索关键词。' }}
       </div>
       <div v-else class="multitable-home__grid" :class="{ 'multitable-home__grid--list': layout === 'list' }">
-        <article v-for="base in visibleBases" :key="base.id" class="multitable-home__card">
+        <article v-for="base in visibleBases" :key="(base.gradeTable ? 'grade:' : 'base:') + base.id" class="multitable-home__card">
           <div class="multitable-home__card-icon" :style="{ background: base.color || '#2563eb' }">
             {{ base.icon === 'table' ? '▦' : base.icon || base.name.slice(0, 1).toUpperCase() }}
           </div>
-          <div class="multitable-home__card-body">
+          <div v-if="base.gradeTable" class="multitable-home__card-body">
+            <h3>
+              <router-link class="multitable-home__open" :to="base.gradeTable.href">{{ base.name }}</router-link>
+            </h3>
+            <div class="multitable-home__badges"><span>{{ base.gradeTable.label }}</span></div>
+          </div>
+          <div v-else class="multitable-home__card-body">
             <!--
               Rename affordance (feat/multitable-rename). Hiding is UX only — the server is the
               real enforcement (PATCH /api/multitable/bases/:id gates on canManageFields, an admin
@@ -206,7 +210,7 @@
               <span>最近打开</span>
             </div>
           </div>
-          <div class="multitable-home__card-actions">
+          <div v-if="!base.gradeTable" class="multitable-home__card-actions">
             <MtButton class="multitable-home__id-toggle" :variant="shownIds.has(base.id) ? 'primary' : 'ghost'"
               :aria-expanded="shownIds.has(base.id)"
               :aria-controls="`home-base-id-${base.id}`"
@@ -241,6 +245,9 @@ import { useRouter } from 'vue-router'
 import { Star, StarFilled } from '@element-plus/icons-vue'
 import { multitableClient } from '../multitable/api/client'
 import { useAuth } from '../composables/useAuth'
+import { useFeatureFlags } from '../stores/featureFlags'
+import { createElearningDraft } from '../composables/useElearningDraft'
+import { listGradebookCourses, listSharedGradeTables } from '../services/elearningGradebook'
 import type {
   MetaBase,
   MetaContext,
@@ -284,7 +291,9 @@ function toggleBaseId(id: string) {
 const { installingTemplateId, errorMessage: installError, installAndOpen } = useTemplateInstall()
 
 const favoriteBaseIds = ref<string[]>(readFavoriteBaseIds())
+const gradeRevision = ref(0)
 const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  gradeRevision.value++
   bases.value = []
   openingBaseId.value = null
   creating.value = false
@@ -298,17 +307,72 @@ const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBas
 // IntegrationReadSourceCompositionAuthoringPanel.vue's canWrite). hasPermission() already resolves
 // admin as true, matching "an admin role OR the permission" from the server's 403 message.
 const auth = useAuth()
+const { hasFeature } = useFeatureFlags()
 const canRenameBase = computed(() => auth.hasPermission('multitable:manage-schema'))
 const renamingBaseId = ref<string | null>(null)
 const renamingBaseName = ref('')
 
-const decoratedBases = computed(() => {
-  return decorateAndSortBases(bases.value, favoriteBaseIds.value, recentBaseOpens.value)
-})
+// Private grades participate in this page's list only, never in the shared Base catalog or history.
+type HomeBase = DecoratedBase & { gradeTable?: { href: string; label: string } }
+const gradeTables = ref<HomeBase[]>([])
+const invitedTables = ref<HomeBase[]>([])
+const gradesLoading = ref(false)
+watch([gradeRevision, () => hasFeature('elearning'), () => hasFeature('elearningGradeSharing')], async ([, enabled, sharing], _previous, onCleanup) => {
+  gradeTables.value = []
+  invitedTables.value = []
+  gradesLoading.value = false
+  if (!enabled) return
+  const draft = createElearningDraft(captureBaseSession())
+  // An organization hint or permission snapshot can change without a token switch.
+  function checkScope(event: StorageEvent) {
+    if (!draft.isCurrent() || !event.key || event.key === 'user_permissions' || event.key === 'user_roles') {
+      gradeRevision.value++
+    }
+  }
+  let active = true
+  window.addEventListener('storage', checkScope)
+  onCleanup(() => {
+    active = false
+    window.removeEventListener('storage', checkScope)
+    draft.invalidate()
+  })
+  const teacher = auth.hasPermission('elearning:admin')
+  if (!draft.isCurrent() || (!teacher && !sharing)) return
+  gradesLoading.value = true
+  // A failed grade list must not hide the other list or ordinary bases.
+  await Promise.allSettled([
+    teacher && listGradebookCourses(draft.fetch).then(courses => {
+      if (!draft.isCurrent() || !auth.hasPermission('elearning:admin')) return
+      gradeTables.value = courses.flatMap<HomeBase>(course => course.privateTableId && course.attemptCount > 0 ? [{
+        gradeTable: { href: '/multitable/my-grades?tableId=' + course.privateTableId, label: sharing ? '我管理的' : '仅自己可见' },
+        id: course.privateTableId, name: `${course.title} · v${course.version} 成绩表`,
+        icon: 'table', recordCount: course.attemptCount, isFavorite: false, lastOpenedAt: null,
+      }] : [])
+    }),
+    sharing && listSharedGradeTables(draft.fetch).then(tables => {
+      if (!draft.isCurrent()) return
+      invitedTables.value = tables.map(table => ({
+        gradeTable: {
+          href: '/multitable/shared-grades?tableId=' + table.tableId,
+          label: `${table.ownerName} 分享 · ${table.role === 'editor' ? '可编辑' : '只读'}`,
+        },
+        id: table.tableId, name: `${table.title} · v${table.version} 成绩表`,
+        icon: 'table', creatorName: table.ownerName, isFavorite: false, lastOpenedAt: null,
+      }))
+    }),
+  ])
+  if (active) gradesLoading.value = false
+}, { immediate: true })
+
+const decoratedBases = computed<HomeBase[]>(() => [
+  ...decorateAndSortBases(bases.value, favoriteBaseIds.value, recentBaseOpens.value),
+  ...gradeTables.value,
+  ...invitedTables.value,
+])
 
 const favoritesOnly = ref(false)
 const favoriteBases = computed(() => decoratedBases.value.filter(base => base.isFavorite))
-const searchedBases = computed<DecoratedBase[]>(() => {
+const searchedBases = computed(() => {
   const query = baseSearch.value.trim().toLowerCase()
   const source = favoritesOnly.value ? favoriteBases.value : decoratedBases.value
   if (!query) return source
@@ -436,6 +500,7 @@ async function loadHomeData(opts?: { force?: boolean }): Promise<void> {
 // it must bypass the catalog cache (Codex review: it previously hit the
 // permanent cache and could never surface bases created elsewhere).
 function refreshHomeData(): void {
+  gradeRevision.value++
   void loadHomeData({ force: true })
 }
 
@@ -774,6 +839,7 @@ onMounted(loadHomeData)
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 .multitable-home__open {
+  text-decoration: none;
   border: 0;
   padding: 0;
   background: transparent;

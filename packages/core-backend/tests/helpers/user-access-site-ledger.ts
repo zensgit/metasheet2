@@ -157,6 +157,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/integrations/dingtalk/approval-card-config.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts': { sites: { factWrite: 1 }, state: 'writer-unverified' },
   'packages/core-backend/src/multitable/api-token-service.ts': { sites: { lockHelper: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/multitable/batch-workflow-links.ts': {
+    sites: { rowLock: 1 },
+    state: 'reader-unverified',
+    note: 'During batch submission, assertPostTargets takes shared locks on active assignees and their organization memberships in user ID order. It does not write user facts.',
+  },
   'packages/core-backend/src/rbac/authorization-input-lock.ts': { sites: { write: 1, lockHelper: 2, declaration: 1 }, state: 'declares', note: 'Declared: every transaction this module opens, ahead of the world lock: the targets of the plan exclusive, the users named only as witnesses shared. Not declared: a transaction it joins (its owner declares), and users added later in the same transaction through the token.' },
   'packages/core-backend/src/rbac/namespace-admission.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   // The version-row module of the other line. Its two
@@ -168,6 +173,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/admin-users.ts': { sites: { rowLock: 1, write: 3, factHelper: 7, lockHelper: 2, declaration: 6 }, state: 'declares', note: 'Declared: single and bulk grant switch, status change (subject exclusive, operator shared), password reset, the delegated role change (subject exclusive, operator shared) and the profile update that locks the user row. Not declared: the profile update of one statement, which locks no row first, and the transactions that lock the operator row and write no table of user facts: scope templates, delegation activation, member groups.' },
   'packages/core-backend/src/routes/attendance-admin.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/routes/auth.ts': { sites: { rowLock: 1, write: 2, declaration: 2 }, state: 'declares', note: 'Declared: forced password change (exclusive) and the ordinary DingTalk session issue (shared, the account is only read). Not declared: the password sign-in session, registered by one statement of its own, and the last sign-in time write.' },
+  'packages/core-backend/src/routes/elearning-assignment-results.ts': {
+    sites: { rowLock: 1, declaration: 1 },
+    state: 'declares',
+    note: 'The results reader and exporter declare the actor shared before locking the account, membership and session.',
+  },
   'packages/core-backend/src/routes/multitable-batch-push.ts': {
     sites: { rowLock: 1 },
     state: 'reader-unverified',
@@ -179,6 +189,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/PluginRbacProvisioningService.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/services/approval-instance-readability.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Bound stock-preparation actions lock the active viewer and their project organization membership FOR SHARE while verifying access.' },
   'packages/core-backend/src/services/approval-record-link-txn-auth.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/elearning-active-member.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Gradebook, grade collaboration and daily report sync check the active account and organization membership with FOR SHARE.' },
   'packages/core-backend/src/services/elearning-admin-access.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-analytics-export.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-audience-resolver.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
