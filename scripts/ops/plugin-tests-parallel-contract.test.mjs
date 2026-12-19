@@ -47,6 +47,15 @@ const approvalRoutingWiringContractStep = {
   name: 'Approval routing real-DB suites CI-wiring contract (required lane)',
   run: 'node --test scripts/ops/approval-routing-prerequisite-ci-wiring.test.mjs',
 }
+// Explicit additive multitable-db step: two mock-pool API files run before the real-DB service starts.
+const multitableMockedApiStep = {
+  name: 'Run multitable mocked API integration (attachments + record/form)',
+  if: "matrix.node-version == '20.x'",
+  run: 'pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\\n'
+    + '  tests/integration/multitable-attachments.api.test.ts \\\n'
+    + '  tests/integration/multitable-record-form.api.test.ts \\\n'
+    + '  --reporter=default\n',
+}
 const permissionStep = {
   name: 'Admin write-route inventory and permission preflight',
   run: 'pnpm --filter @metasheet/core-backend exec vitest run \\\n  tests/unit/admin-mounts-write-gate-guard.test.ts \\\n  tests/unit/admin-directory-routes.test.ts \\\n  tests/unit/admin-directory-5xx-values-free.test.ts\n',
@@ -82,6 +91,26 @@ const permissionLifecycleStep = {
     '  --reporter=verbose --reporter=json --outputFile.json=../../artifacts/grok-permission-lifecycle-ci/permission-lifecycle-vitest.json',
     'node scripts/ops/vitest-zero-skip.mjs artifacts/grok-permission-lifecycle-ci/permission-lifecycle-vitest.json 2',
     '',
+  ].join('\n'),
+}
+
+// Additive zero-skip database gate for private learning results.
+const assignmentResultExportStep = {
+  name: "Run learning assignment results export real-DB gate",
+  id: "elearning-assignment-results-export-realdb",
+  if: "matrix.node-version == '20.x'",
+  env: {"DATABASE_URL":"postgresql://postgres@localhost:5432/metasheet_test"},
+  run: [
+    ": \"${DATABASE_URL:?DATABASE_URL is required for the assignment results gate}\"",
+    "mkdir -p artifacts/elearning-assignment-results",
+    "pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\",
+    "  tests/integration/elearning-assignment-results-source.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-snapshot.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-http.db.test.ts \\",
+    "  --reporter=dot --reporter=json \\",
+    "  --outputFile.json=\"$PWD/artifacts/elearning-assignment-results/vitest.json\"",
+    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3",
+    "",
   ].join('\n'),
 }
 
@@ -256,8 +285,22 @@ function assertParallelWorkflow(doc) {
         run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts\n',
       }])
     }
+    if (suite === 'multitable-db') {
+      const occurrences = Object.values(doc.jobs).flatMap(job => job.steps ?? [])
+        .filter(step => step.name === multitableMockedApiStep.name)
+      assert.equal(occurrences.length, 1, 'The multitable mocked API step must appear exactly once across all jobs')
+      const postgresIndex = actual.findIndex(step => step.name === 'Start Postgres')
+      assert.ok(postgresIndex > 0, 'Keep the multitable PostgreSQL setup step')
+      assert.deepEqual(actual[postgresIndex - 1], multitableMockedApiStep,
+        'Run the exact multitable mocked API step immediately before PostgreSQL setup')
+      actual.splice(postgresIndex - 1, 1)
+    }
     if (suite === 'permissions') assert.deepEqual(actual.splice(-1), [permissionStep])
     if (suite === 'runtime-db') {
+      const exportAnchor = actual.findIndex(step => step.id === 'elearning-v01-content-assessment-schema-gate')
+      assert.ok(exportAnchor >= 0, 'Keep the migrated learning content gate')
+      assert.deepEqual(actual.splice(exportAnchor + 1, 1), [assignmentResultExportStep],
+        'Keep the three assignment result suites and zero-skip check after the learning content gate')
       const laneIndex = actual.findIndex(step => step.id === 'external-system-delete-bind-lock-protocol-real-db')
       assert.ok(laneIndex >= 0, 'Keep the original external-system / YiDa real-DB lane')
       assert.deepEqual(actual.splice(laneIndex + 1, 1), [syntheticPreviewRealDbStep],
@@ -623,6 +666,57 @@ test('all 129 original steps retain their commands, conditions and required-gate
     }
   }
   assertParallelWorkflow(parseYamlDocument(workflow))
+})
+
+test('multitable mocked API additive step rejects missing, duplicate, changed, incomplete and misplaced wiring', () => {
+  const doc = parseYamlDocument(workflow)
+  assert.doesNotThrow(() => assertParallelWorkflow(doc))
+  const stepIndex = candidate => candidate.jobs['multitable-db'].steps
+    .findIndex(step => step.name === multitableMockedApiStep.name)
+  const remove = candidate => {
+    const steps = candidate.jobs['multitable-db'].steps
+    return steps.splice(stepIndex(candidate), 1)[0]
+  }
+  const attachments = '  tests/integration/multitable-attachments.api.test.ts \\\n'
+  const recordForm = '  tests/integration/multitable-record-form.api.test.ts \\\n'
+  const mutations = [
+    ['missing step', candidate => { remove(candidate) }],
+    ['duplicate step', candidate => {
+      const steps = candidate.jobs['multitable-db'].steps
+      steps.splice(stepIndex(candidate) + 1, 0, structuredClone(steps[stepIndex(candidate)]))
+    }],
+    ['changed command', candidate => {
+      const step = candidate.jobs['multitable-db'].steps[stepIndex(candidate)]
+      step.run = step.run.replace('--reporter=default', '--reporter=dot')
+    }],
+    ['skipped command', candidate => { candidate.jobs['multitable-db'].steps[stepIndex(candidate)].run = 'echo skipped' }],
+    ['disabled matrix condition', candidate => { candidate.jobs['multitable-db'].steps[stepIndex(candidate)].if = false }],
+    ['omitted attachments file', candidate => {
+      const step = candidate.jobs['multitable-db'].steps[stepIndex(candidate)]
+      assert.ok(step.run.includes(attachments))
+      step.run = step.run.replace(attachments, '')
+    }],
+    ['omitted record/form file', candidate => {
+      const step = candidate.jobs['multitable-db'].steps[stepIndex(candidate)]
+      assert.ok(step.run.includes(recordForm))
+      step.run = step.run.replace(recordForm, '')
+    }],
+    ['wrong job', candidate => {
+      const step = remove(candidate)
+      candidate.jobs['runtime-db'].steps.unshift(step)
+    }],
+    ['wrong position', candidate => {
+      const step = remove(candidate)
+      const steps = candidate.jobs['multitable-db'].steps
+      const postgresIndex = steps.findIndex(entry => entry.name === 'Start Postgres')
+      steps.splice(postgresIndex + 1, 0, step)
+    }],
+  ]
+  for (const [name, mutate] of mutations) {
+    const candidate = structuredClone(doc)
+    mutate(candidate)
+    assert.throws(() => assertParallelWorkflow(candidate), undefined, name)
+  }
 })
 
 test('platform role assign regression has exact whole-file ownership and exclusion', () => {

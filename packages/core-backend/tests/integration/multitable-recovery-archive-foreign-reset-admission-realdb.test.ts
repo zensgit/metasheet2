@@ -60,6 +60,7 @@ async function claim(pool: Pick<Pool, 'connect' | 'options'> = fixture.pool, lea
   return token
 }
 const tables = ['meta_sheets', 'meta_links', 'meta_link_tombstones', 'meta_field_value_tombstones', 'meta_records', 'meta_records_trash',
+  'meta_record_yjs_states', 'meta_record_yjs_updates', 'meta_record_yjs_control',
   'meta_recovery_token_burns', 'meta_record_revisions', 'meta_record_history_operations', 'meta_sheet_section_revisions',
   'meta_recovery_archives', 'meta_recovery_archive_snapshot_reservations', 'meta_recovery_archive_attachment_refs',
   'multitable_attachments', 'meta_recovery_archive_jobs', 'meta_recovery_archive_job_chunks', 'meta_recovery_archive_restore_plans',

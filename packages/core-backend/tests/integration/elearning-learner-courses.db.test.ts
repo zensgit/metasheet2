@@ -826,6 +826,41 @@ describe('elearning learner assigned-or-visible course list (real DB)', () => {
     assertNoSecrets(rows, org, userId, otherUserId, seed.storageKey)
   })
 
+  it('publishes objective plus manual points only after final grading and only when requested', async () => {
+    const org = orgId('manual-result')
+    seededOrgIds.push(org)
+    const userId = actor('learner')
+    const otherUserId = actor('other')
+    const seed = await seedCourse({ org, userId, otherUserId, title: 'Mixed assessment', assignedAt: '2026-04-01T00:00:00Z' })
+    const list = async (flags: { includeGradedScore?: boolean } = {}) => {
+      const [course] = await listElearningLearnerCourses(db, { orgId: org, userId, ...flags })
+      if (!('exam' in course)) throw new Error('Expected an assessment course')
+      return course.exam
+    }
+    expect((await list({ includeGradedScore: true })).latestAttempt).toBeNull()
+    const ids = { org, userId, examId: seed.examId, versionId: seed.versionId, itemId: seed.examItemId }
+    await insertAttempt({ ...ids, userId: otherUserId, attemptNo: 1, status: 'graded', passed: true })
+    await insertAttempt({ ...ids, attemptNo: 1, status: 'graded', passed: false })
+    const objective = (await list({ includeGradedScore: true })).latestAttempt
+    const attemptId = await insertAttempt({ ...ids, attemptNo: 2, status: 'started' })
+    expect((await list({ includeGradedScore: true })).latestAttempt).not.toHaveProperty('earnedScore')
+    await pool.query("UPDATE elearning_exam_attempts SET status='submitted',answers='{}'::jsonb,submitted_at=now() WHERE id=$1", [attemptId])
+    await pool.query("UPDATE elearning_exam_attempts SET status='awaiting_manual',auto_score=2 WHERE id=$1", [attemptId])
+    await pool.query('UPDATE elearning_exam_attempts SET manual_score=4 WHERE id=$1', [attemptId])
+    const pending = (await list({ includeGradedScore: true })).latestAttempt
+    expect(pending).toMatchObject({ status: 'awaiting_manual', totalScore: null, passed: null })
+    expect(pending).not.toHaveProperty('earnedScore')
+    expect(pending).not.toHaveProperty('manualScore')
+    await pool.query("UPDATE elearning_exam_attempts SET status='graded',manual_score=6,total_score=10,passed=true,graded_at=now() WHERE id=$1", [attemptId])
+    const legacy = (await list()).latestAttempt
+    expect(legacy).not.toHaveProperty('earnedScore')
+    const publicExam = await list({ includeGradedScore: true })
+    expect(publicExam.latestAttempt).toEqual({ ...legacy, earnedScore: 8 })
+    expect(objective).toMatchObject({ autoScore: 0, earnedScore: 0 })
+    expect(publicExam.latestAttempt).toMatchObject({ status: 'graded', autoScore: 2, totalScore: 10, passed: true })
+    assertNoSecrets(publicExam, org, userId, otherUserId, seed.storageKey)
+  })
+
   it('keeps completed true when attempt 1 passed and attempt 2 is a started retake', async () => {
     const org = orgId('retake')
     seededOrgIds.push(org)

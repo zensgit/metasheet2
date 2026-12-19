@@ -27,6 +27,16 @@ const SUPPORTED_SCHEMA_PROFILES = new Set([
   '1f2b2c96c6854cc87d374bf136f43f1b441a8dc8ed563cdd25a8a8fd0175adb1',
   // PostgreSQL 17, UTF-8 C with LF bodies.
   '052c717a45feea6acd4cf5f2711917f4b1e59eef8d1c31aa3bb82c6c1a3e037f',
+  // zzzz20261001120000 adds the abandoned-binding guard and zzzz20261007120000
+  // replaces the reservation guard. Both are archive-only. Pin the full base
+  // catalog including BOTH function definitions, keeping the predecessor profiles
+  // for rollback. Neither partial migration is admitted. LF, UTF-8 C, PG 14–17.
+  '4e342c5540f40bd5fd5ecad017da4c28ae82cc592f01189e55aa4735220a6482',
+  'ab337af45c234ea2652ccd0832465c88c79e48f14f0aba9f4b5b850dc55eba68',
+  '5f0ee6e18881d565b5129ff385df7f31c2c4ac90cedb9d0d280dae92a604294e',
+  '6d3718f533458aabd133a27da20d9355de029e3d59805eb3fcc77ae381f0e4c1',
+  // PostgreSQL 16, en_US.utf8/2.41, LF, same two archive migrations.
+  'cea5765ac12c5763251ae7fab664fe89805022e1f91df74e2180dabbe247e292',
 ])
 export class AuthorizationOperationFenceUnavailable extends Error {
   readonly status = 503
