@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { addTaskToList, createTask, removeTaskFromList } from '../src/tasks/tasksApi'
 import { apiFetch, authHeaders, clearStoredAuthState } from '../src/utils/api'
 import { useAuth } from '../src/composables/useAuth'
 import { getAuthPrincipalKey } from '../src/composables/authPrincipal'
@@ -394,6 +395,111 @@ describe('apiFetch', () => {
       expect(store.user_permissions).toBe('["approvals:read"]')
       expect(replace).not.toHaveBeenCalled()
       expect(window.location.href).toBe(decisionPage)
+    })
+  })
+
+  describe('retired login on ordinary task create and list append', () => {
+    const originalLocation = window.location
+    const replace = vi.fn()
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      replace.mockReset()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: { ...originalLocation, pathname: '/tasks', href: '/tasks', search: '', hash: '', replace },
+      })
+      store.auth_token = 'original-session'
+    })
+
+    afterEach(() => {
+      vi.runOnlyPendingTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+    })
+
+    const writes = [
+      ['keyed create', () => createTask({ title: 'Drawings', createKey: 'ordinary-key' })],
+      ['list append', () => addTaskToList('tlst_1', 'tsk_1')],
+    ] as const
+
+    // Switch while apiFetch is inspecting the response, after its initial session check.
+    function switchDuringRead(response: Response, method: 'text' | 'json') {
+      const clone = response.clone.bind(response)
+      response.clone = () => {
+        const copy = clone()
+        const read = copy[method].bind(copy)
+        copy[method] = async () => {
+          const data = await read()
+          store.auth_token = 'replacement-session'
+          return data
+        }
+        return copy
+      }
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+    }
+
+    it.each(writes)('keeps the replacement signed in when a late %s 401 is read', async (_label, call) => {
+      switchDuringRead(new Response(null, { status: 401 }), 'text')
+      await expect(call()).resolves.toEqual({ kind: 'error', status: 0 })
+      expect(store.auth_token).toBe('replacement-session')
+      expect(replace).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledOnce()
+    })
+
+    it.each(writes)('does not redirect on a late %s password-change 403', async (_label, call) => {
+      switchDuringRead(new Response(JSON.stringify({ error: { code: 'PASSWORD_CHANGE_REQUIRED' } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      }), 'json')
+      await expect(call()).resolves.toEqual({ kind: 'error', status: 0 })
+      expect(store.auth_token).toBe('replacement-session')
+      expect(replace).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ...writes,
+      ['unkeyed create', () => createTask({ title: 'Drawings' })],
+      ['dispatch create', () => createTask({
+        title: 'Drawings',
+        source: { sheetId: 'sht_1', recordId: 'rec_1' },
+        dispatchKey: 'dispatch-key',
+      })],
+      ['list removal', () => removeTaskFromList('tlst_1', 'tsk_1')],
+    ])('still signs the current session out on a %s 401', async (_label, call) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 401 })))
+      await expect(call()).resolves.toEqual({ kind: 'error', status: 401 })
+      expect(store.auth_token).toBeUndefined()
+      expect(replace).toHaveBeenCalled()
+    })
+
+    it('still redirects the current session when a keyed create requires a password change', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+        JSON.stringify({ error: { code: 'PASSWORD_CHANGE_REQUIRED' } }),
+        { status: 403, headers: { 'content-type': 'application/json' } },
+      )))
+      await expect(createTask({ title: 'Drawings', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'forbidden' })
+      expect(store.auth_token).toBe('original-session')
+      expect(replace).toHaveBeenCalledWith('/force-password-change')
+    })
+
+    it.each([
+      ['keyed create', () => createTask({ title: 'Drawings', createKey: 'ordinary-key' }), { title: 'Drawings', createKey: 'ordinary-key' }, { id: 't1', version: 1 }, { kind: 'ok', id: 't1', version: 1 }],
+      ['list append', () => addTaskToList('tlst_1', 'tsk_1'), { taskId: 'tsk_1' }, { listId: 'tlst_1', taskId: 'tsk_1' }, { kind: 'ok', listId: 'tlst_1', taskId: 'tsk_1' }],
+    ])('returns A\'s old %s 200 while B is current, with the original body', async (_label, call, requestBody, body, expected) => {
+      const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => {
+        store.auth_token = 'replacement-session'
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const pending = call()
+      await expect(pending).resolves.toEqual(expected)
+      const init = fetchMock.mock.calls[0][1]
+      expect(JSON.parse(String(init.body))).toEqual(requestBody)
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer original-session')
+      expect(store.auth_token).toBe('replacement-session')
+      expect(replace).not.toHaveBeenCalled()
     })
   })
 

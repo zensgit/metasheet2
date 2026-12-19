@@ -46,6 +46,10 @@
       <button v-if="caps.canManageViews.value && canConfigureCurrentView" class="mt-workbench__mgr-btn" @click="showViewManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.views" /></el-icon> {{ wb('toolbar.views', isZh) }}</button>
       <button v-if="canOpenWorkflowDesigner" class="mt-workbench__mgr-btn" @click="openWorkflowDesigner()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ wb('toolbar.workflow', isZh) }}</button>
       <button v-if="caps.canManageAutomation.value" class="mt-workbench__mgr-btn" @click="showAutomationManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.automations" /></el-icon> {{ wb('toolbar.automations', isZh) }}</button>
+      <button v-if="canConfigureWorkflowLinks" class="mt-workbench__mgr-btn" data-testid="workflow-links-open" @click="showWorkflowLinks = true">
+        <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon>
+        {{ isZh ? '表设置 · 关联流程' : 'Sheet settings · Linked workflows' }}
+      </button>
       <button v-if="canCreateBasesAndSheets" class="mt-workbench__mgr-btn" data-action="open-template-library" @click="openTemplateLibrary"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('toolbar.templates', isZh) }}</button>
       <button v-if="caps.canManageFields.value && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="save-sheet-as-template" @click="openSaveSheetAsTemplate"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('saveTpl.open', isZh) }}</button>
       <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="showDashboardView = !showDashboardView" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
@@ -384,6 +388,14 @@
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
         <template v-if="workbench.activeSheetId.value && !showDashboardView && !assistantFollowUpActive && !recordViewDenied && !capabilitiesStale">
+          <MetaWorkflowLinks
+            v-if="canConfigureWorkflowLinks && showWorkflowLinks"
+            :key="JSON.stringify(['links', workbench.activeSheetId.value, gridPageSizeUserId])"
+            :client="workbench.client" :sheet-id="workbench.activeSheetId.value" :sheet-name="activeSheetName"
+            :fields="twoLayerVisibleFields.filter(field => !effectiveFieldPermissions[field.id]?.readOnly)"
+            @close="showWorkflowLinks = false"
+            @saved="showWorkflowLinks = false; workflowLinkRevision++; showSuccess(isZh ? '已保存关联流程。' : 'Workflow links saved.')"
+          />
           <StockPrepRowHandoffs
             v-if="canReadRowHandoffs || linkedHandoffId"
             :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
@@ -393,9 +405,12 @@
           />
           <MetaBatchPush
             v-if="canSubmitApproval"
+            :link-revision="workflowLinkRevision"
             :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
             :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :selected-ids="handoffSelection" :client="workbench.client"
-          />
+          >
+            <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" />
+          </MetaBatchPush>
         </template>
         <div
           v-if="viewLoadError && !showDashboardView && activeViewType !== 'form'"
@@ -459,6 +474,7 @@
         <template v-else-if="viewLoadError && grid.rows.value.length === 0"></template>
         <MetaKanbanView
           v-else-if="activeViewType === 'kanban'"
+          :key="rowsOwnerGeneration"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :group-info="workbench.activeView.value?.groupInfo"
           :view-config="workbench.activeView.value?.config"
@@ -505,6 +521,7 @@
         />
         <MetaTimelineView
           v-else-if="activeViewType === 'timeline'"
+          :key="rowsOwnerGeneration"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
@@ -519,6 +536,7 @@
         />
         <MetaGanttView
           v-else-if="activeViewType === 'gantt'"
+          :key="rowsOwnerGeneration"
           :sheet-id="workbench.activeSheetId.value"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
@@ -531,6 +549,7 @@
         />
         <MetaHierarchyView
           v-else-if="activeViewType === 'hierarchy'"
+          :key="rowsOwnerGeneration"
           :person-summaries="grid.personSummaries.value"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
           :view-config="workbench.activeView.value?.config"
@@ -1185,6 +1204,8 @@ import MetaImportModal from '../components/MetaImportModal.vue'
 import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaBulkFillDialog from '../components/MetaBulkFillDialog.vue'
 import MetaBatchPush from '../components/MetaBatchPush.vue'
+import MetaWorkflowLinks from '../components/MetaWorkflowLinks.vue'
+import MetaLinkedWorkflowStart from '../components/MetaLinkedWorkflowStart.vue'
 import MetaMentionPopover from '../components/MetaMentionPopover.vue'
 import MetaDashboardView from '../components/MetaDashboardView.vue'
 import MetaBusinessAssistant from '../components/MetaBusinessAssistant.vue'
@@ -1798,6 +1819,8 @@ const pickerSessions = useFormPickerSession((kind) => {
 const showFieldManager = ref(false)
 const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
+const showWorkflowLinks = ref(false)
+const workflowLinkRevision = ref(0)
 // UI-P2-2b (design docs/development/multitable-ui-p2-2b-vertical-tree-design-20260713.md §3.1,
 // owner decision A pending -> recommended default applied): session-local only, default expanded,
 // NOT persisted (no localStorage/server write) — component remount resets to expanded.
@@ -2418,6 +2441,8 @@ const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && cap
 const recordViewDenied = computed(() =>
   viewLoadError.value?.kind === 'denied' && !showDashboardView.value && activeViewType.value !== 'form',
 )
+const canConfigureWorkflowLinks = computed(() => workbench.activeSheetId.value && !capabilitiesStale.value
+  && !showDashboardView.value && !assistantFollowUpActive.value && !recordViewDenied.value && caps.canManageAutomation.value)
 let inspectorDenialGeneration = 0
 watch(recordViewDenied, (denied) => {
   if (denied) resetRecordCopies()
@@ -3746,6 +3771,23 @@ async function onPatchCell(recordId: string, fieldId: string, value: unknown, ve
   if (resolvePatchFailureRoute(failure) === 'conflict') return
   showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
 }
+function beginAlternativeViewRowEdit(recordId: string) {
+  const writeIdentity = beginRowEdit()
+  if (!writeIdentity) return null
+  const generation = rowsOwnerGeneration.value
+  const sheetId = workbench.activeSheetId.value || undefined
+  const viewId = workbench.activeViewId.value || undefined
+  const isCurrent = () => workbenchAlive
+    && generation === rowsOwnerGeneration.value
+    && grid.isWriteIdentityCurrent(writeIdentity)
+    && (workbench.activeSheetId.value || undefined) === sheetId
+    && (workbench.activeViewId.value || undefined) === viewId
+  const isCurrentRefresh = () => isCurrent()
+    && selectedRecordId.value === recordId
+    && !grid.rows.value.some((row) => row.id === recordId)
+  return { sheetId, viewId, isCurrent, isCurrentRefresh }
+}
+
 async function onTimelinePatchDates(payload: {
   recordId: string
   version: number
@@ -3754,22 +3796,28 @@ async function onTimelinePatchDates(payload: {
   startValue: string
   endValue: string
 }) {
+  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
     await workbench.client.patchRecords({
-      sheetId: workbench.activeSheetId.value || undefined,
-      viewId: workbench.activeViewId.value || undefined,
+      sheetId: edit.sheetId,
+      viewId: edit.viewId,
       changes: [
         { recordId: payload.recordId, fieldId: payload.startFieldId, value: payload.startValue, expectedVersion: payload.version },
         { recordId: payload.recordId, fieldId: payload.endFieldId, value: payload.endValue, expectedVersion: payload.version },
       ],
     })
+    if (!edit.isCurrent()) return
     await grid.loadViewData(grid.page.value.offset)
+    if (!edit.isCurrent()) return
     if (selectedRecordId.value === payload.recordId) {
-      await resolveDeepLink(payload.recordId)
+      await resolveDeepLink(payload.recordId, { isCurrentRefresh: edit.isCurrentRefresh })
+      if (!edit.isCurrent()) return
     }
     showSuccess(wb('toast.datesUpdated', isZh.value))
   } catch (error: any) {
+    if (!edit.isCurrent()) return
     showError(error?.message ?? wb('toast.timelineDatesUpdateFailed', isZh.value))
   }
 }
@@ -3779,11 +3827,13 @@ async function onHierarchyReparentRecord(payload: {
   parentFieldId: string
   parentRecordId: string | null
 }) {
+  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
     await workbench.client.patchRecords({
-      sheetId: workbench.activeSheetId.value || undefined,
-      viewId: workbench.activeViewId.value || undefined,
+      sheetId: edit.sheetId,
+      viewId: edit.viewId,
       changes: [
         {
           recordId: payload.recordId,
@@ -3793,12 +3843,16 @@ async function onHierarchyReparentRecord(payload: {
         },
       ],
     })
+    if (!edit.isCurrent()) return
     await grid.loadViewData(grid.page.value.offset)
+    if (!edit.isCurrent()) return
     if (selectedRecordId.value === payload.recordId) {
-      await resolveDeepLink(payload.recordId)
+      await resolveDeepLink(payload.recordId, { isCurrentRefresh: edit.isCurrentRefresh })
+      if (!edit.isCurrent()) return
     }
     showSuccess(wb('toast.hierarchyUpdated', isZh.value))
   } catch (error: any) {
+    if (!edit.isCurrent()) return
     showError(error?.message ?? wb('toast.hierarchyParentUpdateFailed', isZh.value))
   }
 }
@@ -6729,6 +6783,7 @@ const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 // Selected row ids surfaced from the grid's existing multi-select (selection-change).
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
 const handoffSelection = ref<string[]>([])
+watch([workbench.activeSheetId, workbench.activeViewId, gridPageSizeUserId, canConfigureWorkflowLinks], () => { showWorkflowLinks.value = false })
 // YiDa has its own read/export selection. Use only loaded, displayed records and fresh
 // visible labels, never the off-page title cache used by the grid's batch restore.
 const yidaVisibleFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
@@ -7360,13 +7415,14 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 
 // --- Deep-link record fetch (when record not in current page) ---
 
-// Resolving a deep link opens the inspector. A conflict reload must not use this path.
+// Resolving a deep link opens the inspector. A same-record data-only refresh leaves its open and comment state alone.
 async function resolveDeepLink(recordId: string, options?: {
   openComments?: boolean
   highlightCommentId?: string | null
   markReadCommentId?: string | null
   targetFieldId?: string | null
   isCurrentEvidence?: () => boolean
+  isCurrentRefresh?: () => boolean
 }) {
   if (recordViewDenied.value) return
   const denialGeneration = inspectorDenialGeneration
@@ -7374,24 +7430,26 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, ...recordOptions } = options ?? {}
+  const { isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
   if (isCurrentEvidence?.() === false) return
   const selectOpts = { ...recordOptions, open: true }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
   if (inPage) {
-    await selectRecord(recordId, selectOpts)
+    if (!isCurrentRefresh) await selectRecord(recordId, selectOpts)
     return
   }
   // Fetch from server
   try {
+    if (isCurrentRefresh?.() === false) return
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrentEvidence?.() === false) return
+    if (isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
+    if (isCurrentRefresh && deepLinkedRecord.value?.id === recordId && deepLinkedRecord.value.version > ctx.record.version) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
     const moves = recordId !== selectedRecordId.value
@@ -7418,11 +7476,13 @@ async function resolveDeepLink(recordId: string, options?: {
     deepLinkedRecordFieldPermissions.value = ctx.fieldPermissions ?? {}
     deepLinkedRecordViewPermissions.value = ctx.viewPermissions ?? {}
     deepLinkedRecordRowActions.value = ctx.rowActions ?? null
+    if (isCurrentRefresh) return
     // The focus comes back as soon as the drawer shows the record, not after its comments load.
     const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
     void restoreDrawerFocus?.()
     await selected
   } catch {
+    if (isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {

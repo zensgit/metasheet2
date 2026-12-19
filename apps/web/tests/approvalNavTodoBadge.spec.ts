@@ -43,15 +43,17 @@ type CountsCallback = (payload: {
 }) => void
 
 let capturedOnCountsUpdated: CountsCallback | null = null
+let capturedOnReconnected: (() => void) | null = null
 const realtimeCallCount = { value: 0 }
 vi.mock('../src/todo/useTodoCountsRealtime', () => ({
-  useTodoCountsRealtime: (options: { onCountsUpdated: CountsCallback }) => {
+  useTodoCountsRealtime: (options: { onCountsUpdated: CountsCallback; onReconnected?: () => void }) => {
     realtimeCallCount.value += 1
     // Round-2 item 3: the composable is the one call in the badge's setup that reaches outside the
     // component, and the badge now lives in the APP SHELL — an escaping throw would blank the whole
     // nav, not just the badge.
     if (mocks.realtimeThrows) throw new Error('realtime composable exploded')
     capturedOnCountsUpdated = options.onCountsUpdated
+    capturedOnReconnected = options.onReconnected ?? null
     return { reconnect: vi.fn(), disconnect: vi.fn() }
   },
 }))
@@ -136,6 +138,7 @@ describe('app-level approval todo badge', () => {
     mocks.plmFocused = true
     mocks.features = []
     capturedOnCountsUpdated = null
+    capturedOnReconnected = null
     realtimeCallCount.value = 0
     fetchPendingCountSpy.mockReset().mockResolvedValue({ kind: 'ok', count: 1 })
     getTaskSettingsSpy.mockReset().mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue' } })
@@ -550,6 +553,52 @@ describe('app-level approval todo badge', () => {
     expect(badgeOf(root)).toBeNull()
     expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['task'] }]])
     expect(total(root)).toBe('5')
+  })
+
+  it('recovers a task-only total after reconnect without a following task event', async () => {
+    vi.useFakeTimers()
+    platformSession()
+    mocks.permissions = ['tasks:read']
+    mocks.features = ['tasks']
+    getTodoCountSpy.mockResolvedValueOnce({ count: 5, sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ count: 2, sources: { task: 'ok' } })
+    const root = await mountApp()
+    expect(total(root)).toBe('5')
+
+    capturedOnReconnected!()
+    await vi.advanceTimersByTimeAsync(499)
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushUi()
+
+    expect(total(root)).toBe('2')
+    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['task'] }], [{ sources: ['task'] }]])
+  })
+
+  it('refreshes a mixed-source aggregate and open breakdown after reconnect without another event', async () => {
+    vi.useFakeTimers()
+    platformSession(true)
+    getTodoCountSpy.mockResolvedValueOnce({ count: 10, sources: { approval: 'ok', task: 'ok', handler: 'ok' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 5, sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ count: 2, sources: { handler: 'ok' } })
+      .mockResolvedValueOnce({ count: 6, sources: { approval: 'ok', task: 'ok', handler: 'ok' } })
+      .mockResolvedValueOnce({ count: 1, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 4, sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ count: 1, sources: { handler: 'ok' } })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(total(root)).toBe('10')
+
+    capturedOnReconnected!()
+    await vi.advanceTimersByTimeAsync(500)
+    await flushUi(8)
+
+    expect(total(root)).toBe('6')
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toContain('1')
+    expect(root.querySelector('[data-testid="nav-tasks"]')?.textContent).toContain('4')
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).toContain('含办理 1')
+    expect(getTodoCountSpy.mock.calls.filter(([options]) => options.sources.length === 3)).toHaveLength(2)
   })
 
   it('task access without the tasks feature shows no 待办中心 link', async () => {

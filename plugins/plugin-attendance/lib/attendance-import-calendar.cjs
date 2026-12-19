@@ -13,6 +13,21 @@ function parseImportAbsoluteDate(value) {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+// Scope, SQL and selection compare date keys as strings, so canonicalize each row date before any of them run.
+function canonicalizeImportRowWorkDate(value) {
+  if (typeof value !== 'string') return value
+  const text = value.trim()
+  const match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.exec(text)
+    || /^(\d{4})(\d{2})(\d{2})$/.exec(text)
+  if (!match) return text
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return text
+  return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
 async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce, fallbackUserId, enforceSessionOrg, deferCalendarErrors }, helpers) {
   const {
     loadDefaultRule, loadAttendanceGroupRuleSetMap, loadRuleSetConfigById,
@@ -41,7 +56,7 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
   const byDay = new Map()
   for (const row of rows) {
     const instant = parseImportAbsoluteDate(row.workDate)
-    let workDate = coalesce ? normalizeDateOnly(row.workDate) : row.workDate
+    let workDate = canonicalizeImportRowWorkDate(coalesce ? normalizeDateOnly(row.workDate) : row.workDate)
     if (instant) {
       try {
         baseRule ??= await loadDefaultRule(db, orgId, 'import-calendar', 'strict', enforceSessionOrg)
@@ -149,4 +164,4 @@ async function iterateImportCalendarRows({ iterateRows, normalizeRows, onRow }) 
   return { ...result, rowCount }
 }
 
-module.exports = { parseImportAbsoluteDate, normalizeImportCalendarRows, iterateImportCalendarRows }
+module.exports = { parseImportAbsoluteDate, canonicalizeImportRowWorkDate, normalizeImportCalendarRows, iterateImportCalendarRows }
