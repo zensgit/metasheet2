@@ -16,6 +16,7 @@ from qian_semantics import (
 INJECTED_MODEL = 'local-injected'
 TFIDF_MODEL = 'qian-tfidf-v1'
 CHAT_MODEL = 'qian-chat-v1'
+LOCAL_ALIAS = 'qian-local-v1'
 CHAT_SYSTEM = (
     '你是小千，按用户语言简短回答，最多80字。可解释、起草。无看板或实时数据、无工具，'
     '不得编造事实或声称已操作。查项目实际数据请切回看板查询。'
@@ -129,7 +130,7 @@ class LoopbackChat:
 
     def __init__(self, model, port):
         if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}', model)
-                or model in (INJECTED_MODEL, TFIDF_MODEL) or type(port) is not int or not 1024 <= port <= 65535):
+                or model in (INJECTED_MODEL, TFIDF_MODEL, LOCAL_ALIAS) or type(port) is not int or not 1024 <= port <= 65535):
             raise ValueError()
         self.model = model
         self.port = port

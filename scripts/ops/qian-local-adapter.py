@@ -9,8 +9,8 @@ import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from qian_models import ClassifierUnavailable, Gateway, configured
-from qian_semantics import GeneralChat, VIEW_LABELS, validated_prompt
+from qian_models import CHAT_MODEL, LOCAL_ALIAS, ClassifierUnavailable, Gateway, LoopbackChat, configured
+from qian_semantics import BOARD_LABELS, PURCHASE_LABELS, GeneralChat, VIEW_LABELS, validated_prompt
 
 SLOT = threading.Lock()
 
@@ -42,7 +42,18 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get('Content-Length', '0'))
             if self.path != '/v1/chat/completions' or not 0 < length <= 32768:
                 raise ValueError()
-            labels, prompt = validated_prompt(json.loads(self.rfile.read(length)), self.server.gateway.provider.model)
+            body = json.loads(self.rfile.read(length))
+            gateway = self.server.gateway
+            local_only = body.get('model') == LOCAL_ALIAS
+            if local_only:
+                if (not isinstance(gateway.provider, LoopbackChat) or gateway.provider.model != CHAT_MODEL
+                        or gateway.resolver is None):
+                    raise ValueError()
+                labels, prompt = validated_prompt(body, LOCAL_ALIAS)
+                if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
+                    raise ValueError()
+            else:
+                labels, prompt = validated_prompt(body, gateway.provider.model)
             if length > 16384 and not isinstance(prompt, GeneralChat):
                 raise ValueError()
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
@@ -51,6 +62,11 @@ class Handler(BaseHTTPRequestHandler):
             local = self.server.gateway.local_suggestion(labels, prompt)
         except ClassifierUnavailable:
             return self.respond(503, {'error': 'Classifier unavailable'})
+        if local_only:
+            # An uncertain local vote never consumes the chat slot.
+            if local is None:
+                local = gateway.response('clarify', {'prompt_tokens': 0, 'completion_tokens': 0})
+            return self.respond(200, dict(local, model=LOCAL_ALIAS))
         if local is not None:
             return self.respond(200, local)
         if not SLOT.acquire(blocking=False):

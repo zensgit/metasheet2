@@ -336,7 +336,10 @@ export async function reserveAiUsage(
       return { reserved: false, reason: decision.reason }
     }
 
-    const prefix = input.staleAfterMs === longReservationMs ? longReservationPrefix : 'aiu_'
+    // Enterprise chat can use a shorter custom timeout than the local bridge.
+    // Protect any call that could still be running during a short worker's sweep.
+    const timeout = input.staleAfterMs - AI_USAGE_RESERVATION_GRACE_MS
+    const prefix = timeout > AI_USAGE_RESERVATION_GRACE_MS ? longReservationPrefix : 'aiu_'
     const reservationId = prefix + randomUUID()
     await insertAiUsageLedgerEntry(query, {
       id: reservationId,
