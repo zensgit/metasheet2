@@ -229,6 +229,42 @@ describe('RoleManagementView members and Chinese labels', () => {
     expect(savedBody().name).toBe('现场负责人')
   })
 
+  it('distinguishes names across visible lists only while different user IDs share them', async () => {
+    const same = { id: 'u1', name: '甲' }
+    const other = { id: 'u2', name: ' 甲 ', email: 'hidden@example.test' }
+    let candidates = [same, other]
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return catalogResponse()
+      if (url.startsWith('/api/admin/users?')) {
+        return jsonResponse({ ok: true, data: { items: candidates, total: candidates.length } })
+      }
+      if (!readMembersUrl(url)) throw new Error(`unexpected call ${url}`)
+      return membersResponse([
+        { id: 'u1', displayName: '甲' },
+        { id: 'u3', displayName: '' },
+        { id: 'u4', displayName: 'u3' },
+      ], 3, 1)
+    })
+
+    await mountView()
+    await selectRole('attendance_admin')
+    const labels = () => Array.from(membersRoot().querySelectorAll('.role-members__pick'), (button) => button.textContent?.trim())
+    const search = membersRoot().querySelector<HTMLButtonElement>('[data-role-member-search]')!
+    expect(labels()).toEqual(['甲', 'u3', 'u3 用户 ID u4'])
+    search.click()
+    await flushUi()
+    expect(labels()).toEqual(['甲 用户 ID u1', '甲 用户 ID u2', '甲 用户 ID u1', 'u3', 'u3 用户 ID u4'])
+    candidates = [other]
+    search.click()
+    await flushUi()
+    expect(labels()).toEqual(['甲 用户 ID u2', '甲 用户 ID u1', 'u3', 'u3 用户 ID u4'])
+    candidates = [same]
+    search.click()
+    await flushUi()
+    expect(labels()).toEqual(['甲', '甲', 'u3', 'u3 用户 ID u4'])
+  })
+
   it('pages member names and distinguishes an empty page, an empty role, and a failed read', async () => {
     const seen: string[] = []
     apiFetchMock.mockImplementation(async (url: string) => {
@@ -279,6 +315,36 @@ describe('RoleManagementView members and Chinese labels', () => {
     expect(membersText()).toContain('成员名单暂时不可用')
     expect(membersText()).not.toContain('暂无成员')
     expect(membersText()).not.toContain('共 0 人')
+  })
+
+  it('keeps the current roster, selection and search draft when folding mobile search', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return catalogResponse()
+      if (readMembersUrl(url)) return membersResponse([{ id: 'u1', displayName: '甲一' }], 1, 1)
+      throw new Error(`unexpected call ${url}`)
+    })
+    await mountView()
+    await selectRole('attendance_admin')
+    const root = membersRoot()
+    const toggle = root.querySelector<HTMLButtonElement>('.role-members__toggle')!
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    const row = root.querySelector<HTMLButtonElement>('[data-role-member-row]')!
+    row.click()
+    toggle.click()
+    await nextTick()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const input = root.querySelector<HTMLInputElement>('[data-role-member-query]')!
+    input.value = '甲'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    toggle.click()
+    await nextTick()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(root.querySelector('.role-members__selected')?.getAttribute('data-user-id')).toBe('u1')
+    expect(row.getAttribute('aria-pressed')).toBe('true')
+    toggle.click()
+    await nextTick()
+    expect(root.querySelector<HTMLInputElement>('[data-role-member-query]')?.value).toBe('甲')
   })
 
   it('a refresh failure clears the roster and does not claim there are no members', async () => {

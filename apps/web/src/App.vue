@@ -1,13 +1,30 @@
 <template>
   <div id="app">
-    <nav class="app-nav" v-if="showNav">
+    <nav v-if="showNav" class="app-nav" :class="{ 'app-nav--open': mobileNavOpen }" @keydown.esc="closeMobileNav">
       <div class="nav-brand">
         <!-- The brand: a small mark and the wordmark, one link. The mark is decoration — hidden
              from assistive technology, and its letter is drawn by the stylesheet, so the link's
              text (and its accessible name) is exactly the wordmark. -->
         <router-link :to="brandHomePath" class="brand-text brand-link" data-testid="nav-brand-link"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">{{ brandText }}</span></router-link>
+        <div class="nav-current">
+          <strong>{{ mobilePageLabel }}</strong>
+          <bdi v-if="mobileOrgLabel">{{ mobileOrgLabel }}</bdi>
+        </div>
+        <button
+          ref="mobileNavToggle"
+          type="button"
+          class="nav-burger"
+          :aria-expanded="mobileNavOpen"
+          aria-controls="nav-links nav-actions"
+          :aria-label="mobileNavToggleLabel"
+          @click="toggleMobileNav"
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path :d="mobileNavOpen ? 'M6 6l12 12M6 18L18 6' : 'M4 6h16M4 12h16M4 18h16'" />
+          </svg>
+        </button>
       </div>
-      <div class="nav-links">
+      <div id="nav-links" class="nav-links">
         <template v-if="attendanceFocused">
           <!-- Attendance sections (2026-12-05). The attendance page used to draw its own row of
                section buttons under this bar (总览 / 报表 / 管理中心 / 导入 / 流程设计), always
@@ -202,7 +219,7 @@
         </template>
       </div>
 
-      <div class="nav-actions">
+      <div id="nav-actions" class="nav-actions">
         <span v-if="showRecentMenu" ref="assistantLauncherTarget" class="nav-assistant-slot" />
         <!-- 最近 / Recent (2026-12-05): what this person opened recently — apps, multitable bases
              and the plugin pages of 更多. Platform bar only: the two
@@ -325,6 +342,7 @@ import { onTodoSessionChange } from './todo/session'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
+import { hasOrgChipName, orgChipDisplayName, resolveShellOrgChipState } from './components/layout/shellOrgChipState'
 import ShellOrgChip from './components/layout/ShellOrgChip.vue'
 import { assistantLauncherTargetKey } from './components/AssistantLauncher.vue'
 import ShellRecentMenu from './components/layout/ShellRecentMenu.vue'
@@ -366,11 +384,43 @@ const showNav = computed(() => {
   return route.meta?.hideNavbar !== true
 })
 
+const mobileNavOpen = ref(false)
+const mobileNavToggle = ref<HTMLButtonElement | null>(null)
+const mobileNavToggleLabel = computed(() => {
+  if (isZh.value) return mobileNavOpen.value ? '收起导航菜单' : '打开导航菜单'
+  return mobileNavOpen.value ? 'Close navigation menu' : 'Open navigation menu'
+})
+
+function toggleMobileNav() {
+  mobileNavOpen.value = !mobileNavOpen.value
+  // Safari can leave focus on the page after a tap, outside this navigation's Escape handler.
+  mobileNavToggle.value?.focus()
+}
+
+function closeMobileNav() {
+  if (mobileNavOpen.value) toggleMobileNav()
+}
+
+function resetMobileNav() {
+  mobileNavOpen.value = false
+}
+
+watch([() => route.fullPath, showNav], resetMobileNav)
+const mobileViewport = window.matchMedia?.('(max-width: 768px)')
+mobileViewport?.addEventListener('change', resetMobileNav)
+onScopeDispose(() => mobileViewport?.removeEventListener('change', resetMobileNav))
+
 const isPublicRoute = computed(() => {
   return route.path === '/login'
     || route.meta?.requiresAuth === false
     || route.meta?.requiresGuest === true
     || route.meta?.skipShellBootstrap === true
+})
+const mobilePageLabel = computed(() => documentTitle.value.replace(/ - MetaSheet$/, ''))
+const mobileOrgLabel = computed(() => {
+  if (!showOrgChip.value) return ''
+  const { currentOrg } = resolveShellOrgChipState(orgItems.value, currentOrgId.value)
+  return currentOrg && hasOrgChipName(currentOrg) ? orgChipDisplayName(currentOrg) : ''
 })
 const attendanceFocused = computed(() => isAttendanceFocused())
 const showOrgChip = computed(() => showNav.value && !isPublicRoute.value)
@@ -1262,18 +1312,87 @@ html, body {
   overflow: auto;
 }
 
-/* Narrow screens: the brand and the account trigger share the first line, and the entries wrap
-   underneath across the full width, each line 44px tall (see the row entries above). */
+.nav-current,
+.nav-burger {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .app-nav {
     flex-wrap: wrap;
-    padding: 0 16px;
-    gap: 0 12px;
+    flex-shrink: 0;
+    min-height: 56px;
+    padding: 0 12px;
+    gap: 0;
   }
 
   .nav-brand {
     order: 1;
+    flex: 1 0 100%;
+    min-width: 0;
     min-height: 56px;
+  }
+
+  .nav-brand .brand-link {
+    justify-content: center;
+    width: 44px;
+    min-height: 44px;
+    margin-left: -6px;
+  }
+
+  .nav-brand .brand-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .nav-current {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    font-size: 16px;
+    color: var(--ms-text-1);
+  }
+
+  .nav-current > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nav-current bdi {
+    font-size: 12px;
+    color: var(--ms-text-2);
+  }
+
+  .nav-burger {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--ms-text-1);
+    cursor: pointer;
+  }
+
+  .nav-burger[aria-expanded='true'] {
+    background: var(--el-color-primary-light-9);
+    color: var(--ms-color-primary);
+  }
+
+  .app-nav:not(.app-nav--open) > .nav-links > .shell-nav-menu,
+  .app-nav:not(.app-nav--open) > .nav-actions {
+    display: none;
+  }
+
+  .app-nav--open .nav-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
 
   .nav-actions {
