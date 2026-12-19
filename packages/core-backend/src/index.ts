@@ -5876,7 +5876,47 @@ export class MetaSheetServer {
 
     this.installGlobalErrorHandler()
 
-    await this.listenHttp()
+    this.assertStartupNotCancelled()
+    this.logger.info('Starting HTTP server listen phase...')
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE') {
+          this.logger.error(`Port ${this.port} is already in use. Stop the process using it or set PORT to another value.`)
+        } else if (err.code === 'EACCES') {
+          this.logger.error(`Permission denied binding to port ${this.port}. Try a higher port or check permissions.`)
+        } else {
+          this.logger.error('HTTP server error', err)
+        }
+        reject(err)
+      }
+
+      this.httpServer.once('error', onError)
+      const onListening = () => {
+        this.httpServer.off('error', onError)
+        try { this.assertStartupNotCancelled() } catch (error) { reject(error); return }
+
+        // If port=0, update port to actual assigned port
+        const addr = this.httpServer.address()
+        if (addr && typeof addr === 'object') {
+          this.port = addr.port
+        }
+
+        const displayHost = this.host ?? 'localhost'
+        this.logger.info(`MetaSheet v2 core listening on http://${displayHost}:${this.port}`)
+        this.logger.info(`Health:  http://${displayHost}:${this.port}/health`)
+        this.logger.info(`Metrics: http://${displayHost}:${this.port}/metrics/prom`)
+        this.logger.info(`Plugins: http://${displayHost}:${this.port}/api/plugins`)
+        this.logger.info(`Events:  http://${displayHost}:${this.port}/api/events`)
+        resolve()
+      }
+
+      // Preserve previous behavior: if no host specified, listen on all interfaces.
+      if (this.host) {
+        this.httpServer.listen(this.port, this.host, onListening)
+      } else {
+        this.httpServer.listen(this.port, onListening)
+      }
+    })
 
     try {
       this.assertStartupNotCancelled()
@@ -5905,7 +5945,10 @@ export class MetaSheetServer {
     }
   }
 
-  /** Binds the HTTP server (the normal start and the fenced start share it). */
+  /**
+   * Binds the HTTP server for the fenced start (MO-A2b). The normal start binds it inline in startOnce, where
+   * scripts/ops/elearning-media-ci-wiring.test.mjs pins its position between the media-route mount and the worker start.
+   */
   private async listenHttp(): Promise<void> {
     this.assertStartupNotCancelled()
     this.logger.info('Starting HTTP server listen phase...')

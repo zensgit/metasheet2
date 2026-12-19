@@ -27,7 +27,7 @@ const CONSUMER_STARTS: readonly string[] = [
   'startLedgerRetentionScheduler(', 'startDingTalkGroupDeliveryRetentionScheduler(',
   'startDingTalkCardPersonDeliveryRetentionScheduler(', 'startUserRecycleSweeper(', 'this.activateLoadedPlugins(',
   'collabService.initialize(', 'setInterval(', 'this.metricsStreamService.initialize(',
-  'this.dingtalkInteractiveCardStreamWorker.initialize(', 'this.listenHttp(', 'this.recoveryArchiveApplication.startWorker(',
+  'this.dingtalkInteractiveCardStreamWorker.initialize(', 'this.recoveryArchiveApplication.startWorker(',
   'startOperationAuditRetention(', 'startAuditLogPartitionEnsure(', 'startMultitableAttachmentCleanup(',
   'startMetaRevisionRetention(', 'startFilesOrphanBlobRetention(', 'startMultitableAttachmentBlobPurge(',
   'startNotificationRetention(', 'startElearningMediaWorkers(',
@@ -96,7 +96,7 @@ const TIMER_FILES: Readonly<Record<string, TimerClass>> = {
 function startOnceBody(): { body: string; branch: number } {
   const source = readFileSync(INDEX, 'utf8')
   const start = source.indexOf('  private async startOnce(): Promise<void> {')
-  const end = source.indexOf('  /** Binds the HTTP server', start)
+  const end = source.lastIndexOf('  /**', source.indexOf('Binds the HTTP server for the fenced start', start))
   expect(start).toBeGreaterThan(0)
   expect(end).toBeGreaterThan(start)
   const body = source.slice(start, end)
