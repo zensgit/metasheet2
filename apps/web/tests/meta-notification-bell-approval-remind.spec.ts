@@ -39,13 +39,13 @@ function createBell(apiClient: MultitableApiClient, onNavigate?: (p: unknown) =>
   return createApp({ render: () => h(MetaNotificationBell, { apiClient, ...(onNavigate ? { onNavigate } : {}) }) })
 }
 
-function mount(items: MetaRecordSubscriptionNotification[], options: { router?: { push: ReturnType<typeof vi.fn> } | null; onNavigate?: (p: unknown) => void } = {}) {
-  const apiClient = {
+function mount(items: MetaRecordSubscriptionNotification[] | MultitableApiClient, options: { router?: { push: ReturnType<typeof vi.fn> } | null; onNavigate?: (p: unknown) => void } = {}) {
+  const apiClient = Array.isArray(items) ? {
     listRecordSubscriptionNotifications: vi.fn(async () => items),
     getRecordSubscriptionUnreadCount: vi.fn(async () => items.filter((n) => !n.readAt).length),
     markRecordSubscriptionNotificationsRead: vi.fn(async () => 1),
     markAllRecordSubscriptionNotificationsRead: vi.fn(async () => 1),
-  }
+  } : items
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createBell(apiClient as never, options.onNavigate)
@@ -160,12 +160,8 @@ describe('MetaNotificationBell — 催办站内通知', () => {
     const apiClient = new MultitableApiClient({ fetchFn })
     const push = vi.fn(async () => undefined)
     const onNavigate = vi.fn()
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-    const app = createBell(apiClient, onNavigate)
-    app.provide(routerKey, { push } as never)
-    app.mount(container)
-    mounted = { container, app }
+    mounted = mount(apiClient, { router: { push }, onNavigate })
+    const { container } = mounted
 
     await openPanel(container)
     const items = container.querySelectorAll('[data-test="notification-item"]')
@@ -176,6 +172,38 @@ describe('MetaNotificationBell — 催办站内通知', () => {
     expect(fetchFn).toHaveBeenCalledWith('/api/multitable/record-subscription-notifications/mark-read', expect.objectContaining({ method: 'POST' }))
     expect(push).toHaveBeenCalledWith('/approvals/apv_1')
     expect(onNavigate).not.toHaveBeenCalled()
+  })
+
+  it('notification receipt keeps the unread reminder on HTTP 200 ok:false and accepts a zero-update mark-all retry', async () => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
+    const markAll = vi.fn()
+      .mockResolvedValueOnce(json({ ok: false, data: { updated: 0 } }))
+      .mockResolvedValueOnce(json({ ok: true, data: { updated: 0 } }))
+    const apiClient = new MultitableApiClient({ fetchFn: async (url, init) => {
+      if (url.endsWith('/mark-all-read') && init?.method === 'POST') return markAll()
+      if (url.endsWith('/unread-count')) return json({ ok: true, data: { count: 1 } })
+      return json({ ok: true, data: { items: [remindRow()] } })
+    } })
+    mounted = mount(apiClient)
+    const { container } = mounted
+    const clickMarkAll = () => container.querySelector<HTMLButtonElement>('[data-test="notification-mark-all"]')!.click()
+
+    await openPanel(container)
+    clickMarkAll()
+    await flush()
+    expect(markAll).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('.meta-notif-bell__state--error')).not.toBeNull()
+    expect(container.querySelector('[data-test="notification-message"]')?.textContent).toBe(REMIND_TEXT)
+    expect(container.querySelector('[data-test="notification-unread-dot"]')).not.toBeNull()
+    expect(container.querySelector('[data-test="notification-bell-badge"]')?.textContent).toBe('1')
+
+    clickMarkAll()
+    await flush()
+    expect(markAll).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.meta-notif-bell__state--error')).toBeNull()
+    expect(container.querySelector('[data-test="notification-message"]')?.textContent).toBe(REMIND_TEXT)
+    expect(container.querySelector('[data-test="notification-unread-dot"]')).toBeNull()
+    expect(container.querySelector('[data-test="notification-bell-badge"]')).toBeNull()
   })
 
   it('a record-less row from a sheet rule keeps its old behaviour (no jump, message unchanged)', async () => {

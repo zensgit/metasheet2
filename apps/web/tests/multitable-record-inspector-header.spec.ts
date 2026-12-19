@@ -21,7 +21,7 @@ import MetaRecordInspector from '../src/multitable/components/MetaRecordInspecto
 import { createWorkbenchUndo, drawerCommitContainers, installWorkbenchUndo, isWorkbenchGridSurface } from '../src/multitable/utils/workbench-undo'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
-import { recordLabel } from '../src/multitable/utils/meta-record-labels'
+import { recordLabel, recordPosition } from '../src/multitable/utils/meta-record-labels'
 import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
 import { formatRecordFieldValue, resolvePrimaryField } from '../src/multitable/utils/recordDisplay'
 
@@ -65,6 +65,7 @@ interface HarnessOptions {
   rowActions?: Record<string, unknown> | null
   fieldPermissions?: Record<string, unknown> | null
   openerEl?: HTMLElement | null
+  preserveFocusOnClose?: boolean
   onClose?: () => void
   onNavigate?: (id: string) => void
   onPatch?: (fieldId: string, value: unknown) => void
@@ -113,6 +114,7 @@ function mountInspector(options: HarnessOptions = {}): { container: HTMLElement;
       sheetId: 'sheet_1',
       apiClient: fakeApiClient() as any,
       openerEl: options.openerEl,
+      ...(options.preserveFocusOnClose ? { preserveFocusOnClose: true } : {}),
       ...(options.onClose ? { onClose: options.onClose } : {}),
       ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}),
       ...(options.onPatch ? { onPatch: options.onPatch } : {}),
@@ -251,6 +253,19 @@ function assertToolbarControlSetIsClosed(toolbar: Element, expectedCount: number
 
 describe('MetaRecordInspector header v3 (PR-A §1.2)', () => {
   describe('Row A toolbar structure', () => {
+    it.each([false, true])('defers blur to the close guard only when requested (%s)', async (defer) => {
+      const onClose = vi.fn()
+      const { container } = mountInspector({ onClose, ...(defer ? { preserveFocusOnClose: true } : {}) })
+      await flushUi()
+      const close = container.querySelector<HTMLButtonElement>('.meta-record-drawer__close')!
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      close.dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(defer)
+      expect(onClose).not.toHaveBeenCalled()
+      close.click()
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
     it('renders exactly one .meta-record-drawer__toolbar row', async () => {
       const { container } = mountInspector()
       await flushUi()
@@ -601,6 +616,32 @@ describe('MetaRecordInspector header v3 (PR-A §1.2)', () => {
   })
 
   describe('prev/next chord (§1.5 item 3)', () => {
+    it('hides page navigation for an off-page notification record and restores it when the page arrives', async () => {
+      const ids = ref(['rec_0', 'rec_2'])
+      const onNavigate = vi.fn()
+      const { container } = mountInspector({ get recordIds() { return ids.value }, onNavigate })
+      await flushUi()
+      expect(container.querySelector('.meta-record-drawer__nav')).toBeNull()
+      expect(container.querySelector<HTMLInputElement>('.meta-record-drawer__title-input')?.value).toBe('Alpha')
+      expect(container.querySelector('.meta-record-drawer__close')).toBeTruthy()
+
+      for (const [key, code] of [['<', 'Comma'], ['>', 'Period']]) {
+        container.querySelector('.meta-record-drawer')!.dispatchEvent(new KeyboardEvent('keydown', {
+          key, code, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+        }))
+      }
+      expect(onNavigate).not.toHaveBeenCalled()
+
+      ids.value = ['rec_1', 'rec_2']
+      await flushUi()
+      expect(container.querySelector('.meta-record-drawer__nav-pos')?.textContent).toBe(recordPosition(1, 2, false))
+      const [prev, next] = container.querySelectorAll<HTMLButtonElement>('.meta-record-drawer__nav button')
+      expect(prev.disabled).toBe(true)
+      expect(next.disabled).toBe(false)
+      next.click()
+      expect(onNavigate.mock.calls).toEqual([['rec_2']])
+    })
+
     it('mod+shift+Comma/Period from inside a text control emits navigate with the neighbour id', async () => {
       const onNavigate = vi.fn()
       const { container } = mountInspector({ recordIds: ['rec_0', 'rec_1', 'rec_2'], onNavigate })

@@ -662,6 +662,7 @@ tests/App.spec.ts
 tests/attendance-rules-me-contract-sync.spec.ts
 tests/AttendanceReportFieldsSection.spec.ts
 tests/AttendanceSessionOrgSwitcher.spec.ts
+tests/AttendanceSetupReadiness.spec.ts
 tests/authorizationAuditFeed.spec.ts
 tests/delete-fallback.spec.ts
 tests/elearning-admin-view.spec.ts
@@ -727,6 +728,7 @@ TodoCenterView
 todoCountsRealtime
 ui-foundation-style-guard
 uiFoundationTexture
+use-notification-inbox.spec.ts
 useApprovalBatchActions
 useApprovalDirectory
 useAttendanceAdminConfig

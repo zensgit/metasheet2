@@ -5727,7 +5727,604 @@ describe('Attendance admin regressions', () => {
     ).toBe(true)
   })
 
+  it.each(['switch', 'empty', 'reload'] as const)('C5 notification delivery failure on %s', async (label) => {
+    const startEmpty = label === 'empty'
+    const reloadSame = label === 'reload'
+    const chosenStatus = reloadSame ? 'all' : 'failed'
+    attendanceNotificationDeliveriesData = {
+      items: startEmpty ? [] : [{
+        id: 'delivery-1',
+        sourceType: 'unscheduled_reminder',
+        sourceId: 'dispatch-1',
+        sourceKey: 'unscheduled:dispatch-1:recipient:recipient-1:channel:dingtalk_work_notification',
+        recipientUserId: 'recipient-1',
+        recipientRole: 'owner',
+        channel: 'dingtalk_work_notification',
+        status: 'sent',
+        attemptCount: 1,
+        lastError: 'channel_not_ready',
+        updatedAt: '2026-06-11T09:00:00.000Z',
+      }],
+      total: startEmpty ? 0 : 3,
+      page: 1,
+      pageSize: 50,
+      counters: { pending: 0, sending: 0, sent: startEmpty ? 0 : 1, retrying: 0, failed: 4, skipped: 0 },
+    }
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+    const nav = container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-notification-deliveries"]')
+    expect(nav).toBeTruthy()
+    nav!.click()
+    await flushUi(4)
+
+    const section = container!.querySelector<HTMLElement>('#attendance-admin-notification-deliveries')
+    expect(section).toBeTruthy()
+    const rows = () => section!.querySelectorAll('[data-attendance-notification-delivery-row]')
+    const cap = () => section!.querySelector('[data-attendance-notification-deliveries-cap]')
+    const failedStrong = () => section!.querySelector('[data-attendance-notification-deliveries-counter="failed"] strong')?.textContent?.trim()
+    if (startEmpty) {
+      expect(rows().length).toBe(0)
+      expect(cap()).toBeNull()
+      expect(section!.querySelector('[data-attendance-notification-deliveries-empty]')).toBeTruthy()
+    } else {
+      expect(rows().length).toBe(1)
+      expect(rows()[0]?.textContent || '').toContain('channel_not_ready')
+      expect(cap()?.textContent?.trim()).toBe('Showing first 1 of 3')
+    }
+    expect(failedStrong()).toBe('4')
+    expect(section!.querySelector('[data-attendance-notification-deliveries-error]')).toBeNull()
+
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    const deliveryUrls: string[] = []
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = String(init?.method ?? 'GET').toUpperCase()
+      if (method === 'GET' && url.includes('/api/attendance/notification-deliveries')) {
+        deliveryUrls.push(url)
+        if (deliveryUrls.length === 1) {
+          await pending
+          return jsonResponse(503, { ok: false, error: { message: 'delivery unavailable' } })
+        }
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [],
+            total: 0,
+            page: 1,
+            pageSize: 50,
+            counters: { pending: 1, sending: 0, sent: 0, retrying: 0, failed: 9, skipped: 0 },
+          },
+        })
+      }
+      return original(input, init)
+    })
+
+    const filter = section!.querySelector<HTMLSelectElement>('[data-attendance-notification-deliveries-status-filter]')
+    expect(filter).toBeTruthy()
+    if (reloadSame) {
+      section!.querySelector<HTMLButtonElement>('[data-attendance-notification-deliveries-reload]')!.click()
+    } else {
+      filter!.value = 'failed'
+      filter!.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushUi(8)
+
+    const notice = () => section!.querySelector('[data-attendance-notification-deliveries-previous]')
+    try {
+      expect(rows()).toHaveLength(startEmpty ? 0 : 1)
+      expect(failedStrong()).toBe('4')
+      if (startEmpty) {
+        expect(notice()).toBeNull()
+      } else {
+        expect(notice()?.getAttribute('role')).toBe('status')
+        expect(notice()?.textContent?.trim()).toBe('The table still shows the previous results while loading.')
+        expect(cap()?.textContent?.trim()).toBe('Showing first 1 of 3')
+        useLocale().setLocale('zh-CN')
+        await flushUi(2)
+        expect(notice()?.textContent?.trim()).toBe('加载中，表格仍显示上次查询结果。')
+      }
+    } finally {
+      useLocale().setLocale('en')
+      release()
+      await flushUi(8)
+    }
+    expect(notice()).toBeNull()
+
+    const statusOf = (url: string) => new URLSearchParams(url.split('?')[1]).get('status') ?? 'all'
+    expect(deliveryUrls).toHaveLength(1)
+    expect(statusOf(deliveryUrls[0] || '')).toBe(chosenStatus)
+    expect(section!.querySelector('[data-attendance-notification-deliveries-error]')?.textContent?.trim()).toBe('delivery unavailable')
+    expect(container!.querySelector('.attendance__status-block--admin .attendance__status--error')?.textContent?.trim()).toBe('delivery unavailable')
+    expect(section!.querySelector('[data-attendance-notification-deliveries-empty]')).toBeNull()
+    expect(failedStrong()).toBe('4')
+    if (reloadSame) {
+      expect(rows().length).toBe(1)
+      expect(cap()?.textContent?.trim()).toBe('Showing first 1 of 3')
+    } else {
+      expect(rows().length).toBe(0)
+      expect(cap()).toBeNull()
+    }
+
+    section!.querySelector<HTMLButtonElement>('[data-attendance-notification-deliveries-reload]')!.click()
+    await flushUi(8)
+
+    expect(deliveryUrls).toHaveLength(2)
+    expect(statusOf(deliveryUrls[1] || '')).toBe(chosenStatus)
+    const consistency = vi.mocked(apiFetch).mock.calls.map(([input]) => typeof input === 'string' ? input : input.url)
+      .filter(url => url.includes('/api/attendance/notification-deliveries?'))
+      .map(url => new URLSearchParams(url.split('?')[1]).get('consistency'))
+    expect(consistency).toEqual(['snapshot', 'snapshot', 'snapshot'])
+    expect(section!.querySelector<HTMLSelectElement>('[data-attendance-notification-deliveries-status-filter]')!.value).toBe(chosenStatus)
+    expect(section!.querySelector('[data-attendance-notification-deliveries-error]')).toBeNull()
+    expect(container!.querySelector('.attendance__status-block--admin .attendance__status--error')).toBeNull()
+    expect(section!.querySelector('[data-attendance-notification-deliveries-empty]')).toBeTruthy()
+    expect(rows().length).toBe(0)
+    expect(cap()).toBeNull()
+    expect(failedStrong()).toBe('9')
+    vi.mocked(apiFetch).mockImplementation(original)
+  })
+
+  it.each(['before copy', 'while hidden', 'after copy', 'after return'])('C5 reload preserves a status from the rule template library on failure %s', async timing => {
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const openSection = async (id: string, group: string) => {
+      const anchor = () => container!.querySelector<HTMLButtonElement>(`[data-admin-anchor="${id}"]`)
+      if (!anchor()) {
+        const header = Array.from(container!.querySelectorAll<HTMLButtonElement>('.attendance__admin-nav-group-header'))
+          .find(button => button.textContent?.includes(group))!
+        expect(header.getAttribute('aria-expanded')).toBe('false')
+        header.click()
+        await flushUi(2)
+      }
+      anchor()!.click()
+      await flushUi(4)
+      const section = container!.querySelector<HTMLElement>(`[data-admin-section="${id}"]`)!
+      expect(window.getComputedStyle(section).display).not.toBe('none')
+      return section
+    }
+    const deliveriesId = 'attendance-admin-notification-deliveries'
+    const reload = '[data-attendance-notification-deliveries-reload]'
+    const localError = '[data-attendance-notification-deliveries-error]'
+    const status = () => container!.querySelector('.attendance__status-block--admin .attendance__status')?.textContent?.trim()
+    await openSection(deliveriesId, 'Workspace')
+
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    let deliveryReads = 0
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (!url.includes('/api/attendance/notification-deliveries?')) return defaultImpl(input, init)
+      expect(String(init?.method || 'GET').toUpperCase()).toBe('GET')
+      deliveryReads += 1
+      if (deliveryReads === 1) await pending
+      return deliveryReads === 1
+        ? jsonResponse(503, { ok: false, error: { message: 'delivery read failed' } })
+        : jsonResponse(200, { ok: true, data: {
+          items: [], total: 0, page: 1, pageSize: 50,
+          counters: { pending: 0, sending: 0, sent: 0, retrying: 0, failed: 0, skipped: 0 },
+        } })
+    })
+
+    try {
+      container!.querySelector<HTMLButtonElement>(reload)!.click()
+      await flushUi(8)
+      expect(deliveryReads).toBe(1)
+      if (timing === 'before copy') {
+        release()
+        await flushUi(8)
+        expect(status()).toBe('delivery read failed')
+      }
+
+      const library = await openSection('attendance-admin-rule-template-library', 'Policies')
+      if (timing === 'while hidden') {
+        const prior = status()
+        release()
+        await flushUi(8)
+        expect(status()).toBe(prior)
+      }
+      const callsBeforeCopy = vi.mocked(apiFetch).mock.calls.length
+      const copy = Array.from(library.querySelectorAll('button'))
+        .find(button => button.textContent?.trim() === 'Copy system to library')!
+      expect(copy.disabled).toBe(false)
+      copy.click()
+      await flushUi(4)
+      expect(vi.mocked(apiFetch).mock.calls).toHaveLength(callsBeforeCopy)
+      expect(status()).toBe('System templates copied to library.')
+
+      if (timing === 'after copy') {
+        release()
+        await flushUi(8)
+        expect(status()).toBe('System templates copied to library.')
+      }
+      const deliveries = await openSection(deliveriesId, 'Workspace')
+      if (timing === 'after return') {
+        release()
+        await flushUi(8)
+        expect(status()).toBe('System templates copied to library.')
+      }
+      expect(deliveries.querySelector(localError)?.textContent?.trim()).toBe('delivery read failed')
+      deliveries.querySelector<HTMLButtonElement>(reload)!.click()
+      await flushUi(8)
+      expect(deliveryReads).toBe(2)
+      expect(deliveries.querySelector(localError)).toBeNull()
+      expect(deliveries.querySelector('[data-attendance-notification-deliveries-empty]')).not.toBeNull()
+      expect(status(), 'C5 success must preserve the unrelated admin status').toBe('System templates copied to library.')
+    } finally {
+      release()
+      vi.mocked(apiFetch).mockImplementation(defaultImpl)
+    }
+  })
+
+  it('C5 does not restore a denied list when a later admin settings read succeeds', async () => {
+    attendanceNotificationDeliveriesData = {
+      items: [{ id: 'previous', status: 'failed' }], total: 3, page: 1, pageSize: 50,
+      counters: { pending: 0, sending: 0, sent: 0, retrying: 0, failed: 3, skipped: 0, outcome_unknown: 1 },
+    }
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+    container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-notification-deliveries"]')!.click()
+    await flushUi(4)
+
+    const section = () => container!.querySelector<HTMLElement>('#attendance-admin-notification-deliveries')!
+    const rows = () => section().querySelectorAll('[data-attendance-notification-delivery-row]')
+    const count = () => section().querySelector('[data-attendance-notification-deliveries-counter="failed"] strong')?.textContent
+    const error = () => section().querySelector('[data-attendance-notification-deliveries-error]')
+    const cap = () => section().querySelector('[data-attendance-notification-deliveries-cap]')
+    expect(rows()).toHaveLength(1)
+    expect(count()).toBe('3')
+    expect(cap()).not.toBeNull()
+
+    let finishSettings!: () => void
+    const settings = new Promise<void>(resolve => { finishSettings = resolve })
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    const reads: string[] = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/settings')) {
+        reads.push('settings')
+        await settings
+      }
+      if (url.includes('/api/attendance/notification-deliveries?')) {
+        reads.push(String(init?.method ?? 'GET'))
+        if (reads.length === 2) {
+          return jsonResponse(403, { ok: false, error: { code: 'FORBIDDEN', message: 'do not display' } })
+        }
+      }
+      return original(input, init)
+    })
+    try {
+      container!.querySelector<HTMLButtonElement>('[data-admin-section-workspace] [data-admin-reload]')!.click()
+      await flushUi(16)
+      expect(reads).toEqual(['settings', 'GET'])
+      finishSettings()
+      await flushUi(8)
+      expect(rows()).toHaveLength(0)
+      expect(cap()).toBeNull()
+      expect(count()).toBe('0')
+      const counters = section().querySelectorAll('[data-attendance-notification-deliveries-counter] strong')
+      expect(Array.from(counters, item => item.textContent)).toEqual(['0', '0', '0', '0', '0', '0', '0'])
+      expect(section().querySelector('[data-attendance-notification-deliveries-empty]')).toBeNull()
+      expect(error()?.textContent?.trim()).toBe('You do not have permission to view notification deliveries.')
+
+      section().querySelector<HTMLButtonElement>('[data-attendance-notification-deliveries-reload]')!.click()
+      await flushUi(8)
+      expect(reads).toEqual(['settings', 'GET', 'GET'])
+      expect(error()).toBeNull()
+      expect(rows()).toHaveLength(1)
+      expect(count()).toBe('3')
+      expect(cap()).not.toBeNull()
+    } finally {
+      finishSettings()
+      vi.mocked(apiFetch).mockImplementation(original)
+    }
+  })
+
+  it.each([
+    'stale 403',
+    'stale success',
+    'current 403',
+    'denied after failure',
+    'current failure',
+    'current empty',
+    'network rejection',
+    'delayed json body',
+    'older completion while latest pending',
+  ])('C5 notification deliveries respect the latest status filter with %s', async (scenario) => {
+    const listBody = (id: string, status: string, total: number, failed: number) => ({
+      ok: true,
+      data: {
+        items: [{
+          id,
+          sourceType: 'unscheduled_reminder',
+          sourceId: `dispatch-${id}`,
+          recipientRole: 'owner',
+          channel: 'dingtalk_work_notification',
+          status,
+          attemptCount: 1,
+          lastError: id,
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }],
+        total,
+        page: 1,
+        pageSize: 50,
+        counters: { pending: 0, sending: 0, sent: 0, retrying: 0, failed, skipped: 0 },
+      },
+    })
+    const latestBody = listBody('delivery-failed-latest', 'failed', 6, 3)
+    const olderBody = listBody('delivery-sent-older', 'sent', 11, 8)
+    const forbiddenNotice = 'Admin permissions required to manage attendance settings.'
+    attendanceNotificationDeliveriesData = listBody('delivery-initial-row', 'pending', 2, 1).data
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+    const nav = container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-notification-deliveries"]')
+    expect(nav).toBeTruthy()
+    nav!.click()
+    await flushUi(4)
+
+    let releaseSent: (response: Response) => void = () => {}
+    let rejectSent: (reason?: unknown) => void = () => {}
+    const sentGate = new Promise<Response>((resolve, reject) => {
+      releaseSent = resolve
+      rejectSent = reject
+    })
+    let releaseFailed: (response: Response) => void = () => {}
+    const failedGate = new Promise<Response>((resolve) => {
+      releaseFailed = resolve
+    })
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = String(init?.method || 'GET').toUpperCase()
+      if (method === 'GET' && url.includes('/api/attendance/notification-deliveries') && url.includes('status=sent')) return sentGate
+      if (method === 'GET' && url.includes('/api/attendance/notification-deliveries') && url.includes('status=failed')) return failedGate
+      return defaultImpl(input, init)
+    })
+
+    const cap = '[data-attendance-notification-deliveries-cap]'
+    const counter = '[data-attendance-notification-deliveries-counter="failed"] strong'
+    const reload = '[data-attendance-notification-deliveries-reload]'
+    const sectionOf = () => container!.querySelector<HTMLElement>('#attendance-admin-notification-deliveries')
+    const chooseStatus = async (status: string) => {
+      const section = sectionOf()
+      expect(section).toBeTruthy()
+      const filter = section!.querySelector<HTMLSelectElement>('[data-attendance-notification-deliveries-status-filter]')
+      expect(filter).toBeTruthy()
+      filter!.value = status
+      filter!.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi(8)
+      const requests = vi.mocked(apiFetch).mock.calls.filter(([url]) =>
+        String(url).includes('/api/attendance/notification-deliveries') && String(url).includes(`status=${status}`),
+      )
+      expect(requests).toHaveLength(1)
+    }
+
+    const expectNoFault = (section: HTMLElement) => {
+      expect(section.querySelector('[data-attendance-notification-deliveries-error]')?.textContent?.trim() || '').toBe('')
+      expect(container!.textContent || '').not.toContain(forbiddenNotice)
+      expect(container!.textContent || '').not.toContain('notification-deliveries-offline')
+      expect(container!.textContent || '').not.toContain('Failed to load notification deliveries')
+      expect(container!.textContent || '').not.toContain('加载通知投递失败')
+    }
+
+    try {
+      await chooseStatus('sent')
+      if (scenario === 'denied after failure') {
+        releaseSent(jsonResponse(503, { ok: false, error: { message: 'earlier list failure' } }))
+        await flushUi(8)
+        const banner = '.attendance__status-block--admin .attendance__status'
+        expect(container!.querySelector(banner)?.textContent?.trim()).toBe('earlier list failure')
+        await chooseStatus('failed')
+        releaseFailed(jsonResponse(403, { ok: false }))
+        await flushUi(8)
+        expect(container!.textContent).toContain(forbiddenNotice)
+        expect(container!.querySelector(banner)).toBeNull()
+        expect(sectionOf()).toBeNull()
+
+        const readAgain = container!.querySelector<HTMLButtonElement>(reload)
+        expect(readAgain).not.toBeNull()
+        const before = vi.mocked(apiFetch).mock.calls.length
+        let finish!: (response: Response) => void
+        vi.mocked(apiFetch).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+        readAgain!.click()
+        await flushUi(4)
+        expect(readAgain!.disabled).toBe(true)
+        expect(sectionOf()).toBeNull()
+        const calls = vi.mocked(apiFetch).mock.calls.slice(before)
+        expect(calls).toHaveLength(1)
+        expect(String(calls[0]?.[0])).toContain('/api/attendance/notification-deliveries?')
+        expect(String(calls[0]?.[0])).toContain('status=failed')
+        expect(calls[0]?.[1]?.method ?? 'GET').toBe('GET')
+        finish(jsonResponse(200, latestBody))
+        await flushUi(8)
+        // Restoring the other admin panels also re-reads their data.
+        const restored = vi.mocked(apiFetch).mock.calls.slice(before + 1)
+        expect(restored.map(([input, init]) => [
+          init?.method ?? 'GET', (typeof input === 'string' ? input : input.url).split('?')[0],
+        ])).toEqual([
+          ['GET', '/api/attendance/report-fields'],
+          ['GET', '/api/attendance/holidays'],
+          ['GET', '/api/attendance/groups'],
+        ])
+        expect(sectionOf()?.textContent).toContain('delivery-failed-latest')
+        expect(sectionOf()?.querySelector(counter)?.textContent?.trim()).toBe('3')
+        expectNoFault(sectionOf()!)
+        return
+      }
+      let releaseOlderJson!: (value: unknown) => void
+      if (scenario === 'delayed json body') {
+        const olderJson = new Promise<unknown>((resolve) => { releaseOlderJson = resolve })
+        const response = jsonResponse(200, null)
+        response.json = vi.fn(() => olderJson)
+        releaseSent(response)
+        await flushUi(8)
+        expect(response.json).toHaveBeenCalledTimes(1)
+      }
+      await chooseStatus('failed')
+      if (scenario === 'older completion while latest pending') {
+        releaseSent(jsonResponse(200, olderBody))
+        await flushUi(8)
+        const pending = sectionOf()
+        expect(pending).toBeTruthy()
+        expect(pending!.querySelector<HTMLButtonElement>(reload)?.disabled).toBe(true)
+        expect(pending!.textContent || '').not.toContain('delivery-sent-older')
+        expect(pending!.querySelector(cap)?.textContent?.trim()).toBe('Showing first 1 of 2')
+        expect(pending!.querySelector(counter)?.textContent?.trim()).toBe('1')
+        expectNoFault(pending!)
+        releaseFailed(jsonResponse(200, latestBody))
+        await flushUi(8)
+      } else if (scenario.startsWith('current')) {
+        if (scenario === 'current 403') releaseFailed(jsonResponse(403, { ok: false }))
+        else if (scenario === 'current failure') releaseFailed(jsonResponse(503, { ok: false, error: { message: 'current failure' } }))
+        else releaseFailed(jsonResponse(200, { ok: true, data: { ...latestBody.data, items: [], total: 0 } }))
+        await flushUi(8)
+        releaseSent(jsonResponse(200, olderBody))
+        await flushUi(8)
+        expect(container!.textContent).not.toContain('delivery-sent-older')
+        if (scenario === 'current 403') expect(container!.textContent).toContain(forbiddenNotice)
+        else if (scenario === 'current failure') {
+          expect(sectionOf()!.querySelector('[data-attendance-notification-deliveries-error]')?.textContent?.trim()).toBe('current failure')
+          expect(container!.querySelector('.attendance__status-block--admin .attendance__status--error')?.textContent?.trim()).toBe('current failure')
+          expect(sectionOf()!.querySelector<HTMLButtonElement>(reload)?.disabled).toBe(false)
+        } else {
+          expect(sectionOf()!.querySelector('[data-attendance-notification-deliveries-empty]')).not.toBeNull()
+          expect(sectionOf()!.querySelector(cap)).toBeNull()
+          expect(sectionOf()!.querySelector(counter)?.textContent?.trim()).toBe('3')
+          expectNoFault(sectionOf()!)
+        }
+        return
+      } else {
+        releaseFailed(jsonResponse(200, latestBody))
+        await flushUi(8)
+        if (scenario === 'delayed json body') releaseOlderJson(olderBody)
+        else if (scenario === 'stale success') releaseSent(jsonResponse(200, olderBody))
+        else if (scenario === 'stale 403') releaseSent(jsonResponse(403, { ok: false, error: { code: 'FORBIDDEN', message: 'forbidden' } }))
+        else rejectSent(new Error('notification-deliveries-offline'))
+        await flushUi(8)
+      }
+
+      const section = sectionOf()
+      expect(section).toBeTruthy()
+      expect(section!.querySelector<HTMLSelectElement>('[data-attendance-notification-deliveries-status-filter]')?.value).toBe('failed')
+      const rowText = Array.from(section!.querySelectorAll('[data-attendance-notification-delivery-row]')).map((row) => row.textContent || '').join('\n')
+      expect(section!.querySelectorAll('[data-attendance-notification-delivery-row]').length).toBe(1)
+      expect(rowText).toContain('delivery-failed-latest')
+      expect(rowText).not.toContain('delivery-sent-older')
+      expect(rowText).not.toContain('delivery-initial-row')
+      expect(section!.querySelector(cap)?.textContent?.trim()).toBe('Showing first 1 of 6')
+      expect(section!.querySelector(counter)?.textContent?.trim()).toBe('3')
+      expect(section!.querySelector<HTMLButtonElement>(reload)?.disabled).toBe(false)
+      expect(section!.querySelector('[data-attendance-notification-deliveries-empty]')).toBeNull()
+      expectNoFault(section!)
+    } finally {
+      vi.mocked(apiFetch).mockImplementation(defaultImpl)
+    }
+  })
+
+  async function openDeliveryHistory(data: Record<string, unknown>) {
+    attendanceNotificationDeliveriesData = data
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+    const nav = container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-notification-deliveries"]')!
+    nav.click()
+    await flushUi(4)
+    const section = container!.querySelector<HTMLElement>('#attendance-admin-notification-deliveries')!
+    expect(window.getComputedStyle(section).display).not.toBe('none')
+    return section
+  }
+
+  it.each([
+    {},
+    { items: null },
+    { items: 'pending' },
+    { items: [null] },
+    { items: [{ status: 'pending' }] },
+    { items: [{ id: '   ', status: 'failed' }] },
+    { items: [{ id: 'd1' }] },
+    { items: [{ id: 'd1', status: 'unknown' }] },
+    { items: [{ id: 'd1', status: 'PENDING' }] },
+    { items: [{ id: 'd1', status: ' pending' }] },
+    { items: [{ id: 'd1', status: 0 }] },
+    { items: [{ id: 'd1', status: ['pending'] }] },
+    { items: [{ id: 'd1', status: 'failed' }, { id: 'd2', status: 'not-a-status' }] },
+    { items: [{ id: 'd1', status: 'sent' }, null] },
+    { items: [{ id: ['d1'], status: 'sent' }] },
+  ])('delivery snapshot validation rejects malformed page %#', async (snapshot) => {
+    const section = await openDeliveryHistory(snapshot)
+    expect(section.querySelector('[data-attendance-notification-deliveries-error]')?.textContent?.trim()).toBe('Failed to load notification deliveries')
+    expect(section.querySelector('[data-attendance-notification-delivery-row]')).toBeNull()
+    expect(section.querySelector('[data-attendance-notification-deliveries-empty]')).toBeNull()
+  })
+
+  it('delivery snapshot validation shows the empty indicator for an empty items array', async () => {
+    const section = await openDeliveryHistory({ items: [] })
+    expect(section.querySelector('[data-attendance-notification-deliveries-error]')).toBeNull()
+    expect(section.querySelector('[data-attendance-notification-delivery-row]')).toBeNull()
+    expect(section.querySelector('[data-attendance-notification-deliveries-empty]')).not.toBeNull()
+  })
+
+  it('delivery snapshot validation renders all allowed statuses', async () => {
+    const statuses = ['pending', 'sending', 'sent', 'retrying', 'failed', 'skipped', 'outcome_unknown']
+    const section = await openDeliveryHistory({
+      items: statuses.map((status, index) => ({ id: `d${index + 1}`, status })),
+      total: statuses.length,
+    })
+    expect(section.querySelector('[data-attendance-notification-deliveries-error]')).toBeNull()
+    expect(section.querySelector('[data-attendance-notification-deliveries-empty]')).toBeNull()
+    expect(section.querySelectorAll('[data-attendance-notification-delivery-row]')).toHaveLength(statuses.length)
+    expect([...section.querySelectorAll('[data-attendance-notification-delivery-status]')].map((element) => element.getAttribute('data-attendance-notification-delivery-status'))).toEqual(statuses)
+  })
+
+  it('delivery snapshot validation keeps the previous rows and counts on malformed reloads', async () => {
+    const section = await openDeliveryHistory({
+      items: [{ id: 'first', status: 'sent' }], counters: { sent: 3 }, total: 3,
+    })
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    let ok: unknown = 'true'
+    const data = { items: [{ id: 'next', status: 'failed' }], counters: { sent: 0 }, total: 1 }
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      return url.includes('/api/attendance/notification-deliveries')
+        ? jsonResponse(200, { ok, data }) : original(input, init)
+    })
+    async function reload() {
+      section.querySelector<HTMLButtonElement>('[data-attendance-notification-deliveries-reload]')!.click()
+      await flushUi(12)
+    }
+    const error = () => section.querySelector('[data-attendance-notification-deliveries-error]')
+    const row = () => section.querySelector('[data-attendance-notification-delivery-status]')?.getAttribute('data-attendance-notification-delivery-status')
+    const count = () => section.querySelector('[data-attendance-notification-deliveries-counter="sent"] strong')?.textContent?.trim()
+    const expectRetained = () => {
+      expect(error()?.textContent?.trim()).toBe('Failed to load notification deliveries')
+      expect(row()).toBe('sent')
+      expect(count()).toBe('3')
+      expect(section.textContent).toContain('Showing first 1 of 3')
+    }
+    await reload()
+    expectRetained()
+    ok = true
+    data.items[0]!.status = 'invalid'
+    await reload()
+    expectRetained()
+    data.items[0]!.status = 'failed'
+    await reload()
+    expect(error()).toBeNull()
+    expect(row()).toBe('failed')
+    expect(count()).toBe('0')
+  })
+
   it('renders C5 notification delivery counters and read-only delivery rows without retry controls', async () => {
+    const counters = { pending: 1, sending: 0, sent: 1, retrying: 2, failed: 1, skipped: 0 }
     attendanceNotificationDeliveriesData = {
       items: [
         {
@@ -5756,11 +6353,21 @@ describe('Attendance admin regressions', () => {
           deliveredAt: '2026-06-11T09:01:00.000Z',
           updatedAt: '2026-06-11T09:01:00.000Z',
         },
+        {
+          id: 'delivery-unknown-1',
+          sourceType: 'unscheduled_reminder',
+          sourceId: 'dispatch-2',
+          recipientUserId: 'user-2',
+          recipientRole: 'subject',
+          channel: 'wecom_work_notification',
+          status: 'outcome_unknown',
+          attemptCount: 1,
+        },
       ],
-      total: 5,
+      total: 8,
       page: 1,
       pageSize: 50,
-      counters: { pending: 1, sending: 0, sent: 1, retrying: 2, failed: 1, skipped: 0 },
+      counters: { ...counters, outcome_unknown: 3 },
     }
 
     app = createAttendanceApp(AttendanceView, { mode: 'admin' })
@@ -5781,11 +6388,18 @@ describe('Attendance admin regressions', () => {
     expect(text).toContain('Comp-time expiry')
     expect(text).toContain('owner-1')
     expect(text).toContain('dingtalk_recipient_not_bound')
-    expect(text).toContain('Showing first 2 of 5')
+    expect(text).toContain('Showing first 3 of 8')
+    expect(Array.from(section!.querySelectorAll('[data-attendance-notification-delivery-status]'))
+      .map(chip => chip.textContent?.trim())).toEqual(['Failed', 'Sent', 'Outcome unknown'])
+    const unknownStatus = '[data-attendance-notification-delivery-status="outcome_unknown"]'
+    const unknownCounter = '[data-attendance-notification-deliveries-counter="outcome_unknown"]'
+    expect(section!.querySelector(unknownCounter)?.querySelector('span')?.textContent).toBe('Outcome unknown')
+    expect(section!.querySelector(unknownCounter)?.querySelector('strong')?.textContent).toBe('3')
+    expect(section!.querySelector('[data-attendance-notification-deliveries-counter="pending"] strong')?.textContent).toBe('1')
     expect(section!.querySelector('[data-attendance-notification-deliveries-counter="failed"]')?.textContent).toContain('1')
     expect(section!.querySelector('[data-attendance-notification-deliveries-counter="retrying"]')?.textContent).toContain('2')
     expect(
-      Array.from(section!.querySelectorAll('button')).map(button => button.textContent || '').filter(label => /retry/i.test(label)),
+      Array.from(section!.querySelectorAll('button')).map(button => button.textContent || '').filter(label => /retry|resend|redeliver|replay/i.test(label)),
     ).toEqual([])
     expect(
       vi.mocked(apiFetch).mock.calls.some(([url]) =>
@@ -5797,6 +6411,36 @@ describe('Attendance admin regressions', () => {
 
     const filter = section!.querySelector<HTMLSelectElement>('[data-attendance-notification-deliveries-status-filter]')
     expect(filter).toBeTruthy()
+    const unknownOption = Array.from(filter!.options).find(option => option.value === 'outcome_unknown')
+    expect(unknownOption?.textContent).toBe('Outcome unknown')
+    filter!.value = 'outcome_unknown'
+    filter!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi(8)
+
+    const deliveryCalls = vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).includes('/notification-deliveries'))
+    expect(deliveryCalls.some(([url]) =>
+      String(url).includes('/api/attendance/notification-deliveries') && String(url).includes('status=outcome_unknown'),
+    )).toBe(true)
+    const filteredRows = section!.querySelectorAll('[data-attendance-notification-delivery-row]')
+    expect(filteredRows.length).toBe(1)
+    expect(filteredRows[0]?.querySelector(unknownStatus)?.textContent).toBe('Outcome unknown')
+    expect(filteredRows[0]?.textContent).toContain('WeCom work notification')
+    expect(section!.querySelector(unknownCounter)?.querySelector('strong')?.textContent).toBe('3')
+    expect(section!.querySelector('[data-attendance-notification-deliveries-counter="failed"] strong')?.textContent).toBe('1')
+
+    try {
+      useLocale().setLocale('zh-CN')
+      await flushUi(2)
+      expect(filteredRows[0]?.querySelector(unknownStatus)?.textContent).toBe('结果未知')
+      expect(filteredRows[0]?.textContent).toContain('企业微信应用消息')
+      expect(section!.querySelector(unknownCounter)?.querySelector('span')?.textContent).toBe('结果未知')
+      expect(unknownOption?.textContent).toBe('结果未知')
+    } finally {
+      useLocale().setLocale('en')
+      await flushUi(2)
+    }
+
+    attendanceNotificationDeliveriesData.counters = counters
     filter!.value = 'failed'
     filter!.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi(8)
@@ -5806,6 +6450,10 @@ describe('Attendance admin regressions', () => {
     const rows = section!.querySelectorAll('[data-attendance-notification-delivery-row]')
     expect(rows.length).toBe(1)
     expect(rows[0]?.textContent || '').toContain('dingtalk_recipient_not_bound')
+    expect(section!.querySelector(unknownCounter)?.querySelector('strong')?.textContent).toBe('0')
+    expect(vi.mocked(apiFetch).mock.calls
+      .filter(([url]) => String(url).includes('/notification-deliveries'))
+      .every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true)
   })
 
   it('loads punchPolicy.outdoor into the card and PUTs ONLY { punchPolicy: { outdoor } } (flow id round-trips)', async () => {

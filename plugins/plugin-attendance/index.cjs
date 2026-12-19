@@ -1,4 +1,5 @@
 const crypto = require('crypto')
+const { readNotificationDeliveries, validDeliveryListQuery } = require('./lib/notification-delivery-list.cjs')
 const { parseImportAbsoluteDate, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
 const {
   previousCalendarDates, createDailyCalendarScheduler,
@@ -9410,11 +9411,11 @@ function mapAttendanceSchedulerScopeRow(row) {
   }
 }
 
-const ATTENDANCE_NOTIFICATION_DELIVERY_STATUSES = ['pending', 'sending', 'sent', 'retrying', 'failed', 'skipped']
+const ATTENDANCE_NOTIFICATION_DELIVERY_DEFAULT_COUNTER_STATUSES = ['pending', 'sending', 'sent', 'retrying', 'failed', 'skipped']
 
 function normalizeAttendanceNotificationDeliveryStatus(value) {
   const status = typeof value === 'string' ? value.trim().toLowerCase() : ''
-  return ATTENDANCE_NOTIFICATION_DELIVERY_STATUSES.includes(status) ? status : null
+  return status === 'outcome_unknown' || ATTENDANCE_NOTIFICATION_DELIVERY_DEFAULT_COUNTER_STATUSES.includes(status) ? status : null
 }
 
 function mapAttendanceNotificationDeliveryRow(row) {
@@ -49495,37 +49496,21 @@ module.exports = {
         const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/notification-deliveries')
         if (!orgId) return
         const { page, pageSize, offset } = parsePagination(req.query, { defaultPageSize: 50, maxPageSize: 200 })
+        if (!validDeliveryListQuery(req.query, offset)) {
+          res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid delivery list query' } })
+          return
+        }
         const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : ''
         const status = rawStatus && rawStatus !== 'all' ? normalizeAttendanceNotificationDeliveryStatus(rawStatus) : null
         if (rawStatus && rawStatus !== 'all' && !status) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid delivery status filter' } })
           return
         }
-        const filterParams = status ? [orgId, status] : [orgId]
-        const statusClause = status ? 'AND status = $2' : ''
         try {
-          const countRows = await db.query(
-            `SELECT COUNT(*)::int AS total
-               FROM attendance_notification_deliveries
-              WHERE org_id = $1 ${statusClause}`,
-            filterParams,
-          )
-          const rows = await db.query(
-            `SELECT *
-               FROM attendance_notification_deliveries
-              WHERE org_id = $1 ${statusClause}
-              ORDER BY updated_at DESC, created_at DESC
-              LIMIT $${filterParams.length + 1} OFFSET $${filterParams.length + 2}`,
-            [...filterParams, pageSize, offset],
-          )
-          const counterRows = await db.query(
-            `SELECT status, COUNT(*)::int AS count
-               FROM attendance_notification_deliveries
-              WHERE org_id = $1
-              GROUP BY status`,
-            [orgId],
-          )
-          const counters = Object.fromEntries(ATTENDANCE_NOTIFICATION_DELIVERY_STATUSES.map(item => [item, 0]))
+          const { rows, total, counterRows } = await readNotificationDeliveries(db, {
+            orgId, status, pageSize, offset, consistency: req.query.consistency,
+          })
+          const counters = Object.fromEntries(ATTENDANCE_NOTIFICATION_DELIVERY_DEFAULT_COUNTER_STATUSES.map(item => [item, 0]))
           for (const row of counterRows) {
             const normalized = normalizeAttendanceNotificationDeliveryStatus(row.status)
             if (normalized) counters[normalized] = Number(row.count ?? 0)
@@ -49534,7 +49519,7 @@ module.exports = {
             ok: true,
             data: {
               items: rows.map(mapAttendanceNotificationDeliveryRow),
-              total: Number(countRows[0]?.total ?? 0),
+              total,
               page,
               pageSize,
               counters,

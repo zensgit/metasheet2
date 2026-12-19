@@ -231,6 +231,7 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-shift-service.cjs',
   'plugins/plugin-attendance/lib/attendance-work-date-adapters.cjs',
   'plugins/plugin-attendance/lib/attendance-work-date-resolver.cjs',
+  'plugins/plugin-attendance/lib/notification-delivery-list.cjs',
   // Settlement coordination (P1-1): key, quota, prober, coordinator, port, CLI and context.
   // None consumes the W6 aggregate; both aggregate bans apply, with no carve-out.
   'packages/core-backend/src/attendance/coordination/settlement-coordination-backoff.ts',

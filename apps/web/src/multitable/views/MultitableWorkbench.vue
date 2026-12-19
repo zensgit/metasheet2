@@ -13,24 +13,6 @@
       </div>
     </div>
     <div class="mt-workbench__actions">
-      <div
-        v-if="sheetPresenceState.activeCollaboratorCount.value > 0"
-        class="mt-workbench__presence-chip"
-        :title="sheetPresenceTitle"
-      >
-        &#x1F465; <strong>{{ sheetPresenceState.activeCollaboratorCount.value }}</strong>
-        <span>{{ sheetPresenceLabel }}</span>
-      </div>
-      <button
-        v-if="mentionInboxState.summary.value && mentionInboxState.summary.value.unresolvedMentionCount > 0"
-        class="mt-workbench__mention-chip"
-        :class="{ 'mt-workbench__mention-chip--unread': mentionInboxState.unreadMentionCount.value > 0 }"
-        @click="onMentionChipClick"
-      >
-        <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.mentions" /></el-icon> {{ wb('toolbar.mentions', isZh) }} <strong>{{ mentionInboxState.unreadMentionCount.value || mentionInboxState.summary.value.unresolvedMentionCount }}</strong>
-        <span v-if="mentionInboxState.unreadMentionCount.value > 0" class="mt-workbench__mention-chip-unread">{{ fmtMentionsUnread(mentionInboxState.unreadMentionCount.value, isZh) }}</span>
-        <span class="mt-workbench__mention-chip-records">{{ fmtMentionsRecords(mentionInboxState.summary.value.mentionedRecordCount, isZh) }}</span>
-      </button>
       <button
         class="mt-workbench__mgr-btn"
         :class="{ 'mt-workbench__mgr-btn--attention': commentInboxBadgeCount > 0 }"
@@ -40,25 +22,50 @@
         <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.commentInbox" /></el-icon> {{ wb('toolbar.commentInbox', isZh) }}
         <span v-if="commentInboxBadgeCount > 0" class="mt-workbench__mgr-badge">{{ commentInboxBadgeCount }}</span>
       </button>
-      <MetaNotificationBell :api-client="workbench.client" @navigate="onNotificationNavigate" />
-      <button v-if="caps.canManageFields.value" class="mt-workbench__mgr-btn" @click="showFieldManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.fields" /></el-icon> {{ wb('toolbar.fields', isZh) }}</button>
-      <button v-if="caps.canManageSheetAccess.value" class="mt-workbench__mgr-btn" @click="showPermissionManager = true; void loadPermissionEntries()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.access" /></el-icon> {{ wb('toolbar.access', isZh) }}</button>
-      <button v-if="caps.canManageViews.value && canConfigureCurrentView" class="mt-workbench__mgr-btn" @click="showViewManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.views" /></el-icon> {{ wb('toolbar.views', isZh) }}</button>
-      <button v-if="canOpenWorkflowDesigner" class="mt-workbench__mgr-btn" @click="openWorkflowDesigner()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ wb('toolbar.workflow', isZh) }}</button>
-      <button v-if="caps.canManageAutomation.value" class="mt-workbench__mgr-btn" @click="showAutomationManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.automations" /></el-icon> {{ wb('toolbar.automations', isZh) }}</button>
-      <button v-if="canConfigureWorkflowLinks" class="mt-workbench__mgr-btn" data-testid="workflow-links-open" @click="showWorkflowLinks = true">
-        <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon>
-        {{ isZh ? '表设置 · 关联流程' : 'Sheet settings · Linked workflows' }}
-      </button>
-      <button v-if="canCreateBasesAndSheets" class="mt-workbench__mgr-btn" data-action="open-template-library" @click="openTemplateLibrary"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('toolbar.templates', isZh) }}</button>
-      <button v-if="caps.canManageFields.value && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="save-sheet-as-template" @click="openSaveSheetAsTemplate"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('saveTpl.open', isZh) }}</button>
-      <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="showDashboardView = !showDashboardView" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
-      <button v-if="activeViewType === 'form'" class="mt-workbench__mgr-btn" @click="showFormShareManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.shareForm" /></el-icon> {{ wb('toolbar.shareForm', isZh) }}</button>
-      <button class="mt-workbench__mgr-btn" @click="openApiTokenManager(null)"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.apiWebhooks" /></el-icon> {{ wb('toolbar.apiWebhooks', isZh) }}</button>
-      <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-trash" @click="showTrash = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.trash" /></el-icon> {{ wb('toolbar.trash', isZh) }}</button>
-      <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-history" @click="historyDeepLinkBatchId = null; showHistory = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.history" /></el-icon> {{ isZh ? '历史' : 'History' }}</button>
-      <button v-if="workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-config-history" @click="openConfigHistory"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.configHistory" /></el-icon> {{ isZh ? '配置历史' : 'Config history' }}</button>
-      <button v-if="workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-archive-recovery" @click="showRecoveryArchive = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.archiveRecovery" /></el-icon> {{ isZh ? '归档恢复' : 'Archive recovery' }}</button>
+      <MetaNotificationBell
+        :key="bellSessionRevision"
+        :api-client="workbench.client"
+        :capture-session="captureBaseSession"
+        @navigate="onNotificationNavigate"
+      />
+      <div class="mt-workbench__sheet-actions" @focusin="revealFocusedControl">
+        <div
+          v-if="sheetPresenceState.activeCollaboratorCount.value > 0"
+          class="mt-workbench__presence-chip"
+          :title="sheetPresenceTitle"
+        >
+          &#x1F465; <strong>{{ sheetPresenceState.activeCollaboratorCount.value }}</strong>
+          <span>{{ sheetPresenceLabel }}</span>
+        </div>
+        <button
+          v-if="mentionInboxState.summary.value && mentionInboxState.summary.value.unresolvedMentionCount > 0"
+          class="mt-workbench__mention-chip"
+          :class="{ 'mt-workbench__mention-chip--unread': mentionInboxState.unreadMentionCount.value > 0 }"
+          @click="onMentionChipClick"
+        >
+          <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.mentions" /></el-icon> {{ wb('toolbar.mentions', isZh) }} <strong>{{ mentionInboxState.unreadMentionCount.value || mentionInboxState.summary.value.unresolvedMentionCount }}</strong>
+          <span v-if="mentionInboxState.unreadMentionCount.value > 0" class="mt-workbench__mention-chip-unread">{{ fmtMentionsUnread(mentionInboxState.unreadMentionCount.value, isZh) }}</span>
+          <span class="mt-workbench__mention-chip-records">{{ fmtMentionsRecords(mentionInboxState.summary.value.mentionedRecordCount, isZh) }}</span>
+        </button>
+        <button v-if="caps.canManageFields.value" class="mt-workbench__mgr-btn" @click="showFieldManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.fields" /></el-icon> {{ wb('toolbar.fields', isZh) }}</button>
+        <button v-if="caps.canManageSheetAccess.value" class="mt-workbench__mgr-btn" @click="showPermissionManager = true; void loadPermissionEntries()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.access" /></el-icon> {{ wb('toolbar.access', isZh) }}</button>
+        <button v-if="caps.canManageViews.value && canConfigureCurrentView" class="mt-workbench__mgr-btn" @click="showViewManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.views" /></el-icon> {{ wb('toolbar.views', isZh) }}</button>
+        <button v-if="canOpenWorkflowDesigner" class="mt-workbench__mgr-btn" @click="openWorkflowDesigner()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ wb('toolbar.workflow', isZh) }}</button>
+        <button v-if="caps.canManageAutomation.value" class="mt-workbench__mgr-btn" @click="showAutomationManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.automations" /></el-icon> {{ wb('toolbar.automations', isZh) }}</button>
+        <button v-if="canConfigureWorkflowLinks" class="mt-workbench__mgr-btn" data-testid="workflow-links-open" @click="showWorkflowLinks = true">
+          <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon>
+          {{ isZh ? '表设置 · 关联流程' : 'Sheet settings · Linked workflows' }}
+        </button>
+        <button v-if="canCreateBasesAndSheets" class="mt-workbench__mgr-btn" data-action="open-template-library" @click="openTemplateLibrary"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('toolbar.templates', isZh) }}</button>
+        <button v-if="caps.canManageFields.value && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="save-sheet-as-template" @click="openSaveSheetAsTemplate"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('saveTpl.open', isZh) }}</button>
+        <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="showDashboardView = !showDashboardView" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
+        <button v-if="activeViewType === 'form'" class="mt-workbench__mgr-btn" @click="showFormShareManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.shareForm" /></el-icon> {{ wb('toolbar.shareForm', isZh) }}</button>
+        <button class="mt-workbench__mgr-btn" @click="openApiTokenManager(null)"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.apiWebhooks" /></el-icon> {{ wb('toolbar.apiWebhooks', isZh) }}</button>
+        <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-trash" @click="showTrash = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.trash" /></el-icon> {{ wb('toolbar.trash', isZh) }}</button>
+        <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-history" @click="historyDeepLinkBatchId = null; showHistory = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.history" /></el-icon> {{ isZh ? '历史' : 'History' }}</button>
+        <button v-if="workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-config-history" @click="openConfigHistory"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.configHistory" /></el-icon> {{ isZh ? '配置历史' : 'Config history' }}</button>
+        <button v-if="workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-archive-recovery" @click="showRecoveryArchive = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.archiveRecovery" /></el-icon> {{ isZh ? '归档恢复' : 'Archive recovery' }}</button>
+      </div>
       <MetaBusinessAssistant
         :client="workbench.client"
         :is-zh="isZh"
@@ -496,7 +503,7 @@
           :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :can-comment="effectiveRowActions.canComment"
           :comment-presence="commentPresenceState.presenceByRecordId.value"
-          @select-record="onSelectRecord" @go-to-page="grid.goToPage" @create-record="onKanbanCreateRecord"
+          @select-record="onSelectRecord" @go-to-page="onGridGoToPage" @create-record="onKanbanCreateRecord"
           @open-comments="onOpenRecordComments"
           @open-field-comments="onOpenGridFieldComments"
           @update-view-config="onPersistActiveViewConfig"
@@ -609,7 +616,7 @@
           :remote-cursors-by-cell="sheetPresenceState.remoteCursorsByCell.value"
           @cursor-focus="onCellCursorFocus"
           @select-record="onSelectRecord" @toggle-sort="onToggleSort" @patch-cell="onPatchCell"
-          @go-to-page="grid.goToPage" @load-more="grid.loadMore" @open-link-picker="onGridLinkPicker" @open-person-picker="onGridPersonPicker" @resize-column="onSetColumnWidth"
+          @go-to-page="onGridGoToPage" @load-more="grid.loadMore" @open-link-picker="onGridLinkPicker" @open-person-picker="onGridPersonPicker" @resize-column="onSetColumnWidth"
           @bulk-delete="onBulkDelete" @bulk-edit="onBulkEditRequest" @bulk-restore="onBulkRestoreRequest" @reorder-field="onReorderField"
           @create-record="onAddRecord"
           @create-manual-row="openManualRowDialog"
@@ -630,6 +637,7 @@
       </div>
       <MetaRecordInspector
         ref="recordInspectorRef"
+        preserve-focus-on-close
         :class="{ 'meta-record-drawer--overlay': isInspectorOverlay }"
         :visible="inspectorOpen && !!selectedRecordId && !recordViewDenied" :record="selectedRecordResolved" :fields="scopedAllFields"
         :inspector-field-layout="inspectorFieldLayout"
@@ -1007,6 +1015,7 @@
 </template>
 
 <script setup lang="ts">
+import { revealFocusedControl } from '../utils/reveal-focused-control'
 import { copyText } from '../../utils/clipboard'
 import { ref, shallowRef, reactive, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType, routeLocationKey } from 'vue-router'
@@ -1340,11 +1349,14 @@ onBeforeUnmount(() => {
   dispatchBinding.dispose()
 })
 const demandDateSessionEpoch = ref(0)
+const bellSessionRevision = ref(0)
 const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
   demandDateSessionEpoch.value += 1
+  bellSessionRevision.value += 1
   bases.value = []
   installingTemplateId.value = null
-  void loadBases({ force: true })
+  // A host owner change remounts us in this flush. Only the surviving instance should reload.
+  void nextTick(() => { if (workbenchAlive) void loadBases({ force: true }) })
 })
 const workbench = useMultitableWorkbench({
   initialBaseId: props.baseId,
@@ -3554,7 +3566,7 @@ async function loadCommentsForRecord(recordId: string) {
   // #5795: no mention-roster preload here any more — the composer searches as the user types
   // (searchCommentMentions), so opening a thread issues no term-less candidate request.
   await commentsState.loadComments(scope)
-  if (denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId
+  if (!workbenchAlive || denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId
     || !inspectorOpen.value || scope.containerId !== workbench.activeSheetId.value
     || commentsState.loading.value || commentsState.error.value) return
   if (pendingCommentRead && 'mentions' in pendingCommentRead) {
@@ -3640,7 +3652,7 @@ async function searchCommentMentions(query: string): Promise<MetaCommentMentionS
 // every one of those callers already threads it through this single function. `select-record` from
 // the grid (plain click/arrow navigation, `openComments` absent) is UNCHANGED — it still only moves
 // the cursor (see `onSelectRecord` below), never this branch.
-async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; markMentionsRead?: boolean; targetFieldId?: string | null; discardConfirmed?: boolean }) {
+async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; markMentionsRead?: boolean; targetFieldId?: string | null; discardConfirmed?: boolean; fromNotification?: boolean }) {
   if (recordViewDenied.value) return
   // Every move to another record (the drawer's previous / next, a duplicate, a new record, a deep link, the browser's
   // back / forward) commits the drawer's focused control first, and gives it the focus back after the move, or after
@@ -3652,6 +3664,8 @@ async function selectRecord(recordId: string, opts?: { openComments?: boolean; o
     void restoreDrawerFocus?.()
     return
   }
+  // A selection that passed the discard prompt supersedes a pending bell lookup.
+  if (!opts?.fromNotification) notificationNavigation += 1
   selectedRecordId.value = recordId
   void restoreDrawerFocus?.()
   // `open` (from `openRecord`/`resolveDeepLink`) or `openComments` — set ONLY after the discard
@@ -3699,6 +3713,11 @@ async function selectRecord(recordId: string, opts?: { openComments?: boolean; o
   if (inspectorOpen.value) {
     await loadCommentsForRecord(recordId)
   }
+}
+
+function onGridGoToPage(page: number) {
+  notificationNavigation += 1
+  grid.goToPage(page)
 }
 
 function onSelectRecord(recordId: string) {
@@ -5839,6 +5858,16 @@ function onSelectSheet(sheetId: string): boolean {
   return true
 }
 
+let notificationNavigation = 0
+watch(
+  [workbench.activeBaseId, workbench.activeSheetId, workbench.activeViewId],
+  ([, sheet], [, previousSheet, previousView]) => {
+    // A sheet switch resolves its base and initial view after the bell has started the lookup.
+    if (sheet !== previousSheet || previousView) notificationNavigation += 1
+  },
+  { flush: 'sync' },
+)
+
 // Notification Center S1 — click-to-locate from the bell. Switch to the notification's sheet first
 // (resolveDeepLink resolves against the active sheet); a same-sheet target skips the switch. If the
 // switch is cancelled (unsaved-changes discard declined), do NOT locate — that would look the record
@@ -5856,7 +5885,11 @@ async function onNotificationNavigate(payload: { sheetId: string; recordId: stri
     // switching), so exiting unconditionally here is safe.
     exitDashboard()
   }
-  await resolveDeepLink(payload.recordId)
+  const navigation = ++notificationNavigation
+  const isCurrentSession = captureBaseSession()
+  await resolveDeepLink(payload.recordId, {
+    isCurrentNotification: () => navigation === notificationNavigation && isCurrentSession(),
+  })
 }
 
 function onSelectView(viewId: string) {
@@ -5867,6 +5900,8 @@ function onSelectView(viewId: string) {
   }
   if (!confirmDiscardContextChanges()) return
   exitDashboard()
+  // An explicit choice supersedes a bell lookup even before the initial view has loaded.
+  notificationNavigation += 1
   workbench.selectView(viewId)
 }
 
@@ -5896,8 +5931,12 @@ function flushActiveFieldEdit() {
 // no longer be inherited by a later open that did not come from that element (see `selectRecord`'s
 // open branch for the open-side half of the same fix).
 function onCloseDrawer() {
-  flushActiveFieldEdit()
-  if (!confirmDiscardRecordChanges()) return
+  const restoreDrawerFocus = releaseDrawerFocus('close')
+  if (!restoreDrawerFocus) flushActiveFieldEdit()
+  if (!confirmDiscardRecordChanges()) {
+    void restoreDrawerFocus?.()
+    return
+  }
   inspectorOpen.value = false
   showComments.value = false
   resetCommentInteractionState()
@@ -6997,11 +7036,13 @@ function onDrawerNavigate(recordId: string) {
  *  shows the next record: to that control (the drawer reuses it), with the caret at the end of a rich text editor, or
  *  to the drawer's open tab when the control is gone (a field hidden there), so the chord, Esc and typing go on
  *  working, unless something else has the focus by then. Null when the focus is not in the drawer. */
-function releaseDrawerFocus(): (() => Promise<void>) | null {
+function releaseDrawerFocus(reason: 'navigate' | 'close' = 'navigate'): (() => Promise<void>) | null {
   const active = document.activeElement
   const drawer = active instanceof HTMLElement ? active.closest<HTMLElement>('.meta-record-drawer') : null
   if (!drawer) return null
   const focused = active as HTMLElement
+  const selection = reason === 'close' && focused.isContentEditable ? document.getSelection() : null
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
   focused.blur()
   return async () => {
     await nextTick()
@@ -7009,8 +7050,12 @@ function releaseDrawerFocus(): (() => Promise<void>) | null {
     if (now && now !== document.body) return
     if (focused.isConnected) {
       focused.focus({ preventScroll: true })
-      // A rich text editor takes the caret at its start: put it at the end, as a text box keeps it.
-      if (focused.isContentEditable) {
+      if (reason === 'close') focused.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      // Cancelling a close keeps the same record. Only reuse a selection still inside this editor.
+      if (range && focused.contains(range.commonAncestorContainer)) {
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+      } else if (focused.isContentEditable) {
         const selection = document.getSelection()
         selection?.selectAllChildren(focused)
         selection?.collapseToEnd()
@@ -7422,6 +7467,7 @@ async function resolveDeepLink(recordId: string, options?: {
   markReadCommentId?: string | null
   targetFieldId?: string | null
   isCurrentEvidence?: () => boolean
+  isCurrentNotification?: () => boolean
   isCurrentRefresh?: () => boolean
 }) {
   if (recordViewDenied.value) return
@@ -7430,9 +7476,10 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
-  if (isCurrentEvidence?.() === false) return
-  const selectOpts = { ...recordOptions, open: true }
+  const { isCurrentEvidence, isCurrentNotification, isCurrentRefresh, ...recordOptions } = options ?? {}
+  const isCurrent = isCurrentNotification ?? isCurrentEvidence
+  if (isCurrent?.() === false) return
+  const selectOpts = { ...recordOptions, open: true, fromNotification: !!isCurrentNotification }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
   if (inPage) {
@@ -7446,7 +7493,7 @@ async function resolveDeepLink(recordId: string, options?: {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrentEvidence?.() === false || isCurrentRefresh?.() === false) return
+    if (isCurrent?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentRefresh && deepLinkedRecord.value?.id === recordId && deepLinkedRecord.value.version > ctx.record.version) return
@@ -7482,11 +7529,11 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch {
-    if (isCurrentRefresh?.() === false) return
+    if (isCurrent?.() === false || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
-      if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
+      showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
       return
     }
     showError(fmtRecordNotFound(recordId, isZh.value))
@@ -8087,6 +8134,10 @@ defineExpose({
 /* position:relative establishes the positioning context .mt-workbench__rail--drawer (UI-P2-2c) anchors
    against — inert for every other child, which all stay in normal flow. */
 .mt-workbench__content { display: flex; flex: 1; min-height: 0; position: relative; }
+/* The grid can shrink below the inspector header when tools wrap. Only the open
+   overlay anchors to the full workbench, below the global navigation. */
+.mt-workbench:has(> .mt-workbench__content > .meta-record-drawer--overlay) { position: relative; }
+.mt-workbench:has(> .mt-workbench__content > .meta-record-drawer--overlay) > .mt-workbench__content { position: static; }
 .mt-workbench__main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .mt-workbench__viewer-filter {
   margin: 8px 16px 0;
@@ -8288,6 +8339,20 @@ defineExpose({
 .mt-workbench__shortcuts-grid { display: flex; flex-direction: column; gap: 8px; }
 .mt-workbench__shortcut { display: flex; align-items: center; gap: 12px; font-size: 13px; }
 .mt-workbench__shortcut kbd { background: #f0f0f0; border: 1px solid #ddd; border-radius: 3px; padding: 2px 8px; font-family: monospace; font-size: 12px; min-width: 80px; text-align: center; }
+.mt-workbench__sheet-actions { display: contents; }
+@media screen and (orientation: landscape) and (max-width: 1024px) and (max-height: 480px) {
+  .mt-workbench__actions { padding-top: 2px; }
+  /* Keep the bell and its popup outside the scrollable action group. */
+  .mt-workbench__sheet-actions {
+    display: flex;
+    flex: 1 1 10rem;
+    min-width: min(100%, 10rem);
+    gap: 6px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  .mt-workbench__sheet-actions > * { flex-shrink: 0; white-space: nowrap; }
+}
 @media print {
   .mt-workbench__base-bar, .mt-workbench__actions, .mt-workbench__shortcuts-overlay, .mt-save-tpl__overlay, .mt-template-library, .mt-workbench__rail { display: none !important; }
   .mt-workbench__content { overflow: visible !important; }

@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, h, nextTick, ref, triggerRef, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
 import AssistantLauncher from '../src/components/AssistantLauncher.vue'
 import { resolveAccountAvatarTone } from '../src/utils/accountAvatar'
@@ -42,6 +42,7 @@ const shell = await vi.hoisted(async () => {
       canManagePermissions: false,
       delegableNamespaces: [] as string[],
     }),
+    accountDisplayChange: vue.shallowRef<void>(),
     pluginNavItems: vue.ref([] as PluginNavItem[]),
     locale: vue.ref('zh-CN' as 'zh-CN' | 'en'),
     state: {
@@ -97,6 +98,7 @@ vi.mock('../src/composables/useLocale', () => ({
 // only when a test puts one in.
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
+    accountDisplayChange: shell.accountDisplayChange,
     clearToken: shell.clearToken,
     getAccessSnapshot: () => shell.state.snapshot,
     getToken: () => shell.state.token,
@@ -765,6 +767,36 @@ describe('top bar: the account menu', () => {
     await flush()
 
     expect(trigger(root, 'account')?.querySelector('.nav-user')?.textContent).toBe('示例用户')
+  })
+
+  it('keeps the label, tooltip, avatar and open account panel in sync without navigation', async () => {
+    shell.state.snapshot = { ...shell.state.snapshot, name: '甲', email: 'a@example.test' }
+    const root = await mountShell()
+    trigger(root, 'account')!.click()
+    await flush()
+    expect(isExpanded(root, 'account')).toBe(true)
+    const change = async (name: string, email: string) => {
+      shell.state.snapshot = { ...shell.state.snapshot, name, email }
+      triggerRef(shell.accountDisplayChange)
+      await flush()
+      const label = name.trim() || email
+      const identity = trigger(root, 'account')?.querySelector('.nav-user')
+      const panel = menu(root, 'account')!
+      expect(identity?.textContent).toBe(label)
+      expect(identity?.getAttribute('title')).toBe(name.trim() ? `${label} (${email})` : email)
+      const initial = label[0].toUpperCase()
+      expect(trigger(root, 'account')?.querySelector('.nav-avatar')?.getAttribute('data-initial')).toBe(initial)
+      expect(panel.querySelector('.nav-avatar')?.getAttribute('data-initial')).toBe(initial)
+      expect(panel.querySelector('.nav-account__name')?.textContent).toBe(label)
+      expect(panel.querySelector('.nav-account__email')?.textContent).toBe(name.trim() ? email : undefined)
+    }
+    await change(' ', 'b@example.test')
+    await change(' 乙 ', 'b@example.test')
+    await change('丙', 'b@example.test')
+    shell.state.token = null
+    triggerRef(shell.accountDisplayChange)
+    await flush()
+    expect(trigger(root, 'account')).toBeNull()
   })
 
   it('lists the name and, under it, the e-mail at the top of the panel', async () => {

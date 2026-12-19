@@ -465,7 +465,7 @@
          客户反馈 2026-10-27 (R74): the footer also carries 「跳转到第 [ ] 行」 (whenever there is more than one row, NOT
          tied to showPager, which is off on the flat page 1) and a 「+ 新建记录」 that needs no scrolling.
          人工补充行 B3: on a registered project sheet in state `allowed` that place holds 「+ 新增人工补充行」 instead. -->
-    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__pagination">
+    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__pagination" @focusin="revealFocusedControl">
       <div v-if="showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__footer-actions">
         <button
           v-if="showFooterAdd"
@@ -549,6 +549,7 @@
 </template>
 
 <script setup lang="ts">
+import { revealFocusedControl } from '../utils/reveal-focused-control'
 import { copyText, pasteEventText } from '../../utils/clipboard'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type {
@@ -2615,6 +2616,18 @@ thead .meta-grid__check-col {
 .meta-grid--compact .meta-grid__row-num { padding: 3px 4px; font-size: 11px; }
 .meta-grid--expanded .meta-grid__cell { padding: 10px 12px; }
 .meta-grid--expanded .meta-grid__row { contain-intrinsic-size: auto 52px; }
+@media screen and (orientation: landscape) and (max-width: 1024px) and (max-height: 480px) {
+  .meta-grid__pagination {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    gap: 6px;
+    padding-block: 4px;
+  }
+  .meta-grid__page-btn { padding-inline: 6px; }
+  .meta-grid__pagination > * { flex-shrink: 0; }
+  .meta-grid__row-jump, .meta-grid__footer-actions { flex-wrap: nowrap; }
+}
 @media print {
   .meta-grid { overflow: visible !important; height: auto !important; }
   .meta-grid__table-wrap { overflow: visible !important; }

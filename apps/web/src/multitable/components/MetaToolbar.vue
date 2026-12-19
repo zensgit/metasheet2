@@ -1,5 +1,5 @@
 <template>
-  <div class="meta-toolbar" role="toolbar" :aria-label="l('toolbar.aria')">
+  <div class="meta-toolbar" role="toolbar" @focusin="revealFocusedControl" :aria-label="l('toolbar.aria')">
     <div class="meta-toolbar__left">
       <!--
         Hide Fields (UI-P2-1c slice-3: migrated to shared MtPopover, NOT MtMenu — this is a
@@ -263,6 +263,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { revealFocusedControl } from '../utils/reveal-focused-control'
 import type { MetaField, RowDensity } from '../types'
 import type { SortRule, FilterRule, FilterGroup, FilterConjunction } from '../composables/useMultitableGrid'
 import { useLocale } from '../../composables/useLocale'
@@ -561,5 +562,19 @@ function onAddFilterGroup() {
 .meta-toolbar__row-count { font-size: 11px; color: #999; white-space: nowrap; }
 /* Row-density menu (UI-P2-1c slice-2): current selection indicator, replaces the old radio `checked`. */
 .meta-toolbar__density-item--active { color: var(--ms-color-primary); font-weight: 600; }
+@media screen and (orientation: landscape) and (max-width: 1024px) and (max-height: 480px) {
+  .meta-toolbar {
+    padding-block: 2px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .meta-toolbar__left,
+  .meta-toolbar__right {
+    flex: none;
+    flex-wrap: nowrap;
+    max-width: none;
+  }
+}
 @media print { .meta-toolbar { display: none !important; } }
 </style>
