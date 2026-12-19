@@ -77,6 +77,7 @@ export type MetaCoreLabelKey =
   | 'grid.prev' | 'grid.next' | 'grid.loading'
   | 'grid.pageSize' | 'grid.pageSizeAria'
   | 'grid.jumpToRow' | 'grid.jumpToRowAria' | 'grid.jumpToRowGo'
+  | 'grid.jumpToLastRow' | 'grid.jumpToLastRowTitle' | 'grid.lastPageCollapsed'
   | 'grid.errorLoadViewData'
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
@@ -110,6 +111,7 @@ export type MetaCoreLabelKey =
   // --- Realtime record documents ---
   | 'yjs.clientOutdated'
   | 'yjs.recordLocked'
+  | 'yjs.invalidChange'
 
 const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'presence.collaboratingNow': { en: 'Collaborating now', zh: '正在协作' },
@@ -248,6 +250,9 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.jumpToRow': { en: 'Go to row', zh: '跳转到第' },
   'grid.jumpToRowAria': { en: 'Row number to go to', zh: '要跳转到的行号' },
   'grid.jumpToRowGo': { en: 'Go', zh: '前往' },
+  'grid.jumpToLastRow': { en: 'Last row', zh: '末行' },
+  'grid.jumpToLastRowTitle': { en: 'Go to the last visible row on the final page', zh: '跳转到末页最后一条可见记录' },
+  'grid.lastPageCollapsed': { en: 'Expand a group on the last page to see its rows.', zh: '末页分组已全部折叠，请先展开分组。' },
   'grid.loading': { en: 'Loading data', zh: '正在加载数据' },
   // Frontend-owned composable fallbacks. Backend/user messages still win via `e.message ?? fallback`.
   'grid.errorLoadViewData': { en: 'Failed to load view data', zh: '加载视图数据失败' },
@@ -283,6 +288,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // Used by useYjsDocument.ts when the server refuses a subscription as CLIENT_OUTDATED: the page
   // was loaded before the server was updated.
   'yjs.clientOutdated': { en: 'This page is out of date. Refresh it to edit together in real time.', zh: '页面版本已过期，请刷新页面后再使用实时协作编辑。' },
+  'yjs.invalidChange': { en: 'This change was not saved. Reopen the record.', zh: '本次修改未保存，请重新打开记录。' },
   'yjs.recordLocked': { en: 'This record is locked. Only the person who locked it and its creator can edit it.', zh: '该记录已锁定，只有加锁人和创建人可以编辑。' },
 
   // MetaCellEditor (T3A2): shallow chrome inside the grid cell editor.

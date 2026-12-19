@@ -17,11 +17,12 @@ test.use({ storageState: async ({ browserName, baseURL }, use) => {
 test('personal completion, concurrent mode change and revoked assignment', async ({ page, browserName }) => {
   const viewer = account(`signin_${browserName}`).id
   const peer = account('member_a').id
-  const assign = (title: string, assignees = [viewer, peer]) =>
+  const assign = (title: string, assignees = [viewer, peer], days: 30 | -30 = 30) =>
     apiAs<{ id: string, version: number }>('member_b', 'POST', '/api/tasks', {
-      title, assignees, completionMode: 'all', dueDate: dueDate(30), timeZone: 'Asia/Shanghai',
+      title, assignees, completionMode: 'all', dueDate: dueDate(days), timeZone: 'Asia/Shanghai',
     })
-  const control = await assign('核对资料', [viewer])
+  // A distinct due date keeps the peer edit from legitimately reordering these rows.
+  const control = await assign('核对资料', [viewer], -30)
   const shared = await assign('本月报告Xy')
   const changed = await assign('上月报告Xy')
   const revoked = await assign('季度报告Xy')
@@ -152,8 +153,36 @@ test('personal completion, concurrent mode change and revoked assignment', async
     await target.getByTestId('todo-quick-cancel').click()
     await expect(primary).toBeEnabled()
     expect(writes).toHaveLength(3)
-    await primary.click()
+    // Complete a real background read between press and release. A loading banner
+    // that moves the row can swallow this click after the first confirmation is cancelled.
+    const items = /\/api\/todo\/items(?:\?|$)/
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => { resume = resolve })
+    await page.route(items, async route => {
+      await gate
+      await route.continue()
+    }, { times: 1 })
+    try {
+      await Promise.all([
+        page.waitForRequest(items, { timeout: 10_000 }),
+        apiAs('member_b', 'PATCH', taskPath(control.id) + '/completion-mode', { completionMode: 'any' }),
+      ])
+      await expect(source.locator('span')).toHaveText('—')
+      await page.screenshot({ path: test.info().outputPath('tasks-fullstack-todo-refresh.png'), fullPage: true })
+      const before = await primary.boundingBox()
+      await primary.hover()
+      await page.mouse.down()
+      const refreshed = page.waitForResponse(items)
+      resume()
+      expect((await refreshed).status()).toBe(200)
+      await expect(source.locator('span')).toHaveText('2')
+      expect(await primary.boundingBox()).toEqual(before)
+      await page.mouse.up()
+    } finally {
+      resume()
+    }
     await expect(confirm).toBeVisible()
+    expect(details.filter(p => p === taskPath(changed.id))).toHaveLength(3)
     expect(writes).toHaveLength(3)
     const [response] = await Promise.all([
       page.waitForResponse(r => new URL(r.url()).pathname === taskPath(changed.id) + '/complete' && r.request().method() === 'POST'),

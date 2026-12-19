@@ -30,6 +30,7 @@
 export const GUARDED_PATH_ENTRIES = Object.freeze([
   // Owner-only YiDa: exact real files, paired with workflow push paths. No unsupported mid-globs.
   'apps/web/scripts/run-required-web-tests.tokens',
+  'apps/web/src/composables/useYidaTargetDelivery.ts',
   'apps/web/src/services/integration/yidaInitialization.ts',
   'apps/web/src/services/integration/yidaMappingCheck.ts',
   'apps/web/src/services/integration/yidaOwner.ts',
@@ -39,6 +40,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'apps/web/tests/StockPreparationProjectBoard.spec.ts',
   'apps/web/tests/StockPreparationYidaOwnerSend.spec.ts',
   'apps/web/tests/StockPreparationYidaPreview.spec.ts',
+  'apps/web/tests/StockPreparationYidaPushHistory.spec.ts',
   'apps/web/tests/StockPreparationYidaTargets.spec.ts',
   'apps/web/tests/yidaInitializationClient.spec.ts',
   'apps/web/tests/yidaInitializationRouteContract.spec.ts',
@@ -63,6 +65,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'packages/core-backend/src/db/migrations/zzzz20261205100000_allow_integration_yida_saved_connection_without_organization.ts',
   'packages/core-backend/src/db/migrations/zzzz20261215110000_create_integration_yida_target_settings.ts',
   'packages/core-backend/src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events.ts',
+  'packages/core-backend/src/db/migrations/zzzz20261217120000_create_integration_yida_material_reviews.ts',
   'packages/core-backend/src/db/migrations/zzzz20261106110300_add_integration_yida_source_binding.ts',
   'packages/core-backend/src/db/migrations/zzzz20261106110700_add_integration_yida_delivery_reconciled_existing.ts',
   'packages/core-backend/src/db/migrations/zzzz20261108120000_create_integration_yida_generated_layout.ts',
@@ -86,6 +89,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'packages/core-backend/src/integration/yida-sheet-source-host.ts',
   'packages/core-backend/src/integration/yida-sheet-source.ts',
   'packages/core-backend/src/integration/yida-target-settings.ts',
+  'packages/core-backend/src/integration/yida-material-history.ts',
   'packages/core-backend/src/integration/yida-source-reauthorization-host.ts',
   'packages/core-backend/src/middleware/correlation.ts',
   'packages/core-backend/src/multitable/automation-run-values.ts',

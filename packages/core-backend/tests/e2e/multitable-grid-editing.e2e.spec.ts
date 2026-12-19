@@ -1,5 +1,9 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
-import { captureEditingCells, getRecord, seedEditingGrid, trackRequests } from './multitable-helpers'
+import {
+  captureEditingCells, createBase, createEditingClient, createField, createRecord, createSheet, createView,
+  FE_BASE_URL, getRecord, injectTokenAndGo, pinEditingLocale, requireValue, seedEditingGrid, trackRequests, uniqueLabel,
+  type CreatedRecord, type Entity,
+} from './multitable-helpers'
 
 async function openGrid(page: Page, request: APIRequestContext) {
   const { client, sheetId, a, text, number, date, cell } = await seedEditingGrid(page, request)
@@ -28,6 +32,22 @@ async function pressAndSave(target: Locator, key: string) {
 
 test('Enter saves a text cell and the value survives a reload', async ({ page, request }) => {
   const { title, text, read, initial } = await openGrid(page, request)
+  const invalid = await openEditor(title, 'Alpha')
+  // Firefox strips U+0000 during fill. Exercise the same input event in all engines.
+  await invalid.evaluate((input: HTMLInputElement) => {
+    input.value = 'bad\u0000input'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await expect(invalid).toHaveValue('bad\u0000input')
+  const [refused] = await Promise.all([
+    page.waitForResponse((res) =>
+      res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/multitable/patch'),
+    invalid.press('Enter'),
+  ])
+  expect(refused.status()).toBe(400)
+  await expect(title.locator('.meta-cell-renderer')).toHaveText('Alpha')
+  expect(await read()).toEqual(initial)
+
   const editor = await openEditor(title, 'Alpha')
   await editor.fill('Edited title')
   await pressAndSave(editor, 'Enter')
@@ -136,4 +156,113 @@ test('Rapid edits to two cells on one record save without a conflict', async ({ 
   })
   expect(patches.count()).toBe(2)
   expect(await sawConflict.evaluate((stop) => stop())).toBe(false)
+})
+
+async function openUnconfiguredCalendar(page: Page, request: APIRequestContext, withDates: boolean) {
+  const { token, client } = await createEditingClient(request)
+  const name = uniqueLabel('calendar')
+  const base = await createBase(client, name)
+  const { id: sheet } = await createSheet(client, base.id, name)
+  const title = await createField(client, sheet, 'Title', 'string')
+  const amount = await createField(client, sheet, 'Amount', 'number')
+  if (withDates) {
+    const timezone = 'Asia/Shanghai'
+    const start = await createField(client, sheet, 'Starts', 'dateTime', { timezone })
+    const end = await createField(client, sheet, 'Ends', 'date')
+    const now = new Date()
+    await page.clock.setFixedTime(now)
+    const month = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(now).slice(0, 7)
+    // In the field's zone the event starts on the 11th, not the UTC 10th.
+    await createRecord(client, sheet, {
+      [title.id]: 'Review', [amount.id]: 3, [start.id]: `${month}-10T16:30:00.000Z`, [end.id]: `${month}-12`,
+    })
+  }
+  const view = await createView(client, sheet, 'Calendar', 'calendar')
+  await pinEditingLocale(page)
+  await injectTokenAndGo(page, token, `/multitable/${sheet}/${view.id}`)
+  return view.id
+}
+
+test('Calendar uses date-time and date after title and amount without a saved binding', async ({ page, request }) => {
+  await openUnconfiguredCalendar(page, request, true)
+  await expect(page.locator('.meta-calendar__field-label strong')).toHaveText('Starts', { timeout: 15_000 })
+  const days = page.locator('.meta-calendar__cell').filter({
+    has: page.locator('.meta-calendar__event-copy', { hasText: 'Review' }),
+  })
+  await expect(days.locator('.meta-calendar__day-num')).toHaveText(['11', '12'])
+  await captureEditingCells(page.locator('.meta-calendar__header'))
+})
+
+test('Calendar offers the manual picker for a sheet with only text and number fields', async ({ page, request }) => {
+  const viewId = await openUnconfiguredCalendar(page, request, false)
+  const picker = page.locator('.meta-calendar__field-select')
+  await expect(picker.locator('option')).toHaveText(['— Choose field —', 'Title', 'Amount'], { timeout: 15_000 })
+  await expect(picker).toHaveValue('')
+  await expect(page.locator('.meta-calendar__grid')).toHaveCount(0)
+  await captureEditingCells(picker)
+
+  const saved = page.waitForResponse(response =>
+    response.request().method() === 'PATCH' && new URL(response.url()).pathname === `/api/multitable/views/${viewId}`,
+  )
+  await picker.selectOption({ label: 'Title' })
+  expect((await saved).ok()).toBe(true)
+  await page.reload()
+  await expect(page.locator('.meta-calendar__field-label strong')).toHaveText('Title', { timeout: 15_000 })
+})
+
+test('Seeded product totals recalculate after a quantity edit and survive reload', async ({ page, request }) => {
+  const { token, client } = await createEditingClient(request)
+  const name = uniqueLabel('seeded-products')
+  const base = await createBase(client, name)
+  const created = await client.post<{ sheet: Entity }>('/api/multitable/sheets', { baseId: base.id, name, seed: true })
+  const { id: sheetId } = requireValue(created.data?.sheet, 'seeded sheet')
+  const views = await client.get<{ views: (Entity & { type: string })[] }>(`/api/multitable/views?sheetId=${sheetId}`)
+  const grid = requireValue(views.data?.views.find(v => v.type === 'grid'), 'default grid')
+  const result = await client.get<{ fields: (Entity & { name: string })[]; rows: CreatedRecord[] }>(
+    `/api/multitable/view?sheetId=${sheetId}&viewId=${grid.id}`,
+  )
+  const { fields, rows } = requireValue(result.data, 'seeded grid')
+  const field = (name: string) => requireValue(fields.find(f => f.name === name), name).id
+  const [product, qty, price, total] = ['产品名称', '数量', '单价', '总价'].map(field)
+  const record = requireValue(rows.find(r => r.data[product] === '产品A'), 'sample product')
+  expect(record.data).toMatchObject({ [qty]: 10, [price]: 100, [total]: 1000 })
+
+  await pinEditingLocale(page)
+  await injectTokenAndGo(page, token, `/multitable/${sheetId}/${grid.id}`)
+  const row = page.locator('.meta-grid__row').filter({
+    has: page.getByRole('gridcell', { name: '产品名称', exact: true }).filter({ hasText: '产品A' }),
+  })
+  const cell = (name: string) => row.getByRole('gridcell', { name, exact: true })
+  const amount = cell('总价').locator('.meta-cell-renderer')
+  await expect(amount).toHaveText('1000', { timeout: 15_000 })
+  const editor = await openEditor(cell('数量'), '10')
+  await editor.fill('7')
+  await pressAndSave(editor, 'Enter')
+  await expect(amount).toHaveText('700')
+  const saved = await getRecord(client, sheetId, record.id)
+  expect(saved.data).toMatchObject({ [qty]: 7, [price]: 100, [total]: 700 })
+  await page.reload()
+  await expect(amount).toHaveText('700', { timeout: 15_000 })
+  await captureEditingCells(row)
+})
+
+test('Chinese inbox shows its controls without an API path', async ({ page, request }) => {
+  const { token } = await createEditingClient(request)
+  await page.addInitScript(() => localStorage.setItem('metasheet_locale', 'zh-CN'))
+  await injectTokenAndGo(page, token, '/multitable/comments/inbox')
+  const inbox = page.locator('.mt-comment-inbox')
+  await expect(inbox.locator('h1')).toHaveText('多维表格评论收件箱', { timeout: 15_000 })
+  await expect(inbox.locator('.mt-comment-inbox__refresh')).toHaveText('刷新')
+  await expect(inbox).not.toContainText('/api/')
+  await captureEditingCells(inbox.locator('.mt-comment-inbox__header'))
+})
+
+test('Chinese public form explains missing access before sign-in', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('metasheet_locale', 'zh-CN'))
+  await page.goto(`${FE_BASE_URL}/multitable/public-form/sample/form`)
+  const card = page.locator('.public-multitable-form__card')
+  await expect(card.locator('h1')).toHaveText('多维表格公开表单', { timeout: 15_000 })
+  await expect(card.locator('.public-multitable-form__state-message')).toHaveText('缺少公开表单访问凭证')
+  await expect(card.locator('.public-multitable-form__subtitle')).toHaveCount(0)
+  await captureEditingCells(card)
 })

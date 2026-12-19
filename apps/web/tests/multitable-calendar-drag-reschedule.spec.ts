@@ -99,6 +99,45 @@ describe('MetaCalendarView drag-to-reschedule', () => {
     app.unmount()
   })
 
+  it.each<[string, string, string, string, string | null]>([
+    // UTC is the legacy unset marker. Shanghai's 7th starts on the 6th in UTC.
+    ['UTC', '2026-03-06T17:35:42.123Z', '2026-03-07', '2026-03-10', '2026-03-09T17:35:42.123Z'],
+    // New York changes offset on the 8th. Keep 14:35 local across the change.
+    ['America/New_York', '2026-03-06T19:35:42.456Z', '2026-03-06', '2026-03-10', '2026-03-10T18:35:42.456Z'],
+    // The missing 02:35 on the 8th advances to 03:35, per the editor's gap rule.
+    ['America/New_York', '2026-03-06T07:35:42.789Z', '2026-03-06', '2026-03-08', '2026-03-08T07:35:42.789Z'],
+    // A legacy value with a day prefix can render even if its time is unreadable.
+    ['UTC', '2026-03-06T25:00:00Z', '2026-03-06', '2026-03-10', null],
+  ])('handles a drop on the default dateTime in its field zone (%s, %s)', async (timezone, value, origin, target, expected) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-06T12:00:00Z'))
+    const patchCell = vi.fn()
+    const { app, container } = mountCalendar({
+      rows: [{ id: 'rec_1', version: 7, data: { fld_title: 'Pilot', fld_start: value } }],
+      fields: [
+        { id: 'fld_title', name: 'Title', type: 'string' },
+        { id: 'fld_start', name: 'Start', type: 'dateTime', property: { timezone } },
+      ],
+      loading: false,
+      canEdit: true,
+      'onPatch-cell': patchCell,
+    })
+    try {
+      await nextTick()
+      const source = cellForDate(container, origin)!
+      const ev = eventEl(source)!
+      ev.dispatchEvent(new Event('dragstart', { bubbles: true }))
+      source.dispatchEvent(new Event('drop', { bubbles: true }))
+      expect(patchCell).not.toHaveBeenCalled()
+
+      ev.dispatchEvent(new Event('dragstart', { bubbles: true }))
+      cellForDate(container, target)!.dispatchEvent(new Event('drop', { bubbles: true }))
+      expect(patchCell.mock.calls).toEqual(expected === null ? [] : [['rec_1', 'fld_start', expected, 7]])
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('(b) a locked record event is not draggable and a drop on it does not emit', async () => {
     const patchCell = vi.fn()
     const origin = dayOfThisMonth(10)

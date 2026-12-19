@@ -52,9 +52,11 @@
     "packages/core-backend/src/routes/elearning-analytics.ts",
     "packages/core-backend/src/routes/elearning-app-installation.ts",
     "packages/core-backend/src/routes/elearning-assessment-admin.ts",
+    "packages/core-backend/src/routes/elearning-assignment-results.ts",
     "packages/core-backend/src/routes/elearning-content.ts",
     "packages/core-backend/src/routes/elearning-credit.ts",
     "packages/core-backend/src/routes/elearning-enrollment.ts",
+    "packages/core-backend/src/routes/elearning-gradebook.ts",
     "packages/core-backend/src/routes/elearning-manual-grading-read.ts",
     "packages/core-backend/src/routes/elearning-manual-grading.ts",
     "packages/core-backend/src/routes/elearning-media-playback.ts",
@@ -964,6 +966,38 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
+      "from": "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "78b64b3a534ded65ff025045fe964db17f3adcabab7d567a15679b13fe751c08",
+      "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
+    },
+    {
       "from": "scripts/ops/r88-v15-acceptance-db.cjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
@@ -986,6 +1020,14 @@
       "kind": "dynamic-import",
       "sourceHash": "e5938ba1fd29836c85f3ae4e93daf7889cfa964b3b0096c40433af8ca4b4cb2a",
       "review": "The standalone acceptance command loads the v15 installer from the operator-selected trusted bundle. This import precedes its own package checks, so operators must independently verify the bundle source."
+    },
+    {
+      "from": "scripts/ops/r88-yida-upgrade-build.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "7d4ec0d17ffc6e2d857e9b820ca6c0c56e41f6145261cfde9a074f8b9d904327",
+      "review": "The offline builder still imports only metasheet-r88-test-package.mjs from the new trusted bundle directory to verify the compiled payload. The pinned template uses the R88 profile with installer-managed YiDa switches disabled and rechecks the v15 baseline under the install lock."
     },
     {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",
@@ -1159,7 +1201,7 @@
   "resolutionInputs": [
     {
       "path": "packages/core-backend/package.json",
-      "sha256": "a31b07e4a2d9531c1fa8b293676b1e34fd8fd0d0217b9cf64b07f7fcb53a358c"
+      "sha256": "0e0a7e146e4987412f1d9060af654cfd441a91e2a0a9a2bd4d0dbf2885cf45e5"
     },
     {
       "path": "packages/core-backend/tsconfig.json",

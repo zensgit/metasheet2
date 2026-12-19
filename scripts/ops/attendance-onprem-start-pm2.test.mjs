@@ -210,7 +210,7 @@ function combinedOutput(result) {
   return `${result.stdout || ''}\n${result.stderr || ''}`
 }
 
-function runStartPm2(fixture, args = []) {
+function runStartPm2(fixture, args = [], scriptPath = startScriptPath) {
   const shell = requireSelectedShell()
   const env = { ...process.env }
   if (isWindowsPowershell(shell)) {
@@ -233,7 +233,7 @@ function runStartPm2(fixture, args = []) {
       '-ExecutionPolicy',
       'Bypass',
       '-File',
-      startScriptPath,
+      scriptPath,
       '-RootDir',
       fixture.root,
       ...args,
@@ -277,7 +277,8 @@ test(`${shellLabel}: upgrade and restart agree on the chosen app.env and all sev
   writeUtf8(selected, toEnv(settings))
   writeUtf8(path.join(fixture.root, 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/root-other' }))
   writeUtf8(path.join(fixture.root, 'docker', 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/docker-other' }))
-  const pm2Env = { ...settings, env: settings, status: 'online' }
+  const pm2Env = { ...settings, username: 'pm2-user', USERNAME: 'windows-user',
+    env: { ...settings, METASHEET_ONPREM_ENV_FILE: selected }, status: 'online' }
   const running = matchingApp(fixture.root, pm2Env).map((app) => ({ ...app, pid: 1234 }))
   writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(running)) })
 
@@ -482,4 +483,118 @@ test(`${shellLabel}: malformed jlist preserves existing sensitive retirement fal
     /pm2 jlist did not return metasheet-backend; deleting existing pm2 app definition to retire sensitive\/test-only env keys/,
   )
   assert.ok(!run.verbs.includes('restart'))
+})
+
+test('a config-only root can plan without PM2, an installed offline backend cannot', t => {
+  const fixture = createFixture(t)
+  const args = ['-VerifyUpgradeConfig']
+  writeUtf8(path.join(fixture.root, 'app.env'), 'DATABASE_URL=synthetic\n')
+  const installed = runStartPm2(fixture, args)
+  assertFailedWithoutReady(installed)
+  assert.match(installed.output, /PACKAGE_PM2_CONFIG_UNVERIFIED/)
+  assert.deepEqual(installed.verbs, ['jlist'])
+
+  // Do not fall through to a real global PM2 on a Windows development machine.
+  const fresh = path.join(fixture.root, 'fresh')
+  writeUtf8(path.join(fresh, 'docker', 'app.env'), 'DATABASE_URL=synthetic\n')
+  const wrapper = path.join(fresh, 'missing-pm2.ps1')
+  fs.copyFileSync(startScriptPath, path.join(fresh, 'start.ps1'))
+  writeUtf8(wrapper, `param([string]$RootDir, [switch]$VerifyUpgradeConfig)
+function Get-Command {
+  [CmdletBinding()] param([string]$Name)
+  if ($Name -ne 'pm2') { throw 'unexpected command' }
+  Write-Host 'fixture PM2 absent'
+  Write-Error 'pm2 not installed'
+}
+& (Join-Path $PSScriptRoot 'start.ps1') @PSBoundParameters
+`)
+  fs.rmSync(fixture.logPath)
+  const result = runStartPm2({ ...fixture, root: fresh }, args, wrapper)
+  assert.equal(result.status, 0, result.output)
+  assert.match(result.output, /fixture PM2 absent/)
+  assert.deepEqual(result.verbs, [])
+})
+
+test('fresh plans check the PM2 list and verified starts never replace a different installation', t => {
+  const fixture = createFixture(t)
+  const entry = path.join(fixture.root, 'packages/core-backend/dist/src/index.js')
+  fs.rmSync(entry)
+  writeUtf8(path.join(fixture.root, 'app.env'), 'DATABASE_URL=synthetic\n')
+  const inspect = (jlist, mode = '-VerifyUpgradeConfig') => {
+    fs.rmSync(fixture.logPath, { force: true })
+    writeFakeConfig(fixture, { jlist })
+    return runStartPm2(fixture, [mode])
+  }
+  for (const apps of [[], [{ name: 'unrelated' }]]) {
+    const result = inspect(nativeOk(JSON.stringify(apps)))
+    assert.equal(result.status, 0, result.output)
+    assert.deepEqual(result.invocations.map(entry => entry.args), [['jlist', '--silent']])
+  }
+  const other = matchingApp(path.join(fixture.root, 'other'), {
+    status: 'online', DATABASE_URL: 'synthetic', [retiredSensitiveKeys[0]]: '1',
+  })
+  for (const mode of ['-VerifyUpgradeConfig', '-VerifyStartedConfig']) {
+    if (mode === '-VerifyStartedConfig') writeUtf8(entry, 'export {}\n')
+    for (const jlist of [
+      nativeOk(JSON.stringify(other)), nativeOk(JSON.stringify([...matchingApp(fixture.root), ...other])),
+      nativeOk('[broken'), nativeFailure('inspection failed'),
+    ]) {
+      const result = inspect(jlist, mode)
+      assertFailedWithoutReady(result)
+      assert.match(result.output, /PACKAGE_PM2_CONFIG_UNVERIFIED/)
+      assert.deepEqual(result.verbs, ['jlist'])
+    }
+  }
+  const disagreement = inspect(nativeOk('[]'), '-VerifyStartedConfig')
+  assertFailedWithoutReady(disagreement)
+  assert.match(disagreement.output, /PACKAGE_PM2_CONFIG_UNVERIFIED/)
+  assert.deepEqual(disagreement.verbs, ['jlist', 'describe'])
+})
+
+test('PM2 rollback accepts only missing YiDa keys reset to literal false, never other drift', { timeout: 120000 }, t => {
+  const fixture = createFixture(t)
+  const selected = path.join(fixture.root, 'docker/app.env')
+  const flags = ['OWNER_SEND', 'MULTI_TARGET', 'SHEET_SOURCE', 'CONNECTION_TEST',
+    'FORM_FIELDS_READ', 'SAVED_CONNECTIONS', 'SETUP_DRAFTS'].map(name => 'INTEGRATION_YIDA_' + name + '_ENABLED')
+  const verify = (file, top, nested = top) => {
+    writeUtf8(selected, Object.entries(file).map(([k, v]) => k + '=' + v).join('\n'))
+    const app = matchingApp(fixture.root, { ...top, status: 'online', env: { ...nested, METASHEET_ONPREM_ENV_FILE: selected } })
+    writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(app)) })
+    return runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig'])
+  }
+  const db = { DATABASE_URL: 'synthetic' }
+  const off = Object.fromEntries(flags.map(key => [key, 'false']))
+  const on = Object.fromEntries(flags.map(key => [key, 'true']))
+  const aliases = Object.fromEntries(flags.map(key => [key.toLowerCase(), 'false']))
+  const duplicate = { ...db, ...off, ...aliases }
+  for (const file of [db, { ...db, ...off }]) {
+    const result = verify(file, duplicate, { ...db, ...aliases, ...off })
+    assert.equal(result.status, 0, result.output)
+  }
+  const key = flags[0]
+  const alias = key.toLowerCase()
+  for (const [top, nested] of [
+    [{ ...duplicate, [alias]: 'true' }, db],
+    [db, { ...duplicate, [key]: 'FALSE' }],
+    [{ ...db, [key]: false, [alias]: false }, db],
+    [db, { ...db, [key]: 'false', [alias]: false }],
+    [{ ...db, [key]: 'false' }, { ...db, [alias]: true }],
+    [{ ...db, [key]: 'false', database_url: db.DATABASE_URL }, db],
+  ]) {
+    const result = verify({ ...db, [key]: 'false' }, top, nested)
+    assertFailedWithoutReady(result)
+    assert.match(result.output, /PACKAGE_PM2_CONFIG_(UNVERIFIED|MISMATCH)/)
+  }
+  for (const initial of [{}, off, { [flags[1]]: 'false', [flags[2]]: 'true' }]) {
+    for (const [file, live] of [[initial, initial], [on, on], [initial, { ...off, ...initial }]]) {
+      const result = verify({ ...db, ...file }, { ...db, ...live })
+      assert.equal(result.status, 0, result.output)
+    }
+  }
+  for (const drift of [{ [flags[0]]: 'true' }, { [flags[1]]: 'FALSE' }, { [flags[3]]: false },
+    { DATABASE_URL: 'other' }, { PGOPTIONS: 'false' }, { SECRET_PROVIDER: 'false' }]) {
+    const result = verify(db, db, { ...db, ...drift })
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, /PACKAGE_PM2_CONFIG_MISMATCH/)
+  }
 })

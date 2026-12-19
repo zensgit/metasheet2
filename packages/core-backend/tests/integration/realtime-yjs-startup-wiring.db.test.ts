@@ -33,6 +33,7 @@ const BASE_ID = `base_${RUN}`
 const SHEET_ID = `sheet_${RUN}`
 const F_OPEN = `fld_${RUN}_open`
 const F_LOCKED = `fld_${RUN}_locked`
+const F_DATE = `fld_${RUN}_date`
 const RESTRICTED = `${RUN}-restricted`
 const UNRESTRICTED = `${RUN}-unrestricted`
 const READER = `${RUN}-reader`
@@ -63,10 +64,10 @@ async function makeUser(id: string, permissions: string[]): Promise<User> {
   return { id, email: `${id}@synthetic.invalid`, name: 'Synthetic user', role: 'member', permissions, created_at: new Date(), updated_at: new Date() }
 }
 
-async function seedRecord(label: string): Promise<string> {
+async function seedRecord(label: string, extra: Record<string, string> = {}): Promise<string> {
   const recordId = `rec_${RUN}_${label}`
   await admin.query('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [
-    recordId, SHEET_ID, JSON.stringify({ [F_OPEN]: 'open-before', [F_LOCKED]: 'locked-before' }),
+    recordId, SHEET_ID, JSON.stringify({ [F_OPEN]: 'open-before', [F_LOCKED]: 'locked-before', ...extra }),
   ])
   return recordId
 }
@@ -174,6 +175,7 @@ beforeAll(async () => {
   await admin.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [SHEET_ID, BASE_ID, 'Realtime wiring sheet'])
   await admin.query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [F_OPEN, SHEET_ID, 'Open', 'string', '{}', 1])
   await admin.query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [F_LOCKED, SHEET_ID, 'Locked', 'string', '{}', 2])
+  await admin.query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [F_DATE, SHEET_ID, 'Day', 'date', '{}', 3])
   restricted = await makeUser(RESTRICTED, ['multitable:write'])
   unrestricted = await makeUser(UNRESTRICTED, ['multitable:write'])
   reader = await makeUser(READER, ['multitable:read'])
@@ -287,5 +289,45 @@ describeDb('realtime record editing through the server start-up code', () => {
   it('a record that does not exist is answered as not found', async () => {
     const nobody = await editor(unrestricted, `rec_${RUN}_absent`, { expectError: true })
     expect(nobody.errors[0].code).toBe('NOT_FOUND')
+  })
+
+  it.each(['date', 'NUL'])('rejects one mixed %s update while keeping the other writer and the sender’s earlier edit', async (kind) => {
+    const recordId = await seedRecord(kind, { [F_DATE]: 'legacy-day' })
+    const sender = await editor(restricted, recordId)
+    const other = await editor(unrestricted, recordId)
+    write(sender, recordId, F_OPEN, 'earlier')
+    await until(async () => other.text(F_OPEN) === 'earlier' && (await stored(recordId)).version === 2, 8000, 'the earlier commit')
+
+    // One change is valid in isolation. Neither field in the mixed update may be relayed or saved.
+    let relays = 0
+    other.socket.on('yjs:update', () => { relays++ })
+    const before = Y.encodeStateVector(sender.doc)
+    const fields = sender.doc.getMap('fields')
+    sender.doc.transact(() => {
+      const text = fields.get(F_OPEN) as Y.Text
+      text.insert(text.length, kind === 'NUL' ? '\u0000' : '-changed')
+      fields.set(F_DATE, kind === 'date' ? '2023-02-29' : '2024-02-29')
+    }, 'local')
+    write(other, recordId, F_LOCKED, 'concurrent')
+    sender.socket.emit('yjs:update', { recordId, data: Array.from(Y.encodeStateAsUpdate(sender.doc, before)) })
+    await until(() => sender.invalidated.length > 0 || relays > 0, 8000, 'the mixed update verdict')
+    expect(sender.errors.map(({ code }) => code)).toEqual(['VALIDATION_ERROR'])
+    expect(sender.invalidated).toEqual([{ recordId, reason: 'refused' }])
+    await until(async () => (await stored(recordId)).data[F_LOCKED] === 'concurrent', 8000, 'the concurrent write')
+    const kept = { [F_OPEN]: 'earlier', [F_LOCKED]: 'concurrent', [F_DATE]: 'legacy-day' }
+    expect(await stored(recordId)).toEqual({ data: kept, version: 3 })
+    expect(relays).toBe(0)
+    expect(other.doc.getMap('fields').toJSON()).toEqual(kept)
+
+    sender.socket.close()
+    const reopened = await editor(restricted, recordId)
+    expect(reopened.doc.getMap('fields').toJSON()).toEqual(kept)
+    write(reopened, recordId, F_DATE, '2024-02-29')
+    await until(async () => other.text(F_DATE) === '2024-02-29' && (await stored(recordId)).version === 4, 8000, 'a valid leap day after reopening')
+    expect(await stored(recordId)).toEqual({ data: { ...kept, [F_DATE]: '2024-02-29' }, version: 4 })
+    expect(other.errors).toEqual([])
+    expect(other.invalidated).toEqual([])
+    expect(reopened.errors).toEqual([])
+    expect(reopened.invalidated).toEqual([])
   })
 })

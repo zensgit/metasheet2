@@ -145,7 +145,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaGanttViewConfig, MetaRecord } from '../types'
+import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaGanttViewConfig, MetaRecord, PersonSummary } from '../types'
 import { useLocale } from '../../composables/useLocale'
 import { dateTimeExportText, formatFieldDisplay, viewDateOnlyDayUtcMs, viewDayZone, viewTodayKey } from '../utils/field-display'
 import { dateTimeValueToUtcMs, dayKeyInZone } from '../utils/business-timezone'
@@ -169,6 +169,7 @@ const props = defineProps<{
   viewConfig?: Record<string, unknown> | null
   groupInfo?: Record<string, unknown> | null
   linkSummaries?: Record<string, Record<string, LinkedRecordSummary[]>>
+  personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
 }>()
 
@@ -281,6 +282,9 @@ function displayTitle(record: MetaRecord): string {
     field,
     value: record.data[field.id],
     linkSummaries: props.linkSummaries?.[record.id]?.[field.id],
+    personSummaries: field.type === 'createdBy' || field.type === 'modifiedBy'
+      ? props.personSummaries?.[record.id]?.[field.id]
+      : undefined,
     attachmentSummaries: props.attachmentSummaries?.[record.id]?.[field.id],
     isZh: isZh.value,
   })

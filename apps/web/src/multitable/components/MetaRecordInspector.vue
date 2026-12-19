@@ -899,6 +899,7 @@ const emit = defineEmits<{
   (e: 'patch', ...args: MetaDrawerPatchArgs): void
   (e: 'toggle-lock', payload: { recordId: string; locked: boolean }): void
   (e: 'toggle-comments'): void
+  (e: 'comments-visible', visible: boolean): void
   (e: 'comment-field', field: MetaField): void
   (e: 'open-automation'): void
   (e: 'open-link-picker', field: MetaField): void
@@ -1077,6 +1078,10 @@ function resolveDefaultTab(): InspectorTab {
 }
 
 const activeTab = ref<InspectorTab>(resolveDefaultTab())
+
+watch(() => props.visible && activeTab.value === 'comments', visible => {
+  emit('comments-visible', visible)
+}, { immediate: true })
 
 // OD-W2-2, second half: re-apply the same signal on any LATER true-transition while this shell stays
 // mounted across a record change (`v-if="!!selectedRecordId"` in the workbench only toggles the whole

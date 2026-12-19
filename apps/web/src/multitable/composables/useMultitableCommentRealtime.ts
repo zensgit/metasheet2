@@ -6,6 +6,8 @@ import { getApiBase } from '../../utils/api'
 import type { MultitableComment } from '../types'
 import { normalizeMultitableComment } from '../api/client'
 
+type CommentRecordRoom = { spreadsheetId: string; rowId: string }
+
 type CommentEventPayload = {
   spreadsheetId?: string
   containerId?: string
@@ -65,21 +67,33 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
   let reconnectHandle: RealtimeReconnectHandle | null = null
   let activeSheetId: string | null = null
   let currentUserId: string | null = null
-  let disconnected = false
+  let activeCommentRoom: CommentRecordRoom | null = null
+  let commentJoinPending = false
+  let connectionVersion = 0
   let connectionPromise: Promise<Socket | null> | null = null
 
-  function selectedRecordMatches(rowId: string | null | undefined): boolean {
+  function selectedRecordMatches(rowId: string | null | undefined, sheetId?: string): boolean {
+    const selectedSheetId = readValue(options.sheetId)?.trim()
+    if (!selectedSheetId || (sheetId && sheetId !== selectedSheetId)) return false
     const selectedRecordId = readValue(options.selectedRecordId)?.trim()
     const commentsVisible = readValue(options.commentsVisible)
     return Boolean(commentsVisible && selectedRecordId && rowId && selectedRecordId === rowId)
   }
 
   function shouldReloadForComment(comment: MultitableComment): boolean {
-    return selectedRecordMatches(comment.targetId)
+    return selectedRecordMatches(comment.targetId, comment.containerId)
   }
 
-  function shouldReloadForRowId(rowId: string | null | undefined): boolean {
-    return selectedRecordMatches(rowId)
+  function joinCommentRoom(currentSocket: Socket) {
+    if (!activeCommentRoom) return
+    commentJoinPending = true
+    currentSocket.emit('join-comment-record', activeCommentRoom)
+  }
+
+  function leaveCommentRoom() {
+    commentJoinPending = false
+    if (activeCommentRoom) socket?.emit('leave-comment-record', activeCommentRoom)
+    activeCommentRoom = null
   }
 
   async function refreshUnreadIfNeeded(actorId?: string | null) {
@@ -88,6 +102,8 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
   }
 
   function cleanupSocket() {
+    connectionVersion++
+    leaveCommentRoom()
     reconnectHandle?.stop()
     reconnectHandle = null
     if (socket) {
@@ -106,10 +122,11 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
     if (socket) return socket
     if (connectionPromise) return connectionPromise
 
+    const version = connectionVersion
     connectionPromise = (async () => {
       try {
         const userId = await auth.getCurrentUserId().catch(() => null)
-        if (disconnected) return null
+        if (version !== connectionVersion) return null
         currentUserId = userId
         const token = auth.getToken()
 
@@ -122,9 +139,23 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
         reconnectHandle = installRealtimeReconnect(nextSocket, {
           onReconnected: () => {
             if (activeSheetId) nextSocket.emit('join-sheet', activeSheetId)
+            joinCommentRoom(nextSocket)
           },
         })
 
+        nextSocket.on('joined-comment-record', (room: CommentRecordRoom) => {
+          if (nextSocket !== socket || !room?.spreadsheetId || !room.rowId) return
+          if (room.spreadsheetId !== activeCommentRoom?.spreadsheetId || room.rowId !== activeCommentRoom.rowId
+            || !selectedRecordMatches(room.rowId, room.spreadsheetId)) {
+            // A leave can reach the server while it is still checking read access for the join.
+            nextSocket.emit('leave-comment-record', room)
+            return
+          }
+          if (!commentJoinPending) return
+          commentJoinPending = false
+          // Cover changes between the initial read (or disconnect) and successful authorization.
+          void options.reloadSelectedRecordComments()
+        })
         nextSocket.on('comment:created', (payload: CommentEventPayload) => {
           const comment = normalizeRealtimeComment(payload.comment)
           if (comment && shouldReloadForComment(comment)) {
@@ -144,7 +175,7 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
           if (
             typeof payload.commentId === 'string' &&
             payload.commentId.trim().length > 0 &&
-            shouldReloadForRowId(targetId)
+            selectedRecordMatches(targetId, payload.containerId ?? payload.spreadsheetId)
           ) {
             void options.reloadSelectedRecordComments()
           }
@@ -155,7 +186,7 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
           if (
             typeof payload.commentId === 'string' &&
             payload.commentId.trim().length > 0 &&
-            shouldReloadForRowId(targetId)
+            selectedRecordMatches(targetId, payload.containerId ?? payload.spreadsheetId)
           ) {
             void options.reloadSelectedRecordComments()
           }
@@ -172,7 +203,7 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
         socket = nextSocket
         return nextSocket
       } finally {
-        connectionPromise = null
+        if (version === connectionVersion) connectionPromise = null
       }
     })()
 
@@ -188,7 +219,13 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
     }
 
     const currentSocket = await ensureSocket()
-    if (!currentSocket) return
+    if (!currentSocket || currentSocket !== socket || nextSheetId !== readValue(options.sheetId)?.trim()) return
+
+    // The presence room does not receive comments. The server checks row access on each record join.
+    const rowId = readValue(options.commentsVisible) && readValue(options.selectedRecordId)?.trim()
+    if (activeCommentRoom && (activeCommentRoom.spreadsheetId !== nextSheetId || activeCommentRoom.rowId !== rowId)) {
+      leaveCommentRoom()
+    }
 
     if (activeSheetId && activeSheetId !== nextSheetId) {
       currentSocket.emit('leave-sheet', activeSheetId)
@@ -196,6 +233,10 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
     if (activeSheetId !== nextSheetId) {
       currentSocket.emit('join-sheet', nextSheetId)
       activeSheetId = nextSheetId
+    }
+    if (rowId && !activeCommentRoom) {
+      activeCommentRoom = { spreadsheetId: nextSheetId, rowId }
+      joinCommentRoom(currentSocket)
     }
   }
 
@@ -211,10 +252,7 @@ export function useMultitableCommentRealtime(options: UseMultitableCommentRealti
     { immediate: true },
   )
 
-  onBeforeUnmount(() => {
-    disconnected = true
-    cleanupSocket()
-  })
+  onBeforeUnmount(cleanupSocket)
 
   return {
     reconnect: syncSheetRoom,

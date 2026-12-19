@@ -1,11 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App as VueApp, type Component } from 'vue'
+import { createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import MultitableHomeView from '../src/views/MultitableHomeView.vue'
 import { AppRouteNames } from '../src/router/types'
 import { useAuth } from '../src/composables/useAuth'
 import { useLocale } from '../src/composables/useLocale'
 
+vi.mock('../src/stores/featureFlags', () => ({ useFeatureFlags: () => ({ hasFeature: mocks.hasFeature }) }))
+
+vi.mock('../src/services/elearningGradebook', () => ({
+  listGradebookCourses: mocks.listGradebookCourses,
+  listSharedGradeTables: mocks.listSharedGradeTables,
+}))
+
 const mocks = vi.hoisted(() => ({
+  listGradebookCourses: vi.fn(),
+  listSharedGradeTables: vi.fn(),
+  hasFeature: vi.fn((_key: string) => false),
   push: vi.fn(),
   listBases: vi.fn(),
   listBasesWithCounts: vi.fn(),
@@ -102,6 +112,8 @@ function readBaseCardNames(container: HTMLElement): string[] {
 }
 
 describe('MultitableHomeView', () => {
+  const classroomEnabled = ref(false)
+  const sharingEnabled = ref(false)
   let app: VueApp<Element> | null = null
   let container: HTMLDivElement | null = null
 
@@ -110,6 +122,11 @@ describe('MultitableHomeView', () => {
   // resolveInitialLocale() would otherwise yield 'en'.
   beforeEach(() => {
     useLocale().setLocale('zh-CN')
+    classroomEnabled.value = false
+    sharingEnabled.value = false
+    mocks.hasFeature.mockImplementation(key => key === 'elearning' ? classroomEnabled.value : key === 'elearningGradeSharing' && sharingEnabled.value)
+    mocks.listSharedGradeTables.mockResolvedValue([])
+    mocks.listGradebookCourses.mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -123,6 +140,8 @@ describe('MultitableHomeView', () => {
     localStorage.removeItem('jwt')
     for (const key of ['layout', 'sort', 'sortField', 'direction', 'templates']) localStorage.removeItem('metasheet:multitable:home:' + key)
     localStorage.removeItem(USER_PERMISSIONS_KEY)
+    localStorage.removeItem('tenantId')
+    localStorage.removeItem('workspaceId')
     useLocale().setLocale('en')
     vi.clearAllMocks()
   })
@@ -141,6 +160,233 @@ describe('MultitableHomeView', () => {
     app.mount(container)
     return container
   }
+
+  it.each([[false, true], [true, false], [true, true]])('gates my grade tables on feature %s and permission %s', async (feature, allowed) => {
+    classroomEnabled.value = feature
+    mocks.listGradebookCourses.mockResolvedValue([saved])
+    localStorage.setItem(USER_PERMISSIONS_KEY, JSON.stringify(allowed ? ['elearning:admin'] : ['elearning:read']))
+    mocks.listBases.mockResolvedValue({ bases: [] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    const root = mountView()
+    await flushUi()
+    expect(root.textContent).not.toContain('我的成绩表')
+    expect(root.textContent).not.toContain('云课程成绩表')
+    expect(readBaseCardNames(root)).toEqual(feature && allowed ? ['入职培训 · v2 成绩表'] : [])
+    expect(root.textContent?.includes('暂无可访问的 Base')).toBe(!(feature && allowed))
+    expect(mocks.hasFeature).toHaveBeenCalledWith('elearning')
+    expect(mocks.listGradebookCourses).toHaveBeenCalledTimes(feature && allowed ? 1 : 0)
+    expect(mocks.listSharedGradeTables).not.toHaveBeenCalled()
+  })
+
+  const saved = { courseVersionId: 'v2', title: '入职培训', version: 2, attemptCount: 12, privateTableId: 'table-2' }
+  function mountTeacherHome() {
+    signIn(USER_A)
+    classroomEnabled.value = true
+    localStorage.setItem(USER_PERMISSIONS_KEY, JSON.stringify(['elearning:admin', 'multitable:manage-schema']))
+    mocks.listBases.mockResolvedValue({ bases: [{ id: 'base-a', name: '项目跟进' }] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    return mountView()
+  }
+
+  const invited = { tableId: 'invited-1', courseVersionId: 'v2', version: 2, title: '入职培训', ownerName: '老师甲', role: 'viewer' }
+
+  it('shows received tables to non-teachers, distinguishing different owners of the same course without Base actions', async () => {
+    signIn(USER_A)
+    classroomEnabled.value = sharingEnabled.value = true
+    localStorage.setItem(USER_PERMISSIONS_KEY, JSON.stringify(['multitable:manage-schema']))
+    mocks.listBases.mockResolvedValue({ bases: [] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    mocks.listSharedGradeTables.mockResolvedValue([
+      invited,
+      { ...invited, tableId: 'invited-2', ownerName: '老师乙', role: 'editor' },
+    ])
+    const root = mountView()
+    await flushUi()
+    expect(mocks.listGradebookCourses).not.toHaveBeenCalled()
+    expect(mocks.listSharedGradeTables).toHaveBeenCalledWith(expect.any(Function))
+    expect(readBaseCardNames(root)).toEqual(['入职培训 · v2 成绩表', '入职培训 · v2 成绩表'])
+    expect(Array.from(root.querySelectorAll('.multitable-home__card'), card => [
+      card.querySelector('a')?.getAttribute('href'), card.querySelector('.multitable-home__badges')?.textContent, card.querySelector('button'),
+    ])).toEqual([
+      ['/multitable/shared-grades?tableId=invited-1', '老师甲 分享 · 只读', null],
+      ['/multitable/shared-grades?tableId=invited-2', '老师乙 分享 · 可编辑', null],
+    ])
+    expect(recentBaseKeys()).toEqual([])
+    mocks.listSharedGradeTables.mockResolvedValue([])
+    findButton(root, '刷新', { exact: true }).click()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual([])
+  })
+
+  it.each(['mine', 'received'])('keeps unrelated cards when %s grade tables fail to load', async failed => {
+    sharingEnabled.value = true
+    mocks.listGradebookCourses.mockResolvedValue([saved])
+    mocks.listSharedGradeTables.mockResolvedValue([invited])
+    const source = failed === 'mine' ? mocks.listGradebookCourses : mocks.listSharedGradeTables
+    source.mockRejectedValueOnce(new Error('forbidden'))
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目跟进', '入职培训 · v2 成绩表'])
+    expect(root.textContent).toContain(failed === 'mine' ? '老师甲 分享 · 只读' : '我管理的')
+    expect(root.textContent).not.toContain('forbidden')
+  })
+
+  it('rechecks sharing on feature changes and ignores a late reply after account switch', async () => {
+    mocks.listGradebookCourses.mockResolvedValue([saved])
+    mocks.listSharedGradeTables.mockResolvedValueOnce([invited])
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(root.textContent).toContain('仅自己可见')
+    expect(mocks.listSharedGradeTables).not.toHaveBeenCalled()
+    sharingEnabled.value = true
+    await flushUi()
+    expect(root.textContent).toContain('我管理的')
+    expect(root.textContent).toContain(invited.ownerName)
+    expect(root.textContent).not.toContain('仅自己可见')
+    sharingEnabled.value = false
+    await flushUi()
+    expect(root.textContent).toContain('仅自己可见')
+    expect(root.textContent).not.toContain(invited.ownerName)
+    classroomEnabled.value = false
+    sharingEnabled.value = true
+    await flushUi()
+    expect(mocks.listSharedGradeTables).toHaveBeenCalledTimes(1)
+    expect(readBaseCardNames(root)).toEqual(['项目跟进'])
+    let finish!: (items: typeof invited[]) => void
+    mocks.listSharedGradeTables.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    classroomEnabled.value = true
+    await flushUi()
+    expect(root.textContent).toContain('我管理的')
+    signIn(USER_B)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    finish([invited])
+    await flushUi()
+    expect(mocks.listSharedGradeTables).toHaveBeenCalledTimes(3)
+    expect(root.textContent).not.toContain(invited.ownerName)
+  })
+
+  it('never lists a revoke-only table as an accessible Base', async () => {
+    sharingEnabled.value = true
+    mocks.listGradebookCourses.mockResolvedValue([saved, {
+      ...saved, courseVersionId: 'v1', title: '撤销专用', privateTableId: 'table-1', attemptCount: 0,
+    }])
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目跟进', '入职培训 · v2 成绩表'])
+    expect(root.textContent).not.toContain('撤销专用')
+    expect(root.textContent).toContain('2 个')
+  })
+
+  it('lists only exported grade tables alongside accessible bases without ordinary Base actions', async () => {
+    mocks.listGradebookCourses.mockResolvedValue([
+      saved,
+      { ...saved, courseVersionId: 'v1', version: 1, privateTableId: 'table-1' },
+      { ...saved, courseVersionId: 'other', title: '未导出', privateTableId: null },
+    ])
+    const root = mountTeacherHome()
+    await flushUi()
+    const links = root.querySelectorAll('.multitable-home__card h3 a[href^="/multitable/my-grades?"]')
+    expect(Array.from(links, link => [link.textContent?.trim(), link.getAttribute('href')])).toEqual([
+      ['入职培训 · v2 成绩表', '/multitable/my-grades?tableId=table-2'],
+      ['入职培训 · v1 成绩表', '/multitable/my-grades?tableId=table-1'],
+    ])
+    expect(root.textContent).toContain('仅自己可见')
+    expect(root.textContent).not.toContain('未导出')
+    expect(readBaseCardNames(root)).toEqual(['项目跟进', '入职培训 · v2 成绩表', '入职培训 · v1 成绩表'])
+    expect(root.textContent).toContain('3 个')
+    expect(root.querySelectorAll('.multitable-home__card-actions')).toHaveLength(1)
+    expect(root.querySelectorAll('[data-testid="home-base-rename"]')).toHaveLength(1)
+    expect(root.querySelectorAll('.multitable-home__base-id')).toHaveLength(1)
+    expect(mocks.loadContext).not.toHaveBeenCalled()
+    expect(recentBaseKeys()).toEqual([])
+  })
+
+  it('includes private tables in Base search, list view and name ordering, outside favorites', async () => {
+    mocks.listGradebookCourses.mockResolvedValue([saved])
+    const root = mountTeacherHome()
+    await flushUi()
+    const search = root.querySelector<HTMLInputElement>('input[aria-label="Search bases"]')!
+    search.value = '培训'
+    search.dispatchEvent(new Event('input'))
+    findButton(root, '列表').click()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['入职培训 · v2 成绩表'])
+    expect(root.textContent).toContain('显示 1 / 2 个')
+    expect(root.querySelector('.multitable-home__grid--list a')?.getAttribute('href')).toBe('/multitable/my-grades?tableId=table-2')
+    search.value = ''
+    search.dispatchEvent(new Event('input'))
+    const sort = root.querySelector('select')!
+    sort.value = 'name'
+    sort.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['入职培训 · v2 成绩表', '项目跟进'])
+    findButton(root, '我的收藏').click()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual([])
+    expect(root.textContent).toContain('还没有收藏的多维表')
+  })
+
+  it('waits for pending private cards before declaring the Base list empty', async () => {
+    let finish!: (items: typeof saved[]) => void
+    mocks.listGradebookCourses.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    mocks.listBases.mockResolvedValueOnce({ bases: [] })
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(root.textContent).toContain('正在加载多维表')
+    expect(root.textContent).not.toContain('暂无可访问的 Base')
+    finish([saved])
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['入职培训 · v2 成绩表'])
+    expect(root.textContent).not.toContain('正在加载多维表')
+  })
+
+  it('clears links when a refresh loses access and keeps ordinary bases available', async () => {
+    mocks.listGradebookCourses.mockResolvedValueOnce([saved]).mockRejectedValueOnce(new Error('forbidden'))
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(root.textContent).toContain(saved.title)
+    findButton(root, '刷新', { exact: true }).click()
+    await flushUi()
+    expect(mocks.listGradebookCourses).toHaveBeenCalledTimes(2)
+    expect(root.textContent).not.toContain(saved.title)
+    expect(root.textContent).not.toContain('forbidden')
+    expect(readBaseCardNames(root)).toEqual(['项目跟进'])
+  })
+
+  it.each(['tenantId', 'workspaceId', USER_PERMISSIONS_KEY])('clears private cards on a cross-tab %s change with the same token', async key => {
+    mocks.listGradebookCourses.mockResolvedValueOnce([saved])
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(root.textContent).toContain(saved.title)
+    const revoked = key === USER_PERMISSIONS_KEY
+    localStorage.setItem(key, revoked ? '[]' : 'other-org')
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目跟进'])
+    expect(mocks.listGradebookCourses).toHaveBeenCalledTimes(revoked ? 1 : 2)
+  })
+
+  it('drops previous teacher links on session change and ignores a late response', async () => {
+    let finish!: (items: typeof saved[]) => void
+    mocks.listGradebookCourses.mockResolvedValueOnce([saved])
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const root = mountTeacherHome()
+    await flushUi()
+    expect(root.textContent).toContain(saved.title)
+    signIn(USER_B)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    expect(root.textContent).not.toContain(saved.title)
+    signIn(USER_A)
+    finish([saved])
+    await flushUi()
+    expect(root.textContent).not.toContain(saved.title)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    expect(mocks.listGradebookCourses).toHaveBeenCalledTimes(3)
+    expect(root.textContent).not.toContain(saved.title)
+  })
 
   it('remembers the template disclosure, list layout and natural name ordering', async () => {
     mocks.listBases.mockResolvedValue({ bases: [{ id: 'b', name: '项目10' }, { id: 'a', name: '项目2' }] })

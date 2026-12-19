@@ -1366,6 +1366,7 @@ export default defineConfig({
       'tests/integration/attendance-self-service-session-org.db.test.ts',
       'tests/integration/attendance-report-session-org.db.test.ts',
       'tests/integration/attendance-admin-config-session-org.db.test.ts',
+      'tests/integration/attendance-cancel-round-decision-session-org.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the
@@ -2119,6 +2120,11 @@ export default defineConfig({
       // management-scope rechecks. Excluded from no-DB collection and wired whole-file
       // post-migrate in plugin-tests.yml.
       'tests/integration/elearning-analytics-export.db.test.ts',
+      // Assignment export uses real source authority, snapshots and standard session rows.
+      // All three files run together after migrate in plugin-tests.yml.
+      'tests/integration/elearning-assignment-results-source.db.test.ts',
+      'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
+      'tests/integration/elearning-assignment-results-http.db.test.ts',
       // E-learning L3.5 objective practice authority requires real PostgreSQL
       // for immutable sessions/answers, request replay, and wrong-book projection.
       // Excluded from no-DB collection and wired whole-file post-migrate.

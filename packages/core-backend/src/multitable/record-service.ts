@@ -24,6 +24,7 @@ import {
   serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
+import { cellInputError } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import {
@@ -814,6 +815,10 @@ export class RecordService {
         if (isFieldAlwaysReadOnly(field)) {
           throw new RecordFieldForbiddenError(`Field is readonly: ${fieldId}`, fieldId)
         }
+
+        // A sheet copy retains historical inputs under CS-21.
+        const inputError = copy ? null : cellInputError(field.type, value)
+        if (inputError) throw new RecordValidationError(inputError, 'VALIDATION_ERROR', fieldId)
 
         if (field.type === 'person') {
           if (copy) {
@@ -1722,6 +1727,11 @@ export class RecordService {
       }
       if (field.readOnly === true || field.type === 'lookup' || field.type === 'rollup') {
         fieldErrors[fieldId] = 'Field is readonly'
+        continue
+      }
+      const inputError = cellInputError(field.type, value)
+      if (inputError) {
+        fieldErrors[fieldId] = inputError
         continue
       }
       if (field.type === 'person') {
