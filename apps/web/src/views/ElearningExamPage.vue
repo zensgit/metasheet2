@@ -172,7 +172,19 @@ nav button { padding: 0; min-height: 38px; }
 [aria-current] { box-shadow: inset 0 0 0 2px #245dde; }
 .primary { color: white; background: #2159d9; margin-left: auto; }
 .toggle { display: none; }
-dialog { width: min(360px, 88vw); padding: 26px; border: 0; border-radius: 16px; color: inherit; box-sizing: border-box; }
+dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(360px, 88vw);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 26px;
+  border: 0;
+  border-radius: 16px;
+  color: inherit;
+  box-sizing: border-box;
+}
 dialog::backdrop { background: #06173380; }
 dialog h2 { margin: 0; font-size: 20px; }
 dialog p { margin: 12px 0 24px; }

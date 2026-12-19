@@ -838,6 +838,26 @@ describe('ElearningLearnerView', () => {
     expect(currentVersion.querySelector('[data-testid="elearning-video-progress"]')?.textContent).toBe('In progress 40%')
   })
 
+  it('centers the submit dialog even with the app-wide zero-margin reset', async () => {
+    // jsdom does not load SFC styles or calculate layout. Check the cascade on the native modal.
+    const { default: source } = await import('../src/views/ElearningExamPage.vue?raw')
+    const style = document.createElement('style')
+    style.textContent = '* { margin: 0 }\n' + source.split('<style scoped>')[1].split('</style>')[0]
+    const dialog = document.createElement('dialog')
+    dialog.open = true
+    document.head.append(style)
+    document.body.append(dialog)
+    try {
+      const css = getComputedStyle(dialog)
+      expect(css.margin).toBe('auto')
+      expect(css.position).toBe('fixed')
+      expect(css.inset).toBe('0')
+    } finally {
+      dialog.remove()
+      style.remove()
+    }
+  })
+
   it('gives immediate start feedback and opens a dedicated exam, confirmation and result page', async () => {
     h.list.mockResolvedValue({ courses: [completedVideoCourse()] })
     let release!: () => void
