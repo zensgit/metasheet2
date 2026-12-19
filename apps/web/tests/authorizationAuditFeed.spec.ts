@@ -175,12 +175,14 @@ describe('authorization audit panel', () => {
       'user-role',
       'user-namespace-admission',
       'user',
+      'org-profile',
       'user-security-action',
       'admin_login_grant_command',
     ])
     expect(optionLabel(resource, '')).toBe(EMPTY_LABEL)
     expect(optionLabel(resource, 'user-security-action')).toBe('安全动作验证')
     expect(optionLabel(resource, 'admin_login_grant_command')).toBe('管理员登录许可命令')
+    expect(optionLabel(resource, 'org-profile')).toBe('企业信息')
     expect(host!.textContent).toContain(HINT)
     expect(optionValues(actionSelect())).toEqual(['', 'grant', 'revoke', 'update'])
     setSelect(resource, 'permission')
@@ -192,6 +194,9 @@ describe('authorization audit panel', () => {
     setSelect(resource, 'admin_login_grant_command')
     await flush()
     expect(optionValues(actionSelect())).toEqual(['', 'admin_login_grant_enable'])
+    setSelect(resource, 'org-profile')
+    await flush()
+    expect(optionValues(actionSelect())).toEqual(['', 'create', 'update'])
   })
 
   it('clears an incompatible action when the resource changes and does not query until the button', async () => {
