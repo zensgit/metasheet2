@@ -23,8 +23,8 @@ import { sql, type Kysely } from 'kysely'
  * - hands claim 0 to the earliest remaining claimer when the holder's row is deleted (`ods_claim_handover`), and the
  *   switch guard refuses any row whose claim is not 0 — the only claim enforcing mode admits.
  *
- * Fence (B.0): `public.mo_di_triple_change` and `public.mo_dsr_pin_source` change (the latter's trigger also fires on
- * UPDATE OF status, attack round 5), two generated columns are added and
+ * Fence (B.0): `public.mo_di_triple_change`, `public.mo_dsr_pin_source` (its trigger also fires on UPDATE OF status) and
+ * `public.mo_dsr_source_fixed` (a run's connection is fixed too) change (attack round 5), two generated columns are added and
  * the two connection foreign keys move to them; src/admin/authorization-operation-fence.ts pins this shape next to the
  * MO-A1a one. Every new function lives in schema `mo`.
  */
@@ -311,6 +311,19 @@ BEGIN
   RETURN NULL;
 END $$`,
 
+  // Fenced (B.0), attack round 5 (FIX-A1A-5): a run's connection is as fixed as its pin. MO-A1a fixed only the pinned
+  // triple, so `UPDATE directory_sync_runs SET integration_id = …` could move a running run to another organization's
+  // connection (its pin still saying the first one) or to a connection of the enterprise that may not sync.
+  `CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.integration_id IS DISTINCT FROM OLD.integration_id
+     OR NEW.source_org_id IS DISTINCT FROM OLD.source_org_id OR NEW.source_provider IS DISTINCT FROM OLD.source_provider
+     OR NEW.source_tenant_key IS DISTINCT FROM OLD.source_tenant_key THEN
+    RAISE EXCEPTION 'the source of a sync run is fixed' USING ERRCODE = '23514', CONSTRAINT = 'dsr_source_fixed';
+  END IF;
+  RETURN NEW;
+END $$`,
+
   // Fenced (B.0): the pin is the folded source key, and every connection spelling that enterprise is "another
   // connection of the enterprise". Attack round 5: a run that becomes running by UPDATE is claimed then as well (the
   // trigger now also fires on UPDATE OF status; the pin itself stays fixed, dsr_source_fixed), and another connection
@@ -376,7 +389,7 @@ BEGIN
   END IF;
 END $$`
 
-// MO-A1a's own text of the eight functions `up` replaces, as CREATE OR REPLACE: `down` restores them byte for byte (the
+// MO-A1a's own text of the nine functions `up` replaces, as CREATE OR REPLACE: `down` restores them byte for byte (the
 // fence then sees the merged shape again). Written out, not derived, so the migration judges can read every body;
 // tests/unit/org-directory-sources-case-fold.test.ts holds them equal to MO_A1A_UP_STATEMENTS.
 export const MO_A1A_RESTORED_FUNCTIONS: readonly string[] = [
@@ -552,6 +565,14 @@ BEGIN
         USING ERRCODE = '23505', CONSTRAINT = 'ods_one_sync_connection';
     END IF;
     PERFORM mo.mo_ods_note('ods_one_sync_connection', v.org_id, v.provider, v.corp_id, NEW.integration_id, 'run claimed');
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.source_org_id IS DISTINCT FROM OLD.source_org_id OR NEW.source_provider IS DISTINCT FROM OLD.source_provider
+     OR NEW.source_tenant_key IS DISTINCT FROM OLD.source_tenant_key THEN
+    RAISE EXCEPTION 'the source of a sync run is fixed' USING ERRCODE = '23514', CONSTRAINT = 'dsr_source_fixed';
   END IF;
   RETURN NEW;
 END $$`,
