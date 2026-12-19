@@ -19116,6 +19116,173 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/attendance-admin/roster:
+    get:
+      operationId: listAttendanceRoster
+      summary: List active members and organization-wide department counts
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: department
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: unassigned
+          in: query
+          schema:
+            type: boolean
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9999999
+      responses:
+        '200':
+          description: Filtered page and counts across all active members
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - items
+                      - groups
+                      - total
+                      - pageSize
+                    properties:
+                      total:
+                        type: integer
+                      pageSize:
+                        type: integer
+                        enum:
+                          - 30
+                      groups:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - department
+                            - count
+                          properties:
+                            department:
+                              type: string
+                              nullable: true
+                            count:
+                              type: integer
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - id
+                            - name
+                            - employeeNo
+                            - position
+                            - department
+                            - editable
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                              nullable: true
+                            employeeNo:
+                              type: string
+                              nullable: true
+                            position:
+                              type: string
+                              nullable: true
+                            department:
+                              type: string
+                              nullable: true
+                            editable:
+                              type: boolean
+        '400':
+          description: Invalid roster query
+        '401':
+          description: Authentication required
+        '403':
+          description: Membership or attendance administration required
+        '409':
+          description: Session organization required
+        '503':
+          description: Roster unavailable
+  /api/attendance-admin/roster/{id}/department:
+    put:
+      operationId: setRosterDepartment
+      summary: Update the official department if the current department matches
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - expected
+                - department
+              properties:
+                expected:
+                  type: string
+                  nullable: true
+                department:
+                  type: string
+                  maxLength: 100
+                  nullable: true
+      responses:
+        '200':
+          description: Department saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - saved
+                    properties:
+                      saved:
+                        type: boolean
+        '400':
+          description: Invalid department
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient permission
+        '404':
+          description: Member outside active roster
+        '409':
+          description: Missing session organization or concurrent change
+        '503':
+          description: Roster unavailable
   /api/attendance/groups/{groupId}/fixed-schedule/editor:
     x-plugin: plugin-attendance
     get:

@@ -1531,6 +1531,21 @@ function businessCheckSheetFact(route: string, module: string, handler: string, 
 
 /** Registrations whose handler cannot be read, each named with the fact that makes it harmless. */
 const OPAQUE_REGISTRATIONS: Record<string, Record<string, { handler: string; reason: string; stillTrue: (o: OpaqueRegistration) => boolean }>> = {
+  'routes/attendance-roster.ts': {
+    'USE <path authenticate> in attendanceRosterRouter': {
+      handler: "(req, res, next) => {\n    res.set('Cache",
+      reason: 'The roster middleware sets a private cache policy and checks the session organization before continuing. '
+        + 'It reads no sheet data. The roster endpoints are scanned separately.',
+      stillTrue: () => functionCode('routes/attendance-roster.ts', 'attendanceRosterRouter').includes([
+        "r.use(authenticate, rbacGuard('attendance', 'admin'), (req, res, next) => {",
+        "        res.set('Cache-Control', 'private, no-store');",
+        '        if (!req.authenticatedTenantId)',
+        "            return jsonError(res, 409, 'SESSION_ORG_REQUIRED');",
+        '        next();',
+        '    });',
+      ].join('\n')),
+    },
+  },
   'routes/permissions.ts': {
     'POST /api/permissions/v2/business-check': {
       handler: 'businessCheck',

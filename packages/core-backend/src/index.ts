@@ -427,6 +427,7 @@ import {
 } from './services/elearning-analytics-export'
 import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
+import { attendanceRosterRouter } from './routes/attendance-roster'
 import { employeeDirectoryRouter } from './routes/employee-directory'
 import { adminUsersRouter } from './routes/admin-users'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
@@ -2300,6 +2301,7 @@ export class MetaSheetServer {
     // 路由：角色/权限/表/文件/表权限（占位）
     this.app.use(rolesRouter())
     this.app.use(permissionsRouter())
+    this.app.use('/api/attendance-admin/roster', attendanceRosterRouter())
     this.app.use(attendanceAdminRouter())
     this.app.use(filesRouter())
     this.app.use(spreadsheetsRouter(this.injector))
