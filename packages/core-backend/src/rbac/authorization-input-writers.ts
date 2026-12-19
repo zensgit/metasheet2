@@ -192,10 +192,10 @@ export const AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS: readonly AuthorizationInput
   exemption({ id: 'DX-18', file: `${SRC}/auth/admin-grant-local-credential.ts`, form: 'template_substitution', count: 3, reachableTables: ['user_local_credential_establishments', 'user_session_revocations'], reason: 'schema-qualified credential watermark and establishment writes; the users update is the separate checked writer' }),
   exemption({ id: 'DX-19', file: `${SRC}/auth/strict-login-grant-bundle.ts`, form: 'template_substitution', count: 2, reachableTables: ['admin_login_grant_command_receipts', 'user_external_identity_login_grants'], reason: 'cold consumed-proof bundle inserts only the receipt and grants named by imported constants' }),
   // DX-20 (MO-A2a): the registry backfill union (reads the organization-id columns that exist, inserts into orgs only)
-  // and the isolation switch guard's three counts (reads only, in scoped tables among the same tables; any other scoped
-  // table is refused unchecked). The reach is the frozen list of the slice's organization-id columns, imported by name:
+  // and the isolation switch guard's two counts per table (reads only, in scoped tables among the same tables, joined
+  // with orgs and the evidence ledger; any other scoped table is refused unchecked). The reach is the frozen list of the slice's organization-id columns, imported by name:
   // none is an input or a cascade parent (tests/unit/org-registry-columns.guard.test.ts pins it).
-  exemption({ id: 'DX-20', file: MO_A2A_MIGRATION, form: 'dynamic_statement', count: 4, reachableTables: [...MO_A2A_ORGANIZATION_ID_TABLES, 'org_backfill_evidence', 'orgs'], reason: 'registry backfill and isolation switch guard over the frozen organization-id tables' }),
+  exemption({ id: 'DX-20', file: MO_A2A_MIGRATION, form: 'dynamic_statement', count: 3, reachableTables: [...MO_A2A_ORGANIZATION_ID_TABLES, 'org_backfill_evidence', 'orgs'], reason: 'registry backfill and isolation switch guard over the frozen organization-id tables' }),
 ])
 
 /**

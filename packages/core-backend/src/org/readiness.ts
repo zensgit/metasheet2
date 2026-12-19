@@ -154,7 +154,8 @@ export interface RegistryReadiness {
   /** True when both blockers are zero: the registry guard would accept `open -> closed`. */
   closeReady: boolean
   blockers: {
-    /** Ids that are empty, carry surrounding spaces or are longer than 512 characters (`NOT shape_ok`). */
+    /** Ids that are empty, carry white space around them, hold a control character or are longer than 512 characters
+     *  (`NOT shape_ok`). */
     malformedIds: number
     /** Ids that differ from an earlier one only by letter case (`ci_rank > 0`). */
     caseConflicts: number
@@ -179,7 +180,8 @@ export interface IsolationReadiness {
   blockers: {
     /** Scoped tables the switch guard does not check yet (registered outside the tables MO-A2a's guard reads). */
     uncheckedTables: number
-    /** Rows of forbidden tables without an organization, and legacy rows of attributed tables. */
+    /** Rows without a valid organization: an empty anchor where it is forbidden, an organization id that is empty or
+     *  not registered, and attributed rows whose attribution is legacy or disagrees with the anchor. */
     unattributedRows: number
     /** Rows whose ownership evidence is a conflict, mixed or unassignable. */
     unresolvedEvidenceRows: number
