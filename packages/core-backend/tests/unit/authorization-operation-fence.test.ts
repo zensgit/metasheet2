@@ -159,16 +159,108 @@ function withStack(rows: CatalogRow[][], parts: ReadonlyArray<'d21' | 'yidaLayou
   return rows.map((section, index) => [...section, ...parts.flatMap(part => stack[part].rows[index])])
 }
 
-async function inspectCatalog(database: CatalogRow, rows: CatalogRow[][], versionTable: CatalogRow[][] = stack.d21.versionTable) {
+async function inspectCatalog(database: CatalogRow, rows: CatalogRow[][], versionTable: CatalogRow[][] = stack.d21.versionTable, extensionMembers?: CatalogRow[]) {
   let calls = 0
-  const result = await inspectAuthorizationOperationSchema(async () => {
+  const result = await inspectAuthorizationOperationSchema(async sql => {
     const index = calls++
+    if (index === 16) {
+      expect(sql).toContain('pg_catalog.pg_depend')
+      return { rows: extensionMembers ?? [] }
+    }
     return { rows: index === 0 ? [database] : index <= 8 ? rows[index - 1] : versionTable[index - 9] ?? [] }
   })
-  // The database row, the eight catalog sections, then the seven table-scoped sections again for the D21 version table.
-  expect(calls).toBe(16)
+  // Only the exact mixed-owner profile needs an additional extension membership query.
+  expect(calls).toBe(extensionMembers === undefined ? 16 : 17)
   return result
 }
+
+describe('Windows PostgreSQL 17 with a non-superuser database owner', () => {
+  // Reuse the PG17 capture. The clean Windows measurement has identical definitions
+  // and column order, with a different locale and owner flags on extension functions.
+  const snapshot: CatalogSnapshot = JSON.parse(gunzipSync(readFileSync(new URL('pg17.json.gz', fixtureRoot))).toString('utf8'))
+  const locale = 'Chinese (Simplified)_China.936'
+  const database = { ...snapshot.database, datcollate: locale, datctype: locale }
+  const rows = withStack(snapshot.rows)
+  const members: CatalogRow[] = []
+  for (const row of rows[7]) {
+    const extname = ['btree_gist', 'pgcrypto'].find(name => String(row.definition).includes('$libdir/' + name))
+    if (!extname) continue
+    row.owner_trusted = false
+    members.push({ proname: row.proname, arguments: row.arguments, extname, extversion: extname === 'pgcrypto' ? '1.3' : '1.7' })
+  }
+  const guards: CatalogRow[] = JSON.parse(readFileSync(new URL('archive-guards.json', fixtureRoot), 'utf8'))
+  function withGuards(catalog: CatalogRow[][], changes = guards) {
+    const functions = [...catalog[7]]
+    for (const guard of changes) {
+      // One new function and one replacement, in the original catalog query order.
+      const index = functions.findIndex(fn => String(fn.proname) >= String(guard.proname))
+      expect(index).toBeGreaterThanOrEqual(0)
+      functions.splice(index, functions[index].proname === guard.proname ? 1 : 0, guard)
+    }
+    return [...catalog.slice(0, 7), functions]
+  }
+  const archiveRows = withGuards(rows)
+  const inspect = (proof: CatalogRow[], catalog = rows) => inspectCatalog(database, catalog, stack.d21.versionTable, proof)
+
+  it('accepts the measured catalog with its exact bootstrap-owned extension members', async () => {
+    expect(members).toHaveLength(224)
+    const result = await inspect(members)
+    expect(result.baseDigest).toBe('5d42135220f7f6e1ff7b3db8a634a39da111321b0804de03727086da6740d5aa')
+    expect(isSupportedAuthorizationOperationSchema(result)).toBe(true)
+  })
+
+  it('accepts the paired archive migrations with the same exact extension and D21 proofs', async () => {
+    expect(digest({ database: snapshot.database, rows: withGuards(snapshot.partitions.base) }))
+      .toBe('6d3718f533458aabd133a27da20d9355de029e3d59805eb3fcc77ae381f0e4c1')
+    const result = await inspect(members, archiveRows)
+    expect(result.baseDigest).toBe('a929043e5515cd8b5f434adb0f4054d4051f4f1414800b7c74fadb8d6751ac6b')
+    expect(isSupportedAuthorizationOperationSchema(result)).toBe(true)
+    expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(database, archiveRows, [], members))).toBe(false)
+  })
+
+  it('refuses a partial archive migration, changed guard body or untrusted guard owner', async () => {
+    expect(guards).toHaveLength(2)
+    for (const guard of guards) {
+      for (const catalog of [
+        withGuards(rows, [guard]),
+        withGuards(archiveRows, [{ ...guard, definition: 'changed' }]),
+        withGuards(archiveRows, [{ ...guard, owner_trusted: false }]),
+      ]) {
+        expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(database, catalog))).toBe(false)
+      }
+    }
+  })
+
+  it('requires the exact owners, membership, signatures and extension versions', async () => {
+    for (const proof of [
+      [], members.slice(1), [...members, members[0]],
+      ...[{ extversion: 'other' }, { extname: 'other' }, { arguments: 'other' }, { proname: 'other' }]
+        .map(change => [{ ...members[0], ...change }, ...members.slice(1)]),
+    ]) {
+      for (const catalog of [rows, archiveRows]) {
+        const result = await inspect(proof, catalog)
+        expect(result.ordinary).toBe(false)
+        expect(isSupportedAuthorizationOperationSchema(result)).toBe(false)
+      }
+    }
+  })
+
+  it('retains exact locale, application function, extension body and table ownership checks', async () => {
+    const changed = (column: string, value: unknown, trusted: boolean) => {
+      const copy = structuredClone(rows)
+      const fn = copy[7].find(row => row.owner_trusted === trusted)!
+      fn[column] = value
+      return copy
+    }
+    const untrustedTable = structuredClone(rows)
+    untrustedTable[0][0].owner_trusted = false
+    for (const catalog of [untrustedTable, changed('definition', 'changed', false), changed('owner_trusted', false, true)]) {
+      expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(database, catalog))).toBe(false)
+    }
+    expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, rows))).toBe(false)
+    expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(database, rows, stack.d21.versionTable.map(() => []), members))).toBe(false)
+  })
+})
 
 describe('measured YiDa stack additions', () => {
   it('carry exactly the pinned D21 and Y6 layout digests', () => {

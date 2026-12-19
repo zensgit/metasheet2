@@ -251,7 +251,7 @@
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
-                <router-link :to="`/tasks/${encodeURIComponent(detailResult.task.parentId ?? '')}`">{{ detailResult.task.parentId }}</router-link>
+                <TaskParentLink :parent-id="detailResult.task.parentId" :before-request="peopleIdentityHolds" />
               </p>
               <ul data-testid="tasks-detail-children">
                 <li
@@ -471,6 +471,8 @@
                 {{ codeMessage(commentError, t) }}
               </p>
             </section>
+
+            <TaskActivity :task-id="detailResult.task.id" />
 
             <!-- M3 §3.7: delete, with an INLINE confirm step (no window.confirm — see the M3
                  frontend design doc). -->
@@ -931,11 +933,13 @@ import {
   type EditorState,
   type TaskDraft,
 } from '../../tasks/tasksDraft'
+import TaskActivity from './TaskActivity.vue'
 import TaskPeoplePicker, { type TaskPeoplePicked, type TaskPeoplePickerMode } from '../../tasks/TaskPeoplePicker.vue'
 import TaskPicker, { type TaskPicked } from '../../tasks/TaskPicker.vue'
 import TaskDetailEditor from './TaskDetailEditor.vue'
 import TaskDetailLists, { type DetailListsError, type MyListsState } from './TaskDetailLists.vue'
 import TaskListsSidebar from './TaskListsSidebar.vue'
+import TaskParentLink from './TaskParentLink.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
