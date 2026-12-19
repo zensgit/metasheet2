@@ -21,11 +21,13 @@
  *     (check-then-use race, disclosure-lens finding on #5831 part B);
  *   - the identity is the signed-in user, never the x-user-id header;
  *   - mark-all-read writes only the signed-in user's read state; a body userId naming someone else is
- *     refused (403) and that user's read state is untouched (#5840).
+ *     refused (403) and that user's read state is untouched (#5840);
+ *   - AOI-13 (attendance org isolation), with the REAL listing filter: under enforcement an admin's scope
+ *     leaves out a mirror sheet of another organization and keeps the one of the session organization.
  */
 import express, { type Express } from 'express'
 import request from 'supertest'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const mocks = vi.hoisted(() => ({
@@ -94,6 +96,7 @@ vi.mock('../../src/services/CommentService', () => ({
 
 import { commentsRouter } from '../../src/routes/comments'
 import type { CommentInboxScope } from '../../src/di/identifiers'
+import { deriveAttendanceMirrorSheetId } from '../../src/multitable/attendance-mirror-access'
 
 const READER = 'user-fake-reader'
 const AUTHOR = 'user-fake-author'
@@ -261,13 +264,15 @@ function installWorldMocks() {
   mocks.canAccessElearningProjectionSheet.mockImplementation(() => elearningAccess)
 }
 
-type Caller = { id: string; admin?: boolean; perms?: string[] }
+type Caller = { id: string; admin?: boolean; perms?: string[]; tenantId?: string }
 
 function buildApp(service: Service, caller: Caller): Express {
   const app = express()
   app.use(express.json())
   app.use((req, _res, next) => {
     ;(req as any).user = { id: caller.id, roles: caller.admin ? ['admin'] : [], perms: caller.perms ?? PERMS }
+    // The session organization, where the authentication layer puts it.
+    if (caller.tenantId) (req as any).authenticatedTenantId = caller.tenantId
     next()
   })
   app.use(commentsRouter({ get: () => service } as any))
@@ -541,6 +546,97 @@ describe('admins: the same rules as the sheet-addressed routes', () => {
     elearningAccess = true
     expect((await inboxPage(50, 0)).items.map((i) => i.id)).toContain('cmt-f1')
     expect((await request(pinned.url()).post('/api/comments/cmt-f1/read')).status).toBe(204)
+  })
+})
+
+/**
+ * AOI-13 gate 5. The inbox scope has no fence of its own: it calls the listing filter, and that filter now
+ * fences attendance mirror sheets BEFORE its admin return. So these cases run the REAL
+ * `filterReadableSheetRowsForAccess` on the route's own query (every other helper stays the in-memory world):
+ * if the fence were dropped from the filter, or moved behind its admin return, an admin of another organization
+ * would get the mirror's comments here.
+ */
+describe('AOI-13: under enforcement the inbox scope fences an attendance mirror sheet, for admins too', () => {
+  const SWITCH = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1'
+  const ORG_OWNER = 'org-fake-owner'
+  const ORG_OTHER = 'org-fake-other'
+  const MIRROR = deriveAttendanceMirrorSheetId(`${ORG_OWNER}:attendance`, 'attendance_report_records')
+  const REGISTRY_SQL = /FROM plugin_multitable_object_registry WHERE sheet_id = ANY\(\$1::text\[\]\) AND plugin_name = \$2/
+  const priorSwitch = process.env[SWITCH]
+  let realFilter: (typeof import('../../src/multitable/permission-service'))['filterReadableSheetRowsForAccess']
+  let registryReads: unknown[][]
+
+  beforeAll(async () => {
+    realFilter = (await vi.importActual<typeof import('../../src/multitable/permission-service')>(
+      '../../src/multitable/permission-service',
+    )).filterReadableSheetRowsForAccess
+  })
+
+  beforeEach(() => {
+    process.env[SWITCH] = 'true'
+    registryReads = []
+    sheets[MIRROR] = sheet({ readers: new Set() })
+    comments.push({ id: 'cmt-m1', sheet: MIRROR, row: 'row-m', author: AUTHOR, mentions: [], readBy: new Set(), at: 500 })
+    mocks.filterReadableSheetRowsForAccess.mockImplementation((...args: Parameters<typeof realFilter>) => realFilter(...args))
+    mocks.query.mockImplementation(async (sqlText: string, params?: unknown[]) => {
+      if (REGISTRY_SQL.test(sqlText)) {
+        registryReads.push(params ?? [])
+        const asked = (params?.[0] as string[]) ?? []
+        return {
+          rows: params?.[1] === 'plugin-attendance' && asked.includes(MIRROR)
+            ? [{ sheet_id: MIRROR, project_id: `${ORG_OWNER}:attendance`, object_id: 'attendance_report_records' }]
+            : [],
+        }
+      }
+      throw new Error(`unexpected pool query: ${sqlText}`)
+    })
+  })
+
+  afterEach(() => {
+    if (priorSwitch === undefined) delete process.env[SWITCH]
+    else process.env[SWITCH] = priorSwitch
+  })
+
+  const ADMIN_BASELINE = ['cmt-a1', 'cmt-a2', 'cmt-a3', 'cmt-a4', 'cmt-a5', 'cmt-b1', 'cmt-b2', 'cmt-d1', 'cmt-d2', 'cmt-own']
+
+  it('an admin whose session is in another organization does not get the mirror sheet', async () => {
+    const service = buildCommentService()
+    pinned.setApp(buildApp(service, { id: ADMIN, admin: true, tenantId: ORG_OTHER }))
+    const page = await inboxPage(50, 0)
+    expect(page.items.map((i) => i.id).sort()).toEqual(ADMIN_BASELINE)
+    expect(page.total).toBe(10)
+    expect(service.getInbox.mock.calls[0]![2].sheetIds).not.toContain(MIRROR)
+    expect((await unreadCount()).unreadCount).toBe(10)
+    // One registry read per request, about the one derived-shape id, with the plugin name bound.
+    expect(registryReads).toEqual([[[MIRROR], 'plugin-attendance'], [[MIRROR], 'plugin-attendance']])
+  })
+
+  it('an admin without a session organization does not get it either', async () => {
+    const service = buildCommentService()
+    pinned.setApp(buildApp(service, { id: ADMIN, admin: true }))
+    const page = await inboxPage(50, 0)
+    expect(page.items.map((i) => i.id).sort()).toEqual(ADMIN_BASELINE)
+    expect(service.getInbox.mock.calls[0]![2].sheetIds).not.toContain(MIRROR)
+  })
+
+  it('an admin whose session is in the owning organization does', async () => {
+    const service = buildCommentService()
+    pinned.setApp(buildApp(service, { id: ADMIN, admin: true, tenantId: ORG_OWNER }))
+    const page = await inboxPage(50, 0)
+    expect(page.items.map((i) => i.id).sort()).toEqual([...ADMIN_BASELINE, 'cmt-m1'].sort())
+    expect(page.total).toBe(11)
+    expect(service.getInbox.mock.calls[0]![2].sheetIds).toContain(MIRROR)
+    expect((await unreadCount()).unreadCount).toBe(11)
+  })
+
+  it('control: with the switch off the admin of another organization gets it, and the registry is not read', async () => {
+    delete process.env[SWITCH]
+    const service = buildCommentService()
+    pinned.setApp(buildApp(service, { id: ADMIN, admin: true, tenantId: ORG_OTHER }))
+    const page = await inboxPage(50, 0)
+    expect(page.items.map((i) => i.id)).toContain('cmt-m1')
+    expect(page.total).toBe(11)
+    expect(registryReads).toEqual([])
   })
 })
 

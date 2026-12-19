@@ -36,6 +36,10 @@ import {
 } from '../multitable/stock-preparation-overview-contract'
 import { loadStockPreparationSheetStamps, restrictGridExportCapabilities } from '../multitable/sheet-grid-export-closure'
 import { applyStockPreparationProjectSheetSchemaClamp } from '../multitable/stock-preparation-project-sheet-schema-clamp'
+import {
+  isAttendanceMirrorFencedWithoutSession,
+  restrictAttendanceMirrorCapabilities,
+} from '../multitable/attendance-mirror-access'
 
 /** Ordered stages for base-authority probes (always all four, even when base is missing). */
 export const RECORD_LINK_BASE_AUTH_STAGES = [
@@ -774,6 +778,18 @@ export async function resolveSheetCapabilitiesForUserOnQuery(
   const gridExportClosed = stamps.gridExportClosedSheetIds.has(normalizedSheetId)
   if (gridExportClosed) {
     capabilities = restrictGridExportCapabilities(capabilities, true)
+  }
+
+  // AOI-13 mirror fence, the form for a resolver WITHOUT a session (multitable/attendance-mirror-access.ts), the
+  // same as the user-keyed resolver's. This query-bound path knows a user id and nothing about the session, so
+  // while the enforcement switch is on a sheet the registry attributes to the mirror plugin answers "no
+  // authority" for EVERYONE, platform administrators included. It also reports no admin flag and no permission
+  // code, so the callers that short-circuit on `isAdminRole` (the dual target gate below, the record-link submit
+  // probe) fail closed without an edit. Last in the function, rides the `sheet_cap_eval` stage (no new stage, no
+  // early return): the stage list and the statements of the earlier stages are unchanged. Switch off, or a
+  // client-id sheet: no statement.
+  if (await isAttendanceMirrorFencedWithoutSession(query, normalizedSheetId)) {
+    return { isAdminRole: false, permissions: [], capabilities: restrictAttendanceMirrorCapabilities(capabilities) }
   }
 
   return {
