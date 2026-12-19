@@ -45,6 +45,12 @@ const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'dis
     contains: 'elearning-department-stats:aggregate',
     category: 'display read',
   },
+  // The profile department is displayed only when the collaborator belongs to one organization.
+  {
+    path: 'services/elearning-grade-sharing.ts',
+    contains: 'FROM user_orgs other WHERE other.user_id = m.user_id AND other.org_id <> m.org_id',
+    category: 'display read',
+  },
   // Preview hides labels when the corporate identity is ambiguous or the selected connection changed.
   {
     path: 'directory/directory-preview-members.ts',
@@ -192,7 +198,7 @@ describe('census of "nobody vouches" statements', () => {
   })
 
   it('positive control: an unclassified statement in any scanned file fails the census', () => {
-    for (const path of [...ROUTED.map((entry) => entry.path), 'directory/departure-vouching.ts', 'routes/admin-users.ts']) {
+    for (const path of [...ROUTED.map((entry) => entry.path), 'directory/departure-vouching.ts', 'routes/admin-users.ts', 'services/elearning-grade-sharing.ts']) {
       const mutated = withText(SOURCE, path, (text) => `${text}\n${SYNTHETIC}`)
       const offences = census(mutated)
       expect(offences.length, path).toBeGreaterThan(0)

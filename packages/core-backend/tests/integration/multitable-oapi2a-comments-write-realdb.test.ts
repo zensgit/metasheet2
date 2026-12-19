@@ -108,6 +108,9 @@ describeIfDatabase('OAPI-2a comments:write token comment-create (real DB, full s
     const before = await commentCount()
     const res = await postComment(tokWrite, { spreadsheetId: SHEET, rowId: ROW, content: 'hello from token' })
     expect([200, 201]).toContain(res.status)
+    const { data } = await res.json()
+    expect(data.comment.authorId).toBe(CREATOR)
+    expect(data.comment).not.toHaveProperty('authorName')
     expect(await commentCount()).toBe(before + 1)
     const committed = (await auditRows(tokWriteId)).filter(
       (r) => r.outcome === 'committed' && r.operation === 'create' && r.scope === 'comments:write',

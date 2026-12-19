@@ -171,8 +171,13 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
   }
 }
 
+const WRITE_IDENTITY = { principal: 'account-a', tenant: 'org-a', orgClaim: '' }
+
 function createGridMock() {
   return {
+    captureWriteIdentity: vi.fn(() => WRITE_IDENTITY),
+    isRowsIdentity: vi.fn(() => true),
+    isWriteIdentityCurrent: vi.fn(() => true),
     fields: ref(FIELDS), rows: ref(ROWS()), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 2, hasMore: false }), visibleFields: ref(FIELDS), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
@@ -482,7 +487,7 @@ describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows 
     expect(gridMock.patchCell).not.toHaveBeenCalled()
     confirmSpy.mockReturnValue(true)
     await onPatchCell()('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
-    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
+    expect(gridMock.patchCell).toHaveBeenCalledWith('rec_wb_manual', F.code, 'SYN-OWN-2', 3, { writeIdentity: WRITE_IDENTITY })
   })
 
   it('no question when nobody depends, when the 图号 does not really change, on another column, or on a PLM row', async () => {

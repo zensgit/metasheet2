@@ -81,14 +81,18 @@ export function resolveGalleryViewConfig(
   }
 }
 
+function isDateField(field: MetaField): boolean {
+  return field.type === 'date' || field.type === 'dateTime'
+}
+
 export function resolveCalendarViewConfig(
   fields: MetaField[],
   raw?: Record<string, unknown> | null,
 ): Required<MetaCalendarViewConfig> {
-  const dateCandidateTypes = ['date', 'string', 'number']
-  const dateFieldId = stringOrNull(raw?.dateFieldId) ?? firstFieldId(fields, dateCandidateTypes)
+  const dateFieldId = stringOrNull(raw?.dateFieldId) ?? fields.find(isDateField)?.id ?? null
+  const startIndex = fields.findIndex(field => field.id === dateFieldId)
   const endDateFieldId = stringOrNull(raw?.endDateFieldId)
-    ?? firstNonMatchingFieldId(fields, [dateFieldId], dateCandidateTypes)
+    ?? (startIndex < 0 ? null : fields.find((field, index) => index > startIndex && isDateField(field))?.id)
     ?? dateFieldId
   return {
     dateFieldId,

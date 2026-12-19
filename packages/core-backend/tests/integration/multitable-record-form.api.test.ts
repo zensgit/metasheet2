@@ -35,11 +35,6 @@ function createMockPool(queryHandler: QueryHandler) {
     // any sheet-addressed work; this fixture predates that query. Translate it into the existence read
     // each handler already answers, so every test keeps its OWN notion of which sheets exist rather
     // than being handed an enumerated list that could drift from its handler.
-    //
-    // NOTE: this file is red on `origin/main` too (10 of 20, on unrelated unhandled meta_fields /
-    // meta_records SQL) and the count is IDENTICAL with and without this branch — verified by running
-    // it against pristine sources. This is here to stop the liveness read adding 16 more spurious
-    // error logs on top, not to change the verdict.
     if (sql.includes('SELECT deleted_at FROM meta_sheets WHERE id = $1')) {
       for (const probe of [
         'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL',
@@ -127,7 +122,11 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read', 'comments:write'],
       queryHandler: async (sql, params) => {
-        if (sql.includes('SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
+        if (sql === 'SELECT id, sheet_id FROM meta_records WHERE id = $1 AND sheet_id = $2') {
+          expect(params).toEqual(['rec_1', 'sheet_orders'])
+          return { rows: [{ id: 'rec_1', sheet_id: 'sheet_orders' }] }
+        }
+        if (sql.includes('SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
           expect(params).toEqual(['rec_1'])
           return {
             rows: [{
@@ -386,7 +385,13 @@ describe('Multitable record and form context API', () => {
             ],
           }
         }
-        if (sql.includes('INSERT INTO meta_records (id, sheet_id, data, version, created_by)')) {
+        if (sql === 'SELECT pg_advisory_xact_lock(hashtext($1))') {
+          expect(params).toEqual(['meta:auto-number:sheet:sheet_public'])
+          return { rows: [{}] }
+        }
+        if (sql.includes('INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by)')) {
+          // created_by and modified_by share $4. Anonymous public submit has no actor.
+          expect(params).toHaveLength(4)
           expect(params?.[1]).toBe('sheet_public')
           expect(params?.[2]).toBe(JSON.stringify({ fld_title: 'Anonymous submission' }))
           expect(params?.[3]).toBeNull()
@@ -609,6 +614,10 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read', 'multitable:write', 'comments:write'],
       queryHandler: async (sql, params) => {
+        if (sql === 'SELECT id, sheet_id FROM meta_records WHERE id = $1 AND sheet_id = $2') {
+          expect(params).toEqual(['rec_perm_1', 'sheet_ops'])
+          return { rows: [{ id: 'rec_perm_1', sheet_id: 'sheet_ops' }] }
+        }
         if (sql.includes('SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1')) {
           expect(params).toEqual(['view_ops_permissions'])
           return {
@@ -625,7 +634,7 @@ describe('Multitable record and form context API', () => {
             }],
           }
         }
-        if (sql.includes('SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
+        if (sql.includes('SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
           expect(params).toEqual(['rec_perm_1', 'sheet_ops'])
           return {
             rows: [{
@@ -661,7 +670,7 @@ describe('Multitable record and form context API', () => {
             }],
           }
         }
-        if (sql.includes('SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
+        if (sql.includes('SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
           expect(params).toEqual(['rec_perm_1'])
           return {
             rows: [{
@@ -765,6 +774,16 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read'],
       queryHandler: async (sql, params) => {
+        if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+          const id = params?.[0]
+          expect(params).toHaveLength(1)
+          expect(['sheet_orders', 'sheet_vendors']).toContain(id)
+          return { rows: [{ id, base_id: 'base_ops', name: id === 'sheet_orders' ? 'Orders' : 'Vendors', description: null }] }
+        }
+        if (sql === "SELECT description, (to_jsonb(s) ->> 'system_kind') AS system_kind FROM meta_sheets s WHERE id = $1") {
+          expect(params).toEqual(['sheet_orders'])
+          return { rows: [{ description: null, system_kind: null }] }
+        }
         if (sql.includes('SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1')) {
           expect(params).toEqual(['view_orders'])
           return {
@@ -896,6 +915,10 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read'],
       queryHandler: async (sql, params) => {
+        if (sql === "SELECT description, (to_jsonb(s) ->> 'system_kind') AS system_kind FROM meta_sheets s WHERE id = $1") {
+          expect(params).toEqual(['sheet_orders'])
+          return { rows: [{ description: null, system_kind: null }] }
+        }
         if (sql.includes('SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1')) {
           expect(params).toEqual(['view_orders_search'])
           return {
@@ -973,7 +996,7 @@ describe('Multitable record and form context API', () => {
   })
 
   test('returns field-aware link options with selected records and search results', async () => {
-    const { app } = await createApp({
+    const { app, mockPool } = await createApp({
       tokenPerms: ['multitable:read'],
       queryHandler: async (sql, params) => {
         if (sql.includes('SELECT id, sheet_id, name, type, property FROM meta_fields WHERE id = $1')) {
@@ -988,10 +1011,18 @@ describe('Multitable record and form context API', () => {
             }],
           }
         }
-        if (sql.includes('SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1')) {
-          if (params?.[0] === 'sheet_vendors') {
-            return { rows: [{ id: 'sheet_vendors', base_id: 'base_ops', name: 'Vendors', description: null }] }
-          }
+        if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+          const id = params?.[0]
+          expect(params).toHaveLength(1)
+          expect(['sheet_orders', 'sheet_vendors']).toContain(id)
+          return { rows: [{ id, base_id: 'base_ops', name: id === 'sheet_orders' ? 'Orders' : 'Vendors', description: null }] }
+        }
+        if (sql === "SELECT description, (to_jsonb(s) ->> 'system_kind') AS system_kind FROM meta_sheets s WHERE id = $1") {
+          expect(params).toEqual(['sheet_vendors'])
+          return { rows: [{ description: null, system_kind: null }] }
+        }
+        if (sql === 'SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1') {
+          return { rows: [{ enabled: false, base_id: 'base_ops' }] }
         }
         if (sql.includes('SELECT id FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
           expect(params).toEqual(['rec_1', 'sheet_orders'])
@@ -1060,9 +1091,13 @@ describe('Multitable record and form context API', () => {
       total: 2,
       hasMore: false,
     })
+    expect(mockPool.query).toHaveBeenCalledWith(
+      expect.stringContaining('row_level_read_permissions_enabled AS enabled'), ['sheet_vendors'],
+    )
   })
 
   test('submits form updates through a single view endpoint', async () => {
+    const recordData = { fld_title: 'Updated title', fld_vendor_link: ['vendor_1'], fld_files: ['att_submit_1'] }
     const { app } = await createApp({
       tokenPerms: ['multitable:write', 'comments:write'],
       queryHandler: async (sql, params) => {
@@ -1083,10 +1118,15 @@ describe('Multitable record and form context API', () => {
           }
         }
         if (sql.includes('SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1')) {
+          if (params?.[0] === 'sheet_vendors') {
+            expect(params).toEqual(['sheet_vendors'])
+            return { rows: [{ id: 'sheet_vendors', base_id: 'base_ops', name: 'Vendors', description: null }] }
+          }
           expect(params).toEqual(['sheet_ops'])
           return { rows: [{ id: 'sheet_ops', base_id: 'base_ops', name: 'Ops', description: 'Ops intake' }] }
         }
-        if (sql.includes('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC')) {
+        const orderedFields = 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC'
+        if (sql === orderedFields || sql === orderedFields + ', id ASC') {
           if (params?.[0] === 'sheet_ops') {
             return {
               rows: [
@@ -1106,13 +1146,20 @@ describe('Multitable record and form context API', () => {
           expect(params).toEqual(['sheet_vendors', ['vendor_1']])
           return { rows: [{ id: 'vendor_1' }] }
         }
+        if (sql === 'SELECT pg_advisory_xact_lock(hashtext($1))') {
+          expect(params).toEqual(['meta:auto-number:sheet:sheet_ops'])
+          return { rows: [{}] }
+        }
         if (sql.includes('SELECT id, version, created_by, locked, locked_by FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE')) {
           expect(params).toEqual(['rec_existing', 'sheet_ops'])
           return { rows: [{ id: 'rec_existing', version: 5, created_by: null, locked: false, locked_by: null }] }
         }
-        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version')) {
-          expect(params).toEqual([JSON.stringify({ fld_title: 'Updated title', fld_vendor_link: ['vendor_1'] }), 'rec_existing', 'sheet_ops'])
-          return { rows: [{ version: 6 }] }
+        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version, data')) {
+          expect(params).toEqual([
+            JSON.stringify({ fld_title: 'Updated title', fld_vendor_link: ['vendor_1'] }),
+            'rec_existing', 'sheet_ops', 'user_multitable_2',
+          ])
+          return { rows: [{ version: 6, data: recordData }] }
         }
         // D-1c slice ① (ratified 2026-07-13): form-submit EDIT now emits a same-txn revision (the fix —
         // this route previously mutated meta_records with no revision at all).
@@ -1129,16 +1176,13 @@ describe('Multitable record and form context API', () => {
           expect(params?.[3]).toBe('vendor_1')
           return { rows: [] }
         }
-        if (
-          sql.includes('SELECT id, version, data FROM meta_records WHERE id = $1 AND sheet_id = $2')
-          || sql.includes('SELECT id, version, data, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2')
-        ) {
+        if (sql === 'SELECT id, version, data FROM meta_records WHERE id = $1 AND sheet_id = $2') {
           expect(params).toEqual(['rec_existing', 'sheet_ops'])
           return {
             rows: [{
               id: 'rec_existing',
               version: 6,
-              data: { fld_title: 'Updated title', fld_vendor_link: ['vendor_1'], fld_files: ['att_submit_1'] },
+              data: recordData,
             }],
           }
         }
@@ -1216,7 +1260,8 @@ describe('Multitable record and form context API', () => {
   })
 
   test('patches a single multitable record through the adapter endpoint', async () => {
-    const { app } = await createApp({
+    const recordData = { fld_title: 'Patched title', fld_vendor_link: ['vendor_1'], fld_files: ['att_patch_1'] }
+    const { app, mockPool } = await createApp({
       tokenPerms: ['multitable:write', 'comments:write'],
       queryHandler: async (sql, params) => {
         if (
@@ -1250,13 +1295,16 @@ describe('Multitable record and form context API', () => {
           expect(params).toEqual(['sheet_vendors', ['vendor_1']])
           return { rows: [{ id: 'vendor_1' }] }
         }
-        if (sql.includes('SELECT id, version, created_by, locked, locked_by FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE')) {
+        if (sql === 'SELECT id, version, data, created_by, locked, locked_by FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE') {
           expect(params).toEqual(['rec_existing', 'sheet_ops'])
-          return { rows: [{ id: 'rec_existing', version: 3, created_by: null, locked: false, locked_by: null }] }
+          return { rows: [{ id: 'rec_existing', version: 3, data: { fld_files: ['att_patch_1'] }, created_by: null, locked: false, locked_by: null }] }
         }
-        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version')) {
-          expect(params).toEqual([JSON.stringify({ fld_title: 'Patched title', fld_vendor_link: ['vendor_1'] }), 'rec_existing', 'sheet_ops'])
-          return { rows: [{ version: 4 }] }
+        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version, yjs_incarnation')) {
+          expect(params).toEqual([
+            JSON.stringify({ fld_title: 'Patched title', fld_vendor_link: ['vendor_1'] }),
+            'rec_existing', 'sheet_ops', 'user_multitable_2',
+          ])
+          return { rows: [{ version: 4, yjs_incarnation: null }] }
         }
         if (sql.includes('SELECT foreign_record_id FROM meta_links WHERE field_id = $1 AND record_id = $2')) {
           expect(params).toEqual(['fld_vendor_link', 'rec_existing'])
@@ -1268,16 +1316,16 @@ describe('Multitable record and form context API', () => {
           expect(params?.[3]).toBe('vendor_1')
           return { rows: [] }
         }
-        if (
-          sql.includes('SELECT id, version, data FROM meta_records WHERE id = $1 AND sheet_id = $2')
-          || sql.includes('SELECT id, version, data, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2')
-        ) {
+        if (sql === 'SELECT id, version, data, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2') {
           expect(params).toEqual(['rec_existing', 'sheet_ops'])
           return {
             rows: [{
               id: 'rec_existing',
               version: 4,
-              data: { fld_title: 'Patched title', fld_vendor_link: ['vendor_1'], fld_files: ['att_patch_1'] },
+              locked: false,
+              locked_by: null,
+              locked_at: null,
+              data: recordData,
             }],
           }
         }
@@ -1301,6 +1349,19 @@ describe('Multitable record and form context API', () => {
             }],
           }
         }
+        if (sql === 'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])') {
+          expect(params).toEqual(['sheet_ops', ['rec_existing']])
+          return { rows: [{ id: 'rec_existing', version: 4, data: recordData }] }
+        }
+        if (sql.includes('SELECT record_id FROM meta_links WHERE foreign_record_id = ANY($1::text[])')) {
+          expect(params).toEqual([['rec_existing']])
+          return { rows: [] }
+        }
+        if (sql.includes('INSERT INTO meta_record_revisions')) {
+          expect(params?.slice(1, 7)).toEqual(['sheet_ops', 'rec_existing', 4, 'update', 'rest', 'user_multitable_2'])
+          return { rows: [] }
+        }
+        if (sql.includes('FROM meta_record_subscriptions')) return { rows: [] }
         { const cr = configRevisionNoop(sql); if (cr) return cr }
         // A: approval-projection read-guard lookup — no projection sheet in this test
         if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
@@ -1323,6 +1384,9 @@ describe('Multitable record and form context API', () => {
     expect(response.body.data.record).toEqual({
       id: 'rec_existing',
       version: 4,
+      locked: false,
+      lockedBy: null,
+      lockedAt: null,
       data: {
         fld_title: 'Patched title',
         fld_vendor_link: ['vendor_1'],
@@ -1350,6 +1414,9 @@ describe('Multitable record and form context API', () => {
       containerType: 'meta_sheet',
       containerId: 'sheet_ops',
     })
+    expect(mockPool.query).toHaveBeenCalledWith(
+      expect.stringContaining('FROM meta_record_subscriptions'), ['sheet_ops', 'rec_existing', 'user_multitable_2'],
+    )
   })
 
   test('returns 404 when patching a missing multitable record through the direct endpoint', async () => {
@@ -1387,10 +1454,19 @@ describe('Multitable record and form context API', () => {
   })
 
   test('returns link summaries from patch response for updated multitable link fields', async () => {
-    const { app } = await createApp({
+    const { app, mockPool } = await createApp({
       tokenPerms: ['multitable:write'],
       queryHandler: async (sql, params) => {
-        if (sql.includes('SELECT id, name, type, property FROM meta_fields WHERE sheet_id = $1')) {
+        if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+          const id = params?.[0]
+          expect(params).toHaveLength(1)
+          expect(['sheet_orders', 'sheet_vendors']).toContain(id)
+          return { rows: [{ id, base_id: 'base_ops', name: id === 'sheet_orders' ? 'Orders' : 'Vendors', description: null }] }
+        }
+        if (sql === 'SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1') {
+          return { rows: [{ enabled: false, base_id: 'base_ops' }] }
+        }
+        if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC' && params?.[0] === 'sheet_orders') {
           expect(params).toEqual(['sheet_orders'])
           return {
             rows: [
@@ -1398,17 +1474,17 @@ describe('Multitable record and form context API', () => {
             ],
           }
         }
-        if (sql.includes('SELECT id, version, created_by FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE')) {
+        if (sql.includes('SELECT id, version, data, created_by, locked, locked_by FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE')) {
           expect(params).toEqual(['sheet_orders', 'rec_1'])
-          return { rows: [{ id: 'rec_1', version: 2 }] }
+          return { rows: [{ id: 'rec_1', version: 2, data: { fld_vendor_link: ['vendor_1'] }, created_by: null, locked: false, locked_by: null }] }
         }
         if (sql.includes('SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])')) {
           expect(params).toEqual(['sheet_vendors', ['vendor_1', 'vendor_2']])
           return { rows: [{ id: 'vendor_1' }, { id: 'vendor_2' }] }
         }
-        if (sql.includes('UPDATE meta_records') && sql.includes('WHERE sheet_id = $2 AND id = $3')) {
-          expect(params).toEqual([JSON.stringify({ fld_vendor_link: ['vendor_1', 'vendor_2'] }), 'sheet_orders', 'rec_1'])
-          return { rows: [{ version: 3 }] }
+        if (sql.includes('UPDATE meta_records') && sql.includes('WHERE sheet_id = $2 AND id = $3') && sql.includes('RETURNING version, yjs_incarnation')) {
+          expect(params).toEqual([JSON.stringify({ fld_vendor_link: ['vendor_1', 'vendor_2'] }), 'sheet_orders', 'rec_1', 'user_multitable_2'])
+          return { rows: [{ version: 3, yjs_incarnation: null }] }
         }
         if (sql.includes('SELECT foreign_record_id FROM meta_links WHERE field_id = $1 AND record_id = $2')) {
           expect(params).toEqual(['fld_vendor_link', 'rec_1'])
@@ -1448,6 +1524,11 @@ describe('Multitable record and form context API', () => {
             ],
           }
         }
+        if (sql.includes('INSERT INTO meta_record_revisions')) {
+          expect(params?.slice(1, 8)).toEqual(['sheet_orders', 'rec_1', 3, 'update', 'rest', 'user_multitable_2', ['fld_vendor_link']])
+          return { rows: [] }
+        }
+        if (sql.includes('FROM meta_record_subscriptions')) return { rows: [] }
         { const cr = configRevisionNoop(sql); if (cr) return cr }
         // A: approval-projection read-guard lookup — no projection sheet in this test
         if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
@@ -1478,6 +1559,12 @@ describe('Multitable record and form context API', () => {
         ],
       },
     })
+    expect(mockPool.query).toHaveBeenCalledWith(
+      expect.stringContaining('row_level_read_permissions_enabled AS enabled'), ['sheet_vendors'],
+    )
+    expect(mockPool.query).toHaveBeenCalledWith(
+      expect.stringContaining('FROM meta_record_subscriptions'), ['sheet_orders', 'rec_1', 'user_multitable_2'],
+    )
   })
 
   test('recalculates formula fields on patch even when formula_dependencies is empty', async () => {
@@ -1571,10 +1658,14 @@ describe('Multitable record and form context API', () => {
   })
 
   test('returns attachment summaries from patch response for updated multitable attachment fields', async () => {
-    const { app } = await createApp({
+    const { app, mockPool } = await createApp({
       tokenPerms: ['multitable:write'],
       queryHandler: async (sql, params) => {
-        if (sql.includes('SELECT id, name, type, property FROM meta_fields WHERE sheet_id = $1')) {
+        if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+          expect(params).toEqual(['sheet_orders'])
+          return { rows: [{ id: 'sheet_orders', base_id: 'base_ops', name: 'Orders', description: null }] }
+        }
+        if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC') {
           expect(params).toEqual(['sheet_orders'])
           return {
             rows: [
@@ -1582,9 +1673,9 @@ describe('Multitable record and form context API', () => {
             ],
           }
         }
-        if (sql.includes('SELECT id, version, created_by FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE')) {
+        if (sql.includes('SELECT id, version, data, created_by, locked, locked_by FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE')) {
           expect(params).toEqual(['sheet_orders', 'rec_1'])
-          return { rows: [{ id: 'rec_1', version: 7 }] }
+          return { rows: [{ id: 'rec_1', version: 7, data: {}, created_by: null, locked: false, locked_by: null }] }
         }
         if (sql.includes('FROM multitable_attachments')) {
           if (sql.includes('deleted_at IS NULL') && sql.includes('id = ANY($2::text[])')) {
@@ -1617,9 +1708,9 @@ describe('Multitable record and form context API', () => {
             }
           }
         }
-        if (sql.includes('UPDATE meta_records') && sql.includes('WHERE sheet_id = $2 AND id = $3')) {
-          expect(params).toEqual([JSON.stringify({ fld_files: ['att_patch_a', 'att_patch_b'] }), 'sheet_orders', 'rec_1'])
-          return { rows: [{ version: 8 }] }
+        if (sql.includes('UPDATE meta_records') && sql.includes('WHERE sheet_id = $2 AND id = $3') && sql.includes('RETURNING version, yjs_incarnation')) {
+          expect(params).toEqual([JSON.stringify({ fld_files: ['att_patch_a', 'att_patch_b'] }), 'sheet_orders', 'rec_1', 'user_multitable_2'])
+          return { rows: [{ version: 8, yjs_incarnation: null }] }
         }
         if (sql.includes('SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])')) {
           expect(params).toEqual(['sheet_orders', ['rec_1']])
@@ -1635,6 +1726,11 @@ describe('Multitable record and form context API', () => {
           expect(params).toEqual([['rec_1']])
           return { rows: [] }
         }
+        if (sql.includes('INSERT INTO meta_record_revisions')) {
+          expect(params?.slice(1, 8)).toEqual(['sheet_orders', 'rec_1', 8, 'update', 'rest', 'user_multitable_2', ['fld_files']])
+          return { rows: [] }
+        }
+        if (sql.includes('FROM meta_record_subscriptions')) return { rows: [] }
         { const cr = configRevisionNoop(sql); if (cr) return cr }
         // A: approval-projection read-guard lookup — no projection sheet in this test
         if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
@@ -1681,6 +1777,9 @@ describe('Multitable record and form context API', () => {
         ],
       },
     })
+    expect(mockPool.query).toHaveBeenCalledWith(
+      expect.stringContaining('FROM meta_record_subscriptions'), ['sheet_orders', 'rec_1', 'user_multitable_2'],
+    )
   })
 
   test('returns form fieldErrors when hidden fields are submitted', async () => {
@@ -1796,14 +1895,18 @@ describe('Multitable record and form context API', () => {
   })
 
   test('returns 403 when property-hidden fields are patched through bulk multitable patch', async () => {
-    const { app } = await createApp({
+    const { app, mockPool } = await createApp({
       tokenPerms: ['multitable:write'],
       queryHandler: async (sql, params) => {
-        if (sql.includes('SELECT id, name, type, property FROM meta_fields WHERE sheet_id = $1')) {
+        if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+          expect(params).toEqual(['sheet_orders'])
+          return { rows: [{ id: 'sheet_orders', base_id: 'base_ops', name: 'Orders', description: null }] }
+        }
+        if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC') {
           expect(params).toEqual(['sheet_orders'])
           return {
             rows: [
-              { id: 'fld_secret', name: 'Secret', type: 'string', property: { hidden: true } },
+              { id: 'fld_secret', name: 'Secret', type: 'string', property: { hidden: true }, order: 1 },
             ],
           }
         }
@@ -1827,10 +1930,11 @@ describe('Multitable record and form context API', () => {
       })
       .expect(403)
 
-    expect(response.body.ok).toBe(false)
-    expect(response.body.error).toEqual({
-      code: 'FIELD_HIDDEN',
-      message: 'Field is hidden: fld_secret',
+    // The route rejects the hidden field before RecordWriteService opens a transaction.
+    expect(response.body).toEqual({
+      ok: false,
+      error: { code: 'FORBIDDEN', message: 'Field(s) not writable for this user: fld_secret' },
     })
+    expect(mockPool.transaction).not.toHaveBeenCalled()
   })
 })

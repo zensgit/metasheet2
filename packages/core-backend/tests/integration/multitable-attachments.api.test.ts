@@ -583,12 +583,16 @@ describe('Multitable attachment API', () => {
     let storedPath = ''
     let storedFileId = ''
     let uploadedAttachmentId = ''
+    const keptRecordData = { fld_files: ['att_keep'], fld_title: 'kept' }
 
     try {
-      const { app, publishSpy } = await createApp({
+      const { app, mockPool, publishSpy } = await createApp({
         attachmentPath,
         tokenPerms: ['multitable:write', 'multitable:read'],
         queryHandler: async (sql, params) => {
+          if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+            return { rows: params?.[0] === 'sheet_ops' ? [{ id: 'sheet_ops', base_id: null, name: 'Sheet', description: null }] : [] }
+          }
           if (sql.includes('SELECT id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL')) {
             return { rows: [{ id: 'sheet_ops' }] }
           }
@@ -639,7 +643,7 @@ describe('Multitable attachment API', () => {
               rows: [{
                 id: 'rec_ops_1',
                 version: 2,
-                data: { fld_files: [uploadedAttachmentId, 'att_keep'] },
+                data: { ...keptRecordData, fld_files: [uploadedAttachmentId, 'att_keep'] },
               }],
             }
           }
@@ -653,14 +657,23 @@ describe('Multitable attachment API', () => {
             expect(params).toEqual(['rec_ops_1', 'sheet_ops'])
             return { rows: [{ locked: false, locked_by: null, created_by: 'user_multitable_attachments' }] }
           }
-          if (sql.includes('UPDATE meta_records') && sql.includes('version = version + 1')) {
+          if (
+            sql.includes('UPDATE meta_records') && sql.includes('version = version + 1')
+            && sql.includes('RETURNING version, data')
+          ) {
             expect(params).toEqual([
               JSON.stringify({ fld_files: ['att_keep'] }),
               'rec_ops_1',
               'sheet_ops',
               'user_multitable_attachments',
             ])
-            return { rows: [{ version: 3 }] }
+            return { rows: [{ version: 3, data: keptRecordData }] }
+          }
+          if (sql.includes('INSERT INTO meta_record_revisions')) {
+            return { rows: [] }
+          }
+          if (sql === 'UPDATE multitable_attachments SET blob_purged_at = now() WHERE id = $1 AND blob_purged_at IS NULL') {
+            return { rows: [] }
           }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual([uploadedAttachmentId])
@@ -703,6 +716,19 @@ describe('Multitable attachment API', () => {
       expect(payload).not.toHaveProperty('recordPatches')
       expect(JSON.stringify(payload)).not.toContain('att_keep')
       await expect(fs.stat(path.join(attachmentPath, storedPath))).rejects.toThrow()
+
+      expect(mockPool.query).toHaveBeenCalledWith(
+        'UPDATE multitable_attachments SET blob_purged_at = now() WHERE id = $1 AND blob_purged_at IS NULL',
+        [uploadedAttachmentId],
+      )
+      const revisions = mockPool.query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO meta_record_revisions'))
+      expect(revisions).toHaveLength(1)
+      const params = revisions[0][1]
+      expect(params).toEqual([
+        expect.any(String), 'sheet_ops', 'rec_ops_1', 3, 'update', 'attachment',
+        'user_multitable_attachments', ['fld_files'],
+        JSON.stringify({ fld_files: ['att_keep'] }), JSON.stringify(keptRecordData), params?.[0],
+      ])
     } finally {
       await fs.rm(attachmentPath, { recursive: true, force: true })
     }
@@ -710,11 +736,15 @@ describe('Multitable attachment API', () => {
 
   test('allows attachment delete when sheet write grant exists without global multitable permission', async () => {
     const attachmentPath = await fs.mkdtemp(path.join(os.tmpdir(), 'multitable-attachment-delete-write-scope-'))
+    const keptRecordData = { fld_files: ['att_keep'], fld_title: 'kept' }
 
     try {
-      const { app, publishSpy } = await createApp({
+      const { app, mockPool, publishSpy } = await createApp({
         attachmentPath,
         queryHandler: async (sql, params) => {
+          if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+            return { rows: params?.[0] === 'sheet_acl' ? [{ id: 'sheet_acl', base_id: null, name: 'Sheet', description: null }] : [] }
+          }
           if (sql.includes('SELECT id, sheet_id, record_id, field_id, storage_file_id, storage_path, created_by')) {
             expect(params).toEqual(['att_sheet_write'])
             return {
@@ -750,18 +780,24 @@ describe('Multitable attachment API', () => {
               rows: [{
                 id: 'rec_acl_1',
                 version: 4,
-                data: { fld_files: ['att_sheet_write', 'att_keep'] },
+                data: { ...keptRecordData, fld_files: ['att_sheet_write', 'att_keep'] },
               }],
             }
           }
-          if (sql.includes('UPDATE meta_records') && sql.includes('version = version + 1')) {
+          if (
+            sql.includes('UPDATE meta_records') && sql.includes('version = version + 1')
+            && sql.includes('RETURNING version, data')
+          ) {
             expect(params).toEqual([
               JSON.stringify({ fld_files: ['att_keep'] }),
               'rec_acl_1',
               'sheet_acl',
               'user_multitable_attachments',
             ])
-            return { rows: [{ version: 5 }] }
+            return { rows: [{ version: 5, data: keptRecordData }] }
+          }
+          if (sql.includes('INSERT INTO meta_record_revisions')) {
+            return { rows: [] }
           }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual(['att_sheet_write'])
@@ -793,6 +829,15 @@ describe('Multitable attachment API', () => {
       })
       expect(payload).not.toHaveProperty('recordPatches')
       expect(JSON.stringify(payload)).not.toContain('att_keep')
+
+      const revisions = mockPool.query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO meta_record_revisions'))
+      expect(revisions).toHaveLength(1)
+      const params = revisions[0][1]
+      expect(params).toEqual([
+        expect.any(String), 'sheet_acl', 'rec_acl_1', 5, 'update', 'attachment',
+        'user_multitable_attachments', ['fld_files'],
+        JSON.stringify({ fld_files: ['att_keep'] }), JSON.stringify(keptRecordData), params?.[0],
+      ])
     } finally {
       await fs.rm(attachmentPath, { recursive: true, force: true })
     }

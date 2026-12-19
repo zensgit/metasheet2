@@ -1361,6 +1361,42 @@
       "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
     ],
     [
+      "scripts/ops/r88-yida-acceptance-readonly.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/r88-yida-acceptance-readonly.mjs",
+      "createRequire",
+      "loader-reference",
+      "show",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/r88-yida-upgrade-build.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "pkg",
+      "904a217b52489569450d08b0ba6e3f00332305ad82d7871bd39c4d53051a2cff"
+    ],
+    [
+      "scripts/ops/r88-yida-upgrade-build.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/r88-yida-upgrade-build.mjs",
+      "createRequire",
+      "loader-reference",
+      "resolve",
+      "57a6ac753aa534e88bb7abf3d236f76e76c84c0289c2e9be1b45dffdb5552ecf"
+    ],
+    [
       "scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs",
       "createRequire",
       "loader-reference",
@@ -7874,6 +7910,14 @@
     },
     {
       "file": "packages/core-backend/src/services/CommentService.ts",
+      "symbol": "writeResponse",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "16bf933fb1a1d6451708bb40c03ea8f5aead95c948169e33e1da426cec97030e",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CommentService.ts",
       "symbol": "canNotifyUserAboutCommentTarget",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -9358,6 +9402,86 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "9daadc5c2c46504cafcd5a79ba67442d86c0b0eac60bf204ccdc20fb5f0a4985",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-sharing.ts",
+      "symbol": "manageGradeMembers",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "d9e57c34de4da59d415a86468f2217a3669884abb24ee5614f0d0a83933733c6",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-sharing.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "da9cf1df331fa21049fb812ae4b87cf5d736fe389b5dc7155373917c872ac891",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-sharing.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "fdc68f20df6a89cb9cda2a3c26e9188c6d4f17a81bbc5d9243f9cb686b659552",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-workspace.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "6db7294a794c73bf813b859391188c572261f093a494653d7d12f29e687268d1",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-workspace.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "e61af7431fe4ba9aec4a595ff21c6fdd24e58a6f6c04d4977f21af95dfc2d62d",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "readElearningGradebook",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "434723cbf14cc3ef598adf639a970a903d1562974267c2388300ef3b9b451bdd",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "536079d26a22efa5139b5db50cbf9440e6f886b09bcd1e726e822d83730d3318",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "c9ba0bcd68df143144b6d9d0bc3acb1e5747168153382ca1aae5031aabcbd183",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 2,
+      "sha256": "ed72e08f11f11e83031785b06d949efadcf9c923adfec205ffa9c2e730732e21",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 2,
+      "sha256": "d731fd503ab483bd1b48337eb72e53469185519bd151aa95a5c2bb765120230d",
       "coverage": "pending_other_source"
     },
     {

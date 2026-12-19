@@ -614,6 +614,7 @@ StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaPushHistory
 StockPreparationYidaTargets
 stockPrepPermissionMatrix
 tasks-api-m3.spec.ts
@@ -675,6 +676,7 @@ tests/elearning-content-learner.spec.ts
 tests/elearning-credit-admin.spec.ts
 tests/elearning-credit-client.spec.ts
 tests/elearning-credit-wallet.spec.ts
+tests/elearning-gradebook.spec.ts
 tests/elearning-learner-view.spec.ts
 tests/elearning-learning-profile-client.spec.ts
 tests/elearning-learning-profile-section.spec.ts
@@ -686,8 +688,10 @@ tests/elearning-portal-learner.spec.ts
 tests/elearning-practice-admin.spec.ts
 tests/elearning-practice-client.spec.ts
 tests/elearning-practice-learner.spec.ts
+tests/elearning-results-export.spec.ts
 tests/elearning-routes.spec.ts
 tests/elearning-session-fetch-callsites.spec.ts
+tests/elearning-shared-grade-table.spec.ts
 tests/elearning-title-admin.spec.ts
 tests/gateway-diagnostics.spec.ts
 tests/multitable-assistant-follow-up.spec.ts
