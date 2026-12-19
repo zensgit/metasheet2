@@ -1,4 +1,6 @@
 import type { Request, Response } from 'express'
+import { integrationInActingOrg, type IntegrationOrgQuery } from '../org/directory-acting-org'
+import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
 import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
@@ -85,6 +87,9 @@ function fixedLogText(error: unknown): string {
 export interface AdminDirectoryCapabilitiesRouterDeps {
   readonly service: DirectoryIntegrationCapabilitiesService
   readonly writer: DirectoryIntegrationCapabilitiesWriteService
+  /** MO-A2b, passed by code only: strict mode for tests, and the read that finds an integration's organization. */
+  readonly multiOrg?: MultiOrgModeOptions
+  readonly orgQuery?: IntegrationOrgQuery
 }
 
 /**
@@ -109,6 +114,8 @@ export function createAdminDirectoryCapabilitiesRouter(deps: AdminDirectoryCapab
         jsonError(res, 400, INTEGRATION_ID_INVALID.code, INTEGRATION_ID_INVALID.sentence)
         return
       }
+      // MO-A2b: strict mode only, another organization's integration is 404; compatibility mode reads nothing more.
+      if (!await integrationInActingOrg(req, res, integrationId, deps.orgQuery ?? ((sql, params) => query(sql, params)), deps.multiOrg)) return
       const result = await deps.service.read(integrationId)
       switch (result.kind) {
         case 'disabled':
@@ -145,6 +152,8 @@ export function createAdminDirectoryCapabilitiesRouter(deps: AdminDirectoryCapab
         jsonError(res, 400, INTEGRATION_ID_INVALID.code, INTEGRATION_ID_INVALID.sentence)
         return
       }
+      // MO-A2b: strict mode only, another organization's integration is 404; compatibility mode reads nothing more.
+      if (!await integrationInActingOrg(req, res, integrationId, deps.orgQuery ?? ((sql, params) => query(sql, params)), deps.multiOrg)) return
       // The body is judged by the writer after it knows the integration exists; an invalid body is
       // answered with field tokens only, never with a name the caller sent.
       const result = await deps.writer.patch(integrationId, req.body as unknown, adminUserId)

@@ -1,4 +1,7 @@
 import type { Request, Response } from 'express'
+import { query } from '../db/pg'
+import { integrationInActingOrg, type IntegrationOrgQuery } from '../org/directory-acting-org'
+import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
 import { DingTalkConfigValidationError } from '../integrations/dingtalk/config-validation-error'
@@ -22,6 +25,9 @@ export interface AdminNotificationVerificationsRouterDeps {
   service: NotificationVerificationService
   isEnabled(): boolean
   isDeliveryEnabled(): boolean
+  /** MO-A2b, passed by code only: strict mode for tests, and the read that finds an integration's organization. */
+  multiOrg?: MultiOrgModeOptions
+  orgQuery?: IntegrationOrgQuery
 }
 
 const BODY_KEYS = ['integrationId', 'level', 'recipientUserId'] as const
@@ -46,6 +52,8 @@ export function createAdminNotificationVerificationsRouter(deps: AdminNotificati
       res.status(400).json({ error: { code: 'DIRECTORY_INTEGRATION_ID_INVALID' } })
       return
     }
+    // MO-A2b: strict mode only, another organization's integration is 404; compatibility mode reads nothing more.
+    if (!await integrationInActingOrg(req, res, body.integrationId, deps.orgQuery ?? ((sql, params) => query(sql, params)), deps.multiOrg)) return
     if (body.level !== 'token' && body.level !== 'send') {
       res.status(400).json({ error: { code: 'INVALID_REQUEST' } })
       return

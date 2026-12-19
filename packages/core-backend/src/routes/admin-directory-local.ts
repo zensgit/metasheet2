@@ -1,4 +1,6 @@
 import type { Request, Response } from 'express'
+import { requireDirectoryActingOrg } from '../org/directory-acting-org'
+import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
@@ -40,12 +42,12 @@ import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MES
 
 const logger = new Logger('AdminDirectoryLocalRoutes')
 
-// Must match `directory-sync.ts`'s own (unexported) `DEFAULT_ORG_ID`. Not imported/re-exported
+// Matches `directory-sync.ts`'s own (unexported) `DEFAULT_ORG_ID` in compatibility mode. Not imported/re-exported
 // from there on purpose — keeping this file's only coupling to directory-sync.ts limited to the
 // `getOrCreateLocalIntegration` import (via local-directory-org.ts) means this route file never
 // needs to change if directory-sync.ts's internals move, and vice versa (clean parallel-lane
 // rebase with B3, which also touches directory-sync.ts).
-const DEFAULT_ORG_ID = 'default'
+// The compatibility-mode organization ('default') is COMPAT_DIRECTORY_ORG_ID in src/org/directory-acting-org.ts.
 
 /**
  * The SOLE origin of org identity for every B2 write below. This codebase's directory subsystem
@@ -59,8 +61,10 @@ const DEFAULT_ORG_ID = 'default'
  * actual mechanism that makes `org_id`/`corp_id` unspoofable, independent of (and in addition to)
  * the field allowlists below, which separately reject a request that even TRIES to send them.
  */
-function resolveLocalDirectoryOrgId(_req: Request): string {
-  return DEFAULT_ORG_ID
+// MO-A2b: compatibility mode keeps `default` (the request is not read); strict mode takes the verified session
+// organization only, and answers 403 SESSION_ORG_REQUIRED without one (src/org/directory-acting-org.ts).
+function resolveLocalDirectoryOrgId(req: Request, res: Response, options: MultiOrgModeOptions): string | null {
+  return requireDirectoryActingOrg(req, res, options)?.orgId ?? null
 }
 
 function readErrorMessage(error: unknown, fallback: string): string {
@@ -163,7 +167,7 @@ function parseMembershipId(raw: string): { accountId: string; departmentId: stri
   return { accountId, departmentId }
 }
 
-export function adminDirectoryLocalRouter(): Router {
+export function adminDirectoryLocalRouter(options: MultiOrgModeOptions = {}): Router {
   const router = Router()
 
   // ---- Departments ------------------------------------------------------------------------
@@ -185,7 +189,8 @@ export function adminDirectoryLocalRouter(): Router {
     const orderIndex = typeof body.orderIndex === 'number' ? body.orderIndex : undefined
 
     try {
-      const orgId = resolveLocalDirectoryOrgId(req)
+      const orgId = resolveLocalDirectoryOrgId(req, res, options)
+      if (orgId === null) return
       const department = await createLocalDepartment({ orgId, name, parentDepartmentId, orderIndex })
       await auditLog({
         actorId: adminUserId,
@@ -224,7 +229,8 @@ export function adminDirectoryLocalRouter(): Router {
     if (typeof body.orderIndex === 'number') input.orderIndex = body.orderIndex
 
     try {
-      const orgId = resolveLocalDirectoryOrgId(req)
+      const orgId = resolveLocalDirectoryOrgId(req, res, options)
+      if (orgId === null) return
       if (rejectNonUuidParam(res, 'departmentId', req.params.departmentId)) return
       const department = await updateLocalDepartment(orgId, req.params.departmentId, input)
       if (!department) {
@@ -256,7 +262,8 @@ export function adminDirectoryLocalRouter(): Router {
     if (rejectUnlistedFields(req, res, [])) return
 
     try {
-      const orgId = resolveLocalDirectoryOrgId(req)
+      const orgId = resolveLocalDirectoryOrgId(req, res, options)
+      if (orgId === null) return
       if (rejectNonUuidParam(res, 'departmentId', req.params.departmentId)) return
       const department = await archiveLocalDepartment(orgId, req.params.departmentId)
       if (!department) {
@@ -293,7 +300,8 @@ export function adminDirectoryLocalRouter(): Router {
     const title = typeof body.title === 'string' ? body.title : body.title === null ? null : undefined
 
     try {
-      const orgId = resolveLocalDirectoryOrgId(req)
+      const orgId = resolveLocalDirectoryOrgId(req, res, options)
+      if (orgId === null) return
       const account = await createLocalAccount({
         orgId,
         localUserId,
@@ -335,7 +343,8 @@ export function adminDirectoryLocalRouter(): Router {
     if (Object.prototype.hasOwnProperty.call(body, 'title')) input.title = typeof body.title === 'string' ? body.title : null
 
     try {
-      const orgId = resolveLocalDirectoryOrgId(req)
+      const orgId = resolveLocalDirectoryOrgId(req, res, options)
+      if (orgId === null) return
       if (rejectNonUuidParam(res, 'accountId', req.params.accountId)) return
       const account = await updateLocalAccount(orgId, req.params.accountId, input)
       if (!account) {
@@ -368,7 +377,8 @@ export function adminDirectoryLocalRouter(): Router {
     if (rejectUnlistedFields(req, res, [])) return
 
     try {
-      const orgId = resolveLocalDirectoryOrgId(req)
+      const orgId = resolveLocalDirectoryOrgId(req, res, options)
+      if (orgId === null) return
       if (rejectNonUuidParam(res, 'accountId', req.params.accountId)) return
       const account = await archiveLocalAccount(orgId, req.params.accountId, adminUserId)
       if (!account) {
@@ -402,7 +412,8 @@ export function adminDirectoryLocalRouter(): Router {
     const departmentId = typeof body.departmentId === 'string' ? body.departmentId : ''
 
     try {
-      const orgId = resolveLocalDirectoryOrgId(req)
+      const orgId = resolveLocalDirectoryOrgId(req, res, options)
+      if (orgId === null) return
       if (!accountId || !departmentId) {
         throw new LocalDirectoryValidationError('accountId and departmentId are required')
       }
@@ -450,7 +461,8 @@ export function adminDirectoryLocalRouter(): Router {
       return
     }
 
-    const orgId = resolveLocalDirectoryOrgId(req)
+    const orgId = resolveLocalDirectoryOrgId(req, res, options)
+    if (orgId === null) return
 
     if (hasManager) {
       // `isManager` is guaranteed a boolean by rejectInvalidFieldTypes above; both `true` (set the

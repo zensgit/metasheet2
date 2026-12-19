@@ -39,6 +39,7 @@ import {
   listOrganizations,
   type OrganizationTransition,
 } from '../org/org-registry'
+import { refreshDirectoryIntegrationSchedule } from '../directory/directory-sync-scheduler'
 import { jsonError, jsonOk } from '../util/response'
 import { ensurePlatformAdmin } from './admin-directory'
 
@@ -87,6 +88,20 @@ function pathOrgId(req: Request): string {
   return typeof value === 'string' ? value : ''
 }
 
+/**
+ * The directory sync scheduler skips integrations of an organization that is not active (MO-A2b): after a status change,
+ * this process re-reads the schedules of that organization's integrations. Best effort — the change is committed and the
+ * scheduler's own refresh reaches the same state; a failure here is logged by class and SQLSTATE only.
+ */
+async function refreshOrganizationSchedules(orgId: string): Promise<void> {
+  try {
+    const rows = (await query(`SELECT id FROM directory_integrations WHERE org_id = $1 AND provider = 'dingtalk'`, [orgId])).rows
+    for (const row of rows) await refreshDirectoryIntegrationSchedule(String(row.id))
+  } catch (error) {
+    logger.warn(`organization schedule refresh failed: ${failureToken(error)}`)
+  }
+}
+
 /** The status commands after the administrator check: input checks, the transition, then the audit record. */
 async function runStatusCommand(req: Request, res: Response, adminUserId: string, transition: OrganizationTransition): Promise<void> {
   if (refusedInput(req, res, [])) return
@@ -96,6 +111,7 @@ async function runStatusCommand(req: Request, res: Response, adminUserId: string
     actorId: adminUserId, actorType: 'user', action: transition, resourceType: 'organization', resourceId: orgId,
     meta: { adminUserId, orgId, from: changed.before, to: changed.after.status },
   })
+  await refreshOrganizationSchedules(orgId)
   jsonOk(res, { organization: changed.after })
 }
 

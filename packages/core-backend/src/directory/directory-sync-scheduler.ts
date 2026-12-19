@@ -11,6 +11,8 @@ type DirectoryScheduleRow = {
   name: string
   status: string
   connection_disabled?: boolean
+  /** MO-A2b: the integration's organization is suspended or closed (false where the registry is not installed). */
+  org_inactive?: boolean
   sync_enabled: boolean
   schedule_cron: string | null
   // Roadmap §7.8: NULL for every integration created before this landed (and for any
@@ -37,28 +39,42 @@ function normalizeText(value: unknown): string {
 
 function shouldSchedule(row: DirectoryScheduleRow | null): row is DirectoryScheduleRow {
   if (!row) return false
-  return row.connection_disabled !== true && row.status === 'active' && row.sync_enabled === true && normalizeText(row.schedule_cron).length > 0
+  return row.connection_disabled !== true && row.org_inactive !== true && row.status === 'active' && row.sync_enabled === true && normalizeText(row.schedule_cron).length > 0
+}
+
+// MO-A2b: an integration of an organization that is suspended or closed is not scheduled (the organization commands
+// refresh the schedules of its integrations). The registry (MO-A2a) may not exist yet on a database an older migration
+// left (an image ahead of its migration, 42P01); there nothing is inactive, as before.
+function scheduleColumns(withRegistry: boolean): string {
+  const orgInactive = withRegistry
+    ? `EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = directory_integrations.org_id AND o.status <> 'active')`
+    : 'false'
+  return `id, name, status, sync_enabled, schedule_cron, schedule_timezone,
+            config->'connectionDisabled' = 'true'::jsonb AS connection_disabled,
+            ${orgInactive} AS org_inactive`
+}
+
+async function scheduleQuery(where: string, params?: unknown[]): Promise<DirectoryScheduleRow[]> {
+  const run = (withRegistry: boolean) => {
+    const sql = `SELECT ${scheduleColumns(withRegistry)}
+     FROM directory_integrations
+     WHERE ${where}`
+    return params === undefined ? query<DirectoryScheduleRow>(sql) : query<DirectoryScheduleRow>(sql, params)
+  }
+  try {
+    return (await run(true)).rows
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== '42P01') throw error
+    return (await run(false)).rows
+  }
 }
 
 async function listScheduleRows(): Promise<DirectoryScheduleRow[]> {
-  const result = await query<DirectoryScheduleRow>(
-    `SELECT id, name, status, sync_enabled, schedule_cron, schedule_timezone,
-            config->'connectionDisabled' = 'true'::jsonb AS connection_disabled
-     FROM directory_integrations
-     WHERE provider = 'dingtalk'`,
-  )
-  return result.rows
+  return scheduleQuery(`provider = 'dingtalk'`)
 }
 
 async function getScheduleRow(integrationId: string): Promise<DirectoryScheduleRow | null> {
-  const result = await query<DirectoryScheduleRow>(
-    `SELECT id, name, status, sync_enabled, schedule_cron, schedule_timezone,
-            config->'connectionDisabled' = 'true'::jsonb AS connection_disabled
-     FROM directory_integrations
-     WHERE id = $1 AND provider = 'dingtalk'`,
-    [integrationId],
-  )
-  return result.rows[0] ?? null
+  return (await scheduleQuery(`id = $1 AND provider = 'dingtalk'`, [integrationId]))[0] ?? null
 }
 
 // P3-2 (#4057's gate): the schedule callback used to close over the mutable `row.name`
