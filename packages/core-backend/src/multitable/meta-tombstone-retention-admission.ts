@@ -26,6 +26,7 @@ export async function sweepProtectedTombstoneRetention(
   transaction?: RetentionTransactionRunner,
 ): Promise<number> {
   if (!transaction) throw new TombstoneRetentionAdmissionError()
+  if (table !== 'meta_field_value_tombstones' && table !== 'meta_link_tombstones') throw new TombstoneRetentionAdmissionError()
   const anchor = table === 'meta_link_tombstones' ? 'source_revision_id' : 'config_revision_id'
   try {
     let discoverFloor = false

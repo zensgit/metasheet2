@@ -312,6 +312,10 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "sweepTombstoneTableRetention > dynamic delete from [table, anchorColumn, untaggedGroupSql]",
     "sweepTombstoneTableRetention > dynamic delete from [table, table, anchorColumn]",
   ],
+  "packages/core-backend/src/multitable/meta-tombstone-retention-admission.ts": [
+    "groupedSql > dynamic delete from [table, anchor, anchor, table, anchor, anchor, floor ? 'AND NOT EXISTS (SELECT 1 FROM meta_records_trash tr WHERE tr.delete_revision_id = g.anchor::text)' : '']",
+    "sweepProtectedTombstoneRetention > dynamic delete from [table, anchor]",
+  ],
   "packages/core-backend/src/multitable/record-approval-submission-service.ts": [
     "insertClaim > dynamic insert into [RECORD_APPROVAL_SUBMISSIONS_TABLE]",
     "promote > dynamic update [RECORD_APPROVAL_SUBMISSIONS_TABLE]",

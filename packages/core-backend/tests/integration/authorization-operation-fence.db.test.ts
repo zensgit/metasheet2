@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AUTHORIZATION_INPUT_STATEMENTS, withAuthorizationInputTransaction } from '../../src/rbac/authorization-input-lock'
 import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authorization-input-lock'
 import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
+import * as bindings from '../../src/db/migrations/zzzz20261001120000_add_archive_abandoned_object_bindings'
+import * as cleanupAnchor from '../../src/db/migrations/zzzz20261007120000_amend_recovery_archive_cleanup_anchor'
 import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
 
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
@@ -174,6 +176,31 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await other.query('ROLLBACK') }
   })
 
+  it('accepts both archive guards or their complete rollback and rejects the intermediate migration', async () => {
+    const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: url }) }) })
+    const rollback = new Error('rollback fixture')
+    try {
+      await expect(db.transaction().execute(async tx => {
+        const query = (statement: string, values?: unknown[]) => tx.executeQuery<Record<string, unknown>>(CompiledQuery.raw(statement, values))
+        const check = async () => {
+          await query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+          try { await assertAuthorizationOperationSchema(query) }
+          finally { await query('SET LOCAL search_path TO public') }
+        }
+        await check()
+        await cleanupAnchor.down(tx)
+        await expect(check()).rejects.toMatchObject({ code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE' })
+        await bindings.down(tx)
+        await check()
+        await bindings.up(tx)
+        await expect(check()).rejects.toMatchObject({ code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE' })
+        await cleanupAnchor.up(tx)
+        await check()
+        throw rollback
+      })).rejects.toBe(rollback)
+    } finally { await db.destroy() }
+  })
+
   it('accepts the migrated handoff guard, the original guard and the preceding schema', async () => {
     const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: url }) }) })
     const rollback = new Error('rollback fixture')
@@ -242,6 +269,12 @@ suite('authorization operation table fence on a migrated synthetic database', ()
   })
 
   for (const { name, ddl } of [
+    { name: 'missing archive binding guard', ddl: 'DROP FUNCTION public.meta_recovery_archive_abandoned_binding_guard() CASCADE' },
+    { name: 'missing archive reservation guard', ddl: 'DROP FUNCTION public.meta_recovery_archives_claim_anchor_reservation_guard() CASCADE' },
+    { name: 'changed archive reservation guard body', ddl: `CREATE OR REPLACE FUNCTION public.meta_recovery_archives_claim_anchor_reservation_guard()
+        RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$ BEGIN RETURN NULL; END $$` },
+    { name: 'changed archive binding guard settings', ddl: 'ALTER FUNCTION public.meta_recovery_archive_abandoned_binding_guard() SECURITY DEFINER' },
+    { name: 'extra archive binding guard overload', ddl: "CREATE FUNCTION public.meta_recovery_archive_abandoned_binding_guard(integer) RETURNS integer LANGUAGE sql AS 'SELECT 0'" },
     { name: 'missing handoff recipient predicate', ddl: 'DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)' },
     { name: 'missing handoff recipient trigger function', ddl: 'DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE' },
     { name: 'changed handoff recipient function body', ddl: `CREATE OR REPLACE FUNCTION public.check_stock_prep_handoff_approval_recipient()

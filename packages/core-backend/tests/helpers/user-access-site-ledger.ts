@@ -44,6 +44,10 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/scripts/dingtalk-corp-backfill.ts': { sites: { rowLock: 1, factWrite: 1, declaration: 1 }, state: 'declares', note: 'declares every user of the reviewed plan exclusive before the identity maintenance lock, the table locks and the user rows' },
   'packages/core-backend/scripts/seed-rbac.ts': { sites: { write: 1, factWrite: 2 }, state: 'ops-script' },
   'packages/core-backend/scripts/verify-recovery-archive-server.mts': { sites: { write: 1 }, state: 'ops-script' },
+  'packages/core-backend/scripts/verify-recovery-local-manual-http.ts': {
+    sites: { write: 1 }, state: 'ops-script',
+    note: 'Seeds the manual actor through the backup driver’s source runtime. The helper takes a query handle and does not establish database ownership itself.',
+  },
   'packages/core-backend/scripts/verify-recovery-local-startup.mts': { sites: { write: 1 }, state: 'ops-script' },
   'packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts': {
     sites: { write: 26 },
