@@ -873,6 +873,12 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     await expectPreviewAndCommitIgnoreCrossOrgRotationRule([], true)
   })
 
+  it('import commit and preview both apply a same-org rotation rule past the prefetch caps', async () => {
+    // Pins rotation loading on the per-row path: without it the past-cap cross-org case cannot tell
+    // "the same-org filter works" from "no rotation was loaded".
+    await expectPreviewAndCommitIgnoreCrossOrgRotationRule(['2021-01-11'], true)
+  })
+
   it('fails closed before a punch can calculate a forced multi-segment shift with the legacy envelope', async () => {
     const orgId = org('runtime-punch-guard')
     const userId = `${orgId}-worker`

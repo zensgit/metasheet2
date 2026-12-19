@@ -30228,7 +30228,7 @@ module.exports = {
 	            scopeToDate
 	          )
 	          // Import preview and the per-row resolver require a same-org rotation rule, so the import
-	          // prefetch does too, and commit and preview agree.
+	          // prefetch does too: the same-org rotation filter now matches preview.
 	          const rotationPrefetch = await loadRotationAssignmentMapForUsersRange(
 	            trx,
 	            orgId,
