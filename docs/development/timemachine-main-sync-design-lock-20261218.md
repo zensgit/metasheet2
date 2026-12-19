@@ -32,3 +32,9 @@
 - 两种助手路径均已在隔离 PostgreSQL 复现 409。仅在归档和写围栏同时开启时走新表初始化分支。通过数据库两次探测确认同一事务，获取规范表锁后建立关联。只有该事务新插入一行、身份与所属库匹配且无恢复写阻断，才允许初始化。新表视图的写入语句同时核对事务、行版本、表、所属库、存活及阻断状态。保存点撤回后的替代表不能继承授权。跟进保持 SERIALIZABLE，已有表继续走原有围栏，默认开关及 OFF 顺序不变。
 
 在 `23f52f4b5` 的 `packages/core-backend/src` 下，`routes/univer-meta.ts:6466,7296,17628`、`multitable/provisioning.ts:603,624` 及 `services/elearning-assignment-results-snapshot.ts:66` 的其他创建入口仍需在启用前分别核实首次插入和 ID 复用语义。这是静态风险，不能从助手用例推断这些入口已通过。详见[验证增补](timemachine-main-sync-validation-20261218.md#2026-12-19)。
+
+## 同日主线追加考勤镜像围栏
+
+第二次同步固定 `0931ae0d19a3656e16c1d795a086b1691b477e55`。保留 #7288 的考勤镜像会话组织判断、无会话拒绝、OFF 快照及独立数据库用例。组织清单只重算写入闭包摘要，引用路径、所有者和例外均保持。原 TM 记录、视图和围栏登记不变。
+
+启用前还须区分普通表和考勤镜像。以 `f2ec64d14` 的 `packages/core-backend/src` 为准，`multitable/recovery-authorization-stability.ts:495–523,545–564` 先重新读取数据库权限，再与请求权限取交集。数据库侧不含会话组织。按 `multitable/permission-service.ts:1954–1957`、`routes/univer-meta.ts:13956–13958` 及 `multitable/recovery-archive-worker-authorization.ts:33–35` 的静态判断，若将来执行考勤组织隔离，镜像恢复会拒绝缺少会话组织的权限，即使发起人是同组织管理员。保留这一拒绝边界。本轮未改变任何运行开关。
