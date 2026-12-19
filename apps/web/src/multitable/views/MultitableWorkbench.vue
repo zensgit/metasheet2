@@ -580,6 +580,7 @@
           :row-action-overrides="grid.rowActionOverrides.value"
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
+          :can-copy-selected-record="gridCopyRoute !== null"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
@@ -614,7 +615,7 @@
           @create-record="onAddRecord"
           @create-manual-row="openManualRowDialog"
           @toggle-manual-row-filter="onToggleManualRowsFilter"
-          @duplicate-record="onDuplicateRecord"
+          @duplicate-record="onCopySelectedRecord"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
           @set-aggregation="onSetAggregation"
@@ -3908,30 +3909,32 @@ const recordDuplicateBlockedReason = computed(() => (
   recordDuplicateBlocked.value ? wb('notice.recordDuplicateBlocked', isZh.value) : null
 ))
 
-// Duplicate / clone record (design 2026-06-16). The drawer's 复制 entry routes here; the grid declares
-// `duplicate-record` but no gesture emits it since the right-click duplicate was removed (customer feedback
-// 2026-10-27: a right-click created a row, and 「记录已复制」 read as a clipboard copy). Gated on
-// canCreateRecord (the server re-enforces it + the field-mask) and on `recordDuplicateBlocked`, then it ASKS
-// first — the copy is a new record in this sheet. On success the new clone is selected (the drawer, already
-// open, follows it) and the toast says a record was ADDED.
+const rowCopyPending = ref(false)
+
+// Ordinary row duplication always confirms and retains the server's field and creation guards.
 async function onDuplicateRecord(recordId?: string | null) {
   const sourceId = recordId ?? selectedRecordId.value
-  if (!sourceId) return
+  if (!sourceId || rowCopyPending.value) return
   if (recordDuplicateBlocked.value) {
     showError(wb('notice.recordDuplicateBlocked', isZh.value))
     return
   }
   if (!ensureCanCreateRecord()) return
   if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
-  const generation = rowsOwnerGeneration.value
-  const newRecordId = await grid.duplicateRecord(sourceId)
-  if (generation !== rowsOwnerGeneration.value) return
-  if (newRecordId) {
-    showSuccess(wb('toast.recordDuplicated', isZh.value))
-    await selectRecord(newRecordId)
-    return
+  rowCopyPending.value = true
+  try {
+    const generation = rowsOwnerGeneration.value
+    const newRecordId = await grid.duplicateRecord(sourceId)
+    if (generation !== rowsOwnerGeneration.value) return
+    if (newRecordId) {
+      showSuccess(wb('toast.recordDuplicated', isZh.value))
+      await selectRecord(newRecordId)
+      return
+    }
+    if (grid.error.value) showError(grid.error.value)
+  } finally {
+    rowCopyPending.value = false
   }
-  if (grid.error.value) showError(grid.error.value)
 }
 
 // ── 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4, §3.7, §8 B3) ─────────────────────────────────
@@ -3949,6 +3952,18 @@ const manualRowsBannerVisible = computed(() => manualRowsBlock.value !== null &&
 const manualRowsCreateAvailable = computed(() => (
   caps.canCreateRecord.value && !capabilitiesStale.value && manualRowsCreateEnabled(manualRowsBlock.value)
 ))
+
+const gridCopyRoute = computed(() => {
+  if (rowCopyPending.value || capabilitiesStale.value || recordViewDenied.value) return null
+  if (manualRowsCreateAvailable.value) return 'manual'
+  return canCreateRecordByHand.value && !recordDuplicateBlocked.value ? 'duplicate' : null
+})
+
+function onCopySelectedRecord(recordId: string) {
+  if (recordId !== selectedRecordId.value) return
+  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId)
+  if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
+}
 // Editing the six fillable cells of a manual row: allowed / disabled, or an archived project / the deployment switch.
 const manualRowsEditGate = computed(() => (
   caps.canEditRecord.value && !capabilitiesStale.value && manualRowsEditEnabled(manualRowsBlock.value)
@@ -4056,15 +4071,14 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
-const manualCopyPending = ref(false)
 async function onManualCopyRecord(recordId?: string | null, expectedParent?: ManualRowDestination): Promise<void> {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (manualCopyPending.value) return
+  if (rowCopyPending.value) return
   const question = manualRowLabel('confirm.copy', isZh.value)
   if (!window.confirm(expectedParent ? `${manualRowDestinationText(expectedParent, isZh.value)}\n${question}` : question)) return
-  manualCopyPending.value = true
+  rowCopyPending.value = true
   try {
     const { record } = await workbench.client.copyAsManualRow(sourceId, {
       sheetId: workbench.activeSheetId.value || undefined,
@@ -4078,7 +4092,7 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
       ? manualRowLabel('parent.selectChild', isZh.value)
       : error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
   } finally {
-    manualCopyPending.value = false
+    rowCopyPending.value = false
   }
 }
 

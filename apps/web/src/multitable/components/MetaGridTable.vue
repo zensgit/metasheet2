@@ -66,7 +66,11 @@
               <td v-if="enableMultiSelect" class="meta-grid__check-col" @click.stop>
                 <input type="checkbox" :checked="selectedIds.has(item.row.id)" :disabled="!rowAllowsAnyBulkAction(item.row.id)" @change="toggleSelectRow(item.row.id)" />
               </td>
-              <td class="meta-grid__row-num" :style="{ left: `${rowNumLeft}px` }">
+              <td
+                class="meta-grid__row-num"
+                :style="{ left: `${rowNumLeft}px` }"
+                @contextmenu="onRowCopyContext($event, item.row.id)"
+              >
                 <span>{{ startIndex + item.navIndex + 1 }}</span>
                 <span
                   v-if="isManualSupplementRow(item.row.id)"
@@ -235,7 +239,11 @@
               <td v-if="enableMultiSelect" class="meta-grid__check-col" :style="isFrozenRow(ri) ? { position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : undefined" @click.stop>
                 <input type="checkbox" :checked="selectedIds.has(row.id)" :disabled="!rowAllowsAnyBulkAction(row.id)" @change="toggleSelectRow(row.id)" />
               </td>
-              <td class="meta-grid__row-num" :style="isFrozenRow(ri) ? { left: `${rowNumLeft}px`, position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : { left: `${rowNumLeft}px` }">
+              <td
+                class="meta-grid__row-num"
+                :style="isFrozenRow(ri) ? { left: `${rowNumLeft}px`, position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : { left: `${rowNumLeft}px` }"
+                @contextmenu="onRowCopyContext($event, row.id)"
+              >
                 <button class="meta-grid__expand-btn" :class="{ 'meta-grid__expand-btn--open': expandedRowIds.has(row.id) }" :aria-label="expandedRowIds.has(row.id) ? l('grid.collapseRow') : l('grid.expandRow')" @click.stop="toggleRowExpand(row.id)">&#x25B6;</button>
                 <button
                   v-if="!analysisOnly"
@@ -545,11 +553,20 @@
         </div>
       </div>
     </div>
+    <ContextMenu
+      :model-value="rowCopyMenu !== null"
+      :x="rowCopyMenu?.x ?? 0"
+      :y="rowCopyMenu?.y ?? 0"
+      :items="rowCopyItems"
+      @update:model-value="closeRowCopyMenu"
+      @select="copySelectedRow"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { copyText, pasteEventText } from '../../utils/clipboard'
+import ContextMenu from '../../components/ContextMenu.vue'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type {
   MetaAttachment,
@@ -658,6 +675,7 @@ const props = defineProps<{
    *  「新增人工补充行」, emitting `create-manual-row` — never `create-record`. The workbench passes it only in state
    *  `allowed` of a registered project sheet, where `canCreate` is off; absent / false ⇒ unchanged. */
   manualRowCreate?: boolean
+  canCopySelectedRecord?: boolean
   manualRowFilterAvailable?: boolean
   effectiveDemandDates?: GridDemandDates | null
   manualRowsOnly?: boolean
@@ -760,9 +778,6 @@ const emit = defineEmits<{
   (e: 'bulk-delete', recordIds: string[]): void
   (e: 'bulk-edit', payload: { mode: 'set' | 'clear'; recordIds: string[] }): void
   (e: 'bulk-restore', recordIds: string[]): void
-  // Duplicate / clone record (design 2026-06-16). Customer feedback 2026-10-27: NO gesture emits this any
-  // more — a right-click used to emit it instantly, creating a row that people read as "copied to the
-  // clipboard". Kept declared (the workbench still listens) for an explicit, labelled row-menu entry.
   (e: 'duplicate-record', recordId: string): void
   (e: 'reorder-field', fromFieldId: string, toFieldId: string): void
   (e: 'create-record'): void
@@ -1162,6 +1177,7 @@ function maybeLoadMore() {
 }
 
 function onTableScroll() {
+  closeRowCopyMenu()
   if (!tableWrap.value) return
   scrollTop.value = tableWrap.value.scrollTop
   maybeLoadMore()
@@ -1552,12 +1568,40 @@ function resolveRowActions(recordId: string): MetaRowActions {
   }
 }
 
-// Right-click on a row (customer feedback 2026-10-27): the grid binds NO contextmenu handler, so the
-// browser's own menu shows and nothing is created. It used to emit `duplicate-record` instantly (design
-// 2026-06-16), which POSTed a new record on every right-click — including on sheets whose rows a plugin
-// maintains, where the copy cloned the row's idempotency key and held the next pull. Duplicating is the
-// record drawer's explicit「复制」action now, behind a confirm. Tripwire:
-// tests/multitable-grid-duplicate-context.spec.ts.
+// Only the row header of the selected record offers this menu. Opening the menu never
+// emits a write action. Its item delegates to the workbench's normal confirmation and guards.
+const rowCopyMenu = ref<{ recordId: string; x: number; y: number } | null>(null)
+const rowCopyItems = computed(() => [{ label: manualRowLabel('entry.copy', isZh.value) }])
+const copyableRecordId = computed(() => {
+  const recordId = props.selectedRecordId
+  return props.canCopySelectedRecord && !props.analysisOnly && !props.loading && !editCell.value
+    && recordId && displayRows.value.some(row => row.id === recordId) ? recordId : null
+})
+
+function closeRowCopyMenu() {
+  rowCopyMenu.value = null
+}
+
+watch(copyableRecordId, closeRowCopyMenu, { flush: 'sync' })
+
+function onRowCopyContext(event: MouseEvent, recordId: string) {
+  if (recordId !== copyableRecordId.value) {
+    closeRowCopyMenu()
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  rowCopyMenu.value = { recordId, x: event.clientX, y: event.clientY }
+}
+
+function copySelectedRow() {
+  const recordId = rowCopyMenu.value?.recordId
+  closeRowCopyMenu()
+  if (!recordId || recordId !== copyableRecordId.value) return
+  gridRoot.value?.focus({ preventScroll: true })
+  emit('duplicate-record', recordId)
+}
+
 // Record-locking (design #2278 follow-up): index rows so the lock indicator + lock/unlock action +
 // read-only-while-locked visual can resolve a row's lock state by id without scanning.
 const recordById = computed(() => {
@@ -2242,6 +2286,15 @@ function onKeydown(e: KeyboardEvent) {
   // ONE gate (rather than three copies that could drift) means removing it reds every one of those
   // paths at once — see isValidGridKeydownTarget's doc comment above for the allowlist itself.
   if (!isValidGridKeydownTarget(e)) return
+  if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && copyableRecordId.value) {
+    const header = gridRoot.value?.querySelector('.meta-grid__row--selected > .meta-grid__row-num')
+    if (header) {
+      const { left, bottom } = header.getBoundingClientRect()
+      e.preventDefault()
+      rowCopyMenu.value = { recordId: copyableRecordId.value, x: left, y: bottom }
+      return
+    }
+  }
   if (range.keydown(e, { row: focusRow.value, col: focusCol.value })) return
   const mod = e.metaKey || e.ctrlKey
   if (mod && e.key === 'c' && !editCell.value) { e.preventDefault(); copyFocusedCell(); return }

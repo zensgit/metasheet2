@@ -1,17 +1,7 @@
-/**
- * Grid right-click on a row (customer feedback 2026-10-27, 「在某行 右击 就出现 记录已复制」).
- *
- * Until 2026-10-27 a right-click on a row emitted `duplicate-record` instantly (design 2026-06-16): the
- * workbench POSTed `/records/:id/duplicate`, a NEW record was created on every right-click, and the toast
- * 「记录已复制」 read as "copied to the clipboard". On a sheet whose rows a plugin maintains, the copy cloned the
- * row's idempotency key and held the next pull. The grid now binds NO contextmenu handler: the browser's own
- * menu shows, nothing is emitted, nothing is requested. Duplicating is the record drawer's explicit 复制 action,
- * behind a confirm (multitable-workbench-drawer-button-wiring.spec.ts).
- *
- * TRIPWIRE: re-binding the old instant duplicate on either row renderer (flat or grouped) reds this file.
- */
+// A right-click never creates a row. The selected row header's explicit
+// menu action is separate from the initial gesture.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, ref, type App } from 'vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
@@ -35,7 +25,7 @@ const ROWS: MetaRecord[] = [
   { id: 'r2', version: 1, data: { title: 'Beta', kind: 'B' } },
 ]
 
-function mountGrid(props: Record<string, unknown>) {
+function mountGrid(props: Record<string, unknown> | (() => Record<string, unknown>)) {
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp({
@@ -51,7 +41,7 @@ function mountGrid(props: Record<string, unknown>) {
         canEdit: true,
         searchText: '',
         rowDensity: 'normal',
-        ...props,
+        ...(typeof props === 'function' ? props() : props),
       })
     },
   })
@@ -114,6 +104,85 @@ describe('MetaGridTable right-click creates nothing (customer feedback 2026-10-2
     await nextTick()
 
     expect(rightClick(dataRows(root)[0])).toBe(false)
+    expect(onDuplicateRecord).not.toHaveBeenCalled()
+  })
+})
+
+function rowHeader(row: HTMLElement) {
+  return row.querySelector<HTMLElement>('.meta-grid__row-num')!
+}
+
+function copyItem() {
+  return document.querySelector<HTMLButtonElement>('.context-menu [role="menuitem"]')
+}
+
+describe('copy selected record from the row header', () => {
+  it.each(['flat', 'grouped'])('offers one explicit action on the selected %s row', async variant => {
+    useLocale().setLocale('zh-CN')
+    const onDuplicateRecord = vi.fn()
+    const onSelectionChange = vi.fn()
+    const selectedRecordId = ref<string | null>(null)
+    const root = mountGrid(() => ({
+      selectedRecordId: selectedRecordId.value, canCopySelectedRecord: true, canCreate: true, enableMultiSelect: false,
+      onSelectRecord: (recordId: string) => { selectedRecordId.value = recordId },
+      onSelectionChange, onDuplicateRecord, ...(variant === 'grouped' ? { groupField: KIND_FIELD } : {}),
+    }))
+    const [first, selected] = dataRows(root)
+    const rowSelection = variant === 'grouped' ? rowHeader(selected) : selected.querySelector<HTMLElement>('td:last-child')!
+    rowSelection.click()
+    await nextTick()
+    expect(selectedRecordId.value).toBe('r2')
+    expect(rightClick(rowHeader(first))).toBe(false)
+    expect(rightClick(selected.querySelector<HTMLElement>('td:last-child')!)).toBe(false)
+    expect(rightClick(rowHeader(selected))).toBe(true)
+    await nextTick()
+    expect(copyItem()?.textContent?.trim()).toBe('复制为新行')
+    expect(onDuplicateRecord).not.toHaveBeenCalled()
+    expect(onSelectionChange).not.toHaveBeenCalled()
+    copyItem()?.click()
+    await nextTick()
+    expect(onDuplicateRecord).toHaveBeenCalledTimes(1)
+    expect(onDuplicateRecord).toHaveBeenCalledWith('r2')
+    expect(copyItem()).toBeNull()
+  })
+
+  it('leaves the native menu when there is no selection or the view disallows a copy', async () => {
+    const selectedRecordId = ref<string | null>(null)
+    const canCopySelectedRecord = ref(true)
+    const onDuplicateRecord = vi.fn()
+    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: canCopySelectedRecord.value, onDuplicateRecord }))
+    const header = rowHeader(dataRows(root)[0])
+    expect(rightClick(header)).toBe(false)
+    selectedRecordId.value = 'r1'
+    canCopySelectedRecord.value = false
+    await nextTick()
+    expect(rightClick(header)).toBe(false)
+    expect(copyItem()).toBeNull()
+    expect(onDuplicateRecord).not.toHaveBeenCalled()
+  })
+
+  it('supports keyboard opening and cancels on Escape or when the selected record changes', async () => {
+    const selectedRecordId = ref('r1')
+    const onDuplicateRecord = vi.fn()
+    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: true, onDuplicateRecord }))
+    const grid = root.querySelector<HTMLElement>('.meta-grid')!
+    grid.focus()
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(copyItem())
+    copyItem()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(copyItem()).toBeNull()
+    expect(document.activeElement).toBe(grid)
+
+    expect(rightClick(rowHeader(dataRows(root)[0]))).toBe(true)
+    await nextTick()
+    expect(copyItem()).not.toBeNull()
+    selectedRecordId.value = 'r2'
+    await nextTick()
+    await nextTick()
+    expect(copyItem()).toBeNull()
     expect(onDuplicateRecord).not.toHaveBeenCalled()
   })
 })

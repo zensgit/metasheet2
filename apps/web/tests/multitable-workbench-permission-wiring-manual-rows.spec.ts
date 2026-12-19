@@ -517,6 +517,31 @@ describe('W-07 N5: the actor\'s field permissions narrow the block\'s lists', ()
 })
 
 describe('W-08 复制为新行', () => {
+  it('uses the manual copy route for the selected workbench grid row', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(true)
+    type CopyResponse = { record: { id: string; version: number; data: Record<string, unknown> } }
+    let resolveCopy!: (response: CopyResponse) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise<CopyResponse>(resolve => { resolveCopy = resolve }))
+    const copy = captured.MetaGridTable!.onDuplicateRecord as (id: string) => Promise<void>
+    await copy('some-other-row')
+    expect(confirmSpy).not.toHaveBeenCalled()
+    const first = copy('rec_wb_plm')
+    await flushUi()
+    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(false)
+    await copy('rec_wb_plm')
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
+    resolveCopy({ record: { id: 'rec_wb_copy', version: 1, data: {} } })
+    await first
+    await flushUi()
+    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(true)
+  })
+
   it('asks, calls POST /records/:recordId/manual-copy for the selected row, and opens the new row', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())
