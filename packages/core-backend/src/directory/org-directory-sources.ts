@@ -14,9 +14,9 @@
  *  - a refusal of a command is decided after reading the source again: when the row changed under the command, the
  *    answer is `DIRECTORY_SOURCE_CHANGED`, not the constraint the losing statement happened to meet.
  *
- * Provider and enterprise key are compared case-folded wherever this module itself decides (the local source, the
- * enterprise held elsewhere, the next free slot). Where it follows a foreign key (the connections of a source, the runs
- * of a connection) it compares exactly what the key compares.
+ * Provider and enterprise key are compared case-folded everywhere: the local source, the enterprise held elsewhere,
+ * the next free slot, the connections of a source and the run that pins it (since the A1a case-fold repair a source row
+ * and a run pin store the folded spelling, and a connection hangs under its source by lower(provider), lower(corp_id)).
  *
  * Lock order of a command transaction (B.0, C.0): the switch rows (switch command only, in rule order), then the
  * connections of the source, then their runs, then the source row. Starting a sync takes the connection (`FOR SHARE`)
@@ -219,7 +219,7 @@ function checkRevision(source: DirectorySourceState, expectedRevision: number): 
 async function runningRunOf(reader: Queryable, source: DirectorySourceState): Promise<{ runId: string; startedAt: string } | null> {
   const result = await reader.query(
     `SELECT id, started_at FROM directory_sync_runs
-      WHERE source_org_id = $1 AND source_provider = $2 AND source_tenant_key = $3 AND status = 'running'
+      WHERE source_org_id = $1 AND lower(source_provider) = lower($2) AND lower(source_tenant_key) = lower($3) AND status = 'running'
       ORDER BY started_at LIMIT 1`,
     [source.orgId, source.provider, source.tenantKey],
   )
@@ -432,9 +432,11 @@ export async function discardDirectorySource(input: DirectorySourceCommandInput)
       checkRevision(peek, input.expectedRevision)
       if (peek.firstSyncedAt !== null) throw refuse(HAS_HISTORY)
 
-      // Lock order: connections (the foreign key's exact triple), their runs, then the source row.
+      // Lock order: connections, their runs, then the source row. A connection hangs under its source by the case-folded
+      // provider and enterprise (the A1a case-fold repair keys the foreign key on lower() columns), so match folded.
       const connections = await client.query(
-        `SELECT id FROM directory_integrations WHERE org_id = $1 AND provider = $2 AND corp_id = $3 ORDER BY id FOR UPDATE`,
+        `SELECT id FROM directory_integrations
+          WHERE org_id = $1 AND lower(provider) = lower($2) AND lower(corp_id) = lower($3) ORDER BY id FOR UPDATE`,
         [peek.orgId, peek.provider, peek.tenantKey],
       )
       const ids = connections.rows.map((row) => String(row.id))
