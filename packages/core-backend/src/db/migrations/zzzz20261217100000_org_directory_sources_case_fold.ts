@@ -23,8 +23,7 @@ import { sql, type Kysely } from 'kysely'
  * - hands claim 0 to the earliest remaining claimer when the holder's row is deleted (`ods_claim_handover`), and the
  *   switch guard refuses any row whose claim is not 0 — the only claim enforcing mode admits.
  *
- * Fence (B.0): `public.mo_di_triple_change`, `public.mo_dsr_pin_source` (its trigger also fires on UPDATE OF status) and
- * `public.mo_dsr_source_fixed` (a run's connection is fixed too) change (attack round 5), two generated columns are added and
+ * Fence (B.0): `public.mo_di_triple_change` and `public.mo_dsr_pin_source` change, two generated columns are added and
  * the two connection foreign keys move to them; src/admin/authorization-operation-fence.ts pins this shape next to the
  * MO-A1a one. Every new function lives in schema `mo`.
  */
@@ -127,8 +126,7 @@ RETURNS void LANGUAGE sql AS $$
 BEGIN
   NEW.provider := lower(NEW.provider);
   NEW.tenant_key := lower(NEW.tenant_key);
-  -- Any whitespace, not only spaces (btrim): a tab or a newline is no enterprise key either (attack round 5).
-  IF NEW.tenant_key ~ '^[[:space:]]*$' THEN
+  IF btrim(NEW.tenant_key) = '' THEN
     IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
       RAISE EXCEPTION 'a directory source needs an enterprise key'
         USING ERRCODE = '23514', CONSTRAINT = 'ods_empty_key';
@@ -166,10 +164,6 @@ BEGIN
   END IF;
   LOOP
     v_try := v_try + 1;
-    -- Hold the enterprise's other claims while numbering (attack round 5): a reclaim of the holder in flight is waited
-    -- for, so this claim is not numbered behind a holder that is about to go (its hand-over would not see this row),
-    -- and a reclaim that comes after waits for this insert and then hands claim 0 to it.
-    PERFORM 1 FROM public.org_directory_sources WHERE provider = v_provider AND tenant_key = v_tenant FOR SHARE;
     SELECT COALESCE(MAX(slot) + 1, 0) INTO v_slot FROM public.org_directory_sources
      WHERE org_id = p_org AND provider = v_provider;
     SELECT COALESCE(MAX(tenant_claim) + 1, 0) INTO v_claim FROM public.org_directory_sources
@@ -238,7 +232,7 @@ BEGIN
     RAISE EXCEPTION 'an enterprise is bound in more than one organization'
       USING ERRCODE = '23514', CONSTRAINT = 'oir_sources_tenant_conflict';
   END IF;
-  IF EXISTS (SELECT 1 FROM public.org_directory_sources WHERE tenant_key ~ '^[[:space:]]*$') THEN
+  IF EXISTS (SELECT 1 FROM public.org_directory_sources WHERE btrim(tenant_key) = '') THEN
     RAISE EXCEPTION 'a directory source has an empty enterprise key'
       USING ERRCODE = '23514', CONSTRAINT = 'oir_sources_empty_key';
   END IF;
@@ -311,45 +305,24 @@ BEGIN
   RETURN NULL;
 END $$`,
 
-  // Fenced (B.0), attack round 5 (FIX-A1A-5): a run's connection is as fixed as its pin. MO-A1a fixed only the pinned
-  // triple, so `UPDATE directory_sync_runs SET integration_id = …` could move a running run to another organization's
-  // connection (its pin still saying the first one) or to a connection of the enterprise that may not sync.
-  `CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF NEW.integration_id IS DISTINCT FROM OLD.integration_id
-     OR NEW.source_org_id IS DISTINCT FROM OLD.source_org_id OR NEW.source_provider IS DISTINCT FROM OLD.source_provider
-     OR NEW.source_tenant_key IS DISTINCT FROM OLD.source_tenant_key THEN
-    RAISE EXCEPTION 'the source of a sync run is fixed' USING ERRCODE = '23514', CONSTRAINT = 'dsr_source_fixed';
-  END IF;
-  RETURN NEW;
-END $$`,
-
   // Fenced (B.0): the pin is the folded source key, and every connection spelling that enterprise is "another
-  // connection of the enterprise". Attack round 5: a run that becomes running by UPDATE is claimed then as well (the
-  // trigger now also fires on UPDATE OF status; the pin itself stays fixed, dsr_source_fixed), and another connection
-  // that is the enterprise's sync connection (sync_enabled) holds the run like one that owns accounts or is running.
+  // connection of the enterprise".
   `CREATE OR REPLACE FUNCTION public.mo_dsr_pin_source() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE v record;
 BEGIN
-  IF TG_OP = 'UPDATE' AND (NEW.status IS DISTINCT FROM 'running' OR OLD.status IS NOT DISTINCT FROM 'running') THEN
-    RETURN NEW;
-  END IF;
   SELECT i.org_id, lower(i.provider) AS provider, lower(i.corp_id) AS corp_id INTO v
     FROM public.directory_integrations i WHERE i.id = NEW.integration_id FOR SHARE;
   IF NOT FOUND THEN RETURN NEW; END IF;
-  IF TG_OP = 'INSERT' THEN
-    NEW.source_org_id := v.org_id;
-    NEW.source_provider := v.provider;
-    NEW.source_tenant_key := v.corp_id;
-  END IF;
+  NEW.source_org_id := v.org_id;
+  NEW.source_provider := v.provider;
+  NEW.source_tenant_key := v.corp_id;
   IF NEW.status IS DISTINCT FROM 'running' THEN RETURN NEW; END IF;
   UPDATE public.org_directory_sources SET claim_seq = claim_seq + 1
    WHERE org_id = v.org_id AND provider = v.provider AND tenant_key = v.corp_id;
   IF EXISTS (SELECT 1 FROM public.directory_integrations j
               WHERE j.org_id = v.org_id AND lower(j.provider) = v.provider AND lower(j.corp_id) = v.corp_id
                 AND j.id <> NEW.integration_id
-                AND (j.sync_enabled
-                     OR EXISTS (SELECT 1 FROM public.directory_accounts a WHERE a.integration_id = j.id)
+                AND (EXISTS (SELECT 1 FROM public.directory_accounts a WHERE a.integration_id = j.id)
                      OR EXISTS (SELECT 1 FROM public.directory_sync_runs r
                                  WHERE r.integration_id = j.id AND r.status = 'running'))) THEN
     IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
@@ -360,9 +333,6 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$`,
-  `DROP TRIGGER dsr_pin_source ON directory_sync_runs`,
-  `CREATE TRIGGER dsr_pin_source BEFORE INSERT OR UPDATE OF status ON directory_sync_runs
-    FOR EACH ROW EXECUTE FUNCTION public.mo_dsr_pin_source()`,
 ]
 
 const UP: readonly string[] = [FOLD_LOCK, ...CONVERGE, ...FUNCTIONS]
@@ -389,7 +359,7 @@ BEGIN
   END IF;
 END $$`
 
-// MO-A1a's own text of the nine functions `up` replaces, as CREATE OR REPLACE: `down` restores them byte for byte (the
+// MO-A1a's own text of the eight functions `up` replaces, as CREATE OR REPLACE: `down` restores them byte for byte (the
 // fence then sees the merged shape again). Written out, not derived, so the migration judges can read every body;
 // tests/unit/org-directory-sources-case-fold.test.ts holds them equal to MO_A1A_UP_STATEMENTS.
 export const MO_A1A_RESTORED_FUNCTIONS: readonly string[] = [
@@ -568,14 +538,6 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$`,
-  `CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF NEW.source_org_id IS DISTINCT FROM OLD.source_org_id OR NEW.source_provider IS DISTINCT FROM OLD.source_provider
-     OR NEW.source_tenant_key IS DISTINCT FROM OLD.source_tenant_key THEN
-    RAISE EXCEPTION 'the source of a sync run is fixed' USING ERRCODE = '23514', CONSTRAINT = 'dsr_source_fixed';
-  END IF;
-  RETURN NEW;
-END $$`,
 ]
 
 const DOWN: readonly string[] = [
@@ -592,9 +554,6 @@ const DOWN: readonly string[] = [
     ADD CONSTRAINT di_source_live_fk FOREIGN KEY (org_id, provider, corp_id, source_live)
       REFERENCES org_directory_sources (org_id, provider, tenant_key, accepts_live) ON UPDATE NO ACTION ON DELETE NO ACTION`,
   ...MO_A1A_RESTORED_FUNCTIONS,
-  `DROP TRIGGER dsr_pin_source ON directory_sync_runs`,
-  `CREATE TRIGGER dsr_pin_source BEFORE INSERT ON directory_sync_runs
-    FOR EACH ROW EXECUTE FUNCTION public.mo_dsr_pin_source()`,
 ]
 
 /** The `up` statements in order (tests replay them). */
