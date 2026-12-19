@@ -138,7 +138,15 @@ test.describe('task member', () => {
     await page.reload()
     await expect(status).toHaveText(TASKS_ZH.statusOpen)
     await expect(page.getByTestId('tasks-detail-title')).toHaveText(task.title)
+    const activity = page.getByTestId('tasks-detail-activity-toggle')
+    await expect(activity).toHaveAttribute('aria-expanded', 'false')
+    await activity.press('Enter')
+    await expect(page.getByTestId('tasks-detail-activity-event-type')).toHaveText([
+      '重开了自己的部分', '完成了任务', '创建了任务',
+    ])
     await capture(page, info, 'reopened')
+    await activity.click()
+    await expect(page.getByTestId('tasks-detail-activity-panel')).toHaveCount(0)
   })
 
   test('a second member sees a shared list item and its removal', async ({ browser, page, baseURL }, info) => {
