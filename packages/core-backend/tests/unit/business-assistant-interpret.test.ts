@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +11,14 @@ import { usePinnedServer } from '../utils/pinned-server'
 
 vi.mock('../../src/services/ai-bulk-shared', () => ({ runShortcutCore: vi.fn() }))
 vi.mock('../../src/integration/db/connection-pool', () => ({
-  poolManager: { get: () => ({ getInternalPool: () => null, query: async () => ({ rows: [{ business_assistant_disabled: false }] }) }) },
+  poolManager: { get: () => ({ getInternalPool: () => null, query: async (sql: string, params?: string[]) => ({
+    rows: sql.includes('system_configs')
+        ? (params?.[0]?.startsWith('qian_model_policy:') ? [{
+          value: JSON.stringify({ tester: createHash('sha256').update(JSON.stringify(['org', 'member'])).digest('hex') }),
+          is_encrypted: false,
+        }] : [])
+        : [{ business_assistant_disabled: false }],
+  }) }) },
 }))
 const canReadSheet = vi.hoisted(() => vi.fn(() => true))
 vi.mock('../../src/multitable/permission-service', () => ({
@@ -37,7 +45,7 @@ describe('business assistant interpretation only suggests an allowlisted operati
     // Pin the listener, but keep a fresh policy and rate-limit window per case.
     const app = express()
     app.use(express.json())
-    app.use((req, _res, next) => { Object.assign(req, { user: { id: 'member', perms: ['multitable:read'] } }); next() })
+    app.use((req, _res, next) => { Object.assign(req, { authenticatedTenantId: 'org', user: { id: 'member', perms: ['multitable:read'] } }); next() })
     const routes = createBusinessAssistantRoutes()
     app.use('/api/multitable', (req, _res, next) => {
       received(req.method, req.originalUrl, req.get('authorization') === 'Bearer synthetic-probe', req.method === 'POST' ? req.body : undefined)
@@ -246,7 +254,7 @@ describe('business assistant interpretation only suggests an allowlisted operati
       expect(instructions).not.toMatch(/check-\d{3}|"(?:id|category|expectedIntent|language|style|request)"\s*:/)
       for (const [i, [, context, prompt]] of core.mock.calls.entries()) {
         expect(context).toEqual({
-          pool: expect.anything(), userId: 'member', sheetId: 's1', action: 'suggest', fieldId: null, recordId: null,
+          pool: expect.anything(), userId: 'member', tenantId: 'org', sheetId: 's1', action: 'suggest', fieldId: null, recordId: null,
         })
         expect(prompt).toBe(instructions + separator + JSON.stringify(validation[i].question))
         expect(prompt).toBe(stockPreparationIntentPrompt(validation[i].question))
