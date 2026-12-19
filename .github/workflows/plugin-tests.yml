@@ -3244,6 +3244,7 @@ jobs:
             tests/integration/attendance-report-session-org.db.test.ts \
             tests/integration/attendance-admin-config-session-org.db.test.ts \
             tests/integration/attendance-cancel-round-decision-session-org.db.test.ts \
+            tests/integration/attendance-mirror-fence-session-org.db.test.ts \
             tests/integration/scratch-database-drain.db.test.ts \
             --reporter=dot
           # Global calendar policy validates every organization's live sources. Its

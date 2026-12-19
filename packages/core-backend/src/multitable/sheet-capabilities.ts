@@ -11,6 +11,7 @@ import {
   restrictApprovalProjectionCapabilitiesPerRow,
   approvalProjectionParticipantPredicateSql,
 } from './approval-projection-constants'
+import { isAttendanceMirrorFencedWithoutSession, restrictAttendanceMirrorCapabilities } from './attendance-mirror-access'
 import { loadElearningProjectionSheetOrgMap } from './elearning-projection-access'
 import {
   deriveElearningProjectionSheetId,
@@ -372,6 +373,18 @@ export async function resolveSheetCapabilitiesForUser(
   const gridExportClosed = stamps.gridExportClosedSheetIds.has(sheetId)
   if (gridExportClosed) {
     capabilities = restrictGridExportCapabilities(capabilities, true)
+  }
+  // AOI-13 mirror fence, the form for a resolver WITHOUT a session (multitable/attendance-mirror-access.ts). The
+  // fence compares the session organization with the mirror's organization, and this resolver has no session: its
+  // callers (collab and comment rooms, mention pushes, Yjs, outbound-destination management, the rule-save gates)
+  // hold a user id only. So, while the enforcement switch is on, a sheet the registry attributes to the mirror
+  // plugin answers "no authority" here for EVERYONE — the owning organization's own members and platform
+  // administrators included. The optional tenant argument above is deliberately NOT consulted: honouring it would
+  // turn a caller-supplied string into the session. The answer also carries no admin flag and no permission code,
+  // so a caller that short-circuits on either still refuses. Last in the function; switch off, or a client-id
+  // sheet: no statement.
+  if (await isAttendanceMirrorFencedWithoutSession(query, sheetId)) {
+    return { capabilities: restrictAttendanceMirrorCapabilities(capabilities), isAdminRole: false, permissions: [] }
   }
   return {
     capabilities,
