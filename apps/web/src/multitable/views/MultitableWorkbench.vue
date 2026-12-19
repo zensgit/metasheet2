@@ -581,6 +581,7 @@
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
           :can-copy-selected-record="gridCopyRoute !== null"
+          :can-prefill-manual-row="manualRowPrefillAvailable"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
@@ -617,6 +618,7 @@
           @toggle-manual-row-filter="onToggleManualRowsFilter"
           @duplicate-record="onDuplicateRecord"
           @copy-selected-record="onCopySelectedRecord"
+          @prefill-manual-row="onPrefillManualRow"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
           @set-aggregation="onSetAggregation"
@@ -758,6 +760,8 @@
       :submitting="manualRowDialog.submitting"
       :error="manualRowDialog.error"
       :field-errors="manualRowDialog.fieldErrors"
+      :prefill-status="manualRowDialog.preview?.status"
+      :prefill-values="manualRowDialog.preview?.values"
       :parent-field-ids="manualRowParentFieldIds"
       :destination="manualRowDialog.parent?.destination"
       :allow-unnumbered-parents="manualRowsBlock?.allowUnnumberedParents"
@@ -1101,6 +1105,7 @@ import type { SortRule, FilterConjunction, ManualCellWrite } from '../composable
 import { manualRowDestinationText, manualRowLabel } from '../utils/manual-row-labels'
 import { confirmManualRowParentDependents } from '../utils/manual-row-parent-dependents'
 import {
+  isBlankManualRowValue,
   isManualRowSelfParent,
   isManualSupplementMarked,
   manualRowCodeChangeNeedsDependentsCheck,
@@ -4014,15 +4019,28 @@ const manualRowDialogPlan = computed(() => resolveManualRowDialogPlan(
   effectiveFieldPermissions.value,
   new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]),
 ))
+type ManualRowPreview = {
+  isCurrent: () => boolean
+  status: 'loading' | 'ready' | 'empty' | 'failed'
+  values?: Record<string, unknown>
+}
 const manualRowDialog = ref<{
   visible: boolean
   submitting: boolean
   error: string | null
   fieldErrors: Record<string, string>
   parent?: { sheetId: string; recordId: string; destination: ManualRowDestination }
+  preview?: ManualRowPreview
 }>({
   visible: false, submitting: false, error: null, fieldErrors: {},
 })
+const manualRowPrefillAvailable = computed(() => gridCopyRoute.value === 'manual'
+  && !manualRowDialog.value.visible && manualRowDialogPlan.value.fields.length > 0
+  && manualRowDialogPlan.value.blockedRequiredCount === 0)
+
+watch(() => manualRowDialog.value.preview?.isCurrent(), (current) => {
+  if (current === false) resetManualRowDialog()
+}, { flush: 'sync' })
 
 function manualRowsUnavailableToast(): void {
   const block = manualRowsBlock.value
@@ -4034,15 +4052,48 @@ function openManualRowDialog(): void {
   manualRowDialog.value = { visible: true, submitting: false, error: null, fieldErrors: {} }
 }
 
+function resetManualRowDialog(): void {
+  manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
+}
+
 function closeManualRowDialog(): void {
   if (manualRowDialog.value.submitting) return
-  manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
+  resetManualRowDialog()
+}
+
+async function onPrefillManualRow(recordId: string): Promise<void> {
+  if (recordId !== selectedRecordId.value || !manualRowPrefillAvailable.value) return
+  const operation = beginRowViewOperation(recordId)
+  if (!operation?.sheetId) return
+  const isCurrent = () => operation.isCurrent() && manualRowsCreateAvailable.value && !recordViewDenied.value
+  const isActive = () => manualRowDialog.value.preview?.isCurrent === isCurrent && isCurrent()
+  manualRowDialog.value = {
+    visible: true, submitting: false, error: null, fieldErrors: {},
+    preview: { status: 'loading', isCurrent },
+  }
+  try {
+    const { data } = await workbench.client.getManualRowCopyPreview(operation.sheetId, recordId)
+    if (!isActive()) return
+    const allowed = new Set(manualRowsBlock.value?.editableFieldIds)
+    const values: Record<string, unknown> = {}
+    for (const { field } of manualRowDialogPlan.value.fields) {
+      if (!allowed.has(field.id) || !Object.hasOwn(data, field.id)) continue
+      const value = data[field.id]
+      if (!isBlankManualRowValue(value)) values[field.id] = value
+    }
+    manualRowDialog.value.preview = { isCurrent, values, status: Object.keys(values).length ? 'ready' : 'empty' }
+  } catch {
+    if (isActive()) manualRowDialog.value.preview = { isCurrent, status: 'failed' }
+  }
 }
 
 async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<void> {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (manualRowDialog.value.submitting) return
+  if (!manualRowDialog.value.visible || manualRowDialog.value.submitting) return
+  const preview = manualRowDialog.value.preview
+  if (preview && (preview.status === 'loading' || !preview.isCurrent())) return
+  const isActive = () => !preview || (manualRowDialog.value.preview?.isCurrent === preview.isCurrent && preview.isCurrent())
   const parent = manualRowDialog.value.parent
   if (parent) {
     const current = selectedManualDestination(manualRowComponentFieldIds.value)
@@ -4055,12 +4106,14 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
   try {
     const { record } = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
-    manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
+    if (!isActive()) return
+    resetManualRowDialog()
     showSuccess(manualRowLabel('toast.created', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
     // ADR §8 B3.3: open the new row (resolveDeepLink fetches it when it is not on the loaded page).
-    if (record?.id) await resolveDeepLink(record.id)
+    if (record?.id) await resolveDeepLink(record.id, preview ? { isCurrentOpen: preview.isCurrent } : undefined)
   } catch (error: any) {
+    if (!isActive()) return
     manualRowDialog.value = {
       ...manualRowDialog.value,
       submitting: false,
