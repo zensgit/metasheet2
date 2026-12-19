@@ -112,3 +112,13 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 后端 `type-check` 通过；字段围栏和视图写入清单两份守卫 92/92，通过后视图写入登记为 17 个位置、18 次写入、44 个调用方。独立审阅复核了数据库连接与事务生命周期、视图语句身份校验及两项新增反例。此处证据只覆盖普通建表入口；其余新表入口、远端新 SHA 的 CI、原生恢复和 staging 仍须分别验证。开关未启用，验收维持 HOLD。
 
 主线再次前进到 `1ba6292c4ad4f961f41915f0357f9e79b5266a05` 后，#6314 的唯一文本冲突是组织引用登记表。保留主线新增的 `approval_records.metadata` 的 `$.targetId`，按合并后的写入闭包复核并重算 9 条摘要；登记检查全部匹配，组织引用守卫 18/18。合并后的合成 PG 14 定向回归仍为 21/21、零跳过，字段与视图守卫 92/92，Plugin CI 并行接线契约 32/32，`pnpm validate:all` 与 `pnpm openapi:guard` 通过。接线契约在 Windows 文件复制到 Linux 镜像后先因 CRLF 换行出现 13 项测试夹具失败；将镜像还原为源文件内容并规范为 LF 后重跑全部通过。远端新提交的 CI 结果须按各层新 SHA 单独收集。
+
+### TM-01 复制数据表
+
+在 #6314 的 `a2b1982f0` 源码上，以现有真实 HTTP 路由和全新合成 PostgreSQL 14 复现。两个开关均精确等于 `true`，含外链的源表在 `withData=false` 和 `withData=true` 下都返回 409 `RECOVERY_IN_PROGRESS`，均应返回 201。失败发生在首次写入新表前对新 ID 调用已有表准入时。依赖按冻结锁文件安装，使用 Node 20.20.2、pnpm 10.33.0 和现有 multitable-db 迁移排除项。
+
+修复后，现有 `multitable-conditional-rule-enforce-realdb.test.ts` 入口 50/50 通过、零跳过，包含 10 项新增 G17。两个正例验证外链、数据及公式重算、排序锁集和去重重放。拒绝用例覆盖源表及外链目标阻断、已有目标 ID（有效、软删、阻断）、空置检查后发生的竞争插入，以及保存点撤回后的同 ID、同 Base 替代表。失效记录链接返回 422 后，新表、字段、视图、记录、权限、修订、成功审计和去重账本均无残留。相邻普通建表套件 `multitable-cross-base-sheet-create-toctou.test.ts` 21/21 通过、零跳过。
+
+复制单元测试及相邻写路径、准入、字段围栏和视图登记守卫共 10 份 298/298。后端 `type-check` 和额外纳入 G17 用例模块的 TypeScript 检查均通过。测试收尾时，合成夹具的 Base、用户、表、审计、账本及其他数据库会话均为零，随后清理了该批次的容器和数据卷。
+
+这轮证据覆盖本地合成数据库上的复制入口及相邻普通建表。远端新 SHA 的 CI、原生归档恢复及 staging 验收继续分别验证，后两项维持 HOLD。

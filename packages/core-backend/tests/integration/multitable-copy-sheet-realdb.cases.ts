@@ -66,6 +66,8 @@
  *       these two requests' ledger SQL is rewritten, so the REAL server raises a REAL 42703 as it does before migration
  *       zzzz20260927121000) and two identical intents race → both 503 COPY_TEMPORARILY_UNAVAILABLE, zero sheets, no
  *       ledger row, two refusal audit rows; with the rewrite removed the same intent copies (201).
+ *   G17 both archive and writer fence enabled: copy with and without rows, replay, source and foreign blocks,
+ *       destination ID collisions, replacement after savepoint rollback, and zero copy residue on failure.
  *
  * Fail-not-skip: in the real-DB step (METASHEET_REAL_DB_TEST_STEP=1) a missing DATABASE_URL throws from a top-level
  * test OUTSIDE the DB-gated describe, so a mis-spelled env can never skip-green the whole block.
@@ -73,8 +75,9 @@
 import { randomUUID } from 'node:crypto'
 
 import express, { type Express } from 'express'
+import type { QueryResultRow } from 'pg'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { eventBus } from '../../src/integration/events/event-bus'
@@ -82,10 +85,11 @@ import { db } from '../../src/db/db'
 import { up as addProvenance } from '../../src/db/migrations/zzzz20260927120500_add_meta_sheets_copy_provenance'
 import { up as addIntentKind } from '../../src/db/migrations/zzzz20260927121000_add_multitable_install_ledger_intent_kind'
 import { createMultitableCopySheetRoutes } from '../../src/routes/multitable-copy-sheet'
-import { acquireCanonicalSheetFence } from '../../src/multitable/canonical-sheet-fence'
+import { acquireCanonicalSheetFence, canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { assertSheetNotCopiedFromPluginManaged } from '../../src/multitable/copied-sheet-plugin-scope'
 import { MultitableSheetScopeError } from '../../src/multitable/plugin-scope'
 import { loadDeniedRecordIds } from '../../src/multitable/permission-service'
+import type { QueryFn } from '../../src/multitable/record-service'
 import { invalidateUserPerms } from '../../src/rbac/service'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -796,6 +800,184 @@ export function defineCopySheetRealDbCases(): void {
       // control: with no interference the same intent copies
       const ok = await copy(SRC_W, { withData: true, permissionMode: 'inherit', name: `tripped-${TS}` })
       expect(ok.status, JSON.stringify(ok.body)).toBe(201)
+    })
+
+    describe('G17 archive writer fence', () => {
+      function watchCopyTransaction(
+        observe: (phase: 'before' | 'after', sql: string, params: unknown[], query: QueryFn) => Promise<void>,
+      ) {
+        const pool = poolManager.get()
+        const original: typeof pool.transaction = pool.transaction.bind(pool)
+        return vi.spyOn(pool, 'transaction').mockImplementation((handler) => original(async (client) => {
+          const query: typeof client.query = async <R extends QueryResultRow>(...args: Parameters<typeof client.query>) => {
+            const [sql, params] = args
+            if (typeof sql === 'string') await observe('before', sql, params ?? [], client.query)
+            const result = await client.query<R>(...args)
+            if (typeof sql === 'string') await observe('after', sql, params ?? [], client.query)
+            return result
+          }
+          return handler({ ...client, query })
+        }))
+      }
+
+      async function expectNoCopyArtifacts(sheetId: string) {
+        for (const table of ['meta_fields', 'meta_views', 'meta_records', 'meta_config_revisions',
+          'meta_record_revisions', 'formula_dependencies', 'spreadsheet_permissions', 'record_permissions', 'field_permissions']) {
+          expect((await q(`SELECT 1 FROM ${table} WHERE sheet_id = $1`, [sheetId])).rows, table).toEqual([])
+        }
+        expect((await q('SELECT 1 FROM meta_multitable_template_installs WHERE sheet_ids @> ARRAY[$1]::text[]', [sheetId])).rows).toEqual([])
+        expect((await q('SELECT 1 FROM operation_audit_logs WHERE resource_id = $1', [sheetId])).rows).toEqual([])
+      }
+
+      const sheetInsert = /^INSERT INTO public\.meta_sheets\b/
+      const canonicalLock = 'SELECT pg_advisory_xact_lock(hashtext($1))'
+      let querySpy: ReturnType<typeof watchCopyTransaction> | undefined
+
+      beforeEach(() => {
+        vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+        vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+        as(ADMIN, ['admin'])
+      })
+
+      afterEach(() => {
+        querySpy?.mockRestore()
+        querySpy = undefined
+        vi.unstubAllEnvs()
+      })
+
+      test.each([false, true])('copies with a foreign link target and withData=%s', async (withData) => {
+        const lockKeys: unknown[] = []
+        querySpy = watchCopyTransaction(async (phase, sql, params) => {
+          if (phase === 'after' && sql === canonicalLock) lockKeys.push(params[0])
+        })
+        const body = { withData, permissionMode: 'inherit', name: `Archive-copy-${withData}-${TS}` }
+        const res = await copy(SRC_T, body)
+        expect(res.status, JSON.stringify(res.body)).toBe(201)
+        const sheetId = res.body.data.sheet.id as string
+        expect(lockKeys.slice(0, 3)).toEqual([FOREIGN, SRC_T, sheetId].sort().map(canonicalSheetFenceKey))
+        const fields = await q("SELECT id, property FROM meta_fields WHERE sheet_id = $1 AND type = 'link'", [sheetId])
+        expect(fields.rows).toHaveLength(1)
+        expect(fields.rows[0]).toMatchObject({ property: { foreignSheetId: FOREIGN } })
+        const records = await q('SELECT COUNT(*)::int AS n FROM meta_records WHERE sheet_id = $1', [sheetId])
+        expect(records.rows[0]).toEqual({ n: withData ? 1 : 0 })
+        const links = await q('SELECT foreign_record_id FROM meta_links WHERE field_id = $1', [fields.rows[0]!.id])
+        expect(links.rows).toEqual(withData ? [{ foreign_record_id: `rec_cps_f1_${TS}` }] : [])
+        if (withData) expect(res.body.data.formulaRecompute).toEqual({ attempted: 1, recomputed: 1, failed: false })
+
+        const locksAfterCopy = lockKeys.length
+        const replay = await copy(SRC_T, body)
+        expect(replay.status).toBe(201)
+        expect(replay.headers['idempotent-replayed']).toBe('true')
+        expect(replay.body.data.sheet.id).toBe(sheetId)
+        expect(lockKeys).toHaveLength(locksAfterCopy)
+      })
+
+      test.each(['source', 'foreign'])('refuses an active %s block before destination insert', async (kind) => {
+        const blockedId = kind === 'source' ? SRC_T : FOREIGN
+        const before = await copiesOf(SRC_T)
+        const ledgerBefore = await q('SELECT 1 FROM meta_multitable_template_installs WHERE actor_id = $1', [ADMIN])
+        let insertAttempted = false
+        querySpy = watchCopyTransaction(async (phase, sql) => {
+          if (phase === 'before' && sheetInsert.test(sql)) insertAttempted = true
+        })
+        await q("UPDATE meta_sheets SET recovery_writer_state = 'applying' WHERE id = $1", [blockedId])
+        try {
+          const res = await copy(SRC_T, { withData: true, permissionMode: 'inherit', name: `Archive-block-${kind}-${TS}` })
+          expect(res.status).toBe(409)
+          expect(res.body.error.code).toBe('RECOVERY_IN_PROGRESS')
+          expect(insertAttempted).toBe(false)
+          expect(await copiesOf(SRC_T)).toEqual(before)
+          expect((await q('SELECT 1 FROM meta_multitable_template_installs WHERE actor_id = $1', [ADMIN])).rowCount).toBe(ledgerBefore.rowCount)
+        } finally {
+          await q('UPDATE meta_sheets SET recovery_writer_state = NULL WHERE id = $1', [blockedId])
+        }
+      })
+
+      test.each(['live', 'deleted', 'blocked'])('refuses an already occupied %s destination ID', async (state) => {
+        let occupiedId = ''
+        let insertAttempted = false
+        querySpy = watchCopyTransaction(async (phase, sql, params) => {
+          if (phase !== 'before') return
+          if (sheetInsert.test(sql)) insertAttempted = true
+          if (sql !== canonicalLock || typeof params[0] !== 'string' ||
+              params[0] === canonicalSheetFenceKey(SRC_T) || params[0] === canonicalSheetFenceKey(FOREIGN)) return
+          occupiedId = params[0].slice(canonicalSheetFenceKey('').length)
+          await seedSheet(occupiedId, 'Existing sheet')
+          if (state === 'deleted') await q('UPDATE meta_sheets SET deleted_at = now() WHERE id = $1', [occupiedId])
+          if (state === 'blocked') await q("UPDATE meta_sheets SET recovery_writer_state = 'applying' WHERE id = $1", [occupiedId])
+        })
+        const res = await copy(SRC_T, { withData: false, permissionMode: 'inherit', name: `Archive-collision-${state}-${TS}` })
+        expect(res.status).toBe(409)
+        expect(res.body.error.code).toBe(state === 'blocked' ? 'RECOVERY_IN_PROGRESS' : 'CONFLICT')
+        expect(occupiedId).toBeTruthy()
+        expect(insertAttempted).toBe(false)
+        expect((await q(
+          'SELECT name, copied_from_sheet_id, deleted_at IS NOT NULL AS deleted, recovery_writer_state FROM meta_sheets WHERE id = $1',
+          [occupiedId],
+        )).rows).toEqual([{
+          name: 'Existing sheet',
+          copied_from_sheet_id: null,
+          deleted: state === 'deleted',
+          recovery_writer_state: state === 'blocked' ? 'applying' : null,
+        }])
+        await expectNoCopyArtifacts(occupiedId)
+      })
+
+      test('refuses a competing insert after the vacant ID check', async () => {
+        let occupiedId = ''
+        querySpy = watchCopyTransaction(async (phase, sql, params) => {
+          if (phase !== 'before' || !sheetInsert.test(sql)) return
+          occupiedId = String(params[0])
+          await seedSheet(occupiedId, 'Competing sheet')
+        })
+        const res = await copy(SRC_T, { withData: false, permissionMode: 'inherit', name: `Archive-insert-race-${TS}` })
+        expect(res.status).toBe(409)
+        expect(res.body.error.code).toBe('CONFLICT')
+        expect(occupiedId).toBeTruthy()
+        expect((await q('SELECT name, copied_from_sheet_id FROM meta_sheets WHERE id = $1', [occupiedId])).rows)
+          .toEqual([{ name: 'Competing sheet', copied_from_sheet_id: null }])
+        await expectNoCopyArtifacts(occupiedId)
+      })
+
+      test('refuses a replacement row with the same ID and base after savepoint rollback', async () => {
+        let replacedId = ''
+        let fieldInsertAttempted = false
+        querySpy = watchCopyTransaction(async (phase, sql, params, query) => {
+          if (phase === 'before' && /INSERT INTO meta_fields/.test(sql)) fieldInsertAttempted = true
+          if (!sheetInsert.test(sql)) return
+          if (phase === 'before') {
+            await query('SAVEPOINT copy_sheet_insert')
+          } else {
+            await query('ROLLBACK TO SAVEPOINT copy_sheet_insert')
+            replacedId = String(params[0])
+            await seedSheet(replacedId, 'Replacement sheet')
+          }
+        })
+        const res = await copy(SRC_T, { withData: true, permissionMode: 'inherit', name: `Archive-replaced-${TS}` })
+        expect(res.status).toBe(409)
+        expect(res.body.error.code).toBe('RECOVERY_IN_PROGRESS')
+        expect(replacedId).toBeTruthy()
+        expect(fieldInsertAttempted).toBe(false)
+        expect((await q('SELECT base_id, name, copied_from_sheet_id FROM meta_sheets WHERE id = $1', [replacedId])).rows)
+          .toEqual([{ base_id: BASE, name: 'Replacement sheet', copied_from_sheet_id: null }])
+        await expectNoCopyArtifacts(replacedId)
+      })
+
+      test('rolls back initialization when a copied record has a missing link target', async () => {
+        let copiedId = ''
+        querySpy = watchCopyTransaction(async (phase, sql, params) => {
+          if (phase === 'after' && sheetInsert.test(sql)) copiedId = String(params[0])
+        })
+        const res = await copy(SRC_B, { withData: true, permissionMode: 'inherit', name: `Archive-invalid-row-${TS}` })
+        expect(res.status).toBe(422)
+        expect(res.body.error).toMatchObject({
+          code: 'COPY_ROW_VALIDATION_FAILED',
+          details: { rowIndex: 1, code: 'LINK_TARGET_NOT_FOUND' },
+        })
+        expect(copiedId).toBeTruthy()
+        expect((await q('SELECT 1 FROM meta_sheets WHERE id = $1', [copiedId])).rows).toEqual([])
+        await expectNoCopyArtifacts(copiedId)
+      })
     })
 
     test('G16 ledger not migrated: the real server answers 42703 on the ledger read and two identical intents race → both 503 COPY_TEMPORARILY_UNAVAILABLE, zero sheets, no ledger row; the same intent copies once the column is back', async () => {

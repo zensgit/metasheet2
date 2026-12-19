@@ -28,6 +28,7 @@ import {
   acquireCanonicalSheetFencesInOrder,
   assertNoActiveWriterBlock,
   isWriterFenceEnabled,
+  SheetWriterBlockedError,
 } from './canonical-sheet-fence'
 import { configCreateDiff, fieldCreateDiff, recordConfigRevision } from './config-revision-recorder'
 import { COPIED_FROM_KIND_PLUGIN_MANAGED, COPIED_FROM_KIND_USER, type CopiedFromKind } from './copied-sheet-plugin-scope'
@@ -771,6 +772,42 @@ export interface CopySheetCounts {
   viewCount: number
 }
 
+/** The caller holds the entire canonical lock set and has admitted the existing source in READ COMMITTED. */
+async function readCopyCreationXid(query: QueryFn, sheetId: string): Promise<string> {
+  const found = await query(
+    `SELECT pg_current_xact_id()::text AS xid, s.id, s.recovery_writer_state
+     FROM (SELECT $1::text AS id) AS candidate
+     LEFT JOIN public.meta_sheets AS s ON s.id = candidate.id`,
+    [sheetId],
+  )
+  const row = found.rows[0] as { xid?: unknown; id?: unknown; recovery_writer_state?: unknown } | undefined
+  if (found.rows.length !== 1 || typeof row?.xid !== 'string' || !row.xid ||
+      (row.id !== null && row.id !== sheetId) || row.recovery_writer_state !== null) {
+    throw new SheetWriterBlockedError(sheetId, null)
+  }
+  // A prior occupant can be soft-deleted. Keep the original collision response for a vacant writer state.
+  if (row.id !== null) throw new CopySheetError(409, 'CONFLICT')
+  return row.xid
+}
+
+async function assertCopySheetIdentity(
+  query: QueryFn,
+  sheetId: string,
+  baseId: string,
+  xid: string,
+  xmin: string,
+): Promise<void> {
+  const result = await query(
+    `SELECT id FROM public.meta_sheets
+     WHERE id = $1 AND base_id = $2 AND deleted_at IS NULL AND recovery_writer_state IS NULL
+       AND pg_current_xact_id()::text = $3 AND xmin::text = $4`,
+    [sheetId, baseId, xid, xmin],
+  )
+  if (result.rows.length !== 1 || (result.rows[0] as { id?: unknown } | undefined)?.id !== sheetId) {
+    throw new SheetWriterBlockedError(sheetId, null)
+  }
+}
+
 /**
  * §7.2 第 4-6 步（在已持有咨询锁的事务内）。返回 201 body 用的结果。
  */
@@ -793,9 +830,15 @@ async function copyInsideTransaction(
   const newSheetId = mintId('sheet')
   const linkTargets = await loadSourceLinkTargets(query, request.sourceSheetId)
   const fenced = new Set(await acquireCanonicalSheetFencesInOrder(query, participatingSheetIdsFromLinkTargets(request.sourceSheetId, newSheetId, linkTargets)))
+  const freshCreation = process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true' &&
+    process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true'
   if (isWriterFenceEnabled()) {
-    for (const sid of fenced) await assertNoActiveWriterBlock(query, sid)
+    for (const sid of fenced) {
+      if (freshCreation && sid === newSheetId && sid !== request.sourceSheetId && !linkTargets.includes(sid)) continue
+      await assertNoActiveWriterBlock(query, sid)
+    }
   }
+  const creationXid = freshCreation ? await readCopyCreationXid(query, newSheetId) : undefined
 
   // ③ 源表行 FOR UPDATE + 存活重读（与五路授权 PUT 同一把行锁；围栏已在手，行锁之后再无新围栏）。
   await assertSheetLiveForUpdate(query, request.sourceSheetId)
@@ -842,26 +885,39 @@ async function copyInsideTransaction(
   await assertLinkTargetsLive(query, plan)
 
   // ⑥ 新表（provenance 三列 + 行级开关 + remap 后的规则）。
+  const sheetValues = '$1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::timestamptz'
+  const sheetParams = [
+    plan.newSheetId,
+    plan.source.baseId,
+    plan.targetName,
+    plan.source.description,
+    plan.source.rowLevelReadEnabled,
+    JSON.stringify(plan.remappedRules),
+    plan.source.id,
+    plan.copiedFromKind,
+    startedAt.toISOString(),
+  ]
   const insertSheet = await query(
-    `INSERT INTO meta_sheets
+    `INSERT INTO ${creationXid ? 'public.meta_sheets' : 'meta_sheets'}
        (id, base_id, name, description, row_level_read_permissions_enabled, conditional_read_rules,
         copied_from_sheet_id, copied_from_kind, copied_at)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::timestamptz)
+     ${creationXid ? `SELECT ${sheetValues} WHERE pg_current_xact_id()::text = $10` : `VALUES (${sheetValues})`}
      ON CONFLICT (id) DO NOTHING
-     RETURNING id`,
-    [
-      plan.newSheetId,
-      plan.source.baseId,
-      plan.targetName,
-      plan.source.description,
-      plan.source.rowLevelReadEnabled,
-      JSON.stringify(plan.remappedRules),
-      plan.source.id,
-      plan.copiedFromKind,
-      startedAt.toISOString(),
-    ],
+     RETURNING id${creationXid ? ', base_id, xmin::text AS xmin, recovery_writer_state' : ''}`,
+    creationXid ? [...sheetParams, creationXid] : sheetParams,
   )
   if (insertSheet.rows.length === 0) throw new CopySheetError(409, 'CONFLICT')
+  let creationXmin: string | undefined
+  if (creationXid) {
+    const created = insertSheet.rows[0] as { id?: unknown; base_id?: unknown; xmin?: unknown; recovery_writer_state?: unknown } | undefined
+    if (insertSheet.rowCount !== 1 || insertSheet.rows.length !== 1 || created?.id !== plan.newSheetId ||
+        created.base_id !== plan.source.baseId || typeof created.xmin !== 'string' || !created.xmin ||
+        created.recovery_writer_state !== null) {
+      throw new SheetWriterBlockedError(plan.newSheetId, null)
+    }
+    creationXmin = created.xmin
+    await assertCopySheetIdentity(query, plan.newSheetId, plan.source.baseId, creationXid, creationXmin)
+  }
 
   // 字段（新 id、remap 后的 property、逐条 field create 修订共用 batchId）。
   const builtPlans = plan.fieldPlans.filter((p) => p.build)
@@ -1076,6 +1132,11 @@ async function copyInsideTransaction(
      VALUES ($1, 'user', 'multitable.sheet.copy-source', 'meta_sheet', $2, $3::jsonb, $3::jsonb)`,
     [actor.actorId, plan.source.id, auditMeta],
   )
+
+  // The copy's content and success audits must commit with the same sheet row that authorized initialization.
+  if (creationXid && creationXmin) {
+    await assertCopySheetIdentity(query, plan.newSheetId, plan.source.baseId, creationXid, creationXmin)
+  }
 
   return {
     sheetId: plan.newSheetId,
