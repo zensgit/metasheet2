@@ -4,7 +4,18 @@
     :class="{ 'mt-embed-host--embedded': embedded }"
     :style="cssVars"
   >
+    <!-- A role link must never mount the normal grid, including while the batch is loading or denied. -->
+    <main v-if="batchRoute" class="mt-embed-host__batch" data-testid="batch-role-workspace">
+      <BatchRoleFillPanel
+        v-if="batchInstance && sheetId"
+        :key="JSON.stringify([sheetId, batchInstance])"
+        :instance-id="batchInstance" :sheet-id="sheetId" :is-zh="isZh"
+        @close="returnToApproval"
+      />
+      <p v-else role="alert">{{ isZh ? '本批填写链接无效，请从待办重新打开。' : 'Invalid batch link. Reopen the task from your inbox.' }}</p>
+    </main>
     <MultitableWorkbench
+      v-else
       :key="ownerRevision"
       ref="workbenchRef"
       :base-id="effectiveBaseId"
@@ -23,8 +34,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onBeforeMount, onMounted, onBeforeUnmount, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { ref, computed, defineAsyncComponent, onBeforeMount, onMounted, onBeforeUnmount, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { useLocale } from '../../composables/useLocale'
 import type { MultitableRole } from '../composables/useMultitableCapabilities'
 import { readGridWriteIdentity, sameGridWriteIdentity } from '../composables/useMultitableGrid'
 import { multitableClient } from '../api/client'
@@ -105,6 +117,16 @@ type PendingNavigationEcho = {
 const workbenchRef = ref<MultitableWorkbenchExpose | null>(null)
 const route = useRoute()
 const router = useRouter()
+const { isZh } = useLocale()
+const BatchRoleFillPanel = defineAsyncComponent(() => import('../../views/approval/BatchRoleFillPanel.vue'))
+const batchRoute = computed(() => route.query.batchInstance !== undefined)
+const batchInstance = computed(() => {
+  const id = route.query.batchInstance
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : ''
+})
+function returnToApproval() {
+  if (batchInstance.value) void router.push({ name: AppRouteNames.APPROVAL_DETAIL, params: { id: batchInstance.value } })
+}
 const overrideBaseId = ref<string | undefined>(undefined)
 const overrideSheetId = ref<string | undefined>(undefined)
 const overrideViewId = ref<string | undefined>(undefined)
@@ -161,7 +183,7 @@ const cssVars = computed(() => {
 
 // --- Deep-link to record on mount ---
 onMounted(() => {
-  if (props.recordId) {
+  if (!batchRoute.value && props.recordId) {
     // Set URL hash so workbench resolves the deep link
     try {
       window.location.hash = `recordId=${encodeURIComponent(props.recordId)}`
@@ -184,6 +206,7 @@ function isOriginAllowed(origin: string): boolean {
 }
 
 function onMessage(event: MessageEvent) {
+  if (batchRoute.value) return
   if (!isOriginAllowed(event.origin)) return
   const data = event.data
   if (!data || typeof data !== 'object' || !data.type?.startsWith('mt:')) return
@@ -520,6 +543,11 @@ onBeforeRouteLeave(() => {
   return workbenchRef.value?.confirmPageLeave?.() ?? true
 })
 
+onBeforeRouteUpdate(to => {
+  if (!batchRoute.value && to.query.batchInstance !== undefined) return workbenchRef.value?.confirmPageLeave?.() ?? true
+  return true
+})
+
 function postToParent(payload: Record<string, unknown>) {
   try {
     if (window.parent === window) return
@@ -567,4 +595,5 @@ watch([effectiveBaseId, effectiveSheetId, effectiveViewId], ([bid, sid, vid]) =>
   border-radius: 6px;
   overflow: hidden;
 }
+.mt-embed-host__batch { height: 100%; overflow: auto; padding: 16px; box-sizing: border-box; }
 </style>

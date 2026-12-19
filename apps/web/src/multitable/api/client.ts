@@ -2319,7 +2319,12 @@ export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'inte
   intent: AssistantPurchaseFollowUpSource['intent'] | 'all_purchases'
   fieldId: string
   projectFieldId: string
-  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string }
+  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string; deliveryFrom?: string; deliveryTo?: string; sumCny?: true
+    deliveryWindow?: 'thisWeek' | 'nextWeek' | 'throughMonthEnd' | 'monthEnd' | 'overdue'
+    tier?: 'urgent' | 'attention' | 'routine'
+    report?: 'risk' | 'suppliers' | 'daily'
+    groupSupplier?: true
+  }
 }
 
 export interface BusinessAssistantAiFieldsExplanation {
@@ -3418,6 +3423,13 @@ export class MultitableApiClient implements CommentsApiClient {
   async interpretBusinessAssistant(sheetId: string, question: string): Promise<BusinessAssistantInterpretation> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/interpret`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
+    return this.parseJson(res)
+  }
+
+  async procurementBrief(sheetId: string, focus: 'overdue' | 'soon' | 'verify' | 'waiting' | 'routine'): Promise<{ action: string | null }> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/procurement-brief`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ focus }),
     })
     return this.parseJson(res)
   }

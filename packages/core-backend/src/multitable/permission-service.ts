@@ -48,6 +48,11 @@ import {
 import { filterPermissionCodesByNamespaceAdmission } from '../rbac/namespace-admission'
 import { loadSheetLiveness, type SheetLiveness } from './sheet-liveness'
 import {
+  isAttendanceMirrorReadable,
+  loadAttendanceMirrorVerdicts,
+  restrictAttendanceMirrorCapabilities,
+} from './attendance-mirror-access'
+import {
   APPROVAL_PROJECTION_BASE_ID,
   restrictApprovalProjectionCapabilitiesPerRow,
   isApprovalProjectionBaseId,
@@ -1741,11 +1746,21 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
   baseCapabilities?: MultitableCapabilities,
 ): Promise<T[]> {
   const ordinaryRows = sheetRows.filter(row => !isAssignmentResultsStorageId(String(row.id)))
-  if (ordinaryRows.length === 0 || access.isAdminRole) return ordinaryRows
+  if (ordinaryRows.length === 0) return ordinaryRows
+  // AOI-13 mirror fence (multitable/attendance-mirror-access.ts). It is an organization test with NO
+  // administrator exception, so it sits BEFORE the admin return below: a mirror sheet of another organization,
+  // or one whose registry row is malformed, leaves the listing for every access, administrators included. It
+  // reads the rows left after the assignment-result storage filter above. With the enforcement switch off, or
+  // without a derived-shape id in the list, this issues no statement and `fencedRows` is `ordinaryRows` itself.
+  const mirrorVerdicts = await loadAttendanceMirrorVerdicts(query, ordinaryRows.map((row) => String(row.id)))
+  const fencedRows = mirrorVerdicts.size === 0
+    ? ordinaryRows
+    : ordinaryRows.filter((row) => isAttendanceMirrorReadable(mirrorVerdicts.get(String(row.id)), access.authenticatedTenantId))
+  if (fencedRows.length === 0 || access.isAdminRole) return fencedRows
   const effectiveCapabilities = baseCapabilities ?? deriveCapabilities(access.permissions, access.isAdminRole)
   const scopeMap = await loadSheetPermissionScopeMap(
     query,
-    ordinaryRows.map((row) => String(row.id)),
+    fencedRows.map((row) => String(row.id)),
     access.userId,
   )
   // A: exclude approval projection sheets from a non-admin's readable/listing set (admins returned above).
@@ -1755,15 +1770,15 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
   // listing — their rows are then narrowed by the row-deny choke. Non-participants keep the full
   // fence: the sheet (and hence the base) never surfaces. Fail-closed: participant lookup errors
   // resolve to non-participant.
-  const projectionSheetIds = await loadApprovalProjectionSheetIds(query, ordinaryRows.map((row) => String(row.id)))
+  const projectionSheetIds = await loadApprovalProjectionSheetIds(query, fencedRows.map((row) => String(row.id)))
   const participantSheetIds = projectionSheetIds.size > 0
     ? await loadApprovalProjectionParticipantSheetIds(query, Array.from(projectionSheetIds), access.userId)
     : new Set<string>()
   const elearningProjectionOrgBySheet = await loadElearningProjectionSheetOrgMap(
     query,
-    ordinaryRows.map((row) => String(row.id)),
+    fencedRows.map((row) => String(row.id)),
   )
-  return ordinaryRows.filter((row) =>
+  return fencedRows.filter((row) =>
     elearningProjectionOrgBySheet.has(String(row.id))
       ? canAccessElearningProjectionSheet(
           access,
@@ -1929,6 +1944,17 @@ export async function resolveSheetCapabilitiesForAccess(
   if (gridExportClosed) {
     capabilities = restrictGridExportCapabilities(capabilities, true)
   }
+  // AOI-13 mirror fence (multitable/attendance-mirror-access.ts), last so that no earlier clamp can hand a
+  // capability back: while the enforcement switch is on, a sheet the registry attributes to the mirror plugin
+  // keeps its capabilities only for an access whose session organization equals the mirror's organization.
+  // Every other access loses EVERY capability — another organization, an access without a session organization
+  // and a platform administrator alike (no isAdminRole test here, on purpose). The result keeps its shape: no
+  // marker is added, so each caller answers as it does for any sheet the actor cannot read. Switch off, or a
+  // client-id sheet: no statement.
+  const mirrorVerdict = (await loadAttendanceMirrorVerdicts(query, [sheetId])).get(sheetId)
+  if (mirrorVerdict && !isAttendanceMirrorReadable(mirrorVerdict, access.authenticatedTenantId)) {
+    capabilities = restrictAttendanceMirrorCapabilities(capabilities)
+  }
   return {
     access,
     capabilities,
@@ -1992,13 +2018,23 @@ export async function resolveReadableSheetIds(
 
   const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
   if (!access) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  // AOI-13 mirror fence (multitable/attendance-mirror-access.ts), BEFORE the admin return below because it has
+  // no administrator exception: a mirror sheet of another organization, or one whose registry row is malformed,
+  // is taken out of the id set here, and everything after this line (the admin return and the e-learning loop,
+  // which ADDS ids) works on the fenced set, so nothing can add such an id back. Switch off, or no derived-shape
+  // id: no statement and `fencedSheetIds` is `uniqueSheetIds` itself.
+  const mirrorVerdicts = await loadAttendanceMirrorVerdicts(query, uniqueSheetIds)
+  const fencedSheetIds = mirrorVerdicts.size === 0
+    ? uniqueSheetIds
+    : uniqueSheetIds.filter((sheetId) => isAttendanceMirrorReadable(mirrorVerdicts.get(sheetId), access.authenticatedTenantId))
+  if (fencedSheetIds.length === 0) return new Set()
   if (access.isAdminRole) {
-    return new Set(uniqueSheetIds)
+    return new Set(fencedSheetIds)
   }
   const baseCapabilities = deriveCapabilities(access.permissions, access.isAdminRole)
-  const scopeMap = await loadSheetPermissionScopeMap(query, uniqueSheetIds, access.userId)
+  const scopeMap = await loadSheetPermissionScopeMap(query, fencedSheetIds, access.userId)
   const readableSheetIds = new Set<string>()
-  for (const sheetId of uniqueSheetIds) {
+  for (const sheetId of fencedSheetIds) {
     if (canReadWithSheetGrant(baseCapabilities, scopeMap.get(sheetId), access.isAdminRole)) {
       readableSheetIds.add(sheetId)
     }
@@ -2008,7 +2044,7 @@ export async function resolveReadableSheetIds(
   if (!access.isAdminRole) {
     for (const id of projectionSheetIds) readableSheetIds.delete(id)
   }
-  const elearningProjectionOrgBySheet = await loadElearningProjectionSheetOrgMap(query, uniqueSheetIds)
+  const elearningProjectionOrgBySheet = await loadElearningProjectionSheetOrgMap(query, fencedSheetIds)
   for (const [sheetId, orgId] of elearningProjectionOrgBySheet) {
     if (canAccessElearningProjectionSheet(access, sheetId, orgId)) readableSheetIds.add(sheetId)
     else readableSheetIds.delete(sheetId)

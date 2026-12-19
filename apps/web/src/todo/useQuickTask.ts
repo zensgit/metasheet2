@@ -10,12 +10,20 @@ export function useQuickTask(refresh: () => Promise<void>) {
   const confirmId = computed(() => confirmation.value?.id)
   const notice = ref<Notice | null>(null)
   let generation = 0
+  let postSent = false
 
   function reset(): void {
     generation += 1
     activeId.value = null
     confirmation.value = null
     notice.value = null
+    postSent = false
+  }
+
+  function retireUnlessEligible(isEligible: (id: string) => boolean): void {
+    const id = confirmation.value?.id ?? activeId.value
+    // Our own POST may have removed the task before its response arrived.
+    if (id && !postSent && !notice.value && !isEligible(id)) reset()
   }
   onBeforeUnmount(reset)
 
@@ -33,6 +41,7 @@ export function useQuickTask(refresh: () => Promise<void>) {
     confirmation.value = null
     notice.value = null
     activeId.value = id
+    postSent = false
 
     function guard(): void {
       if (mine !== generation) throw new Error('TODO_ACTION_RETIRED')
@@ -66,6 +75,7 @@ export function useQuickTask(refresh: () => Promise<void>) {
         confirmation.value = { id, version, viewer }
         return
       }
+      postSent = true
       const saved = await completeTask(id, { pending: { version, completionMode }, assertSession: guard })
       guard()
       if (saved.kind === 'ok') return await settle(saved.done ? 'completed' : 'personal')
@@ -79,5 +89,5 @@ export function useQuickTask(refresh: () => Promise<void>) {
     }
   }
 
-  return { activeId, notice, confirmId, complete, reset }
+  return { activeId, notice, confirmId, complete, reset, retireUnlessEligible }
 }

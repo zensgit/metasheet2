@@ -35,6 +35,10 @@ function remindRow(overrides: Partial<MetaRecordSubscriptionNotification> = {}):
 
 const flush = async () => { await nextTick(); await Promise.resolve(); await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)); await nextTick() }
 
+function createBell(apiClient: MultitableApiClient, onNavigate?: (p: unknown) => void) {
+  return createApp({ render: () => h(MetaNotificationBell, { apiClient, ...(onNavigate ? { onNavigate } : {}) }) })
+}
+
 function mount(items: MetaRecordSubscriptionNotification[] | MultitableApiClient, options: { router?: { push: ReturnType<typeof vi.fn> } | null; onNavigate?: (p: unknown) => void } = {}) {
   const apiClient = Array.isArray(items) ? {
     listRecordSubscriptionNotifications: vi.fn(async () => items),
@@ -44,9 +48,7 @@ function mount(items: MetaRecordSubscriptionNotification[] | MultitableApiClient
   } : items
   const container = document.createElement('div')
   document.body.appendChild(container)
-  const app = createApp({
-    render: () => h(MetaNotificationBell, { apiClient: apiClient as never, ...(options.onNavigate ? { onNavigate: options.onNavigate } : {}) }),
-  })
+  const app = createBell(apiClient as never, options.onNavigate)
   if (options.router) app.provide(routerKey, options.router as never)
   app.mount(container)
   return { container, app, apiClient }
@@ -59,6 +61,18 @@ async function openPanel(container: HTMLElement) {
 }
 
 describe('parseApprovalNotificationLink', () => {
+  it('rejects malformed batch routes, paths into the full sheet, and other notification types', () => {
+    const path = '/multitable/sheet/batch?batchInstance=apv_1'
+    for (const last of [
+      '/multitable/sheet/grid', path + '#details', path + '&mode=edit', path + '%2Ffoo',
+      path.replace('/sheet/', '/%2F/'), path.replace('/sheet/', '/../'), path.replace('/sheet/', '/%/'),
+      path.replace('/sheet/', '/%252F/'), 'https://example.invalid' + path, '/' + path,
+    ]) {
+      expect(parseApprovalNotificationLink(remindRow({ message: '待填\n' + last }))).toBeNull()
+    }
+    expect(parseApprovalNotificationLink(remindRow({ sheetId: 'sheet', message: '待填\n' + path }))).toBeNull()
+    expect(parseApprovalNotificationLink(remindRow({ eventType: 'record.updated', message: '待填\n' + path }))).toBeNull()
+  })
   it('recognises a record-less notification.sent row whose last line is an approval path', () => {
     expect(parseApprovalNotificationLink(remindRow())).toEqual({ text: REMIND_TEXT, path: '/approvals/apv_1' })
     expect(parseApprovalNotificationLink(remindRow({ message: `${REMIND_TEXT}\n/approvals/plm%3Aeco-1` })))
@@ -86,6 +100,20 @@ describe('parseApprovalNotificationLink', () => {
 describe('MetaNotificationBell — 催办站内通知', () => {
   let mounted: { container: HTMLElement; app: App } | null = null
   afterEach(() => { if (mounted) { mounted.app.unmount(); mounted.container.remove(); mounted = null } })
+
+  it('opens the exact batch from an assignment notice without entering the full sheet', async () => {
+    const path = '/multitable/project%3Asheet/batch?batchInstance=apv_1'
+    const push = vi.fn(async () => undefined)
+    const onNavigate = vi.fn()
+    const m = mount([remindRow({ message: '【采购待填写】AP-001\n' + path })], { router: { push }, onNavigate })
+    mounted = m
+    await openPanel(m.container)
+    expect(m.container.querySelector('[data-test="notification-message"]')?.textContent).toBe('【采购待填写】AP-001')
+    m.container.querySelector<HTMLElement>('[data-test="notification-item"]')!.click()
+    await flush()
+    expect(push).toHaveBeenCalledWith(path)
+    expect(onNavigate).not.toHaveBeenCalled()
+  })
 
   it('shows the text without the path line', async () => {
     const m = mount([remindRow()], { router: { push: vi.fn(async () => undefined) } }); mounted = m
