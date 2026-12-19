@@ -4,6 +4,7 @@
 // elearning assignment-results snapshot (meta_fields.property in `provision`, meta_records.data in `writeRows`).
 // Attack round 5 (2026-12-19) widened the scan to plugins/, spliced SETs and cast Kysely table names: 278 across
 // 117 rows (the attacked rows bound instead; three earlier false positives from `{…} as never` gone).
+// Main 1ba6292c4 (eeb876782, batch workflow links; its row is type-bound) added `saveWorkflowLinks`: 279 across 118 rows.
 // A reference field added in one of these writers does not change the row's pinned digest, so these rows' `refs` rest on
 // review, not on the guard — this list says exactly where.
 //
@@ -225,6 +226,7 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "multitable_batch_result_configs.fields | packages/core-backend/src/routes/multitable-batch-push.ts | createMultitableBatchPushRoutes",
   "multitable_batch_result_configs.handler_results | packages/core-backend/src/routes/multitable-batch-push.ts | createMultitableBatchPushRoutes",
   "multitable_batch_result_configs.workflow | packages/core-backend/src/routes/multitable-batch-push.ts | createMultitableBatchPushRoutes",
+  "multitable_batch_workflow_links.links | packages/core-backend/src/multitable/batch-workflow-links.ts | saveWorkflowLinks",
   "multitable_charts.data_source | packages/core-backend/src/multitable/dashboard-service.ts | DashboardService.createChart",
   "multitable_charts.data_source | packages/core-backend/src/multitable/dashboard-service.ts | DashboardService.updateChart",
   "multitable_charts.display | packages/core-backend/src/multitable/dashboard-service.ts | DashboardService.createChart",
