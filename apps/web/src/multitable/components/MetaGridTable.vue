@@ -779,6 +779,7 @@ const emit = defineEmits<{
   (e: 'bulk-edit', payload: { mode: 'set' | 'clear'; recordIds: string[] }): void
   (e: 'bulk-restore', recordIds: string[]): void
   (e: 'duplicate-record', recordId: string): void
+  (e: 'copy-selected-record', recordId: string): void
   (e: 'reorder-field', fromFieldId: string, toFieldId: string): void
   (e: 'create-record'): void
   // 人工补充行 B3: the inline add row / footer entry in their 「新增人工补充行」 form (see `manualRowCreate`).
@@ -1599,7 +1600,7 @@ function copySelectedRow() {
   closeRowCopyMenu()
   if (!recordId || recordId !== copyableRecordId.value) return
   gridRoot.value?.focus({ preventScroll: true })
-  emit('duplicate-record', recordId)
+  emit('copy-selected-record', recordId)
 }
 
 // Record-locking (design #2278 follow-up): index rows so the lock indicator + lock/unlock action +

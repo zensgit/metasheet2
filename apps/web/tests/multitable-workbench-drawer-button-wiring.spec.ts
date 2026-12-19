@@ -340,19 +340,19 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     await flushUi()
   }
 
-  it('threads the grid @duplicate-record listener into grid.duplicateRecord after a confirm, with the "added" toast', async () => {
+  it('threads the selected-row menu into grid.duplicateRecord after a confirm, with the "added" toast', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mountWorkbench()
     expect(capturedGridAttrs).not.toBeNull()
-    const onDuplicateRecord = capturedGridAttrs!.onDuplicateRecord as (recordId: string) => Promise<void>
-    expect(typeof onDuplicateRecord).toBe('function')
+    const copySelectedRecord = capturedGridAttrs!.onCopySelectedRecord as (recordId: string) => Promise<void>
+    expect(typeof copySelectedRecord).toBe('function')
 
     const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
     select('rec_source')
     await flushUi()
-    await onDuplicateRecord('rec_other')
+    await copySelectedRecord('rec_other')
     expect(confirmSpy).not.toHaveBeenCalled()
-    await onDuplicateRecord('rec_source')
+    await copySelectedRecord('rec_source')
     await flushUi()
 
     expect(confirmSpy).toHaveBeenCalledTimes(1)
@@ -373,7 +373,7 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     select('rec_source')
     await flushUi()
     expect(capturedGridAttrs!['can-copy-selected-record']).toBe(true)
-    const copy = capturedGridAttrs!.onDuplicateRecord as (id: string) => Promise<void>
+    const copy = capturedGridAttrs!.onCopySelectedRecord as (id: string) => Promise<void>
     const first = copy('rec_source')
     await flushUi()
     expect(capturedGridAttrs!['can-copy-selected-record']).toBe(false)
@@ -424,7 +424,7 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
     select('rec_open')
     await flushUi()
-    await (capturedGridAttrs!.onDuplicateRecord as (id: string) => Promise<void>)('rec_open')
+    await (capturedGridAttrs!.onCopySelectedRecord as (id: string) => Promise<void>)('rec_open')
     expect(confirmSpy).not.toHaveBeenCalled()
 
 
@@ -449,9 +449,6 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     await mountWorkbench()
     const onDuplicateRecord = capturedGridAttrs!.onDuplicateRecord as (recordId: string) => Promise<void>
 
-    const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
-    select('rec_source')
-    await flushUi()
     await onDuplicateRecord('rec_source')
     await flushUi()
 

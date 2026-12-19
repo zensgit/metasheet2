@@ -119,13 +119,13 @@ function copyItem() {
 describe('copy selected record from the row header', () => {
   it.each(['flat', 'grouped'])('offers one explicit action on the selected %s row', async variant => {
     useLocale().setLocale('zh-CN')
-    const onDuplicateRecord = vi.fn()
+    const onCopySelectedRecord = vi.fn()
     const onSelectionChange = vi.fn()
     const selectedRecordId = ref<string | null>(null)
     const root = mountGrid(() => ({
       selectedRecordId: selectedRecordId.value, canCopySelectedRecord: true, canCreate: true, enableMultiSelect: false,
       onSelectRecord: (recordId: string) => { selectedRecordId.value = recordId },
-      onSelectionChange, onDuplicateRecord, ...(variant === 'grouped' ? { groupField: KIND_FIELD } : {}),
+      onSelectionChange, onCopySelectedRecord, ...(variant === 'grouped' ? { groupField: KIND_FIELD } : {}),
     }))
     const [first, selected] = dataRows(root)
     const rowSelection = variant === 'grouped' ? rowHeader(selected) : selected.querySelector<HTMLElement>('td:last-child')!
@@ -137,20 +137,20 @@ describe('copy selected record from the row header', () => {
     expect(rightClick(rowHeader(selected))).toBe(true)
     await nextTick()
     expect(copyItem()?.textContent?.trim()).toBe('复制为新行')
-    expect(onDuplicateRecord).not.toHaveBeenCalled()
+    expect(onCopySelectedRecord).not.toHaveBeenCalled()
     expect(onSelectionChange).not.toHaveBeenCalled()
     copyItem()?.click()
     await nextTick()
-    expect(onDuplicateRecord).toHaveBeenCalledTimes(1)
-    expect(onDuplicateRecord).toHaveBeenCalledWith('r2')
+    expect(onCopySelectedRecord).toHaveBeenCalledTimes(1)
+    expect(onCopySelectedRecord).toHaveBeenCalledWith('r2')
     expect(copyItem()).toBeNull()
   })
 
   it('leaves the native menu when there is no selection or the view disallows a copy', async () => {
     const selectedRecordId = ref<string | null>(null)
     const canCopySelectedRecord = ref(true)
-    const onDuplicateRecord = vi.fn()
-    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: canCopySelectedRecord.value, onDuplicateRecord }))
+    const onCopySelectedRecord = vi.fn()
+    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: canCopySelectedRecord.value, onCopySelectedRecord }))
     const header = rowHeader(dataRows(root)[0])
     expect(rightClick(header)).toBe(false)
     selectedRecordId.value = 'r1'
@@ -158,13 +158,13 @@ describe('copy selected record from the row header', () => {
     await nextTick()
     expect(rightClick(header)).toBe(false)
     expect(copyItem()).toBeNull()
-    expect(onDuplicateRecord).not.toHaveBeenCalled()
+    expect(onCopySelectedRecord).not.toHaveBeenCalled()
   })
 
   it('supports keyboard opening and cancels on Escape or when the selected record changes', async () => {
     const selectedRecordId = ref('r1')
-    const onDuplicateRecord = vi.fn()
-    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: true, onDuplicateRecord }))
+    const onCopySelectedRecord = vi.fn()
+    const root = mountGrid(() => ({ selectedRecordId: selectedRecordId.value, canCopySelectedRecord: true, onCopySelectedRecord }))
     const grid = root.querySelector<HTMLElement>('.meta-grid')!
     grid.focus()
     grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
@@ -183,6 +183,6 @@ describe('copy selected record from the row header', () => {
     await nextTick()
     await nextTick()
     expect(copyItem()).toBeNull()
-    expect(onDuplicateRecord).not.toHaveBeenCalled()
+    expect(onCopySelectedRecord).not.toHaveBeenCalled()
   })
 })
