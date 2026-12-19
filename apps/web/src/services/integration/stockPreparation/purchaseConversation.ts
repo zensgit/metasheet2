@@ -1,13 +1,13 @@
 import type { PurchaseCommand } from './boardAssistant'
 import type { PurchaseReadIntent } from './procurementAssistant'
-import type { PurchaseFilterCommand, PurchaseFilters } from './purchaseQueryLanguage'
+import type { PurchaseFilterCommand, PurchaseFilters, WeeklyPurchase } from './purchaseQueryLanguage'
 
-type Selection = { intent: PurchaseReadIntent; showCount: boolean; filters: PurchaseFilters }
+type Selection = { intent: PurchaseReadIntent; showCount: boolean; filters: PurchaseFilters; weekly?: WeeklyPurchase }
 export type PurchaseConversation = Selection & { history: readonly Selection[] }
 type ReadCommand = Exclude<PurchaseCommand, 'reset' | 'table' | 'share'> | PurchaseFilterCommand
 
 function changeFilter(
-  { intent, showCount, filters, history }: PurchaseConversation,
+  { intent, showCount, filters, weekly, history }: PurchaseConversation,
   next: Selection,
 ): PurchaseConversation {
   const unchanged = intent === next.intent && filters.supplier === next.filters.supplier
@@ -15,7 +15,18 @@ function changeFilter(
     && filters.deliveryWindow === next.filters.deliveryWindow && filters.groupSupplier === next.filters.groupSupplier
     && filters.sumCny === next.filters.sumCny
     && filters.replyDateFrom === next.filters.replyDateFrom && filters.replyDateTo === next.filters.replyDateTo
-  return { ...next, history: unchanged ? history : [...history, { intent, showCount, filters }] }
+  // Preserve the two-read definition for undo, never a supplier's old count.
+  // A narrower selection must not silently drop the extra filters to get a total.
+  const { deliveryWindow } = next.filters
+  const repeatWeekly = weekly && next.intent === 'unfinished_purchases'
+    && next.filters.supplier === weekly.filters.supplier
+    && (deliveryWindow === 'thisWeek' || deliveryWindow === 'nextWeek')
+    && Object.keys(next.filters).every(key => key === 'supplier' || key === 'deliveryWindow')
+  return {
+    ...next,
+    weekly: repeatWeekly ? { ...weekly, filters: { ...weekly.filters, deliveryWindow } } : undefined,
+    history: unchanged ? history : [...history, { intent, showCount, filters, weekly }],
+  }
 }
 
 function addStatus(intent: PurchaseReadIntent, status: Exclude<PurchaseReadIntent, 'all_purchases'>): PurchaseReadIntent {
@@ -92,7 +103,7 @@ export function nextPurchaseRead(
     return previous ? { ...previous, history: history.slice(0, -1) } : 'nothing_to_undo'
   }
   if (command === 'refresh' || command === 'count' || command === 'deadline' || command === 'purchased') {
-    return { intent, history, filters, showCount: command === 'count' || (command === 'refresh' && showCount) }
+    return { intent, history, filters, weekly: current.weekly, showCount: command === 'count' || (command === 'refresh' && showCount) }
   }
 
   const unanswered = intent === 'unanswered_purchases' || intent === 'unanswered_unfinished_purchases'
