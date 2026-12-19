@@ -5,6 +5,9 @@ import { expect, test } from 'vitest'
 
 const run = promisify(execFile)
 const repoRoot = resolve(__dirname, '../../../..')
+// The 19 cases run 33 validator shells sequentially and took 132 s in standalone CI.
+// Allow for concurrent unit suites and keep 30 s for child termination and TAP checks.
+const contractTimeoutMs = 300_000
 
 // 14 latency and sampling contracts plus the five cache regressions from main.
 test('runs the whole Phase5 validity and sampling union without skipped cases', async () => {
@@ -13,11 +16,11 @@ test('runs the whole Phase5 validity and sampling union without skipped cases', 
   ], {
     cwd: repoRoot,
     env: { ...process.env, npm_config_offline: 'true' },
-    timeout: 120_000,
+    timeout: contractTimeoutMs,
     maxBuffer: 10 * 1024 * 1024,
   })
   const summary = Object.fromEntries([...stdout.matchAll(
     /^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gm,
   )].map(match => [match[1], Number(match[2])]))
   expect(summary).toEqual({ tests: 19, pass: 19, fail: 0, cancelled: 0, skipped: 0, todo: 0 })
-}, 150_000)
+}, contractTimeoutMs + 30_000)
