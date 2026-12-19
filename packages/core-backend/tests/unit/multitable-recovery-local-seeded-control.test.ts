@@ -24,6 +24,8 @@ function driverFixture() {
   const expectedRestoredRows = [{ id: 'control-row', data: { value: 'archived' }, version: 3 }]
   const manualSourceLiveRows = [{ id: 'manual-row', data: { value: 'captured' }, version: 1 }]
   const manualSourceNonces = [{ section_name: 'records' }]
+  const attachmentMetadata = { filename: 'synthetic.bin', mimeType: 'application/octet-stream',
+    plaintextSha256: 'a'.repeat(64), sourceVersion: `sha256:${'a'.repeat(64)}` }
   const copiedBackup = new Uint8Array([1, 2])
   const names = { source: 'source', target: 'target', staleTarget: 'stale-target' }
   const runtime = (name: string) => ({ name, query: async (sql: string) => ({ rows:
@@ -57,16 +59,19 @@ function driverFixture() {
     storeId: 'store', custodyId: 'custody', rotatedReceipt: {}, copiedBackup, recoverySecret: new Uint8Array(32),
     backupDigest: 'a'.repeat(64), fixture: { archivedKeyId: 'key', jobId: 'control', fixture: { sheetId: 'control-sheet' } },
     manual: { sheetId: 'manual-sheet', generationId: 'generation', recordIds: ['manual-row'], attachmentBytes: new Uint8Array([3]) },
-    manualSourceLiveRows, manualSourceNonces, expectedRestoredRows, runWorker,
+    manualSourceLiveRows, manualSourceNonces, attachmentMetadata, expectedRestoredRows, runWorker,
     readLiveRows: async (_query: unknown, sheet: string) => sheet === 'control-sheet' ? expectedRestoredRows : manualSourceLiveRows,
     readNonceTuples: async () => manualSourceNonces, assertPathMissing: async () => {}, assertSourceUnavailable: async () => {},
     createDatabaseRuntime: () => runtime(names.staleTarget), databaseIdentity: async () => ({ name: names.staleTarget, oid: '12' }),
     readFile: async () => 'store', createLocalCustodyStore: async () => ({ readBackup: async () => copiedBackup }),
     finishSeededRecoveryLocalControl,
-    runManualTargetChild: async (input: { databaseName: string; scenario: string }) => {
+    runManualTargetChild: async (input: {
+      databaseName: string; scenario: string; attachmentMetadata: typeof attachmentMetadata
+    }) => {
       // Mirrors the production selector: the older planned seeded job wins until completed.
       assert.ok(done.has(input.databaseName), 'CONTROL_TASK_SELECTED_BEFORE_MANUAL')
       assert.ok(drained.has(input.databaseName), 'CONTROL_DERIVED_WORK_REMAINED')
+      expect(input.attachmentMetadata).toEqual(attachmentMetadata)
       calls.push(`${input.databaseName}:${input.scenario}`)
       return { databaseOid: input.databaseName === names.target ? '11' : '12' }
     },
