@@ -420,7 +420,10 @@ async function main(): Promise<Record<string, unknown>> {
     assert.deepEqual(Object.keys(capturedData ?? {}).sort(), [manual.fieldId, manual.attachmentFieldId].sort())
     assert.equal(capturedData?.[manual.fieldId], 'captured')
     assert.deepEqual(capturedData?.[manual.attachmentFieldId], [manual.attachmentId])
-    assert.deepEqual(readRecoveryArchiveAttachmentBytes(capturedState, manual.attachmentId).bytes, manual.attachmentBytes)
+    const capturedAttachment = readRecoveryArchiveAttachmentBytes(capturedState, manual.attachmentId)
+    assert.deepEqual(capturedAttachment.bytes, manual.attachmentBytes)
+    const attachmentMetadata = { ...manual.attachmentMetadata,
+      plaintextSha256: capturedAttachment.plaintextSha256, sourceVersion: capturedAttachment.sourceVersion }
     const manualRowsBeforeRefusals = await readLiveRows(targetRuntime.query, manual.sheetId)
     const manualEffectsBeforeRefusals = (await targetRuntime.query(
       `SELECT (SELECT count(*)::int FROM public.meta_record_revisions WHERE sheet_id=$1) AS revisions,
@@ -510,6 +513,7 @@ async function main(): Promise<Record<string, unknown>> {
       attachmentFieldId: manual.attachmentFieldId,
       attachmentId: manual.attachmentId,
       attachmentBytes: Uint8Array.from(manual.attachmentBytes),
+      attachmentMetadata,
     }, targetUrl)
 
     assert.equal(manualCrash.databaseOid, targetDatabaseIdentity.oid)
@@ -537,6 +541,7 @@ async function main(): Promise<Record<string, unknown>> {
       generationId: manual.generationId, recordId: manual.recordId, recordIds: manual.recordIds,
       fieldId: manual.fieldId, attachmentFieldId: manual.attachmentFieldId,
       attachmentId: manual.attachmentId, attachmentBytes: Uint8Array.from(manual.attachmentBytes),
+      attachmentMetadata,
     }, staleTargetUrl)
     assert.equal(manualStale.databaseOid, staleDatabaseIdentity.oid)
     assert.deepEqual(await readNonceTuples(staleTargetRuntime.query, manual.generationId), manualSourceNonces)
@@ -607,11 +612,9 @@ async function main(): Promise<Record<string, unknown>> {
   custodySessions.clear()
   recoverySecret.fill(0)
   for (const child of [...children]) {
-    try {
-      await stopChild(child)
-    } catch {
-      cleanupFailures.push('worker')
-    }
+    // An unverified exit or timeout remains a failure even if a later stop succeeds.
+    cleanupFailures.push('worker')
+    await stopChild(child).catch(() => {})
   }
   for (const runtime of [sourceRuntime, targetRuntime, staleTargetRuntime]) {
     if (!runtime) continue
@@ -940,16 +943,24 @@ async function runManualTargetChild(input: ManualTargetInput, targetDatabaseUrl:
     throw error
   }
   children.add(child)
+  let reportedFailure: { cleanupPid?: number } | undefined
+  let timedOut = false
   try {
     return await new Promise<ManualTargetResult>((resolvePromise, reject) => {
-      const timer = setTimeout(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_TIMEOUT')), 600_000)
+      let settled = false
       const finish = (work: () => void) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
         work()
       }
+      const timer = setTimeout(() => finish(() => {
+        timedOut = true
+        reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_TIMEOUT'))
+      }), 600_000)
       child.once('error', () => finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_SPAWN_FAILED'))))
       child.once('exit', () => finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_EXITED_WITHOUT_RESULT'))))
-      child.on('message', (message: Partial<ManualTargetResult> & { kind?: string; code?: string; frames?: string[] }) => {
+      child.on('message', (message: Partial<ManualTargetResult> & { kind?: string; code?: string; frames?: string[]; cleanupPid?: number }) => {
         if (message.kind === 'manual-target-done') {
           finish(() => Number.isSafeInteger(message.rollbackTableCount) && (message.rollbackTableCount ?? 0) >= 6
             && message.scenario === input.scenario && message.generationId === input.generationId
@@ -963,7 +974,12 @@ async function runManualTargetChild(input: ManualTargetInput, targetDatabaseUrl:
         }
         else if (message.kind === 'manual-target-error') {
           if (message.frames?.length) console.log(JSON.stringify({ phase: 'manual-target', frames: message.frames }))
-          finish(() => reject(new Error(message.code ?? 'RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_FAILED')))
+          finish(() => {
+            if (typeof message.code === 'string' && /^RECOVERY_[A-Z0-9_]+$/.test(message.code)) {
+              reportedFailure = { cleanupPid: message.cleanupPid }
+            }
+            reject(new Error(message.code ?? 'RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_FAILED'))
+          })
         }
       })
       child.send(input, (error) => {
@@ -972,8 +988,8 @@ async function runManualTargetChild(input: ManualTargetInput, targetDatabaseUrl:
     })
   } finally {
     try {
-      await waitForChildExit(child)
-      children.delete(child)
+      await waitForChildExit(child, reportedFailure)
+      if (!timedOut) children.delete(child)
     } finally {
       input.local.recoverySecret.fill(0)
     }
@@ -1011,23 +1027,38 @@ async function runWorker(
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
   children.add(child)
+  let reportedFailure: { cleanupPid?: number } | undefined
+  let timedOut = false
   try {
     return await new Promise<ArchiveProcessWorkerMessage>((resolvePromise, reject) => {
-      const timer = setTimeout(() => reject(new Error('RECOVERY_LOCAL_BACKUP_WORKER_TIMEOUT')), 180_000)
+      let settled = false
       const finish = (work: () => void) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
         work()
       }
+      const timer = setTimeout(() => finish(() => {
+        timedOut = true
+        reject(new Error('RECOVERY_LOCAL_BACKUP_WORKER_TIMEOUT'))
+      }), 180_000)
       child.once('error', () => finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_WORKER_SPAWN_FAILED'))))
       child.once('exit', () => finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_WORKER_EXITED_WITHOUT_RESULT'))))
       child.on('message', (message: ArchiveProcessWorkerMessage) => {
         if (message.kind === 'read-object') {
           finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_PARENT_OBJECT_RPC_REFUSED')))
         } else if (message.kind === 'error') {
+          const recognized = typeof message.code === 'string'
+            && /^(?:RECOVERY_[A-Z0-9_]+|archive_process_worker_failed)$/.test(message.code)
           if (/^(?:RECOVERY_ARCHIVE_[A-Z_]+|archive_process_[a-z_]+)$/.test(message.code)) {
             console.log(JSON.stringify({ phase: input.phase, workerCode: message.code }))
           }
-          finish(() => reject(new Error(message.code)))
+          // A transaction can report the original error before the final pool close.
+          if (recognized && reportedFailure) reportedFailure.cleanupPid = message.cleanupPid
+          finish(() => {
+            if (recognized) reportedFailure = { cleanupPid: message.cleanupPid }
+            reject(new Error(message.code))
+          })
         } else {
           finish(() => resolvePromise(message))
         }
@@ -1037,8 +1068,8 @@ async function runWorker(
       })
     })
   } finally {
-    await waitForChildExit(child)
-    children.delete(child)
+    await waitForChildExit(child, reportedFailure)
+    if (!timedOut) children.delete(child)
   }
 }
 
@@ -1047,7 +1078,7 @@ async function stopChild(child: ChildProcess): Promise<void> {
   await waitForChildExit(child)
 }
 
-async function waitForChildExit(child: ChildProcess): Promise<void> {
+async function waitForChildExit(child: ChildProcess, failure?: { cleanupPid?: number }): Promise<void> {
   if (child.exitCode === null && child.signalCode === null) {
     await new Promise<void>((resolvePromise, reject) => {
       const onExit = () => { clearTimeout(timer); resolvePromise() }
@@ -1058,7 +1089,9 @@ async function waitForChildExit(child: ChildProcess): Promise<void> {
       child.once('exit', onExit)
     })
   }
-  assert.deepEqual({ code: child.exitCode, signal: child.signalCode }, { code: 0, signal: null }, 'RECOVERY_LOCAL_BACKUP_WORKER_STOP_FAILED')
+  // Only the rejecting IPC path can supply a post-cleanup receipt from this fork.
+  const confirmedFailure = child.exitCode === 1 && child.pid !== undefined && child.pid > 0 && failure?.cleanupPid === child.pid
+  assert.ok(child.signalCode === null && (child.exitCode === 0 || confirmedFailure), 'RECOVERY_LOCAL_BACKUP_WORKER_STOP_FAILED')
 }
 
 function runChecked(

@@ -118,6 +118,12 @@ post-commit receipt are under `artifacts/tm-seeded-control-order-repair-20261010
 Earlier commits' test results remain historical. This follow-up has not been
 published, remotely tested or deployed; the native and staging gates remain open.
 
+## 2026-12-19 local witness hardening
+
+The combined parent source `377ec5e3a67d50e12daac8a3b2954de69eeb6703` closes three test-driver evidence gaps without changing production recovery code. The stale-worker public-table snapshot now hashes PostgreSQL JSON text, retaining adjacent integers beyond JavaScript's safe range. Both manual targets now compare the restored attachment's record/field ownership, retained filename and MIME type, size, provider, deletion state and adopted storage object binding before reading its bytes. A worker that reports a business failure and exits with code 1 can trigger the existing owned-resource cleanup only after a matching terminal cleanup receipt and confirmed process and pool shutdown; manual targets additionally prove listener absence. A missing receipt, uncertain descendant, signal exit, timeout, unexpected socket error or earlier failed listener check still blocks cleanup.
+
+Focused negative controls failed against the prior witness implementations and passed after each fix. On the combined parent tree, an isolated Node 20.20.2 / pnpm 10.33.0 run passed 15 related unit files / 163 tests with zero skipped; the acceptance-script TypeScript project and `pnpm validate:all` passed. Independent review checked the precision cast, applied attachment-stage schema and failure-cleanup boundary. The tests use synthetic IPC, SQL, socket and storage substitutes. They do not qualify native APFS execution, real backup restoration, staging, or rollback. New-head remote CI remains to be collected after Draft publication.
+
 ## Remaining gates
 
 | Gate | Verdict |
