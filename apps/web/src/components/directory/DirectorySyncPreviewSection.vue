@@ -73,15 +73,14 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { apiFetch } from '../../utils/api'
+import { useDirectoryFetch } from './useDirectoryFetch'
 import { directoryManagementKey, type DirectoryIntakePreviewMember } from './useDirectoryManagement'
 
+const apiFetch = useDirectoryFetch()
 const {
   busy,
   formatPreviewDeactivationSample,
-  loadIntegrations,
-  focusDirectoryAccount,
-  loadReviewItems,
+  prepareIntakeFocus,
   readJson,
   setStatus,
   previewBlockedBySync,
@@ -119,7 +118,7 @@ async function intakeMember(member: DirectoryIntakePreviewMember) {
   const integration = selectedIntegration.value
   const preview = previewResult.value
   if (!integration || integration.provider !== 'dingtalk' || !preview || preview.integrationId !== integration.id
-    || !preview.sampledNewAccounts.includes(member) || member.bindingState !== 'unbound'
+    || !intakeMembers.value.includes(member) || member.bindingState !== 'unbound'
     || intakePending.value || intakeBlocked.value) return
   const isCurrent = () => active && preview === previewResult.value && selectedIntegration.value?.id === integration.id
   intakePending.value = true
@@ -134,6 +133,7 @@ async function intakeMember(member: DirectoryIntakePreviewMember) {
       return
     }
     if (!isCurrent() || intakeBlocked.value) return
+    const openAccount = prepareIntakeFocus(integration, member.externalUserId)
     const response = await apiFetch(`/api/admin/directory/integrations/${integration.id}/single-member-intake`, {
       method: 'POST',
       body: JSON.stringify({ externalUserId: member.externalUserId }),
@@ -147,18 +147,16 @@ async function intakeMember(member: DirectoryIntakePreviewMember) {
       return
     }
     const receipt = body?.data
-    if (typeof receipt?.accountId !== 'string' || !receipt.accountId.trim() || !['claimed', 'already_present'].includes(receipt.status)) {
+    if (body?.ok !== true || typeof receipt?.accountId !== 'string'
+      || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.accountId)
+      || !['claimed', 'already_present'].includes(receipt.status)) {
       setStatus('接入结果暂时无法确认，请刷新成员账号列表核对。', 'error')
       return
     }
     previewResult.value = null
     const result = receipt.status === 'claimed' ? '成员已接入' : '该成员已在目录中'
-    setStatus(`${result}。在当前成员的「更多操作」中，可搜索并绑定已有账号，或点「手动创建用户」。钉钉登录授权需另行核对。`)
-    await Promise.all([
-      loadIntegrations(),
-      focusDirectoryAccount(integration.id, receipt.accountId, member.externalUserId),
-      loadReviewItems(integration.id),
-    ])
+    setStatus(`${result}。钉钉登录授权需另行核对。`)
+    await openAccount(receipt.accountId, result)
   } catch {
     if (isCurrent()) setStatus('接入结果暂时无法确认，请刷新成员账号列表核对。', 'error')
   } finally {

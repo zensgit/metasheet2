@@ -156,7 +156,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/integration/automation-synthetic-preview.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
   'packages/core-backend/src/integrations/dingtalk/approval-card-config.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts': { sites: { factWrite: 1 }, state: 'writer-unverified' },
-  'packages/core-backend/src/multitable/api-token-service.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/multitable/api-token-service.ts': { sites: { lockHelper: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/multitable/batch-workflow-links.ts': {
     sites: { rowLock: 1 },
     state: 'reader-unverified',

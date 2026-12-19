@@ -27,8 +27,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { apiFetch } from '../../utils/api'
+import { useDirectoryFetch } from './useDirectoryFetch'
 
+const apiFetch = useDirectoryFetch()
 const props = defineProps<{
   integration: {
     id: string
@@ -47,21 +48,48 @@ const appCorpName = ref('')
 const appCorpId = ref('')
 const confirmed = ref(false)
 const busy = ref(false)
-const message = ref('')
+const errorMessage = ref('')
+const saved = ref(false)
+const message = computed(() => saved.value ? '身份信息已保存，请以列表中的核验状态为准。' : errorMessage.value)
+const unknownResult = '未收到保存结果，请刷新核对。'
+let selectionVersion = 0
+let identityVersion = 0
+let ownerSubmitted = false
 const confirmationComplete = computed(() => props.corpName.trim() && props.appName.trim() && appCorpId.value && appCorpName.value)
+watch(() => props.integration.id, () => {
+  selectionVersion += 1
+  saved.value = false
+})
 watch(() => props.integration, (integration) => {
   appCorpName.value = integration.config.identityVerification?.appCorpName ?? ''
   appCorpId.value = integration.config.identityVerification?.appCorpId ?? ''
   confirmed.value = false
-  message.value = ''
+  errorMessage.value = ''
 }, { immediate: true })
-watch(() => [props.corpName, props.appName, props.configurationChanged, appCorpName.value, appCorpId.value], () => { confirmed.value = false })
+function invalidateReceipt() {
+  identityVersion += 1
+  saved.value = false
+  confirmed.value = false
+}
+watch([
+  () => props.corpName.trim(), () => props.appName.trim(), () => props.configurationChanged,
+  () => props.integration.corpId, () => props.integration.config.appKey,
+], invalidateReceipt)
+watch([appCorpName, appCorpId], () => {
+  // A names-only save can clear prior verification when the list reloads.
+  if (ownerSubmitted) invalidateReceipt()
+  else confirmed.value = false
+})
 
 async function save() {
   if (busy.value || props.configurationChanged || (confirmed.value && !confirmationComplete.value)) return
   const integration = props.integration
+  const version = selectionVersion
+  const submittedVersion = identityVersion
+  ownerSubmitted = confirmed.value
   busy.value = true
-  message.value = ''
+  saved.value = false
+  errorMessage.value = ''
   try {
     const response = await apiFetch(`/api/admin/directory/integrations/${integration.id}/identity`, {
       method: 'PUT',
@@ -74,15 +102,21 @@ async function save() {
         ...(confirmed.value ? { appCorpId: appCorpId.value, appCorpName: appCorpName.value } : {}),
       }),
     })
-    if (!response.ok) throw new Error(response.status === 409 ? '身份配置已变化，请刷新后重新核验。' : '保存身份信息失败，请重试。')
-    const body = await response.json()
-    if (!body?.data?.integration) throw new Error('未收到保存结果，请刷新核对。')
-    if (props.integration.id !== integration.id) return
+    const body = response.ok ? await response.json() : null
+    if (version !== selectionVersion) return
+    if (!response.ok) {
+      errorMessage.value = response.status === 409 ? '身份配置已变化，请刷新后重新核验。' : '保存身份信息失败，请重试。'
+      return
+    }
+    if (body?.ok !== true || body.data?.integration?.id !== integration.id) {
+      errorMessage.value = unknownResult
+      return
+    }
     confirmed.value = false
+    saved.value = submittedVersion === identityVersion
     emit('saved')
-    message.value = '身份信息已保存，请以列表中的核验状态为准。'
-  } catch (error) {
-    if (props.integration.id === integration.id) message.value = error instanceof Error ? error.message : '保存身份信息失败，请重试。'
+  } catch {
+    if (version === selectionVersion) errorMessage.value = unknownResult
   } finally {
     busy.value = false
   }

@@ -302,7 +302,9 @@ function classifyInvocationArgs(inv) {
       }
       continue
     }
-    if (/^(?:--config|--reporter)=/.test(arg)) {
+    const approvalReport = arg === '--outputFile.json=../../artifacts/approval-db/integration.json'
+      && inv.args[i - 1] === '--reporter=json'
+    if (/^(?:--config|--reporter)=/.test(arg) || approvalReport) {
       out.push({ token: arg, kind: 'permittedFlag' })
       continue
     }
@@ -669,7 +671,7 @@ test('ACP scratch database suite receives the same explicit synthetic database a
 // so the literal never appears in the arg list. Enumerating those would just move the boundary —
 // the standing failure mode in this tree. The assertion is therefore POSITIVE: every argument of an
 // attendance-carrying invocation must be drawn from a small allowlist of tokens that provably do
-// not change WHICH tests execute (the `run` subcommand, `--config` + its value, `--reporter`, and
+// not change WHICH tests execute (`run`, `--config` + its value, reporter and pinned JSON output, and
 // the carried file paths themselves, taken from `inv.wholeFileArgs` so this leg cannot drift from
 // the shared "is a whole-file arg" definition). Anything else — a new vitest narrowing flag nobody
 // has thought of, an unexpanded `$VAR`, `--passWithNoTests` (which converts "selected nothing" into
@@ -714,6 +716,7 @@ test('ACP scratch database suite receives the same explicit synthetic database a
  *                               `usesIntegrationConfig` on the domain itself; a config that
  *                               narrowed collection would red the integration-config pin below)
  *   - `--reporter <v>` / `--reporter=<v>`          output format only
+ *   - the fixed approval-db JSON destination immediately after `--reporter=json`
  *   - any token that is already one of THIS invocation's `wholeFileArgs`   the carried suites
  *
  * `wholeFileArgs` comes from the shared `vitestInvocations()`, so "is a file argument" cannot drift
@@ -805,7 +808,7 @@ test(`every attendance-carrying real-DB invocation runs its files with no execut
     offenders,
     [],
     `a vitest invocation carrying attendance suites may only carry arguments that provably do not `
-      + `change which tests execute (\`run\`, \`--config\`+value, \`--reporter\`, and its own carried `
+      + `change which tests execute (\`run\`, \`--config\`+value, reporter and pinned JSON output, and its carried `
       + `file paths). An unrecognised argument reds because the silent-and-exit-0 family is open-`
       + `ended: \`-t 'no-such-test-name-zz'\` → "Test Files 1 skipped (1)"; \`--shard=1/6\` runs one `
       + `file of six; \`--exclude …\`/\`--dir …\` with \`--passWithNoTests\` runs none; a \`$VAR\` `
@@ -857,6 +860,13 @@ test('issue 4828 hole 2 detector positive control: the allowlist accepts the rea
   assert.deepEqual(detect(BASE), [])
   assert.deepEqual(detect(`${BASE} --reporter=dot`), [])
   assert.deepEqual(detect(`${BASE} --reporter dot`), [])
+  const output = '--outputFile.json=../../artifacts/approval-db/integration.json'
+  const json = `${BASE} --reporter=json`
+  assert.deepEqual(detect(`${json} ${output}`), [])
+  assert.deepEqual(detect(`${BASE} ${output}`), [output])
+  assert.deepEqual(detect(`${json} ${output}.other`), [output + '.other'])
+  assert.deepEqual(detect(`${json} --outputFile.json -t zzz`), ['--outputFile.json', '-t', 'zzz'])
+  assert.deepEqual(detect(`${json} ${output} --shard=1/2`), ['--shard=1/2'])
   assert.deepEqual(detect(`pnpm exec vitest --config=vitest.integration.config.ts run tests/integration/attendance-x.db.test.ts`), [])
   assert.deepEqual(detect(`pnpm exec vitest -c vitest.integration.config.ts run tests/integration/attendance-x.db.test.ts`), [])
   // (a) the owner-named test-name filter, every spelling, position-independent.

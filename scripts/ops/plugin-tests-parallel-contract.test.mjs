@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isQuotedInTestExclude, parseYamlDocument, realDbStepWholeFileArgs, requireExecutableRealDbStep } from './ci-realdb-step-contract.mjs'
@@ -204,6 +206,7 @@ const grantDbFiles = [
   'tests/integration/realtime-revalidation.db.test.ts',
   'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
   'tests/integration/server-stop-open-connections.db.test.ts',
+  'tests/integration/api-token-issuance-fence.db.test.ts',
   'tests/integration/security-events-schema.db.test.ts',
   'tests/integration/security-events-directory.db.test.ts',
   'tests/integration/yjs-control-migration.db.test.ts',
@@ -269,7 +272,7 @@ function assertParallelWorkflow(doc) {
         name: 'Verify directory connection disable barriers (synthetic real DB)',
         if: "matrix.node-version == '20.x'",
         env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' },
-        run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts\n',
+        run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/disable.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/disable.json 1\n',
       }])
     }
     if (suite === 'multitable-db') {
@@ -352,6 +355,9 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
+        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 169\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
+        step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
         const addition = '  tests/integration/directory-controlled-handover.db.test.ts \\\n'
         const intakeAddition = '  tests/integration/directory-single-member-intake.db.test.ts \\\n'
@@ -479,7 +485,7 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(directPermissionAddition, '')
         // This whole-file proof requires zero existing sign-in administrators.
         // Run it on the freshly migrated database before any shared fixture can seed users.
-        const unassignFirst = 'pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\\n  tests/integration/platform-role-unassign-transaction.db.test.ts \\\n  --reporter=verbose\n'
+        const unassignFirst = 'pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\\n  tests/integration/platform-role-unassign-transaction.db.test.ts \\\n  --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/unassign.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/unassign.json 1\n'
         const requireApprovalDb = ': "${DATABASE_URL:?DATABASE_URL is required for approval real-DB integration}"\n'
         assert.ok(step.run.startsWith(requireApprovalDb + unassignFirst), 'Run the last-admin proof first with no sibling fixtures')
         step.run = step.run.replace(unassignFirst, '')
@@ -905,6 +911,74 @@ for (const [file, predecessor] of [
     }
   })
 }
+
+test('approval-db checks all three fresh reports and the two issuance cases', () => {
+  const doc = parseYamlDocument(workflow)
+  const steps = doc.jobs['approval-db'].steps
+  const main = steps.findIndex(step => step.id === 'approval-real-db-integration')
+  const files = realDbStepWholeFileArgs(workflow, 'approval-real-db-integration')
+  for (const [i, name, count] of [[main - 1, 'disable', 1], [main, 'unassign', 1], [main, 'integration', files.length - 1]]) {
+    const report = 'artifacts/approval-db/' + name + '.json'
+    const commands = ['--reporter=json --outputFile.json=../../' + report, 'node scripts/ops/vitest-zero-skip.mjs ' + report + ' ' + count]
+    if (name === 'integration') {
+      const check = 'node scripts/ops/api-token-issuance-report.mjs ' + report
+      commands.push(check)
+      const candidate = structuredClone(doc)
+      candidate.jobs['approval-db'].steps[i].run = steps[i].run.replace(check, check.replace('integration.json', 'unassign.json'))
+      assert.throws(() => assertParallelWorkflow(candidate))
+    }
+    for (const command of commands) {
+      assert.ok(steps[i].run.includes(command), command)
+      const candidate = structuredClone(doc)
+      candidate.jobs['approval-db'].steps[i].run = steps[i].run.replace(command, '')
+      assert.throws(() => assertParallelWorkflow(candidate))
+    }
+  }
+})
+
+test('the issuance report requires both distinct route cases in the intended whole file', (t) => {
+  const cli = fileURLToPath(new URL('./api-token-issuance-report.mjs', import.meta.url))
+  const name = fileURLToPath(new URL('../../packages/core-backend/tests/integration/api-token-issuance-fence.db.test.ts', import.meta.url))
+  const [gate, user] = ['batch gate', 'user key'].map(target => ({
+    fullName: ' API token issuance fence (real PostgreSQL) U16 (route): a held ' + target + ' makes create and rotate retryable without changing tokens',
+    status: 'passed',
+  }))
+  const rest = Array.from({ length: 28 }, (_, i) => ({ fullName: 'case ' + i, status: 'passed' }))
+  const dir = mkdtempSync(join(tmpdir(), 'issuance-report-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const report = join(dir, 'integration.json')
+  const invoke = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' })
+  const runFiles = (...testResults) => {
+    writeFileSync(report, JSON.stringify({ testResults }))
+    return invoke(report)
+  }
+  const run = (assertionResults, file = name) => runFiles({ name: file, assertionResults })
+  const valid = [...rest, gate, user]
+  const target = { name, assertionResults: valid }
+  const sibling = { name: name + '.other', assertionResults: [user] }
+  const missing = invoke(report)
+  writeFileSync(report, 'INVALID_REPORT_MUST_NOT_BE_ECHOED')
+  const malformed = invoke(report)
+  const success = run(valid)
+  assert.equal(success.status, 0)
+  assert.equal(success.stdout.trim(), 'API_TOKEN_ISSUANCE_REPORT: both route cases passed')
+  assert.equal(run([...valid, { fullName: 'additional case', status: 'passed' }]).status, 0)
+  assert.equal(runFiles(sibling, target).status, 0)
+  for (const result of [
+    missing, malformed, invoke(), invoke(report, report),
+    run(valid, name + '.other'), run(rest), run([rest[0]]), run([gate, user]),
+    run([...rest.slice(1), gate, user]),
+    runFiles(target, target),
+    runFiles({ name, assertionResults: [...rest, gate, rest[0]] }, sibling),
+    run([...rest, gate, gate]), run([...rest, user, user]), run([...valid, gate]),
+    run([...rest, gate, rest[0]]), run([...rest, user, rest[0]]), run([...valid, user]),
+    run([...rest, user, { ...gate, status: 'skipped' }]),
+  ]) {
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr.trim(), 'API_TOKEN_ISSUANCE_REPORT: INCOMPLETE')
+  }
+})
 
 test('the grant database suites are excluded from the default job and run whole-file in the required database job', () => {
   const doc = parseYamlDocument(workflow)

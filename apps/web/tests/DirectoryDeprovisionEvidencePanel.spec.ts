@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, ref, type App } from 'vue'
 import DirectoryDeprovisionEvidencePanel from '../src/components/directory/DirectoryDeprovisionEvidencePanel.vue'
 
 const apiFetchMock = vi.fn()
@@ -144,6 +144,141 @@ describe('DirectoryDeprovisionEvidencePanel (D7)', () => {
     ))).toBe(true)
     expect(root.querySelector('[data-testid="deprovision-preview-result"]')?.textContent).toMatch(/user_changed/)
     expect(root.querySelector('[data-testid="deprovision-preview-scope"]')?.textContent).toMatch(/2 个/)
+  })
+
+  function mountLive() {
+    const integrationId = ref('int-a')
+    app = createApp({ setup: () => () => h(DirectoryDeprovisionEvidencePanel, { integrationId: integrationId.value }) })
+    app.mount(container!)
+    return integrationId
+  }
+
+  const byId = (id: string) => container!.querySelector(`[data-testid="${id}"]`) as HTMLElement
+  const statusOf = () => container!.querySelector('.deprov-evidence__status')?.textContent ?? ''
+  const plan = (mark: string) => jsonResponse({
+    flags: { enabled: false, maxBatch: 25, policyNote: 'n' }, prospectiveDeactivatedAccountIds: [mark],
+    user: { id: mark, activationStatus: 'activated', isActive: true, accessGeneration: 1 },
+    plan: { skipReason: null, effects: [{ type: mark, beforeActive: true, afterActive: false }] },
+  })
+  function mockPreviewRequests(backgroundOk = true) {
+    const jobs: Array<ReturnType<typeof deferred<ReturnType<typeof jsonResponse> | Promise<never>>>> = []
+    apiFetchMock.mockImplementation((url: string) => {
+      const u = String(url)
+      if (u.includes('/deprovision/flags')) return Promise.resolve(backgroundOk ? jsonResponse({ enabled: false, maxBatch: 25, policyNote: 'n' }) : jsonResponse('unrelated-status', false, 500))
+      if (u.includes('/deprovision-events?')) return Promise.resolve(backgroundOk ? jsonResponse({ items: [] }) : jsonResponse({ message: 'unrelated-status' }, false, 503))
+      if (!u.includes('/deprovision/preview/')) return Promise.resolve(jsonResponse({}))
+      const job = deferred<ReturnType<typeof jsonResponse> | Promise<never>>()
+      jobs.push(job)
+      return job.promise
+    })
+    return jobs
+  }
+  function setUser(id: string) {
+    const input = byId('deprovision-preview-user-id') as HTMLInputElement
+    input.value = id
+    input.dispatchEvent(new Event('input'))
+  }
+
+  async function openRun(id: string) {
+    await flushUi()
+    ;(byId('deprovision-evidence-toggle') as HTMLButtonElement).click()
+    await flushUi()
+    setUser(id)
+    await flushUi(2)
+    ;(byId('deprovision-preview-run') as HTMLButtonElement).click()
+    await flushUi(2)
+  }
+
+  it.each(['integration', 'user'] as const)('clears a shown preview when %s changes', async (kind) => {
+    const jobs = mockPreviewRequests()
+    const integrationId = mountLive()
+    await openRun('user-a')
+    jobs[0]!.resolve(plan('user-a'))
+    await flushUi()
+    expect(byId('deprovision-preview-result').textContent).toContain('user-a')
+    setUser('  user-a  ')
+    await nextTick()
+    expect(byId('deprovision-preview-result').textContent).toContain('user-a')
+    if (kind === 'integration') integrationId.value = 'int-b'
+    else setUser('user-b')
+    await nextTick()
+    expect(container!.querySelector('[data-testid="deprovision-preview-result"]')).toBeNull()
+    expect(statusOf()).not.toContain('预览完成')
+  })
+
+  it('ignores a delayed success after A to B to A and applies the fresh preview', async () => {
+    const jobs = mockPreviewRequests()
+    mountLive()
+    await openRun('user-a')
+    setUser('user-b')
+    setUser('user-a')
+    jobs[0]!.resolve(plan('stale-a'))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="deprovision-preview-result"]')).toBeNull()
+    expect((byId('deprovision-preview-run') as HTMLButtonElement).disabled).toBe(false)
+    ;(byId('deprovision-preview-run') as HTMLButtonElement).click()
+    await flushUi(2)
+    jobs[1]!.resolve(plan('fresh-a'))
+    await flushUi()
+    expect(byId('deprovision-preview-result').textContent).toContain('fresh-a')
+  })
+
+  it.each(['success', 'http', 'reject'] as const)('keeps the newer preview authoritative after a stale %s', async (mode) => {
+    const jobs = mockPreviewRequests()
+    mountLive()
+    await openRun('user-a')
+    setUser('user-b')
+    await nextTick()
+    ;(byId('deprovision-preview-run') as HTMLButtonElement).click()
+    await flushUi(2)
+    expect(jobs).toHaveLength(2)
+    if (mode === 'success') jobs[0]!.resolve(plan('stale-a'))
+    else if (mode === 'http') jobs[0]!.resolve(jsonResponse('old-http', false, 500))
+    else {
+      const rejected = Promise.reject(new Error('old-reject'))
+      void rejected.catch(() => undefined)
+      jobs[0]!.resolve(rejected)
+    }
+    await flushUi()
+    const btn = byId('deprovision-preview-run') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    expect(btn.textContent).toContain('预览中')
+    expect(container!.querySelector('[data-testid="deprovision-preview-result"]')).toBeNull()
+    expect(statusOf()).not.toMatch(/预览失败|old-reject|old-http/)
+    jobs[1]!.resolve(plan('user-b'))
+    await flushUi()
+    expect(byId('deprovision-preview-result').textContent).toContain('user-b')
+  })
+
+  it('does not clear unrelated status when the preview user changes', async () => {
+    const jobs = mockPreviewRequests(false)
+    mountLive()
+    await openRun('user-a')
+    jobs[0]!.resolve(plan('user-a'))
+    await flushUi()
+    expect(statusOf()).toContain('预览完成')
+    const events = Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim() === '加载事件')
+    events!.click()
+    await flushUi()
+    const before = statusOf()
+    expect(before).toContain('unrelated-status')
+    setUser('user-z')
+    await nextTick()
+    expect(statusOf()).toBe(before)
+  })
+
+  it.each(['http', 'rejection'])('clears the current preview failure on integration change (%s)', async (failure) => {
+    const jobs = mockPreviewRequests()
+    const integrationId = mountLive()
+    await openRun('user-a')
+    jobs[0]!.resolve(failure === 'http'
+      ? jsonResponse({ message: 'current-preview-error' }, false, 409)
+      : Promise.reject(new Error('current-preview-error')))
+    await flushUi()
+    expect(statusOf()).toContain('current-preview-error')
+    integrationId.value = 'int-b'
+    await flushUi()
+    expect(statusOf()).toBe('')
   })
 
   it('shows Chinese when a deprovision preview reports the account is busy', async () => {

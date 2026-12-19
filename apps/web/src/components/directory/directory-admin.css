@@ -597,7 +597,7 @@
 @media (max-width: 960px) {
   .directory-admin__layout,
   .directory-admin__form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .directory-admin__account-grid {
