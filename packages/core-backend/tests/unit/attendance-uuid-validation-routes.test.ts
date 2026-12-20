@@ -6784,3 +6784,122 @@ describe('fixed-schedule editor manager positive controls', () => {
     expect(db.transaction).not.toHaveBeenCalled()
   })
 })
+
+// #7289's trigger refuses an import write that re-zones a record whose timezone context is frozen.
+// The core sync host rethrows the pg error unchanged (real-DB proof in the P06 suite), so each sync
+// import route sees SQLSTATE 23514 with the trigger's constraint name and answers 409 with the
+// fixed code. Matched on code and constraint only: the message is localized on purpose.
+describe('sync import routes answer the frozen-zone guard refusal with 409', () => {
+  const frozenConflict = { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT', message: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' } }
+  const refusal = () => Object.assign(new Error('违反检查约束'), {
+    code: '23514', constraint: 'attendance_records_frozen_timezone_guard', table: 'attendance_records', schema: 'public',
+  })
+  const notTheGuard: Array<[string, () => Error]> = [
+    ['23514 with another constraint', () => Object.assign(new Error('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'), {
+      code: '23514', constraint: 'attendance_records_status_check',
+    })],
+    ['23514 without a constraint', () => Object.assign(new Error('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_IMMUTABLE'), { code: '23514' })],
+    ['40001 naming the guard', () => Object.assign(new Error('could not serialize access'), {
+      code: '40001', constraint: 'attendance_records_frozen_timezone_guard',
+    })],
+    ['the message text alone', () => new Error('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')],
+  ]
+  const rows = [{
+    userId: importEmployeeId,
+    workDate: '2026-06-10',
+    fields: { firstInAt: '2026-06-10T09:00:00.000Z', lastOutAt: '2026-06-10T18:00:00.000Z' },
+  }]
+
+  async function schedulerImportHarness(error: Error) {
+    const commitSyncImportPlan = vi.fn(async () => { throw error })
+    const { db, routes } = await createHarness('false', commitSyncImportPlan)
+    db.query.mockImplementation(async (query: unknown, paramsArg: unknown[] = []) => {
+      const sql = typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query)
+      const params = typeof query === 'string' ? paramsArg : ((query as { values?: unknown[] })?.values ?? paramsArg)
+      const rbac = rbacQueryResult(sql, params)
+      if (rbac !== undefined) return rbac
+      const identity = importIdentifierQueryResult(sql, params, importEmployeeId)
+      if (identity !== undefined) return identity
+      const actor = actorContextQueryResult(sql)
+      if (actor !== undefined) return actor
+      if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+      if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+        return [{ schedule_group_id: scheduleGroupId, department_ref: 'factory-1' }]
+      }
+      return []
+    })
+    return { commitSyncImportPlan, routes }
+  }
+
+  async function integrationSyncHarness(error: Error) {
+    const commitSyncImportPlan = vi.fn(async () => { throw error })
+    const { db, routes } = await createHarness('false', commitSyncImportPlan)
+    const integrationId = '00000000-0000-4000-8000-000000000424'
+    Object.assign(db, { query: async (query: unknown, paramsArg: unknown[] = []) => {
+      const sql = typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query)
+      const params = typeof query === 'string' ? paramsArg : ((query as { values?: unknown[] })?.values ?? paramsArg)
+      if (sql.includes('FROM user_permissions') && params[1] === 'attendance:import') return [{ ok: 1 }]
+      if (sql.includes('FROM attendance_integrations')) return [{
+        id: integrationId, org_id: 'default', type: 'dingtalk', status: 'active',
+        config: {
+          appKey: integrationId, appSecret: integrationId, userIds: [importEmployeeId], columnIds: ['in'],
+          userMapKeyField: 'userId',
+        },
+      }]
+      if (sql.includes('INSERT INTO attendance_integration_runs')) return [{ id: 'sync-run' }]
+      return actorContextQueryResult(sql) ?? []
+    } })
+    return { commitSyncImportPlan, routes, integrationId }
+  }
+
+  async function invokeSyncImport(route: string, error: Error) {
+    if (route === 'POST /api/attendance/integrations/:id/sync') {
+      const orgPolicy = require('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs')
+      const buildComplete = orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE
+      orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+      vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
+      vi.stubEnv('DINGTALK_ALLOWED_CORP_IDS', '')
+      const instant = '2026-06-10T01:30:00Z'
+      const column = { column_vo: { id: 'in' }, column_vals: [{ date: instant, value: instant }] }
+      const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) =>
+        Response.json(init?.method === 'POST' ? { result: { column_vals: [column] } } : { access_token: importEmployeeId }))
+      try {
+        const { commitSyncImportPlan, routes, integrationId } = await integrationSyncHarness(error)
+        const res = await invokeRoute(routes, route, {
+          params: { id: integrationId }, body: {}, user: { id: 'scheduler-1', orgId: 'default' },
+        })
+        return { commitSyncImportPlan, res }
+      } finally {
+        orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = buildComplete
+        vi.unstubAllEnvs()
+        fetched.mockRestore()
+      }
+    }
+    const { commitSyncImportPlan, routes } = await schedulerImportHarness(error)
+    const res = await invokeRoute(routes, route, { body: { rows }, user: { id: 'scheduler-1', orgId: 'default' } })
+    return { commitSyncImportPlan, res }
+  }
+
+  const syncImportRoutes = [
+    'POST /api/attendance/import/commit',
+    'POST /api/attendance/import',
+    'POST /api/attendance/integrations/:id/sync',
+  ]
+
+  it.each(syncImportRoutes)('%s answers 409 ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT', async (route) => {
+    const { commitSyncImportPlan, res } = await invokeSyncImport(route, refusal())
+    expect(commitSyncImportPlan).toHaveBeenCalledOnce()
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual(frozenConflict)
+  })
+
+  it.each(syncImportRoutes.flatMap((route) => notTheGuard.map(([label, make]) => [route, label, make] as const)))(
+    '%s keeps %s a 500',
+    async (route, _label, make) => {
+      const { commitSyncImportPlan, res } = await invokeSyncImport(route, make())
+      expect(commitSyncImportPlan).toHaveBeenCalledOnce()
+      expect(res.statusCode).toBe(500)
+      expect(res.body).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } })
+    },
+  )
+})
