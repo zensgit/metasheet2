@@ -2,6 +2,7 @@
 // menu action is separate from the initial gesture.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
+import ContextMenu from '../src/components/ContextMenu.vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
@@ -116,7 +117,89 @@ function copyItem() {
   return document.querySelector<HTMLButtonElement>('.context-menu [role="menuitem"]')
 }
 
+it('moves context menu focus across enabled items and preserves Escape and outside dismissal', async () => {
+  const open = ref(false)
+  const select = vi.fn()
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  app = createApp({
+    render: () => [
+      h('button', { onClick: () => { open.value = true } }, 'Open menu'),
+      h(ContextMenu, {
+        modelValue: open.value,
+        x: 0,
+        y: 0,
+        items: [
+          { label: 'First' },
+          { label: 'Unavailable', disabled: true },
+          { separator: true },
+          { label: 'Second' },
+          { label: 'Last' },
+        ],
+        'onUpdate:modelValue': (value: boolean) => { open.value = value },
+        onSelect: select,
+      }),
+    ],
+  })
+  app.mount(container)
+  const opener = container.querySelector('button')!
+  opener.focus()
+  opener.click()
+  await nextTick()
+  await nextTick()
+
+  const [first, blocked, second, last] = [...document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]')]
+  expect(blocked.disabled).toBe(true)
+  expect(document.activeElement).toBe(first)
+  const press = (key: string) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  expect(press('ArrowDown')).toBe(true)
+  expect(document.activeElement).toBe(second)
+  expect(press('End')).toBe(true)
+  expect(document.activeElement).toBe(last)
+  expect(press('ArrowDown')).toBe(true)
+  expect(document.activeElement).toBe(first)
+  expect(press('ArrowUp')).toBe(true)
+  expect(document.activeElement).toBe(last)
+  expect(press('Home')).toBe(true)
+  expect(document.activeElement).toBe(first)
+  expect(select).not.toHaveBeenCalled()
+  press('Escape')
+  await nextTick()
+  expect(copyItem()).toBeNull()
+  expect(document.activeElement).toBe(opener)
+
+  opener.click()
+  await nextTick()
+  await nextTick()
+  opener.focus()
+  expect(press('ArrowDown')).toBe(false)
+  expect(document.activeElement).toBe(opener)
+  document.body.click()
+  await nextTick()
+  expect(copyItem()).toBeNull()
+})
+
 describe('copy selected record from the row header', () => {
+  it('offers a distinct prefill action when enabled for the selected row', async () => {
+    useLocale().setLocale('zh-CN')
+    const onDuplicateRecord = vi.fn()
+    const onPrefillManualRow = vi.fn()
+    const root = mountGrid({ selectedRecordId: 'r1', canCopySelectedRecord: true, canPrefillManualRow: true, onDuplicateRecord, onPrefillManualRow })
+    expect(rightClick(rowHeader(dataRows(root)[0]))).toBe(true)
+    await nextTick()
+    const items = [...document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]')]
+    expect(items.map(item => item.textContent?.trim())).toEqual(['复制为新行', '带入新增表单'])
+    expect(onPrefillManualRow).not.toHaveBeenCalled()
+    items[1].click()
+    expect(onPrefillManualRow).toHaveBeenCalledOnce()
+    expect(onPrefillManualRow).toHaveBeenCalledWith('r1')
+    expect(onDuplicateRecord).not.toHaveBeenCalled()
+  })
+
   it.each(['flat', 'grouped'])('offers one explicit action on the selected %s row', async variant => {
     useLocale().setLocale('zh-CN')
     const onCopySelectedRecord = vi.fn()
@@ -137,6 +220,7 @@ describe('copy selected record from the row header', () => {
     expect(rightClick(rowHeader(selected))).toBe(true)
     await nextTick()
     expect(copyItem()?.textContent?.trim()).toBe('复制为新行')
+    expect(document.querySelectorAll('.context-menu [role="menuitem"]')).toHaveLength(1)
     expect(onCopySelectedRecord).not.toHaveBeenCalled()
     expect(onSelectionChange).not.toHaveBeenCalled()
     copyItem()?.click()
