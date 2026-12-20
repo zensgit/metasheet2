@@ -30690,8 +30690,11 @@ module.exports = {
 	          })
 	          // A frozen day keeps only its frozen zone; the import's rule set, today's working day and
 	          // holiday still apply. New objects: the shared rule is never changed in place.
-	          const frozenWrite = frozenWriteKeys === null || frozenWriteKeys.has(`${rowUserId}:${workDate}`)
-	            ? await readAttendanceFrozenWriteContext(trx, { orgId, userId: rowUserId, workDate })
+	          // Same date key as the record flush guard: a row date the calendar step leaves as is
+	          // (for example with a zone suffix) still finds its frozen day, also past the prefetch caps.
+	          const frozenDate = normalizeDateOnly(workDate) ?? workDate
+	          const frozenWrite = frozenWriteKeys === null || frozenWriteKeys.has(`${rowUserId}:${frozenDate}`)
+	            ? await readAttendanceFrozenWriteContext(trx, { orgId, userId: rowUserId, workDate: frozenDate })
 	            : null
 	          const context = frozenWrite
 	            ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenWrite.timezone } }

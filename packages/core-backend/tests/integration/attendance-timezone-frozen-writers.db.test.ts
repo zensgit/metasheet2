@@ -790,6 +790,31 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
+  caseIt('C21 an import past the prefetch limits finds frozen days written in non-canonical date forms', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const offsetDay = shift(day, 2)
+    await freezeDay(employee, day)
+    await freezeDay(employee, offsetDay)
+    // A row more than 366 days away exceeds the default prefetch span, so each row reads its own
+    // frozen day. ' day' is canonicalized by the calendar step; 'day 00:00:00+08' is left as is and
+    // matched on the flush guard's date key. Same zone as the companions: nothing may be refused.
+    const far = shift(day, -400)
+    const rowFor = (workDate: string, date: string) => ({ userId: employee.userId, workDate, fields: { firstInAt: at(date, '08:50'), lastOutAt: at(date, '18:05') } })
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    expect(prepared.status, prepared.raw).toBe(200)
+    const committed = await call('/api/attendance/import/commit', admin.token, {
+      orgId: live.orgId, userId: employee.userId, mode: 'override', idempotencyKey: 'frozen-writers-' + randomUUID(),
+      commitToken: prepared.json.data.commitToken,
+      rows: [rowFor(far, far), rowFor(' ' + day, day), rowFor(offsetDay + ' 00:00:00+08', offsetDay), rowFor(shift(offsetDay, 1), shift(offsetDay, 1))],
+    })
+    expect(committed.status, committed.raw).toBe(200)
+    const { records, companions } = await rows(employee.userId)
+    expect(records.map(row => [row.work_date, row.timezone]))
+      .toEqual([[far, 'UTC'], [day, 'UTC'], [offsetDay, 'UTC'], [shift(offsetDay, 1), 'UTC']])
+    expect(companions.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [offsetDay, 'UTC']])
+  })
+
   // Last: enabling the policy is org-wide and is not undone.
   caseIt('C6 multi-timezone ON: an employee-override zone stays on the frozen day', async () => {
     const employee = await employeeUser()
