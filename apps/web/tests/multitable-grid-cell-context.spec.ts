@@ -1,0 +1,315 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick, reactive, type App } from 'vue'
+import { useLocale } from '../src/composables/useLocale'
+import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
+import type { MetaField, MetaRecord } from '../src/multitable/types'
+
+const title: MetaField = { id: 'title', name: 'Title', type: 'string' }
+const note: MetaField = { id: 'note', name: 'Note', type: 'string' }
+const readText = vi.fn(async () => 'pasted')
+const writeText = vi.fn(async (_text: string) => undefined)
+let originalClipboard: PropertyDescriptor | undefined
+let app: App<Element>
+let container: HTMLDivElement
+
+beforeEach(() => {
+  useLocale().setLocale('en')
+  readText.mockReset().mockResolvedValue('pasted')
+  writeText.mockReset().mockResolvedValue(undefined)
+  originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText, writeText } })
+  container = document.createElement('div')
+  document.body.appendChild(container)
+})
+
+afterEach(() => {
+  document.getSelection()?.removeAllRanges()
+  app.unmount()
+  container.remove()
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+  else Reflect.deleteProperty(navigator, 'clipboard')
+  vi.unstubAllEnvs()
+  useLocale().setLocale('en')
+})
+
+async function settle() {
+  // Let the clipboard promise chain finish before checking the rendered status or opening a second menu.
+  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  await nextTick()
+}
+
+async function mountGrid(overrides: Partial<InstanceType<typeof MetaGridTable>['$props']> = {}) {
+  const rows: MetaRecord[] = [
+    { id: 'r1', version: 3, data: { title: 'Alpha', note: 'first' } },
+    { id: 'r2', version: 8, data: { title: 'Beta', note: 'second' } },
+  ]
+  const state = reactive({ rows, visibleFields: [title, note], selectedRecordId: 'r1', rangeContextKey: 'sheet:view' })
+  const patch = vi.fn()
+  const create = vi.fn()
+  const selectionChange = vi.fn()
+  app = createApp({
+    render: () => h(MetaGridTable, {
+      contextMenuEnabled: true, canEdit: true, canComment: true, canCopySelectedRecord: true,
+      sortRules: [], loading: false, currentPage: 1, totalPages: 1, startIndex: 0, searchText: '',
+      ...state, ...overrides,
+      onSelectRecord: (id: string) => { state.selectedRecordId = id },
+      onPatchCell: patch, onSelectionChange: selectionChange,
+      onCreateRecord: create, onCopySelectedRecord: create, onDuplicateRecord: create, onPrefillManualRow: create,
+    }),
+  })
+  app.mount(container)
+  await settle()
+  const grid = container.querySelector<HTMLElement>('.meta-grid')!
+  const cell = (row: number, col: number) => grid.querySelectorAll('.meta-grid__row')[row]
+    .querySelectorAll<HTMLElement>('.meta-grid__cell')[col]
+  return { grid, cell, state, patch, create, selectionChange }
+}
+
+function rightClick(target: HTMLElement, options: MouseEventInit = {}) {
+  const event = new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true, ...options })
+  target.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+function action(label: string) {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]:enabled'))
+    .find(item => item.querySelector('.context-menu-label')?.textContent?.trim() === label)
+}
+
+async function openMenu(target: HTMLElement) {
+  expect(rightClick(target)).toBe(true)
+  await settle()
+  expect(document.querySelector('.context-menu')).not.toBeNull()
+}
+
+function nativePaste(grid: HTMLElement) {
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'from keyboard' } })
+  grid.dispatchEvent(paste)
+}
+
+describe('MetaGridTable cell context menu', () => {
+  it.each(['flat', 'grouped'])('copies the right-clicked %s cell without creating or changing a record', async mode => {
+    const { cell, patch, create, selectionChange } = await mountGrid(mode === 'grouped' ? { groupField: title } : {})
+    cell(0, 0).click()
+    await settle()
+    await openMenu(cell(1, 1).querySelector<HTMLElement>('.meta-cell-renderer')!)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(readText).not.toHaveBeenCalled()
+    action('Copy cell')!.click()
+    await settle()
+    expect(writeText.mock.calls).toEqual([['second']])
+    expect(patch).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+    expect(selectionChange).not.toHaveBeenCalled()
+    expect(document.querySelector('.context-menu')).toBeNull()
+  })
+
+  it('uses the clicked identity, field and version for one spreadsheet paste', async () => {
+    useLocale().setLocale('zh-CN')
+    const { cell, patch } = await mountGrid()
+    readText.mockResolvedValueOnce('"part\tA"\r\n')
+    cell(0, 0).click()
+    await settle()
+    await openMenu(cell(1, 1))
+    expect(action('复制单元格')).toBeDefined()
+    expect(action('编辑单元格')).toBeDefined()
+    expect(patch).not.toHaveBeenCalled()
+    action('粘贴')!.click()
+    await settle()
+    expect(readText).toHaveBeenCalledOnce()
+    expect(patch.mock.calls).toEqual([['r2', 'note', 'part\tA', 8]])
+  })
+
+  it('copies the calculated demand date displayed on a stock-prep row with an empty override', async () => {
+    const { cell, patch } = await mountGrid({
+      visibleFields: [{ id: 'date', name: 'Demand date', type: 'date' }],
+      effectiveDemandDates: { fieldId: 'date', byRecord: new Map([
+        ['r1', { recordId: 'r1', effectiveDemandDate: '2026-12-19', status: 'calculated', valid: true }],
+      ]) },
+    })
+    expect(cell(0, 0).textContent).toContain('2026-12-19')
+    await openMenu(cell(0, 0))
+    action('Copy cell')!.click()
+    await settle()
+    expect(writeText.mock.calls).toEqual([['2026-12-19']])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected range and skips PLM columns when committing a range paste', async () => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    const commitRange = vi.fn(async () => undefined)
+    const { cell, patch } = await mountGrid({
+      commitRange,
+      visibleFields: [{ ...title, property: { humanWriteLock: 'plm_system' } }, note],
+    })
+    cell(0, 0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    cell(1, 1).dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    await settle()
+    await openMenu(cell(1, 1))
+    action('Copy range')!.click()
+    await settle()
+    expect(writeText.mock.calls).toEqual([['Alpha\tfirst\nBeta\tsecond']])
+    await openMenu(cell(1, 1))
+    action('Paste into range')!.click()
+    await settle()
+    expect(commitRange).toHaveBeenCalledOnce()
+    expect(commitRange).toHaveBeenCalledWith([
+      { recordId: 'r1', fieldId: 'note', value: 'pasted', expectedVersion: 3 },
+      { recordId: 'r2', fieldId: 'note', value: 'pasted', expectedVersion: 8 },
+    ])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it.each(['', 'invalid number', 'Infinity'])('does not clear a number for clipboard input "%s"', async text => {
+    const { cell, patch, grid } = await mountGrid({
+      rows: [{ id: 'r1', version: 3, data: { qty: 12 } }],
+      visibleFields: [{ id: 'qty', name: 'Quantity', type: 'number' }],
+    })
+    readText.mockResolvedValueOnce(text)
+    await openMenu(cell(0, 0))
+    action('Paste')!.click()
+    await settle()
+    expect(patch).not.toHaveBeenCalled()
+    expect(grid.querySelector('.meta-grid__clipboard-status')?.textContent?.trim()).toBeTruthy()
+  })
+
+  it('keeps native paste usable when the browser has no programmatic clipboard reader', async () => {
+    Reflect.deleteProperty(navigator, 'clipboard')
+    const { grid, cell, patch } = await mountGrid()
+    grid.focus()
+    cell(0, 0).click()
+    await settle()
+    await openMenu(cell(1, 1))
+    action('Paste')!.click()
+    await settle()
+    expect(grid.querySelector('.meta-grid__clipboard-status')?.textContent).toMatch(/Ctrl\+V|⌘V/)
+    expect(document.activeElement).toBe(grid)
+    expect(patch).not.toHaveBeenCalled()
+    nativePaste(grid)
+    await settle()
+    expect(patch.mock.calls).toEqual([['r2', 'note', 'from keyboard', 8]])
+  })
+
+  it.each(['view', 'lock', 'version', 'native paste'])('discards a delayed read after a change to %s', async change => {
+    const { grid, cell, state, patch } = await mountGrid()
+    let resolve!: (text: string) => void
+    readText.mockReturnValueOnce(new Promise<string>(done => { resolve = done }))
+    await openMenu(cell(0, 0))
+    action('Paste')!.click()
+    await settle()
+    expect(readText).toHaveBeenCalledOnce()
+    if (change === 'view') state.rangeContextKey = 'sheet:other-view'
+    if (change === 'lock') state.rows[0].locked = true
+    if (change === 'version') state.rows[0].version++
+    if (change === 'native paste') nativePaste(grid)
+    await settle()
+    resolve('outdated')
+    await settle()
+    expect(patch.mock.calls).toEqual(change === 'native paste' ? [['r1', 'title', 'from keyboard', 3]] : [])
+  })
+
+  it.each(['locked', 'row permission', 'field permission'])('allows copy but no writes with a %s restriction', async reason => {
+    const { cell, state, patch } = await mountGrid({
+      fieldReadOnlyIds: reason === 'field permission' ? ['note'] : [],
+      rowActionOverrides: reason === 'row permission' ? { r2: { canEdit: false, canDelete: false, canComment: false } } : {},
+    })
+    if (reason === 'locked') state.rows[1].locked = true
+    await settle()
+    await openMenu(cell(1, 1))
+    expect(action('Edit cell')).toBeUndefined()
+    expect(action('Paste')).toBeUndefined()
+    action('Copy cell')!.click()
+    await settle()
+    expect(writeText.mock.calls).toEqual([['second']])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('allows single-cell editing only on the manual row of a PLM column and never offers paste', async () => {
+    const { cell, patch } = await mountGrid({
+      visibleFields: [{ ...title, property: { humanWriteLock: 'plm_system' } }, note],
+      manualRowRecordIds: ['r2'], manualRowFieldIds: ['title'], fieldReadOnlyIds: ['title'],
+    })
+    await openMenu(cell(0, 0))
+    expect(action('Paste')).toBeUndefined()
+    expect(action('Edit cell')).toBeUndefined()
+    await openMenu(cell(1, 0))
+    // A second right-click while the first menu was open must keep keyboard navigation in the new menu.
+    expect(document.activeElement).toBe(action('Copy cell'))
+    expect(action('Paste')).toBeUndefined()
+    action('Edit cell')!.click()
+    await settle()
+    const input = cell(1, 0).querySelector<HTMLInputElement>('.meta-cell-editor__input')!
+    expect(input.value).toBe('Beta')
+    expect(rightClick(input)).toBe(false)
+    expect(document.querySelector('.context-menu')).toBeNull()
+    expect(patch).not.toHaveBeenCalled()
+    input.value = 'Updated'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await settle()
+    expect(patch.mock.calls).toEqual([['r2', 'title', 'Updated', 8]])
+  })
+
+  it('keeps browser actions on Shift+right-click, nested controls and selected text', async () => {
+    const { cell } = await mountGrid()
+    cell(0, 0).click()
+    await settle()
+    const target = cell(0, 0)
+    expect(rightClick(target, { shiftKey: true })).toBe(false)
+    expect(rightClick(target.querySelector<HTMLButtonElement>('.meta-grid__field-comment-action')!)).toBe(false)
+    const text = target.querySelector<HTMLElement>('.meta-cell-renderer')!
+    const selection = document.createRange()
+    selection.selectNodeContents(text)
+    document.getSelection()!.addRange(selection)
+    expect(rightClick(text)).toBe(false)
+    await settle()
+    expect(document.querySelector('.context-menu')).toBeNull()
+  })
+
+  it('leaves an active text editor focused when another cell is right-clicked', async () => {
+    const { cell, patch } = await mountGrid()
+    const editor = document.createElement('textarea')
+    container.appendChild(editor)
+    editor.focus()
+    const onBlur = vi.fn()
+    editor.addEventListener('blur', onBlur)
+
+    expect(rightClick(cell(1, 1))).toBe(false)
+    await settle()
+    expect(document.activeElement).toBe(editor)
+    expect(document.querySelector('.context-menu')).toBeNull()
+    expect(onBlur).not.toHaveBeenCalled()
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('dismisses the menu when the table scrolls away from the target', async () => {
+    const { grid, cell, patch } = await mountGrid()
+    await openMenu(cell(1, 1))
+    const wrap = grid.querySelector<HTMLElement>('.meta-grid__table-wrap')!
+    wrap.scrollLeft = 80
+    wrap.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(document.querySelector('.context-menu')).toBeNull()
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it.each(['ContextMenu', 'F10'])('opens from the focused cell with %s and returns focus on Escape', async key => {
+    const { grid, cell, patch } = await mountGrid()
+    grid.focus()
+    cell(1, 1).click()
+    await settle()
+    const open = new KeyboardEvent('keydown', { key, shiftKey: key === 'F10', bubbles: true, cancelable: true })
+    grid.dispatchEvent(open)
+    await settle()
+    expect(open.defaultPrevented).toBe(true)
+    expect(action('Copy cell')).toBeDefined()
+    expect(document.activeElement?.matches('[role="menuitem"]')).toBe(true)
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await settle()
+    expect(document.querySelector('.context-menu')).toBeNull()
+    expect(document.activeElement).toBe(grid)
+    expect(patch).not.toHaveBeenCalled()
+  })
+})
