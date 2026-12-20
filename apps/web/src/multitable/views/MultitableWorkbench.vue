@@ -1016,21 +1016,15 @@
 
 <script setup lang="ts">
 import { copyText } from '../../utils/clipboard'
-import { ref, shallowRef, reactive, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, shallowRef, reactive, computed, inject, provide, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType, routeLocationKey } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
 import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
 import { scheduleIdle } from '../../utils/scheduleIdle'
 import { randomUuid } from '../../utils/uuid'
-import type { CalendarVisibleRange } from '../../composables/useCalendarDays'
-import {
-  EffectiveCalendarFetchError,
-  effectiveCalendarItemToChip,
-  fetchEffectiveCalendar,
-  isCalendarEffectiveItemNoteworthy,
-  type CalendarEffectiveChip,
-} from '../../services/attendance/effectiveCalendar'
+import { calendarDayMarksKey } from '../../shared/date/calendarDayMarks'
+import { useCalendarHolidays } from '../composables/useCalendarHolidays'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import {
   workbenchLabel as wb,
@@ -1251,10 +1245,7 @@ import {
 } from '../utils/meta-import-labels'
 import { filterPropertyVisibleFields } from '../utils/field-permissions'
 import { isLinkField, isNativePersonField, isPersonField } from '../utils/link-fields'
-import {
-  calendarHolidaySyncNotice,
-  type CalendarHolidayFetchState,
-} from '../utils/calendar-holiday-notice'
+import { calendarHolidaySyncNotice } from '../utils/calendar-holiday-notice'
 import { addPeopleLookupToken, inferPeopleLookupKind, resolvePeopleImportValue } from '../utils/people-import'
 import { parseFrozenIds } from '../utils/frozen-columns'
 import { parseFrozenTopRowCount } from '../utils/frozen-rows'
@@ -1350,6 +1341,7 @@ onBeforeUnmount(() => {
 })
 const demandDateSessionEpoch = ref(0)
 const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  invalidateCalendarHolidaySession()
   demandDateSessionEpoch.value += 1
   bases.value = []
   installingTemplateId.value = null
@@ -2225,19 +2217,16 @@ let templateLibraryLoadedMark = 0
 function markTemplateLibraryStale(): void {
   templateLibraryDirtyMark += 1
 }
-const calendarHolidays = ref<CalendarEffectiveChip[]>([])
-const calendarHolidayFetchState = ref<CalendarHolidayFetchState>('idle')
-// Composite cache key `${from}|${to}|${userId}` — when userId arrives later
-// (auth resolving after MetaCalendarView's first visible-range emit) the new
-// key forces a refetch instead of skipping on stale (range-only) match.
-let calendarEffectiveCacheKey: string | null = null
-let calendarHolidayLoadVersion = 0
-// Last range emitted by MetaCalendarView — replayed once currentUserId
-// resolves so the user does not see an empty calendar for the gap window.
-const lastCalendarVisibleRange = ref<CalendarVisibleRange | null>(null)
+const calendarSession = captureBaseSession()
+const calendarOwner = pickerSessions.capture()
+const {
+  calendarHolidays, calendarDayMarks, state: calendarState, range: calendarRange,
+  load: onCalendarVisibleRangeChange, retire: invalidateCalendarHolidaySession,
+} = useCalendarHolidays(currentUserId, () => calendarSession() && !!calendarOwner && pickerSessions.holds(calendarOwner))
+provide(calendarDayMarksKey, calendarDayMarks)
 const calendarHolidayNotice = computed(() => calendarHolidaySyncNotice({
-  state: calendarHolidayFetchState.value,
-  range: lastCalendarVisibleRange.value,
+  state: calendarState.value,
+  range: calendarRange.value,
   isZh: isZh.value,
 }))
 const installingTemplateId = ref<string | null>(null)
@@ -7899,66 +7888,6 @@ async function onGoToTemplateCenter(event?: MouseEvent | KeyboardEvent) {
   if (navigationWasSuperseded(failure)) return
   showError(wb('toast.templateCenterBlocked', isZh.value))
 }
-
-async function loadCalendarHolidays(range: CalendarVisibleRange) {
-  const from = String(range.from || '').trim()
-  const to = String(range.to || '').trim()
-  if (!from || !to) return
-  // Record the latest emitted range BEFORE the auth-readiness gate so the
-  // currentUserId watcher can replay it (Step 4 Codex constraint #3: visible
-  // range can fire before currentUserId resolves; we must not silently skip).
-  lastCalendarVisibleRange.value = range
-  const userId = currentUserId.value
-  if (!userId) {
-    calendarHolidayFetchState.value = 'waiting-for-user'
-    return
-  }
-  const cacheKey = `${from}|${to}|${userId}`
-  if (calendarEffectiveCacheKey === cacheKey) return
-  calendarEffectiveCacheKey = cacheKey
-  const loadVersion = ++calendarHolidayLoadVersion
-  calendarHolidayFetchState.value = 'loading'
-  try {
-    const result = await fetchEffectiveCalendar({
-      from,
-      to,
-      userId,
-      suppressUnauthorizedRedirect: true,
-    })
-    if (loadVersion !== calendarHolidayLoadVersion) return
-    const items = Array.isArray(result?.items) ? result.items : []
-    calendarHolidays.value = items
-      .filter(isCalendarEffectiveItemNoteworthy)
-      .map(effectiveCalendarItemToChip)
-    calendarHolidayFetchState.value = calendarHolidays.value.length ? 'ready' : 'empty'
-  } catch (error) {
-    // Failure (network, 401/403 suppressed, server) must not block calendar
-    // rendering — clear chips but leave the cell grid intact. Bust the cache
-    // key so a later auth/retry can succeed.
-    if (loadVersion === calendarHolidayLoadVersion) {
-      calendarHolidays.value = []
-      calendarHolidayFetchState.value = 'error'
-      calendarEffectiveCacheKey = null
-    }
-    if (error instanceof EffectiveCalendarFetchError) {
-      // Non-fatal; surface to console for debugging, no user-facing toast.
-      console.debug('[MultitableWorkbench] effective-calendar load failed', error.status, error.message)
-    }
-  }
-}
-
-function onCalendarVisibleRangeChange(range: CalendarVisibleRange) {
-  void loadCalendarHolidays(range)
-}
-
-// When currentUserId resolves AFTER MetaCalendarView has already emitted its
-// first visible-range (the typical race on mount), replay the cached range so
-// the calendar chips populate without waiting for the next user-driven nav.
-watch(currentUserId, (next) => {
-  if (next && lastCalendarVisibleRange.value) {
-    void loadCalendarHolidays(lastCalendarVisibleRange.value)
-  }
-})
 
 watch(
   [activeViewType, () => workbench.activeViewId.value, selectedRecordId],

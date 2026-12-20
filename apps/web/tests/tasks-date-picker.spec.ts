@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp, h, nextTick, reactive, ref } from 'vue'
+import type { Ref } from 'vue'
 import MsCalendarPanel from '../src/shared/date/MsCalendarPanel.vue'
 import MsDatePicker from '../src/shared/date/MsDatePicker.vue'
+import { calendarDayMarksKey } from '../src/shared/date/calendarDayMarks'
 import calendarSource from '../src/shared/date/calendarDate.ts?raw'
 import panelSource from '../src/shared/date/MsCalendarPanel.vue?raw'
 import pickerSource from '../src/shared/date/MsDatePicker.vue?raw'
@@ -28,10 +30,14 @@ async function flush(): Promise<void> {
   await nextTick()
 }
 
-function mountView(render: () => ReturnType<typeof h>) {
+function mountView(
+  render: () => ReturnType<typeof h>,
+  configure?: (app: ReturnType<typeof createApp>) => void,
+) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp({ render })
+  configure?.(app)
   app.mount(container)
   return {
     container,
@@ -119,7 +125,10 @@ describe('civil dates', () => {
 })
 
 describe('calendar panel', () => {
-  function mountPanel(props: Record<string, unknown> = {}) {
+  function mountPanel(
+    props: Record<string, unknown> = {},
+    marks?: Readonly<Ref<ReadonlyMap<string, 'work' | 'rest'>>>,
+  ) {
     const selects: string[] = []
     const navigations: Array<{ year: number, month: number }> = []
     let cancels = 0
@@ -130,7 +139,9 @@ describe('calendar panel', () => {
       onSelect: (iso: string) => selects.push(iso),
       onCancel: () => { cancels += 1 },
       onNavigate: (target: { year: number, month: number }) => navigations.push(target),
-    }))
+    }), (app) => {
+      if (marks) app.provide(calendarDayMarksKey, marks)
+    })
     return {
       container: view.container,
       selects,
@@ -148,6 +159,8 @@ describe('calendar panel', () => {
       expect(mounted.container.querySelector('[data-date="2026-03-01"]')?.getAttribute('aria-current')).toBeNull()
       expect(mounted.container.querySelector('[data-date="2026-03-20"]')?.getAttribute('aria-current')).toBe('date')
       expect(mounted.container.querySelector('[data-date="2026-03-15"]')?.getAttribute('aria-selected')).toBe('true')
+      expect(mounted.container.querySelector('.ms-cal__mark')).toBeNull()
+      expect(mounted.container.querySelector('[data-date="2026-03-15"]')?.getAttribute('aria-label')).toBe('2026年3月15日')
       const march1 = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-03-01"]')!
       march1.focus()
       march1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
@@ -159,6 +172,49 @@ describe('calendar panel', () => {
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       expect(mounted.cancels()).toBe(1)
       expect(mounted.selects).toEqual([])
+    } finally {
+      mounted.dispose()
+    }
+  })
+
+  it('shows exact marks across months, keeps selection working, and reacts to revocation', async () => {
+    const marks = ref<ReadonlyMap<string, 'work' | 'rest'>>(new Map<string, 'work' | 'rest'>([
+      ['2026-02-27', 'rest'],
+      ['2026-03-15', 'work'],
+      ['2026-03-16T00:00:00', 'work'],
+      ['2026-04-01', 'rest'],
+    ]))
+    const mounted = mountPanel({}, marks)
+    try {
+      await flush()
+      const february = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-02-27"]')!
+      const work = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-03-15"]')!
+      const unmarked = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-03-16"]')!
+      const april = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-04-01"]')!
+      expect(february.querySelector('.ms-cal__mark')?.textContent).toBe('休')
+      expect(february.getAttribute('aria-label')).toBe('2026年2月27日 休')
+      expect(work.querySelector('.ms-cal__mark')?.textContent).toBe('班')
+      expect(work.getAttribute('aria-label')).toBe('2026年3月15日 班')
+      expect(work.firstChild?.textContent?.trim()).toBe('15')
+      expect(unmarked.querySelector('.ms-cal__mark')).toBeNull()
+      expect(unmarked.getAttribute('aria-label')).toBe('2026年3月16日')
+      expect(april.querySelector('.ms-cal__mark')?.textContent).toBe('休')
+      expect(april.getAttribute('aria-label')).toBe('2026年4月1日 休')
+      work.focus()
+      work.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await flush()
+      expect(document.activeElement).toBe(unmarked)
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(mounted.selects).toEqual(['2026-03-16'])
+      mounted.container.querySelector<HTMLButtonElement>('[aria-label="下个月"]')!.click()
+      await flush()
+      expect(mounted.selects).toEqual(['2026-03-16'])
+      mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-04-02"]')!.click()
+      expect(mounted.selects).toEqual(['2026-03-16', '2026-04-02'])
+      marks.value = new Map()
+      await flush()
+      expect(mounted.container.querySelector('.ms-cal__mark')).toBeNull()
+      expect(mounted.container.querySelector('[data-date="2026-04-01"]')?.getAttribute('aria-label')).toBe('2026年4月1日')
     } finally {
       mounted.dispose()
     }
@@ -181,6 +237,29 @@ describe('calendar panel', () => {
       boundary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       expect(mounted.selects).toEqual(['2026-03-10'])
       expect(boundary.getAttribute('aria-label')).toBe('March 10, 2026')
+    } finally {
+      mounted.dispose()
+    }
+  })
+
+  it('appends English mark names only when a day has a mark', async () => {
+    localeApi.setLocale('en')
+    const marks = ref<ReadonlyMap<string, 'work' | 'rest'>>(new Map<string, 'work' | 'rest'>([
+      ['2026-03-10', 'work'],
+      ['2026-03-11', 'rest'],
+    ]))
+    const mounted = mountPanel({}, marks)
+    try {
+      await flush()
+      const work = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-03-10"]')!
+      const rest = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-03-11"]')!
+      const unmarked = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-03-12"]')!
+      expect(work.querySelector('.ms-cal__mark')?.textContent).toBe('Work')
+      expect(work.getAttribute('aria-label')).toBe('March 10, 2026 Work')
+      expect(rest.querySelector('.ms-cal__mark')?.textContent).toBe('Rest')
+      expect(rest.getAttribute('aria-label')).toBe('March 11, 2026 Rest')
+      expect(unmarked.querySelector('.ms-cal__mark')).toBeNull()
+      expect(unmarked.getAttribute('aria-label')).toBe('March 12, 2026')
     } finally {
       mounted.dispose()
     }

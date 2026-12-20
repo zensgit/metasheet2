@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref } from 'vue'
+import { createApp, effectScope, h, nextTick, ref } from 'vue'
 import type { MetaField } from '../src/multitable/types'
 import { resolveCalendarViewConfig } from '../src/multitable/utils/view-config'
 import MetaCalendarView from '../src/multitable/components/MetaCalendarView.vue'
 import MetaViewManager from '../src/multitable/components/MetaViewManager.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { businessTodayKey, resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
+import { useCalendarHolidays } from '../src/multitable/composables/useCalendarHolidays'
+import { useFormPickerSession } from '../src/multitable/composables/useFormPickerSession'
+import * as calendarApi from '../src/services/attendance/effectiveCalendar'
+import type { CalendarEffectiveItem, CalendarEffectiveResponse } from '../src/services/attendance/effectiveCalendar'
+import { buildCalendarDayMarks, readCalendarEffectiveUserItems } from '../src/multitable/composables/calendarDayMarks'
 
 // Days relative to the day the calendar opens on — the business today (客户反馈 2026-09-24 #4c follow-up), never
 // the browser's day (the old local-midnight + UTC-date form was also a day early on UTC+ hosts).
@@ -776,5 +781,200 @@ describe('MetaCalendarView', () => {
 
     app.unmount()
     container.remove()
+  })
+})
+
+describe('workbench calendar day marks', () => {
+  function item(
+    date: string,
+    source: CalendarEffectiveItem['base']['source'],
+    isWorkingDay: boolean,
+    layers: CalendarEffectiveItem['layers'] = [],
+    overlays: CalendarEffectiveItem['overlays'] = [],
+  ): CalendarEffectiveItem {
+    return {
+      date,
+      base: { source, isWorkingDay, name: 'private base note' },
+      effective: { source, isWorkingDay, label: 'private effective note' },
+      layers,
+      overlays,
+    }
+  }
+
+  const visible = { from: '2026-10-01', to: '2026-10-31' }
+  const october: CalendarEffectiveResponse = {
+    mode: 'userId', ...visible, timezone: null, items: [item(visible.from, 'national', false)],
+  }
+
+  it('shares one range read and drops a late result after same-token permission loss', async () => {
+    const scope = effectScope()
+    const user = ref<string | null>(null)
+    const read = vi.spyOn(calendarApi, 'fetchEffectiveCalendar').mockResolvedValue(october)
+    try {
+      const loader = scope.run(() => useCalendarHolidays(user, () => true))!
+      await loader.load(visible)
+      expect(read).not.toHaveBeenCalled()
+      user.value = 'viewer'
+      await vi.waitFor(() => expect(loader.state.value).toBe('ready'))
+      await loader.load(visible)
+      expect(read.mock.calls).toEqual([[{ ...visible, userId: 'viewer', suppressUnauthorizedRedirect: true }]])
+      expect([...loader.calendarDayMarks.value]).toEqual([[visible.from, 'rest']])
+      expect(loader.calendarHolidays.value).toHaveLength(1)
+
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      expect(loader.calendarDayMarks.value.size).toBe(0)
+      expect(loader.calendarHolidays.value).toEqual([])
+      expect(read).toHaveBeenCalledTimes(1)
+
+      const pending = loader.load(visible)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_roles' }))
+      await pending
+      expect(loader.calendarDayMarks.value.size).toBe(0)
+      expect(loader.calendarHolidays.value).toEqual([])
+      expect(read).toHaveBeenCalledTimes(2)
+
+      read.mockRejectedValueOnce(new Error('FORBIDDEN'))
+      await loader.load(visible)
+      expect(loader.state.value).toBe('error')
+      expect(loader.calendarDayMarks.value.size).toBe(0)
+      await loader.load(visible)
+      expect(loader.calendarDayMarks.value.size).toBe(1)
+      expect(read).toHaveBeenCalledTimes(4)
+    } finally {
+      scope.stop()
+      read.mockRestore()
+    }
+  })
+
+  it('ignores an earlier month and rejects a late response after a silent owner change', async () => {
+    const scope = effectScope()
+    let owned = true
+    let finish!: (value: CalendarEffectiveResponse) => void
+    const read = vi.spyOn(calendarApi, 'fetchEffectiveCalendar')
+      .mockImplementationOnce(() => new Promise<CalendarEffectiveResponse>((resolve) => { finish = resolve }))
+      .mockResolvedValue(october)
+    try {
+      const loader = scope.run(() => useCalendarHolidays(ref('viewer'), () => owned))!
+      const september = { from: '2026-09-01', to: '2026-09-30' }
+      const previous = loader.load(september)
+      await loader.load(visible)
+      finish({ ...october, ...september, items: [item(september.from, 'manual', true)] })
+      await previous
+      expect([...loader.calendarDayMarks.value]).toEqual([[visible.from, 'rest']])
+      expect(loader.calendarHolidays.value.map(chip => chip.date)).toEqual([visible.from])
+      loader.retire()
+      await loader.load(visible)
+      expect(loader.calendarDayMarks.value.size).toBe(0)
+      expect(read).toHaveBeenCalledTimes(2)
+      const second = scope.run(() => useCalendarHolidays(ref('next'), () => owned))!
+      const pending = second.load(visible)
+      owned = false
+      await pending
+      expect(second.calendarHolidays.value).toEqual([])
+      expect(second.calendarDayMarks.value.size).toBe(0)
+      expect(read).toHaveBeenCalledTimes(3)
+    } finally {
+      scope.stop()
+      read.mockRestore()
+    }
+  })
+
+  it('checks the tenant before a cache hit and does not reuse the old viewer after switching back', async () => {
+    const scope = effectScope()
+    const saved = localStorage.getItem('tenantId')
+    const read = vi.spyOn(calendarApi, 'fetchEffectiveCalendar').mockResolvedValue(october)
+    try {
+      localStorage.setItem('tenantId', 'org-a')
+      const loader = scope.run(() => {
+        const sessions = useFormPickerSession(() => {})
+        const owner = sessions.capture()
+        return useCalendarHolidays(ref('viewer'), () => !!owner && sessions.holds(owner))
+      })!
+      await loader.load(visible)
+      expect(loader.calendarDayMarks.value.size).toBe(1)
+      localStorage.setItem('tenantId', 'org-b')
+      await loader.load(visible)
+      expect(loader.calendarDayMarks.value.size).toBe(0)
+      expect(loader.calendarHolidays.value).toEqual([])
+      localStorage.setItem('tenantId', 'org-a')
+      await loader.load({ ...visible, to: '2026-11-01' })
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      scope.stop()
+      read.mockRestore()
+      if (saved === null) localStorage.removeItem('tenantId')
+      else localStorage.setItem('tenantId', saved)
+    }
+  })
+
+  it('uses only in-range holiday or policy sources and the effective working state', () => {
+    const policyDay = item('2026-10-03', 'rule', true, [
+      { kind: 'calendar_policy', source: 'user', isWorkingDay: true, label: 'private policy note' },
+    ])
+    policyDay.base.isWorkingDay = false
+    const marks = buildCalendarDayMarks([
+      item('2026-10-01', 'national', false),
+      item('2026-10-02', 'manual', true),
+      policyDay,
+      item('2026-10-04', 'rule', false),
+      item('2026-10-05', 'rule', false, [], [
+        { kind: 'personal_leave', source: 'attendance_requests', label: 'private leave note' },
+      ]),
+      item('2026-10-06', 'rule', true, [], [
+        { kind: 'overtime', source: 'attendance_requests', label: 'private overtime note' },
+      ]),
+      item('2026-10-07T00:00:00', 'national', false),
+      item('2026-02-30', 'national', false),
+      item('2026-09-30', 'national', false),
+      item('2026-11-01', 'national', false),
+    ], '2026-10-01', '2026-10-31')
+    expect([...marks]).toEqual([
+      ['2026-10-01', 'rest'],
+      ['2026-10-02', 'work'],
+      ['2026-10-03', 'work'],
+    ])
+    expect(JSON.stringify([...marks])).not.toContain('private')
+  })
+
+  it('rejects a response for another mode or range', () => {
+    const response = (overrides: Partial<CalendarEffectiveResponse> = {}): CalendarEffectiveResponse => ({
+      mode: 'userId',
+      from: '2026-10-01',
+      to: '2026-10-31',
+      timezone: null,
+      items: [item('2026-10-01', 'national', false)],
+      ...overrides,
+    })
+    expect(readCalendarEffectiveUserItems(response(), '2026-10-01', '2026-10-31')).toHaveLength(1)
+    expect(readCalendarEffectiveUserItems(response({ mode: 'orgOnly' }), '2026-10-01', '2026-10-31')).toBeNull()
+    expect(readCalendarEffectiveUserItems(response({ from: '2026-10-02' }), '2026-10-01', '2026-10-31')).toBeNull()
+    expect(readCalendarEffectiveUserItems(response({ to: '2026-10-30' }), '2026-10-01', '2026-10-31')).toBeNull()
+  })
+
+  it('rejects non-boolean working states and malformed layers', () => {
+    const invalidEffective = item('2026-10-01', 'national', false)
+    invalidEffective.effective.isWorkingDay = 'false' as unknown as boolean
+    const invalidBase = item('2026-10-02', 'manual', true)
+    invalidBase.base.isWorkingDay = 'true' as unknown as boolean
+    const invalidPolicy = item('2026-10-03', 'rule', false)
+    invalidPolicy.layers = [{
+      kind: 'calendar_policy', source: 'user', isWorkingDay: 'false',
+    }] as unknown as CalendarEffectiveItem['layers']
+    const invalidHolidayLayers = item('2026-10-04', 'national', false, [
+      { kind: 'holiday', source: 'national', isWorkingDay: false },
+      { kind: 'calendar_policy', source: 'national', isWorkingDay: false },
+    ])
+    expect(buildCalendarDayMarks([
+      invalidEffective,
+      invalidBase,
+      invalidPolicy,
+      invalidHolidayLayers,
+    ], '2026-10-01', '2026-10-31').size).toBe(0)
+  })
+
+  it('rejects invalid or reversed ranges', () => {
+    const items = [item('2026-10-01', 'national', false)]
+    expect(buildCalendarDayMarks(items, '20261001', '2026-10-31').size).toBe(0)
+    expect(buildCalendarDayMarks(items, '2026-10-31', '2026-10-01').size).toBe(0)
   })
 })
