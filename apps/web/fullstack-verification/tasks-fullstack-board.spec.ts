@@ -10,7 +10,9 @@ async function capture(page: Page, info: TestInfo, name: string) {
 
 async function checkTaskDateWords(page: Page, info: TestInfo, timeZone: string) {
   // Freeze only this tab's current instant. Derive civil days independently of the product parser.
-  await page.clock.setFixedTime(new Date())
+  const clock = new Date()
+  clock.setUTCSeconds(30, 0)
+  await page.clock.setFixedTime(clock)
   await page.goto('/tasks')
   const days = await page.evaluate(() => {
     const now = new Date()
@@ -34,6 +36,8 @@ async function checkTaskDateWords(page: Page, info: TestInfo, timeZone: string) 
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/tasks') creates++
   })
   await name.fill('今天')
+  // Vue's capture and bubble listeners must see a keystroke later than mount.
+  await page.clock.setFixedTime(new Date(clock.getTime() + 1000))
   await name.press('Tab')
   await expect(name).toHaveValue('今天')
   await expect(due).toHaveValue('')
@@ -62,10 +66,12 @@ async function checkTaskDateWords(page: Page, info: TestInfo, timeZone: string) 
     await expect(name).toHaveValue(title)
   }
   await due.fill('next Monday')
+  await expect(submit).toBeDisabled()
   await due.press('Enter')
   await expect(due).toBeFocused()
   await expect(due).toHaveValue(days.monday)
   await expect(due).not.toHaveAttribute('aria-invalid', 'true')
+  expect(creates).toBe(0)
   await expect(submit).toBeEnabled()
   await expect(name).toHaveValue(title)
   await capture(page, info, 'date-words')
