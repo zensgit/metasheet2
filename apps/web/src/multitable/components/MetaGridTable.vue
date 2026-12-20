@@ -69,6 +69,7 @@
               <td
                 class="meta-grid__row-num"
                 :style="{ left: `${rowNumLeft}px` }"
+                @click="onRowNumberClick"
                 @contextmenu="onRowContext($event, item.row.id)"
               >
                 <span>{{ startIndex + item.navIndex + 1 }}</span>
@@ -247,6 +248,7 @@
               <td
                 class="meta-grid__row-num"
                 :style="isFrozenRow(ri) ? { left: `${rowNumLeft}px`, position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : { left: `${rowNumLeft}px` }"
+                @click="onRowNumberClick"
                 @contextmenu="onRowContext($event, row.id)"
               >
                 <button class="meta-grid__expand-btn" :class="{ 'meta-grid__expand-btn--open': expandedRowIds.has(row.id) }" :aria-label="expandedRowIds.has(row.id) ? l('grid.collapseRow') : l('grid.expandRow')" @click.stop="toggleRowExpand(row.id)">&#x25B6;</button>
@@ -1992,6 +1994,15 @@ function openPointerContext(event: MouseEvent, target: ContextTarget) {
   if (!openContextMenu(target, event.clientX, event.clientY)) return
   event.preventDefault()
   event.stopPropagation()
+}
+
+function onRowNumberClick() {
+  if (!props.contextMenuEnabled || editCell.value) return
+  // The click still bubbles to the row's select-record handler. Retire the old cell and paste target.
+  focusRow.value = -1
+  focusCol.value = -1
+  range.clear()
+  gridRoot.value?.focus({ preventScroll: true })
 }
 
 function onRowContext(event: MouseEvent, recordId: string) {

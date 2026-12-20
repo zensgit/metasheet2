@@ -295,6 +295,34 @@ describe('MetaGridTable cell context menu', () => {
     expect(patch).not.toHaveBeenCalled()
   })
 
+  it.each(['flat', 'grouped'])('targets the newly selected %s row number after a cell selection', async mode => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    const commitRange = vi.fn(async () => undefined)
+    const onExpandRecord = vi.fn()
+    const { grid, cell, state, patch } = await mountGrid({
+      commitRange, onExpandRecord, groupField: mode === 'grouped' ? title : null,
+    })
+    cell(0, 0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    cell(0, 1).dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    await settle()
+    expect(cell(0, 0).classList.contains('meta-grid__cell--focused')).toBe(true)
+    expect(grid.querySelectorAll('.meta-grid__cell--range')).toHaveLength(2)
+
+    grid.querySelectorAll<HTMLElement>('.meta-grid__row > .meta-grid__row-num')[1].click()
+    await settle()
+    expect(state.selectedRecordId).toBe('r2')
+    expect(document.activeElement).toBe(grid)
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+    await settle()
+    expect(action('Open record')).toBeDefined()
+    expect(grid.querySelector('.meta-grid__cell--focused, .meta-grid__cell--range')).toBeNull()
+    action('Open record')!.click()
+    await settle()
+    expect(onExpandRecord.mock.calls).toEqual([['r2']])
+    expect(patch).not.toHaveBeenCalled()
+    expect(commitRange).not.toHaveBeenCalled()
+  })
+
   it.each(['ContextMenu', 'F10'])('opens from the focused cell with %s and returns focus on Escape', async key => {
     const { grid, cell, patch } = await mountGrid()
     grid.focus()
