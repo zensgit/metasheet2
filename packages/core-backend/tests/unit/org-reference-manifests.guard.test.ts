@@ -289,8 +289,9 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     const closed = ['approval_instances.policy_snapshot', 'approval_instances.metadata']
     expect(UNBOUND_JSON_WRITERS.filter(site => closed.includes(site.split(' | ')[0]))).toEqual([])
     const records = UNBOUND_JSON_WRITERS.filter(site => site.startsWith('meta_records.data | '))
+    expect(records.length).toBeGreaterThan(0)
     for (const service of ['RecordService.createRecord', 'RecordService.patchRecord', 'RecordService.restoreRecord', 'RecordWriteService.patchRecords']) {
-      expect(records.some(site => site.endsWith(` | ${service}`)), service).toBe(false)
+      expect(records.some(site => site.split(' | ')[2] === service), service).toBe(false)
     }
   })
 
@@ -327,18 +328,54 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       const rows = { [key]: PERSISTED_REFERENCES[key] }
       // One program over the whole scratch backend (the probe included) serves both checks.
       const program = programOf(scratch, rows)
-      expect(unboundJsonWriterSites(scratch, rows, program)).toEqual([
+      const found = unboundJsonWriterSites(scratch, rows, program)
+      expect(found.map(site => site.split(' | ').slice(0, 3).join(' | '))).toEqual([
         `${key} | ${probe} | probeCastWriter`,
         `${key} | ${probe} | probeSplicedWriter`,
         `${key} | ${probe} | probeWriter`,
         `${key} | ${pluginProbe} | pluginProbeWriter`,
       ].sort())
+      for (const site of found) expect(site.split(' | ')[3], site).toMatch(/^[0-9a-f]{8}$/)
       const probes = [
         ...['probeWriter', 'probeCastWriter', 'probeSplicedWriter'].map(symbol => ({ kind: 'function' as const, file: probe, symbol })),
         { kind: 'function' as const, file: pluginProbe, symbol: 'pluginProbeWriter' },
       ]
       const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), ...probes] } }
       expect(unboundJsonWriterSites(scratch, bound, programOf(scratch, bound))).toEqual([])
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
+
+  // Final review (2026-12-20): one entry per function hid a second write beside a listed one. Every write is an entry of
+  // its own: a further write in the same function is a new entry (red against a list that held the first), an identical
+  // one is told apart by order, and the id stays when lines move around the write.
+  it('E11 closed world: a second write in a function already listed is a new entry, and an id does not move with the lines', () => {
+    const scratch = scratchBackend()
+    try {
+      const probe = 'packages/core-backend/src/services/e11-probe-same-function.ts'
+      const key = 'approval_instances.policy_snapshot'
+      const rows = { [key]: PERSISTED_REFERENCES[key] }
+      const write = (writes: string[], padding = 0) => fs.writeFileSync(path.join(scratch, probe), [
+        ...Array.from({ length: padding }, () => '// moved down'),
+        'export async function probeSameFunction(query: (sql: string, params: unknown[]) => Promise<unknown>): Promise<void> {',
+        ...writes.map(sql => `  await query(${JSON.stringify(sql)}, ['apv', '{}'])`),
+        '}',
+        '',
+      ].join('\n'))
+      const first = 'UPDATE approval_instances SET policy_snapshot = $2::jsonb WHERE id = $1'
+      const second = 'UPDATE approval_instances SET policy_snapshot = $2::jsonb, updated_at = now() WHERE id = $1'
+      const listed = () => unboundJsonWriterSites(scratch, rows, programOf(scratch, rows)).filter(site => site.includes(probe))
+      write([first])
+      const one = listed()
+      expect(one).toHaveLength(1)
+      write([first, second])
+      const two = listed()
+      expect(two).toHaveLength(2)
+      expect(two.filter(site => !one.includes(site))).toHaveLength(1)
+      write([first, second, first])
+      const three = listed()
+      expect(three.filter(site => site.endsWith('~2'))).toHaveLength(1)
+      write([first, second, first], 5)
+      expect(listed()).toEqual(three)
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
   }, 300_000)
 
