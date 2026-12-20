@@ -69,7 +69,7 @@
         >{{ codeMessage(fieldErrors.description, t) }}</p>
       </div>
 
-      <div v-for="pair in DATE_PAIRS" :key="pair.date" class="tasks-detail-editor__field" @focusin="calendarNow = Date.now()">
+      <div v-for="pair in DATE_PAIRS" :key="pair.date" class="tasks-detail-editor__field">
         <label :for="`tasks-detail-editor-${pair.testid}-date`">{{ t[pair.dateLabel] }}</label>
         <MsDatePicker
           :key="`${pair.date}-${pickerEpoch}`"
@@ -338,8 +338,7 @@ const fmt = computed(() => (isZh.value ? TASKS_FMT_ZH : TASKS_FMT_EN))
 
 const root = ref<HTMLElement | null>(null)
 const pickerEpoch = ref(0)
-const calendarNow = ref(Date.now())
-const taskToday = computed(() => calendarDay(calendarNow.value, props.draft.timeZone) ?? undefined)
+const taskToday = () => calendarDay(Date.now(), props.draft.timeZone) ?? undefined
 const reminderEpoch = ref(0)
 const timeNonce = ref<Record<'dueTime' | 'startTime', number>>({ dueTime: 0, startTime: 0 })
 

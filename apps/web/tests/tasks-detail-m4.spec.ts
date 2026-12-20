@@ -1996,6 +1996,26 @@ describe('FE-4 lists section', () => {
     }
   })
 
+  it('resolves the next Monday at confirmation across midnight in the task zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-20T15:59:00Z'))
+      const el = await mountAt('/tasks/t1')
+      await typeInto(el, 'time-zone', 'Asia/Shanghai')
+      control(el, 'due-date').focus()
+      await typeInto(el, 'due-date', '下周一')
+      expect(control(el, 'due-date').value).toBe('下周一')
+      vi.setSystemTime(new Date('2026-12-20T16:01:00Z'))
+      control(el, 'due-date').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flush()
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(control(el, 'due-time').value).toBe('10:00')
+      expect(patchBodies()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('uses the task calendar for start and due date words on blur and Enter, then saves both dates', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {

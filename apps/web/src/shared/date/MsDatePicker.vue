@@ -19,7 +19,7 @@ const props = defineProps<{
   max?: string
   disabled?: boolean
   readonly?: boolean
-  today?: string
+  today?: string | (() => string | undefined)
   quick?: boolean
   dateWords?: boolean
 }>()
@@ -49,8 +49,13 @@ const placement = ref<'bottom' | 'top'>('bottom')
 const align = ref<'start' | 'end'>('start')
 let composing = false
 
-const localToday = ref(localTodayIso())
-const anchor = computed(() => civilIso(props.today ?? '') ?? localToday.value)
+function currentDay(): string {
+  const today = typeof props.today === 'function' ? props.today() : props.today
+  return civilIso(today ?? '') ?? localTodayIso()
+}
+
+const anchor = ref(currentDay())
+watch(currentDay, value => { anchor.value = value })
 const tomorrowIso = computed(() => addCivilDays(anchor.value, 1))
 const nextMondayIso = computed(() => nextMonday(anchor.value))
 const selectedIso = computed(() => civilIso(accepted.value) ?? '')
@@ -77,11 +82,14 @@ function validationError(raw: string): ErrorKind | null {
   return isWithinCivilRange(raw, props.min, props.max) ? null : 'range'
 }
 
-function setError(kind: ErrorKind | null): void {
-  if (errorKind.value === kind) return
-  const wasInvalid = errorKind.value !== null
+// Unconfirmed words and IME text block a stale submit without marking a complete word as malformed.
+let pendingWord = false
+function setError(kind: ErrorKind | null, pending = false): void {
+  const wasBlocked = pendingWord || errorKind.value !== null
+  pendingWord = pending
   errorKind.value = kind
-  if (wasInvalid !== (kind !== null)) emit('invalid', kind !== null)
+  const blocked = pending || kind !== null
+  if (wasBlocked !== blocked) emit('invalid', blocked)
 }
 
 function describedBy(): string | undefined {
@@ -120,7 +128,7 @@ function dateWordIso(raw: string): string | null {
   const tomorrowWord = text === '明天' || text === 'tomorrow'
   const mondayWord = text === '下周一' || text === 'next monday'
   if (!todayWord && !tomorrowWord && !mondayWord) return null
-  if (!civilIso(props.today ?? '')) localToday.value = localTodayIso()
+  anchor.value = currentDay()
   if (todayWord) return anchor.value
   if (tomorrowWord) return tomorrowIso.value
   return nextMondayIso.value
@@ -146,31 +154,30 @@ function confirmDateWord(event: Event): boolean {
   return true
 }
 
-function composingInput(event: Event): boolean {
-  return composing || (event instanceof InputEvent && event.isComposing)
-}
-
 function onCompositionStart(): void {
+  if (!props.dateWords || blocked()) return
   composing = true
+  setError(null, true)
 }
 
 function onCompositionEnd(event: Event): void {
+  if (!composing) return
   composing = false
   onInput(event)
 }
 
 function onInput(event: Event): void {
-  if (composingInput(event)) return
+  if (!props.dateWords) return commit(event)
   const target = event.target
   if (!(target instanceof HTMLInputElement)) return
   if (blocked()) {
     target.value = draft.value
     return
   }
-  if (dateWordIso(target.value)) {
+  if (composing || (event instanceof InputEvent && event.isComposing) || dateWordIso(target.value)) {
     draft.value = target.value
     showError.value = false
-    setError(null)
+    setError(null, true)
     return
   }
   commit(event)
@@ -257,7 +264,7 @@ function place(): void {
 
 function openPanel(moveFocus: boolean): void {
   if (blocked()) return
-  localToday.value = localTodayIso()
+  anchor.value = currentDay()
   open.value = true
   void nextTick(() => {
     place()
@@ -290,7 +297,7 @@ function onEnter(event: KeyboardEvent): void {
 }
 
 function onEscape(event: KeyboardEvent): void {
-  handlingEscape = !event.isComposing && (open.value || draft.value !== displayValue(accepted.value))
+  handlingEscape = !event.isComposing && !composing && (open.value || draft.value !== displayValue(accepted.value))
   if (!handlingEscape) return
   event.preventDefault()
   event.stopPropagation()

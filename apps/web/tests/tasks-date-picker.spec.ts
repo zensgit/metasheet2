@@ -595,6 +595,21 @@ describe('date picker', () => {
 })
 
 describe('date words', () => {
+  it('blocks submission when only the input event reports ongoing composition', async () => {
+    await using({ modelValue: '2026-04-01', dateWords: true }, async (mounted) => {
+      const input = mounted.input()
+      input.value = '2026-04-03'
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
+      await flush()
+      expect(mounted.invalids).toEqual([true])
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('2026-04-03')
+      await inputOnly(input, '2026-04-02')
+      expect(mounted.invalids).toEqual([true, false])
+      expect(mounted.updates).toEqual(['2026-04-02'])
+    })
+  })
+
   it('confirms the six whole words on change, blur, or Enter', async () => {
     await using({ modelValue: '', dateWords: true, today: '2028-02-28' }, async (mounted) => {
       const input = mounted.input()

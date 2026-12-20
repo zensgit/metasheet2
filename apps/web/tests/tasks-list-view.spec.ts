@@ -1918,6 +1918,40 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
+  it.each([false, true])('preserves a pending date word when an older create succeeds (IME %s)', async ime => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    const pending = deferred<{ kind: 'ok'; id: string }>()
+    h.createTask.mockReturnValueOnce(pending.promise)
+    const el = await mountReady()
+    await fillTitle(el, 'Still editing')
+    await setControl(el, 'tasks-create-due-date', '2031-03-04')
+    await submit(el)
+    expect(h.createTask).toHaveBeenCalledOnce()
+    const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+    date.focus()
+    if (ime) date.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+    date.value = '明天'
+    date.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: ime }))
+    await flush()
+    pending.resolve({ kind: 'ok', id: 'created-before-word' })
+    await flush()
+    expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Still editing')
+    expect(shown(el, 'tasks-create-due-date')).toBe(date)
+    expect(date.value).toBe('明天')
+    if (ime) {
+      date.blur()
+      date.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+    }
+    await submit(el)
+    expect(h.createTask).toHaveBeenCalledOnce()
+    date.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(date.value).toBe('2031-03-04')
+    expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('keeps a changed child error draft and its popup when the preceding valid create finishes', async () => {
     h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
     const pending = deferred<{ kind: 'ok'; id: string }>()
