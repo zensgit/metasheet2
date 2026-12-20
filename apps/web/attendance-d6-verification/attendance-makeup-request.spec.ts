@@ -38,9 +38,25 @@ test('D6 New York DST gap cannot reuse a valid Shanghai-browser draft', async ({
   await expect(times.first()).toHaveValue('02:30')
   expect(posts).toEqual([])
   await card.screenshot({ path: testInfo.outputPath(testInfo.project.name + '-d6-gap.png') })
-  await times.first().fill('03:30')
-  await submit.click()
-  await expect(card).toHaveCount(0)
+  await test.step('correct', async () => {
+    await times.first().fill('03:30')
+    await times.first().press('Tab')
+    await expect(times.first()).toHaveValue('03:30')
+    await expect(card.locator('[data-request-timezone]')).not.toContainText('这个当地时间不存在')
+    await expect(card.locator('[data-leave-card-duration-value] strong')).toHaveText('1')
+    await expect(submit).toBeEnabled()
+    expect(posts).toEqual([])
+  })
+  await test.step('submit', async () => {
+    const [created, refreshed] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/attendance/requests'),
+      page.waitForResponse(r => posts.length === 1 && r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/attendance/requests'),
+      submit.click(),
+    ])
+    expect(created.status()).toBe(200)
+    expect(refreshed.status()).toBe(200)
+    await expect(card).toHaveCount(0)
+  })
   expect(posts).toEqual([{
     workDate: '2026-03-08', requestType: 'leave', requestedInAt: '2026-03-08T07:30:00.000Z',
     requestedOutAt: '2026-03-08T08:30:00.000Z', minutes: 60, leaveTypeId: 'annual',
