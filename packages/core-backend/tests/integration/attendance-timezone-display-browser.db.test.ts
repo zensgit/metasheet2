@@ -87,6 +87,7 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     await page.locator('.login-submit').click()
     expect((await result).status()).toBe(200)
     await page.waitForURL(url => url.pathname !== '/login', { timeout: 60_000 })
+    return result
   }
   async function openSection(page: Page, id: string) {
     const anchor = page.locator(`[data-admin-anchor="${id}"]`)
@@ -387,11 +388,9 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     const context = await browser.newContext({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } })
     try {
       const page = await context.newPage()
-      const [session] = await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).pathname === '/api/auth/login' && r.request().method() === 'POST').then(r => r.json()),
-        signIn(page, admin),
-      ])
-      expect(session.user?.id === admin.userId && typeof session.token === 'string' && !!session.token).toBe(true)
+      const login = await signIn(page, admin)
+      const { success, data: session } = await login.json()
+      expect(success === true && session?.user?.id === admin.userId && typeof session.token === 'string' && !!session.token).toBe(true)
       const create = async (resource: string, key: string, body: Record<string, unknown>): Promise<string> => {
         const result = await fixture.request('/api/multitable/' + resource, session.token, body)
         expect(result.status).toBeGreaterThanOrEqual(200)
