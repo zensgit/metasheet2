@@ -3919,7 +3919,7 @@ describe('TemplateAuthoringView', () => {
     expect(payload.approvalGraph.edges).toEqual(graph.edges)
   })
 
-  function buildCanvasConditionGraph() {
+  function buildCanvasConditionGraph(): NonNullable<ApprovalTemplateDetailDTO['approvalGraph']> {
     return {
       nodes: [
         { key: 'start', type: 'start', name: '发起', config: {} },
@@ -3935,6 +3935,93 @@ describe('TemplateAuthoringView', () => {
       ],
     }
   }
+
+  it('D5-C: formula dry-run rejects invalid visible dates and hides stale or late results after date edits', async () => {
+    setRouteParams({ id: 'tpl_formula_dry_run_invalid_date' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      formSchema: {
+        fields: [
+          { id: 'day', type: 'date', label: '日期', required: false },
+          { id: 'amount', type: 'number', label: '金额', required: true },
+        ],
+      },
+      approvalGraph: buildCanvasConditionGraph(),
+    }))
+    await mountView()
+    await flushUi()
+
+    const modeSelect = container!.querySelector('[data-testid="approval-condition-predicate-mode"]') as HTMLSelectElement
+    modeSelect.value = 'formula'
+    modeSelect.dispatchEvent(new Event('change'))
+    await flushUi()
+    const expression = container!.querySelector('[data-testid="approval-condition-formula-expression"]') as HTMLInputElement
+    expression.value = '{day} != ""'
+    expression.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const openFlow = async () => {
+      ;(container!.querySelector('[data-testid="approval-template-section-flow"]') as HTMLButtonElement).click()
+      await flushUi()
+    }
+    const dateInput = () => container!.querySelector('[data-testid="approval-template-tryrun-panel"] .ms-date__input') as HTMLInputElement
+    const formulaResult = () => container!.querySelector('[data-testid="approval-condition-formula-dry-run-result"]')
+    const runFormula = async () => {
+      ;(container!.querySelector('[data-testid="approval-condition-formula-dry-run-button"]') as HTMLButtonElement).click()
+      await flushUi()
+    }
+    const editDate = async (value: string) => {
+      await openTryRun()
+      dateInput().value = value
+      dateInput().dispatchEvent(new Event('input'))
+      await flushUi()
+    }
+
+    await editDate('2026-12-20')
+    await openFlow()
+    await runFormula()
+    expect(dryRunApprovalConditionFormulaSpy).toHaveBeenCalledTimes(1)
+    expect(dryRunApprovalConditionFormulaSpy).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      expression: '{day} != ""',
+      formData: { day: '2026-12-20' },
+    }))
+    expect(formulaResult()?.textContent).toContain('true')
+    expect(updateTemplateSpy).not.toHaveBeenCalled()
+
+    await editDate('2027-02-29')
+    expect(tryRunButton().disabled).toBe(true)
+    await openFlow()
+    expect(formulaResult()).toBeNull()
+    await runFormula()
+    expect(dryRunApprovalConditionFormulaSpy).toHaveBeenCalledTimes(1)
+    expect(formulaResult()?.textContent).toContain('Correct the sample dates or times first')
+
+    let resolveSecond!: (value: { success: boolean; result: boolean }) => void
+    dryRunApprovalConditionFormulaSpy.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveSecond = resolve
+    }))
+    await editDate('2026-12-21')
+    await openFlow()
+    await runFormula()
+    expect(dryRunApprovalConditionFormulaSpy).toHaveBeenCalledTimes(2)
+    await editDate('2026-12-22')
+    await openFlow()
+    expect(formulaResult()).toBeNull()
+    resolveSecond({ success: true, result: true })
+    await flushUi()
+    expect(formulaResult()).toBeNull()
+
+    let rejectThird!: (error: Error) => void
+    dryRunApprovalConditionFormulaSpy.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectThird = reject
+    }))
+    await runFormula()
+    expect(dryRunApprovalConditionFormulaSpy).toHaveBeenCalledTimes(3)
+    await editDate('2027-02-29')
+    await openFlow()
+    rejectThird(new Error('late failure'))
+    await flushUi()
+    expect(formulaResult()).toBeNull()
+  })
 
   it('keeps the experimental Canvas V2 surface absent while its explicit feature flag is off', async () => {
     setRouteParams({ id: 'tpl_canvas_off' })

@@ -2118,6 +2118,7 @@ function promoteLinearDraftAndBaselineToGraphAuthoring(): void {
 }
 const conditionFormulaDryRunResults = ref<Record<string, string>>({})
 const conditionFormulaDryRunBusy = ref<Record<string, boolean>>({})
+let conditionFormulaDryRunEpoch = 0
 
 const templateId = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
 const isEditMode = computed(() => templateId.value.length > 0)
@@ -2520,6 +2521,11 @@ function setConditionFormulaDryRunLoading(nodeKey: string, edgeKey: string, load
     [conditionFormulaDryRunKey(nodeKey, edgeKey)]: loadingValue,
   }
 }
+function invalidateConditionFormulaDryRuns(): void {
+  conditionFormulaDryRunEpoch += 1
+  conditionFormulaDryRunResults.value = {}
+  conditionFormulaDryRunBusy.value = {}
+}
 // D1 values-first: dry-run reads the same typed 试运行 sampleFormData (no per-branch JSON parse).
 async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEdit): Promise<void> {
   const expression = branch.formulaExpression.trim()
@@ -2527,6 +2533,11 @@ async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEd
     setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, '请输入公式')
     return
   }
+  if (visibleSampleDateInvalidReason.value) {
+    setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, visibleSampleDateInvalidReason.value)
+    return
+  }
+  const runEpoch = conditionFormulaDryRunEpoch
   const formData = omitEmptyDateRanges(requesterVisibleFields.value, sampleFormData.value)
   setConditionFormulaDryRunLoading(nodeKey, branch.edgeKey, true)
   try {
@@ -2535,6 +2546,7 @@ async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEd
       expression,
       formData,
     })
+    if (runEpoch !== conditionFormulaDryRunEpoch) return
     if (result.success) {
       setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, `结果：${result.result ? 'true' : 'false'}`)
     } else {
@@ -2545,10 +2557,13 @@ async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEd
       )
     }
   } catch (error) {
+    if (runEpoch !== conditionFormulaDryRunEpoch) return
     const message = error instanceof Error ? error.message : '公式测试失败'
     setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, `错误：${message}`)
   } finally {
-    setConditionFormulaDryRunLoading(nodeKey, branch.edgeKey, false)
+    if (runEpoch === conditionFormulaDryRunEpoch) {
+      setConditionFormulaDryRunLoading(nodeKey, branch.edgeKey, false)
+    }
   }
 }
 
@@ -4773,15 +4788,18 @@ function setSampleFieldInvalid(fieldId: string, invalid: boolean): void {
   if (invalid) sampleFieldInvalid.value[fieldId] = true
   else delete sampleFieldInvalid.value[fieldId]
   routePreviewController.invalidate()
+  invalidateConditionFormulaDryRuns()
 }
+
+const visibleSampleDateInvalidReason = computed(() => {
+  if (!requesterVisibleFields.value.some((field) => sampleFieldInvalid.value[field.id])) return ''
+  return tryRunIsZh.value ? '请先修正样例中的日期或时间' : 'Correct the sample dates or times first'
+})
 
 const tryRunDisabledReason = computed<string>(() => {
   if (!templateIdForPreview.value) return '请先保存草稿，才能试运行'
   if (isDraftDirty.value) return '有未保存的更改，请先保存再试运行'
-  if (requesterVisibleFields.value.some((field) => sampleFieldInvalid.value[field.id])) {
-    return tryRunIsZh.value ? '请先修正样例中的日期或时间' : 'Correct the sample dates or times first'
-  }
-  return ''
+  return visibleSampleDateInvalidReason.value
 })
 
 const routePreviewController = createRoutePreviewController(
@@ -4820,7 +4838,10 @@ async function runTemplateRoutePreview() {
   })
 }
 
-watch(sampleFormData, () => routePreviewController.invalidate(), { deep: true })
+watch(sampleFormData, () => {
+  routePreviewController.invalidate()
+  invalidateConditionFormulaDryRuns()
+}, { deep: true, flush: 'sync' })
 watch(sampleRequesterId, () => routePreviewController.invalidate())
 // A draft-graph edit invalidates a prior result too — the ratified "stale path never misleads"
 // contract otherwise breaks the moment isDraftDirty flips true: the button greys out (see

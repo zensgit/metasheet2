@@ -160,18 +160,30 @@ function onTime(value: string): void {
   emitInstant(datePart.value, value)
 }
 
-watch(() => props.modelValue, (value) => {
-  if ((value == null || value === '') && datePart.value !== '' && timePart.value === '') return
+function restoreModel(value: unknown): void {
   const next = readModel(value)
   if (next.date === datePart.value && next.time === timePart.value) return
   datePart.value = next.date
   timePart.value = next.time
   syncComposeInvalid(next.date, next.time)
+}
+
+function onEscape(event: KeyboardEvent): void {
+  // Both inputs can be valid on their own while the local instant does not exist.
+  if (!composeInvalid.value || event.isComposing) return
+  event.preventDefault()
+  event.stopPropagation()
+  restoreModel(props.modelValue)
+}
+
+watch(() => props.modelValue, (value) => {
+  if ((value == null || value === '') && datePart.value !== '' && timePart.value === '') return
+  restoreModel(value)
 }, { immediate: true })
 </script>
 
 <template>
-  <div class="approval-datetime">
+  <div class="approval-datetime" @keydown.esc="onEscape">
     <MsDateTimePicker
       :date="datePart"
       :time="timePart"

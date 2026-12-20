@@ -645,8 +645,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch, toRaw } from 'vue'
+import { ref, reactive, computed, onMounted, onScopeDispose, watch, toRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
 import { NEW_EN, NEW_ZH } from './approvalNewLabels'
 import { ElMessage } from 'element-plus'
@@ -972,6 +973,12 @@ const draftRestoreVisible = ref(false)
 const pendingDraft = ref<Record<string, unknown> | null>(null)
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
 let draftArmed = false
+const viewSession = readAuthSessionSignature()
+let sessionRetired = false
+
+function approvalSessionCurrent(): boolean {
+  return !sessionRetired && viewSession !== 'invalid' && readAuthSessionSignature() === viewSession
+}
 // P3-3 FIX C (gate2 P3-D): the debounced SAVE this timer schedules is fire-and-forget
 // (`void saveFormDraftServer(...)`) — cancelling the TIMER (FIX 8, below) only stops a save that
 // has not been ISSUED yet. Once the timer fires, the HTTP request is in flight and clearing the
@@ -1003,9 +1010,9 @@ let draftArmed = false
 //
 // Scope, precisely: NOT per-(user,template) — `currentDraftTemplateId()` is re-read independently
 // at each call site (this timer's own callback, and `cancelPendingDraftSaveThenClear`), so if this
-// instance were ever reused across a templateId change (Vue Router's default same-record-reuse
-// behavior — this route has no `:key` and no `beforeRouteUpdate` guard to force a remount, though
-// nothing here relies on one existing), a save queued for the OLD template would chain ahead of
+// instance were ever reused across a templateId change (the router-view key is the path plus an
+// identity epoch, so an account or organization switch remounts, but a same-session permission
+// refresh does not), a save queued for the OLD template would chain ahead of
 // one for the NEW template. That is a latency artifact, not a resurrection risk: every save/clear
 // still carries its OWN correct templateId captured at ITS OWN call time, so the wrong-order
 // effect is "the newer template's autosave is delayed," never "data lands under the wrong row."
@@ -1027,9 +1034,11 @@ function currentDraftTemplateId(): string | null {
  *  this before arming `draftArmed` — see onMounted below — otherwise the 800ms autosave watcher
  *  could fire (and clobber this restore, or be clobbered by it) while the GET is still in flight. */
 async function offerDraftRestore(): Promise<void> {
+  if (!approvalSessionCurrent()) return
   const templateId = currentDraftTemplateId()
   if (!templateId || !template.value) return
   const draft = await loadFormDraftServer(templateId, formSchemaSignature(template.value.formSchema))
+  if (!approvalSessionCurrent() || currentDraftTemplateId() !== templateId) return
   if (!draft) return
   pendingDraft.value = draft
   draftRestoreVisible.value = true
@@ -1050,6 +1059,7 @@ async function offerDraftRestore(): Promise<void> {
  * gate exists to prevent, and re-picking a file is cheap next to a rejected submission.
  */
 async function applyDraftRestore(): Promise<void> {
+  if (!approvalSessionCurrent()) return
   const draft = pendingDraft.value
   pendingDraft.value = null
   draftRestoreVisible.value = false
@@ -1077,6 +1087,7 @@ async function applyDraftRestore(): Promise<void> {
     // fail-closed: unverifiable ⇒ treat every ref as stale (staleIds already = every ref id).
     liveByIdName = new Map()
   }
+  if (!approvalSessionCurrent()) return
   const scan = dropStaleAttachmentRefs(schema, draft, staleIds)
   Object.assign(formData, scan.data)
   // Rebuild the uploader's display list from what the SERVER confirmed live — never from the draft's
@@ -1122,8 +1133,9 @@ function cancelPendingDraftSaveThenClear(templateId: string | null): void {
     draftSaveTimer = null
   }
   const pendingSave = draftSaveInFlight
-  if (templateId) {
+  if (templateId && approvalSessionCurrent()) {
     void (pendingSave ?? Promise.resolve()).finally(() => {
+      if (!approvalSessionCurrent()) return
       void clearFormDraftServer(templateId)
     })
   }
@@ -1153,7 +1165,7 @@ function freezeDraftSnapshot(data: Record<string, unknown>): Record<string, unkn
 }
 
 function scheduleDraftSave(): void {
-  if (!draftArmed) return
+  if (!draftArmed || !approvalSessionCurrent()) return
   if (draftSaveTimer) clearTimeout(draftSaveTimer)
   if (dateEntryBlocksAction()) {
     draftSaveTimer = null
@@ -1167,6 +1179,7 @@ function scheduleDraftSave(): void {
   const scheduledSignature = formSchemaSignature(template.value.formSchema)
   draftSaveTimer = setTimeout(() => {
     draftSaveTimer = null
+    if (!approvalSessionCurrent()) return
     const templateId = currentDraftTemplateId()
     if (
       !templateId
@@ -1203,6 +1216,7 @@ function scheduleDraftSave(): void {
     // this slot always names the chain's current TAIL, never a stale link a later save has already
     // superseded.
     const tail: Promise<void> = (draftSaveInFlight ?? Promise.resolve()).then(() => {
+      if (!approvalSessionCurrent()) return undefined
       if (
         dateEntryBlocksAction()
         || currentDraftTemplateId() !== templateId
@@ -1224,10 +1238,19 @@ watch(formData, () => ensureUserNamesResolved(collectSelectedUserIds()), { deep:
 // form can't be interacted with — and submitted un-prefilled — during the brief window between
 // the template finishing its own load and the source-instance prefill fetch resolving.
 const prefillLoading = ref(false)
+// A cached template can have the right id but belong to the previous account.
+const templateLoaded = ref(false)
 const template = computed(() => {
   const active = templateStore.activeTemplate
-  return active?.id === editorTemplateId ? active : null
+  return templateLoaded.value && active?.id === editorTemplateId ? active : null
 })
+
+async function loadEditorTemplate(): Promise<void> {
+  await templateStore.loadTemplate(editorTemplateId)
+  templateLoaded.value = approvalSessionCurrent() && !templateStore.error
+    && templateStore.activeTemplate?.id === editorTemplateId
+}
+
 const visibleFields = computed(() => {
   if (!template.value) return []
   return getVisibleFormFields(template.value.formSchema, formData)
@@ -1469,13 +1492,30 @@ const routePreviewLoading = ref(false)
 const routePreviewError = ref('')
 
 const routePreviewController = createRoutePreviewController(previewApprovalRoute, (patch) => {
+  if (!approvalSessionCurrent()) return
   if ('preview' in patch) routePreview.value = patch.preview ?? null
   if (patch.loading !== undefined) routePreviewLoading.value = patch.loading
   if (patch.error !== undefined) routePreviewError.value = patch.error
 }, () => isZh.value)
 
+function dropStaleApprovalSession(): void {
+  sessionRetired = true
+  templateLoaded.value = false
+  draftArmed = false
+  if (draftSaveTimer) {
+    clearTimeout(draftSaveTimer)
+    draftSaveTimer = null
+  }
+  pendingDraft.value = null
+  draftRestoreVisible.value = false
+  prefillNoticeVisible.value = false
+  routePreviewController.invalidate()
+}
+
+onScopeDispose(onAuthSessionSwitch(dropStaleApprovalSession))
+
 async function loadRoutePreview() {
-  if (!template.value || !currentDraftTemplateId()) return
+  if (!template.value || !currentDraftTemplateId() || !approvalSessionCurrent()) return
   if (dateEntryBlocksAction()) {
     ElMessage.warning(t.value.checkRequired)
     return
@@ -1722,8 +1762,13 @@ function detailWidgetKey(detailId: string, row: object, columnId: string): strin
 }
 
 function setDateInputInvalid(key: string, invalid: boolean): void {
-  if (invalid) dateInputInvalid[key] = true
-  else delete dateInputInvalid[key]
+  if (invalid) {
+    dateInputInvalid[key] = true
+    // Illegal text does not update formData, so the form watcher never sees it.
+    routePreviewController.invalidate()
+    return
+  }
+  delete dateInputInvalid[key]
 }
 
 function clearDateInputInvalid(key: string): void {
@@ -1831,10 +1876,10 @@ function goBack() {
 }
 
 function retryLoad() {
-  const templateId = route.params.templateId as string
+  if (!approvalSessionCurrent()) return
   templateStore.error = null
   approvalStore.error = null
-  templateStore.loadTemplate(templateId)
+  void loadEditorTemplate()
 }
 
 // Submit-time formData composition: prune hidden fields/detail-cells (existing contract), THEN —
@@ -1872,11 +1917,13 @@ function scrollFirstErrorIntoView(): void {
 
 async function handleSubmit() {
   const templateId = currentDraftTemplateId()
-  if (!templateId) return
+  if (!templateId || !approvalSessionCurrent()) return
   if (formRef.value) {
     try {
       await formRef.value.validate()
+      if (!approvalSessionCurrent()) return
     } catch {
+      if (!approvalSessionCurrent()) return
       ElMessage.warning(t.value.checkRequired)
       scrollFirstErrorIntoView()
       return
@@ -1922,13 +1969,14 @@ async function handleSubmit() {
     return
   }
 
-  if (currentDraftTemplateId() !== templateId) return
+  if (currentDraftTemplateId() !== templateId || !approvalSessionCurrent()) return
   try {
     const result = await approvalStore.submitApproval({
       templateId,
       formData: buildSubmitFormData(),
       ...(requesterChoiceNodes.value.length > 0 ? { requesterChoices: buildRequesterChoicesPayload() } : {}),
     })
+    if (!approvalSessionCurrent()) return
     // G-B2-14: a successful submit consumes the draft.
     // P3-3 FIX 8 (gate P3-3): the 800ms debounced autosave (`scheduleDraftSave`) can already have a
     // SAVE timer PENDING at this exact moment (the user's last keystroke was < 800ms ago). Clearing
@@ -2010,17 +2058,19 @@ async function handleSubmit() {
     if (submittedTemplate) {
       void useAuth()
         .getCurrentUserId()
-        .then((uid) =>
+        .then((uid) => {
+          if (!approvalSessionCurrent()) return
           recordRecentTemplate(uid, {
             templateId,
             name: submittedTemplate.name,
             category: submittedTemplate.category,
-          }),
-        )
+          })
+        })
         .catch(() => {})
     }
     router.push({ name: 'approval-detail', params: { id: result.id } })
   } catch {
+    if (!approvalSessionCurrent()) return
     ElMessage.error(t.value.submitFailed)
   }
 }
@@ -2038,9 +2088,11 @@ async function applyResubmitPrefill(): Promise<void> {
   const fromInstance = route.query.fromInstance
   const sourceId = typeof fromInstance === 'string' ? fromInstance : null
   if (!sourceId) return
+  if (!approvalSessionCurrent()) return
   prefillLoading.value = true
   try {
     const source = await getApproval(sourceId)
+    if (!approvalSessionCurrent() || !template.value) return
     const prefilled = prefillFromSnapshot(template.value.formSchema, source.formSnapshot)
     if (Object.keys(prefilled).length === 0) return
     Object.assign(formData, prefilled)
@@ -2053,10 +2105,11 @@ async function applyResubmitPrefill(): Promise<void> {
 }
 
 onMounted(async () => {
-  const templateId = route.params.templateId as string
+  if (!approvalSessionCurrent()) return
   const currentUserPromise = useAuth().getCurrentUserId().catch(() => null)
-  await templateStore.loadTemplate(templateId)
+  await loadEditorTemplate()
   const currentUserId = await currentUserPromise
+  if (!approvalSessionCurrent()) return
   if (route.params.templateId !== editorTemplateId) return
   // Initialize form with default values
   if (template.value) {
@@ -2079,6 +2132,7 @@ onMounted(async () => {
     }
   }
   await applyResubmitPrefill()
+  if (!approvalSessionCurrent()) return
   ensureUserNamesResolved(collectSelectedUserIds())
   // G-B2-14 / P3-3: arm the draft machinery once user id resolves AND (P3-3) the restore fetch
   // itself has settled — the restore offer only appears when NO resubmit prefill claimed the form
@@ -2091,6 +2145,7 @@ onMounted(async () => {
   if (!prefillNoticeVisible.value) {
     await offerDraftRestore()
   }
+  if (!approvalSessionCurrent()) return
   draftArmed = true
 })
 
