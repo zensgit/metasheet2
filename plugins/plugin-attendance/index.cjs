@@ -30213,13 +30213,26 @@ module.exports = {
 	          && scopeWorkDateList.length <= ATTENDANCE_IMPORT_PREFETCH_MAX_WORK_DATES
 	          && scopeSpanDays <= ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS
 	        )
+	        // Import preview, punch and the effective calendar apply calendarPolicy.overrides, so the import
+	        // commit must too, or what is written differs from what was previewed. resolveWorkContextFromPrefetch
+	        // skips the policy unless the prefetch carries both the overrides and the user's scope context.
+	        // The scope context is only loaded when there are overrides to match.
+	        const calendarOverrides = Array.isArray(settings?.calendarPolicy?.overrides)
+	          ? settings.calendarPolicy.overrides
+	          : []
+	        const rowScopeContextCache = new Map()
 	        const prefetchedWorkContext = {
 	          holidaysByDate: new Map(),
 	          shiftAssignmentsByUser: new Map(),
 	          rotationAssignmentsByUser: new Map(),
 	          rotationShiftsById: new Map(),
+	          calendarPolicy: { overrides: calendarOverrides },
+	          scopeContextByUser: new Map(),
 	        }
 	        if (shouldPrefetchWorkContext) {
+	          if (calendarOverrides.length > 0) {
+	            prefetchedWorkContext.scopeContextByUser = await loadAttendanceScopeContextMapForUsers(trx, orgId, scopeUserIdList)
+	          }
 	          prefetchedWorkContext.holidaysByDate = await loadHolidayMapByDates(trx, orgId, scopeWorkDateList)
 	          prefetchedWorkContext.shiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(
 	            trx,
@@ -30228,12 +30241,15 @@ module.exports = {
 	            scopeFromDate,
 	            scopeToDate
 	          )
+	          // Import preview and the per-row resolver require a same-org rotation rule, so the import
+	          // prefetch does too: the same-org rotation filter now matches preview.
 	          const rotationPrefetch = await loadRotationAssignmentMapForUsersRange(
 	            trx,
 	            orgId,
 	            scopeUserIdList,
 	            scopeFromDate,
-	            scopeToDate
+	            scopeToDate,
+	            true
 	          )
 	          prefetchedWorkContext.rotationAssignmentsByUser = rotationPrefetch.assignmentsByUser
 	          prefetchedWorkContext.rotationShiftsById = rotationPrefetch.shiftsById
@@ -30584,12 +30600,40 @@ module.exports = {
 	            }
 	          }
 
+	          // Past the ATTENDANCE_IMPORT_PREFETCH_MAX_* caps the batch maps above stay empty, and an empty
+	          // but present prefetch gives every row the base rule with no holiday, shift or rotation, so the
+	          // segment guard never fires. Load the same maps for this one row instead: the row then goes
+	          // through the same loaders and selector as an import within the caps, so its work context
+	          // does not depend on the size of its import.
+	          let rowPrefetchedWorkContext = prefetchedWorkContext
+	          if (!shouldPrefetchWorkContext) {
+	            const rowHolidaysByDate = await loadHolidayMapByDates(trx, orgId, [workDate])
+	            const rowShiftAssignmentsByUser = await loadShiftAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate)
+	            const rowRotationPrefetch = await loadRotationAssignmentMapForUsersRange(trx, orgId, [rowUserId], workDate, workDate, true)
+	            const rowScopeContextByUser = new Map()
+	            if (calendarOverrides.length > 0 && rowUserId) {
+	              if (!rowScopeContextCache.has(rowUserId)) {
+	                const rowScopeContextMap = await loadAttendanceScopeContextMapForUsers(trx, orgId, [rowUserId])
+	                rowScopeContextCache.set(rowUserId, rowScopeContextMap.get(rowUserId) ?? null)
+	              }
+	              const rowScopeContext = rowScopeContextCache.get(rowUserId)
+	              if (rowScopeContext) rowScopeContextByUser.set(rowUserId, rowScopeContext)
+	            }
+	            rowPrefetchedWorkContext = {
+	              holidaysByDate: rowHolidaysByDate,
+	              shiftAssignmentsByUser: rowShiftAssignmentsByUser,
+	              rotationAssignmentsByUser: rowRotationPrefetch.assignmentsByUser,
+	              rotationShiftsById: rowRotationPrefetch.shiftsById,
+	              calendarPolicy: { overrides: calendarOverrides },
+	              scopeContextByUser: rowScopeContextByUser,
+	            }
+	          }
 	          const context = resolveWorkContextFromPrefetch({
 	            orgId,
 	            userId: rowUserId,
 	            workDate,
 	            defaultRule: ruleOverride,
-	            prefetched: prefetchedWorkContext,
+	            prefetched: rowPrefetchedWorkContext,
 	          }) ?? await resolveWorkContext({
 	            db: trx,
 	            orgId,

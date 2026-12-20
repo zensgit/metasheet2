@@ -20526,6 +20526,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/task-lists/{id}/groups/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Persist the exact group order of a task list. */
+        put: operations["reorderTaskListGroups"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/task-lists/{id}/groups/{groupId}": {
         parameters: {
             query?: never;
@@ -20590,6 +20607,23 @@ export interface paths {
         put?: never;
         /** Create a personal task group. */
         post: operations["createUserTaskGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-groups/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Persist the exact order of personal task groups. */
+        put: operations["reorderUserTaskGroups"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -20751,6 +20785,23 @@ export interface paths {
         head?: never;
         /** Update a task */
         patch: operations["updateTask"];
+        trace?: never;
+    };
+    "/api/tasks/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List task activity */
+        get: operations["listTaskEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/tasks/{id}/complete": {
@@ -28210,6 +28261,17 @@ export interface components {
                 baseId: string | null;
             };
         };
+        TaskActivityEvent: {
+            /** @enum {string} */
+            eventType: "created" | "title_changed" | "description_changed" | "due_changed" | "start_changed" | "remind_changed" | "assignee_added" | "assignee_removed" | "follower_added" | "follower_removed" | "completion_mode_changed" | "self_completed" | "self_reopened" | "completed" | "completed_by_any" | "reopened" | "deleted" | "left" | "parent_set" | "parent_cleared" | "commented" | "attachment_added" | "attachment_removed" | "field_value_changed" | "list_added" | "list_removed" | "group_changed" | "milestone_set" | "milestone_cleared" | "dependency_added" | "dependency_removed" | "recurrence_set" | "recurrence_cleared" | "recurrence_spawned";
+            /** Format: date-time */
+            occurredAt: string;
+            actorName: string | null;
+        };
+        TaskActivityPage: {
+            items: components["schemas"]["TaskActivityEvent"][];
+            nextCursor: string | null;
+        };
         TaskCreate: {
             title: string;
             assignees?: string[];
@@ -28432,6 +28494,10 @@ export interface components {
         };
         TaskGroupNameInput: {
             name: string;
+        };
+        TaskGroupOrderInput: {
+            expectedOrder: string[];
+            order: string[];
         };
         TaskListGroup: {
             id: string;
@@ -36187,6 +36253,78 @@ export interface operations {
             };
         };
     };
+    reorderTaskListGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupOrderInput"];
+            };
+        };
+        responses: {
+            /** @description Persisted task list groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListGroupPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description The expected group order is stale */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
     deleteTaskListGroup: {
         parameters: {
             query?: never;
@@ -36518,6 +36656,67 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    reorderUserTaskGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupOrderInput"];
+            };
+        };
+        responses: {
+            /** @description Persisted personal task groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description The expected group order is stale */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
                 };
             };
             /** @description Invalid request */
@@ -37257,6 +37456,68 @@ export interface operations {
                 };
             };
             /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskEvents: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A cursor-paginated page of task activity with no payload or entity identifiers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskActivityPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Missing, deleted, cross-org or invisible task */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description INVALID_LIMIT or INVALID_CURSOR for malformed or repeated values, INVALID_OFFSET for offset alone, INVALID_CURSOR for cursor with offset; checked after task visibility */
             422: {
                 headers: {
                     [name: string]: unknown;

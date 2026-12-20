@@ -2324,6 +2324,8 @@ exec npx vitest run \
   tests/stock-prep-change-assistant.spec.ts \
   tests/stock-prep-follow-up-client.spec.ts \
   tests/stock-prep-follow-up-table.spec.ts \
+  tests/stock-prep-general-chat.spec.ts \
+  tests/stock-prep-model-center.spec.ts \
   tests/stock-prep-occurrence-review.spec.ts \
   tests/stock-prep-operations-assistant.spec.ts \
   tests/stock-prep-procurement-assistant.spec.ts \

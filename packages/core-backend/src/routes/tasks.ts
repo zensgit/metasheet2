@@ -40,6 +40,7 @@ import {
   updateComment,
 } from '../services/task-structure'
 import { isVersionConflict, patchTask } from '../services/task-patch'
+import { listTaskEvents } from '../services/task-events'
 import { loadTaskPeople, resolveOrgPeople, searchOrgPeople } from '../services/task-people'
 import { createRateLimiter } from '../middleware/rate-limiter'
 import { isCreateKey } from '../services/task-create'
@@ -166,6 +167,25 @@ export function tasksRouter(): Router | null {
       }
       const item = await getTask({ orgId: org, actorId: actorId(req), taskId: req.params.id })
       res.json(item)
+    } catch (err) {
+      sendError(res, err)
+    }
+  })
+
+  router.get('/api/tasks/:id/events', authenticate, rbacGuard('tasks', 'read'), async (req, res) => {
+    try {
+      const org = orgId(req)
+      if (!org) {
+        res.status(404).json({ error: { code: 'NOT_FOUND' } })
+        return
+      }
+      const result = await listTaskEvents({
+        orgId: org,
+        actorId: actorId(req),
+        taskId: req.params.id,
+        query: { limit: req.query.limit, cursor: req.query.cursor, offset: req.query.offset },
+      })
+      res.json(result)
     } catch (err) {
       sendError(res, err)
     }

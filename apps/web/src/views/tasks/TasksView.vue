@@ -251,7 +251,7 @@
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
-                <router-link :to="`/tasks/${encodeURIComponent(detailResult.task.parentId ?? '')}`">{{ detailResult.task.parentId }}</router-link>
+                <TaskParentLink :parent-id="detailResult.task.parentId" :before-request="peopleIdentityHolds" />
               </p>
               <ul data-testid="tasks-detail-children">
                 <li
@@ -471,6 +471,8 @@
                 {{ codeMessage(commentError, t) }}
               </p>
             </section>
+
+            <TaskActivity :task-id="detailResult.task.id" />
 
             <!-- M3 §3.7: delete, with an INLINE confirm step (no window.confirm — see the M3
                  frontend design doc). -->
@@ -740,6 +742,7 @@
               :identity-holds="peopleIdentityHolds"
               :reload-items="reloadListQuietly"
               @org-missing="onListsOrgMissing"
+              @forbidden="onPersonalBoardForbidden"
             >
               <template #row="{ item: task }">
                 <router-link
@@ -931,11 +934,13 @@ import {
   type EditorState,
   type TaskDraft,
 } from '../../tasks/tasksDraft'
+import TaskActivity from './TaskActivity.vue'
 import TaskPeoplePicker, { type TaskPeoplePicked, type TaskPeoplePickerMode } from '../../tasks/TaskPeoplePicker.vue'
 import TaskPicker, { type TaskPicked } from '../../tasks/TaskPicker.vue'
 import TaskDetailEditor from './TaskDetailEditor.vue'
 import TaskDetailLists, { type DetailListsError, type MyListsState } from './TaskDetailLists.vue'
 import TaskListsSidebar from './TaskListsSidebar.vue'
+import TaskParentLink from './TaskParentLink.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
@@ -1009,6 +1014,7 @@ type ListRenderState =
 const listResult = ref<ListRenderState>({ kind: 'loading' })
 const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
 const loadingMore = ref(false)
+const loadedMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshingList = ref(false)
 
@@ -1354,6 +1360,7 @@ async function loadList(): Promise<void> {
   if (!peopleIdentityHolds()) return
   const mine = ++listGeneration
   loadingMore.value = false
+  loadedMore.value = false
   loadMoreFailed.value = false
   refreshingList.value = false
   listResult.value = { kind: 'loading' }
@@ -1380,16 +1387,22 @@ async function loadList(): Promise<void> {
 /** M4 (design §4.6, `[fe-40]`): the list re-read in place for the assigned view's grouping board
  *  (its refresh button, and after a write the server answered 404) — the rows stay on screen until
  *  the answer lands, so the board keeps its state. The answer reads like `loadList`'s, under the
- *  same generation. */
-async function reloadListQuietly(): Promise<void> {
-  if (!peopleIdentityHolds()) return
+ *  Automatic transient failures retain that state, and automatic reads leave Load More alone. */
+async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
+  const automatic = isCurrent !== undefined
+  if (automatic && (loadingMore.value || loadedMore.value || refreshingList.value)) return
+  if (!peopleIdentityHolds() || isCurrent?.() === false) return
   const mine = ++listGeneration
-  loadingMore.value = false
-  loadMoreFailed.value = false
-  refreshingList.value = true
+  if (!automatic) {
+    loadingMore.value = false
+    loadedMore.value = false
+    loadMoreFailed.value = false
+    refreshingList.value = true
+  }
   const result = await readList()
   if (mine !== listGeneration || !peopleIdentityHolds()) return
-  refreshingList.value = false
+  if (!automatic) refreshingList.value = false
+  if (isCurrent?.() === false || (automatic && result.kind === 'error')) return
   if (result.kind === 'ok') {
     listResult.value =
       result.items.length === 0
@@ -1435,6 +1448,7 @@ async function loadMoreTasks(): Promise<void> {
       await loadList()
       return
     }
+    loadedMore.value = true
     listResult.value = {
       kind: 'ok',
       items,
@@ -2656,6 +2670,13 @@ onBeforeUnmount(() => {
  *  list page shows the same guidance block as its own list read does. */
 function onListsOrgMissing(): void {
   orgMissingFromAction.value = true
+}
+
+function onPersonalBoardForbidden(): void {
+  listGeneration += 1
+  refreshingList.value = false
+  loadingMore.value = false
+  listResult.value = failedListState({ kind: 'forbidden' })
 }
 
 // RULED(2026-10-07): [own-25] (PR-3a, R12 (a1)) — adding needs a direct role on the task; the 404

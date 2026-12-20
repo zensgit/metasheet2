@@ -138,11 +138,29 @@ test.describe('task member', () => {
     await page.reload()
     await expect(status).toHaveText(TASKS_ZH.statusOpen)
     await expect(page.getByTestId('tasks-detail-title')).toHaveText(task.title)
+    const activity = page.getByTestId('tasks-detail-activity-toggle')
+    await expect(activity).toHaveAttribute('aria-expanded', 'false')
+    await activity.press('Enter')
+    await expect(page.getByTestId('tasks-detail-activity-event-type')).toHaveText([
+      '重开了自己的部分', '完成了任务', '创建了任务',
+    ])
     await capture(page, info, 'reopened')
+    await activity.click()
+    await expect(page.getByTestId('tasks-detail-activity-panel')).toHaveCount(0)
   })
 
   test('a second member sees a shared list item and its removal', async ({ browser, page, baseURL }, info) => {
     const task = await createTask(info, 'Shared item')
+    const parent = await createTask(info, 'Unshared parent')
+    await page.goto(task.path)
+    await page.getByTestId('tasks-detail-pick-parent').click()
+    await page.getByTestId('task-picker-search').fill(parent.title)
+    await page.getByTestId('task-picker-row').filter({ hasText: parent.title }).getByTestId('task-picker-choice').check()
+    await page.getByTestId('task-picker-confirm').click()
+    const parentLink = page.getByTestId('tasks-detail-parent-link')
+    await expect(parentLink).toHaveText(parent.title)
+    await expect(parentLink).toHaveAttribute('href', parent.path)
+    await capture(page, info, 'parent-title')
     const name = titleFor(info, 'Shared list')
     const member = account('member_b')
     await page.goto('/tasks')
@@ -174,6 +192,15 @@ test.describe('task member', () => {
       await expect(link).toBeVisible()
       await expect(link).toHaveAttribute('href', task.path)
       await capture(reader, info, 'shared-item')
+      const [denied] = await Promise.all([
+        reader.waitForResponse(response => new URL(response.url()).pathname === '/api' + parent.path),
+        link.click(),
+      ])
+      expect(denied.status()).toBe(404)
+      await expect(reader.getByTestId('tasks-detail-parent-link')).toHaveText(parent.id)
+      await expect(reader.getByTestId('tasks-detail-parent')).not.toContainText(parent.title)
+      await reader.goBack()
+      await expect(link).toBeVisible()
       await item.getByTestId('tasks-list-detail-item-remove').click()
       await item.getByTestId('tasks-list-detail-item-remove-confirm-yes').click()
       await expect(page.getByTestId('tasks-list-detail-items-empty')).toBeVisible()
@@ -206,6 +233,22 @@ test.describe('task member', () => {
     await expect(placed).toHaveAttribute('href', task.path)
     await page.reload()
     await expect(group.getByTestId('tasks-group-name')).toHaveText(name)
+    await expect(placed).toHaveAttribute('href', task.path)
+    const columns = page.getByTestId('tasks-group-name')
+    const before = await columns.allTextContents()
+    const index = before.indexOf(name)
+    expect(index).toBeGreaterThan(0)
+    const after = [...before]
+    after.splice(index - 1, 2, name, before[index - 1])
+    const [write] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname === '/api/task-groups/order'),
+      group.getByTestId('tasks-group-column-up').press('Enter'),
+    ])
+    expect(write.status()).toBe(200)
+    await expect(columns).toHaveText(after)
+    await page.reload()
+    await expect(columns).toHaveText(after)
     await expect(placed).toHaveAttribute('href', task.path)
     await placed.scrollIntoViewIfNeeded()
     await capture(page, info, 'personal-group')

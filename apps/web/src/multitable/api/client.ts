@@ -1,4 +1,5 @@
 import type { AssistantPurchaseFollowUpSource, AssistantTableInput } from './businessAssistantDrafts'
+import { requireModelCenter, type AssistantModelCenter, type AssistantModelProfile, type AssistantModelSettings, type AssistantModelTest } from './assistantModelCenter'
 import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
@@ -205,6 +206,21 @@ export function parseRetryAfterMs(headerValue: string | null): number | undefine
 
 function defaultFetchFn(): FetchFn {
   return apiFetch
+}
+
+function waitForChatPoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Chat cancelled', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel)
+      resolve()
+    }, 5000)
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+  })
 }
 
 function qs(params: Record<string, string | number | boolean | undefined>): string {
@@ -3376,6 +3392,16 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async analyzeAssistantPurchases(
+    source: AssistantPurchaseQuery, mode: 'summary' | 'details', cloudModelId: string, signal: AbortSignal,
+  ): Promise<{ available: boolean; answer: string }> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/purchase-analysis', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ source, mode, cloudConsent: true, cloudModelId }),
+    })
+    return this.parseJson(res)
+  }
+
   async businessAssistantCapabilities(sheetId: string): Promise<BusinessAssistantCapabilities> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant`)
     return this.parseJson(res)
@@ -3434,10 +3460,104 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async interpretStockPreparationAssistant(sheetId: string, question: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
+  async interpretStockPreparationAssistant(sheetId: string, question: string, cloudModelId?: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cloudModelId ? { question, cloudConsent: true, cloudModelId } : { question }),
     })
+    return this.parseJson(res)
+  }
+
+  async assistantModelCenter(signal: AbortSignal): Promise<AssistantModelCenter> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center', { signal })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  async saveAssistantModelCenter(revision: string, settings: AssistantModelSettings, signal: AbortSignal): Promise<AssistantModelCenter> {
+    const { defaultModel, quickModel, chatModel, fallbackModel, dailyTokens, weeklyTokens } = settings
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ revision, settings: { defaultModel, quickModel, chatModel, fallbackModel, dailyTokens, weeklyTokens } }),
+    })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  private async changeAssistantModel(
+    method: 'POST' | 'PUT' | 'DELETE', modelId: string | null, revision: string,
+    signal: AbortSignal, profile?: AssistantModelProfile, apiKey?: string,
+  ): Promise<AssistantModelCenter> {
+    if (modelId !== null && !/^[A-Za-z0-9_-]+$/.test(modelId)) throw new Error('Invalid model id')
+    const models = '/api/multitable/business-assistant/model-center/models'
+    const target = modelId === null ? models : models + '/' + encodeURIComponent(modelId)
+    const res = await this.fetchAssistant(target, {
+      method, signal, redirect: 'error', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile ? {
+        revision, label: profile.label, model: profile.model, baseUrl: profile.baseUrl,
+        quick: profile.quick, chat: profile.chat, timeoutSeconds: profile.timeoutSeconds,
+        history: profile.history, results: profile.results, details: profile.details,
+        ...(profile.cloudAuthorized ? { cloudAuthorized: true } : {}),
+        ...(apiKey ? { apiKey } : {}),
+      } : { revision }),
+    })
+    return requireModelCenter(await this.parseJson<AssistantModelCenter>(res))
+  }
+
+  createAssistantModel(revision: string, profile: AssistantModelProfile, apiKey: string, signal: AbortSignal) {
+    return this.changeAssistantModel('POST', null, revision, signal, profile, apiKey)
+  }
+
+  updateAssistantModel(modelId: string, revision: string, profile: AssistantModelProfile, apiKey: string | undefined, signal: AbortSignal) {
+    return this.changeAssistantModel('PUT', modelId, revision, signal, profile, apiKey)
+  }
+
+  deleteAssistantModel(modelId: string, revision: string, signal: AbortSignal) {
+    return this.changeAssistantModel('DELETE', modelId, revision, signal)
+  }
+
+  async testAssistantModel(modelId: string, signal: AbortSignal): Promise<AssistantModelTest> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/model-center/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }), signal,
+    })
+    const data = await this.parseJson<AssistantModelTest>(res)
+    if (typeof data?.connected !== 'boolean' || !Number.isFinite(data.durationMs) || data.durationMs < 0) {
+      throw new Error('Invalid model test response')
+    }
+    return data
+  }
+
+  async chatStockPreparationAssistant(
+    sheetId: string,
+    question: string,
+    history: readonly { question: string; answer: string }[],
+    signal: AbortSignal,
+    cloudModelId?: string,
+  ): Promise<{ available: boolean; answer: string }> {
+    // Never forward board fields or extra properties from a UI turn.
+    const turns = history.slice(-3).map(({ question, answer }) => ({ question, answer }))
+    const path = `/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-chat`
+    const session = readAuthSessionSignature()
+    const post = (body: object) => {
+      if (signal.aborted || session === 'invalid' || session !== readAuthSessionSignature()) {
+        throw new DOMException('Chat cancelled', 'AbortError')
+      }
+      return this.fetchAssistant(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),
+      })
+    }
+    let res = await post(cloudModelId
+      ? { question, history: turns, cloudConsent: true, cloudModelId }
+      : { question, history: turns })
+    let ticket: string | undefined
+    while (res.status === 202) {
+      const job = await this.parseJson<{ pending: boolean; ticket: string }>(res)
+      if (job?.pending !== true || typeof job.ticket !== 'string'
+        || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(job.ticket)
+        || (ticket && ticket !== job.ticket)) throw new Error('Invalid chat ticket')
+      ticket = job.ticket
+      // A pending response only permits checking this job. Never replay the original question.
+      await waitForChatPoll(signal)
+      res = await post({ ticket })
+    }
     return this.parseJson(res)
   }
 
@@ -4135,6 +4255,11 @@ export class MultitableApiClient implements CommentsApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data, parentRef }),
     })
+    return this.parseJson(res)
+  }
+
+  async getManualRowCopyPreview(sheetId: string, recordId: string): Promise<{ data: Record<string, unknown> }> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/copy-preview${qs({ recordId })}`)
     return this.parseJson(res)
   }
 

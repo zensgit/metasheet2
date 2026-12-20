@@ -587,6 +587,8 @@
           :row-action-overrides="grid.rowActionOverrides.value"
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
+          :can-copy-selected-record="gridCopyRoute !== null"
+          :can-prefill-manual-row="manualRowPrefillAvailable"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
@@ -622,6 +624,8 @@
           @create-manual-row="openManualRowDialog"
           @toggle-manual-row-filter="onToggleManualRowsFilter"
           @duplicate-record="onDuplicateRecord"
+          @copy-selected-record="onCopySelectedRecord"
+          @prefill-manual-row="onPrefillManualRow"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
           @set-aggregation="onSetAggregation"
@@ -764,6 +768,9 @@
       :submitting="manualRowDialog.submitting"
       :error="manualRowDialog.error"
       :field-errors="manualRowDialog.fieldErrors"
+      :prefill-status="manualRowDialog.preview?.status"
+      :prefill-values="manualRowDialog.preview?.values"
+      :can-restore-prefill-focus="manualRowDialog.canRestorePrefillFocus"
       :parent-field-ids="manualRowParentFieldIds"
       :destination="manualRowDialog.parent?.destination"
       :allow-unnumbered-parents="manualRowsBlock?.allowUnnumberedParents"
@@ -1108,6 +1115,7 @@ import type { SortRule, FilterConjunction, ManualCellWrite } from '../composable
 import { manualRowDestinationText, manualRowLabel } from '../utils/manual-row-labels'
 import { confirmManualRowParentDependents } from '../utils/manual-row-parent-dependents'
 import {
+  isBlankManualRowValue,
   isManualRowSelfParent,
   isManualSupplementMarked,
   manualRowCodeChangeNeedsDependentsCheck,
@@ -2252,7 +2260,19 @@ const formDirty = ref(false)
 const fieldManagerDirty = ref(false)
 const viewManagerDirty = ref(false)
 const importDirty = ref(false)
-const pendingExternalContext = ref<{ context: { baseId: string; sheetId: string; viewId: string }; requestId?: string | number } | null>(null)
+type WorkbenchContext = { baseId: string; sheetId: string; viewId: string }
+type PendingExternalContext = {
+  context: WorkbenchContext
+  requestId?: string | number
+  openRouteRecord?: (applied: WorkbenchContext) => void
+}
+const pendingExternalContext = ref<PendingExternalContext | null>(null)
+let externalContextApplyGeneration = 0
+let replayingExternalContext: {
+  request: PendingExternalContext
+  result: Promise<boolean>
+  generation: number
+} | null = null
 const pendingExternalContextReason = ref<Extract<ExternalContextSyncReason, 'busy' | 'unsaved-drafts'> | null>(null)
 const pendingExternalContextNoticeKey = ref('')
 type ExternalContextSyncStatus = 'applied' | 'deferred' | 'blocked' | 'failed' | 'superseded'
@@ -2912,22 +2932,22 @@ const conflictMessage = computed(() => {
   if (!current) return ''
   return fmtConflictMessage(conflictFieldName.value, current.serverVersion, isZh.value)
 })
+const prefilledManualRowSaving = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.submitting)
+const rejectedManualRowDraft = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.error !== null)
+const workbenchBusy = computed(() => formSubmitting.value || importSubmitting.value || prefilledManualRowSaving.value)
 const hasUnsavedWorkbenchDrafts = computed(() => (
   formDirty.value ||
   fieldManagerDirty.value ||
   viewManagerDirty.value ||
   importDirty.value ||
-  commentDraft.value.trim().length > 0
+  commentDraft.value.trim().length > 0 ||
+  rejectedManualRowDraft.value
 ))
 const hasCommentDraft = computed(() => commentDraft.value.trim().length > 0)
 const hasRecordScopedDrafts = computed(() => formDirty.value || hasCommentDraft.value)
-const hasBlockingUnloadState = computed(() => (
-  hasUnsavedWorkbenchDrafts.value ||
-  formSubmitting.value ||
-  importSubmitting.value
-))
+const hasBlockingUnloadState = computed(() => hasUnsavedWorkbenchDrafts.value || workbenchBusy.value)
 const currentBlockingReason = computed<Extract<ExternalContextSyncReason, 'busy' | 'unsaved-drafts'> | null>(() => {
-  if (formSubmitting.value || importSubmitting.value) return 'busy'
+  if (workbenchBusy.value) return 'busy'
   if (hasUnsavedWorkbenchDrafts.value) return 'unsaved-drafts'
   return null
 })
@@ -3790,7 +3810,7 @@ async function onPatchCell(recordId: string, fieldId: string, value: unknown, ve
   if (resolvePatchFailureRoute(failure) === 'conflict') return
   showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
 }
-function beginAlternativeViewRowEdit(recordId: string) {
+function beginRowViewOperation(recordId: string) {
   const writeIdentity = beginRowEdit()
   if (!writeIdentity) return null
   const generation = rowsOwnerGeneration.value
@@ -3815,7 +3835,7 @@ async function onTimelinePatchDates(payload: {
   startValue: string
   endValue: string
 }) {
-  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  const edit = beginRowViewOperation(payload.recordId)
   if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
@@ -3846,7 +3866,7 @@ async function onHierarchyReparentRecord(payload: {
   parentFieldId: string
   parentRecordId: string | null
 }) {
-  const edit = beginAlternativeViewRowEdit(payload.recordId)
+  const edit = beginRowViewOperation(payload.recordId)
   if (!edit) return
   if (!ensureCanEditRecord(payload.recordId)) return
   try {
@@ -3927,30 +3947,32 @@ const recordDuplicateBlockedReason = computed(() => (
   recordDuplicateBlocked.value ? wb('notice.recordDuplicateBlocked', isZh.value) : null
 ))
 
-// Duplicate / clone record (design 2026-06-16). The drawer's 复制 entry routes here; the grid declares
-// `duplicate-record` but no gesture emits it since the right-click duplicate was removed (customer feedback
-// 2026-10-27: a right-click created a row, and 「记录已复制」 read as a clipboard copy). Gated on
-// canCreateRecord (the server re-enforces it + the field-mask) and on `recordDuplicateBlocked`, then it ASKS
-// first — the copy is a new record in this sheet. On success the new clone is selected (the drawer, already
-// open, follows it) and the toast says a record was ADDED.
+const rowCopyPending = ref(false)
+
+// Ordinary row duplication always confirms and retains the server's field and creation guards.
 async function onDuplicateRecord(recordId?: string | null) {
   const sourceId = recordId ?? selectedRecordId.value
-  if (!sourceId) return
+  if (!sourceId || rowCopyPending.value) return
   if (recordDuplicateBlocked.value) {
     showError(wb('notice.recordDuplicateBlocked', isZh.value))
     return
   }
   if (!ensureCanCreateRecord()) return
   if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
-  const generation = rowsOwnerGeneration.value
-  const newRecordId = await grid.duplicateRecord(sourceId)
-  if (generation !== rowsOwnerGeneration.value) return
-  if (newRecordId) {
-    showSuccess(wb('toast.recordDuplicated', isZh.value))
-    await selectRecord(newRecordId)
-    return
+  rowCopyPending.value = true
+  try {
+    const generation = rowsOwnerGeneration.value
+    const newRecordId = await grid.duplicateRecord(sourceId)
+    if (generation !== rowsOwnerGeneration.value) return
+    if (newRecordId) {
+      showSuccess(wb('toast.recordDuplicated', isZh.value))
+      await selectRecord(newRecordId)
+      return
+    }
+    if (grid.error.value) showError(grid.error.value)
+  } finally {
+    rowCopyPending.value = false
   }
-  if (grid.error.value) showError(grid.error.value)
 }
 
 // ── 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4, §3.7, §8 B3) ─────────────────────────────────
@@ -3968,6 +3990,18 @@ const manualRowsBannerVisible = computed(() => manualRowsBlock.value !== null &&
 const manualRowsCreateAvailable = computed(() => (
   caps.canCreateRecord.value && !capabilitiesStale.value && manualRowsCreateEnabled(manualRowsBlock.value)
 ))
+
+const gridCopyRoute = computed(() => {
+  if (rowCopyPending.value || capabilitiesStale.value || recordViewDenied.value) return null
+  if (manualRowsCreateAvailable.value) return 'manual'
+  return canCreateRecordByHand.value && !recordDuplicateBlocked.value ? 'duplicate' : null
+})
+
+function onCopySelectedRecord(recordId: string) {
+  if (recordId !== selectedRecordId.value) return
+  if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId)
+  if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
+}
 // Editing the six fillable cells of a manual row: allowed / disabled, or an archived project / the deployment switch.
 const manualRowsEditGate = computed(() => (
   caps.canEditRecord.value && !capabilitiesStale.value && manualRowsEditEnabled(manualRowsBlock.value)
@@ -4017,15 +4051,29 @@ const manualRowDialogPlan = computed(() => resolveManualRowDialogPlan(
   effectiveFieldPermissions.value,
   new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]),
 ))
+type ManualRowPreview = {
+  isCurrent: () => boolean
+  status: 'loading' | 'ready' | 'empty' | 'failed'
+  values?: Record<string, unknown>
+}
 const manualRowDialog = ref<{
   visible: boolean
   submitting: boolean
   error: string | null
   fieldErrors: Record<string, string>
   parent?: { sheetId: string; recordId: string; destination: ManualRowDestination }
+  preview?: ManualRowPreview
+  canRestorePrefillFocus?: () => boolean
 }>({
   visible: false, submitting: false, error: null, fieldErrors: {},
 })
+const manualRowPrefillAvailable = computed(() => gridCopyRoute.value === 'manual'
+  && !manualRowDialog.value.visible && manualRowDialogPlan.value.fields.length > 0
+  && manualRowDialogPlan.value.blockedRequiredCount === 0)
+
+watch(() => manualRowDialog.value.preview?.isCurrent(), (current) => {
+  if (current === false) resetManualRowDialog()
+}, { flush: 'sync' })
 
 function manualRowsUnavailableToast(): void {
   const block = manualRowsBlock.value
@@ -4033,19 +4081,54 @@ function manualRowsUnavailableToast(): void {
 }
 
 function openManualRowDialog(): void {
+  if (prefilledManualRowSaving.value) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
   manualRowDialog.value = { visible: true, submitting: false, error: null, fieldErrors: {} }
 }
 
+function resetManualRowDialog(): void {
+  manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
+}
+
 function closeManualRowDialog(): void {
   if (manualRowDialog.value.submitting) return
-  manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
+  resetManualRowDialog()
+}
+
+async function onPrefillManualRow(recordId: string): Promise<void> {
+  if (recordId !== selectedRecordId.value || !manualRowPrefillAvailable.value) return
+  const operation = beginRowViewOperation(recordId)
+  if (!operation?.sheetId) return
+  const isCurrent = () => operation.isCurrent() && manualRowsCreateAvailable.value && !recordViewDenied.value
+  const isActive = () => manualRowDialog.value.preview?.isCurrent === isCurrent && isCurrent()
+  manualRowDialog.value = {
+    visible: true, submitting: false, error: null, fieldErrors: {},
+    preview: { status: 'loading', isCurrent },
+    canRestorePrefillFocus: () => isCurrent() && selectedRecordId.value === recordId,
+  }
+  try {
+    const { data } = await workbench.client.getManualRowCopyPreview(operation.sheetId, recordId)
+    if (!isActive()) return
+    const allowed = new Set(manualRowsBlock.value?.editableFieldIds)
+    const values: Record<string, unknown> = {}
+    for (const { field } of manualRowDialogPlan.value.fields) {
+      if (!allowed.has(field.id) || !Object.hasOwn(data, field.id)) continue
+      const value = data[field.id]
+      if (!isBlankManualRowValue(value)) values[field.id] = value
+    }
+    manualRowDialog.value.preview = { isCurrent, values, status: Object.keys(values).length ? 'ready' : 'empty' }
+  } catch {
+    if (isActive()) manualRowDialog.value.preview = { isCurrent, status: 'failed' }
+  }
 }
 
 async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<void> {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (manualRowDialog.value.submitting) return
+  if (!manualRowDialog.value.visible || manualRowDialog.value.submitting) return
+  const preview = manualRowDialog.value.preview
+  if (preview && (preview.status === 'loading' || !preview.isCurrent())) return
+  const isActive = () => !preview || (manualRowDialog.value.preview?.isCurrent === preview.isCurrent && preview.isCurrent())
   const parent = manualRowDialog.value.parent
   if (parent) {
     const current = selectedManualDestination(manualRowComponentFieldIds.value)
@@ -4056,48 +4139,71 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     }
   }
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
+  let record: MetaRecord
   try {
-    const { record } = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
-    manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
-    showSuccess(manualRowLabel('toast.created', isZh.value))
-    await grid.loadViewData(grid.page.value.offset)
-    // ADR §8 B3.3: open the new row (resolveDeepLink fetches it when it is not on the loaded page).
-    if (record?.id) await resolveDeepLink(record.id)
+    const result = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
+    record = result.record
   } catch (error: any) {
+    if (!isActive()) return
     manualRowDialog.value = {
       ...manualRowDialog.value,
       submitting: false,
       error: error?.message ?? manualRowLabel('dialog.failed', isZh.value),
       fieldErrors: error?.fieldErrors && typeof error.fieldErrors === 'object' ? { ...error.fieldErrors } : {},
     }
+    return
   }
+  if (!isActive()) return
+  const selectionAtSave = selectedRecordId.value
+  showSuccess(manualRowLabel('toast.created', isZh.value))
+  resetManualRowDialog()
+  // Refresh even if navigation fails and the user stays here. The grid drops a late page for a different view.
+  await grid.loadViewData(grid.page.value.offset)
+  if (!record?.id) return
+  if (!preview) {
+    await resolveDeepLink(record.id)
+    return
+  }
+  if (pendingExternalContext.value) return
+  const replay = replayingExternalContext
+  const generation = replay?.generation ?? externalContextApplyGeneration
+  // Only a confirmed failed replay can leave the new record to open on the source sheet.
+  if (replay && (await replay.result.catch(() => undefined)) !== false) return
+  const isCurrentOpen = () => preview.isCurrent()
+    && externalContextApplyGeneration === generation
+    && !pendingExternalContext.value && !replayingExternalContext
+    && !manualRowDialog.value.visible && selectedRecordId.value === selectionAtSave
+  if (isCurrentOpen()) await resolveDeepLink(record.id, { isCurrentOpen })
 }
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
-const manualCopyPending = ref(false)
 async function onManualCopyRecord(recordId?: string | null, expectedParent?: ManualRowDestination): Promise<void> {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (manualCopyPending.value) return
+  if (rowCopyPending.value) return
+  const operation = beginRowViewOperation(sourceId)
+  if (!operation) return
   const question = manualRowLabel('confirm.copy', isZh.value)
   if (!window.confirm(expectedParent ? `${manualRowDestinationText(expectedParent, isZh.value)}\n${question}` : question)) return
-  manualCopyPending.value = true
+  rowCopyPending.value = true
   try {
     const { record } = await workbench.client.copyAsManualRow(sourceId, {
-      sheetId: workbench.activeSheetId.value || undefined,
+      sheetId: operation.sheetId,
       ...(expectedParent ? { expectedParent } : {}),
     })
+    if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
-    if (record?.id) await resolveDeepLink(record.id)
+    if (record?.id) await resolveDeepLink(record.id, { isCurrentOpen: operation.isCurrent })
   } catch (error: any) {
+    if (!operation.isCurrent()) return
     showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
       ? manualRowLabel('parent.selectChild', isZh.value)
       : error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
   } finally {
-    manualCopyPending.value = false
+    rowCopyPending.value = false
   }
 }
 
@@ -5633,7 +5739,7 @@ async function onRefreshAssistantSummaryFields(sheetId: string, viewId: string):
 
 async function onOpenAssistantFollowUpSource(source: FollowUpSource): Promise<void> {
   const isCurrentSession = captureBaseSession()
-  if (!isCurrentSession() || formSubmitting.value || importSubmitting.value) throw new Error('Source access unavailable')
+  if (!isCurrentSession() || workbenchBusy.value) throw new Error('Source access unavailable')
   if (!confirmDiscardContextChanges()) return
   if (hasUnsavedWorkbenchDrafts.value) discardWorkbenchDraftsForExternalContextChange()
   const applied = await workbench.syncExternalContext(source)
@@ -6006,6 +6112,7 @@ function onCancelCommentEdit() {
 }
 
 function confirmDiscardContextChanges() {
+  if (prefilledManualRowSaving.value) return false
   if (!hasUnsavedWorkbenchDrafts.value) return true
   return window.confirm(wb('confirm.discardContextChanges', isZh.value))
 }
@@ -6023,6 +6130,7 @@ function confirmDiscardCommentEdit() {
 }
 
 function discardWorkbenchDraftsForExternalContextChange() {
+  if (rejectedManualRowDraft.value) closeManualRowDialog()
   formDirty.value = false
   fieldManagerDirty.value = false
   viewManagerDirty.value = false
@@ -6052,7 +6160,7 @@ function pendingCellWrites(): number {
 }
 
 function confirmPageLeave() {
-  if (formSubmitting.value || importSubmitting.value || pendingCellWrites() > 0) {
+  if (workbenchBusy.value || pendingCellWrites() > 0) {
     return window.confirm(wb('confirm.pageLeaveBusy', isZh.value))
   }
   if (!hasUnsavedWorkbenchDrafts.value) return true
@@ -6140,6 +6248,7 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
 async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
   const isCurrent = captureBaseSession()
   if (!isCurrent()) return false
+  externalContextApplyGeneration += 1
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
@@ -6164,14 +6273,24 @@ async function replayPendingExternalContextIfReady() {
       context: getCurrentExternalContext(),
       requestId: pending.requestId,
     })
+    pending.openRouteRecord?.(getCurrentExternalContext())
     return true
   }
   const replay = pending
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
-  const ok = await applyExternalContext(replay.context)
-  emit('external-context-result', ok
+  const result = applyExternalContext(replay.context)
+  const application = { request: replay, result, generation: externalContextApplyGeneration }
+  replayingExternalContext = application
+  let ok: boolean
+  try {
+    ok = await result
+  } finally {
+    if (replayingExternalContext === application) replayingExternalContext = null
+  }
+  const applied = ok ? resolveAppliedExternalContextEcho(replay.context) : null
+  emit('external-context-result', applied
     ? {
       // #5750 follow-up: echo what is ACTUALLY on screen, not what was asked for. The loaded
       // context decides the active triple (syncContextState overwrites activeBaseId with
@@ -6182,7 +6301,7 @@ async function replayPendingExternalContextIfReady() {
       // when it IS this request's resolution (see resolveAppliedExternalContextEcho). FAILURES keep
       // echoing the request -- there is no applied context to report for them.
       status: 'applied',
-      context: resolveAppliedExternalContextEcho(replay.context),
+      context: applied,
       requestId: replay.requestId,
     }
     : {
@@ -6191,6 +6310,7 @@ async function replayPendingExternalContextIfReady() {
       reason: 'sync-failed',
       requestId: replay.requestId,
     })
+  if (applied) replay.openRouteRecord?.(applied)
   return ok
 }
 
@@ -6201,11 +6321,9 @@ function deferExternalContextSync(
 ): ExternalContextSyncResult {
   const previousPending = pendingExternalContext.value
   const previousReason = pendingExternalContextReason.value
-  if (
-    previousPending &&
-    (previousPending.requestId !== requestId ||
-      serializeExternalContext(previousPending.context) !== serializeExternalContext(input))
-  ) {
+  const sameRequest = previousPending !== null && previousPending.requestId === requestId
+    && serializeExternalContext(previousPending.context) === serializeExternalContext(input)
+  if (previousPending && !sameRequest) {
     emit('external-context-result', {
       status: 'superseded',
       context: previousPending.context,
@@ -6216,7 +6334,7 @@ function deferExternalContextSync(
       pendingExternalContextNoticeKey.value = ''
     }
   }
-  pendingExternalContext.value = { context: input, requestId }
+  if (!sameRequest) pendingExternalContext.value = { context: input, requestId }
   pendingExternalContextReason.value = reason
   const noticeKey = `${reason}::${requestId ?? ''}::${serializeExternalContext(input)}`
   if (pendingExternalContextNoticeKey.value !== noticeKey) {
@@ -6236,7 +6354,7 @@ function getEmbedHostState() {
     hasBlockingState: hasBlockingUnloadState.value,
     blockingReason: currentBlockingReason.value,
     hasUnsavedDrafts: hasUnsavedWorkbenchDrafts.value,
-    busy: formSubmitting.value || importSubmitting.value,
+    busy: workbenchBusy.value,
     pendingContext: pendingExternalContext.value
       ? {
         ...pendingExternalContext.value.context,
@@ -6258,7 +6376,7 @@ async function requestExternalContextSync(
     pendingExternalContextNoticeKey.value = ''
     return { status: 'applied', context: getCurrentExternalContext(), requestId: options?.requestId }
   }
-  if (formSubmitting.value || importSubmitting.value) {
+  if (workbenchBusy.value) {
     return deferExternalContextSync(nextContext, 'busy', options?.requestId)
   }
   if (hasUnsavedWorkbenchDrafts.value) {
@@ -7128,12 +7246,14 @@ async function applyCommentDeepLink(recordId: string, options?: {
   commentId?: string | null
   fieldId?: string | null
   openComments?: boolean
+  isCurrentOpen?: () => boolean
 }) {
   await resolveDeepLink(recordId, {
     openComments: options?.openComments === true || Boolean(options?.commentId),
     highlightCommentId: options?.commentId ?? null,
     markReadCommentId: options?.commentId ?? null,
     targetFieldId: options?.fieldId ?? null,
+    isCurrentOpen: options?.isCurrentOpen,
   })
 }
 
@@ -7466,6 +7586,7 @@ async function resolveDeepLink(recordId: string, options?: {
   highlightCommentId?: string | null
   markReadCommentId?: string | null
   targetFieldId?: string | null
+  isCurrentOpen?: () => boolean
   isCurrentEvidence?: () => boolean
   isCurrentNotification?: () => boolean
   isCurrentRefresh?: () => boolean
@@ -7476,9 +7597,9 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, isCurrentNotification, isCurrentRefresh, ...recordOptions } = options ?? {}
-  const isCurrent = isCurrentNotification ?? isCurrentEvidence
-  if (isCurrent?.() === false) return
+  const { isCurrentOpen, isCurrentEvidence, isCurrentNotification, isCurrentRefresh, ...recordOptions } = options ?? {}
+  const isCurrent = () => isCurrentOpen?.() !== false && isCurrentEvidence?.() !== false && isCurrentNotification?.() !== false
+  if (!isCurrent()) return
   const selectOpts = { ...recordOptions, open: true, fromNotification: !!isCurrentNotification }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
@@ -7493,7 +7614,7 @@ async function resolveDeepLink(recordId: string, options?: {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrent?.() === false || isCurrentRefresh?.() === false) return
+    if (!isCurrent() || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentRefresh && deepLinkedRecord.value?.id === recordId && deepLinkedRecord.value.version > ctx.record.version) return
@@ -7529,7 +7650,7 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch {
-    if (isCurrent?.() === false || isCurrentRefresh?.() === false) return
+    if (!isCurrent() || isCurrentRefresh?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
@@ -7955,7 +8076,7 @@ watch(
 
 watch(
   () => [props.recordId ?? '', props.commentId ?? '', props.fieldId ?? '', props.openComments === true ? '1' : '0'] as const,
-  async ([recordId, commentId, fieldId, openComments], [prevRecordId, prevCommentId, prevFieldId, prevOpenComments]) => {
+  async ([recordId, commentId, fieldId, openComments], [prevRecordId, prevCommentId, prevFieldId, prevOpenComments], onCleanup) => {
     if (!workbenchReady.value) return
     if (
       recordId === prevRecordId &&
@@ -7966,11 +8087,26 @@ watch(
       return
     }
     if (!recordId) return
-    await applyCommentDeepLink(recordId, {
+    const anchor = {
       commentId: commentId || null,
       fieldId: fieldId || null,
       openComments: openComments === '1',
-    })
+    }
+    const deferred = pendingExternalContext.value ?? replayingExternalContext?.request
+    if (deferred && deferred.requestId == null
+      && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))) {
+      // The route's record belongs to its destination, even when the anchor changes again during replay.
+      const isCurrentSession = captureBaseSession()
+      let current = true
+      onCleanup(() => { current = false })
+      deferred.openRouteRecord = (applied) => {
+        const isCurrentOpen = () => current && isCurrentSession() && externalContextMatchesWorkbench(applied)
+          && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))
+        if (isCurrentOpen()) void applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen })
+      }
+      return
+    }
+    await applyCommentDeepLink(recordId, anchor)
   },
 )
 

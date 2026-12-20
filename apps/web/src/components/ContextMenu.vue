@@ -4,14 +4,19 @@
       v-if="modelValue"
       ref="menuRef"
       class="context-menu"
+      role="menu"
       :style="menuStyle"
       @click.stop
+      @keydown="handleNavigation"
     >
       <div class="context-menu-items">
         <template v-for="(item, index) in items" :key="index">
           <div v-if="item.separator || item.divider" class="context-menu-separator" />
-          <div
+          <button
             v-else
+            type="button"
+            role="menuitem"
+            :disabled="item.disabled"
             class="context-menu-item"
             :class="{ disabled: item.disabled }"
             @click="handleItemClick(item)"
@@ -19,7 +24,7 @@
             <span v-if="item.icon" class="context-menu-icon">{{ item.icon }}</span>
             <span class="context-menu-label">{{ item.label }}</span>
             <span v-if="item.shortcut" class="context-menu-shortcut">{{ item.shortcut }}</span>
-          </div>
+          </button>
         </template>
       </div>
     </div>
@@ -27,7 +32,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
 
 export interface MenuItem {
   id?: string
@@ -55,6 +60,7 @@ const emit = defineEmits<{
 }>()
 
 const menuRef = ref<HTMLDivElement | null>(null)
+let opener: HTMLElement | null = null
 
 const menuStyle = computed(() => {
   let left = props.x
@@ -100,25 +106,63 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 
+function handleNavigation(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  const menu = menuRef.value
+  if (!menu?.contains(document.activeElement)) return
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'))
+  const currentIndex = items.findIndex(item => item === document.activeElement)
+  if (currentIndex < 0) return
+
+  let nextIndex: number
+  switch (event.key) {
+    case 'ArrowDown':
+      nextIndex = (currentIndex + 1) % items.length
+      break
+    case 'ArrowUp':
+      nextIndex = (currentIndex - 1 + items.length) % items.length
+      break
+    case 'Home':
+      nextIndex = 0
+      break
+    case 'End':
+      nextIndex = items.length - 1
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  items[nextIndex].focus()
+}
+
 function handleEscape(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    const restore = menuRef.value?.contains(document.activeElement) ? opener : null
     emit('update:modelValue', false)
+    if (restore?.isConnected) restore.focus({ preventScroll: true })
   }
 }
 
 watch(() => props.modelValue, async (visible) => {
   if (visible) {
-    await nextTick()
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     document.addEventListener('click', handleClickOutside)
+    document.addEventListener('contextmenu', handleClickOutside)
     document.addEventListener('keydown', handleEscape)
+    await nextTick()
+    if (props.modelValue) menuRef.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
   } else {
+    opener = null
     document.removeEventListener('click', handleClickOutside)
+    document.removeEventListener('contextmenu', handleClickOutside)
     document.removeEventListener('keydown', handleEscape)
   }
 })
 
 onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside)
+  document.removeEventListener('contextmenu', handleClickOutside)
   document.removeEventListener('keydown', handleEscape)
 })
 </script>
@@ -148,6 +192,12 @@ onUnmounted(() => {
   align-items: center;
   padding: 8px 12px;
   cursor: pointer;
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
   transition: background-color 0.15s;
   gap: 8px;
 }

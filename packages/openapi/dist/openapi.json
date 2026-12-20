@@ -20559,6 +20559,84 @@
           }
         }
       },
+      "TaskActivityEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventType",
+          "occurredAt",
+          "actorName"
+        ],
+        "properties": {
+          "eventType": {
+            "type": "string",
+            "enum": [
+              "created",
+              "title_changed",
+              "description_changed",
+              "due_changed",
+              "start_changed",
+              "remind_changed",
+              "assignee_added",
+              "assignee_removed",
+              "follower_added",
+              "follower_removed",
+              "completion_mode_changed",
+              "self_completed",
+              "self_reopened",
+              "completed",
+              "completed_by_any",
+              "reopened",
+              "deleted",
+              "left",
+              "parent_set",
+              "parent_cleared",
+              "commented",
+              "attachment_added",
+              "attachment_removed",
+              "field_value_changed",
+              "list_added",
+              "list_removed",
+              "group_changed",
+              "milestone_set",
+              "milestone_cleared",
+              "dependency_added",
+              "dependency_removed",
+              "recurrence_set",
+              "recurrence_cleared",
+              "recurrence_spawned"
+            ]
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actorName": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "TaskActivityPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskActivityEvent"
+            }
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
       "TaskCreate": {
         "type": "object",
         "required": [
@@ -21493,6 +21571,34 @@
           "name": {
             "type": "string",
             "minLength": 1
+          }
+        }
+      },
+      "TaskGroupOrderInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expectedOrder",
+          "order"
+        ],
+        "properties": {
+          "expectedOrder": {
+            "type": "array",
+            "maxItems": 50,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[!-~]+$"
+            }
+          },
+          "order": {
+            "type": "array",
+            "maxItems": 50,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[!-~]+$"
+            }
           }
         }
       },
@@ -62222,6 +62328,116 @@
         }
       }
     },
+    "/api/task-lists/{id}/groups/order": {
+      "put": {
+        "summary": "Persist the exact group order of a task list.",
+        "operationId": "reorderTaskListGroups",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskGroupOrderInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted task list groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListGroupPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ElearningError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The expected group order is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ElearningError"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/task-lists/{id}/groups/{groupId}": {
       "patch": {
         "summary": "Rename a group in a task list.",
@@ -62787,6 +63003,96 @@
                       "$ref": "#/components/schemas/ElearningError"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ElearningError"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task-groups/order": {
+      "put": {
+        "summary": "Persist the exact order of personal task groups.",
+        "operationId": "reorderUserTaskGroups",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskGroupOrderInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted personal task groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ElearningError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The expected group order is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
                 }
               }
             }
@@ -64059,6 +64365,114 @@
           },
           "422": {
             "description": "Unprocessable entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ElearningError"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/events": {
+      "get": {
+        "summary": "List task activity",
+        "operationId": "listTaskEvents",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A cursor-paginated page of task activity with no payload or entity identifiers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActivityPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ElearningError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing, deleted, cross-org or invisible task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "INVALID_LIMIT or INVALID_CURSOR for malformed or repeated values, INVALID_OFFSET for offset alone, INVALID_CURSOR for cursor with offset; checked after task visibility",
             "content": {
               "application/json": {
                 "schema": {
