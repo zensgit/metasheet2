@@ -82,10 +82,16 @@ async function openMenu(target: HTMLElement) {
   expect(document.querySelector('.context-menu')).not.toBeNull()
 }
 
-function nativePaste(grid: HTMLElement) {
+function nativePaste(grid: HTMLElement, text = 'from keyboard') {
   const paste = new Event('paste', { bubbles: true, cancelable: true })
-  Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'from keyboard' } })
+  Object.defineProperty(paste, 'clipboardData', { value: { getData: () => text } })
   grid.dispatchEvent(paste)
+}
+
+async function selectRange(from: HTMLElement, to: HTMLElement) {
+  from.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+  to.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  await settle()
 }
 
 describe('MetaGridTable cell context menu', () => {
@@ -133,6 +139,39 @@ describe('MetaGridTable cell context menu', () => {
     action('Copy cell')!.click()
     await settle()
     expect(writeText.mock.calls).toEqual([['2026-12-19']])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('copies the displayed stock-prep date with a range and pastes it over an existing date', async () => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    const commitRange = vi.fn(async () => undefined)
+    const { grid, cell, patch } = await mountGrid({
+      commitRange,
+      rows: [
+        { id: 'r1', version: 3, data: { date: null, note: 'first' } },
+        { id: 'r2', version: 8, data: { date: '2026-12-21', note: 'second' } },
+      ],
+      visibleFields: [{ id: 'date', name: 'Demand date', type: 'date' }, note],
+      effectiveDemandDates: { fieldId: 'date', byRecord: new Map([
+        ['r1', { recordId: 'r1', effectiveDemandDate: '2026-12-19', status: 'calculated', valid: true }],
+      ]) },
+    })
+    expect(cell(0, 0).textContent).toContain('2026-12-19')
+    await selectRange(cell(0, 0), cell(0, 1))
+    await openMenu(cell(0, 0))
+    action('Copy range')!.click()
+    await settle()
+    expect(writeText.mock.calls).toEqual([['2026-12-19\tfirst']])
+
+    await selectRange(cell(1, 0), cell(1, 1))
+    nativePaste(grid, writeText.mock.calls[0][0])
+    await settle()
+    expect(commitRange.mock.calls).toEqual([[
+      [
+        { recordId: 'r2', fieldId: 'date', value: '2026-12-19', expectedVersion: 8 },
+        { recordId: 'r2', fieldId: 'note', value: 'first', expectedVersion: 8 },
+      ],
+    ]])
     expect(patch).not.toHaveBeenCalled()
   })
 
@@ -191,6 +230,128 @@ describe('MetaGridTable cell context menu', () => {
     expect(patch.mock.calls).toEqual([['r2', 'note', 'from keyboard', 8]])
   })
 
+  it.each(['row order', 'row version', 'field order', 'view'])('cancels single-cell fallback after a change to %s', async change => {
+    Reflect.deleteProperty(navigator, 'clipboard')
+    const { grid, cell, state, patch } = await mountGrid()
+    await openMenu(cell(0, 0))
+    action('Paste')!.click()
+    await settle()
+    expect(grid.querySelector('.meta-grid__clipboard-status')?.textContent).toMatch(/Ctrl\+V|⌘V/)
+
+    if (change === 'row order') state.rows = [...state.rows].reverse()
+    if (change === 'row version') state.rows[0].version++
+    if (change === 'field order') state.visibleFields = [...state.visibleFields].reverse()
+    if (change === 'view') state.rangeContextKey = 'sheet:another-view'
+    await settle()
+    nativePaste(grid)
+    await settle()
+    expect(patch).not.toHaveBeenCalled()
+    expect(grid.querySelector('.meta-grid__clipboard-status')?.textContent).toMatch(/Select it again/i)
+    expect(grid.querySelector('.meta-grid__cell--focused')).toBeNull()
+    nativePaste(grid)
+    await settle()
+    expect(patch).not.toHaveBeenCalled()
+
+    await openMenu(cell(1, 0))
+    action('Paste')!.click()
+    await settle()
+    nativePaste(grid)
+    await settle()
+    const retryRow = state.rows[1]
+    expect(patch.mock.calls).toEqual([[retryRow.id, state.visibleFields[0].id, 'from keyboard', retryRow.version]])
+  })
+
+  it.each(['row order', 'row version', 'field order', 'view'])('cancels range fallback after a change to %s', async change => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    Reflect.deleteProperty(navigator, 'clipboard')
+    const commitRange = vi.fn(async () => undefined)
+    const { grid, cell, state, patch } = await mountGrid({ commitRange })
+    await selectRange(cell(0, 0), cell(0, 1))
+    await openMenu(cell(0, 1))
+    action('Paste into range')!.click()
+    await settle()
+    expect(grid.querySelector('[data-test="range-status"]')?.textContent).toMatch(/Ctrl\+V|⌘V/)
+
+    if (change === 'row order') state.rows = [...state.rows].reverse()
+    if (change === 'row version') state.rows[0].version++
+    if (change === 'field order') state.visibleFields = [...state.visibleFields].reverse()
+    if (change === 'view') state.rangeContextKey = 'sheet:another-view'
+    await settle()
+    nativePaste(grid)
+    await settle()
+    expect(patch).not.toHaveBeenCalled()
+    expect(commitRange).not.toHaveBeenCalled()
+    expect(grid.querySelector('[data-test="range-status"]')?.textContent).toMatch(/select.*again/i)
+    expect(grid.querySelector('.meta-grid__cell--focused, .meta-grid__cell--range')).toBeNull()
+    nativePaste(grid)
+    await settle()
+    expect(patch).not.toHaveBeenCalled()
+    expect(commitRange).not.toHaveBeenCalled()
+
+    await selectRange(cell(1, 0), cell(1, 1))
+    await openMenu(cell(1, 1))
+    action('Paste into range')!.click()
+    await settle()
+    nativePaste(grid, 'left\tright')
+    await settle()
+    const retryRow = state.rows[1]
+    expect(commitRange.mock.calls).toEqual([[
+      [
+        { recordId: retryRow.id, fieldId: state.visibleFields[0].id, value: 'left', expectedVersion: retryRow.version },
+        { recordId: retryRow.id, fieldId: state.visibleFields[1].id, value: 'right', expectedVersion: retryRow.version },
+      ],
+    ]])
+  })
+
+  it.each(['click', 'arrow', 'outside'])('discards a range read if focus moves by %s', async gesture => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    const commitRange = vi.fn(async () => undefined)
+    const { grid, cell, patch } = await mountGrid({ commitRange })
+    let resolve!: (text: string) => void
+    readText.mockReturnValueOnce(new Promise<string>(done => { resolve = done }))
+    await selectRange(cell(0, 0), cell(0, 1))
+    await openMenu(cell(0, 1))
+    action('Paste into range')!.click()
+    await settle()
+    expect(readText).toHaveBeenCalledOnce()
+
+    if (gesture === 'click') cell(1, 0).click()
+    if (gesture === 'arrow') {
+      grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    }
+    if (gesture === 'outside') {
+      const button = document.createElement('button')
+      container.appendChild(button)
+      button.focus()
+      expect(document.activeElement).toBe(button)
+    }
+    await settle()
+    resolve('outdated')
+    await settle()
+    expect(patch).not.toHaveBeenCalled()
+    expect(commitRange).not.toHaveBeenCalled()
+  })
+
+  it('offers keyboard fallback on range clipboard denial and reports a size mismatch separately', async () => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    const commitRange = vi.fn(async () => undefined)
+    const { grid, cell, patch } = await mountGrid({ commitRange })
+    const status = () => grid.querySelector('[data-test="range-status"]')?.textContent
+    readText.mockRejectedValueOnce(new DOMException('Read denied', 'NotAllowedError'))
+    await selectRange(cell(0, 0), cell(1, 0))
+    await openMenu(cell(1, 0))
+    action('Paste into range')!.click()
+    await settle()
+    expect(status()).toMatch(/Ctrl\+V|⌘V/)
+    expect(document.activeElement).toBe(grid)
+
+    nativePaste(grid, 'left\tright\r\n')
+    await settle()
+    expect(status()).toMatch(/adjust.*(?:selection|range)/i)
+    expect(patch).not.toHaveBeenCalled()
+    expect(commitRange).not.toHaveBeenCalled()
+  })
+
   it.each(['view', 'lock', 'version', 'native paste'])('discards a delayed read after a change to %s', async change => {
     const { grid, cell, state, patch } = await mountGrid()
     let resolve!: (text: string) => void
@@ -207,6 +368,26 @@ describe('MetaGridTable cell context menu', () => {
     resolve('outdated')
     await settle()
     expect(patch.mock.calls).toEqual(change === 'native paste' ? [['r1', 'title', 'from keyboard', 3]] : [])
+  })
+
+  it.each(['asynchronous read', 'keyboard fallback'])('discards %s after the selected field changes type', async method => {
+    const { grid, cell, state, patch } = await mountGrid()
+    let resolve!: (text: string) => void
+    if (method === 'asynchronous read') {
+      readText.mockReturnValueOnce(new Promise<string>(done => { resolve = done }))
+    } else {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+    await openMenu(cell(0, 0))
+    action('Paste')!.click()
+    await settle()
+    state.visibleFields[0] = { ...title, type: 'number' }
+    await settle()
+    if (method === 'asynchronous read') resolve('0017')
+    else nativePaste(grid, '0017')
+    await settle()
+    expect(patch).not.toHaveBeenCalled()
+    expect(grid.querySelector('.meta-grid__clipboard-status')?.textContent).toMatch(/Select it again/i)
   })
 
   it.each(['locked', 'row permission', 'field permission'])('allows copy but no writes with a %s restriction', async reason => {

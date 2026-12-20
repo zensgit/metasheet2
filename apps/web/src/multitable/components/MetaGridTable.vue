@@ -1,6 +1,6 @@
 <template>
-  <div ref="gridRoot" class="meta-grid" :class="[rowDensity ? `meta-grid--${rowDensity}` : '']" tabindex="0" role="grid" :aria-label="l('grid.aria')" @keydown="onKeydown" @paste="onGridPaste">
-    <MetaGridRangeToolbar v-if="range.enabled.value" v-model:mode="range.mode.value" :busy="range.busy.value" :selected="!!range.selection.value && !editCell" :status="range.status.value" :zh="isZh" @copy="range.copy" @paste="range.paste" />
+  <div ref="gridRoot" class="meta-grid" :class="[rowDensity ? `meta-grid--${rowDensity}` : '']" tabindex="0" role="grid" :aria-label="l('grid.aria')" @keydown="onKeydown" @paste="onGridPaste" @focusout="onGridFocusOut">
+    <MetaGridRangeToolbar v-if="range.enabled.value" v-model:mode="range.mode.value" :busy="range.busy.value" :selected="!!range.selection.value && !editCell" :status="range.status.value" :zh="isZh" @copy="range.copy" @paste="onRangePaste" />
     <div v-if="enableMultiSelect && selectedIds.size > 0" class="meta-grid__bulk-bar">
       <span class="meta-grid__bulk-count">{{ selectedCount(selectedIds.size, isZh) }}</span>
       <button v-if="canBulkEdit" class="meta-grid__bulk-btn" :aria-label="l('grid.setFieldAria')" @click="onBulkEdit('set')">{{ l('grid.setField') }}</button>
@@ -579,7 +579,7 @@
 <script setup lang="ts">
 import { canReadClipboardText, copyText, pasteEventText, readClipboardText } from '../../utils/clipboard'
 import ContextMenu, { type MenuItem } from '../../components/ContextMenu.vue'
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type {
   MetaAttachment,
   MetaAttachmentDeleteFn,
@@ -1870,6 +1870,7 @@ const range = useGridRangeSelection({
   contextKey: () => props.rangeContextKey ?? '',
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
+  copyValue: (row, field) => cellDisplayValue(row, field.id),
   canWrite: (recordId, field) => !isRowLocked(recordId) && resolveRowActions(recordId).canEdit
     && !props.fieldReadOnlyIds?.includes(field.id),
   commit: changes => props.commitRange!(changes),
@@ -1881,10 +1882,14 @@ const range = useGridRangeSelection({
 })
 
 type ContextTarget = { recordId: string; fieldId?: string }
+type CellPasteTarget = {
+  recordId: string; fieldId: string; fieldDefinition: string; version: number; ri: number; ci: number
+}
+type CellPasteIntent = { target: CellPasteTarget; phase: 'reading' | 'shortcut' | 'stale' }
 const contextMenu = ref<(ContextTarget & { x: number; y: number }) | null>(null)
 const contextMenuSequence = ref(0)
 const contextClipboardStatus = ref<MetaCoreLabelKey | null>(null)
-const cellPasteRequest = ref<number | null>(null)
+const cellPasteIntent = shallowRef<CellPasteIntent | null>(null)
 let clipboardSequence = 0
 const NATIVE_CONTEXT_TARGET = 'input, textarea, button, a, select, [contenteditable]:not([contenteditable="false"])'
 const FOCUSED_CONTEXT_EDITOR = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select, [contenteditable]:not([contenteditable="false"])'
@@ -1911,6 +1916,17 @@ function canPasteContextCell(recordId: string, field: MetaField): boolean {
   return TEXT_PASTE_TYPES.has(field.type) && isPlainEditable(recordId, field)
 }
 
+function currentPasteCell({ recordId, fieldId, fieldDefinition, version, ri, ci }: CellPasteTarget) {
+  if (!contextAvailable.value || !props.contextMenuEnabled || range.enabled.value
+    || focusRow.value !== ri || focusCol.value !== ci) return null
+  const row = displayRows.value[ri]
+  const field = props.visibleFields[ci]
+  if (row?.id !== recordId || row.version !== version || field?.id !== fieldId
+    || JSON.stringify(field) !== fieldDefinition
+    || !canPasteContextCell(recordId, field)) return null
+  return { row, field }
+}
+
 function contextItemsFor(target: ContextTarget): MenuItem[] {
   if (!contextAvailable.value) return []
   if (target.fieldId !== undefined) {
@@ -1918,7 +1934,7 @@ function contextItemsFor(target: ContextTarget): MenuItem[] {
     if (!cell) return []
     const { row, field, ri, ci } = cell
     const selectedRange = isSelectedRange(ri, ci)
-    const busy = range.busy.value || cellPasteRequest.value !== null
+    const busy = range.busy.value || cellPasteIntent.value?.phase === 'reading'
     const items: MenuItem[] = [
       { id: 'copy-cell', label: l(selectedRange ? 'grid.contextCopyRange' : 'grid.contextCopyCell'), disabled: busy },
     ]
@@ -1952,16 +1968,28 @@ function closeContextMenu() {
 }
 
 function cancelContextClipboard() {
-  cellPasteRequest.value = null
   clipboardSequence++
-  contextClipboardStatus.value = null
+  const intent = cellPasteIntent.value
+  if (!intent) {
+    contextClipboardStatus.value = null
+    return
+  }
+  // Keep the canceled intent until the next native paste, which would otherwise use the new focused cell.
+  if (intent.phase !== 'stale') cellPasteIntent.value = { ...intent, phase: 'stale' }
+  contextClipboardStatus.value = 'grid.contextTargetChanged'
 }
 
-watch([() => props.rangeContextKey, () => props.currentPage, () => props.startIndex, () => props.searchText,
+watch([() => props.rangeContextKey, () => props.currentPage, () => props.startIndex, () => props.pageSize, () => props.searchText,
   () => props.contextMenuEnabled, contextAvailable, () => props.selectedRecordId, focusRow, focusCol], () => {
   closeContextMenu()
   cancelContextClipboard()
+  range.invalidatePaste()
 }, { flush: 'sync' })
+
+watch(() => {
+  const intent = cellPasteIntent.value
+  return !intent || intent.phase === 'stale' || !!currentPasteCell(intent.target)
+}, valid => { if (!valid) cancelContextClipboard() }, { flush: 'sync' })
 
 watch(contextItems, items => {
   if (!items.length) closeContextMenu()
@@ -1996,12 +2024,16 @@ function openPointerContext(event: MouseEvent, target: ContextTarget) {
   event.stopPropagation()
 }
 
-function onRowNumberClick() {
-  if (!props.contextMenuEnabled || editCell.value) return
-  // The click still bubbles to the row's select-record handler. Retire the old cell and paste target.
+function clearCellFocus() {
   focusRow.value = -1
   focusCol.value = -1
   range.clear()
+}
+
+function onRowNumberClick() {
+  if (!props.contextMenuEnabled || editCell.value) return
+  // The click still bubbles to the row's select-record handler. Retire the old cell and paste target.
+  clearCellFocus()
   gridRoot.value?.focus({ preventScroll: true })
 }
 
@@ -2011,6 +2043,13 @@ function onRowContext(event: MouseEvent, recordId: string) {
 
 function onCellContext(event: MouseEvent, recordId: string, fieldId: string) {
   if (props.contextMenuEnabled) openPointerContext(event, { recordId, fieldId })
+}
+
+function onRangePaste() {
+  cellPasteIntent.value = null
+  cancelContextClipboard()
+  gridRoot.value?.focus({ preventScroll: true })
+  void range.paste()
 }
 
 function onContextSelect(item: MenuItem) {
@@ -2041,9 +2080,11 @@ function onContextSelect(item: MenuItem) {
         focusCol.value = ci
         range.select({ row: ri, col: ci })
       }
-      void range.paste()
+      onRangePaste()
     } else {
-      void pasteContextCell(target, row.version, ri, ci)
+      void pasteContextCell({
+        recordId: row.id, fieldId: field.id, fieldDefinition: JSON.stringify(field), version: row.version, ri, ci,
+      })
     }
   }
   if (item.id === 'edit-cell') {
@@ -2069,36 +2110,48 @@ async function copyContextCell(row: MetaRecord, field: MetaField) {
   if (sequence === clipboardSequence) contextClipboardStatus.value = copied ? 'grid.contextCopied' : 'grid.contextClipboardError'
 }
 
-async function pasteContextCell(target: ContextTarget, version: number, ri: number, ci: number) {
-  focusRow.value = ri
-  focusCol.value = ci
-  if (!canReadClipboardText()) {
+function rejectContextPaste() {
+  clearCellFocus()
+  contextClipboardStatus.value = 'grid.contextTargetChanged'
+}
+
+function applyContextPaste(target: CellPasteTarget, text: string) {
+  const cell = currentPasteCell(target)
+  if (!cell) {
+    rejectContextPaste()
+  } else if (text === '') {
+    contextClipboardStatus.value = 'grid.contextClipboardEmpty'
+  } else if (!pasteCellText(cell.row, cell.field, text)) {
+    contextClipboardStatus.value = 'grid.contextPasteInvalid'
+  }
+}
+
+async function pasteContextCell(target: CellPasteTarget) {
+  focusRow.value = target.ri
+  focusCol.value = target.ci
+  range.clearPendingPaste()
+  const readable = canReadClipboardText()
+  const intent: CellPasteIntent = { target, phase: readable ? 'reading' : 'shortcut' }
+  contextClipboardStatus.value = null
+  cellPasteIntent.value = intent
+  if (!readable) {
     contextClipboardStatus.value = 'grid.contextPasteShortcut'
     return
   }
 
-  const request = ++clipboardSequence
-  cellPasteRequest.value = request
+  let text: string
   try {
-    const text = await readClipboardText()
-    if (cellPasteRequest.value !== request) return
-    const cell = locateContextCell(target)
-    if (!contextAvailable.value || !cell || cell.row.version !== version
-      || !canPasteContextCell(cell.row.id, cell.field)) {
-      contextClipboardStatus.value = 'grid.contextTargetChanged'
-      return
-    }
-    if (text === '') {
-      contextClipboardStatus.value = 'grid.contextClipboardEmpty'
-      return
-    }
-    if (!pasteCellText(cell.row, cell.field, text)) {
-      contextClipboardStatus.value = 'grid.contextPasteInvalid'
-    }
+    text = await readClipboardText()
   } catch {
-    if (cellPasteRequest.value === request) contextClipboardStatus.value = 'grid.contextPasteShortcut'
-  } finally {
-    if (cellPasteRequest.value === request) cellPasteRequest.value = null
+    if (cellPasteIntent.value === intent) {
+      cellPasteIntent.value = { target, phase: 'shortcut' }
+      contextClipboardStatus.value = 'grid.contextPasteShortcut'
+    }
+    return
+  }
+  if (cellPasteIntent.value === intent) {
+    cellPasteIntent.value = null
+    applyContextPaste(target, text)
   }
 }
 
@@ -2343,7 +2396,7 @@ function copyFocusedCell() {
   const row = displayRows.value[focusRow.value]
   const field = props.visibleFields[focusCol.value]
   if (!row || !field) return
-  const val = row.data[field.id]
+  const val = cellDisplayValue(row, field.id)
   const text = val == null ? '' : String(val)
   void copyText(text)
 }
@@ -2454,6 +2507,13 @@ function isGridOwnFocusElement(el: HTMLElement | null): boolean {
   return Number(el.dataset.ri) === focusRow.value && Number(el.dataset.ci) === focusCol.value
 }
 
+function onGridFocusOut(e: FocusEvent) {
+  if (!(e.relatedTarget instanceof HTMLElement) || !isGridOwnFocusElement(e.relatedTarget)) {
+    cancelContextClipboard()
+    range.invalidatePaste()
+  }
+}
+
 // Grid paste (Ctrl/Cmd+V, Shift+Insert, the browser's Paste command) — the ONE read path for keyboard
 // paste. `paste` is a user gesture, so `event.clipboardData` is readable even in a non-secure context
 // (plain-HTTP deployment by IP), where the async Clipboard API does not exist.
@@ -2476,8 +2536,23 @@ function onGridPaste(e: ClipboardEvent) {
   if (editCell.value || !isGridPasteEvent(e)) return
   const text = pasteEventText(e)
   if (text === null) return
-  cancelContextClipboard()
   e.preventDefault()
+  const pendingRange = range.pastePendingText(text)
+  if (pendingRange) {
+    if (pendingRange === 'stale') {
+      clearCellFocus()
+      if (!range.enabled.value) contextClipboardStatus.value = 'grid.contextTargetChanged'
+    }
+    return
+  }
+  const intent = cellPasteIntent.value
+  cellPasteIntent.value = null
+  cancelContextClipboard()
+  if (intent) {
+    if (intent.phase === 'stale') rejectContextPaste()
+    else applyContextPaste(intent.target, text)
+    return
+  }
   if (range.pasteText(text, { row: focusRow.value, col: focusCol.value })) return
   pasteFocusedCell(text)
 }
