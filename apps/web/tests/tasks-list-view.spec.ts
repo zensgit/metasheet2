@@ -1749,6 +1749,77 @@ describe('TasksView create form — optional due date', () => {
     expect(bubbled).toEqual([])
   })
 
+  it('commits only complete date words after confirmation, then submits the correction without parsing the title', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      h.createTask.mockResolvedValue({ kind: 'ok', id: 'date-word-create' })
+      const el = await mountReady()
+      await fillTitle(el, '今天 17:30')
+      const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+      const time = shown(el, 'tasks-create-due-time') as HTMLInputElement
+
+      for (const raw of ['今', '今天']) {
+        date.value = raw
+        date.dispatchEvent(new Event('input', { bubbles: true }))
+        await flush()
+        expect(date.value).toBe(raw)
+        expect(time.disabled).toBe(true)
+        expect(shown(el, 'tasks-create-due-note')).toBeNull()
+      }
+      date.value = ' 今天 '
+      date.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(date.value).toBe('2026-12-21')
+      expect(time.disabled).toBe(false)
+      await setControl(el, 'tasks-create-due-time', '17:30')
+
+      date.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      for (const raw of ['今', '今天', '今天或', '今天或明天']) {
+        date.value = raw
+        date.dispatchEvent(new InputEvent('input', { bubbles: true, data: raw, isComposing: true }))
+        await flush()
+        expect(date.value).toBe(raw)
+        expect(time.value).toBe('17:30')
+      }
+      date.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      for (const raw of ['今天或明天', '今天 17:30', 'please schedule today']) {
+        date.value = raw
+        date.dispatchEvent(new Event('change', { bubbles: true }))
+        await flush()
+        expect(date.value).toBe(raw)
+        expect(date.getAttribute('aria-invalid')).toBe('true')
+        expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+        await submit(el)
+        expect(h.createTask).not.toHaveBeenCalled()
+      }
+
+      date.value = ' ToMoRrOw '
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+      expect(date.value).toBe(' ToMoRrOw ')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      // Vue ignores a bubbling key event stamped at the capture listener's mount time.
+      vi.setSystemTime(Date.now() + 1)
+      date.dispatchEvent(enter)
+      await flush()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(date.value).toBe('2026-12-22')
+      expect(time.value).toBe('17:30')
+      await submit(el)
+      expect(sentBody()).toMatchObject({
+        title: '今天 17:30',
+        dueDate: '2026-12-22',
+        dueTime: '17:30',
+        timeZone: 'UTC',
+      })
+      expect(sentBody()).not.toHaveProperty('remindAt')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('writes neither an invalid nor an unfinished date draft, then submits the corrected date and kept time', async () => {
     h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
     h.createTask.mockResolvedValue({ kind: 'ok', id: 'corrected-date' })

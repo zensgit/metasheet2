@@ -1996,6 +1996,43 @@ describe('FE-4 lists section', () => {
     }
   })
 
+  it('uses the task calendar for start and due date words on blur and Enter, then saves both dates', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T03:00:00Z'))
+      const el = await mountAt('/tasks/t1')
+      control(el, 'start-date').focus()
+      await typeInto(el, 'start-date', '明天')
+      expect(control(el, 'start-date').value).toBe('明天')
+      control(el, 'start-date').blur()
+      await flush()
+      expect(control(el, 'start-date').value).toBe('2026-12-22')
+      expect(control(el, 'start-time').value).toBe('')
+
+      await typeInto(el, 'due-date', 'next MONDAY')
+      expect(control(el, 'due-date').value).toBe('next MONDAY')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      // Vue ignores a bubbling key event stamped at the capture listener's mount time.
+      vi.setSystemTime(Date.now() + 1)
+      control(el, 'due-date').dispatchEvent(enter)
+      await flush()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(control(el, 'due-time').value).toBe('10:00')
+      expect(patchBodies()).toEqual([])
+
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion: 3,
+        dueDate: '2026-12-28',
+        startDate: '2026-12-22',
+        timeZone: 'Asia/Shanghai',
+      }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not rewrite stored seconds on an unrelated title edit', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ dueTime: '10:30:15' })))
     const el = await mountAt('/tasks/t1')
@@ -4033,6 +4070,32 @@ describe('D2 detail editor — shared date and time inputs', () => {
     expect(sent.getMinutes()).toBe(previous.getMinutes())
     expect(sent.getSeconds()).toBe(previous.getSeconds())
     expect(sent.getMilliseconds()).toBe(previous.getMilliseconds())
+  })
+
+  it('uses the local calendar for a reminder date word and keeps the saved seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      const original = '2031-03-15T01:30:47.123Z'
+      h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt: original })))
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, original)
+      await changeTo(el, 'remind-at-input', ' ToDay ')
+      expect(control(el, 'remind-at-input').value).toBe('2026-12-21')
+      expect(control(el, 'remind-at-time').value).toBe(localParts(original).time)
+      await save(el)
+
+      expect(patchBodies()).toHaveLength(1)
+      const patch = JSON.parse(patchBodies()[0]) as { expectedVersion: number; remindAt: string }
+      expect(Object.keys(patch).sort()).toEqual(['expectedVersion', 'remindAt'])
+      const sent = new Date(patch.remindAt)
+      const previous = new Date(original)
+      expect(localParts(sent.toISOString())).toEqual({ date: '2026-12-21', time: localParts(original).time })
+      expect(sent.getSeconds()).toBe(previous.getSeconds())
+      expect(sent.getMilliseconds()).toBe(previous.getMilliseconds())
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('clearing the reminder date clears its time and does not submit the previous instant', async () => {

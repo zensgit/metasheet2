@@ -78,6 +78,7 @@
           :model-value="draft[pair.date] ?? ''"
           :disabled="pending"
           quick
+          date-words
           :today="taskToday"
           :aria-invalid="fieldErrors[pair.date] ? 'true' : undefined"
           :aria-describedby="fieldErrors[pair.date] ? `tasks-detail-editor-${pair.testid}-date-error` : undefined"

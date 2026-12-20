@@ -87,6 +87,24 @@ async function type(input: HTMLInputElement, value: string): Promise<void> {
   await flush()
 }
 
+async function inputOnly(input: HTMLInputElement, value: string): Promise<void> {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+}
+
+function pressEnter(input: HTMLInputElement): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  input.dispatchEvent(event)
+  return event
+}
+
+function pressEscape(input: HTMLInputElement): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  input.dispatchEvent(event)
+  return event
+}
+
 describe('civil dates', () => {
   it('keeps a civil day without UTC conversion', () => {
     expect(localTodayIso(new Date(2026, 11, 31, 23, 30))).toBe('2026-12-31')
@@ -572,6 +590,378 @@ describe('date picker', () => {
       await mounted.flush()
       expect(mounted.updates).toEqual(['2026-05-01'])
       expect(mounted.container.querySelector('[data-ms-date-popup]')).toBeNull()
+    })
+  })
+})
+
+describe('date words', () => {
+  it('confirms the six whole words on change, blur, or Enter', async () => {
+    await using({ modelValue: '', dateWords: true, today: '2028-02-28' }, async (mounted) => {
+      const input = mounted.input()
+      expect(input.getAttribute('inputmode')).toBe('text')
+      expect(input.placeholder).toBe('今天/明天/下周一')
+
+      await inputOnly(input, '  今天  ')
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('  今天  ')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-28'])
+      expect(input.value).toBe('2028-02-28')
+      input.dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-28'])
+
+      await inputOnly(input, '明天')
+      expect(input.value).toBe('明天')
+      expect(mounted.updates).toEqual(['2028-02-28'])
+      input.dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-28', '2028-02-29'])
+      expect(input.value).toBe('2028-02-29')
+
+      await inputOnly(input, '  下周一  ')
+      const monday = pressEnter(input)
+      await flush()
+      expect(monday.defaultPrevented).toBe(true)
+      expect(mounted.updates).toEqual(['2028-02-28', '2028-02-29', '2028-03-06'])
+      expect(input.value).toBe('2028-03-06')
+
+      await inputOnly(input, 'ToDaY')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(input.value).toBe('2028-02-28')
+
+      await inputOnly(input, '  Tomorrow  ')
+      input.dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(input.value).toBe('2028-02-29')
+
+      await inputOnly(input, 'NeXt MoNdAy')
+      const next = pressEnter(input)
+      await flush()
+      expect(next.defaultPrevented).toBe(true)
+      expect(input.value).toBe('2028-03-06')
+      expect(mounted.updates.at(-1)).toBe('2028-03-06')
+
+      localeApi.setLocale('en')
+      await flush()
+      expect(input.placeholder).toBe('today, tomorrow, next Monday')
+      await inputOnly(input, '今天')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(input.value).toBe('2028-02-28')
+      const clean = pressEscape(input)
+      expect(clean.defaultPrevented).toBe(false)
+      expect(input.value).toBe('2028-02-28')
+    })
+  })
+
+  it('does not take a word out of a longer phrase while typing or using IME', async () => {
+    await using({ modelValue: '2026-04-01', dateWords: true, today: '2028-02-28' }, async (mounted) => {
+      const input = mounted.input()
+      for (const step of ['今', '今天', '今天或', '今天或明天']) {
+        await inputOnly(input, step)
+        expect(input.value).toBe(step)
+        expect(mounted.updates).toEqual([])
+      }
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      input.dispatchEvent(new FocusEvent('blur'))
+      pressEnter(input)
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('今天或明天')
+
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      input.value = '今天'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      const imeEnter = pressEnter(input)
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      input.dispatchEvent(new FocusEvent('blur'))
+      expect(imeEnter.defaultPrevented).toBe(false)
+      expect(input.value).toBe('今天')
+      expect(mounted.updates).toEqual([])
+      input.value = '今天或明天'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('今天或明天')
+
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      input.value = '明天'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new FocusEvent('blur'))
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('明天')
+      input.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('明天')
+      pressEnter(input)
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-29'])
+      expect(input.value).toBe('2028-02-29')
+    })
+  })
+
+  it('rejects prefixes, mixed times, and other inexact text', async () => {
+    await using({ modelValue: '', dateWords: true, today: '2028-02-28' }, async (mounted) => {
+      const input = mounted.input()
+      const rejected = [
+        '今',
+        'tod',
+        'todayx',
+        'today tomorrow',
+        'next Mon',
+        'next  Monday',
+        'next-monday',
+        'nextmonday',
+        '下星期',
+        '下星期一',
+        '今天 17:30',
+        'today 00:00:00',
+        '明天早上',
+        'Tomorrow morning',
+        'next Monday meeting',
+        '  not today  ',
+      ]
+      for (const sample of rejected) {
+        await inputOnly(input, sample)
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        input.dispatchEvent(new FocusEvent('blur'))
+        await flush()
+        expect(input.value).toBe(sample)
+        expect(mounted.updates).toEqual([])
+      }
+      await inputOnly(input, 'today')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-28'])
+      expect(input.value).toBe('2028-02-28')
+      expect(input.checkValidity()).toBe(true)
+    })
+  })
+
+  it('recognizes words only when dateWords is on and keeps an explicit placeholder', async () => {
+    await using({ modelValue: '', quick: true, today: '2028-02-28' }, async (mounted) => {
+      const input = mounted.input()
+      const root = mounted.container.querySelector('[data-ms-date]')
+      expect(input.getAttribute('inputmode')).toBe('numeric')
+      expect(input.placeholder).toBe('年-月-日')
+      expect(root?.getAttribute('data-date-words')).toBeNull()
+      await type(input, '今天')
+      input.dispatchEvent(new FocusEvent('blur'))
+      pressEnter(input)
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('今天')
+      await type(input, 'next Monday')
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('next Monday')
+    })
+    await using({ modelValue: '', dateWords: false, today: '2028-02-28' }, async (mounted) => {
+      await type(mounted.input(), 'today')
+      expect(mounted.updates).toEqual([])
+      expect(mounted.input().value).toBe('today')
+      expect(mounted.input().placeholder).toBe('年-月-日')
+      expect(mounted.input().getAttribute('inputmode')).toBe('numeric')
+    })
+    await using({
+      modelValue: '',
+      dateWords: true,
+      placeholder: '选一天',
+      today: '2028-02-28',
+    }, async (mounted) => {
+      const input = mounted.input()
+      expect(input.placeholder).toBe('选一天')
+      expect(input.getAttribute('inputmode')).toBe('text')
+      localeApi.setLocale('en')
+      await flush()
+      expect(input.placeholder).toBe('选一天')
+      expect(mounted.container.querySelector('[data-ms-date]')?.getAttribute('data-date-words')).toBe('true')
+      await inputOnly(input, 'tomorrow')
+      input.dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-29'])
+      expect(input.value).toBe('2028-02-29')
+    })
+  })
+
+  it('uses the shortcut day across leap years, Mondays, and the local day', async () => {
+    await using({ modelValue: '', dateWords: true, quick: true, today: '2028-02-28' }, async (mounted) => {
+      const input = mounted.input()
+      await inputOnly(input, '明天')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-29'])
+      input.click()
+      await flush()
+      mounted.container.querySelector<HTMLButtonElement>('[data-ms-date-quick="tomorrow"]')!.click()
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-29'])
+      await inputOnly(input, '下周一')
+      pressEnter(input)
+      await flush()
+      expect(input.value).toBe('2028-03-06')
+      expect(mounted.updates).toEqual(['2028-02-29', '2028-03-06'])
+    })
+    await using({ modelValue: '', dateWords: true, today: '2028-02-29' }, async (mounted) => {
+      await inputOnly(mounted.input(), '明天')
+      mounted.input().dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-03-01'])
+    })
+    await using({ modelValue: '', dateWords: true, today: '2026-02-28' }, async (mounted) => {
+      await inputOnly(mounted.input(), 'tomorrow')
+      mounted.input().dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2026-03-01'])
+    })
+    await using({ modelValue: '', dateWords: true, today: '2026-12-31' }, async (mounted) => {
+      await inputOnly(mounted.input(), '明天')
+      mounted.input().dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2027-01-01'])
+      await inputOnly(mounted.input(), 'next Monday')
+      mounted.input().dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2027-01-01', '2027-01-04'])
+      expect(mounted.input().value).toBe('2027-01-04')
+    })
+    await using({ modelValue: '', dateWords: true, today: '2028-02-27' }, async (mounted) => {
+      await inputOnly(mounted.input(), '下周一')
+      mounted.input().dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2028-02-28'])
+      expect(nextMonday('2028-02-27')).toBe('2028-02-28')
+    })
+    await using({ modelValue: '', dateWords: true }, async (mounted) => {
+      const today = localTodayIso()
+      const tomorrow = addCivilDays(today, 1)
+      const monday = nextMonday(today)
+      await inputOnly(mounted.input(), '今天')
+      mounted.input().dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual([today])
+      await inputOnly(mounted.input(), '明天')
+      mounted.input().dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual([today, tomorrow])
+      await inputOnly(mounted.input(), 'next Monday')
+      mounted.input().dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.input().value).toBe(monday)
+      expect(mounted.updates).toEqual(monday === tomorrow ? [today, tomorrow] : [today, tomorrow, monday])
+    })
+    await using({ modelValue: '', dateWords: true, today: 'not-a-day' }, async (mounted) => {
+      const today = localTodayIso()
+      await inputOnly(mounted.input(), 'today')
+      mounted.input().dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual([today])
+    })
+  })
+
+  it('keeps range, disabled, readonly, Escape, and numeric entry intact', async () => {
+    await using({
+      modelValue: '2026-04-01',
+      dateWords: true,
+      today: '2026-05-01',
+      max: '2026-05-01',
+    }, async (mounted) => {
+      const input = mounted.input()
+      await inputOnly(input, '明天')
+      const cancel = pressEscape(input)
+      await flush()
+      expect(cancel.defaultPrevented).toBe(true)
+      expect(input.value).toBe('2026-04-01')
+      expect(mounted.updates).toEqual([])
+
+      await inputOnly(input, '明天')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('明天')
+      expect(input.checkValidity()).toBe(false)
+      expect(mounted.container.querySelector('[data-ms-date-error]')?.textContent).toContain('日期超出可选范围')
+      pressEscape(input)
+      await flush()
+      expect(input.value).toBe('2026-04-01')
+      expect(mounted.updates).toEqual([])
+
+      await inputOnly(input, '今天')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2026-05-01'])
+      expect(input.value).toBe('2026-05-01')
+      expect(input.checkValidity()).toBe(true)
+    })
+
+    localeApi.setLocale('en')
+    await using({
+      modelValue: '',
+      dateWords: true,
+      today: '2026-05-01',
+      min: '2026-05-02',
+      max: '2026-05-03',
+    }, async (mounted) => {
+      const input = mounted.input()
+      await inputOnly(input, 'today')
+      input.dispatchEvent(new FocusEvent('blur'))
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('today')
+      expect(mounted.container.querySelector('[data-ms-date-error]')?.textContent).toContain('outside the allowed range')
+      await inputOnly(input, 'tomorrow')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(mounted.updates).toEqual(['2026-05-02'])
+      expect(input.value).toBe('2026-05-02')
+      expect(input.checkValidity()).toBe(true)
+      await inputOnly(input, 'next Monday')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      await flush()
+      expect(input.value).toBe('next Monday')
+      expect(mounted.updates).toEqual(['2026-05-02'])
+      expect(input.checkValidity()).toBe(false)
+    })
+
+    await using({ modelValue: '2026-10-12', disabled: true, dateWords: true, today: '2026-10-12' }, async (mounted) => {
+      await type(mounted.input(), '明天')
+      expect(mounted.updates).toEqual([])
+      expect(mounted.input().value).toBe('2026-10-12')
+    })
+    await using({ modelValue: '2026-10-12', readonly: true, dateWords: true, today: '2026-10-12' }, async (mounted) => {
+      await type(mounted.input(), 'today')
+      mounted.input().dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(mounted.input().value).toBe('2026-10-12')
+    })
+
+    await using({ modelValue: '2026-12-24', dateWords: true, today: '2026-12-24' }, async (mounted) => {
+      const input = mounted.input()
+      await type(input, '20261225')
+      await type(input, '2026/12/26')
+      expect(mounted.updates).toEqual(['2026-12-25', '2026-12-26'])
+      await type(input, '20270229')
+      expect(input.value).toBe('20270229')
+      expect(mounted.updates).toEqual(['2026-12-25', '2026-12-26'])
+      await type(input, '2026-12-25T00:00:00.000Z')
+      expect(input.value).toBe('2026-12-25T00:00:00.000Z')
+      expect(mounted.updates).toEqual(['2026-12-25', '2026-12-26'])
+      await type(input, '20261227')
+      expect(mounted.updates).toEqual(['2026-12-25', '2026-12-26', '2026-12-27'])
+      expect(input.value).toBe('2026-12-27')
+      expect(input.checkValidity()).toBe(true)
     })
   })
 })

@@ -643,6 +643,7 @@
                   id="tasks-create-due-date"
                   v-model="newDueDate"
                   quick
+                  date-words
                   data-testid="tasks-create-due-date"
                   :aria-label="t.createDueDateLabel"
                   :aria-describedby="newDueDate !== '' ? 'tasks-create-due-note' : undefined"

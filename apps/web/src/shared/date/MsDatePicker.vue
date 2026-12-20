@@ -21,6 +21,7 @@ const props = defineProps<{
   readonly?: boolean
   today?: string
   quick?: boolean
+  dateWords?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +47,7 @@ const showError = ref(false)
 const open = ref(false)
 const placement = ref<'bottom' | 'top'>('bottom')
 const align = ref<'start' | 'end'>('start')
+let composing = false
 
 const localToday = ref(localTodayIso())
 const anchor = computed(() => civilIso(props.today ?? '') ?? localToday.value)
@@ -99,13 +101,90 @@ function ariaInvalid(): boolean | 'true' | 'false' | 'grammar' | 'spelling' | un
 }
 
 function placeholder(): string {
-  return typeof attrs.placeholder === 'string' && attrs.placeholder
-    ? attrs.placeholder
-    : (isZh.value ? '年-月-日' : 'yyyy-mm-dd')
+  if (typeof attrs.placeholder === 'string' && attrs.placeholder) return attrs.placeholder
+  if (props.dateWords) {
+    return isZh.value ? '今天/明天/下周一' : 'today, tomorrow, next Monday'
+  }
+  return isZh.value ? '年-月-日' : 'yyyy-mm-dd'
 }
 
 function blocked(): boolean {
   return Boolean(props.disabled || props.readonly)
+}
+
+// Exact opt-in words only. A longer phrase must not commit while it passes through one of them.
+function dateWordIso(raw: string): string | null {
+  if (!props.dateWords) return null
+  const text = raw.trim().toLowerCase()
+  const todayWord = text === '今天' || text === 'today'
+  const tomorrowWord = text === '明天' || text === 'tomorrow'
+  const mondayWord = text === '下周一' || text === 'next monday'
+  if (!todayWord && !tomorrowWord && !mondayWord) return null
+  if (!civilIso(props.today ?? '')) localToday.value = localTodayIso()
+  if (todayWord) return anchor.value
+  if (tomorrowWord) return tomorrowIso.value
+  return nextMondayIso.value
+}
+
+function confirmDateWord(event: Event): boolean {
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return false
+  const word = dateWordIso(target.value)
+  if (!word) return false
+  if (blocked()) {
+    target.value = draft.value
+    return true
+  }
+  const kind = validationError(word)
+  if (kind) {
+    draft.value = target.value
+    setError(kind)
+    return true
+  }
+  accept(word)
+  target.value = draft.value
+  return true
+}
+
+function composingInput(event: Event): boolean {
+  return composing || (event instanceof InputEvent && event.isComposing)
+}
+
+function onCompositionStart(): void {
+  composing = true
+}
+
+function onCompositionEnd(event: Event): void {
+  composing = false
+  onInput(event)
+}
+
+function onInput(event: Event): void {
+  if (composingInput(event)) return
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return
+  if (blocked()) {
+    target.value = draft.value
+    return
+  }
+  if (dateWordIso(target.value)) {
+    draft.value = target.value
+    showError.value = false
+    setError(null)
+    return
+  }
+  commit(event)
+}
+
+function onChange(event: Event): void {
+  if (composing) return
+  if (confirmDateWord(event)) return
+  commit(event)
+}
+
+function onBlur(event: FocusEvent): void {
+  if (composing) return
+  confirmDateWord(event)
 }
 
 function accept(value: string): void {
@@ -204,9 +283,9 @@ function onButtonClick(event: MouseEvent): void {
 let handlingEscape = false
 
 function onEnter(event: KeyboardEvent): void {
-  if (event.isComposing) return
+  if (event.isComposing || composing) return
   event.preventDefault()
-  if (errorKind.value === 'confirm') commit(event)
+  if (!confirmDateWord(event) && errorKind.value === 'confirm') commit(event)
   revealIfLeft()
 }
 
@@ -300,6 +379,7 @@ defineExpose({ focus })
     class="ms-date"
     data-ms-date
     :data-locale="isZh ? 'zh' : 'en'"
+    :data-date-words="dateWords ? 'true' : undefined"
     @focusout="onFocusOut"
     @keydown.esc.capture="onEscape"
     @keyup.esc="onEscapeUp"
@@ -310,7 +390,7 @@ defineExpose({ focus })
         v-bind="attrs"
         class="ms-date__input"
         type="text"
-        inputmode="numeric"
+        :inputmode="dateWords ? 'text' : 'numeric'"
         autocomplete="off"
         :value="draft"
         :disabled="disabled"
@@ -324,8 +404,11 @@ defineExpose({ focus })
         :aria-haspopup="'dialog'"
         :aria-controls="open ? popupId : undefined"
         @click="onInputClick"
-        @input="commit"
-        @change="commit"
+        @input="onInput"
+        @change="onChange"
+        @blur="onBlur"
+        @compositionstart="onCompositionStart"
+        @compositionend="onCompositionEnd"
         @keydown.enter="onEnter"
       />
       <button
@@ -413,6 +496,10 @@ defineExpose({ focus })
   color: var(--ms-text-1, #1f2329);
   font: inherit;
   box-sizing: border-box;
+}
+
+.ms-date[data-date-words='true'] .ms-date__input {
+  width: 18rem;
 }
 
 .ms-date__input[aria-invalid='true'] {

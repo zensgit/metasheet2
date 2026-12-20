@@ -8,6 +8,91 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(`tasks-fullstack-${name}.png`), fullPage: true })
 }
 
+async function checkTaskDateWords(page: Page, info: TestInfo, timeZone: string) {
+  // Freeze only this tab's current instant. Derive civil days independently of the product parser.
+  await page.clock.setFixedTime(new Date())
+  await page.goto('/tasks')
+  const days = await page.evaluate(() => {
+    const now = new Date()
+    const day = (offset: number) => {
+      const local = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 12)
+      return [local.getFullYear(), local.getMonth() + 1, local.getDate()]
+        .map(part => String(part).padStart(2, '0')).join('-')
+    }
+    return {
+      zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      today: day(0), tomorrow: day(1), monday: day(7 - ((now.getDay() + 6) % 7)),
+    }
+  })
+  expect(days.zone).toBe(timeZone)
+  const title = titleFor(info, '今天')
+  const name = page.getByTestId('tasks-create-title')
+  const due = page.getByTestId('tasks-create-due-date')
+  const submit = page.getByTestId('tasks-create-submit')
+  let creates = 0
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/tasks') creates++
+  })
+  await name.fill('今天')
+  await name.press('Tab')
+  await expect(name).toHaveValue('今天')
+  await expect(due).toHaveValue('')
+  await name.fill(title)
+  await page.getByTestId('tasks-create-assign-self').check()
+  for (const [word, expected] of [
+    ['今天', days.today], ['明天', days.tomorrow], ['下周一', days.monday],
+    ['tomorrow', days.tomorrow], ['today', days.today],
+  ] as const) {
+    await due.clear()
+    await expect(due).toHaveValue('')
+    await due.fill(word)
+    await due.press('Tab')
+    await expect(due).toHaveValue(expected)
+    await expect(submit).toBeEnabled()
+  }
+
+  // The last valid day must not be silently submitted after an ambiguous edit.
+  for (const phrase of ['今天或明天', 'today or tomorrow', 'next Monday at noon']) {
+    await due.fill(phrase)
+    await due.press('Tab')
+    await expect(due).toHaveValue(phrase)
+    await expect(due).toHaveAttribute('aria-invalid', 'true')
+    await expect(submit).toBeDisabled()
+    await name.press('Enter')
+    await expect(name).toHaveValue(title)
+  }
+  await due.fill('next Monday')
+  await due.press('Enter')
+  await expect(due).toBeFocused()
+  await expect(due).toHaveValue(days.monday)
+  await expect(due).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(submit).toBeEnabled()
+  await expect(name).toHaveValue(title)
+  await capture(page, info, 'date-words')
+  expect(creates).toBe(0)
+  const [created] = await Promise.all([
+    page.waitForResponse(res => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/tasks'),
+    submit.click(),
+  ])
+  expect(created.status()).toBe(200)
+  const body = created.request().postDataJSON()
+  expect(body).toMatchObject({ title, dueDate: days.monday, timeZone })
+  expect(body).not.toHaveProperty('dueTime')
+  expect(body).not.toHaveProperty('remindAt')
+  const { id } = await created.json()
+  expect(id).toMatch(/^tsk_[A-Za-z0-9]+$/)
+  await expect(name).toHaveValue('')
+  await expect(due).toHaveValue('')
+  const path = `/tasks/${encodeURIComponent(id)}`
+  await page.goto(path)
+  await expect(page.getByTestId('tasks-detail-title')).toHaveText(title)
+  await expect(page.getByTestId('tasks-detail-editor-due-date')).toHaveValue(days.monday)
+  expect(await apiAs('member_a', 'GET', '/api' + path)).toMatchObject({
+    title, dueDate: days.monday, dueTime: null, timeZone,
+  })
+  expect(creates).toBe(1)
+}
+
 async function createTask(info: TestInfo, prefix: string) {
   const title = titleFor(info, prefix)
   const { id } = await apiAs<{ id: string }>('member_a', 'POST', '/api/tasks', {
@@ -42,7 +127,7 @@ test('signing in from the login page shows the tasks navigation entry', async ({
 test.describe('task member', () => {
   test.use({ storageState: async ({}, use) => { await use(statePath('member_a')) } })
 
-  test('a task created from the tasks page keeps its due date after reload', async ({ page }, info) => {
+  test('a task created from the tasks page keeps its due date after reload', async ({ page, browser, baseURL }, info) => {
     const title = titleFor(info, 'Create')
     const date = dueDate(30)
     await page.goto('/tasks')
@@ -143,6 +228,18 @@ test.describe('task member', () => {
     await editor.evaluate(input => input.scrollIntoView({ block: 'center' }))
     await expect(editor).toBeInViewport({ ratio: 1 })
     await capture(page, info, 'due-date-edited')
+
+    await test.step('recognize complete date words only in the ordinary due field', async () => {
+      const zone = 'America/New_York'
+      const context = await browser.newContext({
+        storageState: statePath('member_a'), baseURL, locale: 'zh-CN', timezoneId: zone,
+      })
+      try {
+        await checkTaskDateWords(await context.newPage(), info, zone)
+      } finally {
+        await context.close()
+      }
+    })
   })
 
   test('a timed deadline and a local reminder keep their distinct time zones', async ({ page }, info) => {
