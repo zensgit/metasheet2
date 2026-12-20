@@ -303,7 +303,7 @@ describe('MetaGridTable cell context menu', () => {
     ]])
   })
 
-  it.each(['click', 'arrow', 'outside'])('discards a range read if focus moves by %s', async gesture => {
+  it.each(['click', 'arrow', 'shift-arrow', 'outside'])('discards a range read if focus moves by %s', async gesture => {
     vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
     const commitRange = vi.fn(async () => undefined)
     const { grid, cell, patch } = await mountGrid({ commitRange })
@@ -316,8 +316,10 @@ describe('MetaGridTable cell context menu', () => {
     expect(readText).toHaveBeenCalledOnce()
 
     if (gesture === 'click') cell(1, 0).click()
-    if (gesture === 'arrow') {
-      grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    if (gesture === 'arrow' || gesture === 'shift-arrow') {
+      grid.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'ArrowDown', shiftKey: gesture === 'shift-arrow', bubbles: true, cancelable: true,
+      }))
     }
     if (gesture === 'outside') {
       const button = document.createElement('button')
@@ -330,6 +332,30 @@ describe('MetaGridTable cell context menu', () => {
     await settle()
     expect(patch).not.toHaveBeenCalled()
     expect(commitRange).not.toHaveBeenCalled()
+    if (gesture === 'shift-arrow') expect(grid.querySelectorAll('.meta-grid__cell--range')).toHaveLength(4)
+  })
+
+  it('keeps the range fixed on Shift+Arrow while a write is already in progress', async () => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')
+    let finish!: () => void
+    const commitRange = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    const { grid, cell, patch } = await mountGrid({ commitRange })
+    await selectRange(cell(0, 0), cell(0, 1))
+    await openMenu(cell(0, 1))
+    action('Paste into range')!.click()
+    await settle()
+    expect(commitRange).toHaveBeenCalledOnce()
+    grid.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true,
+    }))
+    await settle()
+    expect(grid.querySelectorAll('.meta-grid__cell--range')).toHaveLength(2)
+    expect(cell(0, 0).classList.contains('meta-grid__cell--focused')).toBe(true)
+    finish()
+    await settle()
+    expect(commitRange).toHaveBeenCalledOnce()
+    expect(patch).not.toHaveBeenCalled()
+    expect(grid.querySelector('[data-test="range-status"]')?.textContent).toMatch(/Range saved/i)
   })
 
   it('offers keyboard fallback on range clipboard denial and reports a size mismatch separately', async () => {

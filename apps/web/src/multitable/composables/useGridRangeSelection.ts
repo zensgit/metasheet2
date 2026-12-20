@@ -298,7 +298,8 @@ export function useGridRangeSelection(options: Options) {
     if (event.key === 'Escape') { clear(); return false }
     if (event.shiftKey && !mod && !event.altKey && event.key.startsWith('Arrow')) {
       event.preventDefault()
-      if (busy.value) return true
+      // As with pointer selection, a valid move can cancel a clipboard read but never an active write.
+      if (busy.value && !clipboardRead) return true
       if (!anchor.value) select(focus)
       const point = { ...(end.value ?? focus) }
       if (event.key === 'ArrowDown') point.row++
