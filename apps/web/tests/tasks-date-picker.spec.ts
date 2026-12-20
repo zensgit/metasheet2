@@ -5,6 +5,9 @@ import MsDatePicker from '../src/shared/date/MsDatePicker.vue'
 import calendarSource from '../src/shared/date/calendarDate.ts?raw'
 import panelSource from '../src/shared/date/MsCalendarPanel.vue?raw'
 import pickerSource from '../src/shared/date/MsDatePicker.vue?raw'
+import timeSource from '../src/shared/date/MsTimePicker.vue?raw'
+import dateTimeSource from '../src/shared/date/MsDateTimePicker.vue?raw'
+import rangeSource from '../src/shared/date/MsDateRangePicker.vue?raw'
 import {
   addCivilDays,
   civilWeekday,
@@ -90,6 +93,7 @@ async function type(input: HTMLInputElement, value: string): Promise<void> {
 describe('civil dates', () => {
   it('keeps a civil day without UTC conversion', () => {
     expect(localTodayIso(new Date(2026, 11, 31, 23, 30))).toBe('2026-12-31')
+    expect(localTodayIso(new Date(2026, 11, 31, 0, 30))).toBe('2026-12-31')
     expect(addCivilDays('2028-02-28', 1)).toBe('2028-02-29')
     expect(addCivilDays('2028-03-01', -1)).toBe('2028-02-29')
     expect(addCivilDays('2026-03-01', -1)).toBe('2026-02-28')
@@ -112,8 +116,9 @@ describe('civil dates', () => {
     expect(addCivilDays('0001-01-01', -1)).toBeNull()
     expect(addCivilDays('9999-12-31', 1)).toBeNull()
     expect(addCivilDays('0099-12-31', 1)).toBe('0100-01-01')
-    for (const source of [calendarSource, panelSource, pickerSource]) {
+    for (const source of [calendarSource, panelSource, pickerSource, timeSource, dateTimeSource, rangeSource]) {
       expect(source).not.toMatch(/toISOString|Date\.UTC|getUTC/)
+      expect(source).not.toMatch(/toJSON/)
     }
   })
 })

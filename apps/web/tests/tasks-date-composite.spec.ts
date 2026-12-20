@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp, h, nextTick, ref, type App as VueApp } from 'vue'
+import { createApp, h, nextTick, reactive, ref, type App as VueApp } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
 import MsDatePicker from '../src/shared/date/MsDatePicker.vue'
 import MsDateTimePicker from '../src/shared/date/MsDateTimePicker.vue'
@@ -59,13 +59,14 @@ function mountTime(initial = '', props: Record<string, unknown> = {}) {
   return { container, value, updates, invalid, picker }
 }
 
-function mountDate(initial = '') {
+function mountDate(initial = '', props: Record<string, unknown> = {}) {
   const value = ref(initial)
   const updates: string[] = []
   const invalid: boolean[] = []
   const container = mountHost(() => h(MsDatePicker, {
     modelValue: value.value,
     'data-testid': 'date',
+    ...props,
     'onUpdate:modelValue': (next: string) => {
       updates.push(next)
       value.value = next
@@ -167,14 +168,126 @@ describe('rejected drafts after a limit changes', () => {
       expect(updates).toEqual([])
       expect(field.value).toBe(typed)
       expect(field.checkValidity()).toBe(false)
+      field.focus()
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+      field.blur()
+      await flushUi()
+      expect(invalid).toEqual([true])
+      expect(updates).toEqual([])
+      expect(field.value).toBe(typed)
+      expect(field.checkValidity()).toBe(false)
       await key(field, 'Enter')
+      expect(updates).toEqual([typed])
+      expect(invalid).toEqual([true, false])
+      expect(field.checkValidity()).toBe(true)
       field.dispatchEvent(new Event('change', { bubbles: true }))
       await flushUi()
       expect(updates).toEqual([typed])
       expect(invalid).toEqual([true, false])
-      expect(field.checkValidity()).toBe(true)
     })
   }
+})
+
+describe('context identity', () => {
+  async function checkSwitch(
+    props: { contextKey: string },
+    state: { container: HTMLElement, invalid: boolean[] },
+    fields: Record<string, string>,
+    ...updates: string[][]
+  ) {
+    const { container, invalid } = state
+    const initial = Object.keys(fields).length === 2 ? [false] : []
+    expect(invalid).toEqual([...initial, true])
+    expect(container.querySelector('[role="alert"]')).not.toBeNull()
+    if (!('time' in fields)) {
+      expect(container.querySelector('[data-ms-date-popup]')).not.toBeNull()
+    }
+
+    // A rejected draft must be discarded, then even valid -> valid must report once.
+    const expected = [...initial, true]
+    for (const context of ['B', 'C']) {
+      props.contextKey = context
+      await flushUi()
+      expected.push(false)
+      expect(invalid).toEqual(expected)
+      for (const [id, value] of Object.entries(fields)) expect(input(container, id).value).toBe(value)
+      for (const writes of updates) expect(writes).toEqual([])
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+      expect(container.querySelector('[data-ms-date-popup]')).toBeNull()
+    }
+  }
+
+  async function rejectDate(field: HTMLInputElement) {
+    await type(field, '2026-12')
+    await key(field, 'Enter')
+    field.click()
+    await flushUi()
+  }
+
+  it.each(['', '2026-12-25'])('resets a draft and popup across equal dates "%s"', async initial => {
+    const props = reactive({ contextKey: 'A' })
+    const state = mountDate(initial, props)
+    await rejectDate(input(state.container, 'date'))
+    await checkSwitch(props, state, { date: initial }, state.updates)
+  })
+
+  it.each(['', '09:00:45'])('resets a draft across equal times "%s"', async initial => {
+    const props = reactive({ contextKey: 'A' })
+    const state = mountTime(initial, props)
+    await type(input(state.container, 'time'), '09:')
+    await checkSwitch(props, state, { time: initial }, state.updates)
+  })
+
+  it.each([['', ''], ['2026-12-25', '09:00:45']])('resets both fields across equal date-times "%s %s"', async (date, time) => {
+    const props = reactive({ contextKey: 'A' })
+    const state = mountDateTime(date, time, props)
+    const field = input(state.container, 'due-date')
+    if (date) {
+      await type(input(state.container, 'due-time'), '09:')
+      field.click()
+      await flushUi()
+    } else {
+      await rejectDate(field)
+    }
+    await checkSwitch(props, state, { 'due-date': date, 'due-time': time }, state.dates, state.times)
+  })
+
+  it.each([['', ''], ['2026-12-25', '2026-12-26']])('resets both endpoints across equal ranges "%s – %s"', async (start, end) => {
+    const props = reactive({ contextKey: 'A' })
+    const state = mountRange(start, end, props)
+    await rejectDate(input(state.container, start ? 'range-end' : 'range-start'))
+    await checkSwitch(props, state, { 'range-start': start, 'range-end': end }, state.starts, state.ends)
+  })
+
+  it('treats null and undefined values as empty without implicit writes', async () => {
+    for (const empty of [null, undefined]) {
+      const date = mountDate('', { modelValue: empty })
+      const time = mountTime('', { modelValue: empty })
+      const dateTime = mountDateTime('', '', { date: empty, time: empty })
+      const range = mountRange('', '', { start: empty, end: empty })
+      await flushUi()
+
+      expect(input(date.container, 'date').value).toBe('')
+      expect(input(time.container, 'time').value).toBe('')
+      expect(input(dateTime.container, 'due-date').value).toBe('')
+      expect(input(dateTime.container, 'due-time').value).toBe('')
+      expect(input(range.container, 'range-start').value).toBe('')
+      expect(input(range.container, 'range-end').value).toBe('')
+      expect(date.updates).toEqual([])
+      expect(time.updates).toEqual([])
+      expect(dateTime.dates).toEqual([])
+      expect(dateTime.times).toEqual([])
+      expect(range.starts).toEqual([])
+      expect(range.ends).toEqual([])
+      expect(date.invalid).toEqual([])
+      expect(time.invalid).toEqual([])
+      expect(dateTime.invalid).toEqual([false])
+      expect(range.invalid).toEqual([false])
+      for (const state of [date, time, dateTime, range]) {
+        expect(state.container.querySelector('[role="alert"]')).toBeNull()
+      }
+    }
+  })
 })
 
 describe('MsTimePicker', () => {
@@ -495,6 +608,13 @@ describe('MsDateTimePicker', () => {
     expect(state.dates).toEqual(['2026-12-25', ''])
     expect(state.times).toEqual([''])
     expect(state.invalid.at(-1)).toBe(false)
+
+    await key(date, 'Escape')
+    expect(date.value).toBe('')
+    expect(input(state.container, 'due-time').value).toBe('')
+    expect(state.dates).toEqual(['2026-12-25', ''])
+    expect(state.times).toEqual([''])
+    expect(state.invalid.at(-1)).toBe(false)
   })
 
   it('supports optional time and reports a missing required time', async () => {
@@ -536,6 +656,13 @@ describe('MsDateTimePicker', () => {
 
 describe('MsDateRangePicker', () => {
   it('normalizes supported endpoint formats before checking reverse order', async () => {
+    const ordered = mountRange('2026/12/26', '2026-12-27')
+    await flushUi()
+    expect(ordered.invalid.at(-1)).toBe(false)
+    expect(ordered.starts).toEqual([])
+    expect(ordered.ends).toEqual([])
+    expect(ordered.container.querySelector('[role="alert"]')).toBeNull()
+
     const state = mountRange('20261225', '2026/12/24')
     await flushUi()
     expect(state.invalid.at(-1)).toBe(true)

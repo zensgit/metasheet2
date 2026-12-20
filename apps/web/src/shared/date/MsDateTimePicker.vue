@@ -5,8 +5,9 @@ import MsDatePicker from './MsDatePicker.vue'
 import MsTimePicker from './MsTimePicker.vue'
 
 const props = defineProps<{
-  date: string
-  time: string
+  date?: string | null
+  time?: string | null
+  contextKey?: string | number
   requireTime?: boolean
   disabled?: boolean
   readonly?: boolean
@@ -58,7 +59,7 @@ const timeInputAttrs = computed(() => {
 })
 
 function onDate(value: string): void {
-  if (value === props.date) return
+  if (value === (props.date ?? '')) return
   emit('update:date', value)
   if (value === '') {
     // An unfinished time may still be visible even when the accepted time is empty.
@@ -68,17 +69,22 @@ function onDate(value: string): void {
 }
 
 function onTime(value: string): void {
-  if (value !== props.time) emit('update:time', value)
+  if (value !== (props.time ?? '')) emit('update:time', value)
 }
 
-watch(invalid, value => emit('invalid', value), { immediate: true })
+watch(
+  [invalid, () => props.contextKey],
+  ([value]) => emit('invalid', value),
+  { immediate: true, flush: 'post' },
+)
 </script>
 
 <template>
   <div class="ms-date-time-picker" role="group" :aria-label="isZh ? '日期和时间' : 'Date and time'">
     <MsDatePicker
       v-bind="dateInputAttrs"
-      :model-value="date"
+      :context-key="contextKey"
+      :model-value="date ?? ''"
       :disabled="disabled"
       :readonly="readonly"
       :min="min"
@@ -91,7 +97,8 @@ watch(invalid, value => emit('invalid', value), { immediate: true })
     <MsTimePicker
       ref="timePicker"
       v-bind="timeInputAttrs"
-      :model-value="time"
+      :context-key="contextKey"
+      :model-value="time ?? ''"
       :disabled="disabled || !date"
       :readonly="readonly"
       @update:model-value="onTime"
