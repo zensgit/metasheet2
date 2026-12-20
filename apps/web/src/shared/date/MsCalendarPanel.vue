@@ -61,7 +61,8 @@ const weeks = computed(() => {
   const cells = monthGrid(year.value, month.value, weekStartsOn.value).map((iso, index) => {
     const parsed = iso ? parseCivilDate(iso) : null
     return {
-      key: iso ?? `empty-${index}`,
+      // Keep the focused button mounted until focusCursor moves focus across months.
+      key: index,
       iso,
       day: parsed ? String(parsed.day) : '',
       label: parsed
@@ -88,6 +89,10 @@ function focusCursor(): void {
   root.value?.querySelector<HTMLButtonElement>(`[data-date="${cursor.value}"]`)?.focus()
 }
 
+watch(cursor, () => {
+  if (root.value?.querySelector('[data-date]:focus')) void nextTick(focusCursor)
+})
+
 function shift(delta: number): void {
   const next = shiftCivilMonth(year.value, month.value, delta)
   if (!next) return
@@ -112,7 +117,6 @@ function move(delta: number): void {
     month.value = parsed.month
     emit('navigate', { year: parsed.year, month: parsed.month })
   }
-  void nextTick(focusCursor)
 }
 
 function choose(iso: string | null, disabled: boolean): void {

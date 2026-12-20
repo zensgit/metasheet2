@@ -1355,6 +1355,38 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       expect(patch.mock.calls).toEqual([['r0', 'due', '2027-01-10', 1]])
     })
 
+    it('keeps focus inside the grid calendar when arrowing across a year boundary', async () => {
+      const patch = vi.fn()
+      const rows = [{ id: 'r0', version: 1, data: { score: 10, due: '2026-01-01' } }]
+      const root = mountGrid(rows, patch, { visibleFields: DATE_FIELDS })
+      await flushUi()
+      const input = await openDateEditor(root)
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))
+      await flushUi()
+      const calendar = root.querySelector<HTMLElement>('[data-ms-calendar]')!
+      const current = calendar.querySelector<HTMLButtonElement>('[data-date="2026-01-01"]')!
+      expect(document.activeElement).toBe(current)
+      const transfers: boolean[] = []
+      calendar.addEventListener('focusin', event => {
+        transfers.push(event.relatedTarget === current)
+      })
+      current.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(transfers).toEqual([true])
+      expect(document.activeElement).toBe(calendar.querySelector('[data-date="2025-12-31"]'))
+      expect(input.value).toBe('2026-01-01')
+      expect(patch).not.toHaveBeenCalled()
+
+      calendar.querySelector<HTMLButtonElement>('[aria-label="Previous month"]')!.click()
+      await flushUi()
+      const lastDay = calendar.querySelector<HTMLButtonElement>('[data-date="2025-11-30"]')!
+      expect(document.activeElement).toBe(lastDay)
+      expect(patch).not.toHaveBeenCalled()
+      lastDay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(patch.mock.calls).toEqual([['r0', 'due', '2025-11-30', 1]])
+    })
+
     it('keeps the zoned grid clock through panel cancellation and writes once on confirmation', async () => {
       const patch = vi.fn()
       const field: MetaField = { id: 'start', name: 'Start', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }
