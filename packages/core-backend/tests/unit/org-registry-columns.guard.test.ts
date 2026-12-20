@@ -11,7 +11,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MO_A2A_ORGANIZATION_ID_COLUMNS, MO_A2A_ORGANIZATION_ID_TABLES } from '../../src/db/migrations/_org-registry-columns'
+import { MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL, MO_A2A_ORGANIZATION_ID_COLUMNS, MO_A2A_ORGANIZATION_ID_TABLES } from '../../src/db/migrations/_org-registry-columns'
 import { identifierArrayLiteral, MO_A2A_COLUMN_SHAPE, MO_A2A_TABLE_SHAPE } from '../../src/db/migrations/zzzz20261217100000_org_registry'
 import { AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS } from '../../src/rbac/authorization-input-writers'
 import { CASCADE_PARENT_TABLES, INPUT_TABLES } from '../helpers/authorization-input-scan'
@@ -31,13 +31,33 @@ describe('MO-A2a organization-id columns', () => {
     for (const column of MO_A2A_ORGANIZATION_ID_COLUMNS) expect(column).toMatch(/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/)
   })
 
-  it('cover every organization column of the manifest that existed when the backfill ran', () => {
-    const later = readdirSync(MIGRATIONS).filter(file => /^zzzz\d{14}_.*\.ts$/.test(file) && file > SLICE)
-      .map(file => readFileSync(path.join(MIGRATIONS, file), 'utf8'))
+  it('cover every organization column of the manifest, unless a later migration creates that very column', () => {
+    // Naming the table in a later migration is not an exemption (final review: tasks.org_id and two DingTalk Yida
+    // tenant_id columns have later migrations naming their tables, for a key and a new table, while the columns
+    // themselves are older than this slice). Only a column declared as created after the backfill is, with the
+    // migration that creates it; the real-schema check in tests/integration/org-registry.db.test.ts confirms it.
     const listed = new Set(MO_A2A_ORGANIZATION_ID_COLUMNS)
-    const missing = manifestColumns().filter(column => !listed.has(column))
-      .filter(column => !later.some(source => new RegExp(`\\b${column.split('.')[0]}\\b`).test(source)))
-    expect(missing, 'an organization column whose table no later migration names belongs in _org-registry-columns.ts').toEqual([])
+    const later = MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL
+    const missing = manifestColumns().filter(column => !listed.has(column) && !(column in later))
+    expect(missing, 'an organization column of the manifest belongs in _org-registry-columns.ts').toEqual([])
+    const migrations = new Set(readdirSync(MIGRATIONS))
+    for (const [column, file] of Object.entries(later)) {
+      const [table, name] = column.split('.')
+      expect(listed.has(column), `${column} is listed and declared as created later`).toBe(false)
+      expect(manifestColumns(), column).toContain(column)
+      expect(migrations.has(file) && file > SLICE, `${column}: ${file} is a migration after this slice`).toBe(true)
+      const source = readFileSync(path.join(MIGRATIONS, file), 'utf8')
+      expect(source, `${file} names ${table}`).toMatch(new RegExp(`\\b${table}\\b`))
+      expect(source, `${file} names ${name}`).toMatch(new RegExp(`\\b${name}\\b`))
+    }
+  })
+
+  it('takes no exemption from a later migration that merely names a listed column\'s table', () => {
+    // The three listed columns the old rule would have let go missing: each is older than this slice.
+    for (const column of ['tasks.org_id', 'integration_yida_delivery_ledger.tenant_id', 'integration_yida_setting_operations.tenant_id']) {
+      expect(MO_A2A_ORGANIZATION_ID_COLUMNS, column).toContain(column)
+      expect(column in MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL, column).toBe(false)
+    }
   })
 
   it('derive their tables', () => {

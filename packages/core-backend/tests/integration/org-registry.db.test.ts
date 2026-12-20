@@ -28,7 +28,8 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261217100000_org_registry'
-import { MO_A2A_ORGANIZATION_ID_COLUMNS as ORGANIZATION_ID_COLUMNS } from '../../src/db/migrations/_org-registry-columns'
+import { MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL, MO_A2A_ORGANIZATION_ID_COLUMNS as ORGANIZATION_ID_COLUMNS } from '../../src/db/migrations/_org-registry-columns'
+import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { readOrganizationReadiness, readReadinessSnapshot } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
@@ -1061,6 +1062,51 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
       }
       expect(await rules(pool)).toMatchObject({ registry: 'closed', isolation: 'enforcing', multi_org_data: 'latched' })
       expect(await blockers(pool, table)).toEqual({ checked: true, unattributed: '0', unresolved: '0', drift: '0' })
+    })
+  })
+
+  describe('the frozen column list against the schema the backfill runs on', () => {
+    // A database migrated with every migration before this slice is the schema the backfill reads. Each organization
+    // column of the manifest that exists there must be in the frozen list (final review: the old guard let a column go
+    // missing whenever a later migration merely named its table); a column declared as created after the backfill must
+    // not exist there.
+    const beforeName = `ms2_regcols_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+    let before: Pool
+
+    beforeAll(async () => {
+      assertSafeScratchDatabaseName(beforeName)
+      await admin.query(`CREATE DATABASE ${beforeName}`)
+      const parsed = new URL(baseUrl!)
+      parsed.pathname = `/${beforeName}`
+      const env = { ...process.env, DATABASE_URL: parsed.toString() }
+      delete env.MIGRATION_EXCLUDE
+      const run = spawnSync(path.join(backendDir, 'node_modules/.bin/tsx'), [path.join(backendDir, 'tests/helpers/migrate-before.ts'), 'zzzz20261217100000_org_registry'],
+        { cwd: backendDir, env, encoding: 'utf8', timeout: 240_000 })
+      if (run.status !== 0 || !/MIGRATED_BEFORE zzzz20261217100000_org_registry AT /.test(run.stdout)) {
+        throw new Error(`migrating up to the slice failed: ${run.stderr.slice(-2000)}`)
+      }
+      before = new Pool({ connectionString: parsed.toString(), max: 2 })
+    }, 300_000)
+
+    afterAll(async () => {
+      await before?.end()
+      console.info(formatScratchDropOutcome('org-registry-columns', await dropScratchDatabase(admin, beforeName)))
+    }, 60_000)
+
+    it('lists every organization column of the manifest that exists when the backfill runs', async () => {
+      expect((await before.query(`SELECT to_regclass('public.orgs') AS registry`)).rows[0].registry).toBeNull()
+      const existing = new Set((await before.query(`SELECT table_name || '.' || column_name AS name FROM information_schema.columns
+        WHERE table_schema = 'public'`)).rows.map(row => String(row.name)))
+      const manifest = Object.entries(REFERENCE_COLUMNS).filter(([, entry]) => entry.target === 'organization').map(([key]) => key)
+      const present = manifest.filter(column => existing.has(column))
+      const listed = new Set(ORGANIZATION_ID_COLUMNS)
+      expect(present.filter(column => !listed.has(column)), 'organization columns the backfill would not read').toEqual([])
+      expect(Object.keys(MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL).filter(column => existing.has(column)), 'declared as created later, yet present').toEqual([])
+      // The three columns the old guard could have let go missing are among them.
+      for (const column of ['tasks.org_id', 'integration_yida_delivery_ledger.tenant_id', 'integration_yida_setting_operations.tenant_id']) {
+        expect(present, column).toContain(column)
+      }
+      expect(present.length).toBeGreaterThan(150)
     })
   })
 

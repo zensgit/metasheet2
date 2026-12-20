@@ -4,9 +4,12 @@
  *
  * The registry backfill of zzzz20261217100000_org_registry reads every one of them that exists (ADR v5 B.1: an id that
  * only a business table carries is registered too), and the isolation switch guard reads scoped tables among these
- * tables only. Frozen with the migration: a column the manifest gains later belongs to a table a later migration
- * creates or alters, which the backfill could not have read; tests/unit/org-registry-columns.guard.test.ts holds
- * both directions. Not a migration (the provider skips files starting with an underscore).
+ * tables only. Frozen with the migration. Every organization column of the manifest is listed, unless a migration
+ * after this slice creates that very column (MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL below): naming its table in a later
+ * migration is not enough (an index, a key or another column of a table that already had its organization column).
+ * tests/unit/org-registry-columns.guard.test.ts holds both directions by the manifest;
+ * tests/integration/org-registry.db.test.ts holds them by the schema the backfill runs against (every migration before
+ * this slice). Not a migration (the provider skips files starting with an underscore).
  */
 export const MO_A2A_ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
   'admin_grant_target_ceremony_challenges.org_id', 'admin_login_grant_command_receipts.org_id',
@@ -103,3 +106,11 @@ export const MO_A2A_ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
 /** The tables of those columns, each once, sorted. */
 export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
   [...new Set(MO_A2A_ORGANIZATION_ID_COLUMNS.map(column => column.split('.')[0]))].sort())
+
+/**
+ * Organization columns of the manifest that a migration after this slice creates — the backfill cannot read them, so
+ * they are not listed above — each with the migration that creates it. Empty: every organization column of the manifest
+ * existed before this slice or is listed anyway. The real-schema check refuses an entry whose column already exists
+ * when the backfill runs.
+ */
+export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({})
