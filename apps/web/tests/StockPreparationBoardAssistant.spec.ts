@@ -485,11 +485,13 @@ describe('optional model advice', () => {
     ask('生成管理摘要')
     await vi.waitFor(() => expect(root.textContent).toContain('正在生成辅助建议'))
     ask(BOARD_QUESTIONS.find(q => q.id === 'active_rows')!.zh)
-    await vi.waitFor(() => expect(root.querySelector('[role=status]')?.textContent).toContain('17'))
+    // The status also contains a read timestamp, which can include "17" before the answer arrives.
+    const answer = () => root.querySelector('[role=status] > p')?.textContent
+    await vi.waitFor(() => expect(answer()).toContain('17'))
     deny(Object.assign(new Error('Access denied'), { status: 403 }))
     await Promise.resolve()
     await nextTick()
-    expect(root.querySelector('[role=status]')?.textContent).toContain('17')
+    expect(answer()).toContain('17')
   })
 
   it.each([true, false])('keeps analysis of the same report when advice arrives (analysis first %s)', async first => {
