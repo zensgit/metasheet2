@@ -98,7 +98,7 @@ jobs:
       - name: Verify single-attempt results and prepare safe diagnostics
         if: always()
         env:
-          EXPECTED: '48'
+          EXPECTED: '54'
         run: node apps/web/fullstack-verification/report.mjs
       # summary.json includes only service log counts and filtered failure traces.
       # Raw traces, logs and storage state can contain login requests or session data.

@@ -69,29 +69,32 @@
         >{{ codeMessage(fieldErrors.description, t) }}</p>
       </div>
 
-      <div v-for="pair in DATE_PAIRS" :key="pair.date" class="tasks-detail-editor__field">
+      <div v-for="pair in DATE_PAIRS" :key="pair.date" class="tasks-detail-editor__field" @focusin="calendarNow = Date.now()">
         <label :for="`tasks-detail-editor-${pair.testid}-date`">{{ t[pair.dateLabel] }}</label>
-        <input
+        <MsDatePicker
+          :key="`${pair.date}-${pickerEpoch}`"
           :id="`tasks-detail-editor-${pair.testid}-date`"
-          type="date"
           :data-testid="`tasks-detail-editor-${pair.testid}-date`"
-          :value="draft[pair.date] ?? ''"
+          :model-value="draft[pair.date] ?? ''"
           :disabled="pending"
+          quick
+          :today="taskToday"
           :aria-invalid="fieldErrors[pair.date] ? 'true' : undefined"
           :aria-describedby="fieldErrors[pair.date] ? `tasks-detail-editor-${pair.testid}-date-error` : undefined"
-          @change="onDate(pair.date, $event)"
+          @update:model-value="onDateValue(pair.date, $event)"
+          @invalid="onEntryInvalid(pair.date, $event)"
         />
         <label :for="`tasks-detail-editor-${pair.testid}-time`">{{ t[pair.timeLabel] }}</label>
-        <input
+        <MsTimePicker
+          :key="`${pair.time}-${pickerEpoch}-${timeNonce[pair.time]}`"
           :id="`tasks-detail-editor-${pair.testid}-time`"
-          type="time"
-          step="60"
           :data-testid="`tasks-detail-editor-${pair.testid}-time`"
-          :value="draft[pair.time] ?? ''"
+          :model-value="draft[pair.time] ?? ''"
           :disabled="pending"
           :aria-invalid="fieldErrors[pair.time] ? 'true' : undefined"
           :aria-describedby="fieldErrors[pair.time] ? `tasks-detail-editor-${pair.testid}-time-error` : undefined"
-          @change="onTime(pair.time, $event)"
+          @update:model-value="onTimeValue(pair.time, $event)"
+          @invalid="onEntryInvalid(pair.time, $event)"
         />
         <p
           v-if="fieldErrors[pair.date]"
@@ -169,16 +172,18 @@
           {{ t.editorReminderAt }}
         </label>
         <template v-if="draft.remindAt !== null">
-          <label for="tasks-detail-editor-remind-at-input">{{ t.editorReminderTimeLabel }}</label>
-          <input
-            id="tasks-detail-editor-remind-at-input"
-            type="datetime-local"
-            data-testid="tasks-detail-editor-remind-at-input"
-            :value="reminderInputValue"
+          <label for="tasks-detail-editor-remind-at-input">
+            {{ t.editorReminderTimeLabel }}
+            <span v-if="browserZone && draft.timeZone && draft.timeZone !== browserZone">({{ browserZone }})</span>
+          </label>
+          <TaskReminderInput
+            :key="`${pickerEpoch}-${reminderEpoch}`"
+            :remind-at="draft.remindAt"
             :disabled="pending"
-            :aria-invalid="fieldErrors.remindAt ? 'true' : undefined"
-            :aria-describedby="fieldErrors.remindAt ? 'tasks-detail-editor-remind-at-error' : undefined"
-            @change="onReminderInput"
+            :aria-invalid="Boolean(fieldErrors.remindAt)"
+            :described-by="fieldErrors.remindAt ? 'tasks-detail-editor-remind-at-error' : undefined"
+            @update:remind-at="onReminderAt"
+            @invalid="onEntryInvalid('remindAt', $event)"
           />
         </template>
         <p v-if="showDefaultReminderHint" id="tasks-detail-editor-remind-hint" class="tasks-detail-editor__note" data-testid="tasks-detail-editor-remind-hint" role="status">
@@ -217,9 +222,9 @@
       </fieldset>
 
       <div class="tasks-detail-editor__actions">
-        <button type="submit" data-testid="tasks-detail-editor-submit" :disabled="pending || patch === null">{{ t.save }}</button>
+        <button type="submit" data-testid="tasks-detail-editor-submit" :disabled="pending || patch === null || entryInvalid">{{ t.save }}</button>
         <button
-          v-if="patch !== null || phase === 'conflict'"
+          v-if="patch !== null || phase === 'conflict' || entryInvalid"
           type="button"
           data-testid="tasks-detail-editor-discard"
           :disabled="pending"
@@ -265,27 +270,37 @@ function zoneOptionsFor(browserZone: string): TimezoneOption[] {
  * parent to reset the draft to the task's current values. Nothing here sends a request.
  *
  * Control rules:
- *   - the controls hold the draft's canonical form (`[fe-17]`): times `'HH:MM'` — a time control
- *     that reports seconds is cut to minutes — and `''` from a cleared date / time control is
- *     `null`;
- *   - clearing a date clears its time too (the server rejects a time without its date);
+ *   - start and due use the shared date picker (quick dates on) and time picker. Their inputs keep
+ *     the original ids. A committed time is `'HH:MM'` or `null`; `''` from a cleared control is
+ *     `null`. Saved reminder seconds stay on the instant until the clock itself changes;
+ *   - clearing a date clears its time in the same draft update (the server rejects a time without
+ *     its date). A second update in the same turn merges onto that draft, not the stale prop;
  *   - the first date on a task without a zone takes the browser's zone ([own-07] below);
- *   - touching the reminder (either choice, or the time) marks it touched; only a touched reminder
- *     enters the request. The server decides whether an untouched reminder follows a changed deadline;
+ *   - an invalid or unfinished date/time draft stays in the picker, disables submit, and does not
+ *     emit the previous value. Discard remounts the pickers. Pending only disables them;
+ *   - touching the reminder (either choice, or the date/time) marks it touched; only a touched
+ *     reminder enters the request. The server decides whether an untouched reminder follows a
+ *     changed deadline. `null` is no reminder, `''` is an incomplete custom time, and an ISO
+ *     string is a committed local instant;
  *   - after that deadline change, "keep original reminder" marks the saved reminder touched and
  *     puts the server instant back, including null and any seconds. A later manual edit still wins.
  *     Putting the deadline back leaves an unchanged reminder out of the patch;
  *   - if a reload replaces the reminder the viewer chose to keep, the editor shows the
  *     new value and asks the viewer to choose again;
- *   - the reminder time is entered in the browser's local time and kept as `Date#toISOString()`;
+ *   - the reminder is entered in the browser's local time and kept as `Date#toISOString()`;
  *     choosing "at a set time" without a time leaves `''`, which the pre-check reports;
- *   - the submit button is disabled while an action is pending or nothing differs;
+ *   - the submit button is disabled while an action is pending, nothing differs, or a picker draft
+ *     is invalid. The form submit handler refuses those same cases;
  *   - when an inline error appears, focus moves to the control it belongs to;
  *   - "discard my changes" takes its own button away (the draft is clean after it), so focus
  *     moves to the editor's heading (`[fe-50]`).
  */
 import { computed, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { calendarDay } from '../../tasks/useOverdueTaskRows'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
+import MsTimePicker from '../../shared/date/MsTimePicker.vue'
+import TaskReminderInput from './TaskReminderInput.vue'
 import { TASKS_EN, TASKS_FMT_EN, TASKS_FMT_ZH, TASKS_ZH, codeMessage, type TasksText } from '../../tasks/labels'
 import type { TaskDetail, TaskPatch } from '../../tasks/tasksApi'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
@@ -321,9 +336,20 @@ const t = computed<TasksText>(() => (isZh.value ? TASKS_ZH : TASKS_EN))
 const fmt = computed(() => (isZh.value ? TASKS_FMT_ZH : TASKS_FMT_EN))
 
 const root = ref<HTMLElement | null>(null)
+const pickerEpoch = ref(0)
+const calendarNow = ref(Date.now())
+const taskToday = computed(() => calendarDay(calendarNow.value, props.draft.timeZone) ?? undefined)
+const reminderEpoch = ref(0)
+const timeNonce = ref<Record<'dueTime' | 'startTime', number>>({ dueTime: 0, startTime: 0 })
 
 type DateField = 'dueDate' | 'startDate'
 type TimeField = 'dueTime' | 'startTime'
+type EntryField = DateField | TimeField | 'remindAt'
+
+const invalidFields = ref<Partial<Record<EntryField, boolean>>>({})
+const entryInvalid = computed(() => Object.values(invalidFields.value).some(Boolean))
+
+defineExpose({ entryInvalid })
 
 const DATE_PAIRS: ReadonlyArray<{
   date: DateField
@@ -397,8 +423,30 @@ function describedBy(...ids: Array<string | null>): string | undefined {
   return present.length > 0 ? present.join(' ') : undefined
 }
 
+let pendingDraft: TaskDraft | null = null
+let pendingReset = false
+
+/** One turn can emit date and time together. Later emits in that turn spread the merged draft. */
 function update(changes: Partial<TaskDraft>): void {
-  emit('update:draft', { ...props.draft, ...changes })
+  const next = { ...(pendingDraft ?? props.draft), ...changes }
+  pendingDraft = next
+  emit('update:draft', next)
+  if (!pendingReset) {
+    pendingReset = true
+    queueMicrotask(() => {
+      pendingDraft = null
+      pendingReset = false
+    })
+  }
+}
+
+function currentDraft(): TaskDraft {
+  return pendingDraft ?? props.draft
+}
+
+function onEntryInvalid(field: EntryField, invalid: boolean): void {
+  if (Boolean(invalidFields.value[field]) === invalid) return
+  invalidFields.value = { ...invalidFields.value, [field]: invalid }
 }
 
 function onText(field: 'title' | 'description', event: Event): void {
@@ -415,17 +463,23 @@ function clockMinutes(value: string): string | null {
 
 // ASSUMPTION(task-m4-fe): [own-07] (PR-3a) — a date needs a zone, so the first date on a task
 // without one takes the browser's zone; clearing a date sends its time as null too.
-function onDate(field: DateField, event: Event): void {
-  const value = (event.target as HTMLInputElement).value
+function onDateValue(field: DateField, value: string): void {
   const date = value === '' ? null : value
+  const timeField: TimeField = field === 'dueDate' ? 'dueTime' : 'startTime'
   const changes: Partial<TaskDraft> = { [field]: date }
-  if (date === null) changes[field === 'dueDate' ? 'dueTime' : 'startTime'] = null
-  if (date !== null && props.draft.timeZone.trim() === '' && browserZone !== '') changes.timeZone = browserZone
+  if (date === null) {
+    changes[timeField] = null
+    timeNonce.value = { ...timeNonce.value, [timeField]: timeNonce.value[timeField] + 1 }
+    // The remounted time field starts valid and does not emit invalid(false).
+    onEntryInvalid(timeField, false)
+  } else if (currentDraft().timeZone.trim() === '' && browserZone !== '') {
+    changes.timeZone = browserZone
+  }
   update(changes)
 }
 
-function onTime(field: TimeField, event: Event): void {
-  update({ [field]: clockMinutes((event.target as HTMLInputElement).value) })
+function onTimeValue(field: TimeField, value: string): void {
+  update({ [field]: value === '' ? null : clockMinutes(value) })
 }
 
 function onTimeZoneInput(event: Event): void {
@@ -436,55 +490,39 @@ function onUseBrowserZone(): void {
   if (browserZone !== '') update({ timeZone: browserZone })
 }
 
-const pad = (value: number, width = 2): string => String(value).padStart(width, '0')
-
-/** An ISO instant as a `datetime-local` value in the browser's local time; `''` for a value that
- *  is not an instant. */
-function localInputValue(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-const LOCAL_INPUT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/
-
-/** A `datetime-local` value (the browser's local time) as `Date#toISOString()`; `''` when the
- *  control holds no complete value. */
-function isoFromLocalInput(value: string): string {
-  const match = LOCAL_INPUT_RE.exec(value)
-  if (!match) return ''
-  const date = new Date(0)
-  date.setFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
-  date.setHours(Number(match[4]), Number(match[5]), Number(match[6] ?? '0'), 0)
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString()
-}
-
-const reminderInputValue = computed(() => (props.draft.remindAt ? localInputValue(props.draft.remindAt) : ''))
-
 function onKeepOriginalReminder(): void {
+  // Drop the incomplete reminder and remount only that control. A fresh valid picker
+  // does not emit invalid(false), and the date fields keep their own drafts.
+  onEntryInvalid('remindAt', false)
+  reminderEpoch.value += 1
   update({ remindAt: originalRemindAt.value, remindTouched: true })
 }
 
 function onReminderMode(mode: 'none' | 'at'): void {
   if (mode === 'none') {
+    onEntryInvalid('remindAt', false)
     update({ remindAt: null, remindTouched: true })
     return
   }
-  if (props.draft.remindAt === null) update({ remindAt: '', remindTouched: true })
+  if (currentDraft().remindAt === null) update({ remindAt: '', remindTouched: true })
 }
 
-function onReminderInput(event: Event): void {
-  update({ remindAt: isoFromLocalInput((event.target as HTMLInputElement).value), remindTouched: true })
+function onReminderAt(value: string): void {
+  if (value === currentDraft().remindAt) return
+  update({ remindAt: value, remindTouched: true })
 }
 
 function onDiscard(): void {
+  invalidFields.value = {}
+  pickerEpoch.value += 1
   emit('discard')
   void focusAfterSwap(() => root.value, 'tasks-detail-editor-heading')
 }
 
 // The parent's handler is where one-action-at-a-time is enforced (and the submit button is
-// disabled while an action is pending); this only keeps an unchanged draft from emitting.
+// disabled while an action is pending). An invalid picker draft must not submit the last good value.
 function onSubmit(): void {
+  if (props.pending || entryInvalid.value) return
   const changes = patch.value
   if (changes === null) return
   emit('submit', changes)
@@ -560,7 +598,8 @@ watch(
     min-width: 0;
   }
 
-  .tasks-detail-editor__field input {
+  .tasks-detail-editor__field input,
+  .tasks-detail-editor__field :deep(input) {
     max-width: 100%;
     min-width: 0;
   }
