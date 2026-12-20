@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref } from 'vue'
 import MsCalendarPanel from '../src/shared/date/MsCalendarPanel.vue'
 import MsDatePicker from '../src/shared/date/MsDatePicker.vue'
@@ -94,6 +94,8 @@ async function inputOnly(input: HTMLInputElement, value: string): Promise<void> 
 }
 
 function pressEnter(input: HTMLInputElement): KeyboardEvent {
+  // Vue ignores a captured keydown stamped in the same millisecond as listener setup.
+  vi.setSystemTime(Date.now() + 1)
   const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
   input.dispatchEvent(event)
   return event
@@ -595,6 +597,9 @@ describe('date picker', () => {
 })
 
 describe('date words', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }) })
+  afterEach(() => { vi.useRealTimers() })
+
   it('blocks submission when only the input event reports ongoing composition', async () => {
     await using({ modelValue: '2026-04-01', dateWords: true }, async (mounted) => {
       const input = mounted.input()
