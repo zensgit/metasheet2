@@ -135,27 +135,36 @@
             <input type="checkbox" :disabled="isFieldReadOnly(field.id)" :checked="!!formData[field.id]" @change="formData[field.id] = ($event.target as HTMLInputElement).checked" />
             {{ formData[field.id] ? lc('cell.yes') : lc('cell.no') }}
           </label>
-          <input
+          <div
             v-else-if="field.type === 'date'"
-            :id="`field_${field.id}`"
-            class="meta-form-view__input"
-            :class="{ 'meta-form-view__input--error': !!fieldErrors?.[field.id] || !!validationErrors[field.id] }"
-            type="date"
-            :disabled="isFieldReadOnly(field.id)"
-            :aria-required="fieldIsRequired(field) ? 'true' : undefined"
-            :aria-invalid="(!!fieldErrors?.[field.id] || !!validationErrors[field.id]) ? 'true' : undefined"
-            :aria-describedby="(fieldErrors?.[field.id] || validationErrors[field.id]) ? `error_${field.id}` : undefined"
-            :value="formatDateOnlyValue(formData[field.id]) ?? ''"
-            @input="formData[field.id] = ($event.target as HTMLInputElement).value"
-          />
+            class="meta-form-view__date"
+          >
+            <MsDatePicker
+              commit-on-change
+              :id="`field_${field.id}`"
+              :key="`${record?.id ?? ''}:${field.id}:${formControlEpoch}`"
+              class="meta-form-view__input"
+              :class="{ 'meta-form-view__input--error': !!fieldErrors?.[field.id] || !!validationErrors[field.id] }"
+              :model-value="dateControlText(formData[field.id])"
+              :disabled="isFieldReadOnly(field.id)"
+              :today="businessTodayKey()"
+              :aria-required="fieldIsRequired(field) ? 'true' : undefined"
+              :aria-invalid="(!!fieldErrors?.[field.id] || !!validationErrors[field.id]) ? 'true' : undefined"
+              :aria-describedby="(fieldErrors?.[field.id] || validationErrors[field.id]) ? `error_${field.id}` : undefined"
+              @update:model-value="formData[field.id] = $event"
+              @invalid="setDateDraftInvalid(field.id, $event)"
+              @vue:unmounted="setDateDraftInvalid(field.id, false)"
+            />
+          </div>
           <!-- dateTime: business-timezone wall clock, YYYY-MM-DD HH:mm 24h (客户反馈 2026-09-24 #4c) -->
           <template v-else-if="field.type === 'dateTime'">
             <!-- B2: a draft the parser rejects stays visible, is flagged as a validation error and BLOCKS submit
-                 (a non-empty unparseable value never submits as empty or as the stale value). S3: the calendar
-                 button opens the Element Plus date-time panel; both write the same UTC instant. -->
+                 (a non-empty unparseable value never submits as empty or as the stale value). The calendar
+                 button opens the shared date-time panel and writes the same UTC instant only on confirm. -->
             <div class="meta-form-view__datetime">
               <MetaDateTimeInput
                 :id="`field_${field.id}`"
+                :key="`${record?.id ?? ''}:${field.id}:${formControlEpoch}`"
                 class="meta-form-view__input"
                 :class="{ 'meta-form-view__input--error': !!fieldErrors?.[field.id] || !!validationErrors[field.id] }"
                 :disabled="isFieldReadOnly(field.id)"
@@ -167,8 +176,10 @@
                 @update:model-value="formData[field.id] = $event"
                 @update:invalid="setDateTimeDraftInvalid(field.id, $event)"
                 @update:unparseable="setDateTimeDraftUnparseable(field.id, $event)"
+                @vue:unmounted="setDateTimeDraftUnparseable(field.id, false)"
               />
               <MetaDateTimePicker
+                :key="`${record?.id ?? ''}:${field.id}:${formControlEpoch}`"
                 :model-value="formData[field.id]"
                 :timezone="resolveDateTimeTimezone(field.property)"
                 :disabled="isFieldReadOnly(field.id)"
@@ -423,9 +434,10 @@ import {
   locationAddressValue,
   locationValueFromAddress,
 } from '../utils/field-display'
-import { dateTimeValueToUtcMs, dateTimeZoneHint, resolveDateTimeTimezone } from '../utils/business-timezone'
+import { businessTodayKey, dateTimeValueToUtcMs, dateTimeZoneHint, resolveDateTimeTimezone } from '../utils/business-timezone'
 import MetaDateTimeInput from './cells/MetaDateTimeInput.vue'
 import MetaDateTimePicker from './cells/MetaDateTimePicker.vue'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import { isSystemField } from '../utils/system-fields'
 import { isFieldAlwaysReadOnly } from '../utils/field-permissions'
 import { isFieldConditionallyRequired, isFieldVisible } from '../utils/field-visibility'
@@ -539,11 +551,13 @@ const isLastPage = computed(() => currentPageIndex.value >= formPages.value.leng
 const pageIndicatorLabel = computed(() => formPageIndicator(currentPageIndex.value + 1, formPages.value.length, isZh.value))
 
 function goToNextPage() {
-  if (!isLastPage.value) currentPageIndex.value += 1
+  if (dateDraftBlocksPageTurn() || isLastPage.value) return
+  currentPageIndex.value += 1
 }
 
 function goToPreviousPage() {
-  if (!isFirstPage.value) currentPageIndex.value -= 1
+  if (dateDraftBlocksPageTurn() || isFirstPage.value) return
+  currentPageIndex.value -= 1
 }
 
 // B4: `isFieldAlwaysReadOnly(field)` is ADDITIVE to `fieldPermissions?.[fieldId]?.readOnly` (the
@@ -585,6 +599,20 @@ function onNumberInput(fieldId: string, event: Event) {
   formData[fieldId] = input.value === '' ? null : Number(input.value)
 }
 
+function dateControlText(value: unknown): string {
+  if (value === null || value === undefined || value === '') return ''
+  return formatDateOnlyValue(value) ?? ''
+}
+
+function clearDateDraftState() {
+  dateDraftInvalid.value = {}
+  dateTimeDraftUnparseable.value = {}
+}
+
+function dateInvalidMessage(): string {
+  return isZh.value ? '日期无效。' : 'Date is not valid.'
+}
+
 function multiSelectValue(fieldId: string): string[] {
   const value = formData[fieldId]
   return Array.isArray(value) ? value.map(String) : []
@@ -624,7 +652,24 @@ function syncFromRecord(record: MetaRecord | null | undefined) {
       formData[fieldId] = new Date(ms).toISOString()
       continue
     }
+    if (field?.type === 'date' && value !== null && value !== '' && formatDateOnlyValue(value) === null) continue
     formData[fieldId] = value
+  }
+}
+
+const formControlEpoch = ref(0)
+const dateDraftInvalid = ref<Record<string, boolean>>({})
+const dateTimeDraftUnparseable = ref<Record<string, boolean>>({})
+function setDateDraftInvalid(fieldId: string, invalid: boolean) {
+  if (!!dateDraftInvalid.value[fieldId] === invalid) return
+  const next = { ...dateDraftInvalid.value }
+  if (invalid) next[fieldId] = true
+  else delete next[fieldId]
+  dateDraftInvalid.value = next
+  if (!invalid && validationErrors.value[fieldId] === dateInvalidMessage()) {
+    const errs = { ...validationErrors.value }
+    delete errs[fieldId]
+    validationErrors.value = errs
   }
 }
 
@@ -641,6 +686,7 @@ watch(
     if (record?.id !== previousRecord?.id) {
       localAttachmentSummaries.value = {}
       attachmentActivity.value = {}
+      clearDateDraftState()
     }
   },
   { immediate: true },
@@ -677,6 +723,9 @@ function validate(): boolean {
     if (f.type === 'dateTime' && dateTimeDraftUnparseable.value[f.id]) {
       errs[f.id] = lc('cell.dateTimeInvalid')
     }
+    if (f.type === 'date' && dateDraftInvalid.value[f.id]) {
+      errs[f.id] = dateInvalidMessage()
+    }
   }
   validationErrors.value = errs
   return Object.keys(errs).length === 0
@@ -686,7 +735,6 @@ function validate(): boolean {
 // blocks submit on; `invalid` (a commit was attempted on the garbage) shows the inline error at once through
 // `validationErrors` (same slot as the required-field error). Both are cleared by MetaDateTimeInput the
 // moment the text parses / empties / the value changes from outside.
-const dateTimeDraftUnparseable = ref<Record<string, boolean>>({})
 function clearDateTimeError(fieldId: string) {
   const message = lc('cell.dateTimeInvalid')
   if (validationErrors.value[fieldId] !== message) return
@@ -710,6 +758,12 @@ function setDateTimeDraftInvalid(fieldId: string, invalid: boolean) {
   validationErrors.value = { ...validationErrors.value, [fieldId]: lc('cell.dateTimeInvalid') }
 }
 
+function dateDraftBlocksPageTurn(): boolean {
+  return currentPageFields.value.some(field =>
+    dateDraftInvalid.value[field.id] || dateTimeDraftUnparseable.value[field.id],
+  )
+}
+
 // A4: index of the first page that contains a field with a validation error,
 // or -1 when none. Used to jump the user to the page where the error lives so a
 // cross-page required-field block is actually visible.
@@ -725,6 +779,7 @@ function firstInvalidPageIndex(errs: Record<string, string>): number {
 
 function onSubmit() {
   if (!validate()) {
+    if (dateDraftBlocksPageTurn()) return
     // Jump to the first page carrying an error (validationErrors persists across
     // the switch, so the inline error is visible after the jump).
     const target = firstInvalidPageIndex(validationErrors.value)
@@ -738,6 +793,8 @@ function resetForm() {
   if (hasUnsavedChanges.value && !confirm(l('form.discardConfirm'))) return
   syncFromRecord(props.record)
   validationErrors.value = {}
+  clearDateDraftState()
+  formControlEpoch.value += 1
 }
 
 function linkButtonLabel(fieldId: string): string {
@@ -1037,6 +1094,10 @@ function isSameFormValue(left: unknown, right: unknown): boolean {
 .meta-form-view__comment-anchor--active { border-color: var(--ms-color-comment-active-border); background: var(--ms-color-comment-active-bg); color: var(--ms-color-comment-active-text); }
 .meta-form-view__comment-anchor--idle { border-color: #d8e1ee; background: #fff; color: #64748b; }
 .meta-form-view__input { width: 100%; padding: 6px 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 13px; }
+.meta-form-view__date { width: 100%; }
+.meta-form-view__date :deep(.ms-date) { display: flex; width: 100%; }
+.meta-form-view__date :deep(.ms-date__field) { width: 100%; }
+.meta-form-view__date :deep(.ms-date__input) { flex: 1 1 auto; width: auto; min-width: 0; }
 .meta-form-view__tz-hint { display: inline-block; margin-top: 4px; font-size: 12px; color: #909399; }
 /* dateTime composite (客户反馈 2026-09-24 #4c): the strict text box takes the width, the picker button sits beside it. */
 .meta-form-view__datetime { display: flex; align-items: center; gap: 6px; }

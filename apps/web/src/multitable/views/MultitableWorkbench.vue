@@ -313,6 +313,7 @@
       :filter-groups="grid.filterGroups.value"
       :filter-conjunction="grid.filterConjunction.value"
       :sort-filter-dirty="grid.sortFilterDirty.value"
+      @filter-invalid="grid.setFilterInvalid"
       :can-create-record="canCreateRecordByHand" :can-export="caps.canExport.value" :can-undo="grid.canUndo.value" :can-redo="grid.canRedo.value"
       :export-closed-reason="gridExportClosedReason" :export-pending="capabilitiesStale"
       @toggle-field="grid.toggleFieldVisibility" @add-sort="grid.addSortRule" @remove-sort="grid.removeSortRule"
@@ -2784,6 +2785,7 @@ const gridUsesInfiniteScroll = computed(() => grid.groupFields.value.length === 
 const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canLoadMore.value)
 // Rows-per-page select (MetaGridTable footer): store the choice for this user + sheet, then reload page 1 at it.
 function onSetGridPageSize(size: number) {
+  if (grid.filterInvalid?.value) return
   const next = clampGridPageSize(size)
   writeGridPageSize(gridPageSizeUserId.value, workbench.activeSheetId.value, next)
   void grid.setPageSize(next)
@@ -3740,6 +3742,7 @@ async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string 
 }
 
 function onToggleSort(fieldId: string) {
+  if (grid.filterInvalid?.value) return
   const ex = grid.sortRules.value.find((r) => r.fieldId === fieldId)
   if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
   else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
