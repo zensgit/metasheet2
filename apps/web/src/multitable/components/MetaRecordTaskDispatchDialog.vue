@@ -264,6 +264,7 @@
                 :id="controlId('due-date')"
                 :model-value="dueDate"
                 quick
+                date-words
                 class="meta-dispatch__control"
                 data-testid="record-task-dispatch-due-date"
                 :aria-label="l('dispatch.dueDateLabel')"
