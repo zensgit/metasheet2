@@ -9,6 +9,7 @@ on:
       - 'apps/web/src/shared/date/**'
       - 'apps/web/src/views/attendance/AttendanceLocaleDateInput.vue'
       - 'apps/web/src/views/attendance/AttendanceEmployeeLeaveRequestCard.vue'
+      - 'apps/web/src/views/attendance/halfDayLeaveHelper.ts'
       - 'apps/web/src/views/attendance/attendanceWallTime.ts'
       - 'apps/web/src/views/attendance/useAttendanceRequestTimezone.ts'
       - 'apps/web/verification/attendance-makeup-request*'

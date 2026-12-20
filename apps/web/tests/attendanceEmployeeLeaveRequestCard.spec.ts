@@ -17,7 +17,7 @@ describe('dedicated leave card derived duration', () => {
       minutes: string
       reason: string
       attachmentUrl: string
-    }>; canSubmit?: boolean; onInvalid?: (value: boolean) => void; onSubmit?: () => void } = {},
+    }>; todayWorkDate?: string; canSubmit?: boolean; onInvalid?: (value: boolean) => void; onSubmit?: () => void } = {},
   ) {
     const form = reactive({
       leaveTypeId: 'annual', workDate: '2026-04-15',
@@ -27,7 +27,7 @@ describe('dedicated leave card derived duration', () => {
     root = document.createElement('div')
     document.body.appendChild(root)
     app = createApp(AttendanceEmployeeLeaveRequestCard, {
-      tr: (en: string) => en, requestForm: form, todayWorkDate: '2026-04-15',
+      tr: (en: string) => en, requestForm: form, todayWorkDate: options.todayWorkDate ?? '2026-04-15',
       leaveTypes: [{ id: 'annual', name: 'Annual' }, { id: 'sick', name: 'Sick' }],
       canQuickFill: true, submitting: false, canSubmit: options.canSubmit ?? true,
       resolveTimes, onInvalid: options.onInvalid, onSubmit: options.onSubmit,
@@ -326,6 +326,21 @@ describe('dedicated leave card derived duration', () => {
     expect(form.requestedOutAt).toBe('2026-04-15T18:00')
     expect(form.minutes).toBe('450')
     expect(submit.disabled).toBe(false)
+  })
+
+  it('offers no local-day shortcuts until the attendance day resolves', async () => {
+    const form = mountCard(undefined, { todayWorkDate: '' })
+    for (const field of ['start', 'end'] as const) {
+      const input = fieldInput(field)
+      input.click()
+      await nextTick()
+      const picker = input.closest('[data-ms-date]')!
+      expect(picker.querySelector('[data-ms-calendar]')).not.toBeNull()
+      expect(picker.querySelector('[data-ms-date-quick]')).toBeNull()
+    }
+    setInput(fieldInput('end'), '20260416')
+    await nextTick()
+    expect(form.requestedOutAt).toBe('2026-04-16T18:00')
   })
 
   it('uses the attendance day and keeps an invalid time when only the date is corrected', async () => {

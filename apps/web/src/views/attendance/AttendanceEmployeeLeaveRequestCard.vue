@@ -79,7 +79,7 @@
           :date="startDate"
           :time="startTime"
           require-time
-          quick
+          :quick="Boolean(todayWorkDate)"
           :date-attrs="{
             id: 'attendance-leave-card-start',
             name: 'leaveCardStart',
@@ -103,7 +103,7 @@
           :date="endDate"
           :time="endTime"
           require-time
-          quick
+          :quick="Boolean(todayWorkDate)"
           :date-attrs="{
             id: 'attendance-leave-card-end',
             name: 'leaveCardEnd',
@@ -298,7 +298,8 @@ const durationUnitLabel = computed(() => (
 ))
 
 const rangeMinutes = computed(() => {
-  if (rangeInvalid.value) return null
+  // Unaccepted text only hides the duration. The shared form retains the last accepted range.
+  if (singleDateMissing.value) return null
   if (!props.resolveTimes) return minutesFromDateTimeRange(
     props.requestForm.requestedInAt, props.requestForm.requestedOutAt,
   )

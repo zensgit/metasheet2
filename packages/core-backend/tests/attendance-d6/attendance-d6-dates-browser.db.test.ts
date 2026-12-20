@@ -109,11 +109,18 @@ describe.sequential('D6 attendance work date and leave on isolated PostgreSQL', 
         await page.locator('[data-attendance-hero-timezone]').filter({ hasText: '北京' }).waitFor()
         const tools = await openRequests(page)
         const date = tools.locator('[data-ms-date] input#attendance-request-work-date')
+        const shiftRead = page.waitForResponse(r => {
+          const url = new URL(r.url())
+          return url.pathname === '/api/attendance/timezone-context/me' && url.searchParams.get('workDate') === toDay(-2)
+        })
         await date.fill(toDay(-2).replaceAll('-', ''))
         await shown(date, toDay(-2))
+        const shift = (await (await shiftRead).json()).data?.rule
+        expect(shift?.workStartTime === '09:00:00' && shift?.workEndTime === '18:00:00').toBe(true)
         await tools.locator('#attendance-request-type').selectOption('leave')
         await tools.locator('#attendance-request-leave-type').selectOption(leaveId)
         await tools.locator('[data-request-timezone-label]').filter({ hasText: toDay(-2) }).waitFor()
+        expect(await tools.locator('#attendance-request-leave-type').inputValue() === leaveId).toBe(true)
         await tools.locator('[data-leave-quickfill-kind="full_day"]').click()
         const inlineSubmit = tools.locator('.attendance__request-form').getByRole('button', { name: '提交申请', exact: true })
         expect(await inlineSubmit.isEnabled()).toBe(true)

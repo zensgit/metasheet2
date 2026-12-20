@@ -711,6 +711,7 @@
                 id="attendance-request-work-date"
                 name="requestWorkDate"
                 :today="todayWorkDateKey"
+                :quick="Boolean(todayWorkDateKey)"
                 :key="requestWorkDateFieldKey"
                 v-model="requestForm.workDate"
                 @invalid="onRequestWorkDateInvalid"
@@ -17286,7 +17287,14 @@ const invalidLeaveDates = computed(() => isLeaveRequest.value && (
   || Boolean(requestForm.requestedInAt) !== Boolean(requestForm.requestedOutAt)
 ))
 watch(isLeaveRequest, leave => {
-  if (!leave) closeDedicatedLeaveRequestCard()
+  if (leave) return
+  if (leaveRequestCardOpen.value && leaveRangeInvalid.value) {
+    requestForm.requestedInAt = ''
+    requestForm.requestedOutAt = ''
+    requestForm.minutes = ''
+    requestForm.leaveTypeId = ''
+  }
+  closeDedicatedLeaveRequestCard()
 }, { flush: 'sync' })
 // MP-5: the three makeup-punch request types share the leave attachment field.
 const isMakeupRequest = computed(() =>
