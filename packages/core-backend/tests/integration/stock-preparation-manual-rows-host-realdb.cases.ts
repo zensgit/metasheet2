@@ -537,6 +537,61 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       expect((await row(sourceId))!.version).toBe(1)
     })
 
+    test('manual copy preview scopes values to the same-sheet create form and never creates a record', async () => {
+      actor = WRITER
+      const sourceId = `rec_manual_preview_${TOKEN}`
+      const cells = {
+        projectNo: main.projectNo, idempotencyKey: 'SYN-PREVIEW-PLM-KEY', componentSourceId: 'SYN-PREVIEW-SOURCE',
+        componentName: 'Synthetic preview', componentCode: 'SYN-PREVIEW', componentSpec: 'SYN-SPEC',
+        material: 'SYN-MAT', rawQuantity: 2, totalQuantity: 4, parentComponentCode: 'SYN-PARENT',
+        parentComponentName: 'Synthetic parent', leadTimeDays: 7, notes: 'synthetic progress memo',
+      }
+      await insertRow(main, sourceId, cells, null)
+      const loadPreview = (stack = main) =>
+        http().get(`/api/multitable/sheets/${stack.sheetId}/manual-rows/copy-preview`).query({ recordId: sourceId })
+      const before = await rowCount(main)
+      const expected = Object.fromEntries(
+        (['componentName', 'componentCode', 'componentSpec', 'material', 'rawQuantity', 'totalQuantity'] as const)
+          .map((logical) => [phys(main, logical), cells[logical]]),
+      )
+      const preview = await loadPreview()
+      expect(preview.status, JSON.stringify(preview.body)).toBe(200)
+      expect(preview.headers['cache-control']).toBe('no-store')
+      expect(preview.body.data.data).toEqual(expected)
+      expect((await loadPreview(unlocked)).status).toBe(404)
+
+      const reader = { id: `u_manual_preview_reader_${TOKEN}`, roles: ['member'], perms: ['multitable:read'] }
+      actor = reader
+      try {
+        expect((await loadPreview()).status).toBe(403)
+      } finally {
+        actor = WRITER
+      }
+
+      const readDenied = phys(main, 'componentSpec')
+      const createDenied = phys(main, 'material')
+      const readDenyBefore = (await q('SELECT row_level_read_permissions_enabled FROM meta_sheets WHERE id = $1', [main.sheetId])).rows[0].row_level_read_permissions_enabled
+      await q(`INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only)
+        VALUES ($1, $2, 'user', $3, false, true), ($1, $4, 'user', $3, true, true)`, [main.sheetId, readDenied, WRITER.id, createDenied])
+      try {
+        const masked = await loadPreview()
+        expect(masked.status, JSON.stringify(masked.body)).toBe(200)
+        expect(masked.body.data.data).toEqual(Object.fromEntries(
+          Object.entries(expected).filter(([id]) => id !== readDenied && id !== createDenied),
+        ))
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [main.sheetId])
+        await q("INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1, $2, 'user', $3, 'none')",
+          [main.sheetId, sourceId, WRITER.id])
+        expect((await loadPreview()).status).toBe(403)
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id = $1 AND record_id = $2', [main.sheetId, sourceId])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = $2 WHERE id = $1', [main.sheetId, readDenyBefore])
+        await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND subject_id = $2 AND field_id IN ($3, $4)', [main.sheetId, WRITER.id, readDenied, createDenied])
+      }
+      expect(await rowCount(main)).toBe(before)
+      expect((await row(sourceId))!.version).toBe(1)
+    })
+
     test('MR2-RD-05 修改: only the eight the route accepts; version + 1; the generic /patch still refuses the six on the same row', async () => {
       actor = WRITER
       const created = await create(main, minimal(main))

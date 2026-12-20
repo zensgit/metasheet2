@@ -207,6 +207,7 @@ import {
   loadManualRowsVerdict,
   manualRowCopyParentPair,
   manualRowCopyRule,
+  manualRowsContextBlockOf,
   manualRowEditFieldIdsComparedWithUnreadableCell,
   manualRowParentPairProblemOf,
   mintManualRowCreateExtension,
@@ -8885,6 +8886,37 @@ async function buildManualRowCopyData(
     canWrite: (fieldId) => !isFieldWriteForbidden(copyWritePermissions[fieldId]),
   }))
   return copyData
+}
+
+async function prepareManualRowCopy(
+  req: Request,
+  query: QueryFn,
+  input: {
+    sheetId: string
+    recordId: string
+    sourceData: unknown
+    access: ResolvedRequestAccess
+    capabilities: MultitableCapabilities
+  },
+) {
+  const { sheetId, recordId, access, capabilities } = input
+  const fields = await loadFieldsForSheet(query, sheetId)
+  const sheet = assertManualRowsAllowed(await loadManualRowsVerdict(query, sheetId, fields, 'create', stockPrepProjectSheetsEnabledForManualRows()))
+  const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
+  const sourceLink = sheet.stableParentOptions
+    ? (await query('SELECT parent_id FROM stock_prep_manual_parent_links WHERE sheet_id=$1 AND record_id=$2', [sheetId, recordId])).rows[0] as { parent_id: string } | undefined
+    : undefined
+  const data = await buildManualRowCopyData(req, query, {
+    stableParent: !!sourceLink,
+    sheetId,
+    recordId,
+    sourceData: normalizeJson(input.sourceData),
+    fields,
+    sheet,
+    capabilities,
+    fieldScopeMap,
+  })
+  return { fields, sheet, fieldScopeMap, sourceLink, data }
 }
 
 /**
@@ -22070,6 +22102,43 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
   })
 
+  // Populate the same-sheet create form with the copy-approved fields it displays.
+  router.get('/sheets/:sheetId/manual-rows/copy-preview', async (req: Request, res: Response) => {
+    if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
+    const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
+    const recordId = typeof req.query.recordId === 'string' ? req.query.recordId.trim() : ''
+    if (!sheetId || !recordId) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'sheetId and recordId are required' } })
+    }
+
+    try {
+      const pool = poolManager.get()
+      const query = pool.query.bind(pool)
+      const readable = await requireRecordReadable(req, query, sheetId, recordId)
+      if ('status' in readable) return res.status(readable.status).json(readable.body)
+      const { access, capabilities } = readable
+      if (!capabilities.canCreateRecord) return sendForbidden(res)
+      const lookup = await pool.query<{ data: unknown }>('SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
+      const sourceRow = lookup.rows[0]
+      if (!sourceRow) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${recordId}` } })
+      }
+      const { data, fields, sheet } = await prepareManualRowCopy(req, query, {
+        sheetId, recordId, access, capabilities, sourceData: sourceRow.data,
+      })
+      const dialogFieldIds = manualRowsContextBlockOf({ kind: 'allowed', sheet }, fields)?.dialogFieldIds ?? []
+      return res.set('Cache-Control', 'no-store').json({
+        ok: true,
+        data: { data: filterRecordDataByFieldIds(data, new Set(dialogFieldIds)) },
+      })
+    } catch (err) {
+      const refusal = sendManualRowWriteError(res, err)
+      if (refusal) return refusal
+      console.error('[univer-meta] load manual row copy preview failed:', err)
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load manual row copy preview' } })
+    }
+  })
+
   // 人工补充行 — 复制为新行 (ADR §3.3). Session requests only. The source row must be readable at record level by the
   // actor (the duplicate route's gate); the new row is created on the SAME sheet through the same extension as 新增,
   // from the whitelisted columns the actor can read (and, for every copied column, write) — never 进度与回复, identity /
@@ -22113,21 +22182,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       if (!capabilities.canCreateRecord) return sendForbidden(res)
 
-      const fields = await loadFieldsForSheet(query, sheetId)
-      const sheet = assertManualRowsAllowed(await loadManualRowsVerdict(query, sheetId, fields, 'create', stockPrepProjectSheetsEnabledForManualRows()))
-      const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
-      const sourceLink = sheet.stableParentOptions
-        ? (await query('SELECT parent_id FROM stock_prep_manual_parent_links WHERE sheet_id=$1 AND record_id=$2', [sheetId, recordId])).rows[0] as {parent_id:string} | undefined
-        : undefined
-      const data = await buildManualRowCopyData(req, query, {
-        stableParent: !!sourceLink,
-        sheetId,
-        recordId,
-        sourceData: normalizeJson(sourceRow.data),
-        fields,
-        sheet,
-        capabilities,
-        fieldScopeMap,
+      const { fields, sheet, fieldScopeMap, sourceLink, data } = await prepareManualRowCopy(req, query, {
+        sheetId, recordId, access, capabilities, sourceData: sourceRow.data,
       })
       // Compare the authorized copy payload with the destination the user confirmed.
       // If the pair was masked, the same refusal applies regardless of its stored value.
