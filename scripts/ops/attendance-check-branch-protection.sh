@@ -11,6 +11,11 @@ MIN_APPROVING_REVIEW_COUNT="${MIN_APPROVING_REVIEW_COUNT:-1}"
 REQUIRE_CODE_OWNER_REVIEWS="${REQUIRE_CODE_OWNER_REVIEWS:-false}"
 OUTPUT_JSON="${OUTPUT_JSON:-}"
 
+require_main_approval_ruleset=false
+if [[ "${1:-}" == "--require-main-approval-ruleset" && "$BRANCH" == "main" ]]; then
+  require_main_approval_ruleset=true
+fi
+
 function die() {
   local reason="$1"
   local message="$2"
@@ -25,6 +30,44 @@ function info() {
 
 function trim() {
   printf '%s' "$1" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g'
+}
+
+function check_main_approval_ruleset() {
+  local ruleset_name="Main pull request approvals"
+  local rulesets ruleset_id active_rules details
+  rulesets="$(gh api --paginate "/repos/${REPO}/rulesets?includes_parents=false&per_page=100")" \
+    || die "APPROVAL_RULESET_API_FAILED" "cannot list repository rulesets"
+  ruleset_id="$(jq -es --arg name "$ruleset_name" '
+    [ .[][] | select(.name == $name and .target == "branch" and .enforcement == "active") ]
+    | select(length == 1) | .[0].id | select(type == "number")
+  ' <<< "$rulesets")" || die "APPROVAL_RULESET_MISSING" "expected one active branch ruleset named '${ruleset_name}'"
+
+  active_rules="$(gh api --paginate "/repos/${REPO}/rules/branches/main?per_page=100")" \
+    || die "APPROVAL_RULESET_API_FAILED" "cannot read the active rules on main"
+  jq -es --argjson id "$ruleset_id" '
+    any(.[][]; .ruleset_id == $id and .type == "pull_request"
+      and .parameters.required_approving_review_count == 1
+      and .parameters.dismiss_stale_reviews_on_push == true
+      and .parameters.require_last_push_approval == true)
+  ' <<< "$active_rules" > /dev/null \
+    || die "APPROVAL_RULESET_POLICY_DRIFT" "main must require one approval, dismiss stale reviews, and require someone other than the last pusher to approve"
+
+  details="$(gh api "/repos/${REPO}/rulesets/${ruleset_id}")" \
+    || die "APPROVAL_RULESET_API_FAILED" "cannot read the approval ruleset details"
+  jq -e --argjson id "$ruleset_id" --arg name "$ruleset_name" '
+    .id == $id and .name == $name and .target == "branch" and .enforcement == "active"
+    and .conditions.ref_name.include == ["refs/heads/main"]
+    and .conditions.ref_name.exclude == []
+  ' <<< "$details" > /dev/null \
+    || die "APPROVAL_RULESET_SCOPE_DRIFT" "approval ruleset must be active and target only main"
+  if jq -e 'has("bypass_actors")' <<< "$details" > /dev/null; then
+    jq -e '.bypass_actors == []' <<< "$details" > /dev/null \
+      || die "APPROVAL_RULESET_BYPASS" "main approval ruleset must have no bypass actors"
+    info "main_approval_ruleset_id=${ruleset_id} bypass_actors=none"
+  else
+    # GitHub omits the bypass list unless the token can edit the ruleset.
+    info "main_approval_ruleset_id=${ruleset_id} bypass_actors=unreadable"
+  fi
 }
 
 function bool_normalize() {
@@ -278,6 +321,10 @@ info "code_owner_reviews_current=${code_owner_reviews_current}"
 info "checks_missing=${checks_missing_csv}"
 info "contexts_current=$(IFS=,; echo "${contexts_current[*]}")"
 
+if [[ "$require_main_approval_ruleset" == "true" ]]; then
+  check_main_approval_ruleset
+fi
+
 if [[ -n "$OUTPUT_JSON" ]]; then
   mkdir -p "$(dirname "$OUTPUT_JSON")"
   jq -n \
@@ -299,6 +346,7 @@ if [[ -n "$OUTPUT_JSON" ]]; then
     --arg prReviewsEnabledOk "$pr_reviews_enabled_ok" \
     --arg approvingCountOk "$approving_count_ok" \
     --arg codeOwnerOk "$code_owner_ok" \
+    --arg mainApprovalRulesetVerified "$require_main_approval_ruleset" \
     --argjson requiredChecks "$(printf '%s\n' "${required_checks[@]}" | jq -R . | jq -s .)" \
     --argjson contextsCurrent "$(printf '%s\n' "${contexts_current[@]}" | jq -R . | jq -s .)" \
     --arg checksMissing "$checks_missing_csv" \
@@ -321,6 +369,7 @@ if [[ -n "$OUTPUT_JSON" ]]; then
       prReviewsEnabledOk: ($prReviewsEnabledOk == "true"),
       approvingCountOk: ($approvingCountOk == "true"),
       codeOwnerOk: ($codeOwnerOk == "true"),
+      mainApprovalRulesetVerified: ($mainApprovalRulesetVerified == "true"),
       requiredChecks: $requiredChecks,
       contextsCurrent: $contextsCurrent,
       checksMissing: (if ($checksMissing | length) == 0 then [] else ($checksMissing | split(",")) end),
