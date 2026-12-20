@@ -1,10 +1,36 @@
-import { describe, expect, it } from 'vitest'
-import { createApp, h, nextTick, reactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
 import AttendanceAnnualPolicyHelp from '../src/views/attendance/AttendanceAnnualPolicyHelp.vue'
 import AttendanceLocaleDateInput from '../src/views/attendance/AttendanceLocaleDateInput.vue'
+import AttendanceView from '../src/views/AttendanceView.vue'
 import AttendanceWeekdayChipField from '../src/views/attendance/AttendanceWeekdayChipField.vue'
 import { formatAnnualBalanceSubject } from '../src/views/attendance/annualBalanceSubject'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
+import { apiFetch } from '../src/utils/api'
+import { formatAttendanceDateKey } from '../src/views/attendance/attendanceDateTimePresentation'
+
+vi.mock('../src/composables/usePlugins', () => ({
+  usePlugins: () => ({
+    plugins: ref([{ name: 'plugin-attendance', status: 'active' }]),
+    views: ref([]),
+    navItems: ref([]),
+    loading: ref(false),
+    error: ref(null),
+    fetchPlugins: vi.fn().mockResolvedValue(undefined),
+  }),
+}))
+
+vi.mock('../src/composables/useAuth', () => ({
+  useAuth: () => ({
+    getCurrentUserId: async () => 'user-1',
+    buildAuthHeaders: () => ({ 'x-tenant-id': 'default' }),
+  }),
+}))
+
+vi.mock('../src/utils/api', () => ({
+  apiFetch: vi.fn(),
+}))
 
 const tr = (en: string, zh: string) => zh
 
@@ -252,5 +278,225 @@ describe('locale date input native constraints', () => {
       await flush()
       expect(input.checkValidity()).toBe(false)
     } finally { mounted.dispose() }
+  })
+
+  it('publishes typed text the calendar cannot accept instead of keeping the previous day', async () => {
+    const mounted = await mountDate()
+    try {
+      const input = mounted.container.querySelector('input')!
+      input.value = '2027-02-29'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      expect(mounted.changes).toEqual(['2027-02-29'])
+      expect(mounted.state.modelValue).toBe('2027-02-29')
+      expect(input.value).toBe('2027-02-29')
+      expect(mounted.inputs).toHaveLength(1)
+    } finally { mounted.dispose() }
+  })
+})
+
+function jsonResponse(status: number, payload: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+    blob: async () => new Blob([JSON.stringify(payload)], { type: 'application/json' }),
+  } as unknown as Response
+}
+
+function timezoneReads(day: string): number {
+  return vi.mocked(apiFetch).mock.calls.filter(([url]) => (
+    String(url).includes('/api/attendance/timezone-context/me?') && String(url).includes(`workDate=${day}`)
+  )).length
+}
+
+function requestPosts(): Array<Record<string, unknown>> {
+  return vi.mocked(apiFetch).mock.calls.filter(([url, init]) => {
+    const method = String((init as RequestInit | undefined)?.method ?? 'GET').toUpperCase()
+    return method === 'POST' && String(url).includes('/api/attendance/requests')
+  }).map(([, init]) => JSON.parse(String((init as RequestInit).body ?? '{}')) as Record<string, unknown>)
+}
+
+function installWorkDateMock(): void {
+  vi.mocked(apiFetch).mockImplementation(async (input) => {
+    const url = typeof input === 'string' ? input : (input as Request).url
+    if (url.includes('/api/attendance/timezone-context/me?')) {
+      const workDate = new URL(url, 'http://fixture.invalid').searchParams.get('workDate') ?? ''
+      return jsonResponse(200, { ok: true, data: {
+        orgId: 'default', userId: 'user-1', workDate, timezone: 'Asia/Shanghai',
+        contextFingerprint: 'a'.repeat(64), frozen: false, referenceId: null, provenance: null,
+        window: { startAt: `${workDate}T01:00:00.000Z`, endAt: `${workDate}T10:00:00.000Z` },
+        rule: { workStartTime: '09:00', workEndTime: '18:00', timezone: 'Asia/Shanghai' },
+        isWorkingDay: true,
+      } })
+    }
+    if (url.includes('/api/attendance/rules/me')) {
+      const now = new Date()
+      return jsonResponse(200, { ok: true, data: {
+        userId: 'user-1', orgId: 'default', resolvedAt: now.toISOString(),
+        attendanceTimeContext: {
+          resolvedForInstant: now.toISOString(), effectiveTimezone: 'Asia/Shanghai',
+          timezoneSource: 'system_default', mode: 'default_only', policyVersion: 0,
+          referenceId: 'default-rule', version: 1,
+          currentLocalDate: formatAttendanceDateKey(now, 'Asia/Shanghai'), nextEffectiveBoundary: null,
+        },
+        resolvedForDate: new URL(url, 'http://fixture.invalid').searchParams.get('asOf') ?? '2026-12-20',
+        assignment: { attendanceGroups: [], scheduleGroups: [] },
+        runtimeRule: { name: 'Standard', timezone: 'Asia/Shanghai', workStartTime: '09:00', workEndTime: '18:00' },
+        punchPolicy: { unscheduledMode: 'allow', outdoorApprovalRequired: false, merge: {} },
+        warnings: [],
+      } })
+    }
+    if (url.includes('/api/attendance/leave-types')) {
+      return jsonResponse(200, { ok: true, data: { items: [
+        { id: 'leave-annual', name: 'Annual Leave', defaultMinutesPerDay: 480, isActive: true },
+      ] } })
+    }
+    return jsonResponse(200, { ok: true, data: { items: [], total: 0, summary: null } })
+  })
+}
+
+function workDateInput(root: ParentNode): HTMLInputElement {
+  const input = root.querySelector<HTMLInputElement>('#attendance-request-work-date')
+  if (!input) throw new Error('missing work date')
+  return input
+}
+
+function setField(input: HTMLInputElement | HTMLSelectElement, value: string): void {
+  input.value = value
+  input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+}
+
+describe('request work date MsDatePicker', () => {
+  let app: App<Element> | null = null
+  let container: HTMLDivElement | null = null
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    useLocale().setLocale('en')
+    window.history.replaceState({}, '', '/attendance')
+    installWorkDateMock()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    container?.remove()
+    localStorage.clear()
+    useLocale().setLocale('en')
+    app = null
+    container = null
+  })
+
+  async function flushUi(cycles = 8): Promise<void> {
+    for (let index = 0; index < cycles; index += 1) {
+      await Promise.resolve()
+      await nextTick()
+    }
+  }
+
+  it('keeps an illegal work-date draft visible, blocks the old value and quick fill, and drops it on escape, correction, type, and account changes', async () => {
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const initial = workDateInput(container!)
+    expect(initial.id).toBe('attendance-request-work-date')
+    expect(initial.name).toBe('requestWorkDate')
+    expect(initial.type).toBe('text')
+    expect(initial.closest('[data-ms-date]')).toBeTruthy()
+    expect(container!.querySelectorAll('#attendance-request-work-date')).toHaveLength(1)
+
+    const requestType = container!.querySelector<HTMLSelectElement>('#attendance-request-type')!
+    setField(requestType, 'leave')
+    await flushUi(16)
+    expect(container!.querySelector('[data-leave-quickfill-group]')).toBeTruthy()
+
+    const beforeCompact = timezoneReads('2026-12-25')
+    let input = workDateInput(container!)
+    setField(input, '20261225')
+    await flushUi(8)
+    input = workDateInput(container!)
+    expect(input.value).toBe('2026-12-25')
+    expect(timezoneReads('2026-12-25') - beforeCompact).toBe(1)
+
+    input.closest('[data-ms-date]')!.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[aria-label="Next month"]')!.click()
+    await flushUi()
+    expect(workDateInput(container!).value).toBe('2026-12-25')
+    input.closest('[data-ms-date]')!.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+    await flushUi()
+
+    container!.querySelector<HTMLButtonElement>('[data-leave-quickfill-kind="full_day"]')!.click()
+    await flushUi()
+    const requestedIn = container!.querySelector<HTMLInputElement>('#attendance-request-in')!
+    expect(requestedIn.value).toBe('2026-12-25T09:00')
+
+    input = workDateInput(container!)
+    setField(input, '2027-02-29')
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }))
+    await flushUi()
+    input = workDateInput(container!)
+    expect(input.value).toBe('2027-02-29')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.checkValidity()).toBe(false)
+    expect(container!.querySelector('[data-ms-date-error]')?.textContent).toContain('Date is not valid.')
+    expect(container!.querySelector('[data-leave-quickfill-group]')).toBeNull()
+    expect(requestedIn.value).toBe('2026-12-25T09:00')
+    expect(timezoneReads('2027-02-29')).toBe(0)
+
+    const submit = container!.querySelector('.attendance__request-form')!
+      .querySelectorAll('button')
+    const submitButton = Array.from(submit).find(button => button.textContent?.includes('Submit request'))!
+    expect(submitButton.disabled).toBe(false)
+    const postsBefore = requestPosts().length
+    submitButton.click()
+    await flushUi()
+    expect(requestPosts()).toHaveLength(postsBefore)
+    expect(workDateInput(container!).value).toBe('2027-02-29')
+    expect(container!.textContent).toContain('Work date is not valid')
+
+    input = workDateInput(container!)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushUi()
+    input = workDateInput(container!)
+    expect(input.value).toBe('2026-12-25')
+    expect(input.getAttribute('aria-invalid')).not.toBe('true')
+    expect(container!.querySelector('[data-ms-date-error]')).toBeNull()
+    expect(container!.querySelector('[data-leave-quickfill-group]')).toBeTruthy()
+
+    const beforeCorrection = timezoneReads('2027-01-01')
+    setField(input, '20270101')
+    await flushUi(8)
+    input = workDateInput(container!)
+    expect(input.value).toBe('2027-01-01')
+    expect(timezoneReads('2027-01-01') - beforeCorrection).toBe(1)
+
+    setField(input, '2027-02-29')
+    await flushUi()
+    setField(requestType, 'overtime')
+    await flushUi()
+    input = workDateInput(container!)
+    expect(input.value).toBe('2027-01-01')
+    expect(input.getAttribute('aria-invalid')).not.toBe('true')
+    expect(container!.querySelector('[data-ms-date-error]')).toBeNull()
+    expect(container!.querySelector('[data-leave-quickfill-group]')).toBeNull()
+
+    setField(input, '2027-02-29')
+    await flushUi()
+    expect(workDateInput(container!).value).toBe('2027-02-29')
+    localStorage.setItem('auth_token', `x.${btoa(JSON.stringify({ sub: 'other-user' }))}.y`)
+    notifyAuthPrincipalChange()
+    await flushUi()
+    input = workDateInput(container!)
+    expect(container!.querySelector('[data-attendance-session-stale]')).toBeTruthy()
+    expect(input.value).toBe('2027-01-01')
+    expect(input.getAttribute('aria-invalid')).not.toBe('true')
+    expect(requestPosts()).toHaveLength(postsBefore)
+    expect(timezoneReads('2027-02-29')).toBe(0)
   })
 })

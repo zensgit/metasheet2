@@ -264,14 +264,17 @@
         <template #afterCommon>
           <AttendanceEmployeeLeaveRequestCard
             v-if="leaveRequestCardOpen"
+            :key="requestWorkDateFieldKey"
             :tr="tr"
             :request-form="requestForm"
+            :today-work-date="todayWorkDateKey"
             :leave-types="leaveTypes"
             :can-quick-fill="canQuickFillLeave"
             :submitting="requestSubmitting"
             :can-submit="requestTimezone.ready.value"
             :resolve-times="requestTimezone.times"
             @cancel="closeDedicatedLeaveRequestCard"
+            @invalid="leaveRangeInvalid = $event"
             @submit="submitDedicatedLeaveRequestCard"
             @quick-fill="applyLeaveQuickFill"
           >
@@ -704,10 +707,13 @@
           />
             <label class="attendance__field" for="attendance-request-work-date">
               <span>{{ tr('Work date', '工作日期') }}</span>
-              <AttendanceLocaleDateInput
+              <MsDatePicker
                 id="attendance-request-work-date"
                 name="requestWorkDate"
+                :today="todayWorkDateKey"
+                :key="requestWorkDateFieldKey"
                 v-model="requestForm.workDate"
+                @invalid="onRequestWorkDateInvalid"
               />
             </label>
             <label class="attendance__field" for="attendance-request-type">
@@ -894,7 +900,7 @@
                 :placeholder="tr('Optional', '可选')"
               />
             </label>
-            <button class="attendance__btn attendance__btn--primary" :disabled="requestSubmitting || (!isShiftSwapRequest && !requestTimezone.ready.value)" @click="submitRequest">
+            <button class="attendance__btn attendance__btn--primary" :disabled="requestSubmitting || invalidLeaveDates || (!isShiftSwapRequest && !requestTimezone.ready.value)" @click="submitRequest">
               {{ requestSubmitting ? tr('Submitting...', '提交中...') : tr('Submit request', '提交申请') }}
             </button>
           </div>
@@ -10877,6 +10883,7 @@ import { useSessionOrg } from '../composables/useSessionOrg'
 import AttendanceSessionOrgSwitcher from './attendance/AttendanceSessionOrgSwitcher.vue'
 import AttendanceLocaleTimeInput from './attendance/AttendanceLocaleTimeInput.vue'
 import AttendanceLocaleDateInput from './attendance/AttendanceLocaleDateInput.vue'
+import MsDatePicker from '../shared/date/MsDatePicker.vue'
 import AttendanceTimezoneSelect from './attendance/AttendanceTimezoneSelect.vue'
 import {
   RECORD_REPORT_PINNED_COLUMN_CODES,
@@ -15948,6 +15955,7 @@ function overviewSectionBinding(id: AttendanceOverviewSectionId): Record<string,
 
 const overviewRequestToolsOpen = ref(false)
 const leaveRequestCardOpen = ref(false)
+const leaveRangeInvalid = ref(false)
 const makeupRequestCardOpen = ref(false)
 const overtimeRequestCardOpen = ref(false)
 const shiftSwapRequestCardOpen = ref(false)
@@ -17179,6 +17187,32 @@ const requestForm = reactive({
   attachmentUrl: '',
 })
 
+// The work-date picker keeps an illegal draft locally. Remount it when the
+// account, organization, request type, or an external work-date write changes,
+// so that draft cannot be submitted or carried into the next context.
+const requestWorkDateInvalid = ref(false)
+const requestWorkDatePickerEpoch = ref(0)
+const requestWorkDateFieldKey = computed(() => [
+  currentUserId.value ?? '',
+  orgId.value,
+  requestForm.requestType,
+  attendanceSessionStale.value ? 'stale' : 'current',
+  String(requestWorkDatePickerEpoch.value),
+].join('|'))
+
+watch(requestWorkDateFieldKey, () => {
+  requestWorkDateInvalid.value = false
+}, { flush: 'sync' })
+
+function onRequestWorkDateInvalid(invalid: boolean): void {
+  requestWorkDateInvalid.value = invalid
+}
+
+function releaseRequestWorkDateDraft(): void {
+  requestWorkDateInvalid.value = false
+  requestWorkDatePickerEpoch.value += 1
+}
+
 const recordRequestPrefill = ref<AttendanceRecordRequestPrefill | null>(null)
 
 const requestTimezone = useAttendanceRequestTimezone({
@@ -17247,6 +17281,13 @@ const scheduleDispatchForm = reactive({
 })
 
 const isLeaveRequest = computed(() => requestForm.requestType === 'leave')
+const invalidLeaveDates = computed(() => isLeaveRequest.value && (
+  (leaveRequestCardOpen.value && leaveRangeInvalid.value)
+  || Boolean(requestForm.requestedInAt) !== Boolean(requestForm.requestedOutAt)
+))
+watch(isLeaveRequest, leave => {
+  if (!leave) closeDedicatedLeaveRequestCard()
+}, { flush: 'sync' })
 // MP-5: the three makeup-punch request types share the leave attachment field.
 const isMakeupRequest = computed(() =>
   ['missed_check_in', 'missed_check_out', 'time_correction'].includes(requestForm.requestType),
@@ -18542,6 +18583,7 @@ function clearRecordRequestPrefill(): void {
 
 async function applyRecordRequestPrefill(draft: AttendanceRecordRequestPrefill): Promise<void> {
   clearRequestSubmitStatus()
+  releaseRequestWorkDateDraft()
   requestForm.workDate = draft.workDate
   requestForm.requestType = draft.requestType
   recordRequestPrefill.value = draft
@@ -18667,6 +18709,7 @@ async function prefillRequestFromAnomaly(item: AttendanceAnomaly): Promise<void>
     )
     return
   }
+  releaseRequestWorkDateDraft()
   requestForm.workDate = item.workDate
   requestForm.requestType = item.suggestedRequestType ?? 'time_correction'
   setStatus(
@@ -18732,15 +18775,18 @@ async function openDedicatedLeaveRequestCard(): Promise<void> {
 
 function closeDedicatedLeaveRequestCard(): void {
   leaveRequestCardOpen.value = false
+  leaveRangeInvalid.value = false
 }
 
 async function submitDedicatedLeaveRequestCard(): Promise<void> {
+  if (!leaveRequestCardOpen.value || !isLeaveRequest.value || invalidLeaveDates.value) return
   await submitRequest()
   if (statusKind.value !== 'error') closeDedicatedLeaveRequestCard()
 }
 
 function prepareRequestDraft(requestType: AttendanceRequest['request_type'], workDate: string): void {
   clearRecordRequestPrefill()
+  releaseRequestWorkDateDraft()
   const typeChanged = requestForm.requestType !== requestType
   const dateChanged = requestForm.workDate !== workDate
   requestForm.workDate = workDate
@@ -24531,6 +24577,7 @@ async function shiftMonth(delta: number) {
 }
 
 function validateRequestForm(): string | null {
+  if (requestWorkDateInvalid.value) return tr('Work date is not valid', '工作日期无效')
   if (!requestForm.workDate) return tr('Work date is required', '工作日期为必填项')
 
   const requestType = requestForm.requestType
@@ -24567,6 +24614,7 @@ function validateRequestForm(): string | null {
   }
 
   if (requestType === 'leave') {
+    if (invalidLeaveDates.value) return tr('Complete both leave dates and times', '请填写完整的请假起止日期和时间')
     if (!requestForm.leaveTypeId) return tr('Leave type is required', '请假类型为必选项')
     const leaveType = leaveTypes.value.find(item => item.id === requestForm.leaveTypeId)
     if (leaveType?.requiresAttachment && !requestForm.attachmentUrl.trim()) {
@@ -27104,7 +27152,9 @@ const canQuickFillLeave = computed(() =>
   && Boolean(requestForm.leaveTypeId)
   // workDate is a clearable `type=date` input; without it buildLeaveQuickFill() no-ops (review
   // P3) — gate the buttons + rounding note on it too so a cleared date hides them consistently
-  // rather than showing dead buttons.
+  // rather than showing dead buttons. An illegal draft still holds the previous ISO; hide the
+  // shortcut so it cannot overwrite the request from that stale day.
+  && !requestWorkDateInvalid.value
   && Boolean(requestForm.workDate)
   && hasValidLeaveQuickFillShiftWindow(leaveQuickFillShiftWindow.value),
 )
@@ -27112,6 +27162,7 @@ const canQuickFillLeave = computed(() =>
 // One-time seed only: this is a plain click handler, not a watcher, so it never re-applies and
 // never clobbers a manual edit made after the click (design-lock §2 "预填后用户编辑不回弹").
 function applyLeaveQuickFill(kind: AttendanceLeaveQuickFillKind): void {
+  if (requestWorkDateInvalid.value) return
   const result = buildLeaveQuickFill(
     kind,
     requestForm.workDate,
