@@ -1,0 +1,132 @@
+name: Attendance work dates and leave
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/attendance-d6-browser.yml'
+      - 'apps/web/src/views/AttendanceView.vue'
+      - 'apps/web/src/shared/date/**'
+      - 'apps/web/src/views/attendance/AttendanceLocaleDateInput.vue'
+      - 'apps/web/src/views/attendance/AttendanceEmployeeLeaveRequestCard.vue'
+      - 'apps/web/src/views/attendance/attendanceWallTime.ts'
+      - 'apps/web/src/views/attendance/useAttendanceRequestTimezone.ts'
+      - 'apps/web/verification/attendance-makeup-request*'
+      - 'apps/web/playwright.attendance-makeup.config.ts'
+      - 'apps/web/attendance-d6-verification/**'
+      - 'apps/web/playwright.attendance-d6.config.ts'
+      - 'packages/core-backend/tests/attendance-d6/**'
+      - 'packages/core-backend/tests/utils/attendance-online-punch-db.ts'
+      - 'packages/core-backend/vitest.attendance-d6.config.ts'
+      - 'scripts/ops/attendance-d6-check-report.py'
+
+permissions:
+  contents: read
+
+jobs:
+  attendance-dates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: attendance_d6_${{ github.run_id }}_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d attendance_d6_${{ github.run_id }}_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Prepare the isolated runner
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          mkdir "$RUNNER_TEMP/d6" "$RUNNER_TEMP/d6-empty-env"
+          touch "$RUNNER_TEMP/d6/npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/d6/npmrc" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - name: Install all three engines
+        id: engines
+        run: pnpm --filter @metasheet/web exec playwright install --with-deps chromium firefox webkit
+
+      - name: Migrate disposable PostgreSQL and exercise real login, leave and reload
+        env:
+          PG_PORT: ${{ job.services.postgres.ports[5432] }}
+          NODE_ENV: test
+          SECRET_PROVIDER: env
+          EXPECT_DB: '1'
+          METASHEET_REAL_DB_TEST_STEP: '1'
+          SKIP_PLUGINS: 'false'
+          RBAC_BYPASS: 'false'
+          RBAC_TOKEN_TRUST: 'false'
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/d6"
+          export METASHEET_ENV_DIR="$RUNNER_TEMP/d6-empty-env"
+          export ATTENDANCE_BROWSER_OUTPUT_DIR="$out/attendance"
+          export DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:${PG_PORT:?}/attendance_d6_${GITHUB_RUN_ID:?}_test"
+          export ATTENDANCE_TEST_DATABASE_URL="$DATABASE_URL"
+          JWT_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$JWT_SECRET"
+          export JWT_SECRET
+          pnpm --filter @metasheet/core-backend db:migrate > "$out/migrate.log" 2>&1
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.attendance-d6.config.ts run \
+            tests/attendance-d6/attendance-d6-dates-browser.db.test.ts \
+            --maxWorkers=1 --minWorkers=1 --retry=0 --watch=false \
+            --reporter=json --outputFile="$out/real.json" > "$out/real.log" 2>&1
+      - name: Require exactly one real pass and two screenshots per browser
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/d6"
+          python3 -B scripts/ops/attendance-d6-check-report.py real \
+            "$out/real.json" "$out/attendance/d6" "$out/receipt/real"
+
+      - name: Exercise the DST gap independently with synthetic HTTP responses
+        if: ${{ !cancelled() && steps.engines.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/d6"
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$out/dst.json"
+          pnpm --filter @metasheet/web exec playwright test --config playwright.attendance-d6.config.ts \
+            --reporter=json --retries=0 --workers=1 --trace=off --output="$out/dst-shots" > "$out/dst.log" 2>&1
+      - name: Require exactly one DST pass and one screenshot per browser
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/d6"
+          python3 -B scripts/ops/attendance-d6-check-report.py dst \
+            "$out/dst.json" "$out/dst-shots" "$out/receipt/dst"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: attendance-d6-${{ github.event.pull_request.head.sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/d6/receipt/*/observed.json
+            ${{ runner.temp }}/d6/receipt/*/summary.json
+            ${{ runner.temp }}/d6/receipt/real/*-leave.png
+            ${{ runner.temp }}/d6/receipt/real/*-reloaded.png
+            ${{ runner.temp }}/d6/receipt/dst/*-gap.png

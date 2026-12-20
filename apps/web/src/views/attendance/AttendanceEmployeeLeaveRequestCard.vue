@@ -71,29 +71,59 @@
     </div>
 
     <div class="leave-card__range">
-      <label class="leave-card__field" for="attendance-leave-card-start">
-        <span>{{ tr('Start', '开始') }}</span>
-        <input
-          id="attendance-leave-card-start"
-          name="leaveCardStart"
-          :value="requestForm.requestedInAt"
-          type="datetime-local"
-          data-leave-card-start
-          @input="onStartInput"
+      <div class="leave-card__field">
+        <label for="attendance-leave-card-start">{{ tr('Start', '开始') }}</label>
+        <MsDateTimePicker
+          :key="presetEpoch"
+          :today="todayWorkDate"
+          :date="startDate"
+          :time="startTime"
+          require-time
+          quick
+          :date-attrs="{
+            id: 'attendance-leave-card-start',
+            name: 'leaveCardStart',
+            'data-leave-card-start': '',
+          }"
+          :time-attrs="{
+            id: 'attendance-leave-card-start-time',
+            name: 'leaveCardStartTime',
+            'data-leave-card-start-time': '',
+          }"
+          @update:date="onStartEdit($event, startTime)"
+          @update:time="onStartEdit(startDate, $event)"
+          @invalid="startInvalid = $event"
         />
-      </label>
-      <label class="leave-card__field" for="attendance-leave-card-end">
-        <span>{{ tr('End', '结束') }}</span>
-        <input
-          id="attendance-leave-card-end"
-          name="leaveCardEnd"
-          :value="requestForm.requestedOutAt"
-          type="datetime-local"
-          data-leave-card-end
-          @input="onEndInput"
+      </div>
+      <div class="leave-card__field">
+        <label for="attendance-leave-card-end">{{ tr('End', '结束') }}</label>
+        <MsDateTimePicker
+          :key="presetEpoch"
+          :today="todayWorkDate"
+          :date="endDate"
+          :time="endTime"
+          require-time
+          quick
+          :date-attrs="{
+            id: 'attendance-leave-card-end',
+            name: 'leaveCardEnd',
+            'data-leave-card-end': '',
+          }"
+          :time-attrs="{
+            id: 'attendance-leave-card-end-time',
+            name: 'leaveCardEndTime',
+            'data-leave-card-end-time': '',
+          }"
+          @update:date="onEndEdit($event, endTime)"
+          @update:time="onEndEdit(endDate, $event)"
+          @invalid="endInvalid = $event"
         />
-      </label>
+      </div>
     </div>
+
+    <small v-if="singleDateMissing" class="leave-card__hint" role="alert" data-leave-range-error>
+      {{ tr('Set both leave dates or clear both.', '请同时填写或清空请假起止日期。') }}
+    </small>
 
     <div class="leave-card__duration" data-leave-card-duration>
       <span class="leave-card__label">{{ tr('Duration', '时长') }}</span>
@@ -159,8 +189,8 @@
         class="leave-card__btn leave-card__btn--primary"
         type="button"
         data-leave-card-submit
-        :disabled="submitting || canSubmit === false || leaveTypes.length === 0"
-        @click="emit('submit')"
+        :disabled="submitting || canSubmit === false || leaveTypes.length === 0 || rangeInvalid"
+        @click="onSubmit"
       >
         {{ submitting ? tr('Submitting...', '提交中...') : tr('Submit request', '提交申请') }}
       </button>
@@ -170,6 +200,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import MsDateTimePicker from '../../shared/date/MsDateTimePicker.vue'
 import type { AttendanceLeaveQuickFillKind } from './halfDayLeaveHelper'
 import {
   formatLeaveDurationHours,
@@ -203,6 +234,7 @@ const props = defineProps<{
   leaveTypes: LeaveTypeOption[]
   canQuickFill: boolean
   submitting: boolean
+  todayWorkDate?: string
   canSubmit?: boolean
   resolveTimes?: () => { requestedInAt: string; requestedOutAt: string } | null
 }>()
@@ -211,11 +243,28 @@ const emit = defineEmits<{
   cancel: []
   submit: []
   quickFill: [kind: AttendanceLeaveQuickFillKind]
+  invalid: [value: boolean]
 }>()
 
 const durationUnit = ref<LeaveDurationDisplayUnit>('hours')
 const activePreset = ref<AttendanceLeaveQuickFillKind | null>(null)
 const manualRange = ref(false)
+const startInvalid = ref(false)
+const endInvalid = ref(false)
+const presetEpoch = ref(0)
+
+function dateTimeParts(value: string): { date: string; time: string } {
+  const [date = '', time = ''] = value.split('T', 2)
+  return { date, time }
+}
+
+const startDate = computed(() => dateTimeParts(props.requestForm.requestedInAt).date)
+const startTime = computed(() => dateTimeParts(props.requestForm.requestedInAt).time)
+const endDate = computed(() => dateTimeParts(props.requestForm.requestedOutAt).date)
+const endTime = computed(() => dateTimeParts(props.requestForm.requestedOutAt).time)
+const singleDateMissing = computed(() => (startDate.value === '') !== (endDate.value === ''))
+const rangeInvalid = computed(() => startInvalid.value || endInvalid.value || singleDateMissing.value)
+watch(rangeInvalid, value => emit('invalid', value), { immediate: true })
 
 const presets = computed(() => [
   { kind: 'full_day' as const, label: props.tr('Full day', '全天') },
@@ -234,10 +283,10 @@ const parsedMinutes = computed(() => {
   return Number.isFinite(value) && value >= 0 ? value : null
 })
 
-const hasDuration = computed(() => parsedMinutes.value !== null)
+const hasDuration = computed(() => !rangeInvalid.value && parsedMinutes.value !== null)
 
 const durationDisplayValue = computed(() => {
-  if (parsedMinutes.value === null) return '—'
+  if (rangeInvalid.value || parsedMinutes.value === null) return '—'
   if (durationUnit.value === 'minutes') return String(Math.round(parsedMinutes.value))
   return formatLeaveDurationHours(parsedMinutes.value) || '—'
 })
@@ -249,6 +298,7 @@ const durationUnitLabel = computed(() => (
 ))
 
 const rangeMinutes = computed(() => {
+  if (rangeInvalid.value) return null
   if (!props.resolveTimes) return minutesFromDateTimeRange(
     props.requestForm.requestedInAt, props.requestForm.requestedOutAt,
   )
@@ -270,26 +320,38 @@ function onLeaveTypeChange(event: Event): void {
   props.requestForm.leaveTypeId = (event.target as HTMLSelectElement).value
 }
 
-function onStartInput(event: Event): void {
-  const value = (event.target as HTMLInputElement).value
-  props.requestForm.requestedInAt = value
+function joinDateTime(date: string, time: string): string {
+  return date ? `${date}T${time}` : ''
+}
+
+function onRangeEdit(): void {
   activePreset.value = null
   manualRange.value = true
-  const workDate = workDateFromDateTimeLocal(value)
-  if (workDate) props.requestForm.workDate = workDate
   syncMinutesFromRange()
 }
 
-function onEndInput(event: Event): void {
-  props.requestForm.requestedOutAt = (event.target as HTMLInputElement).value
-  activePreset.value = null
-  manualRange.value = true
-  syncMinutesFromRange()
+function onStartEdit(date: string, time: string): void {
+  props.requestForm.requestedInAt = joinDateTime(date, time)
+  const workDate = workDateFromDateTimeLocal(props.requestForm.requestedInAt)
+  if (workDate) props.requestForm.workDate = workDate
+  onRangeEdit()
+}
+
+function onEndEdit(date: string, time: string): void {
+  props.requestForm.requestedOutAt = joinDateTime(date, time)
+  onRangeEdit()
+}
+
+function onSubmit(): void {
+  if (!rangeInvalid.value) emit('submit')
 }
 
 function onPreset(kind: AttendanceLeaveQuickFillKind): void {
   activePreset.value = kind
   manualRange.value = false
+  startInvalid.value = false
+  endInvalid.value = false
+  presetEpoch.value += 1
   emit('quickFill', kind)
 }
 
