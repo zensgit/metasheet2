@@ -1754,11 +1754,11 @@ function detailDateKey(row: object, columnId: string): string {
 }
 
 function dateWidgetKey(fieldId: string, extra = ''): string {
-  return `${template.value?.id ?? ''}:${fieldId}${extra}`
+  return JSON.stringify([editorTemplateId, fieldId, extra])
 }
 
 function detailWidgetKey(detailId: string, row: object, columnId: string): string {
-  return `${template.value?.id ?? ''}:${detailId}:${detailRowToken(row)}:${columnId}`
+  return JSON.stringify([editorTemplateId, detailId, detailRowToken(row), columnId])
 }
 
 function setDateInputInvalid(key: string, invalid: boolean): void {
