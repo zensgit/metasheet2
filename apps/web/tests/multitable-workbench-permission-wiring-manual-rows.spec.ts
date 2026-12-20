@@ -103,7 +103,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: capt
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: capturingStub('MetaRecordInspector') }))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: capturingStub('MetaFormView') }))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: capturingStub('MetaKanbanView') }))
-vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: stubComponent('MetaSheetViewRail') }))
+vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: capturingStub('MetaSheetViewRail') }))
 vi.mock('../src/multitable/components/SheetTrashModal.vue', () => ({ default: stubComponent('SheetTrashModal') }))
 vi.mock('../src/multitable/components/HistoryCenterModal.vue', () => ({ default: stubComponent('HistoryCenterModal') }))
 vi.mock('../src/multitable/components/MetaConfigHistoryModal.vue', () => ({ default: stubComponent('MetaConfigHistoryModal') }))
@@ -188,7 +188,7 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
       createField: vi.fn(), preparePersonField: vi.fn(), updateField: vi.fn(), deleteField: vi.fn(),
       createView: vi.fn(), deleteView: vi.fn(), patchRecords: vi.fn(), submitForm: vi.fn(), updateView: vi.fn(),
       getConfigHistory: vi.fn().mockResolvedValue([]), deleteSheet: vi.fn(),
-      createManualRow: vi.fn(), copyAsManualRow: vi.fn(),
+      createManualRow: vi.fn(), copyAsManualRow: vi.fn(), getManualRowCopyPreview: vi.fn(),
       aggregateView: vi.fn().mockResolvedValue({ aggregates: {} }),
       countManualRowParentDependents: vi.fn().mockResolvedValue({ count: 0 }),
       patchManualRowFields: vi.fn().mockResolvedValue({ updated: [{ recordId: 'rec_wb_manual', version: 4 }] }),
@@ -238,10 +238,12 @@ const withBlock = (block: Record<string, unknown> = BLOCK, caps: Record<string, 
 
 let app: VueApp<Element> | null = null
 let container: HTMLDivElement | null = null
+const workbenchRef = ref<InstanceType<typeof MultitableWorkbench> | null>(null)
+const routeProps = ref<{ baseId?: string; sheetId?: string; viewId?: string; recordId?: string }>({})
 
 async function mount(viewType: string, capabilities: Record<string, unknown>): Promise<void> {
   workbenchMock = createWorkbenchMock(viewType, capabilities)
-  const Host = defineComponent({ setup() { return () => h(MultitableWorkbench as Component) } })
+  const Host = defineComponent({ setup() { return () => h(MultitableWorkbench as Component, { ...routeProps.value, ref: workbenchRef }) } })
   app = createApp(Host)
   app.mount(container!)
   await flushUi()
@@ -281,6 +283,7 @@ async function mountReal(name: keyof typeof REAL): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
+  routeProps.value = {}
   for (const key of Object.keys(captured)) captured[key] = null
   capturedGridOptions = null
   gridMock = createGridMock()
@@ -618,6 +621,245 @@ describe('W-08 复制为新行', () => {
     await (captured.MetaRecordInspector!.onManualCopy as () => Promise<void>)()
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('reason.disabled', false))
+  })
+})
+
+describe('bringing selected values into a manual supplementary row form', () => {
+  const input = (fieldId: string) => dialog()?.querySelector<HTMLInputElement>(`[data-manual-row-field="${fieldId}"] input`)
+  const submit = () => dialog()?.querySelector<HTMLButtonElement>('[data-action="manual-row-dialog-submit"]')
+  const status = () => dialog()?.querySelector('[data-testid="manual-row-dialog-prefill"]')?.textContent?.trim()
+  const prefill = (recordId: string) => (captured.MetaGridTable!.onPrefillManualRow as (id: string) => Promise<void>)(recordId)
+
+  beforeEach(async () => {
+    useLocale().setLocale('zh-CN')
+    await mount('grid', withBlock())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+  })
+
+  it('loads typed values without a write and creates once only after confirmation', async () => {
+    expect(captured.MetaGridTable!['can-prefill-manual-row']).toBe(true)
+    workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: {
+      [F.name]: 'Synthetic source', [F.total]: 4.5, [F.raw]: 0, [F.notes]: 'Not a core template field', [F.key]: 'old-source-key',
+    } })
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    await prefill('other-row')
+    expect(workbenchMock.client.getManualRowCopyPreview).not.toHaveBeenCalled()
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(workbenchMock.client.getManualRowCopyPreview).toHaveBeenCalledWith('sheet_wb', 'rec_wb_plm')
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    expect(status()).toContain('已带入')
+    expect(input(F.name)?.value).toBe('Synthetic source')
+    expect(input(F.total)?.value).toBe('4.5')
+    expect(input(F.raw)?.value).toBe('0')
+    expect(input(F.notes)?.value).toBe('')
+    expect(input(F.key)).toBeNull()
+    input(F.name)!.value = 'Synthetic revised'
+    input(F.name)!.dispatchEvent(new Event('input', { bubbles: true }))
+    submit()?.click()
+    submit()?.click()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb', { [F.name]: 'Synthetic revised', [F.total]: 4.5, [F.raw]: 0 })
+  })
+
+  it('keeps the form blank and editable if the server refuses the source', async () => {
+    workbenchMock.client.getManualRowCopyPreview.mockRejectedValue(new Error('Source unavailable'))
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(status()).toContain('无法读取所选行的内容')
+    expect(input(F.name)?.value).toBe('')
+    expect(input(F.name)?.disabled).toBe(false)
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+  })
+
+  async function submitPrefilledRow(result: Promise<unknown>) {
+    workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: { [F.name]: 'Synthetic source', [F.total]: 4 } })
+    workbenchMock.client.createManualRow.mockReturnValueOnce(result)
+    await prefill('rec_wb_plm')
+    await flushUi()
+    submit()!.click()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+  }
+
+  const nextContext = { baseId: 'base_wb', sheetId: 'other-sheet', viewId: 'other-view' }
+
+  it('keeps the saving sheet through the POST and confirms success before replaying host navigation', async () => {
+    const record = { id: 'rec_wb_new', version: 1, data: {} }
+    workbenchMock.syncExternalContext.mockImplementation(async (context: typeof nextContext) => {
+      workbenchMock.activeSheetId.value = context.sheetId
+      workbenchMock.activeViewId.value = context.viewId
+      return true
+    })
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
+    const host = workbenchRef.value!
+    expect(await host.requestExternalContextSync(nextContext, { confirmIfBlocked: true, requestId: 'switch' }))
+      .toMatchObject({ status: 'deferred', reason: 'busy', requestId: 'switch' })
+    expect(host.getEmbedHostState()).toMatchObject({ busy: true, pendingContext: nextContext })
+    expect(workbenchMock.syncExternalContext).not.toHaveBeenCalled()
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    expect(host.confirmPageLeave()).toBe(false)
+    expect(confirm).toHaveBeenCalledOnce()
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    expect(unload.defaultPrevented).toBe(true)
+    const selectSheet = captured.MetaSheetViewRail!.onSelectSheet as (id: string) => void
+    const selectView = captured.MetaSheetViewRail!.onSelectView as (id: string) => void
+    selectSheet(nextContext.sheetId)
+    selectView(nextContext.viewId)
+    expect(workbenchMock.selectSheet).not.toHaveBeenCalled()
+    expect(workbenchMock.selectView).not.toHaveBeenCalled()
+
+    let finishRefresh!: () => void
+    let refreshedSheet: string | undefined
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => {
+      refreshedSheet = workbenchMock.activeSheetId.value
+      finishRefresh = resolve
+    }))
+    finishCreate()
+    await flushUi()
+    expect(showSuccessSpy).toHaveBeenCalledWith(manualRowLabel('toast.created', true), undefined)
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(refreshedSheet).toBe('sheet_wb')
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    expect(showSuccessSpy.mock.invocationCallOrder[0]).toBeLessThan(workbenchMock.syncExternalContext.mock.invocationCallOrder[0])
+    expect(host.getEmbedHostState()).toMatchObject({ busy: false, pendingContext: null, currentContext: nextContext })
+    expect(dialog()).toBeNull()
+    finishRefresh()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+  })
+
+  it.each(['before', 'after'] as const)('opens the created row on the source sheet when deferred navigation fails %s the refresh', async (timing) => {
+    const record = { id: 'rec_wb_new', version: 1, data: {} }
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
+    let failSwitch!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      failSwitch = () => resolve(false)
+    }))
+    expect(await workbenchRef.value!.requestExternalContextSync(nextContext)).toMatchObject({ status: 'deferred' })
+    let finishRefresh!: () => void
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishRefresh = resolve }))
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record, rowActions: MANUAL_ACTIONS })
+    finishCreate()
+    await flushUi()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    expect(workbenchRef.value!.getEmbedHostState()).toMatchObject({ busy: false, pendingContext: null })
+    expect(finishRefresh).toBeTypeOf('function')
+    if (timing === 'before') failSwitch()
+    finishRefresh()
+    await flushUi()
+    if (timing === 'after') {
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+      failSwitch()
+      await flushUi()
+    }
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith(record.id, expect.objectContaining({ sheetId: 'sheet_wb', viewId: 'view_wb' }))
+    expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+  })
+
+  it('keeps the rejected save editable in its original sheet until the user dismisses it', async () => {
+    let rejectCreate!: (reason: Error) => void
+    await submitPrefilledRow(new Promise((_resolve, reject) => { rejectCreate = reject }))
+    const host = workbenchRef.value!
+    expect(await host.requestExternalContextSync(nextContext)).toMatchObject({ status: 'deferred', reason: 'busy' })
+    rejectCreate(Object.assign(new Error('Record validation failed'), { fieldErrors: { [F.total]: 'Invalid quantity' } }))
+    await flushUi()
+    expect(host.getEmbedHostState()).toMatchObject({ busy: false, hasUnsavedDrafts: true, pendingContext: nextContext })
+    expect(workbenchMock.syncExternalContext).not.toHaveBeenCalled()
+    expect(dialog()?.querySelector('[data-testid="manual-row-dialog-error"]')?.textContent).toBe('Record validation failed')
+    expect(dialog()?.querySelector(`[data-manual-row-field-error="${F.total}"]`)?.textContent).toBe('Invalid quantity')
+    expect(input(F.name)?.value).toBe('Synthetic source')
+    expect(submit()?.disabled).toBe(false)
+    dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+  })
+
+  it.each(['updated anchor', 'repeated request'] as const)('resolves the route record only in the deferred destination after %s', async (change) => {
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record: null }) }))
+    let finishSwitch!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      finishSwitch = () => {
+        workbenchMock.activeSheetId.value = nextContext.sheetId
+        workbenchMock.activeViewId.value = nextContext.viewId
+        resolve(true)
+      }
+    }))
+    workbenchMock.client.getRecord.mockImplementation(async (id: string) => ({ record: { id, version: 1, data: {} } }))
+    routeProps.value = { ...nextContext, recordId: 'rec_destination' }
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().pendingContext).toMatchObject(nextContext)
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    if (change === 'repeated request') {
+      expect(await workbenchRef.value!.requestExternalContextSync(nextContext))
+        .toMatchObject({ status: 'deferred', reason: 'busy' })
+    }
+
+    finishCreate()
+    await flushUi()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
+    let expectedRecordId = 'rec_destination'
+    if (change === 'updated anchor') {
+      expectedRecordId = 'rec_latest'
+      routeProps.value = { ...nextContext, recordId: expectedRecordId }
+      await flushUi()
+    }
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    finishSwitch()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledOnce()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith(expectedRecordId, { sheetId: nextContext.sheetId, viewId: nextContext.viewId })
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: expectedRecordId })
+  })
+
+  it.each(['cancel', 'sheet change'])('discards an in-flight prefill after %s', async (change) => {
+    let resolvePreview!: () => void
+    workbenchMock.client.getManualRowCopyPreview.mockReturnValueOnce(new Promise(resolve => {
+      resolvePreview = () => resolve({ data: { [F.name]: 'Stale source' } })
+    }))
+    const load = prefill('rec_wb_plm')
+    await flushUi()
+    expect(status()).toContain('正在读取')
+    expect(document.activeElement).toBe(dialog())
+    expect(input(F.name)?.disabled).toBe(true)
+    expect(submit()?.disabled).toBe(true)
+    if (change === 'cancel') dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    else workbenchMock.activeSheetId.value = 'other-sheet'
+    await flushUi()
+    expect(dialog()).toBeNull()
+
+    resolvePreview()
+    await load
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+  })
+
+  it('keeps focus off the old grid trigger after the selected row changes within the same view', async () => {
+    const trigger = document.createElement('button')
+    container!.appendChild(trigger)
+    trigger.focus()
+    workbenchMock.client.getManualRowCopyPreview.mockResolvedValue({ data: {} })
+    await prefill('rec_wb_plm')
+    await flushUi()
+    expect(document.activeElement).toBe(dialog())
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_manual')
+    dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).not.toBe(trigger)
   })
 })
 
