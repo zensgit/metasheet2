@@ -2281,6 +2281,8 @@ exec npx vitest run \
   tasks-context.spec.ts \
   tasks-counts-realtime.spec.ts \
   tasks-create-assignees.spec.ts \
+  tasks-date-composite.spec.ts \
+  tasks-date-picker.spec.ts \
   tasks-detail-m3.spec.ts \
   tasks-detail-m4.spec.ts \
   tasks-detail-people-access.spec.ts \
