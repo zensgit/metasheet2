@@ -10,13 +10,16 @@ const source = readFileSync(new URL('../src/views/AttendanceView.vue', import.me
 const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
 const ast = ts.createSourceFile('AttendanceView.ts', script, ts.ScriptTarget.Latest, true)
 const prefill = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'applyRecordRequestPrefill')
+const release = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'releaseRequestWorkDateDraft')
 if (!prefill) throw new Error('REAL_PREFILL_CALLER_REQUIRED')
-const code = ts.transpileModule(prefill.getText(ast), {
+if (!release) throw new Error('REAL_WORK_DATE_RESET_REQUIRED')
+const code = ts.transpileModule([release, prefill].map(node => node.getText(ast)).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText
 const build = new Function('clearRequestSubmitStatus', 'requestForm', 'recordRequestPrefill', 'requestTimezone',
   'attendanceSessionGuard', 'setStatus', 'tr', 'formatRecordRequestTime', 'scrollToOverviewSection',
-  'ATTENDANCE_OVERVIEW_SECTION_IDS', code + '; return applyRecordRequestPrefill') as (...args: unknown[]) => (draft: Draft) => Promise<void>
+  'ATTENDANCE_OVERVIEW_SECTION_IDS', 'requestWorkDateInvalid', 'requestWorkDatePickerEpoch',
+  code + '; return applyRecordRequestPrefill') as (...args: unknown[]) => (draft: Draft) => Promise<void>
 type Draft = { workDate: string; requestType: string; requestedInAt: string; requestedOutAt: string }
 const draft = (date: string): Draft => ({ workDate: date, requestType: 'time_correction',
   requestedInAt: date + 'T01:00:30.123Z', requestedOutAt: date + 'T10:00:40.456Z' })
@@ -35,14 +38,18 @@ function fixture() {
   const refresh = vi.fn(() => waits[index++].promise)
   const status = vi.fn()
   const scroll = vi.fn(async () => {})
+  const invalid = { value: true }
+  const epoch = { value: 7 }
   const apply = build(vi.fn(), form, record, { refresh, target, ready },
     { isCurrent: () => true }, status, (_en: string, zh: string) => zh,
-    formatRecordRequestTime, scroll, { anomalies: 'anomalies' })
-  return { form, record, target, waits, status, scroll, apply }
+    formatRecordRequestTime, scroll, { anomalies: 'anomalies' }, invalid, epoch)
+  return { form, record, target, waits, status, scroll, apply, invalid, epoch }
 }
 describe('actual request target prefill caller', () => {
   it('fills the target timezone and retains historical precision on an unchanged draft', async () => {
     const f = fixture();const task = f.apply(draft('2026-01-07'))
+    expect(f.invalid.value).toBe(false)
+    expect(f.epoch.value).toBe(8)
     f.target.value = { workDate: '2026-01-07', timezone: 'Asia/Tokyo' };f.waits[0].resolve();await task
     expect(f.form).toEqual({ workDate: '2026-01-07', requestType: 'time_correction',
       requestedInAt: '2026-01-07T10:00:30.123', requestedOutAt: '2026-01-07T19:00:40.456' })
@@ -53,7 +60,10 @@ describe('actual request target prefill caller', () => {
     f.target.value = { workDate: '2026-01-08', timezone: 'Asia/Singapore' }
     f.waits[1].resolve();await b
     const before = { ...f.form }
+    f.invalid.value = true
     f.waits[0].resolve();await a
+    expect(f.invalid.value).toBe(true)
+    expect(f.epoch.value).toBe(9)
     expect(f.form).toEqual(before)
     expect(f.form).toEqual({ workDate: '2026-01-08', requestType: 'time_correction',
       requestedInAt: '2026-01-08T09:00:30.123', requestedOutAt: '2026-01-08T18:00:40.456' })

@@ -31,6 +31,17 @@ def specs(node):
 
 
 def validate_dst(report):
+    # The raw Playwright error can contain request data. Emit only fixed codes and counts.
+    for spec in specs(report):
+        for item in spec['tests']:
+            for result in item['results']:
+                if result['status'] == 'passed':
+                    continue
+                engine = item['projectName'] if item['projectName'] in ENGINES else 'unknown'
+                stage = next((s['title'] for s in result.get('steps', ())
+                              if s.get('error') and s['title'] in ('correct', 'submit')), 'other')
+                status = 'timeout' if result['status'] == 'timedOut' else 'failed'
+                print('D6 DST', engine, stage, status, 'ms', int(result['duration']))
     assert not report['errors'] and report['stats']['expected'] == 3
     assert all(report['stats'][kind] == 0 for kind in ('skipped', 'unexpected', 'flaky'))
     projects = []
