@@ -83,13 +83,13 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     return { record: records.find(row => row.work_date === day), companion: companions.find(row => row.work_date === day) }
   }
 
-  async function saveDefault(timezone: string, clock: string) {
+  async function saveDefault(timezone: string, clock: string, times?: { start: string, end: string }) {
     punchClock.setOnlinePunchInstantForTests(clock)
     const loaded = await call(`/api/attendance/rules/default?orgId=${live.orgId}`, admin.token, undefined, 'GET')
     expect(loaded.status, loaded.raw).toBe(200)
     const rule = loaded.json.data
     const body: Record<string, unknown> = {
-      name: rule.name, timezone, workStartTime: rule.workStartTime, workEndTime: rule.workEndTime,
+      name: rule.name, timezone, workStartTime: times?.start ?? rule.workStartTime, workEndTime: times?.end ?? rule.workEndTime,
       lateGraceMinutes: Number(rule.lateGraceMinutes) || 0, earlyGraceMinutes: Number(rule.earlyGraceMinutes) || 0,
       roundingMinutes: Number(rule.roundingMinutes) || 0, workingDays: rule.workingDays, orgId: live.orgId,
     }
@@ -97,8 +97,8 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     if (rule.absenceLateThresholdMinutes !== undefined) body.absenceLateThresholdMinutes = rule.absenceLateThresholdMinutes
     return call('/api/attendance/rules/default', admin.token, body, 'PUT')
   }
-  async function mustSaveDefault(timezone: string, clock: string) {
-    const saved = await saveDefault(timezone, clock)
+  async function mustSaveDefault(timezone: string, clock: string, times?: { start: string, end: string }) {
+    const saved = await saveDefault(timezone, clock, times)
     expect(saved.status, saved.raw).toBe(200)
   }
 
@@ -288,7 +288,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('C4 outdoor_punch approval on a frozen day keeps the frozen zone', async () => {
+  caseIt('C4 outdoor_punch approval on a frozen day keeps the frozen zone, rule and calendar', async () => {
     const employee = await employeeUser()
     const day = caseDay()
     const flow = await call('/api/attendance/approval-flows', admin.token, { orgId: live.orgId, name: 'frozen writer outdoor', requestType: 'outdoor_punch', isActive: true, steps: [] })
@@ -305,13 +305,24 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       expect(pending).toHaveLength(1)
       const before = await recordOn(employee.userId, day)
       expect(before.companion?.timezone).toBe('UTC')
-      await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+      // After the freeze the day becomes a holiday and the default rule moves to 10:00-19:00 in another
+      // zone. The approval computes with the frozen frame: a working day, 09:00-18:00 UTC with the
+      // 10-minute early grace, so 09:00Z-17:15Z leaves 35 minutes early. It is not an off day.
+      punchClock.setOnlinePunchInstantForTests(at(day, '19:00'))
+      const holiday = await call('/api/attendance/holidays', admin.token, {
+        date: day, name: 'synthetic post-freeze outdoor holiday', isWorkingDay: false,
+      })
+      expect(holiday.status, holiday.raw).toBe(201)
+      await mustSaveDefault('Asia/Shanghai', at(day, '20:00'), { start: '10:00', end: '19:00' })
       const approved = await call(`/api/attendance/requests/${pending[0].id}/approve`, admin.token, { orgId: live.orgId })
       expect(approved.status, approved.raw).toBe(200)
-      const { record } = await recordOn(employee.userId, day)
-      expect(record?.timezone).toBe('UTC')
+      const stored = (await live.pool.query(`SELECT timezone, is_workday, status, late_minutes, early_leave_minutes, work_minutes
+        FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`, [live.orgId, employee.userId, day])).rows
+      expect(stored).toEqual([{ timezone: 'UTC', is_workday: true, status: 'early_leave', late_minutes: 0, early_leave_minutes: 35, work_minutes: 495 }])
     } finally {
       await live.configure(admin.token, { punchPolicy: { outdoor: { requireApproval: false } } })
+      // Later cases expect the 09:00-18:00 default.
+      await mustSaveDefault('Asia/Shanghai', at(day, '20:30'), { start: '09:00', end: '18:00' })
     }
     await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
   })
