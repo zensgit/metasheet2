@@ -2254,13 +2254,14 @@ type PendingExternalContext = {
   requestId?: string | number
   openRouteRecord?: (applied: WorkbenchContext) => void
 }
-const pendingExternalContext = ref<PendingExternalContext | null>(null)
-let externalContextApplyGeneration = 0
-let replayingExternalContext: {
-  request: PendingExternalContext
+type ExternalContextApplication = {
   result: Promise<boolean>
   generation: number
-} | null = null
+}
+const pendingExternalContext = ref<PendingExternalContext | null>(null)
+let externalContextApplyGeneration = 0
+let applyingExternalContext: ExternalContextApplication | null = null
+let replayingExternalContext: (ExternalContextApplication & { request: PendingExternalContext }) | null = null
 const pendingExternalContextReason = ref<Extract<ExternalContextSyncReason, 'busy' | 'unsaved-drafts'> | null>(null)
 const pendingExternalContextNoticeKey = ref('')
 type ExternalContextSyncStatus = 'applied' | 'deferred' | 'blocked' | 'failed' | 'superseded'
@@ -4146,13 +4147,13 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     return
   }
   if (pendingExternalContext.value) return
-  const replay = replayingExternalContext
-  const generation = replay?.generation ?? externalContextApplyGeneration
-  // Only a confirmed failed replay can leave the new record to open on the source sheet.
-  if (replay && (await replay.result.catch(() => undefined)) !== false) return
+  const navigation = applyingExternalContext ?? replayingExternalContext
+  const generation = navigation?.generation ?? externalContextApplyGeneration
+  // Direct switches can also be loading destination metadata while the source refresh finishes.
+  if (navigation && (await navigation.result.catch(() => undefined)) !== false) return
   const isCurrentOpen = () => preview.isCurrent()
     && externalContextApplyGeneration === generation
-    && !pendingExternalContext.value && !replayingExternalContext
+    && !pendingExternalContext.value && !applyingExternalContext && !replayingExternalContext
     && !manualRowDialog.value.visible && selectedRecordId.value === selectionAtSave
   if (isCurrentOpen()) await resolveDeepLink(record.id, { isCurrentOpen })
 }
@@ -6206,13 +6207,25 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
   return current
 }
 
-async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
+function applyExternalContext(input: WorkbenchContext): Promise<boolean> {
   const isCurrent = captureBaseSession()
-  if (!isCurrent()) return false
-  externalContextApplyGeneration += 1
+  if (!isCurrent()) return Promise.resolve(false)
+  const generation = ++externalContextApplyGeneration
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
+  const result = loadExternalContextForSession(input, isCurrent)
+  const application = { result, generation }
+  applyingExternalContext = application
+  const clearApplication = () => {
+    if (applyingExternalContext === application) applyingExternalContext = null
+  }
+  // Observe completion without delaying the caller's navigation result.
+  void result.then(clearApplication, clearApplication)
+  return result
+}
+
+async function loadExternalContextForSession(input: WorkbenchContext, isCurrent: () => boolean): Promise<boolean> {
   const ok = await workbench.syncExternalContext(input)
   if (!isCurrent()) return false
   if (!ok) showError(workbench.error.value ?? wb('toast.contextSyncFailed', isZh.value))
@@ -7989,6 +8002,12 @@ watch(
   },
   { immediate: true },
 )
+
+// The grid's row-owner guard tracks the session. Inspector copies also belong
+// to the sheet and must be cleared before a destination record can open.
+watch(() => workbench.activeSheetId.value, (_sheetId, previousSheetId) => {
+  if (previousSheetId) resetRecordCopies()
+}, { flush: 'sync' })
 
 watch(
   [() => workbench.activeSheetId.value, () => workbench.activeViewId.value],
