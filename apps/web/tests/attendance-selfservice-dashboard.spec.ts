@@ -4644,6 +4644,29 @@ describe('Attendance self-service dashboard', () => {
     return { card, form, submit }
   }
 
+  it('keeps the accepted duration when cancelling an invalid draft before shared submission', async () => {
+    const { card, form, submit } = await openSharedLeaveDraft()
+    const minutes = form.querySelector<HTMLInputElement>('#attendance-request-minutes')!
+    setFormValue(card, '[data-leave-card-end-time]', '17:16')
+    await flushUi()
+    expect(minutes.value).toBe('510')
+    setFormValue(card, '[data-leave-card-end-time]', '24:15')
+    await flushUi()
+    expect(submit.disabled).toBe(true)
+    expect(card.querySelector('[data-leave-card-duration-value]')!.textContent).toBe('—')
+    card.querySelector<HTMLButtonElement>('[data-leave-card-cancel="footer"]')!.click()
+    await flushUi()
+    expect(submit.disabled).toBe(false)
+    submit.click()
+    await flushUi()
+    expect(requestPostCount()).toBe(1)
+    expect(latestRequestPostBody()).toEqual({
+      requestType: 'leave', leaveTypeId: 'leave-annual', orgId: 'default', workDate: '2026-04-15',
+      requestedInAt: '2026-04-15T01:00:00.000Z', requestedOutAt: '2026-04-15T09:16:00.000Z',
+      expectedTimezoneContextFingerprint: 'c'.repeat(64), minutes: 510,
+    })
+  })
+
   it('blocks the shared submit while a leave time draft is invalid and sends only the correction', async () => {
     const { card, submit } = await openSharedLeaveDraft()
     setFormValue(card, '[data-leave-card-end-time]', '24:15')
@@ -4696,6 +4719,20 @@ describe('Attendance self-service dashboard', () => {
     expect(form.querySelector<HTMLSelectElement>('#attendance-request-type')!.value).toBe('time_correction')
     expect(container!.querySelector('[data-attendance-leave-request-card]')).toBeNull()
     expect(requestPostCount()).toBe(0)
+    findButton(form, 'Submit request').click()
+    await flushUi()
+    expect(requestPostCount()).toBe(0)
+    expect(form.querySelector<HTMLInputElement>('#attendance-request-in')!.value).toBe('')
+    expect(form.querySelector<HTMLInputElement>('#attendance-request-out')!.value).toBe('')
+    setFormValue(form, '#attendance-request-in', '2026-04-15T08:00')
+    await flushUi()
+    findButton(form, 'Submit request').click()
+    await flushUi()
+    expect(requestPostCount()).toBe(1)
+    expect(latestRequestPostBody()).toEqual({
+      requestType: 'time_correction', orgId: 'default', workDate: '2026-04-15',
+      requestedInAt: '2026-04-15T00:00:00.000Z', expectedTimezoneContextFingerprint: 'c'.repeat(64),
+    })
   })
 
   it('header cancel closes the makeup card without opening the shared disclosure', async () => {
