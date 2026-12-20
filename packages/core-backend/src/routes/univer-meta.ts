@@ -3380,6 +3380,7 @@ type FormulaRecalcOptions = {
   requireComplete?: boolean
   patchSchema?: PatchDerivedSchema
   affectedFieldIdsByRecord?: ReadonlyMap<string, ReadonlySet<string>>
+  indirectLookupIds?: ReadonlySet<string>
 }
 
 /**
@@ -3422,7 +3423,7 @@ async function recalculateFormulaFields(
   // unchanged — the SAME taint discipline applies byte-for-byte to both callers.
   explicitFormulaFieldIds?: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSchema, affectedFieldIdsByRecord }: FormulaRecalcOptions = {},
+  { requireComplete = false, patchSchema, affectedFieldIdsByRecord, indirectLookupIds }: FormulaRecalcOptions = {},
 ): Promise<Array<{ recordId: string; data: Record<string, unknown> }>> {
   if (updatedRecordIds.length === 0) return []
   if (!explicitFormulaFieldIds && changedFieldIds.length === 0) return []
@@ -3464,7 +3465,7 @@ async function recalculateFormulaFields(
     dependentFormulaFieldIds = new Set(
       (depRes.rows as any[]).map((row) => String(row.field_id)).filter((id) => formulaFieldIdSet.has(id)),
     )
-    if (dependentFormulaFieldIds.size === 0) {
+    if (dependentFormulaFieldIds.size === 0 || indirectLookupIds?.size) {
       // Older/stale configs can be missing formula_dependencies rows even though
       // field.property.expression is authoritative for evaluation. Fall back to
       // expression refs so a PATCH still materializes dependent formulas.
@@ -3525,15 +3526,39 @@ async function recalculateFormulaFields(
     const eligible = patchSchema
       ? new Set([...pureFormulaFieldIds].filter(canRecalculate))
       : pureFormulaFieldIds
-    if (eligible.size > 0) {
+    let direct = eligible
+    if (patchSchema && hydrated && affected && indirectLookupIds?.size && eligible.size) {
+      const directInputs = new Set([...affected].filter(id => !indirectLookupIds.has(id)))
+      if (directInputs.size < affected.size) {
+        direct = formulaFieldsReferencingChangedFields(fields, eligible, directInputs)
+      }
+    }
+    if (direct.size > 0) {
       const nextData = hydrated
-        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, eligible, patchSchema)
-        : await multitableFormulaEngine.recalculateRecord(query, sheetId, recordId, fields, eligible, patchSchema)
+        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, direct, patchSchema)
+        : await multitableFormulaEngine.recalculateRecord(query, sheetId, recordId, fields, direct, patchSchema)
       if (requireComplete && !nextData) throw new Error('RECOVERY_DERIVED_WRITE_INCOMPLETE')
       if (nextData) {
-        for (const fieldId of eligible) {
+        for (const fieldId of direct) {
           if (fieldId in nextData) formulaData[fieldId] = nextData[fieldId]
         }
+      }
+    }
+    if (patchSchema && hydrated && direct.size < eligible.size) {
+      const indirect = new Set([...eligible].filter(id => !direct.has(id)))
+      try {
+        const updates = await multitableFormulaEngine.recalculateRecordFromData(
+          query, sheetId, recordId, hydrated, fields, indirect, patchSchema,
+        )
+        if (requireComplete && !updates) throw new Error('RECOVERY_DERIVED_WRITE_INCOMPLETE')
+        if (updates) {
+          for (const fieldId of indirect) {
+            if (fieldId in updates) formulaData[fieldId] = updates[fieldId]
+          }
+        }
+      } catch (error) {
+        if (requireComplete) throw error
+        console.error('[record-service] Formula recalculation failed')
       }
     }
     if ((relationAggByField.size > 0 || cliffFieldIds.size > 0) && !derivedWriteBlocked) {
@@ -3761,7 +3786,7 @@ async function recalcNewRecordFormulas(
   return results
 }
 
-async function recalcPatchedRecordDerived(
+async function recalcPatchedSource(
   req: Request,
   query: QueryFn,
   sheetId: string,
@@ -3801,7 +3826,6 @@ async function recalcPatchedRecordDerived(
   }
 
   const patchSchema = bindPatchDerivedSchema(sheetId, fields, fieldRows, readability?.readableEchoFieldIds, incomplete, skipped)
-  const related = await computeDependentLookupRollupRecords(req, query, sheetId, [recordId], changedFieldIds, undefined, { patchSkips: skipped })
   const formulaRecords = await recalculateFormulaFields(
     req, query, sheetId, fields, [recordId], changedFieldIds, hydrated, undefined, undefined, { patchSchema },
   )
@@ -3809,10 +3833,7 @@ async function recalcPatchedRecordDerived(
   const readableEchoFieldIds = new Set([...preflightReadableIds].filter((id) => readability?.readableEchoFieldIds.has(id)))
   const record = formulaRecords.find((entry) => entry.recordId === recordId)
   const formulaData = record ? filterRecordDataByFieldIds(record.data, readableEchoFieldIds) : {}
-  return {
-    formulaData,
-    relatedRecords: related.map(({ sheetId, recordId, affectedFieldIds }) => ({ sheetId, recordId, affectedFieldIds })),
-  }
+  return { formulaData, materializedFieldIds: new Set(Object.keys(record?.data ?? {})) }
 }
 
 /**
@@ -4445,7 +4466,11 @@ async function computeDependentLookupRollupRecords(
   updatedRecordIds: string[],
   changedFieldIds: string[],
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSkips }: { requireComplete?: boolean; patchSkips?: { count: number } } = {},
+  { requireComplete = false, patchSkips, materializedFieldIds }: {
+    requireComplete?: boolean
+    patchSkips?: { count: number }
+    materializedFieldIds?: ReadonlySet<string>
+  } = {},
 ): Promise<RelatedComputedRecord[]> {
   if (updatedRecordIds.length === 0) return []
 
@@ -4566,6 +4591,7 @@ async function computeDependentLookupRollupRecords(
     // of the edited source records via that field's linkFieldId — an unrelated edit on the
     // foreign record must not rewrite formulas just because the record is linked (§3.3).
     const changedSourceFieldIds = new Set(changedFieldIds)
+    const indirectLookupIds = new Set<string>()
     const updatedSourceRecordIds = new Set(updatedRecordIds)
     const linkConfigById = new Map(relationalLinkFields.map(({ fieldId, cfg }) => [fieldId, cfg]))
     const affectedFieldIdsByRecord = new Map<string, Set<string>>()
@@ -4575,11 +4601,12 @@ async function computeDependentLookupRollupRecords(
       if (!cfg) continue
       const foreignSheetId = cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId
       if (foreignSheetId !== sourceSheetId) continue
-      if (!changedSourceFieldIds.has(cfg.targetFieldId)) continue
+      if (!changedSourceFieldIds.has(cfg.targetFieldId) && !materializedFieldIds?.has(cfg.targetFieldId)) continue
       for (const row of rows) {
         const linkedIds =
           linkValuesByRecord.get(row.id)?.get(cfg.linkFieldId) ?? normalizeLinkIds(row.data[cfg.linkFieldId])
         if (!linkedIds.some((id) => updatedSourceRecordIds.has(id))) continue
+        if (!changedSourceFieldIds.has(cfg.targetFieldId)) indirectLookupIds.add(field.id)
         const set = affectedFieldIdsByRecord.get(row.id) ?? new Set<string>()
         set.add(field.id)
         affectedFieldIdsByRecord.set(row.id, set)
@@ -4636,7 +4663,7 @@ async function computeDependentLookupRollupRecords(
         hydratedDataByRecord,
         undefined,
         authorityAccess,
-        { requireComplete, patchSchema, affectedFieldIdsByRecord: patchSchema ? affectedFieldIdsByRecord : undefined },
+        { requireComplete, patchSchema, affectedFieldIdsByRecord: patchSchema ? affectedFieldIdsByRecord : undefined, indirectLookupIds },
       )
       formulaDataByRecord = new Map(formulaRecords.map((record) => [record.recordId, record.data]))
     }
@@ -20450,8 +20477,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const recordService = new RecordService(pool, eventBus)
-      recordService.setPatchRecalcHook((q, sid, rid, changed, fields, fieldRows, skipped) =>
-        recalcPatchedRecordDerived(req, q, sid, rid, changed, fields, fieldRows, skipped, patchContext.readableEchoFieldIds, access, capabilities))
+      recordService.setPatchRecalcHook(async (query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped) => {
+        const source = await recalcPatchedSource(
+          req, query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped, patchContext.readableEchoFieldIds, access, capabilities,
+        ).catch(() => null)
+        const related = await computeDependentLookupRollupRecords(
+          req, query, sourceSheetId, [sourceId], changed, undefined, { patchSkips: skipped, materializedFieldIds: source?.materializedFieldIds },
+        ).catch(() => null)
+        if (!source || !related) console.error('[record-service] Formula recalculation failed')
+        return {
+          formulaData: source?.formulaData ?? {},
+          relatedRecords: (related ?? []).map(({ sheetId, recordId, affectedFieldIds }) => ({ sheetId, recordId, affectedFieldIds })),
+        }
+      })
       if (yjsInvalidator) {
         recordService.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
       }
