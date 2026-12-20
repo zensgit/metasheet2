@@ -736,11 +736,14 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
   })
 
-  it('refreshes the created row on the source sheet when deferred navigation fails', async () => {
+  it.each(['before', 'after'] as const)('opens the created row on the source sheet when deferred navigation fails %s the refresh', async (timing) => {
     const record = { id: 'rec_wb_new', version: 1, data: {} }
     let finishCreate!: () => void
     await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
-    workbenchMock.syncExternalContext.mockResolvedValueOnce(false)
+    let failSwitch!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      failSwitch = () => resolve(false)
+    }))
     expect(await workbenchRef.value!.requestExternalContextSync(nextContext)).toMatchObject({ status: 'deferred' })
     let finishRefresh!: () => void
     gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishRefresh = resolve }))
@@ -750,8 +753,14 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
     expect(workbenchRef.value!.getEmbedHostState()).toMatchObject({ busy: false, pendingContext: null })
     expect(finishRefresh).toBeTypeOf('function')
+    if (timing === 'before') failSwitch()
     finishRefresh()
     await flushUi()
+    if (timing === 'after') {
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+      failSwitch()
+      await flushUi()
+    }
     expect(workbenchMock.client.getRecord).toHaveBeenCalledWith(record.id, expect.objectContaining({ sheetId: 'sheet_wb', viewId: 'view_wb' }))
     expect(captured.MetaRecordInspector!.record).toMatchObject(record)
   })
@@ -777,7 +786,7 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
   })
 
-  it('resolves the route record only in the destination after a prefilled save defers the sheet switch', async () => {
+  it.each(['updated anchor', 'repeated request'] as const)('resolves the route record only in the deferred destination after %s', async (change) => {
     let finishCreate!: () => void
     await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record: null }) }))
     let finishSwitch!: () => void
@@ -793,18 +802,26 @@ describe('bringing selected values into a manual supplementary row form', () => 
     await flushUi()
     expect(workbenchRef.value!.getEmbedHostState().pendingContext).toMatchObject(nextContext)
     expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    if (change === 'repeated request') {
+      expect(await workbenchRef.value!.requestExternalContextSync(nextContext))
+        .toMatchObject({ status: 'deferred', reason: 'busy' })
+    }
 
     finishCreate()
     await flushUi()
     expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
-    routeProps.value = { ...nextContext, recordId: 'rec_latest' }
-    await flushUi()
+    let expectedRecordId = 'rec_destination'
+    if (change === 'updated anchor') {
+      expectedRecordId = 'rec_latest'
+      routeProps.value = { ...nextContext, recordId: expectedRecordId }
+      await flushUi()
+    }
     expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
     finishSwitch()
     await flushUi()
     expect(workbenchMock.client.getRecord).toHaveBeenCalledOnce()
-    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_latest', { sheetId: nextContext.sheetId, viewId: nextContext.viewId })
-    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_latest' })
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith(expectedRecordId, { sheetId: nextContext.sheetId, viewId: nextContext.viewId })
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: expectedRecordId })
   })
 
   it.each(['cancel', 'sheet change'])('discards an in-flight prefill after %s', async (change) => {

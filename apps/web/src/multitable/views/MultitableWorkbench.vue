@@ -2255,7 +2255,12 @@ type PendingExternalContext = {
   openRouteRecord?: (applied: WorkbenchContext) => void
 }
 const pendingExternalContext = ref<PendingExternalContext | null>(null)
-let replayingExternalContext: PendingExternalContext | null = null
+let externalContextApplyGeneration = 0
+let replayingExternalContext: {
+  request: PendingExternalContext
+  result: Promise<boolean>
+  generation: number
+} | null = null
 const pendingExternalContextReason = ref<Extract<ExternalContextSyncReason, 'busy' | 'unsaved-drafts'> | null>(null)
 const pendingExternalContextNoticeKey = ref('')
 type ExternalContextSyncStatus = 'applied' | 'deferred' | 'blocked' | 'failed' | 'superseded'
@@ -4130,12 +4135,26 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     return
   }
   if (!isActive()) return
+  const selectionAtSave = selectedRecordId.value
   showSuccess(manualRowLabel('toast.created', isZh.value))
   resetManualRowDialog()
   // Refresh even if navigation fails and the user stays here. The grid drops a late page for a different view.
   await grid.loadViewData(grid.page.value.offset)
-  if (preview && (pendingExternalContext.value || replayingExternalContext)) return
-  if (record?.id) await resolveDeepLink(record.id, preview ? { isCurrentOpen: preview.isCurrent } : undefined)
+  if (!record?.id) return
+  if (!preview) {
+    await resolveDeepLink(record.id)
+    return
+  }
+  if (pendingExternalContext.value) return
+  const replay = replayingExternalContext
+  const generation = replay?.generation ?? externalContextApplyGeneration
+  // Only a confirmed failed replay can leave the new record to open on the source sheet.
+  if (replay && (await replay.result.catch(() => undefined)) !== false) return
+  const isCurrentOpen = () => preview.isCurrent()
+    && externalContextApplyGeneration === generation
+    && !pendingExternalContext.value && !replayingExternalContext
+    && !manualRowDialog.value.visible && selectedRecordId.value === selectionAtSave
+  if (isCurrentOpen()) await resolveDeepLink(record.id, { isCurrentOpen })
 }
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
@@ -6190,6 +6209,7 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
 async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
   const isCurrent = captureBaseSession()
   if (!isCurrent()) return false
+  externalContextApplyGeneration += 1
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
@@ -6221,12 +6241,14 @@ async function replayPendingExternalContextIfReady() {
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
-  replayingExternalContext = replay
+  const result = applyExternalContext(replay.context)
+  const application = { request: replay, result, generation: externalContextApplyGeneration }
+  replayingExternalContext = application
   let ok: boolean
   try {
-    ok = await applyExternalContext(replay.context)
+    ok = await result
   } finally {
-    if (replayingExternalContext === replay) replayingExternalContext = null
+    if (replayingExternalContext === application) replayingExternalContext = null
   }
   const applied = ok ? resolveAppliedExternalContextEcho(replay.context) : null
   emit('external-context-result', applied
@@ -6260,11 +6282,9 @@ function deferExternalContextSync(
 ): ExternalContextSyncResult {
   const previousPending = pendingExternalContext.value
   const previousReason = pendingExternalContextReason.value
-  if (
-    previousPending &&
-    (previousPending.requestId !== requestId ||
-      serializeExternalContext(previousPending.context) !== serializeExternalContext(input))
-  ) {
+  const sameRequest = previousPending !== null && previousPending.requestId === requestId
+    && serializeExternalContext(previousPending.context) === serializeExternalContext(input)
+  if (previousPending && !sameRequest) {
     emit('external-context-result', {
       status: 'superseded',
       context: previousPending.context,
@@ -6275,7 +6295,7 @@ function deferExternalContextSync(
       pendingExternalContextNoticeKey.value = ''
     }
   }
-  pendingExternalContext.value = { context: input, requestId }
+  if (!sameRequest) pendingExternalContext.value = { context: input, requestId }
   pendingExternalContextReason.value = reason
   const noticeKey = `${reason}::${requestId ?? ''}::${serializeExternalContext(input)}`
   if (pendingExternalContextNoticeKey.value !== noticeKey) {
@@ -8025,7 +8045,7 @@ watch(
       fieldId: fieldId || null,
       openComments: openComments === '1',
     }
-    const deferred = pendingExternalContext.value ?? replayingExternalContext
+    const deferred = pendingExternalContext.value ?? replayingExternalContext?.request
     if (deferred && deferred.requestId == null
       && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))) {
       // The route's record belongs to its destination, even when the anchor changes again during replay.
