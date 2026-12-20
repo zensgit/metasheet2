@@ -9,7 +9,7 @@
         :aria-label="l('dialog.title')"
         tabindex="-1"
         data-testid="manual-row-dialog"
-        @keydown.esc="onEscape"
+        @keydown="onKeydown"
       >
         <div class="meta-manual-row__header">
           <strong>{{ l('dialog.title') }}</strong>
@@ -171,6 +171,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import type { MetaManualParentRef } from '../types'
 import { useLocale } from '../../composables/useLocale'
+import { isInputMethodKey, moveFocusWithin } from '../../tasks/focusTrap'
 import { MtButton, MtIconButton } from '../ui'
 import type { MetaField, MetaManualRowParentFieldIds } from '../types'
 import { manualRowDestinationText, manualRowLabel, manualRowRequiredMessage, type ManualRowLabelKey } from '../utils/manual-row-labels'
@@ -204,6 +205,7 @@ const props = withDefaults(defineProps<{
   fieldErrors?: Record<string, string> | null
   prefillStatus?: keyof typeof PREFILL_LABELS
   prefillValues?: Record<string, unknown>
+  canRestorePrefillFocus?: () => boolean
   /** ADR §12.6: /context's pair — absent ⇒ no 「父组件」 fieldset. */
   parentFieldIds?: MetaManualRowParentFieldIds | null
   destination?: ManualRowDestination | null
@@ -237,6 +239,7 @@ const draft = reactive<Record<string, string | number>>({})
 const checks = reactive<Record<string, boolean>>({})
 const localErrors = reactive<Record<string, string>>({})
 const dialogElement = ref<HTMLElement | null>(null)
+let prefillFocusOrigin: { trigger: HTMLElement; isCurrent?: () => boolean; restoreOnClose: boolean } | null = null
 const hasRequiredField = computed(() => props.plan.fields.some((entry) => entry.required))
 const fieldsDisabled = computed(() => props.submitting || props.prefillStatus === 'loading')
 
@@ -296,9 +299,31 @@ watch([() => props.visible, () => props.prefillValues], ([visible, values], [was
     if (typeof value === 'number' || typeof value === 'string') draft[field.id] = value
   }
 }, { immediate: true })
-watch(() => props.visible, (visible) => {
-  if (visible && props.prefillStatus) dialogElement.value?.focus({ preventScroll: true })
+watch(dialogElement, (dialog) => {
+  if (!dialog) {
+    const origin = prefillFocusOrigin
+    prefillFocusOrigin = null
+    // Only an explicit dismissal can return focus, after the modal has released it.
+    if (origin?.restoreOnClose && origin.trigger.isConnected && document.activeElement === document.body
+      && (origin.isCurrent?.() ?? true)) {
+      origin.trigger.focus({ preventScroll: true })
+    }
+    return
+  }
+  if (!props.prefillStatus) return
+  const trigger = document.activeElement
+  if (trigger instanceof HTMLElement && trigger !== document.body) {
+    prefillFocusOrigin = { trigger, isCurrent: props.canRestorePrefillFocus, restoreOnClose: false }
+  }
+  dialog.focus({ preventScroll: true })
 }, { flush: 'post' })
+watch(() => props.submitting, (submitting) => {
+  if (!submitting || !props.visible || !props.prefillStatus) return
+  const dialog = dialogElement.value
+  const active = document.activeElement
+  // A browser can drop focus when the focused form control becomes disabled.
+  if (dialog?.contains(active) && active !== dialog) dialog.focus({ preventScroll: true })
+}, { flush: 'pre' })
 
 function selectOptions(field: MetaField): string[] {
   const own = Array.isArray(field.options) ? field.options : []
@@ -358,11 +383,21 @@ function onSubmit(): void {
 
 function onCancel(): void {
   if (props.submitting) return
+  if (prefillFocusOrigin) {
+    const active = document.activeElement
+    prefillFocusOrigin.restoreOnClose = active === document.body || !!dialogElement.value?.contains(active)
+  }
   emit('cancel')
 }
 
-function onEscape(event: KeyboardEvent): void {
+function onKeydown(event: KeyboardEvent): void {
   if (!props.prefillStatus || event.defaultPrevented) return
+  if (event.key === 'Tab' && dialogElement.value) {
+    moveFocusWithin(dialogElement.value, event)
+    return
+  }
+  if (event.key !== 'Escape' || isInputMethodKey(event)) return
+  event.preventDefault()
   event.stopPropagation()
   onCancel()
 }
