@@ -124,6 +124,21 @@ describe('halfDayLeaveHelper (pure)', () => {
       ).toBeNull()
     })
 
+    it('accepts zero seconds from the work-date rule without rounding away non-zero seconds', () => {
+      const shift = { workStartTime: '09:00:00', workEndTime: '18:00:00' }
+      expect(hasValidLeaveQuickFillShiftWindow(shift)).toBe(true)
+      for (const kind of ['full_day', 'morning_half', 'afternoon_half'] as const) {
+        expect(buildLeaveQuickFill(kind, '2026-04-15', shift, leaveType)).toEqual(
+          buildLeaveQuickFill(kind, '2026-04-15', { workStartTime: '09:00', workEndTime: '18:00' }, leaveType),
+        )
+      }
+      for (const workEndTime of ['18:00:01', '18:00:0', '18:60:00', '24:00:00', '18:00:00Z']) {
+        const invalid = { ...shift, workEndTime }
+        expect(hasValidLeaveQuickFillShiftWindow(invalid)).toBe(false)
+        expect(buildLeaveQuickFill('full_day', '2026-04-15', invalid, leaveType)).toBeNull()
+      }
+    })
+
     it('returns null for a malformed workDate', () => {
       expect(buildLeaveQuickFill('full_day', '2026/04/15', evenShiftWindow, leaveType)).toBeNull()
       expect(buildLeaveQuickFill('full_day', '', evenShiftWindow, leaveType)).toBeNull()
