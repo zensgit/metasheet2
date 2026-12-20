@@ -20,6 +20,10 @@ from qian_semantics import (
 ALIAS = 'deepseek-v4.1-flash-495'
 LOCAL_ALIAS = 'qian-local-v1'
 MODEL_FILE = 'DeepSeek-V4.1-Flash-1017-UD-IQ1_S-00001-of-00005.gguf'
+APPROVED_495_FILES = (
+    MODEL_FILE,
+    'DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00007.gguf',
+)
 TFIDF_MODEL = 'qian-tfidf-v1'
 TRAINING_SHA256 = '92831f8cb650caad14a6fac72606f1d125d4dd6d692a3ba558cfa45494e83ba7'
 
@@ -103,7 +107,7 @@ class DeepSeek495:
     def _ready():
         request = transport_495()
         model = request('/props')['model_alias']
-        if PureWindowsPath(model).name != MODEL_FILE:
+        if PureWindowsPath(model).name not in APPROVED_495_FILES:
             raise ValueError()
         slots = request('/slots')
         if len(slots) != 1:

@@ -6,6 +6,8 @@ from unittest.mock import Mock, patch
 import qian_models as models
 from qian_semantics import CHAT_PREFIX, GeneralChat, validated_prompt
 
+MODEL_1214 = r'C:\models\DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00007.gguf'
+
 
 def parse(question='它的用途？', history=None, limit=768, **extra):
     body = dict(question=question, history=[] if history is None else history, **extra)
@@ -17,13 +19,14 @@ def parse(question='它的用途？', history=None, limit=768, **extra):
 class Chat(unittest.TestCase):
     def setUp(self):
         self.gateway = models.Gateway(models.DeepSeek495())
+        self.alias = models.MODEL_FILE
         self.choice = dict(message=dict(content='用于备料。'), finish_reason='stop')
         self.reply = dict(model=models.MODEL_FILE, choices=[self.choice],
                           usage=dict(prompt_tokens=40, completion_tokens=4))
 
     def request(self, route, body=None, **kwargs):
         if route == '/props':
-            return dict(model_alias=models.MODEL_FILE)
+            return dict(model_alias=self.alias)
         if route == '/slots':
             return [dict(is_processing=False)]
         if route == '/apply-template':
@@ -47,6 +50,32 @@ class Chat(unittest.TestCase):
             ('assistant', '物料清单。'), ('user', '它的用途？'),
         ])
         self.assertNotIn('tools', self.sent)
+
+    def test_1214_preserves_full_alias_for_chat_and_quick_queries(self):
+        self.alias = self.reply['model'] = MODEL_1214
+        with patch.object(models, 'transport_495', return_value=self.request):
+            reply = self.gateway.complete(*parse(history=[dict(question='BOM是什么？', answer='物料清单。')]))
+            self.assertEqual(reply['model'], models.ALIAS)
+            self.assertEqual(self.sent['model'], MODEL_1214)
+            self.assertEqual(self.sent['messages'][-2], dict(role='assistant', content='物料清单。'))
+            self.choice['message']['content'] = 'A'
+            token, _ = self.gateway.provider.infer(models.PURCHASE_LABELS, models.PURCHASE_PROMPT + '"采购未回复？"')
+            self.assertEqual((token, self.sent['model'], self.sent['max_tokens']), ('A', MODEL_1214, 1))
+
+    def test_unapproved_files_never_receive_a_question(self):
+        for name in (MODEL_1214 + '.bak', MODEL_1214.replace('00001-', '00002-'),
+                     MODEL_1214.replace('1214', '1215'), 'other.gguf'):
+            request = Mock(return_value=dict(model_alias=name))
+            with self.subTest(name=name), patch.object(models, 'transport_495', return_value=request):
+                with self.assertRaises(ValueError):
+                    self.gateway.complete(*parse())
+                request.assert_called_once_with('/props')
+
+    def test_reply_must_match_selected_file_even_if_both_are_approved(self):
+        self.alias = MODEL_1214
+        with patch.object(models, 'transport_495', return_value=self.request), self.assertRaises(ValueError):
+            self.gateway.complete(*parse())
+        self.assertEqual(self.sent['model'], MODEL_1214)
 
     def test_shape_and_limits(self):
         pair = dict(question='题', answer='答')
