@@ -7,6 +7,7 @@
       role="menu"
       :style="menuStyle"
       @click.stop
+      @keydown="handleNavigation"
     >
       <div class="context-menu-items">
         <template v-for="(item, index) in items" :key="index">
@@ -103,6 +104,36 @@ function handleClickOutside(event: MouseEvent) {
   if (menuRef.value && !menuRef.value.contains(event.target as Node)) {
     emit('update:modelValue', false)
   }
+}
+
+function handleNavigation(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  const menu = menuRef.value
+  if (!menu?.contains(document.activeElement)) return
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'))
+  const currentIndex = items.findIndex(item => item === document.activeElement)
+  if (currentIndex < 0) return
+
+  let nextIndex: number
+  switch (event.key) {
+    case 'ArrowDown':
+      nextIndex = (currentIndex + 1) % items.length
+      break
+    case 'ArrowUp':
+      nextIndex = (currentIndex - 1 + items.length) % items.length
+      break
+    case 'Home':
+      nextIndex = 0
+      break
+    case 'End':
+      nextIndex = items.length - 1
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  items[nextIndex].focus()
 }
 
 function handleEscape(event: KeyboardEvent) {

@@ -559,14 +559,14 @@
       :y="rowCopyMenu?.y ?? 0"
       :items="rowCopyItems"
       @update:model-value="closeRowCopyMenu"
-      @select="copySelectedRow"
+      @select="onRowCopyMenuSelect"
     />
   </div>
 </template>
 
 <script setup lang="ts">
 import { copyText, pasteEventText } from '../../utils/clipboard'
-import ContextMenu from '../../components/ContextMenu.vue'
+import ContextMenu, { type MenuItem } from '../../components/ContextMenu.vue'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type {
   MetaAttachment,
@@ -676,6 +676,7 @@ const props = defineProps<{
    *  `allowed` of a registered project sheet, where `canCreate` is off; absent / false ⇒ unchanged. */
   manualRowCreate?: boolean
   canCopySelectedRecord?: boolean
+  canPrefillManualRow?: boolean
   manualRowFilterAvailable?: boolean
   effectiveDemandDates?: GridDemandDates | null
   manualRowsOnly?: boolean
@@ -780,6 +781,7 @@ const emit = defineEmits<{
   (e: 'bulk-restore', recordIds: string[]): void
   (e: 'duplicate-record', recordId: string): void
   (e: 'copy-selected-record', recordId: string): void
+  (e: 'prefill-manual-row', recordId: string): void
   (e: 'reorder-field', fromFieldId: string, toFieldId: string): void
   (e: 'create-record'): void
   // 人工补充行 B3: the inline add row / footer entry in their 「新增人工补充行」 form (see `manualRowCreate`).
@@ -1569,10 +1571,13 @@ function resolveRowActions(recordId: string): MetaRowActions {
   }
 }
 
-// Only the row header of the selected record offers this menu. Opening the menu never
-// emits a write action. Its item delegates to the workbench's normal confirmation and guards.
+// Only the row header of the selected record offers this menu. The workbench owns
+// confirmation and capability checks for both row actions.
 const rowCopyMenu = ref<{ recordId: string; x: number; y: number } | null>(null)
-const rowCopyItems = computed(() => [{ label: manualRowLabel('entry.copy', isZh.value) }])
+const rowCopyItems = computed<MenuItem[]>(() => [
+  { id: 'copy', label: manualRowLabel('entry.copy', isZh.value) },
+  ...(props.canPrefillManualRow ? [{ id: 'prefill', label: manualRowLabel('entry.prefill', isZh.value) }] : []),
+])
 const copyableRecordId = computed(() => {
   const recordId = props.selectedRecordId
   return props.canCopySelectedRecord && !props.analysisOnly && !props.loading && !editCell.value
@@ -1595,12 +1600,13 @@ function onRowCopyContext(event: MouseEvent, recordId: string) {
   rowCopyMenu.value = { recordId, x: event.clientX, y: event.clientY }
 }
 
-function copySelectedRow() {
+function onRowCopyMenuSelect(item: MenuItem) {
   const recordId = rowCopyMenu.value?.recordId
   closeRowCopyMenu()
   if (!recordId || recordId !== copyableRecordId.value) return
   gridRoot.value?.focus({ preventScroll: true })
-  emit('copy-selected-record', recordId)
+  if (item.id === 'copy') emit('copy-selected-record', recordId)
+  if (item.id === 'prefill' && props.canPrefillManualRow) emit('prefill-manual-row', recordId)
 }
 
 // Record-locking (design #2278 follow-up): index rows so the lock indicator + lock/unlock action +
