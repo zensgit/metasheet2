@@ -136,6 +136,47 @@ afterEach(() => {
   setLocale('en')
 })
 
+describe('rejected drafts after a limit changes', () => {
+  for (const [kind, initial, limit, typed, relaxed] of [
+    ['date', '2026-01-05', '2026-01-10', '2026-01-12', '2026-01-15'],
+    ['time', '09:00', '10:00', '11:00', '12:00'],
+  ]) {
+    it(`keeps the ${kind} blocked until the displayed value is confirmed`, async () => {
+      const max = ref(limit)
+      const value = ref(initial)
+      const updates: string[] = []
+      const invalid: boolean[] = []
+      const container = mountHost(() => {
+        const props = {
+          modelValue: value.value,
+          max: max.value,
+          'data-testid': kind,
+          'onUpdate:modelValue': (next: string) => {
+            value.value = next
+            updates.push(next)
+          },
+          onInvalid: (next: boolean) => invalid.push(next),
+        }
+        return kind === 'date' ? h(MsDatePicker, props) : h(MsTimePicker, props)
+      })
+      const field = input(container, kind)
+      await type(field, typed)
+      max.value = relaxed
+      await flushUi()
+      expect(invalid).toEqual([true])
+      expect(updates).toEqual([])
+      expect(field.value).toBe(typed)
+      expect(field.checkValidity()).toBe(false)
+      await key(field, 'Enter')
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      expect(updates).toEqual([typed])
+      expect(invalid).toEqual([true, false])
+      expect(field.checkValidity()).toBe(true)
+    })
+  }
+})
+
 describe('MsTimePicker', () => {
   it('accepts manual, pasted, and datalist input without duplicate native change writes', async () => {
     const { container, updates } = mountTime()

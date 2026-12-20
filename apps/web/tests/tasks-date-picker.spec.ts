@@ -429,6 +429,20 @@ describe('date picker', () => {
     })
   })
 
+  it('contains Escape after clicking the calendar button from outside the field', async () => {
+    await using({}, async (mounted) => {
+      const button = mounted.container.querySelector<HTMLButtonElement>('[data-ms-date-button]')!
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      await mounted.flush()
+      expect(mounted.container.contains(document.activeElement)).toBe(true)
+      expect(mounted.container.querySelector('[data-ms-date-popup]')).not.toBeNull()
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await mounted.flush()
+      expect(mounted.container.querySelector('[data-ms-date-popup]')).toBeNull()
+      expect(document.activeElement).toBe(mounted.input())
+    })
+  })
+
   it('lets a clean Escape reach a dialog, and replaces a draft when the value changes', async () => {
     await using({ modelValue: '2026-04-01' }, async (mounted) => {
       let escapes = 0

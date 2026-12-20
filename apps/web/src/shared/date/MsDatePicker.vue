@@ -28,7 +28,7 @@ const emit = defineEmits<{
   invalid: [value: boolean]
 }>()
 
-type ErrorKind = 'incomplete' | 'invalid' | 'range'
+type ErrorKind = 'confirm' | 'incomplete' | 'invalid' | 'range'
 
 const attrs = useAttrs()
 const { isZh } = useLocale()
@@ -53,6 +53,9 @@ const tomorrowIso = computed(() => addCivilDays(anchor.value, 1))
 const nextMondayIso = computed(() => nextMonday(anchor.value))
 const selectedIso = computed(() => civilIso(accepted.value) ?? '')
 const errorMessage = computed(() => {
+  if (errorKind.value === 'confirm') return isZh.value
+    ? '可选范围已更新。按回车确认输入，或按 Esc 取消。'
+    : 'The allowed range changed. Press Enter to confirm or Esc to cancel.'
   if (errorKind.value === 'range') return isZh.value ? '日期超出可选范围。' : 'Date is outside the allowed range.'
   if (errorKind.value === 'invalid') return isZh.value ? '日期无效。' : 'Date is not valid.'
   if (errorKind.value === 'incomplete') {
@@ -194,10 +197,18 @@ function onButtonClick(event: MouseEvent): void {
     open.value = false
     return
   }
+  if (event.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus({ preventScroll: true })
   openPanel(event.detail === 0)
 }
 
 let handlingEscape = false
+
+function onEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  if (errorKind.value === 'confirm') commit(event)
+  revealIfLeft()
+}
 
 function onEscape(event: KeyboardEvent): void {
   handlingEscape = !event.isComposing && (open.value || draft.value !== displayValue(accepted.value))
@@ -248,7 +259,9 @@ watch(() => props.modelValue, (value) => {
 })
 
 watch(() => [props.min, props.max], () => {
-  setError(validationError(draft.value))
+  const changed = draft.value !== displayValue(accepted.value)
+  setError(validationError(draft.value) ?? (changed ? 'confirm' : null))
+  if (errorKind.value === 'confirm') showError.value = true
 })
 
 watch(blocked, (value) => {
@@ -313,7 +326,7 @@ defineExpose({ focus })
         @click="onInputClick"
         @input="commit"
         @change="commit"
-        @keydown.enter.prevent="revealIfLeft"
+        @keydown.enter="onEnter"
       />
       <button
         type="button"

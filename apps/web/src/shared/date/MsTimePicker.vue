@@ -17,7 +17,7 @@ const emit = defineEmits<{
   invalid: [value: boolean]
 }>()
 
-type ErrorKind = 'format' | 'min' | 'max'
+type ErrorKind = 'confirm' | 'format' | 'min' | 'max'
 type ParsedTime = { value: string; seconds: number }
 
 const attrs = useAttrs()
@@ -35,6 +35,9 @@ const suggestions = Array.from({ length: 48 }, (_, index) => {
 })
 
 const errorMessage = computed(() => {
+  if (errorKind.value === 'confirm') return isZh.value
+    ? '可选范围已更新。按回车确认输入，或按 Esc 取消。'
+    : 'The allowed range changed. Press Enter to confirm or Esc to cancel.'
   if (!errorKind.value) return ''
   if (errorKind.value === 'min') return isZh.value ? `时间不得早于 ${props.min}。` : `Time must not be before ${props.min}.`
   if (errorKind.value === 'max') return isZh.value ? `时间不得晚于 ${props.max}。` : `Time must not be after ${props.max}.`
@@ -105,6 +108,13 @@ function resetDraft(): void {
 
 let escapeHandled = false
 
+function onEnter(event: KeyboardEvent): void {
+  if (event.isComposing || errorKind.value !== 'confirm') return
+  event.preventDefault()
+  event.stopPropagation()
+  commit(event)
+}
+
 function onEscapeKeydown(event: KeyboardEvent): void {
   escapeHandled = draft.value !== displayValue(accepted.value)
   if (!escapeHandled) return
@@ -157,7 +167,8 @@ watch(() => props.modelValue, (value) => {
 }, { immediate: true })
 
 watch(() => [props.min, props.max], () => {
-  setError(validationError(draft.value, draft.value.trim() === accepted.value))
+  const changed = draft.value !== displayValue(accepted.value)
+  setError(validationError(draft.value, !changed) ?? (changed ? 'confirm' : null))
 })
 
 watchPostEffect(() => {
@@ -189,6 +200,7 @@ defineExpose({ focus, reset: resetDraft })
       :aria-describedby="describedBy()"
       @input="commit"
       @change="commit"
+      @keydown.enter="onEnter"
       @keydown.escape="onEscapeKeydown"
       @keyup.escape="onEscapeKeyup"
     />
