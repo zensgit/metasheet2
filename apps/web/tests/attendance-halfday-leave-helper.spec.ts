@@ -673,8 +673,10 @@ describe('Attendance dedicated leave-request card (employee overview)', () => {
     card.querySelector<HTMLButtonElement>('[data-leave-card-preset="full_day"]')!.click()
     await flushUi()
 
-    expect(card.querySelector<HTMLInputElement>('[data-leave-card-start]')?.value).toBe('2026-04-15T09:00')
-    expect(card.querySelector<HTMLInputElement>('[data-leave-card-end]')?.value).toBe('2026-04-15T18:00')
+    expect(card.querySelector<HTMLInputElement>('[data-leave-card-start]')?.value).toBe('2026-04-15')
+    expect(card.querySelector<HTMLInputElement>('[data-leave-card-start-time]')?.value).toBe('09:00')
+    expect(card.querySelector<HTMLInputElement>('[data-leave-card-end]')?.value).toBe('2026-04-15')
+    expect(card.querySelector<HTMLInputElement>('[data-leave-card-end-time]')?.value).toBe('18:00')
     expect(card.querySelector('[data-leave-card-duration-value]')?.textContent).toMatch(/8\s*小时/)
     expect(card.querySelector('[data-leave-card-unit-switch]')?.textContent).toContain('改用分钟')
 
@@ -691,9 +693,10 @@ describe('Attendance dedicated leave-request card (employee overview)', () => {
     card.querySelector<HTMLButtonElement>('[data-leave-card-preset="full_day"]')!.click()
     await flushUi()
 
-    const end = card.querySelector<HTMLInputElement>('[data-leave-card-end]')!
-    end.value = '2026-04-15T17:30'
-    end.dispatchEvent(new Event('input', { bubbles: true }))
+    const endDate = card.querySelector<HTMLInputElement>('[data-leave-card-end]')!
+    const endTime = card.querySelector<HTMLInputElement>('[data-leave-card-end-time]')!
+    setInputValue(endDate, '2026-04-15')
+    setInputValue(endTime, '17:30')
     await flushUi()
 
     expect(card.querySelector('[data-leave-card-duration-value]')?.textContent).toMatch(/8\.5\s*小时/)
