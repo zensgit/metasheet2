@@ -1,8 +1,9 @@
 /**
  * MO-A2b: compatibility mode answers exactly as before (review rounds 6–7, code review item 4). The directory router is
  * mounted the way production mounts it (no options) on a database of its own (so the list holds only this file's
- * rows), and the create, update and list responses are compared byte for byte — the whole JSON text in the order the
- * route writes it — with a snapshot taken on the tree before MO-A2b (head 293d9d067, MO-A2a only) with this same file.
+ * rows), and the create, update and list responses are compared byte for byte — the raw response text as it came over
+ * the wire, not a parsed body serialized again — with a snapshot taken on the tree before MO-A2b (head 293d9d067,
+ * MO-A2a only) with this same file.
  * Only what differs between two runs by construction is replaced before the comparison: the generated integration id
  * (and any other uuid) and timestamps.
  * This file imports nothing MO-A2b added, so it runs unchanged on the tree before it.
@@ -23,9 +24,9 @@ const backendDir = path.resolve(__dirname, '../..')
 const scratchName = `ms2_compat_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 const ENV_KEYS = ['DATABASE_URL', 'RBAC_BYPASS', 'RBAC_TOKEN_TRUST', 'MULTI_ORG_ENABLED'] as const
 
-/** The response text with the run-dependent values replaced: uuids and ISO timestamps. */
-function normalized(body: unknown): string {
-  return JSON.stringify(body)
+/** The raw response text, as the route sent it, with the run-dependent values replaced: uuids and ISO timestamps. */
+function normalized(text: string): string {
+  return text
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/g, '<timestamp>')
 }
@@ -95,7 +96,9 @@ suite('MO-A2b directory compatibility responses, byte for byte (real database, p
     expect(updated.status, JSON.stringify(updated.body)).toBe(200)
     const listed = await request(app).get('/api/admin/directory/integrations')
     expect(listed.status).toBe(200)
-    const snapshot = { created: normalized(created.body), updated: normalized(updated.body), listed: normalized(listed.body) }
+    // The bytes on the wire (supertest's `text`), not the body parsed and serialized again.
+    for (const res of [created, updated, listed]) expect(res.headers['content-type']).toBe('application/json; charset=utf-8')
+    const snapshot = { created: normalized(created.text), updated: normalized(updated.text), listed: normalized(listed.text) }
     console.info(`COMPAT_BYTES ${JSON.stringify(snapshot)}`)
     expect(snapshot).toEqual(EXPECTED)
   })

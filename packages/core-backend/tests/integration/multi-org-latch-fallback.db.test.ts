@@ -123,6 +123,10 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     const versionB = String((await db.query(`INSERT INTO approval_template_versions (template_id, version, status, form_schema, approval_graph)
       VALUES ($1, 1, 'draft', $2, $3) RETURNING id`, [templateB, JSON.stringify(formSchema), JSON.stringify(approvalGraph)])).rows[0].id)
     await db.query('UPDATE approval_templates SET latest_version_id = $2 WHERE id = $1', [templateB, versionB])
+    // It is B's: filed in organization B's template group, which B's user created and linked it into.
+    await db.query(`INSERT INTO approval_template_groups (id, org_id, name, sort_order, created_by) VALUES ('fb-group-b', $1, 'B templates', 1, $2)`, [orgB, people.userB])
+    await db.query(`INSERT INTO approval_template_group_links (org_id, template_id, group_id, linked_by, linked_at) VALUES ($1, $2, 'fb-group-b', $3, now())`,
+      [orgB, templateB, people.userB])
     await db.query(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [people.memberA])
   }, 300_000)
 
@@ -151,7 +155,8 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
       ['by id', `/api/admin/directory/integrations/${integrationB}/accounts`],
       ['list', '/api/auth/users'],
     ],
-    // B's approval template is visible to every reader of approvals today (no organization predicate before MO-S3).
+    // B's approval template (filed in organization B's template group by B's user) is visible to every reader of
+    // approvals today: no organization predicate before MO-S3.
     member: [
       ['list', '/api/approval-templates'],
       ['by id', `/api/approval-templates/${templateB}`],
@@ -186,6 +191,12 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
 
   it('two replicas running when the latch falls stop serving B\'s data and exit 75; the restarted replica is fenced, for both identities', async () => {
     if (!await canListen()) throw new Error('cannot listen on 127.0.0.1')
+    // What the member is about to read is organization B's, and the member is not a member of B.
+    expect((await db.query(`SELECT l.org_id, l.linked_by, g.created_by FROM approval_template_group_links l
+      JOIN approval_template_groups g ON g.org_id = l.org_id AND g.id = l.group_id WHERE l.template_id = $1`, [templateB])).rows)
+      .toEqual([{ org_id: orgB, linked_by: people.userB, created_by: people.userB }])
+    expect((await db.query('SELECT org_id FROM user_orgs WHERE user_id = $1', [people.memberA])).rows).toEqual([{ org_id: orgA }])
+
     // Both replicas start before the latch, each in a process of its own.
     const replicas = [startReplica('one'), startReplica('two')]
     const ports = await Promise.all(replicas.map(replica => replica.port))
