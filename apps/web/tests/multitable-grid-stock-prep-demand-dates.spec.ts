@@ -112,7 +112,8 @@ describe('Stock-prep demand date cell', () => {
     async function open(cell: HTMLTableCellElement) {
       cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       await nextTick()
-      return cell.querySelector('input[type=date]') as HTMLInputElement
+      expect(cell.querySelector('.ms-date__button')).toBeTruthy()
+      return cell.querySelector('[data-ms-date] input') as HTMLInputElement
     }
     function confirm(input: HTMLInputElement) {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))

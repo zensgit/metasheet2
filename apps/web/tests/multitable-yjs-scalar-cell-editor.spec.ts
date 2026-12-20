@@ -39,6 +39,7 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     document.body.appendChild(container)
   })
   afterEach(() => {
+    vi.useRealTimers()
     if (app) app.unmount()
     if (container) container.remove()
     app = null
@@ -126,16 +127,41 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     scalarVal.value = '2024-02-28'
     mountField({ id: 'fld_day', name: 'Day', type: 'date' }, '2024-02-28', {
       captureRealtimeOwner: () => () => current,
-      onCancel, 'onUpdate:modelValue': onUpdate,
+      hostCommitPolicy: 'grid', onCancel, 'onUpdate:modelValue': onUpdate,
     })
     current = false
-    const input = container!.querySelector<HTMLInputElement>('input[type="date"]')!
+    const input = container!.querySelector<HTMLInputElement>('[data-ms-date] input')!
     input.value = '2024-02-29'
     input.dispatchEvent(new Event('input'))
     await nextTick()
     expect(onCancel).toHaveBeenCalledTimes(1)
     expect(setValueMock).not.toHaveBeenCalled()
     expect(onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('cancels a staged grid date when ownership changes before Enter', async () => {
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn()
+    const onYjsCommit = vi.fn()
+    let current = true
+    scalarActive.value = true
+    scalarVal.value = '2024-02-28'
+    mountField({ id: 'fld_day', name: 'Day', type: 'date' }, '2024-02-28', {
+      captureRealtimeOwner: () => () => current,
+      hostCommitPolicy: 'grid', onCancel, onConfirm, onYjsCommit,
+    })
+    const input = container!.querySelector<HTMLInputElement>('[data-ms-date] input')!
+    input.value = '2024-02-29'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(setValueMock.mock.calls).toEqual([['2024-02-29']])
+    current = false
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(onYjsCommit).not.toHaveBeenCalled()
+    expect(setValueMock).toHaveBeenCalledTimes(1)
   })
 
   it('inactive number: REST path byte-identical — setValue not called, no yjs-commit on Enter', async () => {
@@ -292,12 +318,12 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     expect(onConfirm).toHaveBeenCalled()
   })
 
-  it('active date: input writes the date string via setValue; Enter emits yjs-commit then confirm', async () => {
+  it('active grid date: MsDatePicker input writes via setValue; Enter emits yjs-commit then confirm exactly once', async () => {
     scalarActive.value = true
     scalarVal.value = '2026-01-01'
     const onUpdate = vi.fn(); const onConfirm = vi.fn(); const onYjsCommit = vi.fn()
-    mountField({ id: 'fld_day', name: 'Day', type: 'date' }, '2026-01-01', { 'onUpdate:modelValue': onUpdate, onConfirm, onYjsCommit })
-    const input = container!.querySelector('input[type="date"]') as HTMLInputElement
+    mountField({ id: 'fld_day', name: 'Day', type: 'date' }, '2026-01-01', { hostCommitPolicy: 'grid', 'onUpdate:modelValue': onUpdate, onConfirm, onYjsCommit })
+    const input = container!.querySelector('[data-ms-date] input') as HTMLInputElement
     expect(input).toBeTruthy()
     input.value = '2026-02-02'
     input.dispatchEvent(new Event('input'))
@@ -306,11 +332,15 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     expect(onUpdate).toHaveBeenCalledWith('2026-02-02')
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await nextTick()
+    expect(setValueMock).toHaveBeenCalledTimes(1)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
     expect(onYjsCommit).toHaveBeenCalled()
     expect(onConfirm).toHaveBeenCalled()
+    expect(onYjsCommit).toHaveBeenCalledTimes(1)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 
-  it('inactive date: REST byte-identical — setValue not called, no yjs-commit', async () => {
+  it('inactive date with the default non-grid policy: native REST input stays byte-identical — setValue not called, no yjs-commit', async () => {
     scalarActive.value = false
     const onUpdate = vi.fn(); const onConfirm = vi.fn(); const onYjsCommit = vi.fn()
     mountField({ id: 'fld_day', name: 'Day', type: 'date' }, '2026-01-01', { 'onUpdate:modelValue': onUpdate, onConfirm, onYjsCommit })
@@ -387,6 +417,8 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
   })
 
   it('active dateTime: input writes the CANONICAL UTC ISO via setValue (never the raw typed text)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'))
     scalarActive.value = true
     const onUpdate = vi.fn(); const onConfirm = vi.fn(); const onYjsCommit = vi.fn()
     mountField({ id: 'fld_dt', name: 'When', type: 'dateTime' }, null, { 'onUpdate:modelValue': onUpdate, onConfirm, onYjsCommit })

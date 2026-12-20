@@ -1,16 +1,17 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import {
   captureEditingCells, createBase, createEditingClient, createField, createRecord, createSheet, createView,
-  FE_BASE_URL, getRecord, injectTokenAndGo, pinEditingLocale, requireValue, seedEditingGrid, trackRequests, uniqueLabel,
+  FE_BASE_URL, getRecord, injectTokenAndGo, patchRecord, pinEditingLocale, requireValue, seedEditingGrid, trackRequests, uniqueLabel,
   type CreatedRecord, type Entity,
 } from './multitable-helpers'
 
 async function openGrid(page: Page, request: APIRequestContext) {
-  const { client, sheetId, a, text, number, date, cell } = await seedEditingGrid(page, request)
+  const grid = await seedEditingGrid(page, request)
+  const { client, sheetId, a, text, number, date, cell } = grid
   const read = () => getRecord(client, sheetId, a)
   const initial = await read()
   expect(initial.data).toMatchObject({ [text]: 'Alpha', [number]: 1 })
-  return { read, initial, text, number, title: cell(a, text), amount: cell(a, number), dateCell: cell(a, date) }
+  return { grid, read, initial, text, number, title: cell(a, text), amount: cell(a, number), dateCell: cell(a, date) }
 }
 
 async function openEditor(cell: Locator, previous: string) {
@@ -59,12 +60,117 @@ test('Enter saves a text cell and the value survives a reload', async ({ page, r
 })
 
 test('Tab saves a number and moves focus to the next column', async ({ page, request }) => {
-  const { amount, number, dateCell, read, initial } = await openGrid(page, request)
+  const { grid, amount, number, dateCell, read, initial } = await openGrid(page, request)
   const editor = await openEditor(amount, '1')
   await editor.fill('42')
   await pressAndSave(editor, 'Tab')
   await expect(dateCell).toHaveClass(/meta-grid__cell--focused/)
   expect(await read()).toMatchObject({ data: { [number]: 42 }, version: initial.version + 1 })
+
+  const { a, attachment, cell, client, date, row, sheetId } = grid
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
+  const panel = page.locator('[data-ms-calendar]')
+  await test.step('Grid date rejects invalid text and saves a picked day once on Tab', async () => {
+    const before = await read()
+    await dateCell.dblclick()
+    const day = dateCell.locator('[data-ms-date] input')
+    await expect(day).toHaveValue('2026-01-01')
+    await day.click()
+    await panel.getByRole('button', { name: 'Previous month' }).click()
+    await expect(panel.locator('[data-date="2025-12-15"]')).toBeVisible()
+    await expect(day).toHaveValue('2026-01-01')
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(day).toBeFocused()
+    await page.keyboard.press('Alt+ArrowDown')
+    await expect(panel.locator('[data-date="2026-01-01"]')).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(panel.locator('[data-date="2025-12-31"]')).toBeFocused()
+    await expect(day).toHaveValue('2026-01-01')
+    await page.keyboard.press('Escape')
+    await expect(day).toBeFocused()
+    await day.fill('2026-01-03')
+    await day.fill('2027-02-29')
+    await day.press('Tab')
+    await expect(day).toHaveValue('2027-02-29')
+    await expect(day).toHaveAttribute('aria-invalid', 'true')
+    await expect(day).toBeFocused()
+    expect(await read()).toEqual(before)
+    expect(patches.count()).toBe(0)
+
+    await day.click()
+    await panel.locator('[data-date="2026-01-08"]').click()
+    await expect(panel).toHaveCount(0)
+    await expect(day).toHaveCount(0)
+    await expect(dateCell).toHaveClass(/meta-grid__cell--focused/)
+    await expect(page.locator('.meta-grid[role="grid"]')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(cell(a, attachment)).toHaveClass(/meta-grid__cell--focused/)
+    await expect(page.locator('.meta-grid[role="grid"]')).toBeFocused()
+    await expect.poll(read).toMatchObject({
+      data: { [number]: 42, [date]: '2026-01-08' }, version: before.version + 1,
+    })
+    expect(patches.count()).toBe(1)
+  })
+
+  await test.step('Grid date-time crosses leap day in the field zone and keeps the wall clock', async () => {
+    const start = await createField(client, sheetId, 'Starts', 'dateTime', { timezone: 'Asia/Kathmandu' })
+    const previous = await read()
+    // Kathmandu is UTC+05:45. Both local days differ from the UTC date.
+    const instant = '2028-02-28T18:35:00.000Z'
+    await patchRecord(client, sheetId, a, start.id, instant, previous.version)
+    const before = await read()
+    expect(before).toMatchObject({ data: { [start.id]: instant }, version: previous.version + 1 })
+    await page.reload()
+    const starts = row(a).getByRole('gridcell', { name: 'Starts', exact: true })
+    const display = starts.locator('.meta-cell-renderer__date-time')
+    await expect(display).toHaveText('2028-02-29 00:20', { timeout: 15_000 })
+    await expect(dateCell.locator('.meta-cell-renderer__date')).toHaveText('2026-01-08')
+    await starts.dblclick()
+    const clock = starts.locator('[data-meta-datetime-input]')
+    await expect(clock).toBeFocused()
+    await page.keyboard.press('Alt+ArrowDown')
+    const popup = page.locator('[data-meta-datetime-picker-panel]')
+    await expect(popup).toBeVisible()
+    await expect(panel.locator('[data-date="2028-02-29"]')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(popup).toHaveCount(0)
+    await expect(clock).toBeFocused()
+    expect(await read()).toEqual(before)
+    expect(patches.count()).toBe(1)
+    await page.keyboard.press('Alt+ArrowDown')
+    await expect(panel.locator('[data-date="2028-02-29"]')).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(panel.locator('[data-date="2028-03-01"]')).toBeFocused()
+    await captureEditingCells(panel)
+    expect(await read()).toEqual(before)
+    expect(patches.count()).toBe(1)
+    await page.keyboard.press('Enter')
+    await expect(panel.locator('[data-date="2028-03-01"]')).toHaveAttribute('aria-selected', 'true')
+    expect(await read()).toEqual(before)
+    expect(patches.count()).toBe(1)
+    await popup.getByRole('button', { name: 'OK', exact: true }).click()
+    await expect(popup).toHaveCount(0)
+    await amount.click()
+    await expect(display).toHaveText('2028-03-01 00:20')
+    await expect.poll(read).toMatchObject({
+      data: { [start.id]: '2028-02-29T18:35:00.000Z', [date]: '2026-01-08' },
+      version: before.version + 1,
+    })
+    await page.reload()
+    await expect(display).toHaveText('2028-03-01 00:20', { timeout: 15_000 })
+    const saved = await read()
+    await starts.dblclick()
+    const draft = starts.locator('input[data-meta-datetime-input], [data-ms-date] input')
+    await draft.fill('2027-02-29')
+    await draft.press('Enter')
+    await amount.click()
+    await expect(draft).toHaveValue('2027-02-29')
+    await expect(draft).toHaveAttribute('aria-invalid', 'true')
+    await expect(draft).toBeFocused()
+    expect(await read()).toEqual(saved)
+    expect(patches.count()).toBe(2)
+  })
 })
 
 test('Escape discards a text draft without sending a patch', async ({ page, request }) => {
