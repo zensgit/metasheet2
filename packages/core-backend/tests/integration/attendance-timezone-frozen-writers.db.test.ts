@@ -815,6 +815,50 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     expect(companions.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [offsetDay, 'UTC']])
   })
 
+  caseIt('C22 an import attributes a frozen day\'s wall-clock punch in the frozen zone, not the shift zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    // A 09:00-18:00 shift with no zone of its own (stored as UTC) is published for the day before and
+    // the day. As in C5, the punch freezes the shift day in the policy zone, here Asia/Tokyo.
+    const created = await call('/api/attendance/shifts', admin.token, {
+      orgId: live.orgId, name: 'frozen writer zoneless shift', start_time: '09:00', end_time: '18:00',
+      is_overnight: false, late_grace_minutes: 0, early_grace_minutes: 0, rounding_minutes: 0, working_days: [0, 1, 2, 3, 4, 5, 6],
+    })
+    expect(created.status, created.raw).toBe(201)
+    const shiftId = String(created.json.data.id)
+    expect((await live.pool.query('SELECT timezone FROM attendance_shifts WHERE id=$1 AND org_id=$2', [shiftId, live.orgId])).rows)
+      .toEqual([{ timezone: 'UTC' }])
+    const assigned = await call('/api/attendance/assignments', admin.token, {
+      orgId: live.orgId, userId: employee.userId, shiftId, startDate: shift(day, -1), endDate: day, isActive: true,
+    })
+    expect(assigned.status, assigned.raw).toBe(201)
+    // 09:00-17:15 local is 00:00Z-08:15Z.
+    await mustSaveDefault('Asia/Tokyo', at(shift(day, -1), '20:00'))
+    const inResp = await punch(employee.token, 'check_in', at(day, '00:00'))
+    expect(inResp.status, inResp.raw).toBe(200)
+    const outResp = await punch(employee.token, 'check_out', at(day, '08:15'))
+    expect(outResp.status, outResp.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).companion?.timezone).toBe('Asia/Tokyo')
+    // The row's wall clock is read in the frozen zone: 01:30 local is 16:30Z the day before. Attributed in
+    // the shift's UTC windows it lies in the previous day's shift (09:00Z-18:00Z plus the tail), and the row
+    // was refused with 422 WORK_DATE_ATTRIBUTION_MISMATCH; in the frozen zone it lies in no shift window.
+    const importRows = [{ userId: employee.userId, workDate: day, fields: { firstInAt: `${day} 01:30`, lastOutAt: `${day} 18:00` } }]
+    const preview = await call('/api/attendance/import/preview', admin.token, { orgId: live.orgId, userId: employee.userId, mode: 'override', rows: importRows })
+    expect(preview.status, preview.raw).toBe(200)
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    expect(prepared.status, prepared.raw).toBe(200)
+    const committed = await call('/api/attendance/import/commit', admin.token, {
+      orgId: live.orgId, userId: employee.userId, mode: 'override', idempotencyKey: 'frozen-writers-' + randomUUID(),
+      commitToken: prepared.json.data.commitToken, rows: importRows,
+    })
+    expect(committed.status, committed.raw).toBe(200)
+    const stored = (await live.pool.query(`SELECT timezone, first_in_at, last_out_at FROM attendance_records
+      WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`, [live.orgId, employee.userId, day])).rows
+    expect(stored.map(row => ({ timezone: row.timezone, in: new Date(row.first_in_at).toISOString(), out: new Date(row.last_out_at).toISOString() })))
+      .toEqual([{ timezone: 'Asia/Tokyo', in: at(shift(day, -1), '16:30'), out: at(day, '09:00') }])
+    await expectHealthy(employee, day, 'Asia/Tokyo', 'Asia/Tokyo')
+  })
+
   // Last: enabling the policy is org-wide and is not undone.
   caseIt('C6 multi-timezone ON: an employee-override zone stays on the frozen day', async () => {
     const employee = await employeeUser()

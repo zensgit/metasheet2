@@ -16507,11 +16507,13 @@ async function resolveImportRowWorkDateAttribution(options) {
     lastOutAt,
     timezone,
     explicitShiftId,
+    effectiveTimezone,
   } = options
   if (!userId || !workDate || (!firstInAt && !lastOutAt)) {
     return { resolution: null, frozenAttribution: null }
   }
-  const { adapters } = createPluginAttendanceWorkDateResolver(db)
+  // A frozen day's shift windows are read in its frozen zone, as the correction path does.
+  const { adapters } = createPluginAttendanceWorkDateResolver(db, effectiveTimezone ? { effectiveTimezone } : {})
   // W4C-3a: request the full winner so prepareOnly can freeze closed attribution/context.
   // Opt-in flag is byte-identical for callers that ignore the additive out-params.
   const resolution = await adapters.import.resolveImportWorkDate({
@@ -30777,6 +30779,7 @@ module.exports = {
 	            lastOutAt,
 		            timezone: ruleForMetrics.timezone,
 	            explicitShiftId: valueFor('shiftId') || valueFor('shift_id') || null,
+	            effectiveTimezone: frozenWrite?.timezone,
 	          })
 	          const statusRaw = rawStatusValue
 	          const statusOverride = statusRaw != null ? resolveStatusOverride(statusRaw, statusMap) : null
