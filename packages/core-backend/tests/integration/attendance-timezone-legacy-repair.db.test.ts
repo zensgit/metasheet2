@@ -235,6 +235,29 @@ describe('controlled legacy timezone repair actual HTTP/PostgreSQL', () => {
     expect(await row(h.recordId)).toEqual(h.original)
     expect((await live.pool.query('SELECT count(*)::int AS n FROM attendance_timezone_context_companions WHERE record_id=$1',[h.recordId])).rows).toEqual([{n:1}])
   })
+  it('runs the operator CLI preview, approved apply and replay against the real database',async()=>{
+    const h=await historical(),directory=await mkdtemp(join(tmpdir(),'attendance-repair-cli-'))
+    const source=join(directory,'synthetic.json')
+    try {
+      await writeFile(source,JSON.stringify(h.evidence),{mode:0o600})
+      const args=['--import','tsx',resolve('scripts/attendance-timezone-legacy-repair.ts'),'--source='+source,'--actor='+admin.userId,'--confirm-archive-source']
+      const run=async(extra:string[]=[])=>{
+        const result=await promisify(execFile)(process.execPath,[...args,...extra],{env:{...process.env,DATABASE_URL:process.env.ATTENDANCE_TEST_DATABASE_URL},timeout:30000}).catch(error=>{
+          const code=JSON.parse(error.stdout || '{}').code
+          throw new Error(typeof code==='string' ? code : 'SYNTHETIC_CLI_PROCESS_FAILED')
+        })
+        expect(result.stderr).toBe('')
+        return JSON.parse(result.stdout)
+      }
+      const plan=await run()
+      expect(plan.code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_PREVIEW_READY')
+      expect(await row(h.recordId)).toEqual(h.original)
+      const approval=['--apply','--approved-source-sha256='+plan.sourceSha256,'--approved-plan-sha256='+plan.planSha256]
+      expect((await run(approval)).code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_APPLIED')
+      expect((await run(approval)).code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_ALREADY_APPLIED')
+      expect(await row(h.recordId)).toEqual(h.original)
+    } finally {await rm(directory,{recursive:true,force:true})}
+  },60000)
   // A result edit runs in one SERIALIZABLE transaction that also reads the companion. Stage a
   // snapshot that predates the repair: the real repair stops after it has locked the record and
   // before it writes the companion; the real result edit opens its transaction and waits on a lock
@@ -290,29 +313,6 @@ describe('controlled legacy timezone repair actual HTTP/PostgreSQL', () => {
     expect(await zones(h.recordId)).toEqual([{record_zone:'UTC',frozen_zone:'UTC'}])
     expect(result.status,result.raw).toBe(200)
   })
-  it('runs the operator CLI preview, approved apply and replay against the real database',async()=>{
-    const h=await historical(),directory=await mkdtemp(join(tmpdir(),'attendance-repair-cli-'))
-    const source=join(directory,'synthetic.json')
-    try {
-      await writeFile(source,JSON.stringify(h.evidence),{mode:0o600})
-      const args=['--import','tsx',resolve('scripts/attendance-timezone-legacy-repair.ts'),'--source='+source,'--actor='+admin.userId,'--confirm-archive-source']
-      const run=async(extra:string[]=[])=>{
-        const result=await promisify(execFile)(process.execPath,[...args,...extra],{env:{...process.env,DATABASE_URL:process.env.ATTENDANCE_TEST_DATABASE_URL},timeout:30000}).catch(error=>{
-          const code=JSON.parse(error.stdout || '{}').code
-          throw new Error(typeof code==='string' ? code : 'SYNTHETIC_CLI_PROCESS_FAILED')
-        })
-        expect(result.stderr).toBe('')
-        return JSON.parse(result.stdout)
-      }
-      const plan=await run()
-      expect(plan.code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_PREVIEW_READY')
-      expect(await row(h.recordId)).toEqual(h.original)
-      const approval=['--apply','--approved-source-sha256='+plan.sourceSha256,'--approved-plan-sha256='+plan.planSha256]
-      expect((await run(approval)).code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_APPLIED')
-      expect((await run(approval)).code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_ALREADY_APPLIED')
-      expect(await row(h.recordId)).toEqual(h.original)
-    } finally {await rm(directory,{recursive:true,force:true})}
-  },60000)
   it('preflight splits a same-zone untracked record out of BLOCKED only under multi-timezone off and the same default zone',async()=>{
     const scan=async()=>(await inspect(live.pool,{orgId:live.orgId,actorId:admin.userId})).counts
     const base=await scan()
