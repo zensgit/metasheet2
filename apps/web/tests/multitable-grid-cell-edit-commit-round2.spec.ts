@@ -26,7 +26,7 @@
  *
  * Each `it` is a DISCRIMINATING test — see the per-test comment for the mutation it catches.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 
@@ -1316,8 +1316,17 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
   })
 
   describe('D7: grid date picker drafts and commits', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }) })
+    afterEach(() => { vi.useRealTimers() })
+
     const DATE_FIELD: MetaField = { id: 'due', name: 'Due', type: 'date' }
     const DATE_FIELDS: MetaField[] = [SCORE_FIELD, DATE_FIELD]
+    function dateKey(options: KeyboardEventInit) {
+      // Vue ignores a captured keydown stamped in the same millisecond as listener setup.
+      vi.setSystemTime(Date.now() + 1)
+      return new KeyboardEvent('keydown', options)
+    }
+
     function makeDateRows(): MetaRecord[] {
       return [
         { id: 'r0', version: 1, data: { score: 10, due: '2026-12-20' } },
@@ -1338,19 +1347,19 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       const root = mountDateGrid(patch)
       await flushUi()
       const input = await openDateEditor(root)
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))
+      input.dispatchEvent(dateKey({ key: 'ArrowDown', altKey: true, bubbles: true }))
       await flushUi()
       const current = root.querySelector<HTMLButtonElement>('[data-date="2026-12-20"]')!
       expect(document.activeElement).toBe(current)
       const next = root.querySelector<HTMLButtonElement>('[aria-label="Next month"]')!
       next.focus()
-      next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      next.dispatchEvent(dateKey({ key: 'Enter', bubbles: true }))
       next.click()
       await flushUi()
       expect(patch).not.toHaveBeenCalled()
       const day = root.querySelector<HTMLButtonElement>('[data-date="2027-01-10"]')!
       day.focus()
-      day.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      day.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
       await flushUi()
       expect(patch.mock.calls).toEqual([['r0', 'due', '2027-01-10', 1]])
     })
@@ -1361,7 +1370,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       const root = mountGrid(rows, patch, { visibleFields: DATE_FIELDS })
       await flushUi()
       const input = await openDateEditor(root)
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))
+      input.dispatchEvent(dateKey({ key: 'ArrowDown', altKey: true, bubbles: true }))
       await flushUi()
       const calendar = root.querySelector<HTMLElement>('[data-ms-calendar]')!
       const current = calendar.querySelector<HTMLButtonElement>('[data-date="2026-01-01"]')!
@@ -1370,7 +1379,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       calendar.addEventListener('focusin', event => {
         transfers.push(event.relatedTarget === current)
       })
-      current.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+      current.dispatchEvent(dateKey({ key: 'ArrowLeft', bubbles: true, cancelable: true }))
       await flushUi()
       expect(transfers).toEqual([true])
       expect(document.activeElement).toBe(calendar.querySelector('[data-date="2025-12-31"]'))
@@ -1382,7 +1391,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       const lastDay = calendar.querySelector<HTMLButtonElement>('[data-date="2025-11-30"]')!
       expect(document.activeElement).toBe(lastDay)
       expect(patch).not.toHaveBeenCalled()
-      lastDay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      lastDay.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
       await flushUi()
       expect(patch.mock.calls).toEqual([['r0', 'due', '2025-11-30', 1]])
     })
@@ -1402,19 +1411,19 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       trigger.click()
       await flushUi()
       expect(panel()).toBeTruthy()
-      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      box.dispatchEvent(dateKey({ key: 'Escape', bubbles: true, cancelable: true }))
       await flushUi()
       expect(panel()).toBeNull()
       expect(document.activeElement).toBe(box)
       expect(patch).not.toHaveBeenCalled()
 
-      const shortcut = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })
+      const shortcut = dateKey({ key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })
       box.dispatchEvent(shortcut)
       await flushUi()
       expect(shortcut.defaultPrevented).toBe(true)
       const day = panel()!.querySelector<HTMLButtonElement>('[data-date="2028-02-29"]')!
       expect(document.activeElement).toBe(day)
-      day.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+      day.dispatchEvent(dateKey({ key: 'ArrowRight', bubbles: true, cancelable: true }))
       await flushUi()
       const next = panel()!.querySelector<HTMLButtonElement>('[data-date="2028-03-01"]')!
       expect(document.activeElement).toBe(next)
@@ -1447,7 +1456,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       await flushUi()
 
       if (exit === 'tab') {
-        const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+        const event = dateKey({ key: 'Tab', bubbles: true, cancelable: true })
         input.dispatchEvent(event)
         expect(event.defaultPrevented).toBe(true)
       } else {
@@ -1466,7 +1475,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       const input = await openDateEditor(root)
       typeInto(input, '2026-12-22')
       typeInto(input, '2027-02-29')
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      input.dispatchEvent(dateKey({ key: 'Escape', bubbles: true, cancelable: true }))
       await flushUi()
 
       expect(patchSpy).not.toHaveBeenCalled()
@@ -1488,7 +1497,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       await flushUi()
       expect(patchSpy).not.toHaveBeenCalled()
 
-      input.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }))
+      input.dispatchEvent(dateKey({ key, shiftKey, bubbles: true, cancelable: true }))
       await flushUi()
 
       expect(patchSpy).toHaveBeenCalledTimes(1)
@@ -1517,7 +1526,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       expect(patchSpy).not.toHaveBeenCalled()
 
       popup()!.querySelector('[data-date="2027-01-20"]')!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        dateKey({ key: 'Escape', bubbles: true, cancelable: true }),
       )
       await flushUi()
       expect(popup()).toBeNull()
