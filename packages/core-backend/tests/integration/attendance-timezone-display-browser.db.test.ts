@@ -380,4 +380,98 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     expect(employeeTexts.decisions[0]).toMatch(/^审批通过时间: \d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}:\d{2} \(\+08:00 · 台北\)$/)
     expect(pageErrors).toEqual([])
   }, 300_000)
+
+  it('uses the signed-in calendar range for work and rest marks in a record inspector (D8)', async () => {
+    // Separate context and fixtures. No request interception, extra calendar probe or global policy change.
+    if (!browser) throw new Error('D8_BROWSER_REQUIRED')
+    const context = await browser.newContext({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } })
+    try {
+      const page = await context.newPage()
+      const [session] = await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname === '/api/auth/login' && r.request().method() === 'POST').then(r => r.json()),
+        signIn(page, admin),
+      ])
+      expect(session.user?.id === admin.userId && typeof session.token === 'string' && !!session.token).toBe(true)
+      const create = async (resource: string, key: string, body: Record<string, unknown>): Promise<string> => {
+        const result = await fixture.request('/api/multitable/' + resource, session.token, body)
+        expect(result.status).toBeGreaterThanOrEqual(200)
+        expect(result.status).toBeLessThan(300)
+        const id = result.body.data?.[key]?.id
+        if (typeof id !== 'string' || !id) throw new Error('D8_SEED_REQUIRED')
+        return id
+      }
+      // Use future dates outside the other cases' current working windows.
+      const anchor = new Date(now)
+      const rest = utcDate(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + 1, 14))
+      const work = addUtcDays(rest, 1)
+      for (const date of [rest, work]) {
+        const holiday = await fixture.request('/api/attendance/holidays', session.token, {
+          date, name: date === rest ? 'D8 休息' : 'D8 调班', isWorkingDay: date === work,
+        })
+        expect(holiday.status).toBe(201)
+      }
+      const baseId = await create('bases', 'base', { name: 'D8 ' + fixture.orgId })
+      const sheetId = await create('sheets', 'sheet', { baseId, name: 'D8' })
+      const titleFieldId = await create('fields', 'field', { sheetId, name: '标题', type: 'string' })
+      const dateFieldId = await create('fields', 'field', { sheetId, name: '日期', type: 'date' })
+      const viewId = await create('views', 'view', {
+        sheetId, name: 'D8', type: 'calendar', config: { titleFieldId, dateFieldId },
+      })
+      const recordId = await create('records', 'record', { sheetId, data: { [titleFieldId]: 'D8', [dateFieldId]: rest } })
+      const endpoint = '/api/attendance/effective-calendar'
+      let reads = 0
+      let unexpected = 0
+      page.on('request', req => {
+        const url = new URL(req.url())
+        if (url.pathname === endpoint) {
+          reads++
+          if (req.method() !== 'GET' || url.searchParams.get('userId') !== admin.userId) unexpected++
+        } else if (url.pathname === '/api/multitable/patch' ||
+          (url.pathname.startsWith('/api/') && /calendar|holiday/i.test(url.pathname))) unexpected++
+      })
+      const visibleRange = async (navigate: () => Promise<unknown>) => {
+        const [response] = await Promise.all([
+          page.waitForResponse(r => new URL(r.url()).pathname === endpoint, { timeout: 90_000 }),
+          navigate(),
+        ])
+        expect(response.status()).toBe(200)
+        const { data } = await response.json()
+        expect(data.mode).toBe('userId')
+        return data as { from: string, to: string, items: Array<{ date: string, effective: { isWorkingDay: boolean } }> }
+      }
+      let range = await visibleRange(() => page.goto(`${webBase}/multitable/${sheetId}/${viewId}?recordId=${encodeURIComponent(recordId)}`))
+      let expectedReads = 1
+      if (range.to < work) {
+        range = await visibleRange(() => page.locator('.meta-calendar__nav-btn').last().click())
+        expectedReads++
+      }
+      expect(range.from <= rest && range.to >= work).toBe(true)
+      for (const date of [rest, work]) {
+        expect(range.items.find(item => item.date === date)?.effective).toMatchObject({
+          isWorkingDay: date === work, source: 'manual',
+        })
+      }
+      await page.locator('.meta-calendar__holiday--working').first().waitFor()
+      await page.locator('.meta-calendar__holiday--rest').first().waitFor()
+      const input = page.locator(`input[id="drawer_field_${dateFieldId}"]`)
+      await input.click()
+      const panel = page.locator('[data-ms-date-popup]')
+      const cell = (date: string) => panel.locator(`[data-date="${date}"]`)
+      await textIs(cell(rest), /休/)
+      await textIs(cell(work), /班/)
+      expect(await cell(rest).getAttribute('aria-label')).toMatch(/休/)
+      expect(await cell(work).getAttribute('aria-label')).toMatch(/班|工作日/)
+      await panel.screenshot({ path: path.join(output, 'd8-calendar-inspector.png') })
+      await panel.getByRole('button', { name: '下个月' }).click()
+      await cell(rest).waitFor({ state: 'detached' })
+      await panel.getByRole('button', { name: '上个月' }).click()
+      await textIs(cell(rest), /休/)
+      await input.press('Escape')
+      expect(await input.inputValue()).toBe(rest)
+      expect(reads).toBe(expectedReads)
+      expect(unexpected).toBe(0)
+    } finally {
+      await context.close()
+    }
+  }, 180_000)
 })
