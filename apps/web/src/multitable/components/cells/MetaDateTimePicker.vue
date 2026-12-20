@@ -24,6 +24,7 @@
       @mousedown="onPanelMouseDown"
     >
       <MsCalendarPanel
+        ref="calendar"
         :selected="draftDate"
         :today="businessTodayKey(timezone)"
         @select="draftDate = $event"
@@ -43,7 +44,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { metaCoreLabel } from '../../utils/meta-core-labels'
 import { businessTodayKey, dateTimeValueToUtcMs, valueForPickerDate, wallClockInZone } from '../../utils/business-timezone'
@@ -63,6 +64,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** The picked wall clock as a UTC ISO instant (only on 确定 / OK — never while browsing the panel). */
   (e: 'update:modelValue', value: string): void
+  (e: 'open', value: boolean): void
+  (e: 'cancel'): void
 }>()
 
 const { isZh } = useLocale()
@@ -71,12 +74,14 @@ const okLabel = computed(() => (isZh.value ? '确定' : 'OK'))
 const cancelLabel = computed(() => (isZh.value ? '取消' : 'Cancel'))
 
 const open = ref(false)
+const calendar = ref<{ focus: () => void } | null>(null)
 const draftDate = ref('')
 const draftTime = ref('')
 const seededDate = ref('')
 const seededTime = ref('')
 const timeInvalid = ref(false)
 const confirmHeld = ref(false)
+let suppressCancel = false
 
 function pad(value: number, width = 2): string {
   return String(value).padStart(width, '0')
@@ -114,6 +119,20 @@ watch([open, () => props.modelValue, () => props.timezone], ([isOpen, value, zon
   else if (!contextChanged) confirmHeld.value = false
   seedDraft()
 })
+
+watch(open, (isOpen, wasOpen) => {
+  emit('open', isOpen)
+  if (!wasOpen || isOpen) return
+  const suppress = suppressCancel
+  suppressCancel = false
+  if (!suppress) emit('cancel')
+})
+
+function openCalendar() {
+  if (props.disabled) return
+  open.value = true
+  void nextTick(() => calendar.value?.focus())
+}
 
 function close() {
   open.value = false
@@ -155,11 +174,12 @@ function confirm() {
   }
   const value = draftInstant()
   if (value === null) return
+  suppressCancel = true
   emit('update:modelValue', value)
   close()
 }
 
-defineExpose({ applyPickedDate, open })
+defineExpose({ applyPickedDate, open, openCalendar, close })
 </script>
 
 <style scoped>

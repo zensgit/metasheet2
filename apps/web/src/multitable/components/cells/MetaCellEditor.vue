@@ -1,8 +1,27 @@
 <template>
   <div class="meta-cell-editor" ref="editorRoot">
-    <!-- date field type -->
+    <!-- date: a grid host uses the shared picker. Every other host keeps input type="date". -->
+    <div
+      v-if="field.type === 'date' && hostCommitPolicy === 'grid'"
+      class="meta-cell-editor__date"
+      @keydown.esc.capture="onGridDateEscape"
+      @keydown.tab="onGridDateTab"
+      @keydown.enter="onGridDateEnter"
+      @keydown.alt.down="onGridDateAltDown"
+      @focusout="onGridDateFocusOut"
+    >
+      <MsDatePicker
+        ref="inputRef"
+        :model-value="dateControlValue(scalarActive ? scalarValue : modelValue)"
+        :today="businessTodayKey()"
+        @update:model-value="onGridDateValue"
+        @invalid="onGridDateInvalid"
+        @open="gridDatePanelOpen = $event"
+        @select="onGridDateSelect"
+      />
+    </div>
     <input
-      v-if="field.type === 'date'"
+      v-else-if="field.type === 'date'"
       ref="inputRef"
       class="meta-cell-editor__input"
       type="date"
@@ -14,10 +33,13 @@
       @blur="onScalarBlur"
     />
     <!-- datetime field type: business-timezone wall clock, YYYY-MM-DD HH:mm 24h (客户反馈 2026-09-24 #4c).
-         Text box on purpose (a popover picker fights the grid's click-away commit). B2: a non-empty draft
-         the parser rejects is never committed, reverted or dropped — Enter/Tab/blur keep the editor open
-         with the values-free error below; Escape is the explicit discard. -->
-    <div v-else-if="field.type === 'dateTime'" class="meta-cell-editor__datetime-wrap">
+         Typing stays in the strict text box. A grid host adds MetaDateTimePicker beside it; the panel is
+         teleported, so a click or focus inside it is not a leave. B2: a non-empty draft the parser rejects
+         is never committed, reverted or dropped — Enter/Tab/blur keep the editor open; Escape discards. -->
+    <div
+      v-else-if="field.type === 'dateTime'"
+      class="meta-cell-editor__datetime-wrap"
+    >
       <MetaDateTimeInput
         ref="inputRef"
         class="meta-cell-editor__input"
@@ -28,9 +50,19 @@
         @update:model-value="commitScalar"
         @update:invalid="onDateTimeInvalid"
         @keydown.enter="onDateTimeEnter"
-        @keydown.escape="onEscapeCancel"
+        @keydown.escape="onDateTimeEscape"
         @keydown.tab="onDateTimeTab"
+        @keydown.alt.down="onDateTimeAltDown"
         @blur="onDateTimeBlur"
+      />
+      <MetaDateTimePicker
+        v-if="hostCommitPolicy === 'grid'"
+        ref="dateTimePickerRef"
+        :model-value="scalarActive ? scalarValue : modelValue"
+        :timezone="dateTimeZone"
+        @update:model-value="onDateTimePicked"
+        @open="dateTimePanelOpen = $event"
+        @cancel="onDateTimePickerCancel"
       />
       <span
         v-if="dateTimeInvalid"
@@ -371,7 +403,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount, onMounted, toRef } from 'vue'
+import { ref, computed, nextTick, onBeforeUnmount, onMounted, toRef } from 'vue'
 import type { MetaAttachment, MetaAttachmentDeleteFn, MetaAttachmentUploadContext, MetaAttachmentUploadFn, MetaCommentMentionSearch, MetaCommentMentionSuggestion, MetaField } from '../../types'
 import MetaAttachmentList from '../MetaAttachmentList.vue'
 import MetaYjsPresenceChip from '../MetaYjsPresenceChip.vue'
@@ -397,8 +429,10 @@ import {
   locationAddressValue,
   locationValueFromAddress,
 } from '../../utils/field-display'
-import { dayKeyOrdinal, resolveDateTimeTimezone } from '../../utils/business-timezone'
+import { businessTodayKey, dayKeyOrdinal, resolveDateTimeTimezone } from '../../utils/business-timezone'
 import MetaDateTimeInput from './MetaDateTimeInput.vue'
+import MetaDateTimePicker from './MetaDateTimePicker.vue'
+import MsDatePicker from '../../../shared/date/MsDatePicker.vue'
 import { useYjsCellBinding, type YjsCellBinding } from '../../composables/useYjsCellBinding'
 import { useYjsScalarCell, type YjsScalarCellBinding } from '../../composables/useYjsScalarCell'
 import { isDateLikeStringField, isYjsTextEligible } from '../../utils/yjs-text-eligibility'
@@ -724,6 +758,13 @@ const dateTimeZone = computed(() => resolveDateTimeTimezone(props.field?.propert
 // attempt. While set, Enter / Tab / blur do NOT confirm (the last valid staged value is not silently
 // committed over a visible error and the garbage is not dropped); the error span renders; Escape discards.
 const dateTimeInvalid = ref(false)
+const gridDateInvalid = ref(false)
+const gridDatePanelOpen = ref(false)
+const dateTimePanelOpen = ref(false)
+const dateTimePickerRef = ref<{ close: () => void, openCalendar: () => void } | null>(null)
+let gridDateFinished = false
+let dateTimeFinished = false
+let dateTimeReturning = false
 function onDateTimeInvalid(invalid: boolean) {
   if (dateTimeInvalid.value === invalid) return
   dateTimeInvalid.value = invalid
@@ -735,6 +776,14 @@ function onDateTimeInvalid(invalid: boolean) {
 // this, the host's flag would outlive the editor and lock the grid out of edit mode. Always report
 // `false` on the way out (harmless when nothing was flagged; the host also checks the DOM — defence in depth).
 onBeforeUnmount(() => {
+  const live = inputRef.value as { isUnparseable?: () => boolean } | null
+  const invalidDate = props.field.type === 'date' && gridDateInvalid.value
+  const invalidDateTime = props.field.type === 'dateTime'
+    && (dateTimeInvalid.value || !!live?.isUnparseable?.())
+  // A hidden view unmounts the editor while the host still holds the last accepted value.
+  if (props.hostCommitPolicy === 'grid' && !gridDateFinished && !dateTimeFinished && (invalidDate || invalidDateTime)) {
+    emit('cancel')
+  }
   emit('update:invalidDraft', false)
 })
 function dateTimeDraftIsInvalid(): boolean {
@@ -760,12 +809,101 @@ function onDateTimeTab(e: KeyboardEvent) {
   }
   onScalarTab(e)
 }
+function dateTimeFocusStays(event: FocusEvent): boolean {
+  const related = event.relatedTarget
+  if (!(related instanceof Element)) return false
+  return !!related.closest('[data-meta-datetime-picker-panel], [data-meta-datetime-picker-trigger]')
+}
 function onDateTimeBlur(e: FocusEvent) {
   if (props.hostCommitPolicy !== 'grid') return
-  if (shouldIgnoreBlur(e)) return
+  if (dateTimeFinished || dateTimeReturning || dateTimeFocusStays(e) || shouldIgnoreBlur(e)) return
   // Keep the editor open with the error visible rather than click-away-committing the stale value.
   if (dateTimeDraftIsInvalid()) return
   onScalarBlur(e)
+}
+function onDateTimePicked(value: string) {
+  if (dateTimeFinished) return
+  commitScalar(value)
+  if (ownerRejected || props.hostCommitPolicy !== 'grid') return
+  dateTimeFinished = true
+  if (scalarActive.value) emit('yjs-commit')
+  emit('confirm')
+}
+function onDateTimePickerCancel() {
+  if (props.hostCommitPolicy !== 'grid' || dateTimeFinished) return
+  dateTimeReturning = true
+  void nextTick(() => {
+    const el = inputRef.value as { focus?: () => void } | null
+    el?.focus?.()
+    dateTimeReturning = false
+  })
+}
+function onDateTimeAltDown(event: KeyboardEvent) {
+  if (!dateTimePickerRef.value || isComposingEvent(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  dateTimePickerRef.value.openCalendar()
+}
+function onDateTimeEscape(event: KeyboardEvent) {
+  if (!dateTimePanelOpen.value) return onEscapeCancel(event)
+  if (isComposingEvent(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  dateTimePickerRef.value?.close()
+}
+function isGridDateTextTarget(event: Event): boolean {
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return false
+  if (target.closest('[data-ms-date-popup]')) return false
+  return !!target.closest('[data-ms-date]')
+}
+function finishGridDate(kind: 'confirm' | 'blur' | 'tab', shift = false) {
+  if (gridDateFinished || gridDateInvalid.value || !allowRealtimeEdit()) return
+  gridDateFinished = true
+  if (scalarActive.value) emit('yjs-commit')
+  if (kind === 'tab') emit('tab-commit', shift)
+  else if (kind === 'blur') emit('blur-commit')
+  else emit('confirm')
+}
+function onGridDateValue(value: string) {
+  commitDateOrChoice(value)
+}
+function onGridDateInvalid(invalid: boolean) {
+  if (gridDateInvalid.value === invalid) return
+  gridDateInvalid.value = invalid
+  emit('update:invalidDraft', invalid)
+}
+function onGridDateSelect() {
+  finishGridDate('confirm')
+}
+function onGridDateEscape(event: KeyboardEvent) {
+  if (isComposingEvent(event) || gridDatePanelOpen.value) return
+  event.stopPropagation()
+  onEscapeCancel(event)
+}
+function onGridDateTab(event: KeyboardEvent) {
+  if (isComposingEvent(event) || !isGridDateTextTarget(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (gridDateInvalid.value || ownerRejected) return
+  finishGridDate('tab', event.shiftKey)
+}
+function onGridDateEnter(event: KeyboardEvent) {
+  if (isComposingEvent(event) || !isGridDateTextTarget(event)) return
+  event.stopPropagation()
+  if (gridDateInvalid.value || ownerRejected) return
+  finishGridDate('confirm')
+}
+function onGridDateAltDown(event: KeyboardEvent) {
+  if (isComposingEvent(event) || !isGridDateTextTarget(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  const picker = inputRef.value as { openCalendar?: () => void } | null
+  picker?.openCalendar?.()
+}
+function onGridDateFocusOut(event: FocusEvent) {
+  if (gridDateFinished || ownerRejected || gridDateInvalid.value || shouldIgnoreBlur(event)) return
+  finishGridDate('blur')
 }
 const scalarValue = computed(() => scalarBinding.value.value)
 
@@ -1419,7 +1557,12 @@ onMounted(() => {
 .meta-cell-editor__clear-btn:disabled { opacity: 0.5; cursor: default; }
 .meta-cell-editor__uploading { padding: 4px 0; font-size: 11px; color: #409eff; }
 .meta-cell-editor__error { font-size: 11px; color: #d14343; }
-.meta-cell-editor__datetime-wrap { position: relative; display: flex; align-items: center; width: 100%; }
+.meta-cell-editor__date { flex: 1; min-width: 0; width: 100%; }
+.meta-cell-editor__date :deep(.ms-date),
+.meta-cell-editor__date :deep(.ms-date__field) { width: 100%; max-width: 100%; }
+.meta-cell-editor__date :deep(.ms-date__input) { width: auto; flex: 1; min-width: 0; }
+.meta-cell-editor__datetime-wrap { position: relative; display: flex; align-items: center; gap: 4px; width: 100%; }
+.meta-cell-editor__datetime-wrap :deep(.meta-datetime-input) { flex: 1; min-width: 0; width: auto; }
 .meta-cell-editor__input--invalid { border-color: #d14343 !important; }
 /* Sits below the cell's input, over the next row, so the message is readable inside a grid cell. */
 .meta-cell-editor__error--datetime {

@@ -1935,9 +1935,11 @@ function onCellClick(ri: number, ci: number, rid: string) {
 // Cleared whenever the editor closes (confirm / cancel / a new edit starts) and by the editor itself on
 // unmount.
 const editorInvalidDraft = ref(false)
-/** The dateTime editor's input while the editor is rendered — null once its row/field left the rendered set. */
+/** Date or date-time text input while that editor is on screen — null once its row/field left the rendered set. */
 function mountedDateTimeEditorInput(): HTMLInputElement | null {
-  return gridRoot.value?.querySelector<HTMLInputElement>('.meta-cell-editor input[data-meta-datetime-input]') ?? null
+  return gridRoot.value?.querySelector<HTMLInputElement>(
+    '.meta-cell-editor input[data-meta-datetime-input], .meta-cell-editor [data-ms-date] input',
+  ) ?? null
 }
 /**
  * Re-judge of PR #6083 (must-fix): block a cell switch ONLY while the editor that flagged the draft is

@@ -27,6 +27,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   invalid: [value: boolean]
+  open: [value: boolean]
+  select: [value: string]
 }>()
 
 type ErrorKind = 'confirm' | 'incomplete' | 'invalid' | 'range'
@@ -149,8 +151,18 @@ function commit(event: Event): void {
 function pick(value: string | null): void {
   if (blocked() || value === null || validationError(value)) return
   accept(value)
+  emit('select', value)
   input.value?.focus()
   open.value = false
+}
+
+function openCalendar(): void {
+  if (blocked()) return
+  if (open.value) {
+    void nextTick(() => panel.value?.focus())
+    return
+  }
+  openPanel(true)
 }
 
 function resetDraft(): void {
@@ -279,6 +291,7 @@ watch(blocked, (value) => {
 })
 
 watch(open, (isOpen) => {
+  emit('open', isOpen)
   if (typeof document === 'undefined') return
   if (!isOpen) {
     unbind()
@@ -301,7 +314,7 @@ function focus(): void {
   input.value?.focus()
 }
 
-defineExpose({ focus })
+defineExpose({ focus, openCalendar })
 </script>
 
 <template>
