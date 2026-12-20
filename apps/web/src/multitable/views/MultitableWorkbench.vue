@@ -8100,7 +8100,9 @@ watch(
       let current = true
       onCleanup(() => { current = false })
       deferred.openRouteRecord = (applied) => {
-        const isCurrentOpen = () => current && isCurrentSession() && externalContextMatchesWorkbench(applied)
+        const navigation = notificationNavigation
+        const isCurrentOpen = () => current && navigation === notificationNavigation && isCurrentSession()
+          && externalContextMatchesWorkbench(applied)
           && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))
         if (isCurrentOpen()) void applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen })
       }

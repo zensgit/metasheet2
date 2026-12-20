@@ -786,6 +786,60 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
   })
 
+  it.each(['success', 'failure', 'before bell response'])('keeps the newer bell selection after late deferred route %s', async (outcome) => {
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record: null }) }))
+    workbenchMock.syncExternalContext.mockImplementationOnce(async () => {
+      workbenchMock.activeSheetId.value = nextContext.sheetId
+      workbenchMock.activeViewId.value = nextContext.viewId
+      return true
+    })
+    const client = workbenchMock.client
+    const result = (id: string) => ({ record: { id, version: 1, data: {} } })
+    let finishRoute!: () => void
+    let finishBell!: () => void
+    client.getRecord.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finishRoute = () => outcome === 'failure' ? reject(new Error('stale')) : resolve(result('rec_route'))
+    })).mockReturnValueOnce(new Promise(resolve => {
+      finishBell = () => resolve(result('rec_bell'))
+    }))
+    routeProps.value = { ...nextContext, recordId: 'rec_route' }
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().pendingContext).toMatchObject(nextContext)
+    expect(client.getRecord).not.toHaveBeenCalled()
+    finishCreate()
+    await flushUi()
+    const destination = { sheetId: nextContext.sheetId, viewId: nextContext.viewId }
+    expect(client.getRecord.mock.calls).toEqual([['rec_route', destination]])
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([{
+      id: 'notification', sheetId: nextContext.sheetId, recordId: 'rec_bell', userId: 'synthetic',
+      eventType: 'notification.sent', actorId: null, revisionId: null, commentId: null, message: 'Reminder',
+      createdAt: '2026-06-16T00:00:00Z', readAt: '2026-06-16T00:01:00Z',
+    }])
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-item"]')!.click()
+    await flushUi()
+    expect(client.getRecord.mock.calls).toEqual([['rec_route', destination], ['rec_bell', destination]])
+    const previousRecord = captured.MetaRecordInspector?.record
+    showErrorSpy.mockClear()
+    if (outcome === 'before bell response') {
+      finishRoute()
+      await flushUi()
+      expect(captured.MetaRecordInspector?.record).toEqual(previousRecord)
+      finishBell()
+    } else {
+      finishBell()
+      await flushUi()
+      expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_bell' })
+      finishRoute()
+    }
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_bell' })
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
   it.each(['updated anchor', 'repeated request'] as const)('resolves the route record only in the deferred destination after %s', async (change) => {
     let finishCreate!: () => void
     await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record: null }) }))
