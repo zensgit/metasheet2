@@ -1380,7 +1380,7 @@
              rendered here (visibility resolved by the same getVisibleFormFields the submit page and
              the backend prune use). Editing a sample value flips visibility live. -->
         <el-form v-else label-position="top" class="template-authoring__grid">
-          <template v-for="field in requesterVisibleFields" :key="field.id">
+          <template v-for="field in requesterVisibleFields" :key="tryRunFieldKey(field)">
             <el-form-item
               v-if="!sampleFieldUnsupportedReason(field)"
               :label="fieldDisplayLabel(field)"
@@ -1407,24 +1407,43 @@
                 class="ms-w-100pct"
               />
               <!-- date: the same strict YYYY-MM-DD binding as the fill form (T4a-E1) -->
-              <el-date-picker
+              <MsDatePicker
                 v-else-if="field.type === 'date'"
-                v-model="sampleFormData[field.id]"
-                type="date"
+                :model-value="(sampleFormData[field.id] as string | null | undefined) ?? ''"
                 :value-format="APPROVAL_CIVIL_DATE_VALUE_FORMAT"
                 :placeholder="field.placeholder || `请选择${fieldDisplayLabel(field)}`"
                 class="ms-w-100pct"
+                @update:model-value="sampleFormData[field.id] = $event"
+                @invalid="setSampleFieldInvalid(field.id, $event)"
               />
               <!-- datetime: the same entry settings as the fill form (T4a) -->
-              <el-date-picker
+              <ApprovalDateTimeInput
                 v-else-if="field.type === 'datetime'"
-                v-model="sampleFormData[field.id]"
-                type="datetime"
-                :format="APPROVAL_DATETIME_DISPLAY_FORMAT"
+                :model-value="sampleFormData[field.id]"
                 :default-time="tryRunDatetimeDefaultTime"
                 :placeholder="field.placeholder || '请选择日期和时间'"
                 class="ms-w-100pct"
+                @update:model-value="sampleFormData[field.id] = $event"
+                @invalid="setSampleFieldInvalid(field.id, $event)"
               />
+              <div
+                v-else-if="field.type === 'date_range'"
+                class="template-authoring__tryrun-date-range"
+                data-testid="approval-template-tryrun-date-range"
+              >
+                <ApprovalRangeInput
+                  :model-value="sampleFormData[field.id]"
+                  :date-type="field.props?.dateType"
+                  :start-label="sampleRangeLabel(field, 'startLabel')"
+                  :end-label="sampleRangeLabel(field, 'endLabel')"
+                  @update:model-value="sampleFormData[field.id] = $event"
+                  @invalid="setSampleFieldInvalid(field.id, $event)"
+                />
+                <div class="template-authoring__tryrun-duration" data-testid="approval-date-range-duration">
+                  <span>{{ tryRunDateRangeDurationLabel(field) }}</span>
+                  <span data-testid="approval-date-range-duration-value">{{ tryRunDateRangeDurationDisplay(field) }}</span>
+                </div>
+              </div>
               <!-- select -->
               <el-select
                 v-else-if="field.type === 'select'"
@@ -1657,10 +1676,13 @@ import { useLocale } from '../../composables/useLocale'
 import { computeRequesterPreviewFields } from '../../approvals/requesterPreviewFields'
 import {
   APPROVAL_CIVIL_DATE_VALUE_FORMAT,
-  APPROVAL_DATETIME_DISPLAY_FORMAT,
   approvalDatetimeDefaultTime,
 } from '../../approvals/datePickerFormat'
+import { computeDateRangeDurationText, omitEmptyDateRanges } from '../../approvals/dateRangeField'
 import { buildLinearStepSpine, type LinearStepSpineChip } from '../../approvals/linearStepSpine'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
+import ApprovalDateTimeInput from '../../approvals/components/ApprovalDateTimeInput.vue'
+import ApprovalRangeInput from '../../approvals/components/ApprovalRangeInput.vue'
 import ApprovalUserPicker from '../../approvals/components/ApprovalUserPicker.vue'
 import CategoryCandidateInput from '../../approvals/components/CategoryCandidateInput.vue'
 import ApprovalFormInlineEditor from '../../approvals/components/ApprovalFormInlineEditor.vue'
@@ -2505,7 +2527,7 @@ async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEd
     setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, '请输入公式')
     return
   }
-  const formData: Record<string, unknown> = { ...sampleFormData.value }
+  const formData = omitEmptyDateRanges(requesterVisibleFields.value, sampleFormData.value)
   setConditionFormulaDryRunLoading(nodeKey, branch.edgeKey, true)
   try {
     const result = await dryRunApprovalConditionFormula({
@@ -4453,6 +4475,7 @@ let templateLoadSeq = 0
 
 async function loadTemplateForEdit() {
   const seq = ++templateLoadSeq
+  resetTryRunSample()
   selectedCanvasNode.value = null
   movingCanvasNode.value = null
   canvasZoom.value = 1
@@ -4633,6 +4656,7 @@ async function createFromPreset(presetId: CommonApprovalTemplatePresetId) {
   loadError.value = null
   try {
     const created = await createTemplate(buildCommonApprovalTemplatePresetPayload(presetId))
+    resetTryRunSample()
     draft.value = draftFromTemplate(created)
     unsupportedReason.value = unsupportedTemplateAuthoringReason(created)
     graphReadOnlyMessage.value = graphReadOnlyReason(created)
@@ -4727,12 +4751,16 @@ async function confirmPublish() {
 // of a second hand-rolled loading/race implementation.
 const sampleRequesterId = ref<string | null>(null)
 const sampleFormData = ref<Record<string, unknown>>({})
-// T4a: the try-run datetime pickers take the fill form's settings (approvals/datePickerFormat.ts);
-// Element Plus reads `default-time` once, when each picker mounts.
-const tryRunDatetimeDefaultTime = approvalDatetimeDefaultTime()
+const sampleFieldInvalid = ref<Record<string, boolean>>({})
+const tryRunSampleEpoch = ref(0)
+const tryRunDatetimeDefaultTime = ref(approvalDatetimeDefaultTime())
 const routePreview = ref<ApprovalRoutePreview | null>(null)
 const routePreviewLoading = ref(false)
 const routePreviewError = ref('')
+
+// The view itself is not locale-switched yet (its other copy is Chinese only); the try-run hint
+// below follows the app locale like the R-43 (B) condition copy does.
+const { isZh: tryRunIsZh } = useLocale()
 
 // The template must exist server-side before it has an id to preview against.
 // `draft.value.templateId` is set by persistDraft() immediately on create/update (before the
@@ -4740,15 +4768,21 @@ const routePreviewError = ref('')
 // which only updates once that navigation lands.
 const templateIdForPreview = computed(() => draft.value.templateId ?? '')
 
+function setSampleFieldInvalid(fieldId: string, invalid: boolean): void {
+  if ((sampleFieldInvalid.value[fieldId] ?? false) === invalid) return
+  if (invalid) sampleFieldInvalid.value[fieldId] = true
+  else delete sampleFieldInvalid.value[fieldId]
+  routePreviewController.invalidate()
+}
+
 const tryRunDisabledReason = computed<string>(() => {
   if (!templateIdForPreview.value) return '请先保存草稿，才能试运行'
   if (isDraftDirty.value) return '有未保存的更改，请先保存再试运行'
+  if (requesterVisibleFields.value.some((field) => sampleFieldInvalid.value[field.id])) {
+    return tryRunIsZh.value ? '请先修正样例中的日期或时间' : 'Correct the sample dates or times first'
+  }
   return ''
 })
-
-// The view itself is not locale-switched yet (its other copy is Chinese only); the try-run hint
-// below follows the app locale like the R-43 (B) condition copy does.
-const { isZh: tryRunIsZh } = useLocale()
 
 const routePreviewController = createRoutePreviewController(
   async (req: { sampleFormData: Record<string, unknown>; sampleRequesterId?: string }) => {
@@ -4781,7 +4815,7 @@ const routePreviewController = createRoutePreviewController(
 async function runTemplateRoutePreview() {
   if (tryRunDisabledReason.value) return
   await routePreviewController.run({
-    sampleFormData: { ...sampleFormData.value },
+    sampleFormData: omitEmptyDateRanges(requesterVisibleFields.value, sampleFormData.value),
     ...(sampleRequesterId.value ? { sampleRequesterId: sampleRequesterId.value } : {}),
   })
 }
@@ -4809,6 +4843,81 @@ const templateFormFields = computed<FormField[]>(() => buildFormSchema(draft.val
 const requesterPreview = computed(() => computeRequesterPreviewFields(buildFormSchema(draft.value), sampleFormData.value))
 const requesterVisibleFields = computed<FormField[]>(() => requesterPreview.value.visible)
 const requesterHiddenFields = computed(() => requesterPreview.value.hidden)
+
+watch(requesterVisibleFields, (fields) => {
+  const visibleIds = new Set(fields.map((field) => field.id))
+  let cleared = false
+  for (const id of Object.keys(sampleFieldInvalid.value)) {
+    if (visibleIds.has(id)) continue
+    delete sampleFieldInvalid.value[id]
+    cleared = true
+  }
+  if (cleared) routePreviewController.invalidate()
+})
+
+function tryRunFieldKey(field: FormField): string {
+  return [tryRunSampleEpoch.value, field.id, field.type, field.props?.dateType ?? ''].join(':')
+}
+
+function sampleRangeLabel(field: FormField, key: 'startLabel' | 'endLabel'): string {
+  const value = field.props?.[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function sampleRangeEndpoint(fieldId: string, key: 'start' | 'end'): unknown {
+  const value = sampleFormData.value[fieldId]
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  return (value as Record<string, unknown>)[key]
+}
+
+function tryRunDateRangeDurationDisplay(field: FormField): string {
+  return computeDateRangeDurationText(
+    field.props?.dateType,
+    sampleRangeEndpoint(field.id, 'start'),
+    sampleRangeEndpoint(field.id, 'end'),
+    tryRunIsZh.value,
+  ) ?? '-'
+}
+
+function tryRunDateRangeDurationLabel(field: FormField): string {
+  const value = field.props?.durationLabel
+  return typeof value === 'string' && value.trim()
+    ? value.trim()
+    : tryRunIsZh.value ? '时长' : 'Duration'
+}
+
+const tryRunFieldContexts = computed(() => templateFormFields.value.map((field) => ({
+  id: field.id,
+  type: field.type,
+  dateType: field.type === 'date_range' ? field.props?.dateType : undefined,
+})))
+
+watch(tryRunFieldContexts, (next, previous) => {
+  const nextById = new Map(next.map((field) => [field.id, field]))
+  for (const field of previous) {
+    const current = nextById.get(field.id)
+    if (current?.type === field.type && current.dateType === field.dateType) continue
+    delete sampleFormData.value[field.id]
+    delete sampleFieldInvalid.value[field.id]
+  }
+  const currentIds = new Set(next.map((field) => field.id))
+  for (const id of Object.keys(sampleFormData.value)) {
+    if (!currentIds.has(id)) delete sampleFormData.value[id]
+  }
+  for (const id of Object.keys(sampleFieldInvalid.value)) {
+    if (!currentIds.has(id)) delete sampleFieldInvalid.value[id]
+  }
+  routePreviewController.invalidate()
+})
+
+function resetTryRunSample(): void {
+  tryRunSampleEpoch.value += 1
+  sampleRequesterId.value = null
+  sampleFormData.value = {}
+  sampleFieldInvalid.value = {}
+  tryRunDatetimeDefaultTime.value = approvalDatetimeDefaultTime()
+  routePreviewController.invalidate()
+}
 
 function sampleFieldUnsupportedReason(field: FormField): string | null {
   if (field.type === 'detail') return '试运行暂不支持明细子表单的样例值，已跳过（不影响其余字段的走图）'
@@ -5455,6 +5564,19 @@ pre {
 /* RP-3 (route-preview lock, B3-06) 试运行面板 — chip styling mirrors ApprovalNewView's RP-2 live
    route preview (same visual language for "resolved path", different scoped class prefix since
    Vue's `<style scoped>` is per-SFC). */
+.template-authoring__tryrun-date-range,
+.template-authoring__tryrun-duration {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.template-authoring__tryrun-duration {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
 .template-authoring__tryrun-actions {
   display: flex;
   justify-content: flex-end;

@@ -10,6 +10,20 @@
  * sources (same precedent as `prefillFromSnapshot.ts`'s civil-date validator).
  */
 
+import type { FormField } from '../types/approval'
+
+// The editor needs two empty inputs. The API accepts an absent optional range or a complete pair.
+export function omitEmptyDateRanges(fields: readonly FormField[], values: Record<string, unknown>): Record<string, unknown> {
+  const payload = { ...values }
+  for (const field of fields) {
+    if (field.type !== 'date_range' || field.required) continue
+    const value = payload[field.id]
+    if (value && typeof value === 'object' && 'start' in value && 'end' in value
+      && value.start === '' && value.end === '') delete payload[field.id]
+  }
+  return payload
+}
+
 export const DATE_RANGE_DATE_TYPES = ['date', 'date_half_day', 'date_minute'] as const
 export type DateRangeDateType = (typeof DATE_RANGE_DATE_TYPES)[number]
 

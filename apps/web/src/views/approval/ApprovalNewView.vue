@@ -269,60 +269,48 @@
               v-bind="numberFieldProps(field)"
               class="ms-w-100pct"
             />
-            <!-- date: bound as the strict YYYY-MM-DD civil string the server validates (T4a-E1;
-                 see approvals/datePickerFormat.ts) -->
-            <el-date-picker
+            <!-- date: strict YYYY-MM-DD civil string (T4a-E1) -->
+            <MsDatePicker
               v-else-if="field.type === 'date'"
-              v-model="formData[field.id]"
-              type="date"
-              :value-format="APPROVAL_CIVIL_DATE_VALUE_FORMAT"
+              :key="dateWidgetKey(field.id)"
+              :model-value="civilDateText(formData[field.id])"
               :placeholder="field.placeholder || selectPlaceholder(field.label)"
               class="ms-w-100pct"
+              @update:model-value="assignCivilDate(formData, field.id, $event)"
+              @invalid="setDateInputInvalid(fieldDateKey(field.id), $event)"
+              @vue:unmounted="clearDateInputInvalid(fieldDateKey(field.id))"
             />
 
-            <!-- datetime: minute-granular entry with a real default time of day (T4a); the stored
+            <!-- datetime: minute-granular entry with the form-open time of day (T4a); the stored
                  value is unchanged (a Date, i.e. an ISO instant on the wire) -->
-            <el-date-picker
+            <ApprovalDateTimeInput
               v-else-if="field.type === 'datetime'"
-              v-model="formData[field.id]"
-              type="datetime"
-              :format="APPROVAL_DATETIME_DISPLAY_FORMAT"
+              :key="dateWidgetKey(field.id)"
+              :model-value="formData[field.id]"
               :default-time="datetimeDefaultTime"
               :placeholder="field.placeholder || t.datetimePlaceholder"
-              class="ms-w-100pct"
+              @update:model-value="formData[field.id] = $event"
+              @invalid="setDateInputInvalid(fieldDateKey(field.id), $event)"
+              @vue:unmounted="clearDateInputInvalid(fieldDateKey(field.id))"
             />
 
-            <!-- Lock-8 L8-B (approval-lock8-field-vocabulary-20260817.md §1.2, OD-L8-8) date_range:
-                 two pickers of the field's declared granularity, bound to `{ start, end }`, plus an
-                 ALWAYS-rendered read-only derived duration (never a control — a plain span, no
-                 v-model, no input element: OD-L8-8 forbids any authoring control that offers
-                 editing it). value-format is explicit on BOTH pickers so the submitted wire shape
-                 is a deterministic string matching the server's `date_range` value contract exactly
-                 (never the picker's own default Date-object binding). -->
+            <!-- Lock-8 L8-B date_range: `{ start, end }` at the field's granularity. Duration stays
+                 a read-only projection of those endpoints (OD-L8-8). -->
             <div
               v-else-if="field.type === 'date_range'"
               class="approval-new__date-range"
               data-testid="approval-date-range-field"
             >
-              <div class="approval-new__date-range-row">
-                <el-date-picker
-                  :model-value="dateRangeStart(field.id)"
-                  :type="dateRangePickerElementType(field.props?.dateType)"
-                  :value-format="dateRangePickerValueFormat(field.props?.dateType)"
-                  :placeholder="(field.props?.startLabel as string) || t.rangeStart"
-                  data-testid="approval-date-range-start"
-                  @update:model-value="(value: string | null) => setDateRangeStart(field.id, value)"
-                />
-                <span class="approval-new__date-range-sep">{{ t.rangeTo }}</span>
-                <el-date-picker
-                  :model-value="dateRangeEnd(field.id)"
-                  :type="dateRangePickerElementType(field.props?.dateType)"
-                  :value-format="dateRangePickerValueFormat(field.props?.dateType)"
-                  :placeholder="(field.props?.endLabel as string) || t.rangeEnd"
-                  data-testid="approval-date-range-end"
-                  @update:model-value="(value: string | null) => setDateRangeEnd(field.id, value)"
-                />
-              </div>
+              <ApprovalRangeInput
+                :key="dateWidgetKey(field.id, String(field.props?.dateType ?? ''))"
+                :model-value="formData[field.id]"
+                :date-type="field.props?.dateType"
+                :start-label="rangeEndpointLabel(field, 'startLabel', t.rangeStart)"
+                :end-label="rangeEndpointLabel(field, 'endLabel', t.rangeEnd)"
+                @update:model-value="setDateRangeValue(field.id, $event)"
+                @invalid="setDateInputInvalid(fieldDateKey(field.id), $event)"
+                @vue:unmounted="clearDateInputInvalid(fieldDateKey(field.id))"
+              />
               <div class="approval-new__date-range-duration" data-testid="approval-date-range-duration">
                 <span class="approval-new__date-range-duration-label">{{ dateRangeDurationLabel(field) }}</span>
                 <span data-testid="approval-date-range-duration-value">{{ dateRangeDurationDisplay(field) }}</span>
@@ -394,6 +382,7 @@
             <div v-else-if="field.type === 'detail'" class="approval-new__detail">
               <el-table
                 :data="detailRows(field.id)"
+                :row-key="detailRowToken"
                 border
                 size="small"
                 class="approval-new__detail-table"
@@ -432,22 +421,25 @@
                       v-bind="numberFieldProps(column)"
                       class="ms-w-100pct"
                     />
-                    <el-date-picker
+                    <MsDatePicker
                       v-else-if="column.type === 'date'"
-                      v-model="row[column.id]"
-                      type="date"
-                      :value-format="APPROVAL_CIVIL_DATE_VALUE_FORMAT"
+                      :key="detailWidgetKey(field.id, row, column.id)"
+                      :model-value="civilDateText(row[column.id])"
                       :placeholder="column.label"
                       class="ms-w-100pct"
+                      @update:model-value="assignCivilDate(row, column.id, $event)"
+                      @invalid="setDateInputInvalid(detailDateKey(row, column.id), $event)"
+                      @vue:unmounted="clearDateInputInvalid(detailDateKey(row, column.id))"
                     />
-                    <el-date-picker
+                    <ApprovalDateTimeInput
                       v-else-if="column.type === 'datetime'"
-                      v-model="row[column.id]"
-                      type="datetime"
-                      :format="APPROVAL_DATETIME_DISPLAY_FORMAT"
+                      :key="detailWidgetKey(field.id, row, column.id)"
+                      :model-value="row[column.id]"
                       :default-time="datetimeDefaultTime"
                       :placeholder="column.label"
-                      class="ms-w-100pct"
+                      @update:model-value="row[column.id] = $event"
+                      @invalid="setDateInputInvalid(detailDateKey(row, column.id), $event)"
+                      @vue:unmounted="clearDateInputInvalid(detailDateKey(row, column.id))"
                     />
                     <el-select
                       v-else-if="column.type === 'select'"
@@ -653,7 +645,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, watch, toRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useLocale } from '../../composables/useLocale'
 import { NEW_EN, NEW_ZH } from './approvalNewLabels'
@@ -717,16 +709,15 @@ import {
   recordLinkSheetId,
 } from '../../approvals/recordLinkField'
 import ApprovalRecordLinkPicker from '../../approvals/components/ApprovalRecordLinkPicker.vue'
+import ApprovalDateTimeInput from '../../approvals/components/ApprovalDateTimeInput.vue'
+import ApprovalRangeInput from '../../approvals/components/ApprovalRangeInput.vue'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import {
   computeDateRangeDurationText,
-  dateRangePickerElementType,
-  dateRangePickerValueFormat,
+  isDateRangeEndpointValid,
+  omitEmptyDateRanges,
 } from '../../approvals/dateRangeField'
-import {
-  APPROVAL_CIVIL_DATE_VALUE_FORMAT,
-  APPROVAL_DATETIME_DISPLAY_FORMAT,
-  approvalDatetimeDefaultTime,
-} from '../../approvals/datePickerFormat'
+import { approvalDatetimeDefaultTime } from '../../approvals/datePickerFormat'
 import {
   deleteApprovalAttachment,
   fetchApprovalAttachmentRefs,
@@ -738,14 +729,13 @@ import { useFeatureFlags } from '../../stores/featureFlags'
 import { ensureUserNamesResolved, resolvedUserNames } from '../../approvals/directoryResolve'
 
 const route = useRoute()
+const editorTemplateId = route.params.templateId as string
 const router = useRouter()
 // O-8 / F8-1: this view follows the shell locale (module-scope `useLocale()` singleton); its own
 // copy lives in approvalNewLabels.ts, interpolated copy is an `isZh.value ? … : …` pair below.
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? NEW_ZH : NEW_EN))
-// T4a: the datetime pickers' `default-time` — the time this form was opened, to the minute. Element
-// Plus reads `default-time` once, when each picker mounts, so a single value read at setup is what
-// every picker on the page (top-level and 明细 cells) would see anyway.
+// T4a: datetime inputs use the time this form was opened, to the minute.
 const datetimeDefaultTime = approvalDatetimeDefaultTime()
 
 function inputPlaceholder(label: string): string {
@@ -1029,7 +1019,7 @@ let draftSaveInFlight: Promise<void> | null = null
 
 function currentDraftTemplateId(): string | null {
   const templateId = route.params.templateId as string
-  if (!templateId || !template.value) return null
+  if (!templateId || templateId !== editorTemplateId || !template.value) return null
   return templateId
 }
 
@@ -1146,20 +1136,53 @@ function discardDraftRestore(): void {
   draftRestoreVisible.value = false
 }
 
+function freezeDraftValue(value: unknown): unknown {
+  if (value instanceof Date) return new Date(value.getTime())
+  if (Array.isArray(value)) return value.map((entry) => freezeDraftValue(entry))
+  if (value && typeof value === 'object') {
+    const source = toRaw(value) as Record<string, unknown>
+    const copy: Record<string, unknown> = {}
+    for (const key of Object.keys(source)) copy[key] = freezeDraftValue(source[key])
+    return copy
+  }
+  return value
+}
+
+function freezeDraftSnapshot(data: Record<string, unknown>): Record<string, unknown> {
+  return freezeDraftValue(data) as Record<string, unknown>
+}
+
 function scheduleDraftSave(): void {
   if (!draftArmed) return
   if (draftSaveTimer) clearTimeout(draftSaveTimer)
+  if (dateEntryBlocksAction()) {
+    draftSaveTimer = null
+    return
+  }
+  const scheduledTemplateId = currentDraftTemplateId()
+  if (!scheduledTemplateId || !template.value) {
+    draftSaveTimer = null
+    return
+  }
+  const scheduledSignature = formSchemaSignature(template.value.formSchema)
   draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null
     const templateId = currentDraftTemplateId()
-    if (!templateId || !template.value) return
+    if (
+      !templateId
+      || !template.value
+      || dateEntryBlocksAction()
+      || templateId !== scheduledTemplateId
+      || formSchemaSignature(template.value.formSchema) !== scheduledSignature
+    ) return
     // Flag ON (#4195 G13): attachment ids ARE persisted in the draft, because the restore path now
     // detects stale refs (`applyDraftRestore` above) — a draft that outlives the 7-day unbound GC has
     // its swept ids dropped and surfaced at restore instead of being carried into a submission. Flag
     // OFF keeps the B2-28 strip byte-identical (there is no uploader, so an attachment key in a draft
     // could only be junk).
-    const data = attachmentUploadEnabled.value
+    const data = freezeDraftSnapshot(attachmentUploadEnabled.value
       ? { ...formData }
-      : stripAttachmentFields(template.value.formSchema, { ...formData })
+      : stripAttachmentFields(template.value.formSchema, { ...formData }))
     // Snapshotted NOW, at debounce-fire time — same timing as `data` above, and as the whole
     // pre-fix synchronous call — even though the actual network call below may not run until
     // later (chained behind an earlier unsettled save). Reading `template.value` again from
@@ -1179,9 +1202,15 @@ function scheduleDraftSave(): void {
     // until that earlier one settles — saves from this instance always run in issue order, and
     // this slot always names the chain's current TAIL, never a stale link a later save has already
     // superseded.
-    const tail: Promise<void> = (draftSaveInFlight ?? Promise.resolve()).then(() =>
-      saveFormDraftServer(templateId, schemaSignature, data),
-    )
+    const tail: Promise<void> = (draftSaveInFlight ?? Promise.resolve()).then(() => {
+      if (
+        dateEntryBlocksAction()
+        || currentDraftTemplateId() !== templateId
+        || !template.value
+        || formSchemaSignature(template.value.formSchema) !== schemaSignature
+      ) return undefined
+      return saveFormDraftServer(templateId, schemaSignature, data)
+    })
     draftSaveInFlight = tail
     void tail.finally(() => {
       if (draftSaveInFlight === tail) draftSaveInFlight = null
@@ -1195,7 +1224,10 @@ watch(formData, () => ensureUserNamesResolved(collectSelectedUserIds()), { deep:
 // form can't be interacted with — and submitted un-prefilled — during the brief window between
 // the template finishing its own load and the source-instance prefill fetch resolving.
 const prefillLoading = ref(false)
-const template = computed(() => templateStore.activeTemplate)
+const template = computed(() => {
+  const active = templateStore.activeTemplate
+  return active?.id === editorTemplateId ? active : null
+})
 const visibleFields = computed(() => {
   if (!template.value) return []
   return getVisibleFormFields(template.value.formSchema, formData)
@@ -1443,13 +1475,17 @@ const routePreviewController = createRoutePreviewController(previewApprovalRoute
 }, () => isZh.value)
 
 async function loadRoutePreview() {
-  if (!template.value) return
+  if (!template.value || !currentDraftTemplateId()) return
+  if (dateEntryBlocksAction()) {
+    ElMessage.warning(t.value.checkRequired)
+    return
+  }
   // §K2: choices made so far ride along so the preview resolves the chosen names; pre-choice
   // the server previews the requester_choice node honestly (placeholder / unresolved).
   const choices = buildRequesterChoicesPayload()
   await routePreviewController.run({
     templateId: template.value.id,
-    formData: { ...formData },
+    formData: omitEmptyDateRanges(visibleFields.value, formData),
     ...(Object.keys(choices).length > 0 ? { requesterChoices: choices } : {}),
   })
 }
@@ -1636,12 +1672,100 @@ function dateRangeEnd(fieldId: string): string {
     : ''
 }
 
-function setDateRangeStart(fieldId: string, value: string | null): void {
-  formData[fieldId] = { start: value ?? '', end: dateRangeEnd(fieldId) }
+function setDateRangeValue(fieldId: string, value: { start: string; end: string }): void {
+  formData[fieldId] = {
+    start: typeof value?.start === 'string' ? value.start : '',
+    end: typeof value?.end === 'string' ? value.end : '',
+  }
 }
 
-function setDateRangeEnd(fieldId: string, value: string | null): void {
-  formData[fieldId] = { start: dateRangeStart(fieldId), end: value ?? '' }
+function rangeEndpointLabel(field: FormField, key: 'startLabel' | 'endLabel', fallback: string): string {
+  const value = field.props?.[key]
+  return typeof value === 'string' && value ? value : fallback
+}
+
+function civilDateText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function assignCivilDate(target: Record<string, unknown>, key: string, value: string): void {
+  target[key] = value === '' ? null : value
+}
+
+const dateInputInvalid = reactive<Record<string, true>>({})
+const detailRowTokens = new WeakMap<object, string>()
+let detailRowSerial = 0
+
+function fieldDateKey(fieldId: string): string {
+  return `field:${fieldId}`
+}
+
+function detailRowToken(row: object): string {
+  const existing = detailRowTokens.get(row)
+  if (existing) return existing
+  detailRowSerial += 1
+  const token = String(detailRowSerial)
+  detailRowTokens.set(row, token)
+  return token
+}
+
+function detailDateKey(row: object, columnId: string): string {
+  return `detail:${detailRowToken(row)}:${columnId}`
+}
+
+function dateWidgetKey(fieldId: string, extra = ''): string {
+  return `${template.value?.id ?? ''}:${fieldId}${extra}`
+}
+
+function detailWidgetKey(detailId: string, row: object, columnId: string): string {
+  return `${template.value?.id ?? ''}:${detailId}:${detailRowToken(row)}:${columnId}`
+}
+
+function setDateInputInvalid(key: string, invalid: boolean): void {
+  if (invalid) dateInputInvalid[key] = true
+  else delete dateInputInvalid[key]
+}
+
+function clearDateInputInvalid(key: string): void {
+  delete dateInputInvalid[key]
+}
+
+function clearDetailRowDateInvalid(row: object): void {
+  const token = detailRowTokens.get(row)
+  if (!token) return
+  const prefix = `detail:${token}:`
+  for (const key of Object.keys(dateInputInvalid)) {
+    if (key.startsWith(prefix)) delete dateInputInvalid[key]
+  }
+}
+
+function dateRangeValueBlocks(field: FormField): boolean {
+  const value = formData[field.id]
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const start = typeof (value as { start?: unknown }).start === 'string'
+    ? (value as { start: string }).start
+    : ''
+  const end = typeof (value as { end?: unknown }).end === 'string'
+    ? (value as { end: string }).end
+    : ''
+  if (!start && !end) return false
+  if (!start || !end) return true
+  const dateType = field.props?.dateType
+  if (!isDateRangeEndpointValid(dateType, start) || !isDateRangeEndpointValid(dateType, end)) return true
+  return computeDateRangeDurationText(dateType, start, end, isZh.value) === null
+}
+
+function dateEntryBlocksAction(): boolean {
+  if (Object.keys(dateInputInvalid).length > 0) return true
+  return visibleFields.value.some((field) => field.type === 'date_range' && dateRangeValueBlocks(field))
+}
+
+function pruneHiddenDateInputInvalid(): void {
+  const visible = new Set(visibleFieldIds.value)
+  for (const key of Object.keys(dateInputInvalid)) {
+    if (!key.startsWith('field:')) continue
+    if (!visible.has(key.slice('field:'.length))) delete dateInputInvalid[key]
+  }
 }
 
 function dateRangeDurationDisplay(field: FormField): string {
@@ -1671,7 +1795,10 @@ function addDetailRow(field: FormField): void {
 
 function removeDetailRow(fieldId: string, index: number): void {
   const rows = formData[fieldId]
-  if (Array.isArray(rows)) rows.splice(index, 1)
+  if (!Array.isArray(rows)) return
+  const row = rows[index]
+  if (row && typeof row === 'object') clearDetailRowDateInvalid(row)
+  rows.splice(index, 1)
 }
 
 function canAddDetailRow(field: FormField): boolean {
@@ -1717,7 +1844,7 @@ function retryLoad() {
 // into form_snapshot and binds the rows atomically in the create transaction (§4.4).
 function buildSubmitFormData(): Record<string, unknown> {
   if (!template.value) return { ...formData }
-  const pruned = pruneHiddenFormDataWithDetail(template.value.formSchema, formData)
+  const pruned = pruneHiddenFormDataWithDetail(template.value.formSchema, omitEmptyDateRanges(visibleFields.value, formData))
   if (attachmentUploadEnabled.value) {
     // Flag ON: an attachment key is submitted ONLY as a non-empty uploaded-id array (§4.4). The
     // form-init default ('' / anything non-array) and a no-uploads field are DROPPED — the server
@@ -1744,6 +1871,8 @@ function scrollFirstErrorIntoView(): void {
 }
 
 async function handleSubmit() {
+  const templateId = currentDraftTemplateId()
+  if (!templateId) return
   if (formRef.value) {
     try {
       await formRef.value.validate()
@@ -1752,6 +1881,11 @@ async function handleSubmit() {
       scrollFirstErrorIntoView()
       return
     }
+  }
+
+  if (dateEntryBlocksAction()) {
+    ElMessage.warning(t.value.checkRequired)
+    return
   }
 
   // B2-15 (item 3): `el-form`'s `rules` only ever cover TOP-LEVEL fields — a `detail` (子表)
@@ -1788,14 +1922,13 @@ async function handleSubmit() {
     return
   }
 
-  const templateId = route.params.templateId as string
+  if (currentDraftTemplateId() !== templateId) return
   try {
     const result = await approvalStore.submitApproval({
       templateId,
       formData: buildSubmitFormData(),
       ...(requesterChoiceNodes.value.length > 0 ? { requesterChoices: buildRequesterChoicesPayload() } : {}),
     })
-    ElMessage.success(t.value.submitted)
     // G-B2-14: a successful submit consumes the draft.
     // P3-3 FIX 8 (gate P3-3): the 800ms debounced autosave (`scheduleDraftSave`) can already have a
     // SAVE timer PENDING at this exact moment (the user's last keystroke was < 800ms ago). Clearing
@@ -1864,13 +1997,14 @@ async function handleSubmit() {
     // described two paragraphs up, which the server lock cannot see (the two requests never overlap
     // as far as the lock is concerned once the earlier one has already fully committed).
     {
-      const submittedTemplateId = currentDraftTemplateId()
       // Submit-only: the component is about to navigate away (see below) and will not autosave
       // again, so a PERMANENT disarm here is safe. `discardDraftRestore` must NOT do this — see
       // `cancelPendingDraftSaveThenClear`'s own comment for why.
       draftArmed = false
-      cancelPendingDraftSaveThenClear(submittedTemplateId)
+      cancelPendingDraftSaveThenClear(templateId)
     }
+    if (currentDraftTemplateId() !== templateId) return
+    ElMessage.success(t.value.submitted)
     // B1-08: best-effort 最近使用 record — must never delay or fail the navigation.
     const submittedTemplate = template.value
     if (submittedTemplate) {
@@ -1923,6 +2057,7 @@ onMounted(async () => {
   const currentUserPromise = useAuth().getCurrentUserId().catch(() => null)
   await templateStore.loadTemplate(templateId)
   const currentUserId = await currentUserPromise
+  if (route.params.templateId !== editorTemplateId) return
   // Initialize form with default values
   if (template.value) {
     for (const field of template.value.formSchema.fields) {
@@ -1984,7 +2119,25 @@ function syncVisibleFormState() {
 
 watch([visibleFieldIds, template], () => {
   syncVisibleFormState()
+  pruneHiddenDateInputInvalid()
 }, { immediate: true })
+
+watch(() => dateEntryBlocksAction(), (blocking, previous) => {
+  if (!draftArmed) return
+  if (blocking) {
+    if (draftSaveTimer) {
+      clearTimeout(draftSaveTimer)
+      draftSaveTimer = null
+    }
+    return
+  }
+  if (previous) scheduleDraftSave()
+})
+
+watch(() => template.value?.id, (id, previous) => {
+  if (previous === undefined || id === previous) return
+  for (const key of Object.keys(dateInputInvalid)) delete dateInputInvalid[key]
+})
 </script>
 
 <style scoped>

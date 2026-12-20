@@ -1,17 +1,18 @@
 /**
- * Test report 2026-10-08, item T4a (and the adjacent E1): what the REAL Element Plus picker puts into
- * ApprovalNewView's submitted `formData` for `datetime` and `date` fields.
+ * Test report 2026-10-08, item T4a (and the adjacent E1): what ApprovalNewView submits for
+ * `datetime` and `date` fields, now through the frozen D1 pickers (MsDatePicker /
+ * ApprovalDateTimeInput) instead of Element Plus panels.
  *
- * approvalNewView.spec.ts replaces `element-plus` wholesale and its ElDatePicker stub never emits,
- * so the picker -> payload seam had no coverage at all. This file mounts the real view with the real
- * Element Plus plugin (only ElMessage is replaced, see its mock) and drives the real date panel.
- * Element Plus renders every date panel eagerly (the picker's tooltip is `persistent`), so the
- * calendar cells and the panel's time box are in the document from mount, without opening a popper.
+ * approvalNewView.spec.ts replaces `element-plus` wholesale, so this file mounts the real view
+ * with the real Element Plus plugin (only ElMessage is replaced) and drives the real D1 calendar.
+ * The calendar stays closed until its button is clicked.
  *
  * Wall clock: `Date` is faked to a fixed local instant with NON-ZERO seconds and milliseconds before
- * the view mounts, because the datetime `default-time` is read once, at mount. Only `Date` is faked;
+ * the view mounts, because the datetime default time is read once, at setup. Only `Date` is faked;
  * timers stay real.
  */
+import { spawnSync } from 'node:child_process'
+import { resolve } from 'node:path'
 import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
@@ -36,12 +37,19 @@ vi.mock('element-plus', async () => {
   }
 })
 
+const { saveFormDraftServerSpy, clearDraftSpy, pushSpy, routeParams } = vi.hoisted(() => ({
+  pushSpy: vi.fn().mockResolvedValue(undefined),
+  saveFormDraftServerSpy: vi.fn(async (..._args: unknown[]): Promise<void> => {}),
+  clearDraftSpy: vi.fn(async (_id: string) => undefined),
+  routeParams: { templateId: 'tpl_dates' },
+}))
+
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
   return {
     ...actual,
-    useRouter: () => ({ push: vi.fn().mockResolvedValue(undefined), back: vi.fn() }),
-    useRoute: () => ({ params: { templateId: 'tpl_dates' }, query: {}, path: '/approvals/new/tpl_dates', meta: {} }),
+    useRouter: () => ({ push: pushSpy, back: vi.fn() }),
+    useRoute: () => ({ params: routeParams, query: {}, path: '/approvals/new/tpl_dates', meta: {} }),
   }
 })
 
@@ -77,8 +85,8 @@ vi.mock('../src/stores/featureFlags', () => ({
 
 vi.mock('../src/approvals/serverFormDraft', () => ({
   loadFormDraftServer: vi.fn(async () => null),
-  saveFormDraftServer: vi.fn(async () => undefined),
-  clearFormDraftServer: vi.fn(async () => undefined),
+  saveFormDraftServer: (...args: unknown[]) => saveFormDraftServerSpy(...args),
+  clearFormDraftServer: clearDraftSpy,
   listFormDraftsServer: vi.fn(async () => []),
 }))
 
@@ -101,6 +109,13 @@ vi.mock('../src/approvals/store', () => ({
     set error(_v: unknown) { /* noop */ },
     submitApproval: submitApprovalSpy,
   }),
+}))
+
+const previewApprovalRouteSpy = vi.fn(async (..._args: unknown[]) => ({ route: [], truncated: false }))
+vi.mock('../src/approvals/api', () => ({
+  previewApprovalRoute: (...args: unknown[]) => previewApprovalRouteSpy(...args),
+  searchApprovalDirectoryUsers: vi.fn(async () => []),
+  getApproval: vi.fn(),
 }))
 
 // 2026-10-08 (a Thursday) 14:23:37.456 local time. The seconds and milliseconds are deliberately not
@@ -140,32 +155,35 @@ function detailSchema(): FormSchema {
   }
 }
 
-/** Every eagerly rendered date panel; a datetime panel carries `has-time`, a date panel does not. */
-function datePanels(): { date: HTMLElement[]; datetime: HTMLElement[] } {
-  const panels = Array.from(document.body.querySelectorAll<HTMLElement>('.el-picker-panel.el-date-picker'))
-  return {
-    date: panels.filter((panel) => !panel.classList.contains('has-time')),
-    datetime: panels.filter((panel) => panel.classList.contains('has-time')),
-  }
+/** Pure-date pickers, excluding the date half of a datetime group. */
+function dateOnlyRoots(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-ms-date]'))
+    .filter((node) => !node.closest('.ms-date-time-picker'))
 }
 
-/** Clicks the current-month cell for `day` (the panel opens on the frozen month, October 2026). */
-async function pickDay(panel: HTMLElement, day: number): Promise<void> {
-  const cell = Array.from(panel.querySelectorAll<HTMLElement>('td.available'))
-    .find((td) => td.textContent?.trim() === String(day))
-  expect(cell, `no current-month cell for day ${day}`).toBeTruthy()
-  cell!.click()
+function dateTimeRoots(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('.ms-date-time-picker'))
+}
+
+/** Opens the D1 calendar in `scope` and chooses `iso` (the panel opens on the frozen month). */
+async function pickIso(scope: ParentNode, iso: string): Promise<void> {
+  const button = scope.querySelector<HTMLButtonElement>('[data-ms-date-button]')
+  expect(button, 'calendar button').toBeTruthy()
+  button!.click()
+  await flushUi()
+  const day = scope.querySelector<HTMLElement>(`[data-date="${iso}"]`)
+  expect(day, `no calendar cell for ${iso}`).toBeTruthy()
+  day!.click()
   await flushUi()
 }
 
-/** Types into the panel's time box (the second header input) and commits it with a change event. */
-async function typeTime(panel: HTMLElement, text: string): Promise<void> {
-  const inputs = panel.querySelectorAll<HTMLInputElement>('.el-date-picker__time-header input')
-  expect(inputs.length).toBe(2)
-  const timeInput = inputs[1]
-  timeInput.value = text
-  timeInput.dispatchEvent(new Event('input', { bubbles: true }))
-  timeInput.dispatchEvent(new Event('change', { bubbles: true }))
+/** Types into the D1 time box and commits it. */
+async function typeClock(scope: ParentNode, text: string): Promise<void> {
+  const timeInput = scope.querySelector<HTMLInputElement>('.ms-time-picker input')
+  expect(timeInput, 'time input').toBeTruthy()
+  timeInput!.value = text
+  timeInput!.dispatchEvent(new Event('input', { bubbles: true }))
+  timeInput!.dispatchEvent(new Event('change', { bubbles: true }))
   await flushUi()
 }
 
@@ -182,6 +200,7 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     vi.setSystemTime(FROZEN_NOW)
     submitApprovalSpy.mockReset()
     submitApprovalSpy.mockResolvedValue(mockPendingApproval({ id: 'apv_dates_1' }))
+    previewApprovalRouteSpy.mockClear()
     container = document.createElement('div')
     document.body.appendChild(container)
   })
@@ -191,8 +210,11 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     if (container) container.remove()
     app = null
     container = null
+    routeParams.templateId = 'tpl_dates'
     vi.useRealTimers()
     vi.clearAllMocks()
+    saveFormDraftServerSpy.mockReset()
+    saveFormDraftServerSpy.mockResolvedValue(undefined)
   })
 
   async function mountView(formSchema: FormSchema): Promise<void> {
@@ -205,30 +227,44 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     await flushUi(10)
   }
 
-  async function submit(): Promise<Record<string, unknown>> {
+  async function clickSubmit(): Promise<void> {
     const button = Array.from(container!.querySelectorAll('button')).find((b) => b.textContent?.includes('提交审批'))
     expect(button).toBeTruthy()
     button!.click()
     await flushUi(10)
+  }
+
+  async function submit(): Promise<Record<string, unknown>> {
+    await clickSubmit()
     expect(submitApprovalSpy).toHaveBeenCalledTimes(1)
     return (submitApprovalSpy.mock.calls[0][0] as { formData: Record<string, unknown> }).formData
   }
 
-  function editorInput(fieldLabel: string): HTMLInputElement {
+  function formItem(fieldLabel: string): HTMLElement {
     const item = Array.from(container!.querySelectorAll<HTMLElement>('.el-form-item'))
       .find((el) => el.querySelector('.el-form-item__label')?.textContent?.includes(fieldLabel))
     expect(item, `no form item labelled ${fieldLabel}`).toBeTruthy()
-    const input = item!.querySelector<HTMLInputElement>('.el-date-editor input')
+    return item!
+  }
+
+  function editorInput(fieldLabel: string): HTMLInputElement {
+    const input = formItem(fieldLabel).querySelector<HTMLInputElement>('[data-ms-date] input')
+    expect(input).toBeTruthy()
+    return input!
+  }
+
+  function timeInput(fieldLabel: string): HTMLInputElement {
+    const input = formItem(fieldLabel).querySelector<HTMLInputElement>('.ms-time-picker input')
     expect(input).toBeTruthy()
     return input!
   }
 
   it('datetime: picking only a calendar day carries the default time (form-open time, truncated to the minute), never 00:00', async () => {
     await mountView(topLevelSchema())
-    const panels = datePanels()
-    expect(panels.datetime).toHaveLength(1)
+    const groups = dateTimeRoots()
+    expect(groups).toHaveLength(1)
 
-    await pickDay(panels.datetime[0], 15)
+    await pickIso(groups[0], '2026-10-15')
     const formData = await submit()
 
     const value = formData.fld_dt
@@ -243,15 +279,15 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
 
   it('datetime: the input shows minute granularity (YYYY-MM-DD HH:mm), the granularity the default time is stored at', async () => {
     await mountView(topLevelSchema())
-    await pickDay(datePanels().datetime[0], 15)
-    expect(editorInput('日期时间').value).toBe('2026-10-15 14:23')
+    await pickIso(dateTimeRoots()[0], '2026-10-15')
+    expect(`${editorInput('日期时间').value} ${timeInput('日期时间').value}`).toBe('2026-10-15 14:23')
   })
 
-  it('datetime: a time typed as HH:mm in the panel time box is kept (it was silently dropped before)', async () => {
+  it('datetime: a time typed as HH:mm in the time box is kept (it was silently dropped before)', async () => {
     await mountView(topLevelSchema())
-    const panel = datePanels().datetime[0]
-    await pickDay(panel, 15)
-    await typeTime(panel, '10:30')
+    const group = dateTimeRoots()[0]
+    await pickIso(group, '2026-10-15')
+    await typeClock(group, '10:30')
     const formData = await submit()
 
     const picked = formData.fld_dt as Date
@@ -273,10 +309,10 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
 
   it('date (E1): the picker submits the strict YYYY-MM-DD calendar string the server validates, not a Date instant', async () => {
     await mountView(topLevelSchema())
-    const panels = datePanels()
-    expect(panels.date).toHaveLength(1)
+    const dates = dateOnlyRoots()
+    expect(dates).toHaveLength(1)
 
-    await pickDay(panels.date[0], 15)
+    await pickIso(dates[0], '2026-10-15')
     const formData = await submit()
 
     expect(formData.fld_date).toBe('2026-10-15')
@@ -293,17 +329,20 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     // ElTableColumn also renders its cell slot once against an EMPTY placeholder row inside the
     // table's hidden column registry, so every cell editor exists twice; the placeholder copies
     // mount with the table, the real row's copies mount when the row is added — i.e. last.
-    const panels = datePanels()
-    expect(panels.date).toHaveLength(2)
-    expect(panels.datetime).toHaveLength(2)
-    await pickDay(panels.date[1], 15)
-    await pickDay(panels.datetime[1], 16)
-    // The visible row's editors show the picks, so the panels above were the real row's.
-    const rowEditors = container!.querySelectorAll<HTMLInputElement>('.el-table__body .el-date-editor input')
-    expect(Array.from(rowEditors, (input) => input.value)).toEqual(['2026-10-15', '2026-10-16 14:23'])
+    const dates = dateOnlyRoots()
+    const times = dateTimeRoots()
+    expect(dates).toHaveLength(2)
+    expect(times).toHaveLength(2)
+    await pickIso(dates[1], '2026-10-15')
+    await pickIso(times[1], '2026-10-16')
+    // The visible row's editors show the picks, so the controls above were the real row's.
+    const rowDates = container!.querySelectorAll<HTMLInputElement>('.el-table__body [data-ms-date] input')
+    const rowTime = container!.querySelector<HTMLInputElement>('.el-table__body .ms-time-picker input')
+    expect(Array.from(rowDates, (input) => input.value)).toEqual(['2026-10-15', '2026-10-16'])
+    expect(rowTime?.value).toBe('14:23')
     // Gate r1 NIT-1: a 明细 cell's placeholder is its column label, for the datetime cell as for every
     // sibling cell (the date cell included); only the top-level datetime field uses the generic ask.
-    expect(Array.from(rowEditors, (input) => input.getAttribute('placeholder'))).toEqual(['日期', '到达时间'])
+    expect(Array.from(rowDates, (input) => input.getAttribute('placeholder'))).toEqual(['日期', '到达时间'])
     const formData = await submit()
 
     const rows = formData.items as Array<Record<string, unknown>>
@@ -312,5 +351,506 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     const at = rows[0].at as Date
     expect(at).toBeInstanceOf(Date)
     expect([at.getDate(), at.getHours(), at.getMinutes(), at.getSeconds()]).toEqual([16, 14, 23, 0])
+  })
+
+  function rangeSchema(dateType: string): FormSchema {
+    return {
+      fields: [
+        {
+          id: 'trip',
+          type: 'date_range',
+          label: '行程',
+          props: { dateType, startLabel: '开始', endLabel: '结束' },
+        } as FormField,
+      ],
+    }
+  }
+
+  function rangeDateInput(testId: string): HTMLInputElement {
+    const input = container!.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`)
+    expect(input, testId).toBeTruthy()
+    return input!
+  }
+
+  async function pickRangeEndpoint(testId: string, iso: string): Promise<void> {
+    const root = rangeDateInput(testId).closest<HTMLElement>('[data-ms-date]')
+    expect(root, testId).toBeTruthy()
+    await pickIso(root!, iso)
+  }
+
+  async function typeRangeTime(testId: string, text: string): Promise<void> {
+    const input = container!.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`)
+    expect(input, testId).toBeTruthy()
+    input!.value = text
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    input!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+  }
+
+  function typeInto(input: HTMLInputElement, text: string): void {
+    input.value = text
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  it('D5: clearing both ends omits the optional range from preview and submit', async () => {
+    const schema = rangeSchema('date')
+    schema.fields.push({ id: 'note', type: 'text', label: '备注', defaultValue: 'keep' })
+    await mountView(schema)
+    await pickRangeEndpoint('approval-date-range-start', '2026-10-15')
+    await pickRangeEndpoint('approval-date-range-end', '2026-10-16')
+    typeInto(rangeDateInput('approval-date-range-start'), '')
+    await flushUi()
+    await clickSubmit()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+
+    typeInto(rangeDateInput('approval-date-range-end'), '')
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-testid="approval-route-preview-btn"]')!.click()
+    await flushUi()
+    expect(previewApprovalRouteSpy.mock.calls).toStrictEqual([[{ templateId: 'tpl_dates', formData: { note: 'keep' } }]])
+    expect(await submit()).toStrictEqual({ note: 'keep' })
+  })
+
+  it('D5: deleting the first detail row preserves the invalid date on the remaining row and blocks stale submission', async () => {
+    await mountView({
+      fields: [{
+        id: 'items', type: 'detail', label: '明细',
+        columns: [{ id: 'day', type: 'date', label: '日期' }],
+      }],
+    })
+    const add = container!.querySelector<HTMLButtonElement>('.approval-new__detail-actions button')!
+    add.click()
+    await flushUi()
+    add.click()
+    await flushUi()
+
+    // Scope to real body rows. ElTableColumn also mounts a hidden placeholder cell.
+    const days = () => container!.querySelectorAll<HTMLInputElement>('.el-table__body [data-ms-date] input')
+    expect(days()).toHaveLength(2)
+    typeInto(days()[0], '2026-10-15')
+    await flushUi()
+    typeInto(days()[1], '2026-10-16')
+    await flushUi()
+    expect(Array.from(days(), input => input.value)).toEqual(['2026-10-15', '2026-10-16'])
+    typeInto(days()[1], '2027-02-29')
+    await flushUi()
+    expect(days()[1].getAttribute('aria-invalid')).toBe('true')
+    const remove = Array.from(container!.querySelectorAll<HTMLButtonElement>('.el-table__body button'))
+      .find(button => button.textContent?.includes('删除'))
+    expect(remove).toBeTruthy()
+    remove!.click()
+    await flushUi(10)
+    expect(days()).toHaveLength(1)
+    await clickSubmit()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+    expect(days()[0].value).toBe('2027-02-29')
+    expect(days()[0].getAttribute('aria-invalid')).toBe('true')
+
+    typeInto(days()[0], '2028-02-29')
+    await flushUi()
+    expect(await submit()).toEqual({ items: [{ day: '2028-02-29' }] })
+  })
+
+  it('date_range date: both civil endpoints submit YYYY-MM-DD and the duration stays display-only', async () => {
+    await mountView(rangeSchema('date'))
+    expect(rangeDateInput('approval-date-range-start').getAttribute('placeholder')).toBe('开始')
+    expect(rangeDateInput('approval-date-range-end').getAttribute('placeholder')).toBe('结束')
+    await pickRangeEndpoint('approval-date-range-start', '2026-10-15')
+    await pickRangeEndpoint('approval-date-range-end', '2026-10-16')
+    expect(container!.querySelector('[data-testid="approval-date-range-duration-value"]')?.textContent).toBe('1 天')
+
+    const formData = await submit()
+    expect(formData.trip).toEqual({ start: '2026-10-15', end: '2026-10-16' })
+    expect(JSON.parse(JSON.stringify(formData)).trip).toEqual({ start: '2026-10-15', end: '2026-10-16' })
+    expect(JSON.stringify(formData.trip)).not.toContain('duration')
+  })
+
+  it('date_range half-day and minute keep offset-free YYYY-MM-DDTHH:mm:ss', async () => {
+    for (const dateType of ['date_half_day', 'date_minute']) {
+      if (app) app.unmount()
+      app = null
+      submitApprovalSpy.mockClear()
+      await mountView(rangeSchema(dateType))
+      await pickRangeEndpoint('approval-date-range-start', '2026-10-15')
+      await typeRangeTime('approval-date-range-start-time', '09:00')
+      await pickRangeEndpoint('approval-date-range-end', '2026-10-15')
+      await typeRangeTime('approval-date-range-end-time', '10:30')
+      const formData = await submit()
+      expect(formData.trip).toEqual({
+        start: '2026-10-15T09:00:00',
+        end: '2026-10-15T10:30:00',
+      })
+    }
+  })
+
+  it('a half-filled range blocks submit and route preview, and does not keep the filled end as a submit', async () => {
+    await mountView(rangeSchema('date'))
+    await pickRangeEndpoint('approval-date-range-start', '2026-10-15')
+    await clickSubmit()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+    ;(container!.querySelector('[data-testid="approval-route-preview-btn"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(previewApprovalRouteSpy).not.toHaveBeenCalled()
+
+    await pickRangeEndpoint('approval-date-range-end', '2026-10-16')
+    const formData = await submit()
+    expect(formData.trip).toEqual({ start: '2026-10-15', end: '2026-10-16' })
+  })
+
+  it('an illegal date blocks submit of the previous accepted day; Escape restores it and a correction replaces it', async () => {
+    await mountView(topLevelSchema())
+    await pickIso(dateOnlyRoots()[0], '2026-10-15')
+    const input = editorInput('出发日期')
+    typeInto(input, '2027-02-29')
+    await flushUi()
+    await clickSubmit()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushUi()
+    expect(editorInput('出发日期').value).toBe('2026-10-15')
+    const restored = await submit()
+    expect(restored.fld_date).toBe('2026-10-15')
+
+    submitApprovalSpy.mockClear()
+    typeInto(editorInput('出发日期'), '2026-10-20')
+    await flushUi()
+    const corrected = await submit()
+    expect(corrected.fld_date).toBe('2026-10-20')
+  })
+
+  it('clearing a date submits null, not the previous day', async () => {
+    await mountView(topLevelSchema())
+    const root = dateOnlyRoots()[0]
+    await pickIso(root, '2026-10-15')
+    root.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+    await flushUi()
+    root.querySelector<HTMLButtonElement>('[data-ms-date-clear]')!.click()
+    await flushUi()
+    const formData = await submit()
+    expect(formData.fld_date).toBeNull()
+  })
+
+  it('does not offer a cached template belonging to a different route for editing or submission', async () => {
+    routeParams.templateId = 'tpl_other'
+    await mountView(topLevelSchema())
+    expect(dateOnlyRoots()).toHaveLength(0)
+    expect(container!.querySelector('[data-testid="approval-route-preview-btn"]')).toBeNull()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+  })
+
+  it('never clears the next template draft when the first submission finishes after navigation', async () => {
+    await mountView(topLevelSchema())
+    clearDraftSpy.mockClear()
+    pushSpy.mockClear()
+    let finish!: () => void
+    submitApprovalSpy.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(mockPendingApproval({ id: 'apv_dates_1' }))
+    }))
+    await clickSubmit()
+    expect(submitApprovalSpy).toHaveBeenCalledOnce()
+    routeParams.templateId = 'tpl_other'
+    finish()
+    await flushUi(10)
+    expect(clearDraftSpy.mock.calls).toEqual([['tpl_dates']])
+    expect(pushSpy).not.toHaveBeenCalled()
+  })
+
+  it('hiding an invalid date or changing its field id does not block the rest of the form', async () => {
+    await mountView({
+      fields: [
+        { id: 'show', type: 'text', label: '开关' } as FormField,
+        {
+          id: 'day',
+          type: 'date',
+          label: '日期',
+          visibilityRule: { fieldId: 'show', operator: 'eq', value: 'yes' },
+        } as FormField,
+      ],
+    })
+    const show = formItem('开关').querySelector('input')
+    expect(show).toBeTruthy()
+    typeInto(show!, 'yes')
+    await flushUi()
+    typeInto(editorInput('日期'), '2027-02-29')
+    await flushUi()
+    await clickSubmit()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+
+    typeInto(formItem('开关').querySelector('input')!, '')
+    await flushUi()
+    expect(container!.querySelector('[data-ms-date]')).toBeNull()
+    await clickSubmit()
+    expect(submitApprovalSpy).toHaveBeenCalledTimes(1)
+    const hiddenPayload = (submitApprovalSpy.mock.calls[0][0] as { formData: Record<string, unknown> }).formData
+    expect(hiddenPayload).not.toHaveProperty('day')
+
+    submitApprovalSpy.mockClear()
+    typeInto(formItem('开关').querySelector('input')!, 'yes')
+    await flushUi()
+    typeInto(editorInput('日期'), '2027-02-29')
+    await flushUi()
+    mockActiveTemplate.value.formSchema.fields[1].id = 'when'
+    await flushUi()
+    await clickSubmit()
+    expect(submitApprovalSpy).toHaveBeenCalledTimes(1)
+
+    submitApprovalSpy.mockClear()
+    mockActiveTemplate.value = mockPublishedTemplate({
+      id: 'tpl_other',
+      formSchema: { fields: [{ id: 'note', type: 'text', label: '备注' } as FormField] },
+    })
+    await flushUi(10)
+    expect(container!.textContent).not.toContain('备注')
+    expect(container!.querySelector('[data-ms-date]')).toBeNull()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+  })
+
+  it('deleting a detail row drops an invalid date so the form can submit', async () => {
+    await mountView({
+      fields: [{
+        id: 'items',
+        type: 'detail',
+        label: '明细',
+        columns: [{ id: 'day', type: 'date', label: '日期' }],
+      } as FormField],
+    })
+    const addRow = Array.from(container!.querySelectorAll('button')).find((b) => b.textContent?.includes('添加一行'))
+    expect(addRow).toBeTruthy()
+    addRow!.click()
+    await flushUi()
+    const dates = dateOnlyRoots()
+    const input = dates[dates.length - 1].querySelector('input')
+    expect(input).toBeTruthy()
+    typeInto(input!, '2027-02-29')
+    await flushUi()
+    await clickSubmit()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+
+    const remove = Array.from(container!.querySelectorAll<HTMLButtonElement>('.el-table__body button'))
+      .find((button) => button.textContent?.includes('删除'))
+    expect(remove).toBeTruthy()
+    remove!.click()
+    await flushUi()
+    const formData = await submit()
+    expect(formData.items).toEqual([])
+  })
+
+  function viewFormData(): Record<string, unknown> {
+    const host = app!._instance as unknown as {
+      subTree?: { component?: { setupState?: { formData?: Record<string, unknown> } } }
+    }
+    const data = host.subTree?.component?.setupState?.formData
+    expect(data && Object.prototype.hasOwnProperty.call(data, 'fld_dt'), 'datetime form state').toBe(true)
+    return data!
+  }
+
+  async function waitDraft(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    await flushUi()
+  }
+
+  async function settleStrayDraftSaves(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await flushUi()
+    saveFormDraftServerSpy.mockClear()
+  }
+
+  function savedDraft(index = 0): Record<string, unknown> {
+    return saveFormDraftServerSpy.mock.calls[index][2] as Record<string, unknown>
+  }
+
+  it('years 1-99 compose with setFullYear and display four digits', async () => {
+    const early = new Date(0)
+    early.setFullYear(1, 0, 2)
+    early.setHours(3, 4, 5, 0)
+    await mountView(topLevelSchema({ defaultValue: early }))
+    expect(editorInput('日期时间').value).toBe('0001-01-02')
+    expect(timeInput('日期时间').value).toBe('03:04:05')
+
+    app!.unmount()
+    app = null
+    submitApprovalSpy.mockClear()
+    await mountView(topLevelSchema())
+    typeInto(editorInput('日期时间'), '0001-06-15')
+    await flushUi()
+    const formData = await submit()
+    const picked = formData.fld_dt as Date
+    expect(picked.getFullYear()).toBe(1)
+    expect([picked.getMonth(), picked.getDate(), picked.getHours(), picked.getMinutes(), picked.getSeconds()]).toEqual([5, 15, 14, 23, 0])
+    expect(editorInput('日期时间').value).toBe('0001-06-15')
+  })
+
+  it('New York spring-forward 2026-03-08 02:30 does not become 03:30 and stays invalid', async () => {
+    if (process.env.APPROVAL_DATETIME_DST_CHILD === '1') {
+      expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe('America/New_York')
+      const probe = new Date(2026, 2, 8, 2, 30, 0, 0)
+      expect([probe.getMonth(), probe.getDate(), probe.getHours(), probe.getMinutes()]).toEqual([2, 8, 3, 30])
+      await mountView(topLevelSchema())
+      const group = dateTimeRoots()[0]
+      typeInto(editorInput('日期时间'), '2026-03-08')
+      await flushUi()
+      expect(timeInput('日期时间').value).toBe('14:23')
+      expect([(viewFormData().fld_dt as Date).getHours(), (viewFormData().fld_dt as Date).getMinutes()]).toEqual([14, 23])
+      saveFormDraftServerSpy.mockClear()
+      await typeClock(group, '02:30')
+      const duringGap = viewFormData().fld_dt as Date
+      expect([
+        duringGap.getFullYear(),
+        duringGap.getMonth(),
+        duringGap.getDate(),
+        duringGap.getHours(),
+        duringGap.getMinutes(),
+        duringGap.getSeconds(),
+      ]).toEqual([2026, 2, 8, 14, 23, 0])
+      expect(timeInput('日期时间').value).toBe('02:30')
+      const field = formItem('日期时间')
+      const alert = field.querySelector('[role="alert"]')
+      expect(alert?.textContent).toContain('请改为实际存在的时刻')
+      expect(editorInput('日期时间').getAttribute('aria-invalid')).toBe('true')
+      expect(timeInput('日期时间').getAttribute('aria-invalid')).toBe('true')
+      expect(editorInput('日期时间').getAttribute('aria-describedby')).toBe(alert?.id)
+      expect(timeInput('日期时间').getAttribute('aria-describedby')).toBe(alert?.id)
+      useLocale().setLocale('en')
+      await flushUi()
+      expect(field.querySelector('[role="alert"]')?.textContent).toContain('Enter a time that does')
+      useLocale().setLocale('zh-CN')
+      await flushUi()
+      await clickSubmit()
+      expect(submitApprovalSpy).not.toHaveBeenCalled()
+      await waitDraft()
+      expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+      await typeClock(group, '15:45')
+      expect(field.querySelector('[role="alert"]')).toBeNull()
+      expect(field.querySelector('.ms-time-picker input')?.getAttribute('aria-invalid')).not.toBe('true')
+      expect([(viewFormData().fld_dt as Date).getHours(), (viewFormData().fld_dt as Date).getMinutes()]).toEqual([15, 45])
+      await waitDraft()
+      const drafted = savedDraft().fld_dt as Date
+      expect([drafted.getHours(), drafted.getMinutes(), drafted.getSeconds()]).toEqual([15, 45, 0])
+      return
+    }
+
+    const env: NodeJS.ProcessEnv = {}
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined || key.startsWith('VITEST') || key === 'TZ') continue
+      env[key] = value
+    }
+    env.APPROVAL_DATETIME_DST_CHILD = '1'
+    env.TZ = 'America/New_York'
+    const result = spawnSync(process.execPath, [
+      resolve(process.cwd(), 'node_modules/vitest/vitest.mjs'),
+      'run',
+      'tests/approval-date-picker-values.spec.ts',
+      '-t',
+      'New York spring-forward',
+      '--reporter=verbose',
+    ], {
+      cwd: process.cwd(),
+      env,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 180000,
+    })
+    expect(result.status).toBe(0)
+    expect((result.stdout ?? '').includes('New York spring-forward')).toBe(true)
+  }, 180000)
+
+  it('autosave keeps an illegal or half-filled draft from writing the previous value, then saves once it is valid again', async () => {
+    await settleStrayDraftSaves()
+    await mountView(topLevelSchema())
+    saveFormDraftServerSpy.mockClear()
+    await pickIso(dateOnlyRoots()[0], '2026-10-15')
+    typeInto(editorInput('出发日期'), '2027-02-29')
+    await flushUi()
+    await waitDraft()
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    editorInput('出发日期').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushUi()
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(savedDraft().fld_date).toBe('2026-10-15')
+
+    saveFormDraftServerSpy.mockClear()
+    const group = dateTimeRoots()[0]
+    await pickIso(group, '2026-10-16')
+    await typeClock(group, '')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    await typeClock(group, '10:30')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    const restored = savedDraft().fld_dt as Date
+    expect([restored.getDate(), restored.getHours(), restored.getMinutes(), restored.getSeconds()]).toEqual([16, 10, 30, 0])
+  })
+
+  it('autosave does not store a half-filled range, and stores both ends once the range is complete', async () => {
+    await settleStrayDraftSaves()
+    await mountView(rangeSchema('date'))
+    saveFormDraftServerSpy.mockClear()
+    await pickRangeEndpoint('approval-date-range-start', '2026-10-15')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    await pickRangeEndpoint('approval-date-range-end', '2026-10-16')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(savedDraft().trip).toEqual({ start: '2026-10-15', end: '2026-10-16' })
+  })
+
+  it('autosave drops a draft when the template changed before the timer fires or before send', async () => {
+    await settleStrayDraftSaves()
+    await mountView(topLevelSchema())
+    saveFormDraftServerSpy.mockClear()
+    await pickIso(dateOnlyRoots()[0], '2026-10-15')
+    routeParams.templateId = 'tpl_other'
+    await waitDraft()
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+
+    routeParams.templateId = 'tpl_dates'
+    const pending: Array<() => void> = []
+    saveFormDraftServerSpy.mockImplementation(() => new Promise((resolve) => { pending.push(resolve) }))
+    await pickIso(dateTimeRoots()[0], '2026-10-16')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    await typeClock(dateTimeRoots()[0], '11:00')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    routeParams.templateId = 'tpl_switched'
+    pending[0]?.()
+    await flushUi()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+
+    routeParams.templateId = 'tpl_dates'
+    await typeClock(dateTimeRoots()[0], '12:15')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(2)
+    await typeClock(dateTimeRoots()[0], '13:00')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(2)
+    mockActiveTemplate.value.formSchema.fields[1].id = 'fld_when'
+    await flushUi()
+    pending[1]?.()
+    await flushUi()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(2)
+  }, 20000)
+
+  it('autosave sends the snapshot frozen when its timer fired, not a later keystroke', async () => {
+    await settleStrayDraftSaves()
+    await mountView(topLevelSchema())
+    const pending: Array<() => void> = []
+    saveFormDraftServerSpy.mockImplementation(() => new Promise((resolve) => { pending.push(resolve) }))
+    const group = dateTimeRoots()[0]
+    await pickIso(group, '2026-10-15')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    await typeClock(group, '11:00')
+    await waitDraft()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    await typeClock(group, '16:40')
+    pending[0]?.()
+    await flushUi()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(2)
+    const frozen = savedDraft(1).fld_dt as Date
+    expect([frozen.getHours(), frozen.getMinutes(), frozen.getSeconds()]).toEqual([11, 0, 0])
+    expect([(viewFormData().fld_dt as Date).getHours(), (viewFormData().fld_dt as Date).getMinutes()]).toEqual([16, 40])
   })
 })

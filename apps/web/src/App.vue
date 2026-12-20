@@ -304,7 +304,7 @@
     </nav>
     <!-- CI trigger: lockfile update -->
     <main class="app-main">
-      <router-view />
+      <router-view :key="route.name === 'approval-create' ? route.path : undefined" />
     </main>
   </div>
 </template>

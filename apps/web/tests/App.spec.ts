@@ -15,6 +15,7 @@ function fakeJwt(payload: Record<string, unknown>): string {
 
 const mocks = vi.hoisted(() => ({
   route: {
+    name: '',
     path: '/login',
     fullPath: '/login',
     meta: {
@@ -84,6 +85,7 @@ describe('App guest bootstrap', () => {
   const originalLocation = window.location
 
   beforeEach(() => {
+    mocks.route.name = ''
     mocks.route.path = '/login'
     mocks.route.fullPath = '/login'
     mocks.route.meta = {
@@ -130,6 +132,30 @@ describe('App guest bootstrap', () => {
       configurable: true,
     })
     vi.clearAllMocks()
+  })
+
+  it('discards the approval date draft when the template changes, preserving it for the same template', async () => {
+    mocks.route.name = 'approval-create'
+    mocks.route.fullPath = mocks.route.path = '/approvals/new/a'
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(App as Component)
+    app.component('router-view', { render: () => h('input') })
+    app.component('router-link', { render: () => h('a') })
+    const vm = app.mount(container)
+    const input = container.querySelector<HTMLInputElement>('main input')!
+    input.value = '2027-02-29'
+
+    mocks.route.fullPath += '?tab=details'
+    vm.$forceUpdate()
+    await nextTick()
+    expect(container.querySelector('main input')).toBe(input)
+    expect(input.value).toBe('2027-02-29')
+
+    mocks.route.fullPath = mocks.route.path = '/approvals/new/b'
+    vm.$forceUpdate()
+    await nextTick()
+    expect(container.querySelector<HTMLInputElement>('main input')?.value).toBe('')
   })
 
   it('skips session probing and plugin fetches on guest routes', async () => {

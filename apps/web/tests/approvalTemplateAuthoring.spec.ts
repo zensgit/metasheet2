@@ -151,6 +151,25 @@ vi.mock('../src/multitable/api/client', () => ({
   },
 }))
 
+vi.mock('../src/approvals/components/ApprovalDateTimeInput.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      name: 'ApprovalDateTimeInput',
+      props: { modelValue: { type: null, default: null }, defaultTime: Date, placeholder: String },
+      emits: ['update:modelValue', 'invalid'],
+      render() {
+        return h('el-date-picker', {
+          type: 'datetime',
+          format: 'YYYY-MM-DD HH:mm',
+          'default-time': this.defaultTime?.toISOString(),
+          placeholder: this.placeholder,
+        })
+      },
+    }),
+  }
+})
+
 vi.mock('element-plus', () => ({
   ElMessage: {
     success: vi.fn(),
@@ -3432,11 +3451,9 @@ describe('TemplateAuthoringView', () => {
     expect(payload.approvalGraph.edges).toEqual(graph.edges)
   })
 
-  // Test report 2026-10-08, T4a (+E1): the 试运行 form's date/datetime pickers take the SAME settings
-  // as the fill form (approvals/datePickerFormat.ts), whose real-picker behaviour is proven in
-  // approval-date-picker-values.spec.ts. This spec never registers ElDatePicker, so Vue renders the
-  // unresolved `<el-date-picker>` element and every bound prop lands on it as a plain attribute —
-  // that attribute set IS the wiring under test.
+  // Test report 2026-10-08, T4a (+E1): the 试运行 form's shared date/datetime inputs keep the
+  // original format, default-time and placeholder wiring. The datetime adapter is doubled at its
+  // contract boundary; the real MsDatePicker and ApprovalRangeInput stay mounted in this spec.
   it('T4a: the 试运行 date picker binds YYYY-MM-DD and the datetime picker binds minute format, a minute-truncated default time and a date-and-time placeholder', async () => {
     setRouteParams({ id: 'tpl_tryrun_dates' })
     getTemplateSpy.mockResolvedValue(buildTemplate({
@@ -3455,8 +3472,8 @@ describe('TemplateAuthoringView', () => {
 
     const panel = container!.querySelector('[data-testid="approval-template-tryrun-panel"]')
     expect(panel).not.toBeNull()
-    const pickers = Array.from(panel!.querySelectorAll('el-date-picker'))
-    const datePicker = pickers.find((el) => el.getAttribute('type') === 'date')
+    const pickers = Array.from(panel!.querySelectorAll('el-date-picker, .ms-date__input'))
+    const datePicker = pickers.find((el) => el.getAttribute('value-format') === 'YYYY-MM-DD')
     const datetimePickers = pickers.filter((el) => el.getAttribute('type') === 'datetime')
     expect(datePicker).toBeTruthy()
     expect(datetimePickers).toHaveLength(2)
@@ -3471,6 +3488,286 @@ describe('TemplateAuthoringView', () => {
     expect(datetimePickers[0].getAttribute('placeholder')).toBe('请选择日期和时间')
     // An author-written placeholder still wins.
     expect(datetimePickers[1].getAttribute('placeholder')).toBe('请填写航班落地时间')
+  })
+
+  function tryRunButton(): HTMLButtonElement {
+    return container!.querySelector('button[data-testid="approval-template-tryrun-button"]') as HTMLButtonElement
+  }
+
+  async function openTryRun(): Promise<void> {
+    ;(container!.querySelector('[data-testid="approval-template-section-review"]') as HTMLButtonElement).click()
+    await flushUi()
+  }
+
+  function rangeOnlyTemplate(dateType: string): ApprovalTemplateDetailDTO {
+    return buildTemplate({
+      formSchema: {
+        fields: [{
+          id: 'trip',
+          type: 'date_range',
+          label: '行程日期',
+          props: { dateType, startLabel: '离开', endLabel: '返回', durationLabel: '行程时长' },
+        }],
+      } as any,
+    })
+  }
+
+  it('D5: clearing both ends omits the optional range from the template try-run', async () => {
+    const template = rangeOnlyTemplate('date')
+    setRouteParams({ id: template.id })
+    getTemplateSpy.mockResolvedValue(template)
+    previewTemplateRouteSpy.mockResolvedValue({ route: [], truncated: false })
+    await mountView()
+    await openTryRun()
+
+    setInput('approval-date-range-start', '2026-12-20')
+    await flushUi()
+    setInput('approval-date-range-end', '2026-12-22')
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(false)
+    setInput('approval-date-range-start', '')
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+    setInput('approval-date-range-end', '')
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(false)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy.mock.calls).toStrictEqual([[template.id, { sampleFormData: {} }]])
+  })
+
+  it('D5: whole-day range try-run submits civil endpoints, derives display-only duration, and invalidates stale previews on every edit', async () => {
+    const { setLocale } = useLocale()
+    setLocale('zh-CN')
+    try {
+      setRouteParams({ id: 'tpl_tryrun_date_range' })
+      getTemplateSpy.mockResolvedValue(rangeOnlyTemplate('date'))
+      previewTemplateRouteSpy.mockResolvedValue({ route: [], truncated: false })
+      await mountView()
+      await openTryRun()
+
+      expect(container!.querySelector('[data-testid="approval-date-range-duration"]')?.textContent).toContain('行程时长')
+      expect(container!.querySelector('[data-testid="approval-date-range-duration-value"]')?.textContent).toBe('-')
+      setInput('approval-date-range-start', '2026-12-20')
+      setInput('approval-date-range-end', '2026-12-22')
+      await flushUi()
+      expect(container!.querySelector('[data-testid="approval-date-range-duration-value"]')?.textContent).toBe('2 天')
+      expect(tryRunButton().disabled).toBe(false)
+
+      tryRunButton().click()
+      await flushUi()
+      expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(1)
+      expect(previewTemplateRouteSpy).toHaveBeenLastCalledWith('tpl_tryrun_date_range', {
+        sampleFormData: { trip: { start: '2026-12-20', end: '2026-12-22' } },
+      })
+      expect(container!.querySelector('[data-testid="approval-template-tryrun-result"]')).not.toBeNull()
+      expect(createTemplateSpy).not.toHaveBeenCalled()
+      expect(updateTemplateSpy).not.toHaveBeenCalled()
+
+      setInput('approval-date-range-end', '2026-12-23')
+      await flushUi()
+      expect(container!.querySelector('[data-testid="approval-template-tryrun-result"]')).toBeNull()
+      tryRunButton().click()
+      await flushUi()
+      expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(2)
+
+      setInput('approval-date-range-end', '2027-02-29')
+      await flushUi()
+      expect(tryRunButton().disabled).toBe(true)
+      expect(container!.querySelector('[data-testid="approval-template-tryrun-result"]')).toBeNull()
+      tryRunButton().click()
+      await flushUi()
+      expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(2)
+
+      setInput('approval-date-range-end', '')
+      await flushUi()
+      expect(tryRunButton().disabled).toBe(true)
+      tryRunButton().click()
+      await flushUi()
+      expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(2)
+
+      setInput('approval-date-range-end', '2026-12-24')
+      await flushUi()
+      expect(tryRunButton().disabled).toBe(false)
+      tryRunButton().click()
+      await flushUi()
+      expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(3)
+      expect(previewTemplateRouteSpy).toHaveBeenLastCalledWith('tpl_tryrun_date_range', {
+        sampleFormData: { trip: { start: '2026-12-20', end: '2026-12-24' } },
+      })
+    } finally {
+      setLocale('en')
+    }
+  })
+
+  it.each(['date_half_day', 'date_minute'])('D5: %s range try-run uses two real datetime groups and keeps offset-free seconds', async (dateType) => {
+    setRouteParams({ id: `tpl_tryrun_${dateType}` })
+    getTemplateSpy.mockResolvedValue(rangeOnlyTemplate(dateType))
+    previewTemplateRouteSpy.mockResolvedValue({ route: [], truncated: false })
+    await mountView()
+    await openTryRun()
+
+    const start = container!.querySelector('[data-testid="approval-date-range-start"]') as HTMLInputElement
+    const end = container!.querySelector('[data-testid="approval-date-range-end"]') as HTMLInputElement
+    expect(start.placeholder).toBe('离开')
+    expect(end.placeholder).toBe('返回')
+    setInput('approval-date-range-start', '2026-12-20')
+    setInput('approval-date-range-end', '2026-12-20')
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).not.toHaveBeenCalled()
+
+    setInput('approval-date-range-start-time', '09:00')
+    setInput('approval-date-range-end-time', '10:30')
+    await flushUi()
+
+    expect(tryRunButton().disabled).toBe(false)
+    expect(container!.querySelector('[data-testid="approval-date-range-duration-value"]')?.textContent).toMatch(/1 (小时 30 分钟|h 30 min)/)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(1)
+    expect(previewTemplateRouteSpy).toHaveBeenCalledWith(`tpl_tryrun_${dateType}`, {
+      sampleFormData: {
+        trip: { start: '2026-12-20T09:00:00', end: '2026-12-20T10:30:00' },
+      },
+    })
+  })
+
+  it('D5: a hidden invalid range does not block unrelated try-run fields, and blocks again when revealed', async () => {
+    setRouteParams({ id: 'tpl_tryrun_hidden_range' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      formSchema: {
+        fields: [
+          { id: 'show', type: 'text', label: '显示范围', placeholder: 'toggle-visibility' },
+          {
+            id: 'trip',
+            type: 'date_range',
+            label: '行程日期',
+            props: { dateType: 'date', startLabel: '开始', endLabel: '结束' },
+            visibilityRule: { fieldId: 'show', operator: 'eq', value: 'yes' },
+          },
+          { id: 'note', type: 'text', label: '备注' },
+        ],
+      } as any,
+    }))
+    previewTemplateRouteSpy.mockResolvedValue({ route: [], truncated: false })
+    await mountView()
+    await openTryRun()
+
+    const toggle = container!.querySelector('input[placeholder="toggle-visibility"]') as HTMLInputElement
+    toggle.value = 'yes'
+    toggle.dispatchEvent(new Event('input'))
+    await flushUi()
+    setInput('approval-date-range-start', '2026-12-20')
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+
+    toggle.value = 'no'
+    toggle.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-date-range-start"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-template-tryrun-hidden-field"]')?.textContent).toContain('行程日期')
+    expect(tryRunButton().disabled).toBe(false)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(1)
+
+    toggle.value = 'yes'
+    toggle.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+  })
+
+  it('D5: switching templates clears range drafts and invalid state instead of carrying them to the same field key', async () => {
+    getTemplateSpy.mockImplementation(async (_id: string) => rangeOnlyTemplate('date'))
+    setRouteParams({ id: 'tpl_range_a' })
+    await mountView()
+    await openTryRun()
+    setInput('approval-date-range-start', '2026-12-20')
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+
+    setRouteParams({ id: 'tpl_range_b' })
+    await flushUi()
+    const start = container!.querySelector('[data-testid="approval-date-range-start"]') as HTMLInputElement
+    expect(start.value).toBe('')
+    expect(tryRunButton().disabled).toBe(false)
+    expect(previewTemplateRouteSpy).not.toHaveBeenCalled()
+  })
+
+  it('D5: resetTryRunSample remounts an identical date field to clear an invalid draft and open panel', async () => {
+    getTemplateSpy.mockImplementation(async (_id: string) => buildTemplate({
+      formSchema: { fields: [{ id: 'day', type: 'date', label: '日期' }] } as any,
+    }))
+    setRouteParams({ id: 'tpl_date_reset_a' })
+    await mountView()
+    await openTryRun()
+
+    const input = container!.querySelector('[data-testid="approval-template-tryrun-panel"] .ms-date__input') as HTMLInputElement
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+    input.dispatchEvent(new Event('click'))
+    await flushUi()
+    expect(container!.querySelector('[data-ms-date-popup]')).not.toBeNull()
+
+    setRouteParams({ id: 'tpl_date_reset_b' })
+    await flushUi()
+    const remounted = container!.querySelector('[data-testid="approval-template-tryrun-panel"] .ms-date__input') as HTMLInputElement
+    expect(remounted.value).toBe('')
+    expect(remounted.getAttribute('aria-invalid')).not.toBe('true')
+    expect(container!.querySelector('[data-ms-date-popup]')).toBeNull()
+    expect(tryRunButton().disabled).toBe(false)
+  })
+
+  it('D5: hiding a conditionally invalid date clears its stale error so revealing it does not block try-run', async () => {
+    setRouteParams({ id: 'tpl_tryrun_hidden_invalid_date' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      formSchema: {
+        fields: [
+          { id: 'show', type: 'text', label: '显示日期', placeholder: 'toggle-date-visibility' },
+          {
+            id: 'day',
+            type: 'date',
+            label: '日期',
+            visibilityRule: { fieldId: 'show', operator: 'eq', value: 'yes' },
+          },
+          { id: 'note', type: 'text', label: '备注' },
+        ],
+      } as any,
+    }))
+    previewTemplateRouteSpy.mockResolvedValue({ route: [], truncated: false })
+    await mountView()
+    await openTryRun()
+
+    const toggle = container!.querySelector('input[placeholder="toggle-date-visibility"]') as HTMLInputElement
+    toggle.value = 'yes'
+    toggle.dispatchEvent(new Event('input'))
+    await flushUi()
+    const input = container!.querySelector('[data-testid="approval-template-tryrun-panel"] .ms-date__input') as HTMLInputElement
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+
+    toggle.value = 'no'
+    toggle.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(false)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(1)
+
+    toggle.value = 'yes'
+    toggle.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(false)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(2)
   })
 
   // R-43 follow-up (a): the server validates the 试运行 sample against the WHOLE form. A visible

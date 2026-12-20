@@ -67,9 +67,9 @@ vi.mock('vue-router', async () => {
     ...actual,
     useRouter: () => ({ push: pushSpy, back: backSpy }),
     useRoute: () => ({
-      params: { templateId: 'tpl_numfields' },
+      params: { templateId: mockActiveTemplate.value?.id ?? 'tpl_numfields' },
       query: routeQuery,
-      path: '/approvals/new/tpl_numfields',
+      path: '/approvals/new/' + (mockActiveTemplate.value?.id ?? 'tpl_numfields'),
       meta: {},
     }),
   }
