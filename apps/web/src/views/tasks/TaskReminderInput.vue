@@ -125,6 +125,7 @@ watch(() => props.remindAt, (value) => {
 }, { immediate: true })
 
 const dateAttrs = computed(() => ({
+  dateWords: true,
   id: 'tasks-detail-editor-remind-at-input',
   'data-testid': 'tasks-detail-editor-remind-at-input',
   'aria-invalid': markedInvalid.value,

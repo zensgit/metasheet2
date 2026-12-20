@@ -979,6 +979,50 @@ describe('派发任务 dialog: due date and request bodies', () => {
     expect(tasksCalls('POST', '/api/tasks')[0][1]).toMatchObject({ dueDate: '2027-02-28', dueTime: '17:30' })
   })
 
+  it('rejects a date phrase with a time, then dispatches the corrected next Monday seven days later', async () => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      setInput('title', '下周一 17:30')
+      const date = q<HTMLInputElement>('due-date')!
+      date.click()
+      await flushUi()
+      date.value = '下周一 09:00'
+      date.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      expect(date.getAttribute('aria-invalid')).toBe('true')
+      await submit()
+      expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+
+      date.value = ' 下周一 '
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(date.value).toBe(' 下周一 ')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      date.dispatchEvent(enter)
+      await flushUi()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(date.value).toBe('2026-12-28')
+      setInput('due-time', '17:30')
+      await submit()
+
+      const creates = tasksCalls('POST', '/api/tasks')
+      expect(creates).toHaveLength(1)
+      expect(creates[0][1]).toMatchObject({
+        title: '下周一 17:30',
+        dueDate: '2026-12-28',
+        dueTime: '17:30',
+        source: SOURCE,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['', '09:30'] as const)('clearing the date removes an unfinished time draft and its error instead of dispatching empty or stale values (accepted time %j)', async (acceptedTime) => {
     serveTasks()
     const { container } = mountInspector()
