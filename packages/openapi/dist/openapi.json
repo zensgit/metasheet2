@@ -47756,6 +47756,691 @@
         }
       }
     },
+    "/api/integration/stock-preparation/confirmation-decisions/readiness": {
+      "get": {
+        "operationId": "readStockPreparationConfirmationDecisionReadiness",
+        "summary": "Read stock-preparation confirmation ledger readiness",
+        "description": "Read-only, values-free inspection of the confirmation ledger for the authenticated tenant. Requires `stock-prep:read`; platform administrators and `stock-prep:admin` also pass. `stock-prep:operate` alone and `integration:write` do not pass. The CLI sends no query parameters. The Web client also sends `tenantId` and `workspaceId`, which are accepted by the server allowlist but intentionally are not CLI parameters. A missing or incomplete ledger is a successful 200 inspection, not an error and not an instruction to provision it. Failures use `{ ok: false, error: { code, message, details } }`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ledger readiness. `confirmation_decision_missing` means the ledger is absent, `confirmation_decision_existing` means every required field is present, and `confirmation_decision_incomplete` means the ledger exists but fields are missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "ready",
+                        "present",
+                        "mode",
+                        "missingFields",
+                        "evidence"
+                      ],
+                      "properties": {
+                        "ready": {
+                          "type": "boolean"
+                        },
+                        "present": {
+                          "type": "boolean"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "confirmation_decision_missing",
+                            "confirmation_decision_existing",
+                            "confirmation_decision_incomplete"
+                          ]
+                        },
+                        "missingFields": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "evidence": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "objectId",
+                            "fieldCount",
+                            "missingFieldCount"
+                          ],
+                          "properties": {
+                            "objectId": {
+                              "type": "string"
+                            },
+                            "fieldCount": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "missingFieldCount": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unsupported query field (`CONFIRMATION_DECISION_READINESS_REQUEST_INVALID`) or no resolvable tenant (`TENANT_REQUIRED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "description": "The multitable provisioning API needed for inspection is unavailable (`TARGET_PROVISIONING_API_UNAVAILABLE`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integration/stock-preparation/confirmation-decisions": {
+      "get": {
+        "operationId": "listStockPreparationConfirmationDecisions",
+        "summary": "List a project's stock-preparation confirmation queue",
+        "description": "Read-only, values-free queue for one business project. Requires `stock-prep:read`; platform administrators and `stock-prep:admin` also pass. `stock-prep:operate` alone and `integration:write` do not pass. The CLI sends only `projectNo` and optionally `status`. The Web client also sends `tenantId` and `workspaceId`, which are accepted by the server allowlist but intentionally are not CLI parameters. Filtering is applied before all counts are calculated. The response has a second `ok` inside the outer envelope's `data`. `byStatus` and `byResolutionAction` are dynamic count maps; `byStatus` can contain `unknown`. Queue rows retain fingerprints and presence booleans, never the corresponding values. When displaying rows, the CLI projects only decision ID, conflict type, status, and resolution action. Failures use `{ ok: false, error: { code, message, details } }`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "projectNo",
+            "required": true,
+            "description": "Business project number. Missing or empty values produce 400.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "description": "Optional status filter. Omit it to read the whole project queue.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "confirmed",
+                "superseded"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The filtered queue and its counts. `rowCount` is the number of returned rows. `parkedCount` counts the confirmed `manual_hold` subset and is not added to `rowCount`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "ok",
+                        "rowCount",
+                        "byStatus",
+                        "byResolutionAction",
+                        "parkedCount",
+                        "rows"
+                      ],
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "rowCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "byStatus": {
+                          "type": "object",
+                          "description": "Dynamic status-to-count map; an `unknown` key is possible.",
+                          "additionalProperties": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "byResolutionAction": {
+                          "type": "object",
+                          "description": "Dynamic resolution-action-to-count map.",
+                          "additionalProperties": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "parkedCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "decisionId",
+                              "conflictType",
+                              "status",
+                              "resolutionAction",
+                              "inputFingerprint",
+                              "sourceRevisionPresent",
+                              "confirmedByPresent",
+                              "confirmedAtPresent",
+                              "notesPresent",
+                              "resolvedValuePresent",
+                              "resolvedAuxValuePresent"
+                            ],
+                            "properties": {
+                              "decisionId": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "conflictType": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "status": {
+                                "type": "string",
+                                "nullable": true,
+                                "description": "Stored status; unknown or missing values are preserved."
+                              },
+                              "resolutionAction": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "inputFingerprint": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "sourceRevisionPresent": {
+                                "type": "boolean"
+                              },
+                              "confirmedByPresent": {
+                                "type": "boolean"
+                              },
+                              "confirmedAtPresent": {
+                                "type": "boolean"
+                              },
+                              "notesPresent": {
+                                "type": "boolean"
+                              },
+                              "resolvedValuePresent": {
+                                "type": "boolean"
+                              },
+                              "resolvedAuxValuePresent": {
+                                "type": "boolean"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing `projectNo`, an unsupported query field (`CONFIRMATION_DECISION_LIST_REQUEST_INVALID`), or no resolvable tenant (`TENANT_REQUIRED`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "The confirmation ledger has not been provisioned (`CONFIRMATION_DECISION_TARGET_NOT_READY`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The bounded read rejects when the 50th page of 500 rows is still full: 25,000 rows have been read and more may exist (`CONFIRMATION_DECISION_LIST_LIMIT_EXCEEDED`). No partial queue is returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`status` is outside the allowed vocabulary (`CONFIRMATION_DECISION_STATUS_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The records API returned a non-array page (`CONFIRMATION_DECISION_RECORDS_API_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The required records or provisioning API is unavailable (`CONFIRMATION_DECISION_RECORDS_API_UNAVAILABLE` or `CONFIRMATION_DECISION_PROVISIONING_API_UNAVAILABLE`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integration/stock-preparation/handoff": {
+      "get": {
+        "operationId": "getStockPreparationHandoffStatus",
+        "summary": "Read a project's stock-preparation handoff status",
+        "description": "Read-only, values-free turn status for one business project. Requires `stock-prep:read`; platform administrators and `stock-prep:admin` also pass the permission gate. `stock-prep:operate` alone and `integration:write` do not pass. The CLI sends only `projectNo`. The Web client also sends `tenantId` and `workspaceId`, which are accepted by the server allowlist but intentionally are not CLI parameters. This endpoint additionally proves the caller's tenant and membership, so a successful queue response does not imply handoff authorization. Handler identities are not returned. `isCurrentHandler` is only the server-computed cursor turn signal, not field-write permission or approval. `terminal: true` means the cursor is on the final step; only `completed: true` means the handoff has advanced past it. With no persisted cursor, a configured chain starts at zero-based `stepIndex: 0`; this does not prove that the business project exists. An unconfigured or differently scoped chain returns the `configured: false` 200 branch before any handoff storage access. An unavailable store is 501, not an unconfigured chain. Failures use `{ ok: false, error: { code, message, details } }`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "projectNo",
+            "required": true,
+            "description": "Business project handle: 1-80 characters, beginning with an ASCII letter or digit; subsequent characters may also be `.`, `_`, `-`, or `/`.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handoff status. The `configured: false` branch has empty steps, zero `stepCount`, null cursor fields, and `isCurrentHandler: false`, without accessing handoff storage. The configured branch reports cursor, terminal, completion, and notification state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "configured",
+                            "projectNo",
+                            "steps",
+                            "stepCount",
+                            "stepIndex",
+                            "currentStepKey",
+                            "terminal",
+                            "completed",
+                            "isCurrentHandler",
+                            "notifiedStepIndex",
+                            "notificationsConfigured",
+                            "resendableStepKey",
+                            "lostStepKeys"
+                          ],
+                          "properties": {
+                            "configured": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "projectNo": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "type": "array",
+                              "maxItems": 0,
+                              "items": {
+                                "type": "object"
+                              }
+                            },
+                            "stepCount": {
+                              "type": "integer",
+                              "enum": [
+                                0
+                              ]
+                            },
+                            "stepIndex": {
+                              "type": "integer",
+                              "nullable": true,
+                              "enum": [
+                                null
+                              ]
+                            },
+                            "currentStepKey": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                null
+                              ]
+                            },
+                            "terminal": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "completed": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "isCurrentHandler": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "notifiedStepIndex": {
+                              "type": "integer",
+                              "nullable": true,
+                              "enum": [
+                                null
+                              ]
+                            },
+                            "notificationsConfigured": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "resendableStepKey": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                null
+                              ]
+                            },
+                            "lostStepKeys": {
+                              "type": "array",
+                              "maxItems": 0,
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "configured",
+                            "projectNo",
+                            "steps",
+                            "stepCount",
+                            "stepIndex",
+                            "currentStepKey",
+                            "terminal",
+                            "completed",
+                            "isCurrentHandler",
+                            "notifiedStepIndex",
+                            "notificationsConfigured",
+                            "resendableStepKey",
+                            "lostStepKeys"
+                          ],
+                          "properties": {
+                            "configured": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ]
+                            },
+                            "projectNo": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "type": "array",
+                              "minItems": 1,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "key",
+                                  "order",
+                                  "handlerCount"
+                                ],
+                                "properties": {
+                                  "key": {
+                                    "type": "string",
+                                    "enum": [
+                                      "prep_entry",
+                                      "process",
+                                      "planning",
+                                      "technical",
+                                      "production",
+                                      "final_review"
+                                    ]
+                                  },
+                                  "order": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "handlerCount": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                  }
+                                }
+                              }
+                            },
+                            "stepCount": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "stepIndex": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "description": "Zero-based cursor; defaults to 0 when no cursor is stored."
+                            },
+                            "currentStepKey": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                "prep_entry",
+                                "process",
+                                "planning",
+                                "technical",
+                                "production",
+                                "final_review",
+                                null
+                              ],
+                              "description": "Null after completion; otherwise the current step key."
+                            },
+                            "terminal": {
+                              "type": "boolean",
+                              "description": "True only when the incomplete cursor is on the final step."
+                            },
+                            "completed": {
+                              "type": "boolean",
+                              "description": "True when the cursor has advanced past the final step."
+                            },
+                            "isCurrentHandler": {
+                              "type": "boolean"
+                            },
+                            "notifiedStepIndex": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "nullable": true
+                            },
+                            "notificationsConfigured": {
+                              "type": "boolean"
+                            },
+                            "resendableStepKey": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                "prep_entry",
+                                "process",
+                                "planning",
+                                "technical",
+                                "production",
+                                "final_review",
+                                null
+                              ]
+                            },
+                            "lostStepKeys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "prep_entry",
+                                  "process",
+                                  "planning",
+                                  "technical",
+                                  "production",
+                                  "final_review"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing `projectNo` (`STOCK_PREPARATION_HANDOFF_REQUEST_INVALID`), an invalid project handle (`STOCK_PREPARATION_HANDOFF_PROJECT_NO_INVALID`), or an unsupported query field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Permission or tenant/member validation failed. This includes insufficient stock-prep permission, tenant mismatch or absence, an unknown principal, and `OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server handoff configuration is invalid (`STOCK_PREPARATION_HANDOFF_CONFIG_INVALID`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The tenant principal directory (`OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE`) or the handoff store (`STOCK_PREPARATION_HANDOFF_STORE_UNAVAILABLE`) is unavailable. The store check occurs only after a chain is found to be configured for the caller's tenant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/me/notification-endpoints": {
       "get": {
         "summary": "List the caller's notification endpoints and the connections that could become one",
