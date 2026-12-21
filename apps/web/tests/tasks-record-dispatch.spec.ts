@@ -869,6 +869,224 @@ describe('派发任务 dialog: due date and request bodies', () => {
     expect(taskReads()).toHaveLength(0)
     expect(tasksCalls('PATCH', '/api/tasks/')).toHaveLength(0)
   })
+
+  it('keeps real text inputs, labels and non-bubbling events through quick selection and month navigation', async () => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    const date = q<HTMLInputElement>('due-date')!
+    const time = q<HTMLInputElement>('due-time')!
+    const dateLabel = document.querySelector<HTMLLabelElement>(`label[for="${date.id}"]`)!
+    const timeLabel = document.querySelector<HTMLLabelElement>(`label[for="${time.id}"]`)!
+    expect(date.type).toBe('text')
+    expect(time.type).toBe('text')
+    expect(date.getAttribute('aria-required')).toBe('true')
+    expect(date.getAttribute('aria-label')).toBe('截止日期')
+    expect(time.getAttribute('aria-label')).toBe('截止时间（可选）')
+    expect(dateLabel.textContent?.trim()).toBe('截止日期*')
+    expect(timeLabel.textContent?.trim()).toBe('截止时间（可选）')
+    const bubbled: string[] = []
+    dialog()!.addEventListener('input', () => bubbled.push('input'))
+    dialog()!.addEventListener('change', () => bubbled.push('change'))
+
+    date.value = '20261225'
+    date.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(date.value).toBe('2026-12-25')
+    expect(time.disabled).toBe(false)
+    time.value = '1730'
+    time.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(time.value).toBe('17:30')
+    date.value = '2026/12/26'
+    date.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(date.value).toBe('2026-12-26')
+    expect(time.value).toBe('17:30')
+    expect(bubbled).toEqual([])
+
+    date.click()
+    await flushUi()
+    expect(dateLabel.textContent?.trim()).toBe('截止日期*')
+    document.querySelector<HTMLButtonElement>('[data-ms-date-quick="today"]')!.click()
+    await flushUi()
+    const now = new Date()
+    const today = `${String(now.getFullYear()).padStart(4, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    expect(date.value).toBe(today)
+    expect(time.value).toBe('17:30')
+    expect(dialog()).not.toBeNull()
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+
+    date.click()
+    await flushUi()
+    const nextMonth = document.querySelector<HTMLButtonElement>('[data-ms-date-popup] [aria-label="下个月"]')!
+    nextMonth.click()
+    await flushUi()
+    expect(date.value).toBe(today)
+    expect(time.value).toBe('17:30')
+    expect(dialog()).not.toBeNull()
+    expect(document.querySelector('[data-ms-date-popup]')).not.toBeNull()
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+    const firstEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    nextMonth.dispatchEvent(firstEscape)
+    await flushUi()
+    expect(firstEscape.defaultPrevented).toBe(true)
+    expect(document.querySelector('[data-ms-date-popup]')).toBeNull()
+    expect(dialog()).not.toBeNull()
+    expect(bubbled).toEqual([])
+  })
+
+  it('blocks invalid and unfinished dates from click and Enter, then retries with the correction and kept time', async () => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    setInput('due-date', '2027-02-27')
+    await flushUi()
+    setInput('due-time', '17:30')
+    await flushUi()
+    const date = q<HTMLInputElement>('due-date')!
+
+    setInput('due-date', '2027-02-29')
+    // A click before Vue disables the button must not post the last accepted date.
+    await submit()
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+    expect(date.value).toBe('2027-02-29')
+    expect(date.getAttribute('aria-invalid')).toBe('true')
+    expect(q<HTMLButtonElement>('submit')!.disabled).toBe(true)
+    const invalidEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    date.dispatchEvent(invalidEnter)
+    await flushUi()
+    await submit()
+    expect(invalidEnter.defaultPrevented).toBe(true)
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+
+    setInput('due-date', '2027-02')
+    await flushUi()
+    expect(date.value).toBe('2027-02')
+    expect(document.querySelector('[data-ms-date-error]')?.textContent).toContain('请输入完整日期')
+    await submit()
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+
+    setInput('due-date', '2027/02/28')
+    await flushUi()
+    expect(date.value).toBe('2027-02-28')
+    expect(q<HTMLInputElement>('due-time')!.value).toBe('17:30')
+    expect(q<HTMLButtonElement>('submit')!.disabled).toBe(false)
+    await submit()
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(1)
+    expect(tasksCalls('POST', '/api/tasks')[0][1]).toMatchObject({ dueDate: '2027-02-28', dueTime: '17:30' })
+  })
+
+  it('rejects a date phrase with a time, then dispatches the corrected next Monday seven days later', async () => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      setInput('title', '下周一 17:30')
+      const date = q<HTMLInputElement>('due-date')!
+      date.click()
+      await flushUi()
+      date.value = '下周一 09:00'
+      date.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      expect(date.getAttribute('aria-invalid')).toBe('true')
+      await submit()
+      expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+
+      date.value = ' 下周一 '
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(date.value).toBe(' 下周一 ')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      date.dispatchEvent(enter)
+      await flushUi()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(date.value).toBe('2026-12-28')
+      setInput('due-time', '17:30')
+      await submit()
+
+      const creates = tasksCalls('POST', '/api/tasks')
+      expect(creates).toHaveLength(1)
+      expect(creates[0][1]).toMatchObject({
+        title: '下周一 17:30',
+        dueDate: '2026-12-28',
+        dueTime: '17:30',
+        source: SOURCE,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['', '09:30'] as const)('clearing the date removes an unfinished time draft and its error instead of dispatching empty or stale values (accepted time %j)', async (acceptedTime) => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    setInput('due-date', '2031-05-06')
+    await flushUi()
+    const time = q<HTMLInputElement>('due-time')!
+    if (acceptedTime) {
+      setInput('due-time', acceptedTime)
+      await flushUi()
+    }
+    setInput('due-time', '09:')
+    await flushUi()
+    expect(time.value).toBe('09:')
+    expect(time.getAttribute('aria-invalid')).toBe('true')
+    expect(q<HTMLButtonElement>('submit')!.disabled).toBe(true)
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    time.dispatchEvent(enter)
+    await flushUi()
+    await submit()
+    expect(enter.defaultPrevented).toBe(false)
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+
+    setInput('due-date', '')
+    await flushUi()
+    const clearedTime = q<HTMLInputElement>('due-time')!
+    expect(clearedTime.value).toBe('')
+    expect(clearedTime.disabled).toBe(true)
+    expect(clearedTime.getAttribute('aria-invalid')).not.toBe('true')
+    expect(document.querySelector('.ms-time-picker__error')).toBeNull()
+    expect(q<HTMLButtonElement>('submit')!.disabled).toBe(false)
+    await submit()
+    expect(q('error')!.textContent).toContain('请选择截止日期')
+    expect(tasksCalls('POST', '/api/tasks')).toHaveLength(0)
+  })
+
+  it('close and reopen clears child errors, unfinished drafts and the calendar popup', async () => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    setInput('due-date', '2031-05-06')
+    await flushUi()
+    setInput('due-time', '09:30')
+    await flushUi()
+    setInput('due-date', '2031-02-30')
+    await flushUi()
+    q<HTMLInputElement>('due-date')!.click()
+    await flushUi()
+    expect(document.querySelector('[data-ms-date-popup]')).not.toBeNull()
+    expect(q<HTMLInputElement>('due-date')!.getAttribute('aria-invalid')).toBe('true')
+
+    q<HTMLButtonElement>('cancel')!.click()
+    await flushUi()
+    await openDialog(container)
+    expect(q<HTMLInputElement>('due-date')!.value).toBe('')
+    expect(q<HTMLInputElement>('due-time')!.value).toBe('')
+    expect(q<HTMLInputElement>('due-date')!.getAttribute('aria-invalid')).not.toBe('true')
+    expect(q<HTMLButtonElement>('submit')!.disabled).toBe(false)
+    expect(document.querySelector('[data-ms-date-popup]')).toBeNull()
+    expect(document.querySelector('[data-ms-date-error]')).toBeNull()
+    expect(document.querySelector('.ms-time-picker__error')).toBeNull()
+  })
 })
 
 describe('派发任务 dialog: in-flight guard', () => {
@@ -3331,6 +3549,17 @@ describe('派发任务 dialog: its own Tab trap', () => {
   const closeButton = () => dialog()!.querySelector<HTMLElement>('.meta-dispatch__close')!
   const chipRemove = (id: string) => document.querySelector<HTMLButtonElement>(`[data-assignee-id="${id}"] .meta-dispatch__chip-remove`)!
 
+  function appendNativeDateTime() {
+    const date = document.createElement('input')
+    date.type = 'date'
+    date.dataset.testid = 'record-task-dispatch-native-date'
+    const time = document.createElement('input')
+    time.type = 'time'
+    time.dataset.testid = 'record-task-dispatch-native-time'
+    dialog()!.querySelector('.meta-dispatch__row--due')!.append(date, time)
+    return { date, time }
+  }
+
   it('moves every Tab and Shift+Tab one step, wraps at both ends, and starts from the ends when the dialog itself has focus', async () => {
     serveTasks()
     const { container } = mountInspector()
@@ -3426,75 +3655,134 @@ describe('派发任务 dialog: its own Tab trap', () => {
     expect(assigneeIds()).toEqual([...before, 'usr_b'])
   })
 
-  it('leaves a Tab in the date and time inputs to the browser (their own parts), and brings a move out of the dialog back to the next control', async () => {
+  it('leaves a Tab in native segmented date and time inputs to the browser, and brings a move out of the dialog back to the next control', async () => {
     serveTasks()
     const { container } = mountInspector()
     await flushUi()
     await openDialog(container)
     setInput('due-date', '2031-05-06')
     await flushUi()
+    const native = appendNativeDateTime()
     const outside = document.createElement('button')
     document.body.appendChild(outside)
     const turn = () => new Promise((resolve) => setTimeout(resolve, 0))
     try {
-      // A Tab between the input's parts: not held back, focus stays on the input.
-      expect(tab(q('due-date')!).defaultPrevented).toBe(false)
-      expect(document.activeElement).toBe(q('due-date'))
-      // Wherever the browser moves it inside the dialog is left as it is.
+      expect(tab(native.date).defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(native.date)
       q('submit')!.focus()
       await turn()
       expect(document.activeElement).toBe(q('submit'))
-      // A move out of the dialog (Tab, then Shift+Tab) comes back to the control after (before) the input.
-      expect(tab(q('due-time')!).defaultPrevented).toBe(false)
+      expect(tab(native.time).defaultPrevented).toBe(false)
       outside.focus()
       await turn()
       expect(document.activeElement).toBe(q('cancel'))
-      expect(tab(q('due-date')!, true).defaultPrevented).toBe(false)
+      expect(tab(native.date, true).defaultPrevented).toBe(false)
       outside.focus()
       await turn()
-      expect(document.activeElement).toBe(q('mode'))
-      // Only the move in the same turn as the Tab: focus leaving later (a click) is left as it is.
-      expect(tab(q('due-date')!).defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(q('due-time'))
+      expect(tab(native.date).defaultPrevented).toBe(false)
       await turn()
       outside.focus()
       await turn()
       expect(document.activeElement).toBe(outside)
     } finally {
       outside.remove()
+      native.date.remove()
+      native.time.remove()
     }
   })
 
-  it('leaves a Tab INTO a date or time input to the browser (only its move lands on the last part going back), and puts focus on the input only when that move left the dialog, for the latest Tab only', async () => {
+  it('leaves a Tab INTO native segmented inputs to the browser, and restores focus only when that move left the dialog for the latest Tab', async () => {
     serveTasks()
     const { container } = mountInspector()
     await flushUi()
     await openDialog(container)
     setInput('due-date', '2031-05-06')
     await flushUi()
+    const native = appendNativeDateTime()
     const outside = document.createElement('button')
     document.body.appendChild(outside)
     const turn = () => new Promise((resolve) => setTimeout(resolve, 0))
     try {
-      // Back into the time input from 取消, forward into the date input from the mode: not held back.
       expect(tab(q('cancel')!, true).defaultPrevented).toBe(false)
-      // Wherever the browser's move lands inside the dialog is left as it is.
       q('submit')!.focus()
       await turn()
       expect(document.activeElement).toBe(q('submit'))
-      expect(tab(q('mode')!).defaultPrevented).toBe(false)
-      // A move that left the dialog: focus goes to the input the Tab was going to.
+      expect(tab(q('due-time')!).defaultPrevented).toBe(false)
       outside.focus()
       await turn()
-      expect(document.activeElement).toBe(q('due-date'))
-      // Two Tabs before the check runs (Chromium runs key input ahead of timers): only the latest counts.
+      expect(document.activeElement).toBe(native.date)
       expect(tab(q('cancel')!, true).defaultPrevented).toBe(false)
-      expect(tab(q('mode')!).defaultPrevented).toBe(false)
+      expect(tab(q('due-time')!).defaultPrevented).toBe(false)
       outside.focus()
       await turn()
-      expect(document.activeElement).toBe(q('due-date'))
+      expect(document.activeElement).toBe(native.date)
     } finally {
       outside.remove()
+      native.date.remove()
+      native.time.remove()
     }
+  })
+
+  it('moves Tab through the real date and time text inputs and their calendar button in both directions', async () => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    setInput('due-date', '2031-05-06')
+    await flushUi()
+    const calendarButton = () => document.querySelector<HTMLButtonElement>('[data-testid="record-task-dispatch-due-date"]')!
+      .parentElement!.querySelector<HTMLButtonElement>('[data-ms-date-button]')!
+    expect(tab(q('mode')!).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(q('due-date'))
+    expect(tab(q('due-date')!).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(calendarButton())
+    expect(tab(calendarButton()).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(q('due-time'))
+    expect(tab(q('due-time')!).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(q('cancel'))
+    expect(tab(q('cancel')!, true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(q('due-time'))
+    expect(tab(q('due-date')!, true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(q('mode'))
+  })
+
+  it('keeps Tab inside the dialog with the calendar open and lets the first Escape close only its popup', async () => {
+    serveTasks()
+    const { container } = mountInspector()
+    await flushUi()
+    await openDialog(container)
+    setInput('due-date', '2031-05-06')
+    await flushUi()
+    const calendarButton = document.querySelector<HTMLButtonElement>('[data-ms-date-button]')!
+    calendarButton.click()
+    await flushUi()
+    const previousMonth = document.querySelector<HTMLButtonElement>('[data-ms-date-popup] [aria-label="上个月"]')!
+    const nextMonth = document.querySelector<HTMLButtonElement>('[data-ms-date-popup] [aria-label="下个月"]')!
+    const cursor = document.querySelector<HTMLButtonElement>('[data-ms-date-popup] [role="gridcell"][tabindex="0"]')!
+    const clear = document.querySelector<HTMLButtonElement>('[data-ms-date-clear]')!
+    expect(tab(calendarButton).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(previousMonth)
+    expect(tab(previousMonth, true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(calendarButton)
+    expect(tab(nextMonth).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(cursor)
+    expect(tab(cursor, true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(nextMonth)
+    expect(tab(clear).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(q('due-time'))
+    await flushUi()
+    expect(dialog()).not.toBeNull()
+    expect(document.querySelector('[data-ms-date-popup]')).toBeNull()
+    calendarButton.click()
+    await flushUi()
+    const reopenedClear = document.querySelector<HTMLButtonElement>('[data-ms-date-clear]')!
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    reopenedClear.dispatchEvent(escape)
+    await flushUi()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(document.querySelector('[data-ms-date-popup]')).toBeNull()
+    expect(dialog()).not.toBeNull()
   })
 
   it('steps over the folded user-id entry, and onto it once it is unfolded', async () => {

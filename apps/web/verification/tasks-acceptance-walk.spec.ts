@@ -220,9 +220,32 @@ test('派发任务 dialog keeps its desktop layout at 1280px: at least 420px wid
 
 test('派发任务 naming an assignee without task access shows the task-access message (390px)', async ({ page }) => {
   const api = await openHarness(page, 390, 844, 'dispatch')
-  await openDispatchDialog(page)
-
-  await page.getByTestId('record-task-dispatch-due-date').fill('2031-05-06')
+  const dialog = await openDispatchDialog(page)
+  const date = page.getByTestId('record-task-dispatch-due-date')
+  await date.fill('20310505')
+  await date.click()
+  const calendar = dialog.locator('[data-ms-date-popup]')
+  await expect(calendar).toBeInViewport({ ratio: 1 })
+  // The calendar is a single Tab stop. The other days are for arrow navigation.
+  const cursor = calendar.locator('[role="gridcell"][tabindex="0"]')
+  const forward = calendar.getByRole('button', { name: '下个月' })
+  await forward.press('Tab')
+  await expect(cursor).toBeFocused()
+  await cursor.press('Shift+Tab')
+  await expect(forward).toBeFocused()
+  await calendar.locator('[data-date="2031-05-06"]').click()
+  await expect(date).toHaveValue('2031-05-06')
+  await expect(date).toBeFocused()
+  await date.click()
+  await page.keyboard.press('Escape')
+  await expect(calendar).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await date.fill('2031-02-29')
+  await date.press('Enter')
+  await expect(date).toHaveAttribute('aria-invalid', 'true')
+  expect(api.sent('POST', '/api/tasks')).toHaveLength(0)
+  await date.press('Escape')
+  await expect(date).toHaveValue('2031-05-06')
   await page.getByTestId('record-task-dispatch-submit').click()
 
   const error = page.getByTestId('record-task-dispatch-error')
@@ -236,7 +259,9 @@ test('派发任务 naming an assignee without task access shows the task-access 
 
   const creates = api.sent('POST', '/api/tasks')
   expect(creates, 'one create request').toHaveLength(1)
-  expect(JSON.parse(creates[0].body ?? '{}')).toMatchObject({ title: WALK_RECORD_TITLE, assignees: [WALK_NO_ACCESS_USER_ID] })
+  expect(JSON.parse(creates[0].body ?? '{}')).toMatchObject({
+    title: WALK_RECORD_TITLE, assignees: [WALK_NO_ACCESS_USER_ID], dueDate: '2031-05-06', timeZone: 'Asia/Shanghai',
+  })
   // A failed create writes no source line.
   expect(api.calls.filter((call) => call.method === 'PATCH')).toEqual([])
 

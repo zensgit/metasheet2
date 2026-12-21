@@ -215,6 +215,7 @@
                  ability (`[fe-47]`: adding a task to a list takes a direct role on it, the same
                  predicate). -->
             <TaskDetailEditor
+              ref="detailEditor"
               v-if="editorAvailable && editorState.draft"
               :task="detailResult.task"
               :draft="editorState.draft"
@@ -635,29 +636,41 @@
               <!-- The optional due date: with one, the create request carries the date (and the time
                    when set) with the browser's zone, the same zone the detail editor fills in, and
                    no reminder key, so the server sets the default reminder on create. -->
-              <label class="tasks-view__create-due">
-                {{ t.createDueDateLabel }}
-                <input
+              <div class="tasks-view__create-due">
+                <label for="tasks-create-due-date">{{ t.createDueDateLabel }}</label>
+                <MsDatePicker
+                  :key="`date-${createDueControlVersion}`"
+                  id="tasks-create-due-date"
                   v-model="newDueDate"
-                  type="date"
+                  quick
+                  date-words
                   data-testid="tasks-create-due-date"
+                  :aria-label="t.createDueDateLabel"
                   :aria-describedby="newDueDate !== '' ? 'tasks-create-due-note' : undefined"
+                  @input.stop
+                  @change.stop
+                  @invalid="onCreateDueDateInvalid"
                 />
-              </label>
-              <label class="tasks-view__create-due">
-                {{ t.createDueTimeLabel }}
-                <input
+              </div>
+              <div class="tasks-view__create-due">
+                <label for="tasks-create-due-time">{{ t.createDueTimeLabel }}</label>
+                <MsTimePicker
+                  :key="`time-${createDueControlVersion}`"
+                  id="tasks-create-due-time"
+                  ref="createDueTimePicker"
                   v-model="newDueTime"
-                  type="time"
-                  step="60"
                   data-testid="tasks-create-due-time"
+                  :aria-label="t.createDueTimeLabel"
                   :disabled="newDueDate === ''"
+                  @input.stop
+                  @change.stop
+                  @invalid="onCreateDueTimeInvalid"
                 />
-              </label>
+              </div>
               <button
                 type="submit"
                 data-testid="tasks-create-submit"
-                :disabled="creating || newTitle.trim().length === 0"
+                :disabled="creating || newTitle.trim().length === 0 || createDueInvalid"
               >{{ t.create }}</button>
             </form>
             <TaskPeoplePicker
@@ -857,7 +870,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
@@ -943,6 +956,8 @@ import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskParentLink from './TaskParentLink.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
+import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
 
 const route = useRoute()
@@ -1055,8 +1070,18 @@ const createPeoplePickerOpen = ref(false)
 // the date clears the time too: the time control is off without a date.
 const newDueDate = ref('')
 const newDueTime = ref('')
+const createDueDateInvalid = ref(false)
+const createDueTimeInvalid = ref(false)
+const createDueInvalid = computed(() => createDueDateInvalid.value || createDueTimeInvalid.value)
+const createDueControlVersion = ref(0)
+const createDueTimePicker = ref<InstanceType<typeof MsTimePicker> | null>(null)
 watch(newDueDate, (date) => {
-  if (date === '') newDueTime.value = ''
+  if (date !== '') return
+  newDueTime.value = ''
+  createDueTimeInvalid.value = false
+  void nextTick(() => {
+    if (newDueDate.value === '') createDueTimePicker.value?.reset()
+  })
 })
 // The pre-check result of the due fields (`buildCreateDue`); nothing is sent while it is set.
 // Any edit of the date or the time drops it, so it never outlives the values it was about.
@@ -1064,6 +1089,20 @@ const createDueError = ref<CreateDueCode | null>(null)
 watch([newDueDate, newDueTime], () => {
   createDueError.value = null
 })
+function onCreateDueDateInvalid(invalid: boolean): void {
+  createDueDateInvalid.value = invalid
+  createDueError.value = null
+}
+function onCreateDueTimeInvalid(invalid: boolean): void {
+  createDueTimeInvalid.value = invalid
+  createDueError.value = null
+}
+function resetCreateDueControls(): void {
+  createDueDateInvalid.value = false
+  createDueTimeInvalid.value = false
+  createDueError.value = null
+  createDueControlVersion.value += 1
+}
 const creating = ref(false)
 const ordinaryCreateAttempt = createTaskAttempt()
 let createSubmission = 0
@@ -1473,7 +1512,11 @@ let detailGeneration = 0
 async function loadDetail(id: string): Promise<void> {
   if (!peopleIdentityHolds()) return
   const mine = ++detailGeneration
-  detailResult.value = { kind: 'loading' }
+  // A secondary action can refresh this same task while the editor still has invalid text.
+  // Keep it mounted only for that read. Any failure or lost access still replaces it below.
+  if (!detailEditor.value?.entryInvalid || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
+    detailResult.value = { kind: 'loading' }
+  }
   const result = await getTask(id)
   if (mine !== detailGeneration || !peopleIdentityHolds()) return
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
@@ -1669,11 +1712,12 @@ function clearCreateForm(): void {
   newTitle.value = ''
   newDueDate.value = ''
   newDueTime.value = ''
+  resetCreateDueControls()
 }
 
 async function onCreate(): Promise<void> {
   const title = newTitle.value.trim()
-  if (!title || creating.value) return
+  if (!title || creating.value || createDueInvalid.value) return
   createdHidden.value = null
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
@@ -1730,6 +1774,7 @@ async function onCreate(): Promise<void> {
         && newTitle.value.trim() === title
         && newDueDate.value === dueDate
         && newDueTime.value === dueTime
+        && !createDueInvalid.value
         && newCompletionMode.value === completionMode
         && peopleMatch) {
         clearCreateForm()
@@ -2433,6 +2478,7 @@ function createDetailEditorState(): DetailEditorState {
   return { ...createEditorState(), base: null, reminderReloaded: false }
 }
 
+const detailEditor = ref<InstanceType<typeof TaskDetailEditor> | null>(null)
 const editorState = ref<DetailEditorState>(createDetailEditorState())
 
 // The editor needs a backend with `PATCH /api/tasks/:id`. That route and the detail's four S4 keys
@@ -2746,6 +2792,7 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 function resetPageState(): void {
   ordinaryCreateAttempt.reset()
   createPeoplePickerOpen.value = false
+  resetCreateDueControls()
   actionErrorKind.value = null
   // A navigation away invalidates whatever detail action was in flight for the PREVIOUS id — bump
   // the token so that request's own `finally` (see `onDetailComplete`/`onDetailReopen`) can no
@@ -2897,8 +2944,21 @@ onMounted(loadPageForReader)
 
 .tasks-view__create-due {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tasks-view__create-due :deep(.ms-date),
+.tasks-view__create-due :deep(.ms-time-picker) {
+  max-width: 100%;
+}
+
+.tasks-view__create-due :deep(.ms-date__error),
+.tasks-view__create-due :deep(.ms-time-picker__error) {
+  max-width: 14rem;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__detail {

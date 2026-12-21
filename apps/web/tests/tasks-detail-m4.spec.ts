@@ -93,6 +93,9 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import TasksView from '../src/views/tasks/TasksView.vue'
+import TaskDetailEditor from '../src/views/tasks/TaskDetailEditor.vue'
+import { initDraft, type TaskDraft } from '../src/tasks/tasksDraft'
+import type { TaskDetail } from '../src/tasks/tasksApi'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 import { isPlainSourceSegment, taskSourceRecordPath } from '../src/tasks/taskSourceLink'
 import type { TaskDetailSource } from '../src/tasks/tasksApi'
@@ -264,6 +267,28 @@ function localInput(iso: string): string {
   return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+function localParts(iso: string): { date: string; time: string } {
+  const [date = '', time = ''] = localInput(iso).split('T')
+  return { date, time }
+}
+
+/** The reminder's two real inputs: the date keeps `remind-at-input`, the clock has its own id. */
+function expectReminder(el: HTMLElement, iso: string): void {
+  const parts = localParts(iso)
+  const date = control(el, 'remind-at-input')
+  const time = control(el, 'remind-at-time')
+  expect(date.id).toBe('tasks-detail-editor-remind-at-input')
+  expect(date.value).toBe(parts.date)
+  expect(time.id).toBe('tasks-detail-editor-remind-at-time')
+  expect(time.value).toBe(parts.time)
+}
+
+async function setReminder(el: HTMLElement, dateTime: string): Promise<void> {
+  const [date = '', time = ''] = dateTime.split('T')
+  await changeTo(el, 'remind-at-input', date)
+  await changeTo(el, 'remind-at-time', time)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Mount helpers
 // ---------------------------------------------------------------------------------------------
@@ -418,7 +443,11 @@ describe('FE-4 editor — when it renders', () => {
     expect(control(el, 'time-zone').value).toBe('Asia/Shanghai')
     expect(control(el, 'remind-at').checked).toBe(true)
     expect(control(el, 'remind-none').checked).toBe(false)
-    expect(control(el, 'remind-at-input').value).toBe(localInput('2031-03-15T01:30:00.000Z'))
+    expect(control(el, 'due-date').id).toBe('tasks-detail-editor-due-date')
+    expect(control(el, 'due-time').id).toBe('tasks-detail-editor-due-time')
+    expect(control(el, 'start-date').id).toBe('tasks-detail-editor-start-date')
+    expect(control(el, 'start-time').id).toBe('tasks-detail-editor-start-time')
+    expectReminder(el, '2031-03-15T01:30:00.000Z')
     expect(must(el, 'tasks-detail-editor').getAttribute('data-phase')).toBe('idle')
     expect(text(el, 'tasks-detail-editor-description-count')).toBe('0 / 20000 字')
   })
@@ -541,9 +570,9 @@ describe('FE-4 editor — request bodies', () => {
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-16","timeZone":"Asia/Shanghai"}'])
   })
 
-  it('a time control reporting seconds is sent in the minutes form', async () => {
+  it('a time control reporting zero seconds is sent in the minutes form', async () => {
     const el = await mountAt('/tasks/t1')
-    await changeTo(el, 'due-time', '10:30:15')
+    await changeTo(el, 'due-time', '10:30:00')
     expect(control(el, 'due-time').value).toBe('10:30')
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueTime":"10:30","timeZone":"Asia/Shanghai"}'])
@@ -623,7 +652,7 @@ describe('FE-4 editor — request bodies', () => {
 
   it('a reminder time entered in local time is sent as the ISO instant', async () => {
     const el = await mountAt('/tasks/t1')
-    await changeTo(el, 'remind-at-input', '2031-03-16T09:30')
+    await setReminder(el, '2031-03-16T09:30')
     await save(el)
     const sent = new Date(2031, 2, 16, 9, 30).toISOString()
     expect(patchBodies()).toEqual([`{"expectedVersion":3,"remindAt":"${sent}"}`])
@@ -635,7 +664,8 @@ describe('FE-4 editor — request bodies', () => {
     expect(control(el, 'remind-none').checked).toBe(true)
     await click(el, 'tasks-detail-editor-remind-at')
     expect(control(el, 'remind-at-input').value).toBe('')
-    await changeTo(el, 'remind-at-input', '2031-03-14T18:00')
+    expect(control(el, 'remind-at-time').value).toBe('')
+    await setReminder(el, '2031-03-14T18:00')
     await save(el)
     const sent = new Date(2031, 2, 14, 18, 0).toISOString()
     expect(patchBodies()).toEqual([`{"expectedVersion":3,"remindAt":"${sent}"}`])
@@ -652,7 +682,7 @@ describe('FE-4 editor — request bodies', () => {
     expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Shanghai"}'])
-    expect(control(el, 'remind-at-input').value).toBe(localInput(remindAt))
+    expectReminder(el, remindAt)
     expect(reads).toBe(2)
   })
 
@@ -737,9 +767,9 @@ describe('FE-4 editor — request bodies', () => {
   it('can keep the saved reminder after editing its time, then choose a different reminder', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-time', '11:00')
-    await changeTo(el, 'remind-at-input', '2031-03-20T08:00')
+    await setReminder(el, '2031-03-20T08:00')
     await click(el, 'tasks-detail-editor-keep-reminder')
-    expect(control(el, 'remind-at-input').value).toBe(localInput('2031-03-15T01:30:00.000Z'))
+    expectReminder(el, '2031-03-15T01:30:00.000Z')
     await click(el, 'tasks-detail-editor-remind-none')
     await save(el)
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
@@ -752,7 +782,7 @@ describe('FE-4 editor — request bodies', () => {
     await changeTo(el, 'due-date', '2031-03-20')
     await click(el, 'tasks-detail-editor-remind-none')
     await click(el, 'tasks-detail-editor-remind-at')
-    await changeTo(el, 'remind-at-input', localInput('2031-03-15T01:30:00.000Z'))
+    await setReminder(el, localInput('2031-03-15T01:30:00.000Z'))
     expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Shanghai","remindAt":"2031-03-15T01:30:00.000Z"}'])
@@ -761,7 +791,7 @@ describe('FE-4 editor — request bodies', () => {
   it('touching the reminder hides that note', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-date', '2031-03-20')
-    await changeTo(el, 'remind-at-input', '2031-03-20T08:00')
+    await setReminder(el, '2031-03-20T08:00')
     expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
   })
 
@@ -1130,7 +1160,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     } else if (explicit && original !== null) {
       await click(el, 'tasks-detail-editor-remind-none')
       await click(el, 'tasks-detail-editor-remind-at')
-      await changeTo(el, 'remind-at-input', localInput(original))
+      await setReminder(el, localInput(original))
     } else if (explicit) {
       await click(el, 'tasks-detail-editor-remind-at')
       await click(el, 'tasks-detail-editor-remind-none')
@@ -1149,7 +1179,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
     expect(control(el, 'remind-at').checked).toBe(true)
     expect(control(el, 'remind-none').checked).toBe(false)
-    expect(control(el, 'remind-at-input').value).toBe(localInput(concurrentReminder))
+    expectReminder(el, concurrentReminder)
     await save(el)
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
       { expectedVersion: 3, ...fields },
@@ -1167,11 +1197,11 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
     // Touched: the same time entered again.
-    await changeTo(el, 'remind-at-input', localInput('2031-03-15T01:30:00.000Z'))
+    await setReminder(el, localInput('2031-03-15T01:30:00.000Z'))
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"title":"Mine"}'])
     must(el, 'tasks-detail-editor-conflict')
-    expect(control(el, 'remind-at-input').value).toBe(localInput('2031-03-16T01:30:00.000Z'))
+    expectReminder(el, '2031-03-16T01:30:00.000Z')
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"title":"Mine"}', '{"expectedVersion":4,"title":"Mine"}'])
   })
@@ -1185,7 +1215,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     })
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
-    await changeTo(el, 'remind-at-input', localInput('2031-03-15T01:30:00.000Z'))
+    await setReminder(el, localInput('2031-03-15T01:30:00.000Z'))
     await save(el)
     must(el, 'tasks-detail-editor-conflict')
     await changeTo(el, 'due-date', '2031-03-20')
@@ -1325,7 +1355,7 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     expect(control(el, 'remind-none').checked).toBe(latest === null)
     expect(control(el, 'remind-at').checked).toBe(latest !== null)
     if (latest === null) expect(shown(el, 'tasks-detail-editor-remind-at-input')).toBeNull()
-    else expect(control(el, 'remind-at-input').value).toBe(localInput(latest))
+    else expectReminder(el, latest)
     if (keepAgain) {
       await click(el, 'tasks-detail-editor-keep-reminder')
       expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
@@ -1346,7 +1376,7 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
       : { version: 4, remindAt: '2031-03-16T01:30:49.456Z' })))
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-date', '2031-03-20')
-    await changeTo(el, 'remind-at-input', localInput(manual))
+    await setReminder(el, localInput(manual))
     const fields = { dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: manual }
     if (reload === 'conflict') {
       h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
@@ -1357,7 +1387,7 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
     expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
     expect(control(el, 'remind-at').checked).toBe(true)
-    expect(control(el, 'remind-at-input').value).toBe(localInput(manual))
+    expectReminder(el, manual)
     await save(el)
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
       ...(reload === 'conflict' ? [{ expectedVersion: 3, ...fields }] : []),
@@ -1427,7 +1457,7 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     await click(el, 'tasks-detail-complete-button')
     expect(detailReads()).toBe(2)
     expect(control(el, 'remind-at').checked).toBe(true)
-    expect(control(el, 'remind-at-input').value).toBe(localInput(added))
+    expectReminder(el, added)
     expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
   })
 
@@ -1930,6 +1960,106 @@ describe('FE-4 lists section', () => {
     const el = await mountAt('/tasks/t1')
     expect(text(el, 'tasks-detail-lists-no-candidates')).toBe('没有可加入的清单')
     expect(shown(el, 'tasks-detail-lists-add-form')).toBeNull()
+  })
+
+  it('protects an incomplete draft through a same-task list refresh', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'due-date', '2031-03-16')
+    await typeInto(el, 'due-date', '2031-02-29')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await pick(el, 'tl_b')
+    await click(el, 'tasks-detail-lists-add-submit')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'due-date').value).toBe('2031-02-29')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await save(el)
+    expect(requests('PATCH', '/api/tasks/t1')).toHaveLength(0)
+  })
+
+  it('uses the task calendar for quick dates, including after a zone change', async () => {
+    vi.setSystemTime(new Date('2026-12-20T03:00:00Z'))
+    try {
+      const el = await mountAt('/tasks/t1')
+      for (const [zone, day] of [['America/Los_Angeles', '2026-12-19'], ['Asia/Shanghai', '2026-12-20']] as const) {
+        await typeInto(el, 'time-zone', zone)
+        control(el, 'due-date').click()
+        await flush()
+        const today = el.querySelector<HTMLButtonElement>('[data-ms-date-quick=today]')!
+        today.click()
+        await flush()
+        expect(control(el, 'due-date').value).toBe(day)
+        expect(control(el, 'due-time').value).toBe('10:00')
+      }
+      expect(patchBodies()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves the next Monday at confirmation across midnight in the task zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-20T15:59:00Z'))
+      const el = await mountAt('/tasks/t1')
+      await typeInto(el, 'time-zone', 'Asia/Shanghai')
+      control(el, 'due-date').focus()
+      await typeInto(el, 'due-date', '下周一')
+      expect(control(el, 'due-date').value).toBe('下周一')
+      vi.setSystemTime(new Date('2026-12-20T16:01:00Z'))
+      control(el, 'due-date').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flush()
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(control(el, 'due-time').value).toBe('10:00')
+      expect(patchBodies()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the task calendar for start and due date words on blur and Enter, then saves both dates', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T03:00:00Z'))
+      const el = await mountAt('/tasks/t1')
+      control(el, 'start-date').focus()
+      await typeInto(el, 'start-date', '明天')
+      expect(control(el, 'start-date').value).toBe('明天')
+      control(el, 'start-date').blur()
+      await flush()
+      expect(control(el, 'start-date').value).toBe('2026-12-22')
+      expect(control(el, 'start-time').value).toBe('')
+
+      await typeInto(el, 'due-date', 'next MONDAY')
+      expect(control(el, 'due-date').value).toBe('next MONDAY')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      // Vue ignores a bubbling key event stamped at the capture listener's mount time.
+      vi.setSystemTime(Date.now() + 1)
+      control(el, 'due-date').dispatchEvent(enter)
+      await flush()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(control(el, 'due-time').value).toBe('10:00')
+      expect(patchBodies()).toEqual([])
+
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion: 3,
+        dueDate: '2026-12-28',
+        startDate: '2026-12-22',
+        timeZone: 'Asia/Shanghai',
+      }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not rewrite stored seconds on an unrelated title edit', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ dueTime: '10:30:15' })))
+    const el = await mountAt('/tasks/t1')
+    expect(control(el, 'due-time').value).toBe('10:30')
+    await typeInto(el, 'title', 'Title only')
+    await save(el)
+    expect(patchBodies()).toEqual(['{"expectedVersion":3,"title":"Title only"}'])
   })
 
   it('adding sends the task id to the chosen list, reloads the task, and does not notify the badge', async () => {
@@ -3682,5 +3812,399 @@ describe('the parent picked by title — account switches', () => {
     await click(el, 'tasks-detail-pick-parent')
     await searchParents(el, 'plan')
     expect(parentRows(el)).toEqual(['p8'])
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// D2 — shared date and time inputs on the detail editor
+// ---------------------------------------------------------------------------------------------
+
+describe('D2 detail editor — shared date and time inputs', () => {
+  function editorTask(over: Partial<TaskDetail> = {}): TaskDetail {
+    return {
+      id: 't1',
+      title: 'Plan',
+      status: 'open',
+      completionMode: 'all',
+      createdBy: 'u1',
+      dueAt: '2031-03-15T02:00:00.000Z',
+      dueDate: '2031-03-15',
+      dueTime: '10:00:00',
+      timeZone: 'Asia/Shanghai',
+      assignees: [],
+      canComplete: true,
+      canReopen: false,
+      parentId: null,
+      depth: 0,
+      children: [],
+      description: '',
+      startDate: null,
+      startTime: null,
+      remindAt: '2031-03-15T01:30:47.123Z',
+      version: 3,
+      ...over,
+    } as TaskDetail
+  }
+
+  async function mountEditor(over: Partial<TaskDetail> = {}) {
+    const task = editorTask(over)
+    const draft = ref(initDraft(task))
+    const updates: TaskDraft[] = []
+    const submitted: unknown[] = []
+    const Host = () => h(TaskDetailEditor, {
+      task,
+      draft: draft.value,
+      phase: 'idle',
+      conflictVersion: null,
+      fieldErrors: {},
+      serverUpdated: false,
+      pending: false,
+      reminderReloaded: false,
+      'onUpdate:draft': (next: TaskDraft) => {
+        updates.push(next)
+        draft.value = next
+      },
+      onSubmit: (patch: unknown) => {
+        submitted.push(patch)
+      },
+      onDiscard: () => {
+        draft.value = initDraft(task)
+      },
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const localApp = createApp(Host)
+    localApp.mount(host)
+    await flush()
+    return {
+      host,
+      updates,
+      submitted,
+      async close() {
+        localApp.unmount()
+        host.remove()
+      },
+    }
+  }
+
+  it('clearing a date emits one draft in which that date and its time are both null', async () => {
+    const mounted = await mountEditor()
+    try {
+      await changeTo(mounted.host, 'due-date', '')
+      expect(mounted.updates).toHaveLength(1)
+      expect(mounted.updates[0]).toMatchObject({ dueDate: null, dueTime: null })
+      expect(control(mounted.host, 'due-date').value).toBe('')
+      expect(control(mounted.host, 'due-time').value).toBe('')
+    } finally {
+      await mounted.close()
+    }
+  })
+
+  it('a later same-turn reminder clear does not put the previous due date back', async () => {
+    const mounted = await mountEditor()
+    try {
+      await changeTo(mounted.host, 'remind-at-input', '')
+      expect(mounted.updates.length).toBeGreaterThan(0)
+      expect(mounted.updates.every((row) => row.dueDate === '2031-03-15' && row.dueTime === '10:00')).toBe(true)
+      expect(mounted.updates[mounted.updates.length - 1]?.remindAt).toBe('')
+      expect(control(mounted.host, 'remind-at-time').value).toBe('')
+    } finally {
+      await mounted.close()
+    }
+  })
+
+  it('the first date and its zone are the same draft update', async () => {
+    const mounted = await mountEditor({
+      dueAt: null,
+      dueDate: null,
+      dueTime: null,
+      timeZone: null,
+      remindAt: null,
+    })
+    try {
+      await changeTo(mounted.host, 'start-date', '2031-03-10')
+      expect(mounted.updates).toHaveLength(1)
+      expect(mounted.updates[0]).toMatchObject({
+        startDate: '2031-03-10',
+        startTime: null,
+        timeZone: BROWSER_ZONE,
+      })
+    } finally {
+      await mounted.close()
+    }
+  })
+
+  it('an invalid date emits nothing and a form submit does not send the previous value', async () => {
+    const mounted = await mountEditor()
+    try {
+      await changeTo(mounted.host, 'due-date', '2027-02-29')
+      expect(mounted.updates).toEqual([])
+      expect(control(mounted.host, 'due-date').value).toBe('2027-02-29')
+      expect(disabled(mounted.host, 'tasks-detail-editor-submit')).toBe(true)
+      must(mounted.host, 'tasks-detail-editor-form').dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+      expect(mounted.submitted).toEqual([])
+      expect(control(mounted.host, 'due-date').value).toBe('2027-02-29')
+    } finally {
+      await mounted.close()
+    }
+  })
+
+  it('opens quick dates, leaves Tab alone, and Escape restores the last accepted date', async () => {
+    const el = await mountAt('/tasks/t1')
+    const date = control(el, 'due-date')
+    date.click()
+    await flush()
+    expect(el.querySelector('[data-ms-date-quick="today"]')?.textContent).toBe('今天')
+    expect(el.querySelector('[data-ms-date-quick="tomorrow"]')?.textContent).toBe('明天')
+    expect(el.querySelector('[data-ms-date-quick="next-monday"]')?.textContent).toBe('下周一')
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    date.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(false)
+    date.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: control(el, 'title') }))
+    await flush()
+    expect(el.querySelector('[data-ms-date-popup]')).toBeNull()
+    expect(date.value).toBe('2031-03-15')
+
+    await changeTo(el, 'due-date', '2027-02-29')
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    control(el, 'due-date').dispatchEvent(escape)
+    await flush()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(control(el, 'due-date').value).toBe('2031-03-15')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+  })
+
+  it('a compact date keeps the existing time, and a real leap day is accepted', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '20310316')
+    expect(control(el, 'due-date').value).toBe('2031-03-16')
+    expect(control(el, 'due-time').value).toBe('10:00')
+    await changeTo(el, 'due-date', '20280229')
+    expect(control(el, 'due-date').value).toBe('2028-02-29')
+    expect(control(el, 'due-time').value).toBe('10:00')
+    await save(el)
+    expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2028-02-29","timeZone":"Asia/Shanghai"}'])
+  })
+
+  it('the calendar clear removes the due date and its time together', async () => {
+    const el = await mountAt('/tasks/t1')
+    control(el, 'due-date').click()
+    await flush()
+    ;(el.querySelector('[data-ms-date-clear]') as HTMLButtonElement).click()
+    await flush()
+    expect(control(el, 'due-date').value).toBe('')
+    expect(control(el, 'due-time').value).toBe('')
+    await save(el)
+    expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":null,"dueTime":null}'])
+  })
+
+  it('clearing a start date clears its time in the same request', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({
+      startDate: '2031-03-10',
+      startTime: '09:30:00',
+    })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'start-date', '')
+    expect(control(el, 'start-time').value).toBe('')
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+      expectedVersion: 3,
+      startDate: null,
+      startTime: null,
+      timeZone: 'Asia/Shanghai',
+    }])
+  })
+
+  it('a non-zero seconds time stays uncommitted and cannot save the previous time', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'due-time', '10:30:15')
+    await changeTo(el, 'due-time', '10:30:15')
+    expect(control(el, 'due-time').value).toBe('10:30:15')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    must(el, 'tasks-detail-editor-form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(patchBodies()).toEqual([])
+    expect(control(el, 'due-time').value).toBe('10:30:15')
+  })
+
+  it('an incomplete date blocks the button and the form, including when the title already differs', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await changeTo(el, 'due-date', '2026-12')
+    expect(control(el, 'due-date').value).toBe('2026-12')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    must(el, 'tasks-detail-editor-form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(patchBodies()).toEqual([])
+    expect(control(el, 'due-date').value).toBe('2026-12')
+    expect(control(el, 'title').value).toBe('Mine')
+  })
+
+  it('discard and a record switch drop an invalid date draft', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2027-02-29')
+    await click(el, 'tasks-detail-editor-discard')
+    expect(control(el, 'due-date').value).toBe('2031-03-15')
+    expect(shown(el, 'tasks-detail-editor-discard')).toBeNull()
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+
+    await changeTo(el, 'due-date', '20270229')
+    await go('/tasks/t2')
+    expect(control(el, 'due-date').value).toBe('2031-03-15')
+    expect(control(el, 'title').value).toBe('Title-t2')
+  })
+
+  it('a pending action disables the date field without dropping the invalid draft; the same-task reload preserves it', async () => {
+    const pending = deferred<Response>()
+    h_.completeReply.mockImplementationOnce(() => pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2027-02-29')
+    await click(el, 'tasks-detail-complete-button')
+    expect(control(el, 'due-date').disabled).toBe(true)
+    expect(control(el, 'due-date').value).toBe('2027-02-29')
+    pending.resolve(jsonResponse(200, { done: true }))
+    await flush()
+    expect(control(el, 'due-date').value).toBe('2027-02-29')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    expect(control(el, 'due-date').disabled).toBe(false)
+  })
+
+  it('changing only the reminder date keeps the saved seconds, and an untouched reminder is not rewritten', async () => {
+    const original = '2031-03-15T01:30:47.123Z'
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt: original })))
+    const el = await mountAt('/tasks/t1')
+    expectReminder(el, original)
+    await typeInto(el, 'title', 'Mine')
+    await save(el)
+    expect(patchBodies()).toEqual(['{"expectedVersion":3,"title":"Mine"}'])
+
+    const previous = new Date(original)
+    await changeTo(el, 'remind-at-input', '2032-01-02')
+    await save(el)
+    const sent = new Date(JSON.parse(patchBodies()[1] ?? '').remindAt as string)
+    expect(sent.getFullYear()).toBe(2032)
+    expect(sent.getMonth()).toBe(0)
+    expect(sent.getDate()).toBe(2)
+    expect(sent.getHours()).toBe(previous.getHours())
+    expect(sent.getMinutes()).toBe(previous.getMinutes())
+    expect(sent.getSeconds()).toBe(previous.getSeconds())
+    expect(sent.getMilliseconds()).toBe(previous.getMilliseconds())
+  })
+
+  it('uses the local calendar for a reminder date word and keeps the saved seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      const original = '2031-03-15T01:30:47.123Z'
+      h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt: original })))
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, original)
+      await changeTo(el, 'remind-at-input', ' ToDay ')
+      expect(control(el, 'remind-at-input').value).toBe('2026-12-21')
+      expect(control(el, 'remind-at-time').value).toBe(localParts(original).time)
+      await save(el)
+
+      expect(patchBodies()).toHaveLength(1)
+      const patch = JSON.parse(patchBodies()[0]) as { expectedVersion: number; remindAt: string }
+      expect(Object.keys(patch).sort()).toEqual(['expectedVersion', 'remindAt'])
+      const sent = new Date(patch.remindAt)
+      const previous = new Date(original)
+      expect(localParts(sent.toISOString())).toEqual({ date: '2026-12-21', time: localParts(original).time })
+      expect(sent.getSeconds()).toBe(previous.getSeconds())
+      expect(sent.getMilliseconds()).toBe(previous.getMilliseconds())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clearing the reminder date clears its time and does not submit the previous instant', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'remind-at-input', '')
+    expect(control(el, 'remind-at-input').value).toBe('')
+    expect(control(el, 'remind-at-time').value).toBe('')
+    await save(el)
+    expect(patchBodies()).toEqual([])
+    expect(text(el, 'tasks-detail-editor-remind-at-error')).toBe('提醒时刻格式不正确')
+    expect(document.activeElement).toBe(control(el, 'remind-at-input'))
+  })
+
+  it('clearing a valid date drops an invalid time the remount does not report', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-time', '25:00')
+    expect(control(el, 'due-time').value).toBe('25:00')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await changeTo(el, 'due-date', '')
+    expect(control(el, 'due-date').value).toBe('')
+    expect(control(el, 'due-time').value).toBe('')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":null,"dueTime":null}'])
+  })
+
+  it('keeping the saved reminder clears a date without a time and remounts only that reminder', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-16')
+    await changeTo(el, 'start-date', '2027-02-29')
+    await changeTo(el, 'remind-at-time', '')
+    expect(control(el, 'remind-at-time').value).toBe('')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expectReminder(el, '2031-03-15T01:30:00.000Z')
+    expect(control(el, 'due-date').value).toBe('2031-03-16')
+    expect(control(el, 'start-date').value).toBe('2027-02-29')
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    control(el, 'start-date').dispatchEvent(escape)
+    await flush()
+    expect(control(el, 'start-date').value).toBe('')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(JSON.parse(patchBodies()[0] ?? '')).toEqual({
+      expectedVersion: 3,
+      dueDate: '2031-03-16',
+      timeZone: 'Asia/Shanghai',
+      remindAt: '2031-03-15T01:30:00.000Z',
+    })
+  })
+
+  it('does not silently shift a reminder if the local clock skips the requested minute', async () => {
+    // The full-stack test pins all three browsers to Los Angeles. Exercise the local runner's
+    // actual zone here, including a valid 02:30 when this zone does not observe the transition.
+    const local = new Date(2027, 2, 14, 2, 30)
+    const skipped = local.getHours() !== 2 || local.getMinutes() !== 30
+    const el = await mountAt('/tasks/t1')
+    await setReminder(el, '2027-03-14T02:30')
+    expect(control(el, 'remind-at-input').value).toBe('2027-03-14')
+    expect(control(el, 'remind-at-time').value).toBe('02:30')
+    expect(control(el, 'remind-at-time').getAttribute('aria-invalid') === 'true').toBe(skipped)
+    await typeInto(el, 'title', 'Mine')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(skipped)
+    must(el, 'tasks-detail-editor-form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    if (skipped) {
+      expect(patchBodies()).toEqual([])
+      expect(control(el, 'title').value).toBe('Mine')
+      expect(control(el, 'remind-at-time').value).toBe('02:30')
+    } else {
+      expect(patchBodies().map(body => JSON.parse(body))).toEqual([
+        { expectedVersion: 3, title: 'Mine', remindAt: local.toISOString() },
+      ])
+    }
+  })
+
+  it('changing the reminder date away and back keeps the original later instant', async () => {
+    const repeated = { iso: '2026-11-01T09:30:45.123Z', otherDate: '2026-11-03' }
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt: repeated.iso })))
+    const el = await mountAt('/tasks/t1')
+    const parts = localParts(repeated.iso)
+    expectReminder(el, repeated.iso)
+    await changeTo(el, 'remind-at-input', repeated.otherDate)
+    expect(control(el, 'remind-at-time').value).toBe(parts.time)
+    await changeTo(el, 'remind-at-input', parts.date)
+    expect(control(el, 'remind-at-time').value).toBe(parts.time)
+    await typeInto(el, 'title', 'Mine')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(JSON.parse(patchBodies()[0] ?? '')).toEqual({ expectedVersion: 3, title: 'Mine' })
   })
 })
