@@ -145,11 +145,11 @@ describe('IntegrationConnectorWizard', () => {
     expect(createBodies).toHaveLength(1)
     expect(draftBodies[0]).toEqual(createBodies[0])
     expect(createBodies[0]).toMatchObject({
-      id: 'plant-orders',
       name: 'Plant Orders',
       type: 'postgres',
       options: { readOnly: true },
     })
+    expect(String((createBodies[0] as { id?: string }).id)).toMatch(/^plant-orders-[a-z0-9]{6}$/)
 
     const objectSelect = document.querySelector('[data-testid="connector-wizard-object"]') as HTMLSelectElement
     expect(objectSelect).not.toBeNull()
@@ -167,7 +167,7 @@ describe('IntegrationConnectorWizard', () => {
     }>
     expect(upserts).toHaveLength(1)
     expect(upserts[0].kind).toBe('data-source:sql-readonly')
-    expect(upserts[0].connectionId).toBe('plant-orders')
+    expect(upserts[0].connectionId).toBe((createBodies[0] as { id: string }).id)
     expect(upserts[0].config).toEqual({ object: 'orders' })
     expect(upserts[0].role).toBe('source')
     expect(saved).toHaveBeenCalledTimes(1)
@@ -299,5 +299,36 @@ describe('IntegrationConnectorWizard', () => {
     expect(upserts[0].config.autoSubmit).toBe(false)
     expect(upserts[0].config.autoAudit).toBe(false)
     expect(saved).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a values-free error when SQL create fails', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/data-sources/test' && method === 'POST') {
+        return jsonResponse({ ok: true, data: { success: true } })
+      }
+      if (url === '/api/data-sources' && method === 'POST') {
+        return new Response(JSON.stringify({
+          ok: false,
+          error: { code: 'CONFLICT', message: 'Data source with id demo-materials already exists' },
+        }), { status: 409, headers: { 'Content-Type': 'application/json' } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    setInput('connector-wizard-sql-name', 'Demo Materials')
+    setInput('connector-wizard-sql-host', '127.0.0.1')
+    setInput('connector-wizard-sql-database', 'connector_demo')
+    setInput('connector-wizard-sql-username', 'reader')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const error = document.querySelector('[data-testid="connector-wizard-error"]')
+    expect(error?.textContent).toContain('SQL 连接测试或创建失败')
+    expect(error?.textContent).not.toContain('demo-materials')
+    expect(error?.textContent).not.toContain('already exists')
+    expect(document.querySelector('[data-testid="connector-wizard-object"]')).toBeNull()
   })
 })

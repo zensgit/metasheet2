@@ -1930,6 +1930,11 @@ exec npx vitest run \
   IntegrationPipelineRunSection \
   IntegrationRunDetail \
   IntegrationStockPrepPanel \
+  IntegrationConnectorCatalogView \
+  IntegrationConnectorWizard \
+  connectorWizard.test.ts \
+  dataSourcesRouteRedirect \
+  integrationWorkbenchSectionLanding \
   IntegrationWorkbenchView \
   lineDerivation \
   localePreference.spec.ts \

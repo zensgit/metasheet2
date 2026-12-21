@@ -15,7 +15,7 @@ vi.mock('../src/components/integration/IntegrationConnectorWizard.vue', () => ({
     name: 'IntegrationConnectorWizard',
     props: ['open', 'initialKind'],
     emits: ['close', 'saved'],
-    template: '<div v-if="open" data-testid="connector-wizard-stub" :data-kind="initialKind ?? \'\'" />',
+    template: '<div v-if="open" data-testid="connector-wizard-stub" :data-kind="initialKind ?? \'\'"><button data-testid="connector-wizard-stub-close" @click="$emit(\'close\')">close</button></div>',
   }),
 }))
 
@@ -237,6 +237,10 @@ describe('IntegrationConnectorCatalogView', () => {
     const stub = root.querySelector('[data-testid="connector-wizard-stub"]')
     expect(stub).toBeTruthy()
     expect(stub?.getAttribute('data-kind')).toBe('sql')
+    ;(root.querySelector('[data-testid="connector-wizard-stub-close"]') as HTMLElement).click()
+    await flushUi(4)
+    expect(router?.currentRoute.value.query.connect).toBeUndefined()
+    expect(root.querySelector('[data-testid="connector-wizard-stub"]')).toBeNull()
   })
 
   it('opens the kind picker from Add connection', async () => {

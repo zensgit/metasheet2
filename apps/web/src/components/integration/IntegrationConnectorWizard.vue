@@ -48,7 +48,7 @@
 
     <section v-else-if="activeKind === 'sql'" class="connector-wizard__panel">
       <p class="connector-wizard__lead">
-        {{ bi('填写数据库连接信息。系统会自动生成数据源标识，无需手工填写。', 'Enter the database connection. The data source id is generated automatically.') }}
+        {{ bi('填写数据库连接信息。系统会自动生成内部标识，无需手工填写。', 'Enter the database connection. The identifier is generated automatically.') }}
       </p>
       <form class="connector-wizard__form" @submit.prevent="onSqlPrimary">
         <label class="connector-wizard__field">
@@ -102,7 +102,7 @@
             :disabled="busy"
             @click="retrySqlSchema"
           >
-            {{ bi('重试列出对象 / Retry listing objects', 'Retry listing objects / 重试列出对象') }}
+            {{ bi('重试列出对象', 'Retry listing objects') }}
           </button>
         </div>
 
@@ -125,8 +125,8 @@
       </p>
       <p class="connector-wizard__note" data-testid="connector-wizard-http-objects-note">
         {{ bi(
-          '对象和路径由实施人员在实施设置中补充 / Objects and paths are added later in implementer settings.',
-          'Objects and paths are added later in implementer settings / 对象和路径由实施人员在实施设置中补充.',
+          '对象和路径由实施人员在实施设置中补充。',
+          'Objects and paths are added later in implementer settings.',
         ) }}
       </p>
       <form class="connector-wizard__form" @submit.prevent="onHttpSubmit">
@@ -179,11 +179,11 @@
 
     <section v-else-if="activeKind === 'k3'" class="connector-wizard__panel">
       <p class="connector-wizard__lead">
-        {{ bi('填写 K3 WISE 连接信息。写入路径请到完整预设页配置。', 'Enter K3 WISE connection details. Write paths stay on the full preset page.') }}
+        {{ bi('填写 K3 WISE 连接信息。高级路径请到完整预设页配置。', 'Enter K3 WISE connection details. Advanced paths stay on the full preset page.') }}
       </p>
       <p>
         <a class="connector-wizard__link" :href="K3_FULL_PRESET_HREF" data-testid="connector-wizard-k3-preset-link">
-          {{ bi('打开完整 K3 预设 / Open full K3 preset', 'Open full K3 preset / 打开完整 K3 预设') }}
+          {{ bi('打开完整 K3 预设', 'Open full K3 preset') }}
         </a>
       </p>
       <form class="connector-wizard__form" @submit.prevent="onK3Submit">
@@ -414,9 +414,9 @@ watch(
   { immediate: true },
 )
 
-function fail(zh: string, en: string, error?: unknown): void {
-  const detail = error instanceof Error && error.message.trim() ? ` ${error.message.trim()}` : ''
-  errorMessage.value = `${bi(zh, en)}${detail}`
+function fail(zh: string, en: string): void {
+  // Keep the surface values-free: adapter/API error text can contain hosts or credential hints.
+  errorMessage.value = bi(zh, en)
 }
 
 async function retrySqlSchema(): Promise<void> {
@@ -426,12 +426,11 @@ async function retrySqlSchema(): Promise<void> {
   try {
     sqlObjects.value = await loadSqlConnectorObjects(sqlDataSourceId.value)
     schemaFailed.value = false
-  } catch (error) {
+  } catch {
     schemaFailed.value = true
     fail(
-      '数据源已创建，但列出表和视图失败，可重试。 / Data source was created, but listing tables and views failed. You can retry.',
-      'Data source was created, but listing tables and views failed. You can retry. / 数据源已创建，但列出表和视图失败，可重试。',
-      error,
+      '数据源已创建，但列出表和视图失败，可重试。',
+      'Data source was created, but listing tables and views failed. You can retry.',
     )
   } finally {
     busy.value = false
@@ -451,8 +450,8 @@ async function onSqlPrimary(): Promise<void> {
       sqlDataSourceId.value = created.dataSourceId
       sqlForm.password = ''
       await retrySqlSchema()
-    } catch (error) {
-      fail('SQL 连接测试或创建失败。', 'SQL connection test or create failed.', error)
+    } catch {
+      fail('SQL 连接测试或创建失败。', 'SQL connection test or create failed.')
     } finally {
       busy.value = false
     }
@@ -472,8 +471,8 @@ async function onSqlPrimary(): Promise<void> {
     })
     connected.value = true
     emit('saved')
-  } catch (error) {
-    fail('保存 SQL 只读连接失败。', 'Saving the SQL read-only connection failed.', error)
+  } catch {
+    fail('保存 SQL 只读连接失败。', 'Saving the SQL read-only connection failed.')
   } finally {
     busy.value = false
   }
@@ -493,8 +492,8 @@ async function onHttpSubmit(): Promise<void> {
     httpForm.password = ''
     connected.value = true
     emit('saved')
-  } catch (error) {
-    fail('HTTP 连接保存或测试失败。', 'HTTP connection save or test failed.', error)
+  } catch {
+    fail('HTTP 连接保存或测试失败。', 'HTTP connection save or test failed.')
   } finally {
     busy.value = false
   }
@@ -509,8 +508,8 @@ async function onK3Submit(): Promise<void> {
     k3Form.password = ''
     connected.value = true
     emit('saved')
-  } catch (error) {
-    fail('K3 WISE 连接保存或测试失败。', 'K3 WISE connection save or test failed.', error)
+  } catch {
+    fail('K3 WISE 连接保存或测试失败。', 'K3 WISE connection save or test failed.')
   } finally {
     busy.value = false
   }
@@ -544,7 +543,7 @@ async function onK3Submit(): Promise<void> {
 .connector-wizard__note {
   margin: 0;
   color: var(--ms-text-2);
-  font-size: 13px;
+  font-size: var(--ms-font-size-section-title);
 }
 .connector-wizard__kinds,
 .connector-wizard__panel,
@@ -556,7 +555,7 @@ async function onK3Submit(): Promise<void> {
 }
 .connector-wizard__kind-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(var(--ms-space-6), 1fr));
   gap: var(--ms-space-2);
 }
 .connector-wizard__kind,
@@ -567,7 +566,7 @@ async function onK3Submit(): Promise<void> {
   background: var(--ms-bg-card);
   color: var(--ms-text-1);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--ms-font-size-section-title);
 }
 .connector-wizard__button:disabled {
   cursor: not-allowed;
@@ -587,7 +586,7 @@ async function onK3Submit(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-1);
-  font-size: 13px;
+  font-size: var(--ms-font-size-section-title);
   color: var(--ms-text-2);
 }
 .connector-wizard__field input,
@@ -605,12 +604,12 @@ async function onK3Submit(): Promise<void> {
 .connector-wizard__error {
   margin: 0;
   color: var(--ms-color-danger);
-  font-size: 13px;
+  font-size: var(--ms-font-size-section-title);
 }
 .connector-wizard__success {
   margin: 0;
   color: var(--ms-color-success);
-  font-size: 13px;
+  font-size: var(--ms-font-size-section-title);
 }
 .connector-wizard__link {
   color: var(--ms-color-primary);

@@ -66,6 +66,9 @@ function firstQueryValue(value: unknown): string | null {
   return null
 }
 
+export const WORKBENCH_CATALOG_PATH = '/integrations/workbench'
+export const WORKBENCH_ADVANCED_PATH = '/integrations/workbench/advanced'
+
 /**
  * Resolve which rail group a deep link lands on, or `null` when the link names none.
  *
@@ -89,4 +92,24 @@ export function resolveWorkbenchLandingGroupId(
   if (section && WORKBENCH_RAIL_GROUP_IDS.includes(section)) return section
 
   return null
+}
+
+/**
+ * Old bookmarks and printed runbooks still name `/integrations/workbench#int-sec-*`
+ * or `?section=<rail-group>`. Those anchors now live on the implementer page.
+ * A catalog visit that carries one of those landings is rewritten once; ordinary
+ * catalog URLs, including `?connect=`, stay on the catalog.
+ */
+export function resolveLegacyWorkbenchBookmarkRedirect(
+  route: (WorkbenchLandingRouteLike & { path?: string | null }) | null | undefined,
+): { path: string; hash?: string; query?: Record<string, unknown> } | null {
+  if (!route || route.path !== WORKBENCH_CATALOG_PATH) return null
+  if (!resolveWorkbenchLandingGroupId(route)) return null
+  const hash = typeof route.hash === 'string' && route.hash.trim() ? route.hash : undefined
+  const query = route.query && typeof route.query === 'object' ? { ...route.query } : undefined
+  return {
+    path: WORKBENCH_ADVANCED_PATH,
+    ...(hash ? { hash } : {}),
+    ...(query ? { query } : {}),
+  }
 }

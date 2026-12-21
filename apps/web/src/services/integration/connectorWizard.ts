@@ -108,13 +108,15 @@ export function isConnectorDataSourceId(value: string): boolean {
 
 /**
  * Build a conservative data-source id from the operator-facing name.
- * ASCII slugs keep letters, digits and hyphens. Non-ASCII or empty names fall back to `ds-` + a short suffix.
+ * ASCII slugs keep letters, digits and hyphens. A short suffix is always appended so
+ * repeating the same display name after an unfinished connect does not collide.
+ * Non-ASCII or empty names use the `ds` base.
  */
 export function buildConnectorDataSourceId(name: string): string {
   const slug = slugFromName(name)
-  if (slug && isConnectorDataSourceId(slug)) return slug
-  const fallback = `ds-${shortSuffix()}`
-  return isConnectorDataSourceId(fallback) ? fallback : `ds-${Date.now().toString(36).slice(-6)}`
+  const base = slug && isConnectorDataSourceId(slug) ? slug : 'ds'
+  const id = `${base}-${shortSuffix()}`
+  return isConnectorDataSourceId(id) ? id : `ds-${Date.now().toString(36).slice(-6)}`
 }
 
 function parsePort(value: string): number | '' | undefined {

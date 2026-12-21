@@ -63,7 +63,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import PageShell from '../components/layout/PageShell.vue'
 import PageHeader from '../components/layout/PageHeader.vue'
 import IntegrationConnectorCard from '../components/integration/IntegrationConnectorCard.vue'
@@ -87,6 +87,7 @@ const CONNECT_KINDS: readonly ConnectorWizardKind[] = ['sql', 'http', 'k3', 'plm
 
 const { locale } = useLocale()
 const route = useRoute()
+const router = useRouter()
 
 function bi(zh: string, en: string): string {
   return locale.value === 'zh-CN' ? zh : en
@@ -128,6 +129,10 @@ function openWizard(kind: ConnectorWizardKind | null): void {
 
 function closeWizard(): void {
   wizardOpen.value = false
+  if (route.query.connect == null) return
+  const query = { ...route.query }
+  delete query.connect
+  void router.replace({ path: route.path, query })
 }
 
 function applyConnectQuery(): void {

@@ -11,9 +11,11 @@ import {
 } from '../src/services/integration/connectorWizard'
 
 describe('buildConnectorDataSourceId', () => {
-  it('slugs an ASCII name into letters, digits, and hyphens', () => {
-    expect(buildConnectorDataSourceId('ERP Main DB')).toBe('erp-main-db')
-    expect(isConnectorDataSourceId('erp-main-db')).toBe(true)
+  it('slugs an ASCII name and appends a short suffix', () => {
+    const id = buildConnectorDataSourceId('ERP Main DB')
+    expect(id).toMatch(/^erp-main-db-[a-z0-9]{6}$/)
+    expect(isConnectorDataSourceId(id)).toBe(true)
+    expect(buildConnectorDataSourceId('ERP Main DB')).not.toBe(id)
   })
 
   it('falls back to ds- plus a short suffix when the name has no ASCII slug', () => {
@@ -23,7 +25,7 @@ describe('buildConnectorDataSourceId', () => {
   })
 
   it('never emits a leading or trailing hyphen', () => {
-    expect(buildConnectorDataSourceId('---Orders---')).toBe('orders')
+    expect(buildConnectorDataSourceId('---Orders---')).toMatch(/^orders-[a-z0-9]{6}$/)
     expect(CONNECTOR_DATA_SOURCE_ID_PATTERN.test(buildConnectorDataSourceId('  '))).toBe(true)
   })
 })
