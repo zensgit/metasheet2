@@ -13,9 +13,13 @@ import type { Pool } from 'pg'
 import type { LocalCustodyReceipt } from '../src/multitable/recovery-local-custody-store'
 import type { RecoveryArchiveRestoreJobQuery } from '../src/multitable/recovery-archive-restore-jobs'
 import type { ManualRollbackInput, ManualRollbackResult } from './verify-recovery-local-rollback.mts'
-import type { ManualTargetResult, ManualTargetScenario } from './verify-recovery-local-scenarios'
+import type { ManualTakeoverWitness, ManualTargetResult, ManualTargetScenario } from './verify-recovery-local-scenarios'
 
 const require = createRequire(import.meta.url)
+const { assertManualTargetCompletion } =
+  require('./verify-recovery-local-scenarios.ts') as typeof import('./verify-recovery-local-scenarios')
+const { assertManualDerivedEffects } =
+  require('./verify-recovery-local-derived-effects.ts') as typeof import('./verify-recovery-local-derived-effects')
 const { ROLLBACK_MIN_TABLE_COUNT, ROLLBACK_OFF_RESPONSES } =
   require('./verify-recovery-local-rollback-contract.ts') as typeof import('./verify-recovery-local-rollback-contract')
 const backend = fileURLToPath(new URL('../', import.meta.url))
@@ -168,7 +172,7 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
       attachmentId: input.attachmentId,
     }, origin, { 'content-type': 'application/json', authorization: `Bearer ${loginBody.data.token}` })
     let firstChunks: Awaited<ReturnType<typeof readChunks>>
-    let expectedBlockFence: string
+    let takeover: ManualTakeoverWitness
     if (input.scenario === 'stale-worker') {
       await stopLauncher(service, true)
       service = undefined
@@ -191,7 +195,7 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
         const witness = await runGenuineStaleWorkerScenario({ database, composition: local.composition,
           jobId, generationId: input.generationId, signal: parentCancellation.signal })
         firstChunks = witness.firstChunks
-        expectedBlockFence = witness.blockFence
+        takeover = witness
       } finally { local.releaseCustody() }
     } else {
       const first = await waitForJob(query, jobId, row => row.completed_count === '5000')
@@ -241,11 +245,12 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
           AND lease_until=$5::timestamptz AND lease_until>clock_timestamp() RETURNING id`,
         [jobId, stopped.worker_owner_id, stopped.worker_fence, stopped.block_fence, stopped.lease_until])
       assert.equal(stale.rowCount, 0, 'RECOVERY_LOCAL_BACKUP_MANUAL_STALE_TUPLE_CAS_WRITES')
-      expectedBlockFence = stopped.block_fence
+      takeover = { blockFence: stopped.block_fence, workerFence: takenOver.worker_fence }
     }
     const done = await waitForJob(query, jobId, row => row.state === 'done')
     assert.equal(done.completed_count, '5001')
-    assert.equal(done.block_fence, expectedBlockFence)
+    assert.equal(done.total_count, '5001')
+    assertManualTargetCompletion(input.scenario, takeover, done)
     assert.equal(done.archive_generation_id, input.generationId)
     const chunks = await readChunks(query, jobId)
     assert.deepEqual(chunks.map(row => [row.chunk_index, row.state, row.committed_count]),
@@ -275,6 +280,7 @@ async function run(input: ManualTargetInput, confirmCleanup: () => void): Promis
     await writePipeSecret(service, input.local.recoverySecret)
     await checkListener('listening')
     await waitForDerivedEffects(query, jobId)
+    await assertManualDerivedEffects(query, jobId, input, chunks)
     assert.deepEqual(await readJob(query, jobId), done, 'RECOVERY_LOCAL_BACKUP_MANUAL_DRAIN_JOB_CHANGED')
     assert.deepEqual(await readChunks(query, jobId), chunks, 'RECOVERY_LOCAL_BACKUP_MANUAL_DRAIN_CHUNKS_CHANGED')
     assert.deepEqual((await query(`SELECT ordinal, child_operation_id::text AS child_operation_id
