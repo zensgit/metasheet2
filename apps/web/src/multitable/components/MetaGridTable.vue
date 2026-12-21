@@ -2012,7 +2012,8 @@ async function copyGridText(matrix: unknown[][]) {
   const overlapping = gridClipboard.pending
   gridClipboard.pending = true
   contextClipboardStatus.value = null
-  const attempt = gridClipboard.uncertain || cellPasteIntent.value || range.hasPendingPaste() ? { copied: false } : null
+  const needsTarget = recopy || gridClipboard.uncertain || cellPasteIntent.value || range.hasPendingPaste()
+  const attempt = needsTarget ? { copied: false } : null
   recopy = attempt
   let copied = false
   try {
@@ -2054,7 +2055,7 @@ async function readMenuClipboard() {
 }
 
 function selectRecopyTarget(ri: number, ci: number) {
-  if (!recopy) return
+  if (!recopy || !contextAvailable.value) return
   if (range.enabled.value) recopy.target = range.bindSelection(ri, ci)
   else {
     const row = displayRows.value[ri]
@@ -2065,13 +2066,22 @@ function selectRecopyTarget(ri: number, ci: number) {
 }
 
 const clipboardContext = computed(() => [props.rangeContextKey, props.currentPage, props.startIndex, props.pageSize,
-  props.searchText, props.contextMenuEnabled, contextAvailable.value])
-watch([clipboardContext, () => props.selectedRecordId, focusRow, focusCol], ([context], [previous]) => {
-  if (context !== previous) recopy = null
-  closeContextMenu()
-  cancelContextClipboard()
-  range.invalidatePaste()
-}, { flush: 'sync' })
+  props.searchText, props.contextMenuEnabled, props.analysisOnly, props.loading])
+watch(
+  [clipboardContext, () => !!editCell.value, () => props.selectedRecordId, focusRow, focusCol],
+  ([context, editing], [previous, wasEditing]) => {
+    if (recopy && (context !== previous || editing !== wasEditing)) {
+      // Keep the copy attempt, including a pending completion. A reload can put another
+      // record under the old focus, so it must not become the anchor of a Shift selection.
+      recopy.target = undefined
+      if (context !== previous) clearCellFocus()
+    }
+    closeContextMenu()
+    cancelContextClipboard()
+    range.invalidatePaste()
+  },
+  { flush: 'sync' },
+)
 
 watch(() => {
   const intent = cellPasteIntent.value
