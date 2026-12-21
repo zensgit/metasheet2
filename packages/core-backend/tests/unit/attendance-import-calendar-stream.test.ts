@@ -226,6 +226,7 @@ describe('one canonical year-first work date per import row', () => {
     ['2026-01-05 08:00:00.123 +0800', '2026-01-05'],
     ['1790094600', '2026-09-22'],
     ['1790094600000', '2026-09-22'],
+    [1790094600000, '2026-09-22'],
     [20260105, '2026-01-05'],
   ])('reads %j as %j (the date as written)', (value, expected) => {
     expect(canonicalImportWorkDate(value)).toBe(expected)
@@ -241,6 +242,12 @@ describe('one canonical year-first work date per import row', () => {
     '0026-01-05',
     '2026-01-05+08',
     '2026-01-05 Monday',
+    // Only 10 (seconds) or 13 (milliseconds) digits are an epoch value; 11 and 12 digits were read as
+    // milliseconds (1970-08-23, 1976-06-02).
+    '20260724083',
+    '202607240830',
+    20260724083,
+    202607240830,
     'not-a-date',
     '',
     '   ',
@@ -274,6 +281,19 @@ describe('one canonical year-first work date per import row', () => {
       '2026-01-05',
       '2026-01-05',
     ])
+  })
+
+  it('leaves an 11- or 12-digit row date for the importer to refuse; it is no instant and no epoch date', async () => {
+    // Neither is an instant, so no calendar helper runs. Read as epoch milliseconds, the rows were
+    // written on 1976-06-02 and 1970-08-23.
+    const result = await normalizeImportCalendarRows({
+      db: {},
+      orgId: 'org',
+      payload: {},
+      rows: ['202607240830', '20260724083'].map(workDate => ({ workDate })),
+      coalesce: false,
+    }, noCalendarHelpers)
+    expect(result.rows.map((row: { workDate: string }) => row.workDate)).toEqual(['202607240830', '20260724083'])
   })
 })
 

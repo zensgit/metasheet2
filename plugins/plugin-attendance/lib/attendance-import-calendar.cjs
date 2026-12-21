@@ -30,15 +30,16 @@ function canonicalizeImportRowWorkDate(value) {
 
 // The one canonical work date (YYYY-MM-DD) of an import row, or null. Only year-first spellings
 // are read: YYYY-M-D with '-', '/' or '.' separators, optionally followed by a time and then a
-// zone or offset suffix (the date is taken as written), YYYYMMDD, and the 10-13 digit epoch forms
-// normalizeDateOnly reads (UTC date). Month- or day-first dates, two-digit years and invalid
-// calendar dates give null: the row is refused, never guessed.
+// zone or offset suffix (the date is taken as written), YYYYMMDD, and epoch seconds (10 digits)
+// or milliseconds (13 digits), the instants parseImportAbsoluteDate reads (UTC date). Month- or
+// day-first dates, two-digit years, other digit runs (11 or 12 digits are no epoch value) and
+// invalid calendar dates give null: the row is refused, never guessed.
 function canonicalImportWorkDate(value) {
   let text
   if (typeof value === 'string') text = value.trim()
   else if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) text = String(value)
   else return null
-  if (/^\d{10,13}$/.test(text)) {
+  if (/^(?:\d{10}|\d{13})$/.test(text)) {
     const date = new Date(Number(text.length === 10 ? `${text}000` : text))
     return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10)
   }
