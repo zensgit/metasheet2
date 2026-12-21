@@ -34,6 +34,12 @@
         <h3 :id="`tasks-group-heading-${groupIndex}`" class="tasks-group__name" data-testid="tasks-group-name">{{ group.name }}</h3>
         <span class="tasks-group__count" data-testid="tasks-group-count">{{ fmt.groupsItemCount(countOf(group)) }}</span>
         <template v-if="canManage">
+          <TaskGroupOrderControls
+            :group-name="group.name"
+            :up-disabled="!groupOrderEnabled || groupIndex === 0"
+            :down-disabled="!groupOrderEnabled || groupIndex === boardGroups.length - 1"
+            @move="onGroupStep(group, $event)"
+          />
           <form
             v-if="renamingKey === groupKey(group)"
             class="tasks-group__rename"
@@ -50,7 +56,7 @@
               :disabled="pending"
               :aria-invalid="renameError ? 'true' : undefined"
               :aria-describedby="renameError ? `tasks-group-rename-error-${groupIndex}` : undefined"
-              @input="renameError = null"
+              @input="renameError = null; noteInteraction()"
             />
             <button type="submit" data-testid="tasks-group-rename-submit" :disabled="pending || renameDraft.trim().length === 0">
               {{ t.save }}
@@ -222,7 +228,7 @@
         :disabled="pending || atGroupCap"
         :aria-invalid="createError ? 'true' : undefined"
         :aria-describedby="createError ? 'tasks-groups-create-error' : undefined"
-        @input="createError = null"
+        @input="createError = null; noteInteraction()"
       />
       <button type="submit" data-testid="tasks-groups-create-submit" :disabled="pending || atGroupCap || newGroupName.trim().length === 0">
         {{ t.groupsCreate }}
@@ -274,7 +280,7 @@
  * After a keyboard move, focus returns to the same control of the same task, or to the task's group
  * select when that control is disabled or gone.
  *
- * Group writes (create, rename, delete) wait for the server, then for the host's re-read. The
+ * Group writes (create, rename, delete, column order) wait for the server, then for the host's re-read. The
  * default group has no delete; the personal default group cannot be renamed before its row exists.
  * Opening a group's rename focuses the name input, opening its delete confirmation focuses the
  * confirm button (which the prompt describes), and cancelling either focuses the group's button
@@ -285,8 +291,9 @@
  * that lands after the board unmounted touches nothing; a write still in flight at unmount hands
  * the shared flag back.
  */
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import TaskGroupOrderControls from './TaskGroupOrderControls.vue'
 import { TASKS_EN, TASKS_FMT_EN, TASKS_FMT_ZH, TASKS_ZH, codeMessage, type TasksText } from '../../tasks/labels'
 import {
   createTaskListGroup,
@@ -305,6 +312,9 @@ import {
 } from '../../tasks/tasksApi'
 import { checkGroupName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { reorderTaskListGroups, reorderUserGroups } from '../../tasks/tasksGroupOrderApi'
+import { applyGroupOrder, planGroupOrderStep } from '../../tasks/tasksGroupOrder'
+import { useTaskGroupBoardRefresh } from '../../tasks/useTaskGroupBoardRefresh'
 import {
   DEFAULT_GROUP_KEY,
   GROUP_CAP,
@@ -324,6 +334,8 @@ import {
 const props = defineProps<{
   scope: TaskGroupScope
   identityHolds: () => boolean
+  /** Host interactions also supersede an automatic read that started before them. */
+  hostInteractionGeneration?: () => number
   /** The list every list-scope request goes to (the page's route id). */
   listId?: string
   /** The rows, in the server's order. */
@@ -346,7 +358,7 @@ const props = defineProps<{
   /** Shared with the host through `v-model:pending`. */
   pending: boolean
   /** The host's quiet re-read of the groups and the placements — and of the rows with `items`. */
-  reload: (options?: { items?: boolean }) => Promise<void>
+  reload: (options?: { items?: boolean; isCurrent?: () => boolean }) => Promise<void>
   /** `data-testid` of the flat list. */
   flatTestid: string
   /** `data-testid` of every row. */
@@ -386,6 +398,15 @@ const dragTaskId = ref<string | null>(null)
 // Late-result guard: a write compares its token; unmounting advances it.
 let writeToken = 0
 let writing = false
+let interactionGeneration = 0
+
+function noteInteraction(): void {
+  interactionGeneration += 1
+}
+
+watch(() => props.pending, (pending) => {
+  if (pending) noteInteraction()
+})
 
 const baseModel = computed<BoardModel | null>(() =>
   props.groups !== null && props.placements !== null
@@ -430,6 +451,12 @@ const movesAllowed = computed(
 )
 const movesEnabled = computed(() => movesAllowed.value && !props.pending)
 const reorderOffNotice = computed(() => props.canManage && model.value !== null && !props.pending && !movesAllowed.value)
+const groupOrderAllowed = computed(
+  () => movesAllowed.value && boardGroups.value.length > 1 && boardGroups.value.every((group) => group.id !== null),
+)
+const groupOrderEnabled = computed(
+  () => groupOrderAllowed.value && !props.pending && renamingKey.value === null && confirmingDeleteKey.value === null,
+)
 const atGroupCap = computed(() => boardGroups.value.length >= GROUP_CAP)
 
 // [fe-34] the board's failures take its own banner, not the host page's.
@@ -462,6 +489,7 @@ const createErrorMessage = computed<string | null>(() => {
 function beginWrite(): number | null {
   if (props.pending || writing) return null
   if (!props.identityHolds()) return null
+  noteInteraction()
   writing = true
   emit('update:pending', true)
   banner.value = null
@@ -576,6 +604,62 @@ async function restoreFocus(taskId: string, control: MoveControl): Promise<void>
   target?.focus()
 }
 
+async function restoreGroupFocus(groupId: string, step: -1 | 1): Promise<void> {
+  await nextTick()
+  const root = rootRef.value
+  if (root === null) return
+  const section = Array.from(root.querySelectorAll<HTMLElement>('[data-group-id]')).find(
+    (element) => element.getAttribute('data-group-id') === groupId,
+  )
+  if (section === undefined) return
+  const preferred = section.querySelector<HTMLButtonElement>(`[data-column-move="${step < 0 ? 'up' : 'down'}"]`)
+  const fallback = section.querySelector<HTMLButtonElement>(`[data-column-move="${step < 0 ? 'down' : 'up'}"]`)
+  const target = preferred !== null && !preferred.disabled ? preferred : fallback
+  if (target !== null && !target.disabled) target.focus()
+}
+
+async function runGroupOrder(group: TaskGroup, step: -1 | 1): Promise<void> {
+  const board = model.value
+  const groupId = group.id
+  if (board === null || groupId === null || !groupOrderEnabled.value) return
+  const plan = planGroupOrderStep(board.groups, groupId, step)
+  if (plan === null) return
+  const token = beginWrite()
+  if (token === null) return
+  override.value = applyGroupOrder(board, plan.order)
+  liveMessage.value = t.value.groupsSaving
+  let moved = false
+  try {
+    const result = props.scope === 'list'
+      ? await reorderTaskListGroups(props.listId ?? '', { expectedOrder: plan.expectedOrder, order: plan.order })
+      : await reorderUserGroups({ expectedOrder: plan.expectedOrder, order: plan.order })
+    if (!writeIsCurrent(token)) return
+    if (result.kind === 'ok') {
+      await props.reload()
+      if (!writeIsCurrent(token)) return
+      override.value = null
+      liveMessage.value = fmt.value.groupsColumnMovedTo(group.name, plan.order.indexOf(groupId) + 1)
+      moved = true
+      return
+    }
+    override.value = null
+    liveMessage.value = ''
+    if (result.kind === 'validation' || result.kind === 'conflict') {
+      banner.value = { kind: 'code', code: result.code }
+      if (result.code === 'INVALID_GROUP_ORDER' || result.code === 'GROUP_ORDER_CONFLICT') await props.reload()
+      return
+    }
+    await applyFailure(result, () => undefined)
+  } finally {
+    endWrite(token)
+    if (moved) void restoreGroupFocus(groupId, step)
+  }
+}
+
+function onGroupStep(group: TaskGroup, step: -1 | 1): void {
+  void runGroupOrder(group, step)
+}
+
 function onStep(taskId: string, step: -1 | 1): void {
   const board = model.value
   if (board === null) return
@@ -605,6 +689,7 @@ function onDragStart(taskId: string, event: DragEvent): void {
     event.preventDefault()
     return
   }
+  noteInteraction()
   dragTaskId.value = taskId
   const transfer = event.dataTransfer
   if (transfer) {
@@ -680,6 +765,7 @@ async function onCreate(): Promise<void> {
 // exists and cannot be renamed until then.
 function openRename(group: TaskGroup): void {
   if (props.pending || group.id === null) return
+  noteInteraction()
   renamingKey.value = groupKey(group)
   renameDraft.value = group.name
   renameError.value = null
@@ -704,6 +790,7 @@ function cancelRename(group: TaskGroup): void {
 }
 
 function openDeleteConfirm(group: TaskGroup): void {
+  noteInteraction()
   confirmingDeleteKey.value = groupKey(group)
   void focusAfterSwap(() => rootRef.value, 'tasks-group-delete-confirm-yes', sectionOf(group))
 }
@@ -766,8 +853,7 @@ async function onDelete(group: TaskGroup): Promise<void> {
   }
 }
 
-// [fe-39] the board does not follow other people's changes on its own (design §6.5): refresh
-// re-reads the rows, the groups and the placements.
+// Manual refresh re-reads the rows, the groups and the placements under the shared write flag.
 async function onRefresh(): Promise<void> {
   const token = beginWrite()
   if (token === null) return
@@ -778,7 +864,17 @@ async function onRefresh(): Promise<void> {
   }
 }
 
+useTaskGroupBoardRefresh({
+  identityHolds: props.identityHolds,
+  interactionGeneration: () => interactionGeneration + (props.hostInteractionGeneration?.() ?? 0),
+  canRefresh: () =>
+    !props.pending && !writing && override.value === null && dragTaskId.value === null &&
+    renamingKey.value === null && confirmingDeleteKey.value === null && newGroupName.value.trim() === '',
+  reload: props.reload,
+})
+
 onBeforeUnmount(() => {
+  noteInteraction()
   writeToken += 1
   // A write still in flight hands the shared flag back here: its answer never reaches the host.
   if (writing) {

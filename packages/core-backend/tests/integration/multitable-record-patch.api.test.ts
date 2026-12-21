@@ -1102,6 +1102,42 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       ? [['[record-service] Skipped derived writes after a concurrent change', { count: 2 }]] : [])
   })
 
+  test('keeps the materialized source formula in realtime when the related read fails', async () => {
+    const { errors } = watchRecalculationLogs()
+    const fixture = derivedRecordFixture({ reverseLinkError: new Error('unavailable') })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+    expect(response.body.data.record).toMatchObject({ version: 8, data: { fld_total: 15 } })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5, fld_total: 15 } }],
+    })]])
+    expect(errors.mock.calls).toEqual([['[record-service] Formula recalculation failed']])
+  })
+
+  test('still looks up direct dependants when source dependency resolution fails', async () => {
+    const { errors } = watchRecalculationLogs()
+    const fixture = derivedRecordFixture()
+    const reads: string[] = []
+    const { app } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: (sql, params) => {
+        if (sql.includes('SELECT DISTINCT field_id FROM formula_dependencies')) {
+          reads.push('source')
+          throw new Error('unavailable')
+        }
+        if (sql.includes(reverseLinkRead)) reads.push('related')
+        return fixture.queryHandler(sql, params)
+      },
+    })
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+    expect(response.body.data.record).toMatchObject({ version: 8, data: { fld_a: 5, fld_total: 6 } })
+    expect(reads).toEqual(['source', 'related'])
+    expect(errors.mock.calls).toEqual([['[record-service] Formula recalculation failed']])
+  })
+
   test('returns the committed edit when recalculation fails after commit', async () => {
     const recalculationError = new Error('Could not read record links')
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})

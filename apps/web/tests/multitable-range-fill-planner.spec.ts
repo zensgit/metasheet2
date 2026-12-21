@@ -59,6 +59,30 @@ describe('range geometry and strict clipboard contract', () => {
     ])
   })
 
+  it.each([
+    { values: [['A'], ['']], encoded: 'A\n""' },
+    { values: [['A'], [null], [undefined]], encoded: 'A\n\n""' },
+    { values: [[null], [''], [null]], encoded: '\n\n""' },
+    { values: [['']], encoded: '""' },
+    { values: [['a\t"b"'], [''], ['end']], encoded: '"a\t""b"""\n\nend' },
+  ])('preserves single-column blank rows in $encoded with either line ending', ({ values, encoded }) => {
+    const text = serializeClipboardMatrix(values)
+    expect(text).toBe(encoded)
+    const expected = values.map(([value]) => [value ?? ''])
+    expect(parseClipboardMatrix(text)).toEqual(expected)
+    expect(parseClipboardMatrix(text.replaceAll('\n', '\r\n') + '\r\n')).toEqual(expected)
+  })
+
+  it('treats an external final line break as a terminator but pastes an explicitly copied trailing blank', () => {
+    expect(parseClipboardMatrix('A\n')).toEqual([['A']])
+    expect(parseClipboardMatrix('A\r\n')).toEqual([['A']])
+    expect(parseClipboardMatrix('A\r\n\r\n')).toEqual([['A'], ['']])
+    const rows = records([['old'], ['old']])
+    const matrix = parseClipboardMatrix(serializeClipboardMatrix([['A'], [null]]))
+    const changes = planRangePaste({ rows, fields: [field()], target: { ...cell(), bottom: 1 }, matrix, canWrite: writable })
+    expect(changes.map(change => change.value)).toEqual(['A', null])
+  })
+
   it.each(['a\tb\nc', '"unterminated', '"a"suffix\tb', 'a"b\tc', 'a\tb\n\n'])('rejects malformed/ragged TSV %j', text => {
     expectCode(() => parseClipboardMatrix(text), 'INVALID_CLIPBOARD')
   })
@@ -68,6 +92,11 @@ describe('range geometry and strict clipboard contract', () => {
     const matrix = Array.from({ length: 1000 }, () => ['x'])
     expect(planRangePaste({ rows, fields: [field()], target: cell(), matrix, canWrite: writable })).toHaveLength(1000)
     expectCode(() => planRangePaste({ rows, fields: [field()], target: cell(), matrix: [...matrix, ['x']], canWrite: writable }), 'TOO_LARGE')
+    const blanks = Array.from({ length: 1000 }, () => [''])
+    const text = serializeClipboardMatrix(blanks)
+    expect(parseClipboardMatrix(text)).toEqual(blanks)
+    expectCode(() => parseClipboardMatrix(text + '\n""'), 'TOO_LARGE')
+    expectCode(() => serializeClipboardMatrix([...blanks, ['']]), 'TOO_LARGE')
   })
 })
 
@@ -109,7 +138,9 @@ describe('copy tiling and destination identity', () => {
     const target = { top: 0, left: 0, bottom: 3, right: 1 }
     const args = { rows, fields, target, matrix: [['A', 'B'], ['C', 'D']], canWrite: writable }
     expect(planRangePaste(args).map(change => change.value)).toEqual(['A', 'B', 'C', 'D', 'A', 'B', 'C', 'D'])
-    expectCode(() => planRangePaste({ ...args, target: { ...target, bottom: 2 } }), 'INVALID_RANGE')
+    expectCode(() => planRangePaste({ ...args, target: { ...target, bottom: 2 } }), 'PASTE_SIZE_MISMATCH')
+    expectCode(() => planRangePaste({ ...args, target: { ...target, right: 0 } }), 'PASTE_SIZE_MISMATCH')
+    expectCode(() => planRangePaste({ ...args, target: { ...target, left: -1 } }), 'INVALID_RANGE')
   })
 
   it('rejects diagonal fill, out-of-bounds destinations and incompatible field types', () => {

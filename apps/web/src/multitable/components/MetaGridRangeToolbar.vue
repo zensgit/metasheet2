@@ -40,10 +40,9 @@ const message = computed(() => {
     INCOMPATIBLE_TYPE: ['源与目标字段类型不匹配。', 'Source and destination field types differ.'],
     INVALID_VALUE: ['有值不符合目标字段规则，未提交。', 'A value is invalid for its destination; nothing submitted.'],
     INVALID_CLIPBOARD: ['剪贴板不是有效的矩形表格。', 'Clipboard is not a valid rectangular table.'],
+    PASTE_SIZE_MISMATCH: ['剪贴板的行列数与所选区域不匹配，请调整选区后重试。', 'Clipboard dimensions do not fit the selected range. Adjust the selection and try again.'],
     OUT_OF_BOUNDS: ['目标超出已加载的可见单元格。', 'Destination exceeds loaded visible cells.'],
     CLIPBOARD: ['无法访问剪贴板，请检查浏览器权限。', 'Clipboard unavailable. Check browser permissions.'],
-    // The button cannot read the clipboard without the async Clipboard API (plain-HTTP deployment);
-    // the keyboard shortcut's native paste event can.
     PASTE_BUSY: ['正在处理上一次操作，请稍候', 'Still working on the previous operation. Please wait.'],
     PASTE_NO_TARGET: ['请先选中要粘贴的单元格', 'Select the cells to paste into first.'],
     CLIPBOARD_EMPTY: ['剪贴板里没有可粘贴的文字，未做任何修改', 'The clipboard has no text to paste; nothing was changed.'],
