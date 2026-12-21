@@ -1,3 +1,5 @@
+import type { LocationQueryRaw } from 'vue-router'
+
 /**
  * 数据工厂 workbench deep-link landing (整合切片 2026-09-09).
  *
@@ -102,11 +104,13 @@ export function resolveWorkbenchLandingGroupId(
  */
 export function resolveLegacyWorkbenchBookmarkRedirect(
   route: (WorkbenchLandingRouteLike & { path?: string | null }) | null | undefined,
-): { path: string; hash?: string; query?: Record<string, unknown> } | null {
+): { path: string; hash?: string; query?: LocationQueryRaw } | null {
   if (!route || route.path !== WORKBENCH_CATALOG_PATH) return null
   if (!resolveWorkbenchLandingGroupId(route)) return null
   const hash = typeof route.hash === 'string' && route.hash.trim() ? route.hash : undefined
-  const query = route.query && typeof route.query === 'object' ? { ...route.query } : undefined
+  const query = route.query && typeof route.query === 'object'
+    ? { ...route.query } as LocationQueryRaw
+    : undefined
   return {
     path: WORKBENCH_ADVANCED_PATH,
     ...(hash ? { hash } : {}),
