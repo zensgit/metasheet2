@@ -44674,6 +44674,9 @@ module.exports = {
               defaultRule: ruleOverride,
               enforceSessionOrg: attendanceSessionOrgEnforce,
             })
+            // A frozen day is previewed as the import commit writes it: its frozen zone for parsing,
+            // metrics and attribution, read in the same frames, with the same refusal.
+            const frozenWrite = await readAttendanceFrozenWriteContext(db, { orgId, userId: rowUserId, workDate })
             const mapped = applyFieldMappings(row.fields ?? {}, mapping)
             const valueFor = (key) => {
               if (mapped[key]?.value !== undefined) return mapped[key].value
@@ -44711,9 +44714,12 @@ module.exports = {
 
             const shiftRange = resolveShiftTimeRange(shiftNameRaw)
             const baseRuleForMetrics = shiftRange ? { ...context.rule, ...shiftRange } : context.rule
-            const ruleForMetrics = shiftRange
+            const mergedRuleForMetrics = shiftRange
               ? baseRuleForMetrics
               : (shiftOverride ? { ...context.rule, ...shiftOverride } : baseRuleForMetrics)
+            const ruleForMetrics = frozenWrite
+              ? { ...mergedRuleForMetrics, timezone: frozenWrite.timezone }
+              : mergedRuleForMetrics
 
             const { firstInAt, lastOutAt } = parseImportedPunchDateTimes({
               firstInValue: valueFor('firstInAt'),
@@ -44721,6 +44727,24 @@ module.exports = {
               workDate,
               rule: ruleForMetrics,
             })
+            if (frozenWrite) {
+              await resolveImportRowWorkDateAttribution({
+                db,
+                orgId,
+                userId: rowUserId,
+                workDate,
+                firstInAt,
+                lastOutAt,
+                timezone: ruleForMetrics.timezone,
+                explicitShiftId: valueFor('shiftId') || valueFor('shift_id') || null,
+                frameTimezoneForWorkDate: createFrozenDayAttributionFrames(db, {
+                  orgId,
+                  userId: rowUserId,
+                  workDate,
+                  frozenTimezone: frozenWrite.timezone,
+                }),
+              })
+            }
             const statusRaw = valueFor('status')
             const statusOverride = statusRaw != null
               ? resolveStatusOverride(statusRaw, statusMap)
