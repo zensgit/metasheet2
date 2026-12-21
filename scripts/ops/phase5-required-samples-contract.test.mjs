@@ -14,7 +14,7 @@ function execFileResult(file, args, options) {
   return new Promise((resolve) => {
     execFile(file, args, options, (error, stdout, stderr) => {
       resolve({
-        code: error && typeof error.code === 'number' ? error.code : 0,
+        code: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
         stdout,
         stderr,
       });
@@ -186,11 +186,27 @@ test('reports missing cache samples separately from measured zero and preserves 
     cwd: repoRoot, env: { ...process.env, METRICS_URL: '', RATE_DROP_PCT: '5', MEMORY_INCREASE_PCT: '25' },
   });
   try {
+    const invalid = await runPhase5Validation(
+      passingCounters + passingLatencySamples + '\ncache_hits_total{impl="private-synthetic"} 4invalid\n');
+    assert.equal(invalid.requests, 2);
+    assert.equal(invalid.code, 1);
+    assert.equal(invalid.json.summary.overall_status, 'fail');
+    assert.equal(invalid.json.counters.cache_counter_input_invalid, true);
+    assert.equal(invalid.json.counters.cache_total, 0);
+    assert.equal(invalid.json.counters.cache_hit_rate_source, 'none');
+    assert.equal(invalid.json.assertions.find(a => a.metric === 'cache_hit_rate').status, 'na');
+    assert.ok(!JSON.stringify(invalid.json).includes('private-synthetic'));
+    await writeFile(current, JSON.stringify(invalid.json));
+    const rejected = await run('generate-report', current);
+    assert.equal(rejected.code, 0);
+    assert.match(rejected.stdout, /Cache Hit Rate\*\*: N\/A \(invalid counter input\)/);
+    assert.ok(!rejected.stdout.includes('private-synthetic'));
     for (const total of [0, 5]) {
       await writeFile(base, JSON.stringify({ counters: { cache_hit_rate: 90 } }));
       const input = passingCounters.replace('rbac_perm_cache_hits_total 10', 'rbac_perm_cache_hits_total 0')
         .replace('rbac_perm_cache_miss_total 1', 'rbac_perm_cache_miss_total ' + total);
       const result = await runPhase5Validation(input + passingLatencySamples);
+      assert.equal(result.json.counters.cache_counter_input_invalid, false);
       assert.equal(result.code, 1);
       assert.equal(result.json.summary.overall_status, 'fail');
       await writeFile(current, JSON.stringify(result.json));
@@ -314,11 +330,18 @@ test('binds diagnostics to the cache scrape across separate synthetic backend pr
   }
 });
 
-test('does not echo the scrape target or upstream body when the latency request fails', async () => {
+test('refuses non-200 responses from either scrape without echoing the target or body', async () => {
+  for (const [first, second, expectedRequests] of [[204, 200, 1], [302, 200, 1], [200, 503, 2]]) {
+    await assertRefusedResponse(first, second, expectedRequests);
+  }
+});
+
+async function assertRefusedResponse(first, second, expectedRequests) {
   let requests = 0;
   const server = createServer((_req, res) => {
-    res.writeHead(++requests === 1 ? 200 : 503);
-    res.end(requests === 1 ? passingCounters : 'synthetic-private-response');
+    const status = ++requests === 1 ? first : second;
+    res.writeHead(status);
+    res.end(status === 200 ? passingCounters + passingLatencySamples : 'synthetic-private-response');
   });
   try {
     const url = await listen(server);
@@ -326,11 +349,11 @@ test('does not echo the scrape target or upstream body when the latency request 
       cwd: repoRoot, env: { ...process.env, METRICS_AUTH_HEADER: '', EXTRA_CURL_HEADER: '' },
       timeout: 60_000,
     });
-    assert.equal(requests, 2);
+    assert.equal(requests, expectedRequests);
     assert.equal(result.code, 1);
-    assert.ok(!result.stderr.includes(url));
-    assert.ok(!result.stderr.includes('synthetic-private-response'));
+    assert.ok(!(result.stdout + result.stderr).includes(url));
+    assert.ok(!(result.stdout + result.stderr).includes('synthetic-private-response'));
   } finally {
     await close(server);
   }
-});
+}

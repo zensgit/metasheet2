@@ -70,7 +70,7 @@ rbac_perm_cache_misses_total 1
   assert.equal(result.hit_rate, 90);
 });
 
-test('returns a zero none source when no supported cache counters have samples', async () => {
+test('keeps absent, zero and invalid counters unavailable', async () => {
   const result = await calculateCacheHitRate(`
 # HELP cache_hits_total Total cache hits
 # HELP rbac_perm_cache_hits_total Total RBAC permission cache hits
@@ -82,6 +82,95 @@ http_requests_total{method="GET",status="200"} 5
   assert.equal(result.misses, 0);
   assert.equal(result.total, 0);
   assert.equal(result.hit_rate, 0);
+  assert.deepEqual(result.counter_evidence, {
+    cache_hits_total: 'declared_only',
+    rbac_perm_cache_hits_total: 'declared_only',
+  });
+
+  const zero = await calculateCacheHitRate([
+    ' cache_hits_total{impl="memory"} -0e12 9223372036854775807',
+    '\tcache_miss_total +.000E-1 -9223372036854775808\r',
+  ].join('\n'));
+  assert.deepEqual(zero, {
+    source: 'none', hits: 0, misses: 0, total: 0, hit_rate: 0,
+    counter_evidence: { cache_hits_total: 'zero', cache_miss_total: 'zero' },
+  });
+
+  const validRbac = ['rbac_perm_cache_hits_total 9', 'rbac_perm_cache_miss_total 1'];
+  const validHit = 'cache_hits_total{impl="memory"} 8';
+  for (const invalid of [
+    'cache_miss_total{impl="synthetic"}',
+    'cache_miss_total 4invalid',
+    'cache_miss_total 0 unavailable',
+    'cache_miss_total 0 9223372036854775808',
+    'cache_miss_total 0 1700000000000 unexpected',
+    'cache_miss_total NaN',
+    'cache_miss_total +Inf',
+    'cache_miss_total 1e400',
+    'cache_miss_total 1e-400',
+    'cache_miss_total 9007199254740992',
+    'cache_miss_total 1.00000000000000001',
+    'cache_miss_total 0.4',
+    'cache_miss_total 1\u2028',
+    'cache_miss_total -1',
+    'cache_miss_total -1e-400',
+    'cache_miss_total{impl="synthetic",impl="memory"} 1',
+    'cache_miss_total{impl="synthetic} 1',
+  ]) {
+    const blocked = await calculateCacheHitRate([
+      '# TYPE cache_miss_total counter', validHit, invalid, ...validRbac,
+    ].join('\n'));
+    assert.deepEqual(blocked, {
+      source: 'none', hits: 0, misses: 0, total: 0, hit_rate: 0,
+      counter_evidence: {
+        cache_hits_total: 'other_sample',
+        cache_miss_total: 'other_sample',
+        rbac_perm_cache_hits_total: 'other_sample',
+        rbac_perm_cache_miss_total: 'other_sample',
+      },
+      counter_input_invalid: true,
+    }, invalid);
+  }
+
+  const blockedFallback = await calculateCacheHitRate([
+    'cache_hits_total\r', ...validRbac,
+  ].join('\n'));
+  assert.deepEqual(blockedFallback, {
+    source: 'none', hits: 0, misses: 0, total: 0, hit_rate: 0,
+    counter_evidence: {
+      cache_hits_total: 'other_sample',
+      rbac_perm_cache_hits_total: 'other_sample',
+      rbac_perm_cache_miss_total: 'other_sample',
+    },
+    counter_input_invalid: true,
+  });
+
+  for (const samples of [
+    [
+      'cache_hits_total{impl="memory",key_pattern="team } A"} 4.0 1000',
+      'cache_hits_total{key_pattern="team } A",impl="memory"} 4e0 2000',
+      'cache_miss_total 2',
+    ],
+    ['cache_hits_total{impl="memory"} 2', 'cache_hits_total{impl="memory",key_pattern=""} 2', 'cache_miss_total 1'],
+    ['cache_hits_total 2', 'cache_hits_total{__name__="cache_miss_total"} 2', 'cache_miss_total 1'],
+  ]) {
+    const duplicate = await calculateCacheHitRate(samples.join('\n'));
+    assert.deepEqual(duplicate, {
+      source: 'none', hits: 0, misses: 0, total: 0, hit_rate: 0,
+      counter_evidence: { cache_hits_total: 'other_sample', cache_miss_total: 'other_sample' },
+      counter_input_invalid: true,
+    });
+  }
+
+  for (const samples of [
+    ['cache_hits_total 9007199254740991', 'cache_miss_total 1'],
+    ['cache_hits_total{series="a"} 9007199254740991', 'cache_hits_total{series="b"} 1'],
+  ]) {
+    const overflow = await calculateCacheHitRate([...samples, ...validRbac].join('\n'));
+    assert.equal(overflow.source, 'none');
+    assert.equal(overflow.total, 0);
+    assert.equal(overflow.counter_input_invalid, true);
+  }
 });
 
 test('counts complete sample lines when a cache key pattern contains spaces', async () => {
@@ -89,7 +178,15 @@ test('counts complete sample lines when a cache key pattern contains spaces', as
     'cache_hits_total{impl="memory",key_pattern="team } A"} 4 1700000000000',
     'cache_miss_total{impl="memory",key_pattern="team } A"} 1 1700000000000',
   ].join('\n'));
-  assert.deepEqual(result, { source: 'generic_cache', hits: 4, misses: 1, total: 5, hit_rate: 80 });
+  const expected = { source: 'generic_cache', hits: 4, misses: 1, total: 5, hit_rate: 80 };
+  assert.deepEqual(result, expected);
+
+  const integral = await calculateCacheHitRate([
+    'cache_hits_total{key_pattern="team \\"A\\" } B,region=west"} 2.0',
+    '  cache_hits_total{key_pattern="team \\"A\\" } B",region="west"} 20e-1',
+    '\tcache_miss_total{key_pattern="team \\\\ D"} +1.0e0 1700000000000\r',
+  ].join('\n'));
+  assert.deepEqual(integral, expected);
 });
 
 test('parseCacheProducer reads one synthetic phase5 cache family', async () => {

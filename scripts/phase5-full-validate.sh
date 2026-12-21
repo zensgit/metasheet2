@@ -89,7 +89,7 @@ validate_prerequisites() {
     fi
 
     # Check required commands
-    for cmd in jq curl npx bc; do
+    for cmd in jq curl node npx bc; do
         if ! command -v $cmd &> /dev/null; then
             log_error "Required command not found: $cmd"
             exit 1
@@ -113,7 +113,8 @@ fetch_raw_metrics() {
         curl_args+=(-H "$auth_header")
     fi
 
-    if ! curl "${curl_args[@]}" "$metrics_url" > "$temp_file"; then
+    local status
+    if ! status=$(curl "${curl_args[@]}" --output "$temp_file" --write-out '%{http_code}' "$metrics_url") || [[ "$status" != 200 ]]; then
         log_error "Failed to fetch metrics"
         exit 1
     fi
@@ -492,7 +493,8 @@ main() {
     local percentiles_json=$(cat "$temp_percentiles")
 
     # Extract cache hit rate
-    local cache_hit_json=$(calculate_cache_hit_rate_json "$temp_raw")
+    local cache_hit_json
+    cache_hit_json=$(calculate_cache_hit_rate_json "$temp_raw")
     local cache_hit_rate=0
     local cache_hit_rate_source=$(echo "$cache_hit_json" | jq -r '.source')
     local cache_hits=$(echo "$cache_hit_json" | jq -r '.hits')
@@ -503,7 +505,11 @@ main() {
         cache_hit_rate=$(bc -l <<< "100 * $cache_hits / $cache_total")
         cache_hit_rate=${cache_hit_rate/#./0.}  # JSON requires a leading zero
     fi
-    log_info "Cache hit rate: ${cache_hit_rate}% (source=${cache_hit_rate_source}, hits=${cache_hits}, misses=${cache_misses}, total=${cache_total})"
+    if jq -e '.counter_input_invalid == true' <<< "$cache_hit_json" >/dev/null; then
+        log_info "Cache hit rate: N/A (invalid counter input)"
+    else
+        log_info "Cache hit rate: ${cache_hit_rate}% (source=${cache_hit_rate_source}, hits=${cache_hits}, misses=${cache_misses}, total=${cache_total})"
+    fi
 
     # Redis recent failures (15m): derive from last_failure_timestamp if present
     local redis_recent_failures=0
@@ -650,6 +656,7 @@ main() {
     "cache_misses": $cache_misses,
     "cache_total": $cache_total,
     "cache_counter_evidence": $(jq -c '.counter_evidence' <<< "$cache_hit_json"),
+    "cache_counter_input_invalid": $(jq -c '.counter_input_invalid == true' <<< "$cache_hit_json"),
     "raw_fallback": $raw_fallback,
     "effective_fallback": $effective_fallback,
     "fallback_effective_ratio": $fallback_effective_ratio,
