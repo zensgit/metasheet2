@@ -16,6 +16,7 @@ interface Options {
   policyKey: () => string
   canWrite: (recordId: string, field: MetaField) => boolean
   copyValue?: (row: MetaRecord, field: MetaField) => unknown
+  copyMatrix?: (values: unknown[][]) => Promise<boolean>
   commit: (changes: RangeChange[]) => Promise<unknown>
   focus: (point: CellPoint) => void
 }
@@ -41,6 +42,7 @@ export function useGridRangeSelection(options: Options) {
   ]))
   let drag: Drag | null = null
   let generation = 0
+  let copying = false
   let clipboardRead: { offerShortcut: boolean } | null = null
   let nativePaste: PasteTarget | typeof STALE_PASTE | null = null
 
@@ -89,8 +91,12 @@ export function useGridRangeSelection(options: Options) {
       Object.entries(row.data).map(([fieldId, value]) => [fieldId, cloneRangeValue(value)]),
     ) }))
   }
+  // Copy already captured its source. Only a pending write must freeze the selection.
+  function selectionLocked() {
+    return busy.value && !clipboardRead && !copying
+  }
   function select(point: CellPoint, extend = false) {
-    if (!enabled.value || (busy.value && !clipboardRead) || options.editing() || !valid(point)) return
+    if (!enabled.value || selectionLocked() || options.editing() || !valid(point)) return
     invalidatePaste()
     generation++
     if (!extend || !anchor.value) anchor.value = { ...point }
@@ -98,7 +104,7 @@ export function useGridRangeSelection(options: Options) {
     status.value = ''
   }
   function pointerDown(event: MouseEvent, row: number, col: number) {
-    if (!enabled.value || (busy.value && !clipboardRead) || options.editing() || event.button !== 0) return
+    if (!enabled.value || selectionLocked() || options.editing() || event.button !== 0) return
     if (event.target instanceof Element && event.target.closest('button, input, select, textarea, a, [contenteditable="true"]')) return
     event.preventDefault()
     const point = { row, col }
@@ -185,15 +191,19 @@ export function useGridRangeSelection(options: Options) {
     const copyValue = options.copyValue ?? ((row: MetaRecord, field: MetaField) => row.data[field.id])
     const matrix = options.rows().slice(target.top, target.bottom + 1).map(row =>
       options.fields().slice(target.left, target.right + 1).map(field => copyValue(row, field)))
-    let text: string
-    try { text = serializeClipboardMatrix(matrix) } catch (error) { reportError(error); return }
     const before = signature.value
     const epoch = generation
+    copying = true
     busy.value = true
     try {
-      const ok = await copyText(text)
+      const ok = await (options.copyMatrix?.(matrix) ?? copyText(serializeClipboardMatrix(matrix)))
       if (epoch === generation && before === signature.value) status.value = ok ? 'COPIED' : 'CLIPBOARD'
-    } finally { busy.value = false }
+    } catch (error) {
+      if (epoch === generation && before === signature.value) reportError(error)
+    } finally {
+      copying = false
+      busy.value = false
+    }
   }
   function capturePasteTarget(range: CellRange): PasteTarget {
     return { range: { ...range }, signature: signature.value, context: options.contextKey(), generation }
@@ -299,7 +309,7 @@ export function useGridRangeSelection(options: Options) {
     if (event.shiftKey && !mod && !event.altKey && event.key.startsWith('Arrow')) {
       event.preventDefault()
       // As with pointer selection, a valid move can cancel a clipboard read but never an active write.
-      if (busy.value && !clipboardRead) return true
+      if (selectionLocked()) return true
       if (!anchor.value) select(focus)
       const point = { ...(end.value ?? focus) }
       if (event.key === 'ArrowDown') point.row++
@@ -324,5 +334,7 @@ export function useGridRangeSelection(options: Options) {
   onMounted(() => { window.addEventListener('mouseup', pointerUp); window.addEventListener('blur', cancelDrag) })
   onBeforeUnmount(() => { clear(); window.removeEventListener('mouseup', pointerUp); window.removeEventListener('blur', cancelDrag) })
   return { enabled, selection, mode, busy, status, clear, select, pointerDown, pointerEnter, startFill,
-    copy, paste, pasteText, pastePendingText, invalidatePaste, clearPendingPaste, keydown, selected, previewed, handleAt }
+    copy, paste, pasteText, pastePendingText, invalidatePaste, clearPendingPaste,
+    hasPendingPaste: () => nativePaste !== null || !!clipboardRead?.offerShortcut,
+    keydown, selected, previewed, handleAt }
 }

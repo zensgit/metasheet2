@@ -1871,6 +1871,7 @@ const range = useGridRangeSelection({
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
   copyValue: (row, field) => cellDisplayValue(row, field.id),
+  copyMatrix: copyGridText,
   canWrite: (recordId, field) => !isRowLocked(recordId) && resolveRowActions(recordId).canEdit
     && !props.fieldReadOnlyIds?.includes(field.id),
   commit: changes => props.commitRange!(changes),
@@ -1890,6 +1891,7 @@ const contextMenu = ref<(ContextTarget & { x: number; y: number }) | null>(null)
 const contextMenuSequence = ref(0)
 const contextClipboardStatus = ref<MetaCoreLabelKey | null>(null)
 const cellPasteIntent = shallowRef<CellPasteIntent | null>(null)
+let recopy: { copied: boolean; target?: CellPasteTarget | 'range' } | null = null
 let clipboardSequence = 0
 const NATIVE_CONTEXT_TARGET = 'input, textarea, button, a, select, [contenteditable]:not([contenteditable="false"])'
 const FOCUSED_CONTEXT_EDITOR = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select, [contenteditable]:not([contenteditable="false"])'
@@ -1914,6 +1916,10 @@ function isSelectedRange(ri: number, ci: number): boolean {
 
 function canPasteContextCell(recordId: string, field: MetaField): boolean {
   return TEXT_PASTE_TYPES.has(field.type) && isPlainEditable(recordId, field)
+}
+
+function pasteTarget(row: MetaRecord, field: MetaField, ri: number, ci: number): CellPasteTarget {
+  return { recordId: row.id, fieldId: field.id, fieldDefinition: JSON.stringify(field), version: row.version, ri, ci }
 }
 
 function currentPasteCell({ recordId, fieldId, fieldDefinition, version, ri, ci }: CellPasteTarget) {
@@ -1976,11 +1982,38 @@ function cancelContextClipboard() {
   }
   // Keep the canceled intent until the next native paste, which would otherwise use the new focused cell.
   if (intent.phase !== 'stale') cellPasteIntent.value = { ...intent, phase: 'stale' }
-  contextClipboardStatus.value = 'grid.contextTargetChanged'
+  contextClipboardStatus.value = recopy?.copied && recopy.target ? null : 'grid.contextTargetChanged'
 }
 
-watch([() => props.rangeContextKey, () => props.currentPage, () => props.startIndex, () => props.pageSize, () => props.searchText,
-  () => props.contextMenuEnabled, contextAvailable, () => props.selectedRecordId, focusRow, focusCol], () => {
+// A stale shortcut can be superseded by a successful grid copy AND an explicit new destination.
+// A copy alone must never turn the old focus coordinates into a write after a sort or refresh.
+async function copyGridText(value: string | unknown[][]) {
+  // Start before serialization: an invalid/oversized copy also supersedes an earlier success.
+  const attempt = cellPasteIntent.value || range.hasPendingPaste() ? { copied: false } : null
+  recopy = attempt
+  const copied = await copyText(typeof value === 'string' ? value : serializeClipboardMatrix(value))
+  if (attempt && recopy === attempt) {
+    recopy.copied = copied
+    if (copied && recopy.target) contextClipboardStatus.value = null
+  }
+  return copied
+}
+
+function selectRecopyTarget(ri: number, ci: number) {
+  if (!recopy) return
+  if (range.enabled.value) recopy.target = 'range'
+  else {
+    const row = displayRows.value[ri]
+    const field = props.visibleFields[ci]
+    recopy.target = row && field ? pasteTarget(row, field, ri, ci) : undefined
+  }
+  if (recopy.copied && recopy.target) contextClipboardStatus.value = null
+}
+
+const clipboardContext = computed(() => [props.rangeContextKey, props.currentPage, props.startIndex, props.pageSize,
+  props.searchText, props.contextMenuEnabled, contextAvailable.value])
+watch([clipboardContext, () => props.selectedRecordId, focusRow, focusCol], ([context], [previous]) => {
+  if (context !== previous) recopy = null
   closeContextMenu()
   cancelContextClipboard()
   range.invalidatePaste()
@@ -2046,6 +2079,7 @@ function onCellContext(event: MouseEvent, recordId: string, fieldId: string) {
 }
 
 function onRangePaste() {
+  recopy = null
   cellPasteIntent.value = null
   cancelContextClipboard()
   gridRoot.value?.focus({ preventScroll: true })
@@ -2082,9 +2116,7 @@ function onContextSelect(item: MenuItem) {
       }
       onRangePaste()
     } else {
-      void pasteContextCell({
-        recordId: row.id, fieldId: field.id, fieldDefinition: JSON.stringify(field), version: row.version, ri, ci,
-      })
+      void pasteContextCell(pasteTarget(row, field, ri, ci))
     }
   }
   if (item.id === 'edit-cell') {
@@ -2106,7 +2138,7 @@ async function copyContextCell(row: MetaRecord, field: MetaField) {
         attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
       })
     : value
-  const copied = await copyText(serializeClipboardMatrix([[text]]))
+  const copied = await copyGridText([[text]])
   if (sequence === clipboardSequence) contextClipboardStatus.value = copied ? 'grid.contextCopied' : 'grid.contextClipboardError'
 }
 
@@ -2127,6 +2159,7 @@ function applyContextPaste(target: CellPasteTarget, text: string) {
 }
 
 async function pasteContextCell(target: CellPasteTarget) {
+  recopy = null
   focusRow.value = target.ri
   focusCol.value = target.ci
   range.clearPendingPaste()
@@ -2178,6 +2211,7 @@ function onCellClick(ri: number, ci: number, rid: string) {
     refocusGridRoot()
   }
   focusRow.value = ri; focusCol.value = ci; emit('select-record', rid)
+  selectRecopyTarget(ri, ci)
   if (fieldId) emit('cursor-focus', { recordId: rid, fieldId })
 }
 
@@ -2398,7 +2432,7 @@ function copyFocusedCell() {
   if (!row || !field) return
   const val = cellDisplayValue(row, field.id)
   const text = val == null ? '' : String(val)
-  void copyText(text)
+  void copyGridText(text)
 }
 
 // The single cell's text, read with the same grammar as the range paste: a spreadsheet copies one cell as
@@ -2509,6 +2543,12 @@ function isGridOwnFocusElement(el: HTMLElement | null): boolean {
 
 function onGridFocusOut(e: FocusEvent) {
   if (!(e.relatedTarget instanceof HTMLElement) || !isGridOwnFocusElement(e.relatedTarget)) {
+    // Copy may focus a temporary textarea and restore grid focus in the same turn.
+    const attempt = recopy
+    if (attempt?.copied) attempt.target = undefined
+    else if (attempt) queueMicrotask(() => {
+      if (!isGridOwnFocusElement(document.activeElement as HTMLElement | null)) attempt.target = undefined
+    })
     cancelContextClipboard()
     range.invalidatePaste()
   }
@@ -2537,6 +2577,13 @@ function onGridPaste(e: ClipboardEvent) {
   const text = pasteEventText(e)
   if (text === null) return
   e.preventDefault()
+  const target = recopy?.copied && recopy.target
+  recopy = null
+  // Range selection is cleared synchronously on any row, field, version or policy change.
+  if (target && (target === 'range' ? range.selected(focusRow.value, focusCol.value) : currentPasteCell(target))) {
+    cellPasteIntent.value = null
+    range.clearPendingPaste()
+  }
   const pendingRange = range.pastePendingText(text)
   if (pendingRange) {
     if (pendingRange === 'stale') {
@@ -2732,6 +2779,7 @@ function onKeydown(e: KeyboardEvent) {
   // gate — see that call site's doc comment for why a second copy would
   // have made some P3-4/P3-5 mutations non-discriminating.)
   const rowBefore = focusRow.value
+  const colBefore = focusCol.value
   switch (e.key) {
     case 'ArrowDown': e.preventDefault(); if (focusRow.value < maxR) { focusRow.value++; if (focusCol.value < 0) focusCol.value = 0; emit('select-record', navRows[focusRow.value].id) } break
     case 'ArrowUp': e.preventDefault(); if (focusRow.value > 0) { focusRow.value--; emit('select-record', navRows[focusRow.value].id) } break
@@ -2762,6 +2810,7 @@ function onKeydown(e: KeyboardEvent) {
   // frozen top rows) and the aggregation footer, windowed or not. A move within the row keeps the plain arithmetic.
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Tab') {
     range.select({ row: focusRow.value, col: focusCol.value })
+    if (focusRow.value !== rowBefore || focusCol.value !== colBefore) selectRecopyTarget(focusRow.value, focusCol.value)
     if (focusRow.value !== rowBefore && focusRow.value >= 0) scrollJumpedRowIntoView()
     else scrollFocusedRowIntoWindow()
   }
