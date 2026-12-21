@@ -9917,7 +9917,8 @@ function createImportGroupMemberAssignmentCollector({
       userMapSourceFields,
       userIdentifierIndex,
     }).userId
-    let rejected = !rowUserId || !workDate
+    // The commit skips a row refused for its date before any group step; so does this check.
+    let rejected = !rowUserId || !workDate || isImportWorkDateRefused(workDate)
     if (!rejected && required.length) {
       rejected = required.some((field) => {
         const value = resolveRequiredFieldValue(row, field)
@@ -10068,6 +10069,8 @@ function collectAttendanceGroupNames(rows) {
   const names = new Map()
   if (!Array.isArray(rows)) return names
   for (const row of rows) {
+    // As in the commit's row scan, a row refused for its date names no group (and gets no warning).
+    if (isImportWorkDateRefused(row?.workDate)) continue
     appendAttendanceGroupName(names, row)
   }
   return names
@@ -10312,6 +10315,13 @@ function mapImportBatchRow(row) {
 
 // The row warning for a work date with no canonical year-first reading; the row is skipped.
 const IMPORT_WORK_DATE_FORMAT_WARNING = 'Invalid workDate: use YYYY-MM-DD (year, month, day)'
+
+// True for a row the importer refuses with that warning: it has a work date, but no canonical one.
+// Such a row is only a row warning. It names no group and is no member assignment, in the preview
+// as in the commit, so it creates no group, adds no member and fails no member check.
+function isImportWorkDateRefused(workDate) {
+  return Boolean(workDate) && !isCanonicalImportWorkDate(workDate)
+}
 
 	function buildSkippedImportSnapshot({ warnings, row, reason }) {
 	  const safeWarnings = Array.isArray(warnings) ? warnings.map((w) => String(w)) : []
@@ -30009,7 +30019,9 @@ module.exports = {
 	          userIdentifierIndex,
 	        }).userId
 	        if (rowUserId) scopeUserIds.add(rowUserId)
-		        if (groupSync) {
+	        // A row refused for its date is skipped below; it names no group, so it creates none, gets no
+	        // "not found" warning and places no group effect.
+		        if (groupSync && !isImportWorkDateRefused(row?.workDate)) {
 		          appendAttendanceGroupName(groupNames, row)
 		          const groupKey = resolveAttendanceGroupKey(row)
 		          if (groupKey && !groupFirstSourceOrdinals.has(groupKey)) {
@@ -30751,8 +30763,9 @@ module.exports = {
 	          })
 	          // A frozen day keeps only its frozen zone; the import's rule set, today's working day and
 	          // holiday still apply. New objects: the shared rule is never changed in place.
-	          // Same date key as the record flush guard: a row date the calendar step leaves as is
-	          // (for example with a zone suffix) still finds its frozen day, also past the prefetch caps.
+	          // Same date key as the record flush guard, read for this row also past the prefetch caps. The
+	          // row's work date is canonical here: the calendar step turns every spelling it accepts, a zone
+	          // suffix included, into YYYY-MM-DD, and a row with any other date was refused above.
 	          const frozenDate = normalizeDateOnly(workDate) ?? workDate
 	          const frozenWrite = frozenWriteKeys === null || frozenWriteKeys.has(`${rowUserId}:${frozenDate}`)
 	            ? await readAttendanceFrozenWriteContext(trx, { orgId, userId: rowUserId, workDate: frozenDate })
