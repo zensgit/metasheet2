@@ -109,7 +109,7 @@ import { bindRecoveryArchiveManualFinalization } from '../multitable/recovery-ar
 import { bindRecoveryArchiveManualCommand } from '../multitable/recovery-archive-manual-command'
 import { bindRecoveryArchiveManualAdmission, bindRecoveryArchiveManualSourceRecheck, type RecoveryArchiveManualAdmissionPolicy } from '../multitable/recovery-archive-manual-admission'
 import type { RecoveryArchivePreparedUploadInput } from '../multitable/recovery-archive-prepared-upload'
-import { bindRecoveryArchiveDerivedProcessor, runRecoveryArchiveDerivedTransaction } from '../multitable/recovery-archive-derived-processor'
+import { bindRecoveryArchiveDerivedProcessor, recoveryFormulaGroups, runRecoveryArchiveDerivedTransaction } from '../multitable/recovery-archive-derived-processor'
 import type { RecoveryArchiveDerivedWork } from '../multitable/recovery-archive-derived-effects'
 import {
   acquireTrustCheckpointActivationLease,
@@ -545,6 +545,7 @@ import {
   RecordNotFoundError as ServiceNotFoundError,
   RecordValidationError as ServiceValidationError,
   RecordFieldForbiddenError as ServiceFieldForbiddenError,
+  type DerivedSourceChanges,
   type RecordWriteHelpers,
   type RecordChange,
 } from '../multitable/record-write-service'
@@ -3527,8 +3528,8 @@ async function recalculateFormulaFields(
     const reached = affected && affected.size < changedFieldIds.length
       ? formulaFieldsReferencingChangedFields(fields, dependentFormulaFieldIds, affected)
       : dependentFormulaFieldIds
-    const canRecalculate = (id: string) => !patchSchema || (reached.has(id) && !!patchSchema([id], recordId))
-    const eligible = patchSchema
+    const canRecalculate = (id: string) => reached.has(id) && (!patchSchema || !!patchSchema([id], recordId))
+    const eligible = patchSchema || affected
       ? new Set([...pureFormulaFieldIds].filter(canRecalculate))
       : pureFormulaFieldIds
     let direct = eligible
@@ -3540,7 +3541,7 @@ async function recalculateFormulaFields(
     }
     if (direct.size > 0) {
       const nextData = hydrated
-        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, direct, patchSchema)
+        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, direct, patchSchema, 'updates')
         : await multitableFormulaEngine.recalculateRecord(query, sheetId, recordId, fields, direct, patchSchema)
       if (requireComplete && !nextData) throw new Error('RECOVERY_DERIVED_WRITE_INCOMPLETE')
       if (nextData) {
@@ -4471,10 +4472,10 @@ async function computeDependentLookupRollupRecords(
   updatedRecordIds: string[],
   changedFieldIds: string[],
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSkips, materializedFieldIds }: {
+  { requireComplete = false, patchSkips, sourceChanges }: {
     requireComplete?: boolean
     patchSkips?: { count: number }
-    materializedFieldIds?: ReadonlySet<string>
+    sourceChanges?: DerivedSourceChanges
   } = {},
 ): Promise<RelatedComputedRecord[]> {
   if (updatedRecordIds.length === 0) return []
@@ -4606,12 +4607,18 @@ async function computeDependentLookupRollupRecords(
       if (!cfg) continue
       const foreignSheetId = cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId
       if (foreignSheetId !== sourceSheetId) continue
-      if (!changedSourceFieldIds.has(cfg.targetFieldId) && !materializedFieldIds?.has(cfg.targetFieldId)) continue
+      const direct = changedSourceFieldIds.has(cfg.targetFieldId)
+      if (!direct && !sourceChanges?.size) continue
       for (const row of rows) {
         const linkedIds =
           linkValuesByRecord.get(row.id)?.get(cfg.linkFieldId) ?? normalizeLinkIds(row.data[cfg.linkFieldId])
-        if (!linkedIds.some((id) => updatedSourceRecordIds.has(id))) continue
-        if (!changedSourceFieldIds.has(cfg.targetFieldId)) indirectLookupIds.add(field.id)
+        if (!linkedIds.some(id => {
+          if (!updatedSourceRecordIds.has(id)) return false
+          if (!sourceChanges) return direct
+          const change = sourceChanges.get(id)
+          return change?.changed.has(cfg.targetFieldId) || change?.materialized.has(cfg.targetFieldId)
+        })) continue
+        if (!direct) indirectLookupIds.add(field.id)
         const set = affectedFieldIdsByRecord.get(row.id) ?? new Set<string>()
         set.add(field.id)
         affectedFieldIdsByRecord.set(row.id, set)
@@ -4637,7 +4644,12 @@ async function computeDependentLookupRollupRecords(
       if (!changedSourceFieldIds.has(call.targetFieldId) && !changedSourceFieldIds.has(call.criteria.fieldId)) continue
       for (const row of rows) {
         const linkedIds = linkValuesByRecord.get(row.id)?.get(call.linkFieldId) ?? normalizeLinkIds(row.data[call.linkFieldId])
-        if (!linkedIds.some((id) => updatedSourceRecordIds.has(id))) continue
+        if (!linkedIds.some(id => {
+          if (!updatedSourceRecordIds.has(id)) return false
+          if (!sourceChanges) return true
+          const changed = sourceChanges.get(id)?.changed
+          return changed?.has(call.targetFieldId) || changed?.has(call.criteria.fieldId)
+        })) continue
         const set = relAggAffectedByRecord.get(row.id) ?? new Set<string>()
         set.add(field.id)
         relAggAffectedByRecord.set(row.id, set)
@@ -4668,7 +4680,10 @@ async function computeDependentLookupRollupRecords(
         hydratedDataByRecord,
         undefined,
         authorityAccess,
-        { requireComplete, patchSchema, affectedFieldIdsByRecord: patchSchema ? affectedFieldIdsByRecord : undefined, indirectLookupIds },
+        {
+          requireComplete, patchSchema, indirectLookupIds,
+          affectedFieldIdsByRecord: patchSchema || sourceChanges ? affectedFieldIdsByRecord : undefined,
+        },
       )
       formulaDataByRecord = new Map(formulaRecords.map((record) => [record.recordId, record.data]))
     }
@@ -5550,8 +5565,8 @@ export function createRecoveryComputedHelpers(authorityAccess: ResolvedRequestAc
   return {
     applyLookupRollup: (query, sheetId, fields, rows, links, values) =>
       applyLookupRollup(undefined, query, sheetId, fields, rows, links, values, authorityAccess),
-    computeDependentLookupRollupRecords: (query, sheetId, ids, changed) =>
-      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, { requireComplete }),
+    computeDependentLookupRollupRecords: (query, sheetId, ids, changed, sourceChanges) =>
+      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, { requireComplete, sourceChanges }),
     recalculateFormulaFields: (query, sheetId, fields, ids, changed, hydrated) =>
       recalculateFormulaFields(undefined, query, sheetId, fields, ids, changed, hydrated, undefined, authorityAccess, { requireComplete }),
   }
@@ -5572,8 +5587,8 @@ export function createRecordWriteHelpers(req: Request, _pool?: { query: QueryFn 
     serializeLinkSummaryMap,
     serializeAttachmentSummaryMap,
     applyLookupRollup: (q, sid, f, rows, rl, lv) => applyLookupRollup(req, q, sid, f, rows, rl, lv),
-    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed) =>
-      computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed),
+    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed, sourceChanges) =>
+      computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed, undefined, { sourceChanges }),
     recalculateFormulaFields: (q, sid, f, ids, changed, hydrated) =>
       recalculateFormulaFields(req, q, sid, f, ids, changed, hydrated),
     loadLinkValuesByRecord,
@@ -8079,7 +8094,7 @@ const runRecoveryPostCommitSideEffects = async (
     if (changedFieldIds.length > 0 && recordIds.length > 0) {
       // RWS Step 4 parity: hydrate the recovered source rows BEFORE formula recompute so a
       // formula-over-lookup sees the real lookup value (load rows → link values → applyLookupRollup →
-      // snapshot hydrated data → related recompute → recalculateFormulaFields(hydrated)).
+      // snapshot hydrated data → recalculateFormulaFields(hydrated) → related recompute).
       const recordRes = await query(
         'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
         [sheetId, recordIds],
@@ -8100,10 +8115,22 @@ const runRecoveryPostCommitSideEffects = async (
         hydratedDataByRecord = new Map(rows.map((row) => [row.id, { ...row.data }]))
       }
 
-      relatedRecords = await helpers.computeDependentLookupRollupRecords(query, sheetId, recordIds, changedFieldIds)
-
-      const formulaRecords = await helpers.recalculateFormulaFields(query, sheetId, fields, recordIds, changedFieldIds, hydratedDataByRecord)
-      for (const fr of formulaRecords) formulaByRecord.set(fr.recordId, fr.data)
+      // Best-effort recovery still refreshes direct links if source formula evaluation fails.
+      const changes = new Map(appliedReverts.map(row => [row.recordId, new Set(row.fieldIds)]))
+      for (const batch of recoveryFormulaGroups(changes)) {
+        try {
+          const formulaRecords = await helpers.recalculateFormulaFields(
+            query, sheetId, fields, batch.recordIds, batch.fieldIds, hydratedDataByRecord,
+          )
+          for (const fr of formulaRecords) formulaByRecord.set(fr.recordId, fr.data)
+        } catch {
+          console.warn('[univer-meta] recovery post-commit source formula recompute failed (non-fatal)')
+        }
+      }
+      relatedRecords = await helpers.computeDependentLookupRollupRecords(
+        query, sheetId, recordIds, changedFieldIds,
+        new Map([...changes].map(([id, changed]) => [id, { changed, materialized: new Set(Object.keys(formulaByRecord.get(id) ?? {})) }])),
+      )
     }
   } catch (err) {
     console.warn('[univer-meta] recovery post-commit formula/related recompute failed (non-fatal):', err)
@@ -20591,7 +20618,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           req, query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped, patchContext.readableEchoFieldIds, access, capabilities,
         ).catch(() => null)
         const related = await computeDependentLookupRollupRecords(
-          req, query, sourceSheetId, [sourceId], changed, undefined, { patchSkips: skipped, materializedFieldIds: source?.materializedFieldIds },
+          req, query, sourceSheetId, [sourceId], changed, undefined, {
+            patchSkips: skipped,
+            sourceChanges: source ? new Map([[sourceId, { changed: new Set(changed), materialized: source.materializedFieldIds }]]) : undefined,
+          },
         ).catch(() => null)
         if (!source || !related) console.error('[record-service] Formula recalculation failed')
         return {
