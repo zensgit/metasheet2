@@ -2598,6 +2598,8 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('FROM attendance_holidays')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
+      // The preview reads the day's frozen timezone context; this day has none.
+      if (sql.includes('FROM attendance_timezone_context_companions')) return []
       throw new Error(`unexpected query: ${sql}`)
     })
 
