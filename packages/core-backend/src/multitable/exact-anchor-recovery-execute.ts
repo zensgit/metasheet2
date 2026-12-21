@@ -163,28 +163,44 @@ export interface ExactAnchorLinkInvalidation {
   fieldIds: string[]
 }
 
+/** Batch only identical deltas so a change to A cannot recompute an unrelated formula on B. */
+export function recoveryFormulaGroups(changes: ReadonlyMap<string, ReadonlySet<string>>) {
+  const groups = new Map<string, { recordIds: string[]; fieldIds: string[] }>()
+  for (const [recordId, changed] of changes) {
+    if (!changed.size) continue
+    const fieldIds = [...changed].sort()
+    const key = JSON.stringify(fieldIds)
+    const group = groups.get(key) ?? { recordIds: [], fieldIds }
+    group.recordIds.push(recordId)
+    groups.set(key, group)
+  }
+  return groups.values()
+}
+
+// Losing different links on different rows must not produce a sheet-wide cross product.
+type LinkInvalidationGroups = Map<string, Map<string, Set<string>>>
+
 function addLinkInvalidation(
-  groups: Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>,
+  groups: LinkInvalidationGroups,
   sheetId: string,
   recordId: string,
   fieldId: string,
 ): void {
-  const group = groups.get(sheetId) ?? { recordIds: new Set<string>(), fieldIds: new Set<string>() }
-  group.recordIds.add(recordId)
-  group.fieldIds.add(fieldId)
-  groups.set(sheetId, group)
+  const records = groups.get(sheetId) ?? new Map<string, Set<string>>()
+  const fields = records.get(recordId) ?? new Set<string>()
+  fields.add(fieldId)
+  records.set(recordId, fields)
+  groups.set(sheetId, records)
 }
 
-function serializeLinkInvalidations(
-  groups: Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>,
-): ExactAnchorLinkInvalidation[] {
-  return [...groups.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([sheetId, group]) => ({
-      sheetId,
-      recordIds: [...group.recordIds].sort(),
-      fieldIds: [...group.fieldIds].sort(),
-    }))
+function serializeLinkInvalidations(groups: LinkInvalidationGroups): ExactAnchorLinkInvalidation[] {
+  const result: ExactAnchorLinkInvalidation[] = []
+  for (const sheetId of [...groups.keys()].sort()) {
+    const records = groups.get(sheetId)!
+    const ordered = new Map([...records].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+    for (const group of recoveryFormulaGroups(ordered)) result.push({ sheetId, ...group })
+  }
+  return result
 }
 
 async function collectResetLinkInvalidations(
@@ -233,7 +249,7 @@ async function collectResetLinkInvalidations(
     }
   }
 
-  const groups = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+  const groups: LinkInvalidationGroups = new Map()
   for (const row of rows) {
     const sourceRecordId = String(row.record_id)
     const targetRecordId = String(row.foreign_record_id)
@@ -2577,7 +2593,7 @@ async function applyExactAnchorRecoveryAttempt(
         // CAS miss ⇒ the locked row moved under us ⇒ preview-drift, full rollback (never a bare Error).
         const row = upd.rows[0] as { version?: unknown; yjs_incarnation: string | null } | undefined
         if (!row) throw new ApplyRefusalError('preview-drift')
-        const linkInvalidationGroups = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+        const linkInvalidationGroups: LinkInvalidationGroups = new Map()
         for (const lu of rw.linkUpdates) {
           const changedTargetIds = await syncOneOutboundLinkField(query, rw.recordId, lu.fieldId, lu.targetIds)
           const mirror = sameBaseMirrorConfigByField.get(lu.fieldId)
