@@ -99,7 +99,7 @@ jobs:
             MIN_APPROVING_REVIEW_COUNT="${MIN_APPROVING_REVIEW_COUNT}" \
             REQUIRE_CODE_OWNER_REVIEWS="${REQUIRE_CODE_OWNER_REVIEWS}" \
             OUTPUT_JSON="output/branch-policy/policy.json" \
-            ./scripts/ops/attendance-check-branch-protection.sh 2>&1 | tee -a "$log_file"
+            ./scripts/ops/attendance-check-branch-protection.sh --require-main-approval-ruleset 2>&1 | tee -a "$log_file"
             return "${PIPESTATUS[0]}"
           }
 
