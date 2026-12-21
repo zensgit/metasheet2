@@ -303,17 +303,47 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     ])
   })
 
+  it('makes the central cancel-round refusal non-actionable, replaces its server message, and guards submit', async () => {
+    const serverMessage = 'Synthetic central cancel-round refusal'
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({
+        error: { code: 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED', message: serverMessage },
+      }, 409))
+    await mountView()
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    const reject = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-reject"]')
+    approve.click()
+
+    const error = await waitForElement('[data-testid="card-decision-submit-error"]')
+    expect(error.getAttribute('data-title')).toBe('请在应用内处理')
+    expect(container!.textContent).not.toContain(serverMessage)
+    expect(approve.disabled).toBe(true)
+    expect(reject.disabled).toBe(true)
+    approve.disabled = false
+    reject.disabled = false
+    approve.click()
+    reject.click()
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it.each([400, 403])('keeps a definitive action refusal (%i) on the form without rereading', async (status) => {
     const message = 'Synthetic decision refusal'
     apiFetchMock
       .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
       .mockResolvedValueOnce(jsonResponse({ error: { code: 'ACTION_DENIED', message } }, status))
     await mountView()
+    const field = await waitForElement<HTMLTextAreaElement>('textarea')
+    field.value = 'Synthetic comment'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
     const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    const reject = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-reject"]')
+    await waitForUi(() => expect(reject.disabled).toBe(false))
     approve.click()
     const error = await waitForElement('[data-testid="card-decision-submit-error"]')
     expect(error.getAttribute('data-title')).toBe(message)
     expect(approve.disabled).toBe(false)
+    expect(reject.disabled).toBe(false)
     expect(apiFetchMock).toHaveBeenCalledTimes(2)
   })
 

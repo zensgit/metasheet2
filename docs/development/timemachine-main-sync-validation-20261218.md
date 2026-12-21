@@ -197,3 +197,11 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 - 在两版上，修改前各有三项失败。父进程收到少一张表的完成消息仍会接受，最终配对在进程退出场景或陈旧工作进程场景少一张表时都会给出 PASS。
 - `e9b1194be` 统一读取清单下限。#6314 为 7，完整组合为 10。Node 20.20.2 和 24.14.1 各自执行 8 个相邻单测文件，父层各 131/131，完整组合各 142/142。每个版本和每层另做 84 次纯函数双向边界检查。两层验收脚本类型检查和父层 `pnpm validate:all` 通过。
 - 独立审阅核对了模块加载、消息校验、两侧下限、失败退出和清理逻辑。实际 APFS、数据库演练及 staging 均未执行，原有 HOLD 保持。
+
+## AOI-14 与组织引用检查（2026-12-21 UTC）
+
+`078cb1110` 将主线 `b00512580` 合入 `ddebe79b6`。唯一冲突在 `persisted-references.ts`。用父分支原清单核验合并代码时，238 个绑定中有 3 个不匹配。复核实际写入后，仅重算 `approval_instances.metadata`、`approval_instances.policy_snapshot` 和 `multitable_automation_approval_bridges.trigger_event` 的摘要。独立复算与提交逐项一致，另 13 个文件与主线完全相同。
+
+- 组合层的 E11 真实字段变异测试在 Node 24 上收到空输出。单独执行子进程确认该 CommonJS 模块没有可用的同名导出。`359a9283c` 通过当前 Node 和 tsx 加载真实模块，在解析结果前检查退出状态。独立审阅确认变异前后的输出断言和摘要拒绝断言均保留。
+- 在父层和完整组合层，Node 20.20.2、24.14.1 各跑 6 个文件，每次 145/145。包含引用清单、取消轮次、恢复消息和双目标回执检查。定向 TypeScript 检查、组合层验收脚本类型检查及父层 `pnpm validate:all` 通过。
+- 隔离 PostgreSQL 14 的组织引用及取消轮次两份集成测试 30/30。确认临时引用库余数为零，并关闭一次性合成数据库。主线带入的前端 4 个文件 107/107，开关清单 101/101。未启用 TM，原生演练及 staging 仍为 HOLD。
