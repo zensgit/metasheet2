@@ -580,7 +580,8 @@
           :row-action-overrides="grid.rowActionOverrides.value"
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
-          :can-copy-selected-record="gridCopyRoute !== null"
+          :context-menu-enabled="!capabilitiesStale && !recordViewDenied && !manualRowDialog.visible"
+          :can-copy-selected-record="gridCopyRoute !== null && !manualRowDialog.visible"
           :can-prefill-manual-row="manualRowPrefillAvailable"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
@@ -3979,7 +3980,7 @@ const gridCopyRoute = computed(() => {
 })
 
 function onCopySelectedRecord(recordId: string) {
-  if (recordId !== selectedRecordId.value) return
+  if (recordId !== selectedRecordId.value || manualRowDialog.value.visible) return
   if (gridCopyRoute.value === 'manual') return onManualCopyRecord(recordId)
   if (gridCopyRoute.value === 'duplicate') return onDuplicateRecord(recordId)
 }
