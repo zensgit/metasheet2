@@ -3,7 +3,7 @@ import type { RecoveryArchiveDerivedWork } from './recovery-archive-derived-effe
 import { acquireRecoveryAuthorityLease, type RecoverySheetAuthority } from './recovery-authorization-stability'
 import type { RecordWriteHelpers, UniverMetaField, UniverMetaRecord, RelationalLinkField } from './record-write-service'
 import { loadFieldsForSheet } from './loaders'
-import { discoverRecoveryAuthoritySheetIds } from './exact-anchor-recovery-execute'
+import { discoverRecoveryAuthoritySheetIds, recoveryFormulaGroups } from './exact-anchor-recovery-execute'
 import { withFencedDerivedTransaction } from './derived-write-fence'
 import type { RecoveryArchiveRestoreJobTransaction } from './recovery-archive-restore-jobs'
 
@@ -43,20 +43,6 @@ export async function runRecoveryArchiveDerivedTransaction(
 type ComputedHelpers = Pick<RecordWriteHelpers,
   'applyLookupRollup' | 'computeDependentLookupRollupRecords' | 'recalculateFormulaFields' |
   'loadLinkValuesByRecord' | 'parseLinkFieldConfig' | 'normalizeJson'>
-
-/** Batch only identical deltas so a change to A cannot recompute an unrelated formula on B. */
-export function recoveryFormulaGroups(changes: ReadonlyMap<string, ReadonlySet<string>>) {
-  const groups = new Map<string, { recordIds: string[]; fieldIds: string[] }>()
-  for (const [recordId, changed] of changes) {
-    if (!changed.size) continue
-    const fieldIds = [...changed].sort()
-    const key = JSON.stringify(fieldIds)
-    const group = groups.get(key) ?? { recordIds: [], fieldIds }
-    group.recordIds.push(recordId)
-    groups.set(key, group)
-  }
-  return groups.values()
-}
 
 /** Internal assembly only: the route factory binds canonical authority and strict computed helpers. */
 export function bindRecoveryArchiveDerivedProcessor(deps: {
