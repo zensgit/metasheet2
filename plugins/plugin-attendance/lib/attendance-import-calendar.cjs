@@ -28,6 +28,36 @@ function canonicalizeImportRowWorkDate(value) {
   return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
+// The one canonical work date (YYYY-MM-DD) of an import row, or null. Only year-first spellings
+// are read: YYYY-M-D with '-', '/' or '.' separators, optionally followed by a time and then a
+// zone or offset suffix (the date is taken as written), YYYYMMDD, and the 10-13 digit epoch forms
+// normalizeDateOnly reads (UTC date). Month- or day-first dates, two-digit years and invalid
+// calendar dates give null: the row is refused, never guessed.
+function canonicalImportWorkDate(value) {
+  let text
+  if (typeof value === 'string') text = value.trim()
+  else if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) text = String(value)
+  else return null
+  if (/^\d{10,13}$/.test(text)) {
+    const date = new Date(Number(text.length === 10 ? `${text}000` : text))
+    return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10)
+  }
+  const match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?: ?(?:Z|[+-]\d{2}(?::?\d{2})?))?)?$/i.exec(text)
+    || /^(\d{4})(\d{2})(\d{2})$/.exec(text)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
+  return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+// True only for a work date already in its canonical form (a real calendar day).
+function isCanonicalImportWorkDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && canonicalImportWorkDate(value) === value
+}
+
 async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce, fallbackUserId, enforceSessionOrg, deferCalendarErrors }, helpers) {
   const {
     loadDefaultRule, loadAttendanceGroupRuleSetMap, loadRuleSetConfigById,
@@ -56,7 +86,10 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
   const byDay = new Map()
   for (const row of rows) {
     const instant = parseImportAbsoluteDate(row.workDate)
-    let workDate = canonicalizeImportRowWorkDate(coalesce ? normalizeDateOnly(row.workDate) : row.workDate)
+    // A row date with no canonical reading keeps its text: the importer refuses that row before any
+    // lookup or write. Coalescing lanes still read the date through normalizeDateOnly first.
+    const written = coalesce ? normalizeDateOnly(row.workDate) : row.workDate
+    let workDate = canonicalImportWorkDate(written) ?? canonicalizeImportRowWorkDate(written)
     if (instant) {
       try {
         baseRule ??= await loadDefaultRule(db, orgId, 'import-calendar', 'strict', enforceSessionOrg)
@@ -164,4 +197,11 @@ async function iterateImportCalendarRows({ iterateRows, normalizeRows, onRow }) 
   return { ...result, rowCount }
 }
 
-module.exports = { parseImportAbsoluteDate, canonicalizeImportRowWorkDate, normalizeImportCalendarRows, iterateImportCalendarRows }
+module.exports = {
+  parseImportAbsoluteDate,
+  canonicalizeImportRowWorkDate,
+  canonicalImportWorkDate,
+  isCanonicalImportWorkDate,
+  normalizeImportCalendarRows,
+  iterateImportCalendarRows,
+}

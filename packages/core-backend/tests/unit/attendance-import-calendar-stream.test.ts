@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-const { canonicalizeImportRowWorkDate, iterateImportCalendarRows, normalizeImportCalendarRows } = require('../../../../plugins/plugin-attendance/lib/attendance-import-calendar.cjs')
+const {
+  canonicalImportWorkDate,
+  canonicalizeImportRowWorkDate,
+  isCanonicalImportWorkDate,
+  iterateImportCalendarRows,
+  normalizeImportCalendarRows,
+} = require('../../../../plugins/plugin-attendance/lib/attendance-import-calendar.cjs')
 
 function source(count: number) {
   const parsed: number[] = []
@@ -184,6 +190,89 @@ describe('import row work date canonicalization', () => {
       '2026-01-05',
       '2026-01-05',
       '2006-01-20',
+    ])
+  })
+})
+
+describe('one canonical year-first work date per import row', () => {
+  const unexpectedCall = () => { throw new Error('unexpected calendar helper call') }
+  const noCalendarHelpers = {
+    loadDefaultRule: unexpectedCall,
+    loadAttendanceGroupRuleSetMap: unexpectedCall,
+    loadRuleSetConfigById: unexpectedCall,
+    resolveAttendanceGroupKey: unexpectedCall,
+    normalizeRuleOverride: unexpectedCall,
+    toWorkDate: unexpectedCall,
+    normalizeDateOnly: unexpectedCall,
+    resolveRowUserId: unexpectedCall,
+    resolveImportRowUserReference: unexpectedCall,
+    loadAttendanceImportUserIdentifierIndex: unexpectedCall,
+    loadRotationAssignment: unexpectedCall,
+    loadShiftAssignment: unexpectedCall,
+    addDaysToDateKey: unexpectedCall,
+    HttpError: unexpectedCall,
+  }
+
+  it.each([
+    ['2026-1-5', '2026-01-05'],
+    ['2026/1/5', '2026-01-05'],
+    ['2026.01.05', '2026-01-05'],
+    [' 2026-01-05 ', '2026-01-05'],
+    ['20260105', '2026-01-05'],
+    ['2026-01-05 08:00', '2026-01-05'],
+    ['2026-01-05 00:00:00+08', '2026-01-05'],
+    ['2026-1-5 08:00+08', '2026-01-05'],
+    ['2026-01-05T23:30:00-05', '2026-01-05'],
+    ['2026-01-05 08:00:00.123 +0800', '2026-01-05'],
+    ['1790094600', '2026-09-22'],
+    ['1790094600000', '2026-09-22'],
+    [20260105, '2026-01-05'],
+  ])('reads %j as %j (the date as written)', (value, expected) => {
+    expect(canonicalImportWorkDate(value)).toBe(expected)
+  })
+
+  it.each([
+    '07/24/2026',
+    '05-01-2026',
+    '24.07.2026',
+    '26-01-05',
+    '2026-02-30',
+    '2026-13-01',
+    '0026-01-05',
+    '2026-01-05+08',
+    '2026-01-05 Monday',
+    'not-a-date',
+    '',
+    '   ',
+    null,
+    undefined,
+    {},
+  ])('refuses %j instead of guessing', (value) => {
+    expect(canonicalImportWorkDate(value)).toBeNull()
+    expect(isCanonicalImportWorkDate(value)).toBe(false)
+  })
+
+  it('treats only a real calendar day in YYYY-MM-DD as canonical', () => {
+    expect(isCanonicalImportWorkDate('2026-01-05')).toBe(true)
+    expect(isCanonicalImportWorkDate('2028-02-29')).toBe(true)
+    expect(isCanonicalImportWorkDate('2026-02-29')).toBe(false)
+    expect(isCanonicalImportWorkDate('2026-1-5')).toBe(false)
+    expect(isCanonicalImportWorkDate(' 2026-01-05')).toBe(false)
+  })
+
+  it('canonicalizes a zone-suffixed row date and leaves a month- or day-first one for the importer to refuse', async () => {
+    const result = await normalizeImportCalendarRows({
+      db: {},
+      orgId: 'org',
+      payload: {},
+      rows: ['07/24/2026', '05-01-2026', '2026-1-5 08:00+08', '2026-01-05 00:00:00+08'].map(workDate => ({ workDate })),
+      coalesce: false,
+    }, noCalendarHelpers)
+    expect(result.rows.map((row: { workDate: string }) => row.workDate)).toEqual([
+      '07/24/2026',
+      '05-01-2026',
+      '2026-01-05',
+      '2026-01-05',
     ])
   })
 })

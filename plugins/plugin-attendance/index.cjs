@@ -1,5 +1,7 @@
 const crypto = require('crypto')
-const { parseImportAbsoluteDate, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
+const {
+  parseImportAbsoluteDate, normalizeImportCalendarRows, iterateImportCalendarRows, isCanonicalImportWorkDate,
+} = require('./lib/attendance-import-calendar.cjs')
 const {
   previousCalendarDates, createDailyCalendarScheduler,
   loadDailyCalendarDefaultRule, loadDailyCalendarOrgPlans,
@@ -10308,6 +10310,9 @@ function mapImportBatchRow(row) {
 	  return cachedImportBatchIdempotencyColumn
 	}
 
+// The row warning for a work date with no canonical year-first reading; the row is skipped.
+const IMPORT_WORK_DATE_FORMAT_WARNING = 'Invalid workDate: use YYYY-MM-DD (year, month, day)'
+
 	function buildSkippedImportSnapshot({ warnings, row, reason }) {
 	  const safeWarnings = Array.isArray(warnings) ? warnings.map((w) => String(w)) : []
 	  const snapshot = {
@@ -10326,7 +10331,8 @@ function mapImportBatchRow(row) {
 	  }
 	  if (row && typeof row === 'object') {
 	    snapshot.row = {
-      workDate: normalizeImportWorkDateForStorage(row.workDate),
+      // A refused row date is never read: it stays in the raw evidence only.
+      workDate: isCanonicalImportWorkDate(row.workDate) ? row.workDate : null,
 	      userId: row.userId ?? row.user_id ?? null,
 	      fields: row.fields ?? {},
 	    }
@@ -29430,6 +29436,7 @@ module.exports = {
           }))
         }
         if (!workDate) warnings.push('Missing workDate')
+        else if (!isCanonicalImportWorkDate(workDate)) warnings.push(IMPORT_WORK_DATE_FORMAT_WARNING)
 	        if (requiredFields.length) {
 	          const missingRequired = requiredFields.filter((field) => {
 	            const value = resolveRequiredFieldValue(row, field)
@@ -29951,8 +29958,8 @@ module.exports = {
 	      const scopeWorkDates = new Set()
 	      const scopeUserIds = new Set()
 		      const rowScan = await rowSource.iterateRows((row, sourceOrdinal) => {
-	        const workDate = row?.workDate
-	        if (typeof workDate === 'string' && workDate.trim()) scopeWorkDates.add(workDate.trim())
+	        // Only a canonical work date bounds the import; a row with any other date is refused below.
+	        if (isCanonicalImportWorkDate(row?.workDate)) scopeWorkDates.add(row.workDate)
 	        const rowUserId = resolveImportRowUserReference(row, {
 	          ...importUserResolveOptions,
 	          userIdentifierIndex,
@@ -30486,6 +30493,7 @@ module.exports = {
             }))
           }
           if (!workDate) importWarnings.push('Missing workDate')
+          else if (!isCanonicalImportWorkDate(workDate)) importWarnings.push(IMPORT_WORK_DATE_FORMAT_WARNING)
 	          if (requiredFields.length) {
 	            const missingRequired = requiredFields.filter((field) => {
 	              const value = resolveRequiredFieldValue(row, field)
@@ -30532,7 +30540,8 @@ module.exports = {
 		              : undefined
 		            await enqueueImportItem({
 	              userId: rowUserId ?? null,
-	              workDate: workDate ?? null,
+	              // The item and its plan entry carry only a canonical date; the raw one stays in rawEvidence.
+	              workDate: isCanonicalImportWorkDate(workDate) ? workDate : null,
 		              recordId: null,
 		              previewSnapshot: snapshot,
 		              sourceOrdinal,
@@ -44495,6 +44504,7 @@ module.exports = {
               }))
             }
             if (!workDate) importWarnings.push('Missing workDate')
+            else if (!isCanonicalImportWorkDate(workDate)) importWarnings.push(IMPORT_WORK_DATE_FORMAT_WARNING)
             if (requiredFields.length) {
               const missingRequired = requiredFields.filter((field) => {
                 const value = resolveRequiredFieldValue(row, field)
