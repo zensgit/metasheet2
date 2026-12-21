@@ -16,7 +16,7 @@ import {
   type RecoveryArchiveRestoreJobQuery,
 } from '../src/multitable/recovery-archive-restore-jobs'
 
-import type { ManualChunkWitness } from './verify-recovery-local-scenarios'
+import type { ManualChunkWitness, ManualTakeoverWitness } from './verify-recovery-local-scenarios'
 
 async function snapshot(query: RecoveryArchiveRestoreJobQuery) {
   const tables = await query(`SELECT tablename FROM pg_catalog.pg_tables
@@ -48,7 +48,7 @@ export async function runGenuineStaleWorkerScenario(input: {
   readonly jobId: string
   readonly generationId: string
   readonly signal: AbortSignal
-}): Promise<{ firstChunks: ManualChunkWitness[]; blockFence: string }> {
+}): Promise<Required<ManualTakeoverWitness> & { firstChunks: ManualChunkWitness[] }> {
   const { database, composition, jobId, generationId, signal } = input
   const query: RecoveryArchiveRestoreJobQuery = (text, values) => {
     signal.throwIfAborted()
@@ -120,9 +120,15 @@ export async function runGenuineStaleWorkerScenario(input: {
   // The new real claim must still be usable after both old-claim refusals.
   assert.deepEqual(await execute(nextClaim), { kind: 'committed', chunkIndex: 1, completedCount: '5001' })
   assert.deepEqual(await execute(nextClaim), { kind: 'no_pending_chunk' })
-  await finalizeRecoveryArchiveRestoreJob(database.transaction, nextClaim, {
+  const terminal = await finalizeRecoveryArchiveRestoreJob(database.transaction, nextClaim, {
     replayHorizonMs: composition.worker.replayHorizonMs,
   })
   outside()
-  return { firstChunks, blockFence: firstClaim.blockFence }
+  assert.ok(terminal?.id === jobId && terminal.state === 'done'
+    && terminal.totalCount === '5001' && terminal.completedCount === '5001'
+    && terminal.workerFence === nextClaim.workerFence
+    && typeof terminal.terminalOperationId === 'string' && terminal.terminalOperationId.trim().length > 0,
+  'RECOVERY_LOCAL_STALE_WORKER_FINALIZE_MISMATCH')
+  return { firstChunks, blockFence: nextClaim.blockFence, workerFence: nextClaim.workerFence,
+    terminalOperationId: terminal.terminalOperationId }
 }

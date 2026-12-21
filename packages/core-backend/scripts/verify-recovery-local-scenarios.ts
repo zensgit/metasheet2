@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { ROLLBACK_MIN_TABLE_COUNT } from './verify-recovery-local-rollback-contract'
 
 /** Pure acceptance judgement; importing it performs no native IO. */
@@ -16,6 +17,29 @@ export interface ManualChunkWitness {
   readonly state: string
   readonly committed_count: string | null
   readonly operation_id: string | null
+}
+
+export interface ManualTakeoverWitness {
+  readonly blockFence: string
+  readonly workerFence: string
+  readonly terminalOperationId?: string
+}
+
+export function assertManualTargetCompletion(
+  scenario: ManualTargetScenario,
+  expected: ManualTakeoverWitness,
+  done: { block_fence: string; worker_fence: string; terminal_operation_id: string | null },
+): void {
+  const positive = (value: string) => typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+  // The launcher can claim again before finalizing. The controlled worker B
+  // finishes with its own original claim and returns the aggregate it sealed.
+  assert.ok(positive(expected.blockFence) && done.block_fence === expected.blockFence
+    && positive(expected.workerFence) && positive(done.worker_fence)
+    && typeof done.terminal_operation_id === 'string' && done.terminal_operation_id.trim().length > 0
+    && (scenario === 'stale-worker'
+      ? done.worker_fence === expected.workerFence && done.terminal_operation_id === expected.terminalOperationId
+      : scenario === 'process-crash' && BigInt(done.worker_fence) >= BigInt(expected.workerFence)),
+  'RECOVERY_LOCAL_BACKUP_MANUAL_TERMINAL_MISMATCH')
 }
 
 export function qualifyManualTargetPair(
