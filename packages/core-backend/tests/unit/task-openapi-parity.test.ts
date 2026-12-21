@@ -58,6 +58,7 @@ function readRoutes(): Set<string> {
   const routes = [
     ['tasks', 'router', 25],
     ['tasks-lists', 'router', 27],
+    ['task-group-order', 'router', 2],
     ['tasks-settings', 'router', 2],
     ['todo', 'r', 2],
     ['multitable-record-tasks', 'router', 1],
@@ -79,7 +80,7 @@ function readRoutes(): Set<string> {
     return literalRoutes
   })
   const unique = new Set(pairs)
-  expect(unique.size, 'Unique task registrations').toBe(57)
+  expect(unique.size, 'Unique task registrations').toBe(59)
   return unique
 }
 
@@ -210,6 +211,32 @@ describe('Task OpenAPI parity', () => {
       { items: [{ ...event, eventType: 'unsafe_custom_event' }], nextCursor: null },
       { items: [event] },
     ]) expect(valid(body)).toBe(false)
+  })
+
+  it('documents both strict group-order writes, the 50-id ceiling and stale/invalid responses', () => {
+    const ajv = new Ajv({ strict: false, validateFormats: false })
+    ajv.addSchema(source, 'tasks')
+    const valid = ajv.getSchema('tasks#/components/schemas/TaskGroupOrderInput')!
+    const fifty = Array.from({ length: 50 }, (_, index) => `tgrp_${index}`)
+    expect(valid({ expectedOrder: fifty, order: fifty })).toBe(true)
+    for (const body of [
+      { expectedOrder: [...fifty, 'tgrp_50'], order: fifty },
+      { expectedOrder: fifty, order: [...fifty, 'tgrp_50'] },
+      { expectedOrder: ['tgrp_a', 'tgrp_a'], order: ['tgrp_a'] },
+      { expectedOrder: [], order: [], extra: true },
+    ]) expect(valid(body)).toBe(false)
+    for (const [path, response] of [
+      ['/api/task-lists/{id}/groups/order', '#/components/schemas/TaskListGroupPage'],
+      ['/api/task-groups/order', '#/components/schemas/TaskGroupPage'],
+    ] as const) {
+      const operation = source.paths[path].put as Operation
+      expect(operation.requestBody?.required).toBe(true)
+      for (const status of ['409', '422']) {
+        expect(operation.responses?.[status]?.content?.['application/json']?.schema)
+          .toEqual({ $ref: '#/components/schemas/TaskError' })
+      }
+      expect(operation.responses?.['200']?.content?.['application/json']?.schema).toEqual({ $ref: response })
+    }
   })
 
   it('keeps required and optional task inputs distinct in the generated SDK', () => {

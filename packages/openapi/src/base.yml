@@ -11297,6 +11297,21 @@ components:
       required: [name]
       properties:
         name: { type: string, minLength: 1 }
+    TaskGroupOrderInput:
+      type: object
+      additionalProperties: false
+      required: [expectedOrder, order]
+      properties:
+        expectedOrder:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, pattern: '^[!-~]+$' }
+        order:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, pattern: '^[!-~]+$' }
     TaskListGroup:
       type: object
       additionalProperties: false

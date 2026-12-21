@@ -234,6 +234,22 @@ test.describe('task member', () => {
     await page.reload()
     await expect(group.getByTestId('tasks-group-name')).toHaveText(name)
     await expect(placed).toHaveAttribute('href', task.path)
+    const columns = page.getByTestId('tasks-group-name')
+    const before = await columns.allTextContents()
+    const index = before.indexOf(name)
+    expect(index).toBeGreaterThan(0)
+    const after = [...before]
+    after.splice(index - 1, 2, name, before[index - 1])
+    const [write] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname === '/api/task-groups/order'),
+      group.getByTestId('tasks-group-column-up').press('Enter'),
+    ])
+    expect(write.status()).toBe(200)
+    await expect(columns).toHaveText(after)
+    await page.reload()
+    await expect(columns).toHaveText(after)
+    await expect(placed).toHaveAttribute('href', task.path)
     await placed.scrollIntoViewIfNeeded()
     await capture(page, info, 'personal-group')
   })

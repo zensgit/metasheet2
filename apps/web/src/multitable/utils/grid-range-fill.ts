@@ -14,7 +14,7 @@ export interface RangeChange { recordId: string; fieldId: string; value: unknown
  * read-only cell keeps the old all-or-nothing READ_ONLY refusal.
  */
 export interface RangePlan { changes: RangeChange[]; skippedLockedCells: number }
-type ErrorCode = 'INVALID_RANGE' | 'TOO_LARGE' | 'INVALID_CLIPBOARD' | 'OUT_OF_BOUNDS'
+type ErrorCode = 'INVALID_RANGE' | 'TOO_LARGE' | 'INVALID_CLIPBOARD' | 'OUT_OF_BOUNDS' | 'PASTE_SIZE_MISMATCH'
   | 'READ_ONLY' | 'INVALID_VALUE' | 'INCOMPATIBLE_TYPE' | 'INVALID_SERIES'
 export class RangeOperationError extends Error {
   readonly code: ErrorCode
@@ -97,9 +97,11 @@ export function parseClipboardMatrix(text: string): string[][] {
 }
 
 export function serializeClipboardMatrix(values: unknown[][]): string {
-  matrixShape(values)
-  return values.map(row => row.map(value => {
+  const { width, height } = matrixShape(values)
+  return values.map((row, index) => row.map(value => {
     const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
+    // A bare final newline terminates the previous row. A tab already marks a multi-column blank row.
+    if (width === 1 && index === height - 1 && text === '') return '""'
     return /[\t\r\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
   }).join('\t')).join('\n')
 }
@@ -262,7 +264,7 @@ export function planRangePasteWithSkips(args: PlanContext & { target: CellRange;
     ? { ...args.target, bottom: args.target.top + height - 1, right: args.target.left + width - 1 } : args.target
   checkRange(target, args)
   if (rangeSize(target) > LIMIT) fail('TOO_LARGE')
-  if ((target.bottom - target.top + 1) % height || (target.right - target.left + 1) % width) fail('INVALID_RANGE')
+  if ((target.bottom - target.top + 1) % height || (target.right - target.left + 1) % width) fail('PASTE_SIZE_MISMATCH')
   const changes: RangeChange[] = []
   let skippedLockedCells = 0
   for (let row = target.top; row <= target.bottom; row++) {

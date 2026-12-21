@@ -297,12 +297,7 @@ describe('MultitableWorkbench drawer run-button handler wiring (B1-e)', () => {
   })
 })
 
-// Wire-drift lock for the duplicate / clone record affordance (design 2026-06-16; customer feedback 2026-10-27).
-// The drawer's 复制 (`@duplicate`) and the grid's reserved `@duplicate-record` listener (no gesture emits it since
-// the right-click duplicate was removed) are threaded by the workbench into the SAME onDuplicateRecord handler →
-// grid.duplicateRecord. A component-level test (drawer/grid emit) stays green even if the workbench forgets the
-// listener, shipping a dead feature — so capture the real listeners. Since 2026-10-27 the handler ASKS first
-// (window.confirm), the toast says a record was ADDED, and a /context `recordDuplicateBlocked` sheet refuses it.
+// The drawer and the selected grid row both use the existing duplicate confirmation.
 describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () => {
   let app: VueApp<Element> | null = null
   let container: HTMLDivElement | null = null
@@ -345,14 +340,19 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     await flushUi()
   }
 
-  it('threads the grid @duplicate-record listener into grid.duplicateRecord after a confirm, with the "added" toast', async () => {
+  it('threads the selected-row menu into grid.duplicateRecord after a confirm, with the "added" toast', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mountWorkbench()
     expect(capturedGridAttrs).not.toBeNull()
-    const onDuplicateRecord = capturedGridAttrs!.onDuplicateRecord as (recordId: string) => Promise<void>
-    expect(typeof onDuplicateRecord).toBe('function')
+    const copySelectedRecord = capturedGridAttrs!.onCopySelectedRecord as (recordId: string) => Promise<void>
+    expect(typeof copySelectedRecord).toBe('function')
 
-    await onDuplicateRecord('rec_source')
+    const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
+    select('rec_source')
+    await flushUi()
+    await copySelectedRecord('rec_other')
+    expect(confirmSpy).not.toHaveBeenCalled()
+    await copySelectedRecord('rec_source')
     await flushUi()
 
     expect(confirmSpy).toHaveBeenCalledTimes(1)
@@ -362,6 +362,29 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     expect(showSuccessSpy).toHaveBeenCalledTimes(1)
     expect(showSuccessSpy.mock.calls[0][0]).toBe('Added 1 duplicated record')
     expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pending grid copy from being submitted again through the row menu or drawer', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    let resolveCopy!: (recordId: string) => void
+    gridMock.duplicateRecord.mockReturnValueOnce(new Promise<string>(resolve => { resolveCopy = resolve }))
+    await mountWorkbench()
+    const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
+    select('rec_source')
+    await flushUi()
+    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(true)
+    const copy = capturedGridAttrs!.onCopySelectedRecord as (id: string) => Promise<void>
+    const first = copy('rec_source')
+    await flushUi()
+    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(false)
+    await copy('rec_source')
+    await (capturedDrawerAttrs!.onDuplicate as () => Promise<void>)()
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(gridMock.duplicateRecord).toHaveBeenCalledTimes(1)
+    resolveCopy('rec_clone')
+    await first
+    await flushUi()
+    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(true)
   })
 
   it('drawer 复制 + user CONFIRMS → grid.duplicateRecord with the selected record id; zh copy says a record was ADDED', async () => {
@@ -397,6 +420,13 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     await mountWorkbench()
     const reason = capturedDrawerAttrs!['duplicate-blocked-reason'] ?? capturedDrawerAttrs!.duplicateBlockedReason
     expect(reason).toBe(workbenchLabel('notice.recordDuplicateBlocked', false))
+    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(false)
+    const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
+    select('rec_open')
+    await flushUi()
+    await (capturedGridAttrs!.onCopySelectedRecord as (id: string) => Promise<void>)('rec_open')
+    expect(confirmSpy).not.toHaveBeenCalled()
+
 
     await selectAndDuplicateFromDrawer('rec_open')
 
