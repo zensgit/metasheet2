@@ -1,0 +1,303 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick, type App as VueApp } from 'vue'
+import { useLocale } from '../src/composables/useLocale'
+
+const apiFetchMock = vi.fn()
+
+vi.mock('../src/utils/api', () => ({
+  apiFetch: (...args: unknown[]) => apiFetchMock(...args),
+  apiGet: vi.fn(),
+}))
+
+import IntegrationConnectorWizard from '../src/components/integration/IntegrationConnectorWizard.vue'
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+async function flushUi(cycles = 8): Promise<void> {
+  for (let i = 0; i < cycles; i += 1) {
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await nextTick()
+  }
+}
+
+function setInput(testId: string, value: string): void {
+  const el = document.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement | HTMLSelectElement | null
+  if (!el) throw new Error(`missing ${testId}`)
+  el.value = value
+  el.dispatchEvent(new Event('input'))
+  el.dispatchEvent(new Event('change'))
+}
+
+describe('IntegrationConnectorWizard', () => {
+  let app: VueApp | null = null
+  let host: HTMLDivElement
+  const saved = vi.fn()
+  const closed = vi.fn()
+
+  beforeEach(() => {
+    apiFetchMock.mockReset()
+    saved.mockReset()
+    closed.mockReset()
+    useLocale().setLocale('zh-CN')
+    host = document.createElement('div')
+    document.body.appendChild(host)
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    app = null
+    host.remove()
+  })
+
+  function mountWizard(props: { open: boolean; initialKind?: 'sql' | 'http' | 'k3' | 'plm' | 'yida' | null }): void {
+    app = createApp(IntegrationConnectorWizard, {
+      ...props,
+      onSaved: saved,
+      onClose: closed,
+    })
+    app.mount(host)
+  }
+
+  function postedBodies(url: string): unknown[] {
+    return apiFetchMock.mock.calls
+      .filter(([calledUrl, init]) => calledUrl === url && (init as RequestInit | undefined)?.method === 'POST')
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
+  }
+
+  it('does not render the wizard root when open is false', async () => {
+    mountWizard({ open: false, initialKind: 'sql' })
+    await flushUi()
+    expect(document.querySelector('[data-testid="connector-wizard"]')).toBeNull()
+  })
+
+  it('shows the kind picker when open and initialKind is null', async () => {
+    mountWizard({ open: true, initialKind: null })
+    await flushUi()
+    const kinds = document.querySelector('[data-testid="connector-wizard-kinds"]')
+    expect(kinds).not.toBeNull()
+    expect(kinds?.textContent).toContain('SQL 数据库')
+    expect(kinds?.textContent).toContain('HTTP 接口')
+    expect(kinds?.textContent).toContain('K3 WISE')
+    expect(kinds?.textContent).toContain('PLM')
+    expect(kinds?.textContent).toContain('宜搭')
+  })
+
+  it('runs the SQL happy path without asking the user to type an id', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/data-sources/test' && method === 'POST') {
+        return jsonResponse({ ok: true, data: { success: true } })
+      }
+      if (url === '/api/data-sources' && method === 'POST') {
+        return jsonResponse({ ok: true })
+      }
+      if (String(url).includes('/schema')) {
+        return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [{ name: 'order_view' }] } })
+      }
+      if (url === '/api/integration/external-systems' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { name: string; kind: string }
+        return jsonResponse({
+          ok: true,
+          data: {
+            id: 'sys-sql-1',
+            tenantId: 'default',
+            workspaceId: null,
+            name: body.name,
+            kind: body.kind,
+            role: 'source',
+            status: 'active',
+          },
+        })
+      }
+      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
+        return jsonResponse({ ok: true, data: { ok: true } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+
+    expect(document.querySelector('[data-testid="connector-wizard"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="connector-wizard-kinds"]')).toBeNull()
+    expect(document.querySelector('[data-testid="ds-field-id"]')).toBeNull()
+    expect(host.textContent).not.toMatch(/connectionId|数据源 ID|data source id/i)
+
+    setInput('connector-wizard-sql-name', 'Plant Orders')
+    setInput('connector-wizard-sql-type', 'postgres')
+    setInput('connector-wizard-sql-host', 'db.internal')
+    setInput('connector-wizard-sql-port', '5432')
+    setInput('connector-wizard-sql-database', 'erp')
+    setInput('connector-wizard-sql-username', 'reader')
+    setInput('connector-wizard-sql-password', 'db-secret')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const draftBodies = postedBodies('/api/data-sources/test')
+    const createBodies = postedBodies('/api/data-sources')
+    expect(draftBodies).toHaveLength(1)
+    expect(createBodies).toHaveLength(1)
+    expect(draftBodies[0]).toEqual(createBodies[0])
+    expect(createBodies[0]).toMatchObject({
+      id: 'plant-orders',
+      name: 'Plant Orders',
+      type: 'postgres',
+      options: { readOnly: true },
+    })
+
+    const objectSelect = document.querySelector('[data-testid="connector-wizard-object"]') as HTMLSelectElement
+    expect(objectSelect).not.toBeNull()
+    expect(objectSelect.textContent).toContain('orders')
+    expect(objectSelect.textContent).toContain('order_view')
+    setInput('connector-wizard-object', 'orders')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const upserts = postedBodies('/api/integration/external-systems') as Array<{
+      kind: string
+      connectionId: string
+      config: { object: string }
+      role: string
+    }>
+    expect(upserts).toHaveLength(1)
+    expect(upserts[0].kind).toBe('data-source:sql-readonly')
+    expect(upserts[0].connectionId).toBe('plant-orders')
+    expect(upserts[0].config).toEqual({ object: 'orders' })
+    expect(upserts[0].role).toBe('source')
+    expect(saved).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="connector-wizard-connected"]')?.textContent).toContain('已连接')
+  })
+
+  it('omits a blank SQL password from the create payload', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/data-sources/test' && method === 'POST') {
+        return jsonResponse({ ok: true, data: { success: true } })
+      }
+      if (url === '/api/data-sources' && method === 'POST') {
+        return jsonResponse({ ok: true })
+      }
+      if (String(url).includes('/schema')) {
+        return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    setInput('connector-wizard-sql-name', 'No Secret')
+    setInput('connector-wizard-sql-host', 'db.internal')
+    setInput('connector-wizard-sql-database', 'erp')
+    setInput('connector-wizard-sql-username', 'reader')
+    setInput('connector-wizard-sql-password', '')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const createBodies = postedBodies('/api/data-sources') as Array<{ credentials?: Record<string, string> }>
+    expect(createBodies).toHaveLength(1)
+    expect(createBodies[0].credentials).toEqual({ username: 'reader' })
+    expect(createBodies[0].credentials).not.toHaveProperty('password')
+    expect(JSON.stringify(createBodies[0])).not.toContain('"password"')
+  })
+
+  it('upserts HTTP with config.baseUrl and omits blank credentials', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/integration/external-systems' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { name: string; kind: string }
+        return jsonResponse({
+          ok: true,
+          data: {
+            id: 'sys-http-1',
+            tenantId: 'default',
+            workspaceId: null,
+            name: body.name,
+            kind: body.kind,
+            role: 'source',
+            status: 'active',
+          },
+        })
+      }
+      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
+        return jsonResponse({ ok: true, data: { ok: true } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+
+    mountWizard({ open: true, initialKind: 'http' })
+    await flushUi()
+    expect(document.querySelector('[data-testid="connector-wizard-http-objects-note"]')?.textContent).toContain('对象和路径由实施人员在实施设置中补充')
+
+    setInput('connector-wizard-http-name', 'Vendor API')
+    setInput('connector-wizard-http-base-url', 'https://api.example.test')
+    setInput('connector-wizard-http-auth-mode', 'apiKey')
+    setInput('connector-wizard-http-api-key', '')
+    ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const upserts = postedBodies('/api/integration/external-systems') as Array<Record<string, unknown>>
+    expect(upserts).toHaveLength(1)
+    expect(upserts[0].kind).toBe('http')
+    expect(upserts[0].config).toEqual({ baseUrl: 'https://api.example.test' })
+    expect(upserts[0]).not.toHaveProperty('credentials')
+    expect(JSON.stringify(upserts[0])).not.toContain('""')
+    expect(saved).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves K3 as erp:k3-wise-webapi and does not render Submit or Audit buttons', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/integration/external-systems' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { name: string; kind: string; config?: { autoSubmit?: boolean; autoAudit?: boolean } }
+        return jsonResponse({
+          ok: true,
+          data: {
+            id: 'sys-k3-1',
+            tenantId: 'default',
+            workspaceId: null,
+            name: body.name,
+            kind: body.kind,
+            role: 'target',
+            status: 'active',
+            config: body.config ?? {},
+          },
+        })
+      }
+      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
+        return jsonResponse({ ok: true, data: { ok: true } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+
+    mountWizard({ open: true, initialKind: 'k3' })
+    await flushUi()
+
+    const buttons = Array.from(document.querySelectorAll('button')).map((button) => button.textContent || '')
+    expect(buttons.some((label) => /submit|audit|提交|审核/i.test(label))).toBe(false)
+    expect(document.body.textContent).not.toMatch(/materialSubmitPath|autoSubmit|自动 Submit/)
+    expect(document.querySelector('[data-testid="connector-wizard-k3-preset-link"]')?.getAttribute('href')).toBe('/integrations/k3-wise')
+
+    setInput('connector-wizard-k3-name', 'K3 Plant')
+    setInput('connector-wizard-k3-version', '15.1')
+    setInput('connector-wizard-k3-base-url', 'https://k3.example.test')
+    setInput('connector-wizard-k3-authority-code', 'authority-value')
+    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const upserts = postedBodies('/api/integration/external-systems') as Array<{
+      kind: string
+      config: { autoSubmit: boolean; autoAudit: boolean }
+    }>
+    expect(upserts).toHaveLength(1)
+    expect(upserts[0].kind).toBe('erp:k3-wise-webapi')
+    expect(upserts[0].config.autoSubmit).toBe(false)
+    expect(upserts[0].config.autoAudit).toBe(false)
+    expect(saved).toHaveBeenCalledTimes(1)
+  })
+})

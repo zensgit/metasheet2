@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest'
+import {
+  buildConnectorDataSourceId,
+  buildHttpConnectorCredentials,
+  buildHttpConnectorUpsertPayload,
+  buildK3WizardForm,
+  buildSqlCreatePayload,
+  CONNECTOR_DATA_SOURCE_ID_PATTERN,
+  isConnectorDataSourceId,
+  listConnectorSchemaObjects,
+} from '../src/services/integration/connectorWizard'
+
+describe('buildConnectorDataSourceId', () => {
+  it('slugs an ASCII name into letters, digits, and hyphens', () => {
+    expect(buildConnectorDataSourceId('ERP Main DB')).toBe('erp-main-db')
+    expect(isConnectorDataSourceId('erp-main-db')).toBe(true)
+  })
+
+  it('falls back to ds- plus a short suffix when the name has no ASCII slug', () => {
+    const id = buildConnectorDataSourceId('客户库')
+    expect(id.startsWith('ds-')).toBe(true)
+    expect(id).toMatch(CONNECTOR_DATA_SOURCE_ID_PATTERN)
+  })
+
+  it('never emits a leading or trailing hyphen', () => {
+    expect(buildConnectorDataSourceId('---Orders---')).toBe('orders')
+    expect(CONNECTOR_DATA_SOURCE_ID_PATTERN.test(buildConnectorDataSourceId('  '))).toBe(true)
+  })
+})
+
+describe('SQL create payload', () => {
+  it('omits a blank password and keeps readOnly true', () => {
+    const payload = buildSqlCreatePayload({
+      name: 'Orders',
+      sqlType: 'postgres',
+      host: 'db.internal',
+      port: '5432',
+      database: 'erp',
+      username: 'reader',
+      password: '',
+    }, 'orders')
+    expect(payload.id).toBe('orders')
+    expect(payload.options).toEqual({ readOnly: true })
+    expect(payload.credentials).toEqual({ username: 'reader' })
+    expect(payload.credentials).not.toHaveProperty('password')
+    expect(JSON.stringify(payload)).not.toContain('"password"')
+  })
+})
+
+describe('HTTP credentials', () => {
+  it('omits blank secrets and does not send empty strings', () => {
+    expect(buildHttpConnectorCredentials({
+      name: 'API',
+      baseUrl: 'https://api.example.test',
+      authMode: 'apiKey',
+      apiKey: '',
+      bearerToken: '',
+      username: '',
+      password: '',
+    })).toBeUndefined()
+
+    const payload = buildHttpConnectorUpsertPayload({
+      name: 'API',
+      baseUrl: 'https://api.example.test',
+      authMode: 'bearer',
+      apiKey: 'unused',
+      bearerToken: '',
+      username: '',
+      password: '',
+    }, { tenantId: 'default', workspaceId: null })
+    expect(payload.config).toEqual({ baseUrl: 'https://api.example.test' })
+    expect(payload.kind).toBe('http')
+    expect(payload.role).toBe('source')
+    expect(payload).not.toHaveProperty('credentials')
+  })
+
+  it('sends only the matching non-blank credential keys', () => {
+    expect(buildHttpConnectorCredentials({
+      name: 'API',
+      baseUrl: 'https://api.example.test',
+      authMode: 'basic',
+      apiKey: '',
+      bearerToken: '',
+      username: 'svc',
+      password: 'secret-value',
+    })).toEqual({ username: 'svc', password: 'secret-value' })
+  })
+})
+
+describe('K3 wizard form', () => {
+  it('starts from defaults and keeps autoSubmit, autoAudit, and sqlEnabled false', () => {
+    const form = buildK3WizardForm({
+      webApiName: 'K3 Plant',
+      version: '15.1',
+      environment: 'test',
+      baseUrl: 'https://k3.example.test',
+      authMode: 'authority-code',
+      authorityCode: 'code-value',
+      acctId: '',
+      username: '',
+      password: '',
+    })
+    expect(form.webApiName).toBe('K3 Plant')
+    expect(form.tokenPath).toBe('/K3API/Token/Create')
+    expect(form.loginPath).toBe('/K3API/Login')
+    expect(form.autoSubmit).toBe(false)
+    expect(form.autoAudit).toBe(false)
+    expect(form.sqlEnabled).toBe(false)
+  })
+})
+
+describe('schema object listing', () => {
+  it('lists tables and views by name', () => {
+    expect(listConnectorSchemaObjects({
+      tables: [{ name: 'orders', schema: 'public' }],
+      views: [{ name: 'order_view' }],
+    })).toEqual([
+      { name: 'public.orders', kind: 'table' },
+      { name: 'order_view', kind: 'view' },
+    ])
+  })
+})
