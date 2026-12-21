@@ -134,16 +134,17 @@ resolve_tsx_runner() {
 calculate_percentiles() {
     local metrics_url="$1"
     local output_file="$2"
+    local cache_scrape="$3"
 
     log_info "Calculating percentiles..."
 
-    local TSX_CMD
-    TSX_CMD=$(resolve_tsx_runner)
+    local -a tsx_cmd
+    read -r -a tsx_cmd <<< "$(resolve_tsx_runner)"
 
     # Ensure thresholds path is available to the TS script regardless of cwd (use non-readonly env var)
     export THRESHOLDS_PATH="$THRESHOLDS_FILE"
 
-    if ! eval "$TSX_CMD \"$PERCENTILES_SCRIPT\" \"$metrics_url\" \"$output_file\"" 2>&1 | grep -E '\[INFO\]|\[SUCCESS\]|\[ERROR\]' >&2; then
+    if ! "${tsx_cmd[@]}" "$PERCENTILES_SCRIPT" "$metrics_url" "$output_file" --cache-scrape "$cache_scrape" 2>&1 | grep -E '\[INFO\]|\[SUCCESS\]|\[ERROR\]' >&2; then
         log_error "Failed to calculate percentiles"
         exit 1
     fi
@@ -485,15 +486,13 @@ main() {
     fetch_raw_metrics "$metrics_url" "$temp_raw"
 
     # Calculate percentiles
-    calculate_percentiles "$metrics_url" "$temp_percentiles"
+    calculate_percentiles "$metrics_url" "$temp_percentiles" "$temp_raw"
 
     # Load percentiles data
     local percentiles_json=$(cat "$temp_percentiles")
 
     # Extract cache hit rate
     local cache_hit_json=$(calculate_cache_hit_rate_json "$temp_raw")
-    local cache_producer
-    cache_producer=$(node "$SCRIPT_DIR/phase5-cache-producer.mjs" "$temp_raw")
     local cache_hit_rate=0
     local cache_hit_rate_source=$(echo "$cache_hit_json" | jq -r '.source')
     local cache_hits=$(echo "$cache_hit_json" | jq -r '.hits')
@@ -644,7 +643,7 @@ main() {
   },
   "percentiles": $(echo "$percentiles_json" | jq '.metrics'),
   "counters": {
-    "cache_producer": $cache_producer,
+    "cache_producer": $(jq -c '.cache_scrapes.cache_producer' <<< "$percentiles_json"),
     "cache_hit_rate": $cache_hit_rate,
     "cache_hit_rate_source": "$cache_hit_rate_source",
     "cache_hits": $cache_hits,
@@ -663,6 +662,7 @@ main() {
   "validation": {
     "fallback_taxonomy_valid": $fallback_taxonomy_valid
   },
+  "cache_latency_sampling": $(jq -c '.cache_scrapes.sampling' <<< "$percentiles_json"),
   "warnings": $warnings,
   "assertions": $assertions,
   "summary": {

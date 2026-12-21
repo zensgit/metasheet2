@@ -13,6 +13,7 @@
  *   npx tsx scripts/phase5-metrics-percentiles.ts http://localhost:8900/metrics/prom /tmp/percentiles.json
  */
 
+import { correlateCacheScrapes } from './phase5-cache-producer.mjs';
 import * as fs from 'fs';
 import * as https from 'https';
 import * as http from 'http';
@@ -41,6 +42,7 @@ interface PercentileResult {
 }
 
 interface MetricsOutput {
+  cache_scrapes?: ReturnType<typeof correlateCacheScrapes>;
   timestamp: string;
   metrics: Record<string, PercentileResult>;
   raw_data: {
@@ -332,6 +334,10 @@ async function main() {
         histograms: relevantHistograms
       }
     };
+
+    if (args[2] === '--cache-scrape') {
+      output.cache_scrapes = correlateCacheScrapes(fs.readFileSync(args[3], 'utf8'), metricsText);
+    }
 
     const jsonOutput = JSON.stringify(output, null, 2);
 

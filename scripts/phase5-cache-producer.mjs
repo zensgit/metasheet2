@@ -42,6 +42,24 @@ export function parseCacheProducer(text) {
   return { ...identity, events: Object.fromEntries(counts) }
 }
 
+// The two responses can come from different replicas. Keep the first producer
+// and a verdict only. Never combine events from the two scrapes.
+export function correlateCacheScrapes(cacheText, latencyText) {
+  const first = parseCacheProducer(cacheText)
+  const second = parseCacheProducer(latencyText)
+  let processMatch = 'unknown'
+  if (first && second && first.build !== 'unknown' && second.build !== 'unknown') {
+    if (first.instance !== second.instance) {
+      processMatch = 'different'
+    } else if (first.build === second.build && first.plugin_initial === second.plugin_initial
+        && second.uptime_seconds >= first.uptime_seconds
+        && events.every(event => second.events[event] >= first.events[event])) {
+      processMatch = 'same'
+    }
+  }
+  return { cache_producer: first, sampling: { process: processMatch } }
+}
+
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   console.log(JSON.stringify(parseCacheProducer(readFileSync(process.argv[2], 'utf8'))))
 }

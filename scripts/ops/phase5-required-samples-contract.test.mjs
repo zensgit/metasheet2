@@ -122,6 +122,7 @@ test('keeps overall status pass when required latency samples satisfy thresholds
   assert.equal(result.json.summary.passed, 11);
   assert.equal(result.json.counters.cache_counter_evidence, null);
   assert.equal(result.json.counters.cache_producer, null);
+  assert.deepEqual(result.json.cache_latency_sampling, { process: 'unknown' });
 });
 
 test('distinguishes missing cache samples and enforces the inclusive 80 percent boundary', async () => {
@@ -279,6 +280,38 @@ test('binds diagnostics to the cache scrape across separate synthetic backend pr
   assert.equal(b.json.counters.cache_total, 1);
   assert.equal(a.json.assertions.find(x => x.metric === 'cache_hit_rate').status, 'na');
   assert.equal(b.json.assertions.find(x => x.metric === 'cache_hit_rate').status, 'fail');
+  assert.deepEqual(idle.json.cache_latency_sampling, { process: 'same' });
+  for (const [report, other] of [[a, right], [b, left]]) {
+    assert.deepEqual(report.json.cache_latency_sampling, { process: 'different' });
+    assert.ok(!JSON.stringify(report.json).includes(other.instance));
+  }
+
+  // Vary the second scrape independently, including resets under a reused identity.
+  function producer(uptime, reads) {
+    return [
+      `metasheet_phase5_cache_uptime_seconds{instance="${right.instance}",build="${right.build}",plugin_initial="memory"} ${uptime}`,
+      ...Object.entries({ ...right.events, memory_read: reads }).map(([event, count]) =>
+        `metasheet_phase5_cache_events_total{event="${event}"} ${count}`),
+    ].join('\n') + '\n';
+  }
+  const earlier = producer(40, 1);
+  const later = producer(41, 2);
+  for (const [cache, latency, expected] of [
+    [earlier, later, 'same'],
+    [earlier, '', 'unknown'],
+    ['', later, 'unknown'],
+    [earlier, later + first, 'unknown'],
+    [earlier, later.replace(right.build, 'unknown'), 'unknown'],
+    [earlier, producer(39, 2), 'unknown'],
+    [earlier, producer(41, 0), 'unknown'],
+  ]) {
+    const report = await runPhase5Validation(passingCounters + cache, latency + passingLatencySamples);
+    assert.equal(report.requests, 2);
+    assert.equal(report.code, 0);
+    assert.equal(report.json.summary.overall_status, 'pass');
+    assert.deepEqual(report.json.cache_latency_sampling, { process: expected });
+    assert.deepEqual(report.json.counters.cache_producer, cache ? { ...right, uptime_seconds: 40 } : null);
+  }
 });
 
 test('does not echo the scrape target or upstream body when the latency request fails', async () => {
