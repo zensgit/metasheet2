@@ -109,7 +109,7 @@ import { bindRecoveryArchiveManualFinalization } from '../multitable/recovery-ar
 import { bindRecoveryArchiveManualCommand } from '../multitable/recovery-archive-manual-command'
 import { bindRecoveryArchiveManualAdmission, bindRecoveryArchiveManualSourceRecheck, type RecoveryArchiveManualAdmissionPolicy } from '../multitable/recovery-archive-manual-admission'
 import type { RecoveryArchivePreparedUploadInput } from '../multitable/recovery-archive-prepared-upload'
-import { bindRecoveryArchiveDerivedProcessor, recoveryFormulaGroups, runRecoveryArchiveDerivedTransaction } from '../multitable/recovery-archive-derived-processor'
+import { bindRecoveryArchiveDerivedProcessor, runRecoveryArchiveDerivedTransaction } from '../multitable/recovery-archive-derived-processor'
 import type { RecoveryArchiveDerivedWork } from '../multitable/recovery-archive-derived-effects'
 import {
   acquireTrustCheckpointActivationLease,
@@ -280,6 +280,7 @@ import {
   type ExactAnchorBody,
 } from '../multitable/exact-anchor-recovery-route'
 import {
+  recoveryFormulaGroups,
   type ExactAnchorAppliedMutation,
   type ExactAnchorLinkInvalidation,
 } from '../multitable/exact-anchor-recovery-execute'
@@ -3384,6 +3385,7 @@ function bindPatchDerivedSchema(
 
 type FormulaRecalcOptions = {
   requireComplete?: boolean
+  onRecordError?: () => void
   patchSchema?: PatchDerivedSchema
   affectedFieldIdsByRecord?: ReadonlyMap<string, ReadonlySet<string>>
   indirectLookupIds?: ReadonlySet<string>
@@ -3429,7 +3431,7 @@ async function recalculateFormulaFields(
   // unchanged — the SAME taint discipline applies byte-for-byte to both callers.
   explicitFormulaFieldIds?: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSchema, affectedFieldIdsByRecord, indirectLookupIds }: FormulaRecalcOptions = {},
+  { requireComplete = false, onRecordError, patchSchema, affectedFieldIdsByRecord, indirectLookupIds }: FormulaRecalcOptions = {},
 ): Promise<Array<{ recordId: string; data: Record<string, unknown> }>> {
   if (updatedRecordIds.length === 0) return []
   if (!explicitFormulaFieldIds && changedFieldIds.length === 0) return []
@@ -3519,9 +3521,8 @@ async function recalculateFormulaFields(
   // trips too (the block is sheet-scoped; pure-formula materialization keeps its own engine-side
   // fence posture per record).
   let derivedWriteBlocked = false
-  for (const recordId of updatedRecordIds) {
+  const recalculateOne = async (recordId: string, formulaData: Record<string, unknown>) => {
     const hydrated = hydratedDataByRecord?.get(recordId)
-    const formulaData: Record<string, unknown> = {}
     // Two records can link to the edited row through different fields. Only recalculate
     // formulas reached through this record's links, even when the sheet was queried once.
     const affected = affectedFieldIdsByRecord?.get(recordId)
@@ -3606,6 +3607,17 @@ async function recalculateFormulaFields(
           }
         }
       }
+    }
+  }
+  for (const recordId of updatedRecordIds) {
+    const formulaData: Record<string, unknown> = {}
+    try {
+      await recalculateOne(recordId, formulaData)
+    } catch (error) {
+      // Post-commit writes are independent. Keep earlier materializations, including
+      // pure formulas saved before a relation aggregate failed on the same row.
+      if (requireComplete || !onRecordError) throw error
+      onRecordError()
     }
     if (Object.keys(formulaData).length > 0) results.push({ recordId, data: formulaData })
   }
@@ -4472,10 +4484,11 @@ async function computeDependentLookupRollupRecords(
   updatedRecordIds: string[],
   changedFieldIds: string[],
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSkips, sourceChanges }: {
+  { requireComplete = false, patchSkips, sourceChanges, onRecordError }: {
     requireComplete?: boolean
     patchSkips?: { count: number }
     sourceChanges?: DerivedSourceChanges
+    onRecordError?: () => void
   } = {},
 ): Promise<RelatedComputedRecord[]> {
   if (updatedRecordIds.length === 0) return []
@@ -4681,7 +4694,7 @@ async function computeDependentLookupRollupRecords(
         undefined,
         authorityAccess,
         {
-          requireComplete, patchSchema, indirectLookupIds,
+          requireComplete, patchSchema, indirectLookupIds, onRecordError,
           affectedFieldIdsByRecord: patchSchema || sourceChanges ? affectedFieldIdsByRecord : undefined,
         },
       )
@@ -5565,10 +5578,10 @@ export function createRecoveryComputedHelpers(authorityAccess: ResolvedRequestAc
   return {
     applyLookupRollup: (query, sheetId, fields, rows, links, values) =>
       applyLookupRollup(undefined, query, sheetId, fields, rows, links, values, authorityAccess),
-    computeDependentLookupRollupRecords: (query, sheetId, ids, changed, sourceChanges) =>
-      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, { requireComplete, sourceChanges }),
-    recalculateFormulaFields: (query, sheetId, fields, ids, changed, hydrated) =>
-      recalculateFormulaFields(undefined, query, sheetId, fields, ids, changed, hydrated, undefined, authorityAccess, { requireComplete }),
+    computeDependentLookupRollupRecords: (query, sheetId, ids, changed, sourceChanges, onRecordError) =>
+      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, { requireComplete, sourceChanges, onRecordError }),
+    recalculateFormulaFields: (query, sheetId, fields, ids, changed, hydrated, _actorId, onRecordError) =>
+      recalculateFormulaFields(undefined, query, sheetId, fields, ids, changed, hydrated, undefined, authorityAccess, { requireComplete, onRecordError }),
   }
 }
 
@@ -5587,10 +5600,10 @@ export function createRecordWriteHelpers(req: Request, _pool?: { query: QueryFn 
     serializeLinkSummaryMap,
     serializeAttachmentSummaryMap,
     applyLookupRollup: (q, sid, f, rows, rl, lv) => applyLookupRollup(req, q, sid, f, rows, rl, lv),
-    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed, sourceChanges) =>
-      computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed, undefined, { sourceChanges }),
-    recalculateFormulaFields: (q, sid, f, ids, changed, hydrated) =>
-      recalculateFormulaFields(req, q, sid, f, ids, changed, hydrated),
+    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed, sourceChanges, onRecordError) =>
+      computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed, undefined, { sourceChanges, onRecordError }),
+    recalculateFormulaFields: (q, sid, f, ids, changed, hydrated, _actorId, onRecordError) =>
+      recalculateFormulaFields(req, q, sid, f, ids, changed, hydrated, undefined, undefined, { onRecordError }),
     loadLinkValuesByRecord,
     buildLinkSummaries: (q, sourceSheetId, rows, rl, lv) => buildLinkSummaries(req, q, sourceSheetId, rows, rl, lv),
     buildAttachmentSummaries: (q, sid, rows, af) => buildAttachmentSummaries(q, req, sid, rows, af),
@@ -8117,23 +8130,29 @@ const runRecoveryPostCommitSideEffects = async (
 
       // Best-effort recovery still refreshes direct links if source formula evaluation fails.
       const changes = new Map(appliedReverts.map(row => [row.recordId, new Set(row.fieldIds)]))
+      let warned = false
+      const warnFormulaFailure = () => {
+        if (!warned) console.warn('[univer-meta] recovery post-commit formula recompute failed (non-fatal)')
+        warned = true
+      }
       for (const batch of recoveryFormulaGroups(changes)) {
         try {
           const formulaRecords = await helpers.recalculateFormulaFields(
-            query, sheetId, fields, batch.recordIds, batch.fieldIds, hydratedDataByRecord,
+            query, sheetId, fields, batch.recordIds, batch.fieldIds, hydratedDataByRecord, actorId, warnFormulaFailure,
           )
           for (const fr of formulaRecords) formulaByRecord.set(fr.recordId, fr.data)
         } catch {
-          console.warn('[univer-meta] recovery post-commit source formula recompute failed (non-fatal)')
+          warnFormulaFailure()
         }
       }
       relatedRecords = await helpers.computeDependentLookupRollupRecords(
         query, sheetId, recordIds, changedFieldIds,
         new Map([...changes].map(([id, changed]) => [id, { changed, materialized: new Set(Object.keys(formulaByRecord.get(id) ?? {})) }])),
+        warnFormulaFailure,
       )
     }
-  } catch (err) {
-    console.warn('[univer-meta] recovery post-commit formula/related recompute failed (non-fatal):', err)
+  } catch {
+    console.warn('[univer-meta] recovery post-commit formula/related recompute failed (non-fatal)')
   }
 
   // Source-sheet realtime: true-delta patches + recomputed formula keys. The shared publisher strips
