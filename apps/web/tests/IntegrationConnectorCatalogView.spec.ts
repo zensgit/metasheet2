@@ -1,0 +1,299 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, nextTick, type App as VueApp } from 'vue'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { useLocale } from '../src/composables/useLocale'
+
+const apiFetchMock = vi.fn()
+
+vi.mock('../src/utils/api', () => ({
+  apiFetch: (...args: unknown[]) => apiFetchMock(...args),
+  apiGet: vi.fn(),
+}))
+
+vi.mock('../src/components/integration/IntegrationConnectorWizard.vue', () => ({
+  default: defineComponent({
+    name: 'IntegrationConnectorWizard',
+    props: ['open', 'initialKind'],
+    emits: ['close', 'saved'],
+    template: '<div v-if="open" data-testid="connector-wizard-stub" :data-kind="initialKind ?? \'\'" />',
+  }),
+}))
+
+import IntegrationConnectorCatalogView from '../src/views/IntegrationConnectorCatalogView.vue'
+
+function jsonResponse(data: unknown): Response {
+  return new Response(JSON.stringify({ ok: true, data }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function errorResponse(status: number, code: string, message: string): Response {
+  return new Response(JSON.stringify({ ok: false, error: { code, message } }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+async function flushUi(cycles = 8): Promise<void> {
+  for (let i = 0; i < cycles; i += 1) {
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await nextTick()
+  }
+}
+
+function bilingual(zh: string, en: string) {
+  return { zh, en }
+}
+
+function hubSystem(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'sys_1',
+    name: 'PLM 只读桥',
+    kind: 'data-source:sql-readonly',
+    kindLabel: bilingual('只读数据库桥接', 'Read-only database bridge'),
+    kindRegistered: true,
+    role: 'source',
+    status: 'active',
+    lastTestedAt: '2026-08-30T02:00:00.000Z',
+    hasLastError: false,
+    connection: {
+      model: 'data-source',
+      bound: true,
+      dataSourceId: 'ds_plm',
+      resolved: true,
+      name: 'PLM 生产库(只读)',
+      type: 'sqlserver',
+      status: 'connected',
+      unresolvedReason: null,
+    },
+    writeCapability: {
+      reads: 'real',
+      writes: 'none',
+      fenced: false,
+      notice: bilingual('只读', 'Read-only'),
+    },
+    consumers: [],
+    technical: {
+      systemId: 'sys_1',
+      kind: 'data-source:sql-readonly',
+      role: 'source',
+      status: 'active',
+      dataSourceId: 'ds_plm',
+      workspaceId: null,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-30T02:00:00.000Z',
+    },
+    ...overrides,
+  }
+}
+
+function overviewPayload(systems: unknown[]) {
+  return { systemCount: systems.length, systems, dataSourceDirectory: { available: true } }
+}
+
+function approvedConfig(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'cfg_1',
+    systemId: 'sys_1',
+    object: '物料',
+    mode: 'snapshot',
+    version: 1,
+    status: 'approved',
+    contentKey: 'secret-content-key',
+    createdBy: 'consultant',
+    updatedAt: '2026-08-30T02:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function defaultFetch(options: {
+  systems?: unknown[]
+  configs?: unknown[]
+  configsFail?: boolean
+} = {}) {
+  const systems = options.systems ?? [hubSystem()]
+  const configs = options.configs ?? [approvedConfig()]
+  apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith('/api/integration/hub/overview')) {
+      return jsonResponse(overviewPayload(systems))
+    }
+    if (String(url).startsWith('/api/integration/read-source-configs')) {
+      if (options.configsFail) return errorResponse(500, 'READ_SOURCE_REQUEST_FAILED', 'failed')
+      return jsonResponse(configs)
+    }
+    if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
+      expect(init?.method).toBe('POST')
+      return jsonResponse({ ok: true, connected: true })
+    }
+    throw new Error(`unexpected URL ${url}`)
+  })
+}
+
+describe('IntegrationConnectorCatalogView', () => {
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement | null = null
+  let router: Router | null = null
+
+  beforeEach(() => {
+    apiFetchMock.mockReset()
+    if (typeof localStorage?.clear === 'function') localStorage.clear()
+    useLocale().setLocale('zh-CN')
+  })
+
+  afterEach(() => {
+    if (app) app.unmount()
+    if (container) container.remove()
+    app = null
+    container = null
+    router = null
+  })
+
+  async function mount(path = '/integrations/workbench'): Promise<HTMLDivElement> {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/integrations/workbench', component: IntegrationConnectorCatalogView },
+        { path: '/integrations/workbench/advanced', component: { template: '<div />' } },
+        { path: '/help/integration', component: { template: '<div />' } },
+        { path: '/plm', component: { template: '<div />' } },
+        { path: '/stock-prep', component: { template: '<div />' } },
+      ],
+    })
+    await router.push(path)
+    await router.isReady()
+    app = createApp(IntegrationConnectorCatalogView)
+    app.use(router)
+    app.mount(container)
+    await flushUi()
+    return container
+  }
+
+  it('renders cards from hub overview', async () => {
+    defaultFetch()
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-catalog"]')).toBeTruthy()
+    expect(root.querySelector('[data-testid="connector-catalog-cards"]')).toBeTruthy()
+    expect(root.querySelector('[data-testid="connector-card-sys_1"]')).toBeTruthy()
+    expect(root.textContent).toContain('PLM 只读桥')
+    expect(root.textContent).toContain('可用')
+  })
+
+  it('renders the empty state when no systems are connected', async () => {
+    defaultFetch({ systems: [], configs: [] })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-catalog-empty"]')?.textContent)
+      .toContain('尚未连接任何系统。点「新增连接」开始。')
+    expect(root.querySelector('[data-testid="connector-catalog-cards"]')).toBeNull()
+  })
+
+  it('shows kindLabel and hides the raw kind', async () => {
+    defaultFetch()
+    const root = await mount()
+    const rendered = root.textContent ?? ''
+    expect(rendered).toContain('只读数据库桥接')
+    expect(rendered).not.toContain('data-source:sql-readonly')
+  })
+
+  it('test button calls POST /api/integration/external-systems/:id/test', async () => {
+    defaultFetch()
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-test-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    const testCall = apiFetchMock.mock.calls.find((call) => String(call[0]).includes('/api/integration/external-systems/sys_1/test'))
+    expect(testCall).toBeTruthy()
+    expect((testCall?.[1] as RequestInit | undefined)?.method).toBe('POST')
+    expect(root.textContent).toContain('连接可用')
+  })
+
+  it('lists approved operations by object and mode', async () => {
+    defaultFetch({
+      configs: [
+        approvedConfig(),
+        approvedConfig({ id: 'cfg_draft', object: '草稿对象', status: 'draft', mode: 'list_page' }),
+      ],
+    })
+    const root = await mount()
+    const ops = root.querySelector('[data-testid="connector-card-ops-sys_1"]')?.textContent ?? ''
+    expect(ops).toContain('读取 物料（snapshot）')
+    expect(ops).not.toContain('草稿对象')
+    expect(ops).not.toContain('secret-content-key')
+    expect(ops).not.toContain('sys_1')
+  })
+
+  it('points the advanced link at /integrations/workbench/advanced', async () => {
+    defaultFetch()
+    const root = await mount()
+    const link = root.querySelector('[data-testid="connector-catalog-advanced"]') as HTMLAnchorElement | null
+    expect(link?.getAttribute('href')).toBe('/integrations/workbench/advanced')
+  })
+
+  it('opens the wizard when ?connect=sql is present', async () => {
+    defaultFetch({ systems: [], configs: [] })
+    const root = await mount('/integrations/workbench?connect=sql')
+    const stub = root.querySelector('[data-testid="connector-wizard-stub"]')
+    expect(stub).toBeTruthy()
+    expect(stub?.getAttribute('data-kind')).toBe('sql')
+  })
+
+  it('opens the kind picker from Add connection', async () => {
+    defaultFetch({ systems: [], configs: [] })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-wizard-stub"]')).toBeNull()
+    ;(root.querySelector('[data-testid="connector-catalog-add"]') as HTMLElement).click()
+    await flushUi(2)
+    const stub = root.querySelector('[data-testid="connector-wizard-stub"]')
+    expect(stub).toBeTruthy()
+    expect(stub?.getAttribute('data-kind')).toBe('')
+  })
+
+  it('still shows cards when approved operations fail to load', async () => {
+    defaultFetch({ configsFail: true })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-sys_1"]')).toBeTruthy()
+    expect(root.querySelector('[data-testid="connector-card-ops-sys_1"]')?.textContent?.trim()).toBe('')
+  })
+
+  it('SENTINEL: extra host/password/connection fields and forbidden phrases never render', async () => {
+    const secrets = {
+      connectionString: 'Server=10.20.30.40,1433;Database=PLMDB;User Id=svc_plm;Password=hunter2;',
+      host: '10.20.30.40',
+      password: 'hunter2',
+    }
+    defaultFetch({
+      systems: [{
+        ...hubSystem({ hasLastError: true }),
+        config: secrets,
+        lastError: 'connect ECONNREFUSED sqlserver://svc_plm@10.20.30.40:1433/PLMDB',
+        credentials: { password: secrets.password },
+        connectionId: 'int-sec-connection',
+        connection: {
+          model: 'data-source',
+          bound: true,
+          dataSourceId: 'ds_plm',
+          resolved: true,
+          name: 'PLM 生产库(只读)',
+          type: 'sqlserver',
+          status: 'connected',
+          unresolvedReason: null,
+          host: secrets.host,
+          connectionString: secrets.connectionString,
+        },
+      }],
+    })
+    const root = await mount()
+    const rendered = root.textContent ?? ''
+    expect(rendered).not.toContain(secrets.connectionString)
+    expect(rendered).not.toContain(secrets.host)
+    expect(rendered).not.toContain(secrets.password)
+    expect(rendered).not.toContain('connectionId')
+    expect(rendered).not.toContain('int-sec-connection')
+    expect(rendered).not.toContain('外接数据源')
+    expect(rendered).not.toContain('连接草稿')
+    expect(rendered).not.toContain('data-source:sql-readonly')
+    expect(rendered).toContain('上次测试未通过')
+  })
+})
