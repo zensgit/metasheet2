@@ -65,11 +65,11 @@ export interface TaskGroupDeletedJson {
   reassignedTo: string
 }
 
-type Container =
+export type Container =
   | { scope: 'list'; orgId: string; listId: string }
   | { scope: 'user'; orgId: string; userId: string }
 
-interface GroupRow {
+export interface GroupRow {
   id: string
   name: string
   position: number
@@ -81,7 +81,7 @@ interface GroupRow {
 type InstantSource = { from: 'clock' } | { from: 'group'; groupId: string }
 
 /** The container's groups (`task_groups.org_id` through the builder's single org clause). */
-function groupCondition(container: Container): TaskListCondition {
+export function groupCondition(container: Container): TaskListCondition {
   return container.scope === 'list'
     ? buildTaskListGroupScopeCondition({ listIdParam: container.listId, orgParam: container.orgId })
     : buildTaskUserGroupScopeCondition({ userParam: container.userId, orgParam: container.orgId })
@@ -95,13 +95,13 @@ function visibleCondition(container: Container): TaskScopeCondition {
     : buildTaskScopeCondition({ view: 'assigned', actorParam: container.userId, orgParam: container.orgId })
 }
 
-function userContainer(input: { orgId: string; actorId: string }): Container {
+export function userContainer(input: { orgId: string; actorId: string }): Container {
   return { scope: 'user', orgId: input.orgId, userId: input.actorId }
 }
 
 /** A list container for a caller holding `action` on the list: the list by id and org, the caller's
  * member row, then the ability; each failure is the 404 of a missing list. */
-async function listContainer(
+export async function listContainer(
   db: Db,
   input: { orgId: string; actorId: string; listId: string },
   action: TaskListAction,
@@ -111,7 +111,7 @@ async function listContainer(
   return { scope: 'list', orgId: input.orgId, listId: input.listId }
 }
 
-function toGroupView(scope: TaskGroupScope, row: GroupRow): TaskGroupView {
+export function toGroupView(scope: TaskGroupScope, row: GroupRow): TaskGroupView {
   return { id: row.id, scope, name: row.name, position: row.position, isDefault: row.isDefault }
 }
 
@@ -120,7 +120,7 @@ function toGroupRow(row: Record<string, unknown>): GroupRow {
 }
 
 /** Every group of the container, in page order, read on `db` (after the lock on writes). */
-async function loadGroups(db: Db, container: Container): Promise<GroupRow[]> {
+export async function loadGroups(db: Db, container: Container): Promise<GroupRow[]> {
   const cond = groupCondition(container)
   const result = await db.query(
     `SELECT task_groups.id, task_groups.name, task_groups.position, task_groups.is_default
