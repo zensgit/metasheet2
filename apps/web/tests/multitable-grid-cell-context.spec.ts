@@ -44,7 +44,7 @@ async function mountGrid(overrides: Partial<InstanceType<typeof MetaGridTable>['
     { id: 'r2', version: 8, data: { title: 'Beta', note: 'second' } },
   ]
   const state = reactive({
-    rows, visibleFields: [title, note], selectedRecordId: 'r1', rangeContextKey: 'sheet:view', fieldReadOnlyIds: [] as string[],
+    key: 0, rows, visibleFields: [title, note], selectedRecordId: 'r1', rangeContextKey: 'sheet:view', fieldReadOnlyIds: [] as string[],
   })
   const patch = vi.fn()
   const create = vi.fn()
@@ -62,7 +62,7 @@ async function mountGrid(overrides: Partial<InstanceType<typeof MetaGridTable>['
   app.mount(container)
   await settle()
   const grid = container.querySelector<HTMLElement>('.meta-grid')!
-  const cell = (row: number, col: number) => grid.querySelectorAll('.meta-grid__row')[row]
+  const cell = (row: number, col: number) => container.querySelectorAll('.meta-grid__row')[row]
     .querySelectorAll<HTMLElement>('.meta-grid__cell')[col]
   return { grid, cell, state, patch, create, selectionChange }
 }
@@ -380,9 +380,18 @@ describe('MetaGridTable cell context menu', () => {
         ? [[[{ recordId: 'r2', fieldId: 'title', value: 'second', expectedVersion: 8 }]]] : [])
     })
 
-    it.each(['old write rejected', 'old write overwrote clipboard', 'latest write pending', 'both complete in order'])(
+    it.each([
+      'old write rejected', 'old write overwrote clipboard', 'latest write pending', 'both complete in order',
+      'remounted: old write rejected', 'remounted: old write overwrote clipboard',
+      'remounted: third copy failed after old write overwrote clipboard',
+    ])(
       'only pastes the latest keyboard copy with overlapping writes (%s)', async outcome => {
-        const { grid, cell, patch, commitRange } = await cancelPaste()
+        const { grid: originalGrid, cell, state, patch, commitRange } = await cancelPaste()
+        let grid = originalGrid
+        const remount = outcome.startsWith('remounted:')
+        const denied = outcome.endsWith('old write rejected')
+        const overwritten = outcome.endsWith('old write overwrote clipboard')
+        const thirdFailed = outcome.includes('third copy failed')
         const selectCell = async (row: number, col: number) => {
           if (enabled) await selectRange(cell(row, col), cell(row, col))
           else { cell(row, col).click(); await settle() }
@@ -405,14 +414,28 @@ describe('MetaGridTable cell context menu', () => {
         try {
           await selectCell(1, 0)
           copy()
+          if (remount) {
+            state.key = 1
+            await settle()
+            expect(originalGrid.isConnected).toBe(false)
+            state.key = 0
+            await settle()
+            grid = container.querySelector<HTMLElement>('.meta-grid')!
+            expect(grid).not.toBe(originalGrid)
+            grid.focus()
+          }
           await selectCell(1, 1)
           copy()
           expect(writeText.mock.calls).toEqual([['Alpha'], ['first']])
           await selectCell(0, 0)
-          if (outcome === 'old write rejected' || outcome === 'old write overwrote clipboard') {
+          if (denied || overwritten) {
             writes[1].finish()
             await settle()
-            if (outcome === 'old write rejected') writes[0].deny()
+            if (thirdFailed) {
+              copy()
+              expect(writeText).toHaveBeenLastCalledWith('Beta')
+            }
+            if (denied) writes[0].deny()
             else writes[0].finish()
           } else {
             writes[0].finish()
@@ -421,14 +444,50 @@ describe('MetaGridTable cell context menu', () => {
           }
           await settle()
           expect(fallback).not.toHaveBeenCalled()
-          expect(writeText).toHaveBeenCalledTimes(2)
-          const stale = outcome === 'latest write pending' || outcome === 'old write overwrote clipboard'
+          expect(writeText).toHaveBeenCalledTimes(thirdFailed ? 3 : 2)
+          if (thirdFailed) {
+            fallback.mockReturnValueOnce(false)
+            writes[2].deny()
+            await settle()
+            expect(fallback).toHaveBeenCalledOnce()
+            grid.focus()
+          }
+          const stale = outcome === 'latest write pending' || overwritten
           expect(clipboard).toBe(stale ? 'Alpha' : 'first')
           nativePaste(grid, clipboard)
           if (outcome === 'latest write pending') writes[1].finish()
           await settle()
-          expect(patch.mock.calls).toEqual(!enabled && !stale ? [['r2', 'title', 'first', 8]] : [])
-          expect(commitRange.mock.calls).toEqual(enabled && !stale
+          if (stale) {
+            expect(patch).not.toHaveBeenCalled()
+            expect(commitRange).not.toHaveBeenCalled()
+            if (!overwritten) return
+            expect(grid.textContent).toMatch(/copy again/i)
+            if (remount && !thirdFailed) {
+              // A menu copy does not choose a new destination. The old coordinates have changed owners.
+              state.rows.reverse()
+              await settle()
+              await openMenu(cell(0, 1))
+              action('Copy cell')!.click()
+              writes[2].finish()
+              await settle()
+              nativePaste(grid, clipboard)
+              await settle()
+              expect(patch).not.toHaveBeenCalled()
+              expect(commitRange).not.toHaveBeenCalled()
+              state.rows.reverse()
+              await settle()
+            }
+            await selectCell(1, 1)
+            copy()
+            expect(writeText).toHaveBeenLastCalledWith('first')
+            writes[writes.length - 1].finish()
+            await settle()
+            await selectCell(0, 0)
+            nativePaste(grid, clipboard)
+            await settle()
+          }
+          expect(patch.mock.calls).toEqual(enabled ? [] : [['r2', 'title', 'first', 8]])
+          expect(commitRange.mock.calls).toEqual(enabled
             ? [[[{ recordId: 'r2', fieldId: 'title', value: 'first', expectedVersion: 8 }]]] : [])
         } finally {
           if (original) Object.defineProperty(document, 'execCommand', original)

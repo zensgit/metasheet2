@@ -576,6 +576,14 @@
   </div>
 </template>
 
+<script lang="ts">
+import { reactive } from 'vue'
+
+// Switching views remounts the grid, but an outstanding OS clipboard write can still finish.
+// Share only its ordering and trust state. Clipboard text and paste targets stay local.
+const gridClipboard = reactive({ sequence: 0, pending: false, uncertain: false })
+</script>
+
 <script setup lang="ts">
 import { canReadClipboardText, copyText, pasteEventText, readClipboardText } from '../../utils/clipboard'
 import ContextMenu, { type MenuItem } from '../../components/ContextMenu.vue'
@@ -596,10 +604,6 @@ import type {
 import type { SortRule } from '../composables/useMultitableGrid'
 import { composeStyleObject, type EvaluatedFormatting, type FieldScaleMap } from '../utils/conditional-formatting'
 import { glyphForIconKey, type ScaleIconGlyph } from '../utils/scale-icons'
-
-interface ConditionalFormattingByRecord {
-  byRecordId: Map<string, EvaluatedFormatting>
-}
 import MetaCellRenderer from './cells/MetaCellRenderer.vue'
 import MetaCellEditor from './cells/MetaCellEditor.vue'
 import { dateTimeExportText, formatFieldDisplay } from '../utils/field-display'
@@ -637,6 +641,10 @@ import {
   jumpToRowTotal,
   type MetaCoreLabelKey,
 } from '../utils/meta-core-labels'
+
+interface ConditionalFormattingByRecord {
+  byRecordId: Map<string, EvaluatedFormatting>
+}
 
 const EDITABLE = new Set(['string', 'number', 'boolean', 'date', 'select', 'link', 'attachment', 'person', 'multiSelect', 'dateTime'])
 
@@ -1892,7 +1900,6 @@ const contextMenuSequence = ref(0)
 const contextClipboardStatus = ref<MetaCoreLabelKey | null>(null)
 const cellPasteIntent = shallowRef<CellPasteIntent | null>(null)
 let recopy: { copied: boolean; target?: CellPasteTarget | (() => boolean) } | null = null
-let gridWrite: { pending: boolean; uncertain: boolean } | null = null
 let clipboardSequence = 0
 const NATIVE_CONTEXT_TARGET = 'input, textarea, button, a, select, [contenteditable]:not([contenteditable="false"])'
 const FOCUSED_CONTEXT_EDITOR = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select, [contenteditable]:not([contenteditable="false"])'
@@ -1986,33 +1993,40 @@ function cancelContextClipboard() {
   contextClipboardStatus.value = recopy?.copied && recopy.target ? null : 'grid.contextTargetChanged'
 }
 
+// Notify the mounted grid even when the late completion belongs to a destroyed instance.
+watch(() => !gridClipboard.pending && gridClipboard.uncertain, uncertain => {
+  if (!uncertain) {
+    if (contextClipboardStatus.value === 'grid.contextCopyUncertain') contextClipboardStatus.value = null
+    return
+  }
+  cancelContextClipboard()
+  range.invalidatePaste()
+  if (gridRoot.value?.contains(document.activeElement)) contextClipboardStatus.value = 'grid.contextCopyUncertain'
+}, { flush: 'sync' })
+
 // A stale shortcut can be superseded by a successful grid copy AND an explicit new destination.
 // A copy alone must never turn the old focus coordinates into a write after a sort or refresh.
 async function copyGridText(matrix: unknown[][]) {
   // Start before serialization: an invalid/oversized copy also supersedes an earlier success.
-  const write = { pending: true, uncertain: !!gridWrite?.pending || !!gridWrite?.uncertain }
-  gridWrite = write
+  const sequence = ++gridClipboard.sequence
+  const overlapping = gridClipboard.pending
+  gridClipboard.pending = true
   contextClipboardStatus.value = null
-  const attempt = cellPasteIntent.value || range.hasPendingPaste() ? { copied: false } : null
+  const attempt = gridClipboard.uncertain || cellPasteIntent.value || range.hasPendingPaste() ? { copied: false } : null
   recopy = attempt
-  let copied: boolean
+  let copied = false
   try {
     copied = await copyText(serializeClipboardMatrix(matrix))
   } finally {
-    write.pending = false
-  }
-  if (gridWrite !== write) {
-    // An older native write can finish after the newer one. We cannot retract it or
-    // assume which value is on the OS clipboard. Require a fresh copy before writing.
-    if (copied && !gridWrite.pending) {
-      gridWrite.uncertain = true
-      cancelContextClipboard()
-      range.invalidatePaste()
-      contextClipboardStatus.value = 'grid.contextCopyUncertain'
+    if (sequence === gridClipboard.sequence) {
+      gridClipboard.uncertain = !copied && (overlapping || gridClipboard.uncertain)
+      gridClipboard.pending = false
+    } else if (copied) {
+      // Remember the overwrite even if a third copy is pending. Only its success restores trust.
+      gridClipboard.uncertain = true
     }
-    return false
   }
-  if (copied) write.uncertain = false
+  if (sequence !== gridClipboard.sequence) return false
   if (contextClipboardStatus.value === 'grid.contextCopyPending') contextClipboardStatus.value = null
   if (attempt && recopy === attempt) {
     recopy.copied = copied
@@ -2022,10 +2036,10 @@ async function copyGridText(matrix: unknown[][]) {
 }
 
 function canStartPaste(source: 'native' | 'menu') {
-  if (gridWrite?.pending && source === 'native') {
+  if (gridClipboard.pending && source === 'native') {
     if (range.enabled.value && range.busy.value) range.status.value = 'PASTE_BUSY'
     else contextClipboardStatus.value = 'grid.contextCopyPending'
-  } else if (gridWrite?.uncertain) contextClipboardStatus.value = 'grid.contextCopyUncertain'
+  } else if (gridClipboard.uncertain) contextClipboardStatus.value = 'grid.contextCopyUncertain'
   else return true
   return false
 }
@@ -2033,10 +2047,9 @@ function canStartPaste(source: 'native' | 'menu') {
 // A menu command may still establish a keyboard fallback while a copy is in flight.
 // Never use a read that raced a write, even if the write resolved before the read.
 async function readMenuClipboard() {
-  const write = gridWrite
-  const pending = write?.pending
+  const { sequence, pending } = gridClipboard
   const text = await readClipboardText()
-  if (pending || write !== gridWrite || write?.uncertain) throw new Error('Clipboard changed during read')
+  if (pending || sequence !== gridClipboard.sequence || gridClipboard.uncertain) throw new Error('Clipboard changed during read')
   return text
 }
 
@@ -2619,11 +2632,16 @@ function onGridPaste(e: ClipboardEvent) {
   if (text === null) return
   e.preventDefault()
   if (!canStartPaste('native')) return
-  const target = recopy?.copied && recopy.target
+  const retry = recopy
+  const target = retry?.copied && retry.target
   recopy = null
   if (target && (typeof target === 'function' ? target() : currentPasteCell(target))) {
     cellPasteIntent.value = null
     range.clearPendingPaste()
+  } else if (retry && !cellPasteIntent.value && !range.hasPendingPaste()) {
+    // A remounted grid has no old shortcut to consume. Never reuse its stale focus.
+    rejectContextPaste()
+    return
   }
   const pendingRange = range.pastePendingText(text)
   if (pendingRange) {
