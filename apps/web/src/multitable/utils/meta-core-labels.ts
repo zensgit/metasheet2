@@ -74,6 +74,7 @@ export type MetaCoreLabelKey =
   | 'grid.contextComments' | 'grid.contextCopyCell' | 'grid.contextCopyRange'
   | 'grid.contextEditCell' | 'grid.contextPaste' | 'grid.contextPasteRange'
   | 'grid.contextCopied' | 'grid.contextClipboardError' | 'grid.contextClipboardEmpty'
+  | 'grid.contextCopyPending' | 'grid.contextCopyUncertain'
   | 'grid.contextPasteShortcut' | 'grid.contextTargetChanged' | 'grid.contextPasteInvalid'
   // --- Record locking (design #2278 follow-up) ---
   | 'grid.lockRow' | 'grid.unlockRow' | 'grid.lockedIndicator'
@@ -248,6 +249,8 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.contextPaste': { en: 'Paste', zh: '粘贴' },
   'grid.contextPasteRange': { en: 'Paste into range', zh: '粘贴到选区' },
   'grid.contextCopied': { en: 'Cell copied.', zh: '已复制单元格。' },
+  'grid.contextCopyPending': { en: 'Copy in progress. Wait for it to finish before pasting.', zh: '正在复制，请等待复制完成后再粘贴。' },
+  'grid.contextCopyUncertain': { en: 'Clipboard contents could not be confirmed. Copy again before pasting.', zh: '无法确认剪贴板内容，请重新复制后再粘贴。' },
   'grid.contextClipboardError': { en: 'Could not copy to the clipboard.', zh: '无法复制到剪贴板。' },
   'grid.contextClipboardEmpty': { en: 'The clipboard has no text to paste.', zh: '剪贴板没有可粘贴的文字。' },
   'grid.contextPasteShortcut': { en: 'Press Ctrl+V (⌘V on Mac) to paste here.', zh: '请按 Ctrl+V（Mac 为 ⌘V）粘贴。' },
