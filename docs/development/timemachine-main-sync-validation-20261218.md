@@ -152,3 +152,23 @@ node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phas
 首次发布的合并头 `b04a2766f` 在[原生 Windows PG17 作业](https://github.com/zensgit/metasheet2/actions/runs/50493450404/job/155800973292)通过：三个隔离数据库各应用 541 项迁移、零待执行，授权、审批、Web B7 60/60 和浏览器 B4 8/8 均通过，作业的停止清理步骤成功；日志未单列残留普查。Linux PostgreSQL 14–17 授权矩阵及 multitable 真库 4,436 通过、2 项既有跳过，其中三入口 82/82 和归档恢复 149/149 零跳过。单元任务的 Phase 5 嵌套守卫通过，约 106 秒；四组见证测试 99/99 通过，但整个单元任务在组织引用 E11 守卫检出一条摘要漂移后失败。
 
 漂移仅在 `admin_login_grant_command_receipts.result` 的 `insertConsumedGrantBundle` 写入闭包：主线登记摘要 `682177c1…`，加入精确 Windows 目录守卫后实际为 `088c0b0a…`。独立闭包差分的 645 个声明里 644 个逐字相同，唯一变化是 `inspectAuthorizationOperationSchema`；JSON 写入仍为 `grants[{grantId,ordinal,userId}]`，引用路径不变。只更新这一条固定摘要，保留 E11 的新增引用字段变异反例。修复前定向守卫 17/18，修复后连同相邻授权文件 241/241、零跳过；后端类型检查、测试清单类型检查和定向 ESLint 通过。该新提交仍须按实际 SHA 收集完整远端 CI。
+
+## 2026-12-20 恢复后刷新关联公式
+
+父层 `214d37ad2` 与主线 `b9ae4cab3` 的合并检查点为 `0473cadbd`。唯一冲突在 `apps/web/tests/StockPreparationBoardAssistant.spec.ts`，采用主线对状态段落正文的两次精确断言。修复提交为 `659b43241`。所有数据库输入均为本地合成数据。
+
+### 回归证据
+
+`packages/core-backend/tests/integration/multitable-exact-anchor-route-wiring-realdb.test.ts` 的 `RECOVERY-FANOUT` 覆盖五个场景。首次运行中，后台重算、手动回退、阻断后重试都把源公式更新到 11，依赖它的关联行仍保留旧值，预期为 12。独立审阅补充两条反例，初次修复后都复现了错误。空表达式留下的旧值被传播，关联行从 888 变为 101。多行恢复中只修改备注的行被错误重算，77 变为 21。修复后五项通过，关联阻断时源值回滚且不发通知。第二轮独立复审通过。
+
+| 核验范围 | 本地结果 |
+| --- | --- |
+| PostgreSQL 14、Node 20.20.2 | 精确锚点路由、公式与关联读写三个文件 85/85，含以上五项 |
+| 归档恢复作业 | 默认 WSL 挂载下，改用隔离 Unix 套接字后 48/49 通过，包含提交前、后两个进程退出场景。唯一失败是托管目录挂载准入，原样选择该用例，在独立 ext4 文件系统通过 1/1。共覆盖 49 个用例，分两次取得 |
+| 前端和后端 | 前端 8 文件 449/449，后端单测 13 文件 367/367，父层工作流契约 57/57 |
+| #6370 组合预演 | 源码树 `35e4bfa29`。Node 20.20.2、24.14.1 各 142/142，工作流契约 100/100，另在隔离 ext4 下验证存储、清理及依赖闭包 146/146。两份资源类型配置通过 |
+| 工程检查 | pnpm 10.33.0，冻结锁文件。`pnpm validate:all` 和 `pnpm openapi:guard` 通过，四份生成物不变。额外纳入 Express 声明的定向测试类型检查通过 |
+
+独立 ESLint 全文件检查仍报四处既有错误。与 `0473cadbd` 逐文件核对规则和消息，`record-write-service.ts` 有三处 `no-useless-catch`，`univer-meta.ts` 有一处 `no-extra-semi`，本次没有新增错误或警告。首次通过端口转发运行的两个大样本子进程仅报告通用失败，无法由此确认根因。未调整租约、超时或挂载检查。两套套接字测试库退出前的归档作业、派生任务和其他客户端计数均为零。临时数据库容器和文件系统已释放。
+
+上述结果仅覆盖本地代码与合成回归。远端新提交的 CI 须另行确认。指定设备上的同一份 5,001 条归档双场景、实际回滚和 staging 仍保持 HOLD。Phase 5 仍按自然工件及同窗口后端身份判定。
