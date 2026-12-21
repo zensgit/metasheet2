@@ -119,7 +119,7 @@ describe('multitable E2E helper environment bootstrap', () => {
 
 function suites(projectName = 'chromium') {
   const groups = [
-    ['grid-editing', 11], ['record-drawer', 8], ['attachments', 3], ['session-switch', 5],
+    ['grid-editing', 11], ['record-drawer', 9], ['attachments', 3], ['session-switch', 6],
     ['conflict-recovery', projectName === 'firefox' ? 9 : 7],
   ] as const
   return groups.map(([name, count]) => ({
@@ -166,7 +166,7 @@ describe('editing report', () => {
     expect(got.status).toBe(0)
     expect(got.report.ok).toBe(true)
     expect(got.report.browser).toBe('chromium')
-    expect(got.report.cases).toHaveLength(34)
+    expect(got.report.cases).toHaveLength(36)
     expect(got.report.cases.every((item) => item.passed)).toBe(true)
   })
 
@@ -175,7 +175,7 @@ describe('editing report', () => {
     expect(got.status).toBe(0)
     expect(got.report.ok).toBe(true)
     expect(got.report.browser).toBe(browser)
-    expect(got.report.cases).toHaveLength(browser === 'firefox' ? 36 : 34)
+    expect(got.report.cases).toHaveLength(browser === 'firefox' ? 38 : 36)
     expect(got.report.cases.every((item) => item.passed)).toBe(true)
   })
 
@@ -183,7 +183,7 @@ describe('editing report', () => {
     const got = run((rows) => { rows[4].specs.splice(7) }, '0', [], { browser: 'firefox', projectName: 'firefox' })
     expect(got.status).toBe(1)
     expect(got.report.ok).toBe(false)
-    expect(got.report.cases).toHaveLength(34)
+    expect(got.report.cases).toHaveLength(36)
   })
 
   it('rejects an unsupported project even when the results match it', () => {
@@ -191,7 +191,7 @@ describe('editing report', () => {
     expect(got.status).toBe(1)
     expect(got.report.ok).toBe(false)
     expect(got.report.browser).toBeNull()
-    expect(got.report.cases).toHaveLength(34)
+    expect(got.report.cases).toHaveLength(36)
     expect(got.report.cases.every((item) => item.passed)).toBe(true)
   })
 
