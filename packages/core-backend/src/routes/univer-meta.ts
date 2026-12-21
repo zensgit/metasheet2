@@ -400,6 +400,7 @@ import {
   type MultitableViewConfig as SharedMultitableViewConfig,
 } from '../multitable/loaders'
 import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metadata-cache'
+import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
@@ -3708,8 +3709,13 @@ export async function recalculateAllFormulaFieldsForActor(
       hydratedDataByRecord = new Map(rows.map((row) => [row.id, { ...row.data }]))
     }
   }
+  const taintContext = buildWriterTaintContext(actorId)
+  // AOI-15: the attendance mirror seal judges the lookups and rollups hydrated above with the same authority's verified
+  // claim. Only the seal reads this; the stand-in request is unchanged.
+  const hydrationOrgId = opts.hydrateLookupRollupFor?.authenticatedTenantId
+  if (typeof hydrationOrgId === 'string') attendanceMirrorHydrationOrgByWriterContext.set(taintContext, hydrationOrgId)
   return recalculateFormulaFields(
-    buildWriterTaintContext(actorId),
+    taintContext,
     query,
     sheetId,
     fields,
@@ -3894,6 +3900,55 @@ async function resolveForeignFieldReadability(
 }
 
 /**
+ * AOI-15 — the organization of the authority that hydrated a sheet copy's lookups and rollups, keyed by the copy
+ * recompute's request stand-in (`recalculateAllFormulaFieldsForActor`). Read by the mirror seal below and nothing else;
+ * the stand-in itself is not changed.
+ */
+const attendanceMirrorHydrationOrgByWriterContext = new WeakMap<Request, string>()
+
+/**
+ * AOI-15 — the formula taint check under the attendance mirror fence. With ATTENDANCE_SESSION_ORG_ENFORCE_V1 exactly
+ * on, a foreign sheet that is an attendance mirror the session's organization may not read counts as UNREADABLE and
+ * CROSS-BASE here: its readable-field set is emptied and `crossBase` is set, so every field of it masks and the
+ * same-base opt-out (`skipForeignFieldMasking`) cannot unmask it. The lookup/rollup hydration already hides such a
+ * mirror's values (it reads the foreign sheet through the sheet gates). What this covers: the formulas of the sheet
+ * whose taint `classifyFormulaTaint` computes, including same-sheet formula chains — a formula over a lookup or rollup
+ * of such a mirror, a relation-aggregation formula over it, and every formula of the sheet that depends on one of
+ * those, directly or through other formulas of the sheet.
+ * The verdict comes from the fence module; the organization is the verified claim only, as at the gates: the
+ * explicit authority's `authenticatedTenantId`, else the request's `authenticatedTenantId`, trimmed. Never a
+ * header, the query, the body or the user object. A sheet copy's recompute judges the lookups and rollups with the
+ * claim of the access that hydrated them; its relation-aggregation formulas, which it resolves without a session, stay
+ * sealed. Returns the mirrors sealed for the relation-aggregation formulas (of the readability map's sheets and
+ * `relationSheetIds`). Switch off, or no derived-shape sheet among them: no statement, an empty set, and the map is
+ * left exactly as it was. A sheet that is not a mirror is never touched.
+ */
+async function sealFencedAttendanceMirrorReadability(
+  req: Request | undefined,
+  query: QueryFn,
+  readability: Map<string, ForeignFieldReadability>,
+  authorityAccess?: ResolvedRequestAccess,
+  relationSheetIds: readonly string[] = [],
+): Promise<Set<string>> {
+  const sealedForRelation = new Set<string>()
+  const verdicts = await loadAttendanceMirrorVerdicts(query, [...readability.keys(), ...relationSheetIds])
+  if (verdicts.size === 0) return sealedForRelation
+  const sessionOrgId = authorityAccess
+    ? authorityAccess.authenticatedTenantId
+    : (typeof req?.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined)
+  const hydrationOrgId = sessionOrgId === undefined && !authorityAccess && req
+    ? attendanceMirrorHydrationOrgByWriterContext.get(req)
+    : sessionOrgId
+  for (const [foreignSheetId, verdict] of verdicts) {
+    if (!isAttendanceMirrorReadable(verdict, sessionOrgId)) sealedForRelation.add(foreignSheetId)
+    if (!isAttendanceMirrorReadable(verdict, hydrationOrgId) && readability.has(foreignSheetId)) {
+      readability.set(foreignSheetId, { readableFieldIds: new Set<string>(), crossBase: true })
+    }
+  }
+  return sealedForRelation
+}
+
+/**
  * §2a.3 — given the per-foreign-sheet readability map + a lookup/rollup config, decide whether
  * the config's foreign target field must be MASKED for the actor. A field is masked when the
  * actor cannot read it AND (cross-base OR (same-base AND no opt-out)). Returns false when the
@@ -3998,8 +4053,29 @@ async function classifyFormulaTaint(
     relAggByField.set(f.id, { call, foreignSheetId })
   }
 
+  // AOI-15: the relation-aggregation formulas of this sheet outside the candidate set, by foreign sheet. Read only by
+  // the attendance mirror seal, so a candidate formula over one of them carries the seal's taint.
+  const outsideRelAggSheetByField = new Map<string, string>()
+  for (const f of fields) {
+    if (f.type !== 'formula' || candidateFormulaFieldIds.has(f.id)) continue
+    const expr = formulaExpressionOf(f)
+    if (!expr) continue
+    const call = parseRelationAggregationCall(expr)
+    if (!call) continue
+    const linkField = fields.find((lf) => lf.id === call.linkFieldId && lf.type === 'link')
+    const foreignSheetId = linkField ? parseLinkFieldConfig(linkField.property)?.foreignSheetId ?? null : null
+    if (foreignSheetId) outsideRelAggSheetByField.set(f.id, foreignSheetId)
+  }
+  const relationSheetIds = [...new Set(outsideRelAggSheetByField.values())]
+
   // No computed fields AND no relation-aggregation formulas → nothing a formula could taint-leak.
-  if (computedConfigById.size === 0 && relAggByField.size === 0) return new Set()
+  let sealedForRelation: Set<string> | undefined
+  if (computedConfigById.size === 0 && relAggByField.size === 0) {
+    if (relationSheetIds.length === 0) return new Set()
+    // AOI-15: unless such a formula reads a mirror the seal refuses (switch off, or no derived-shape sheet: no statement).
+    sealedForRelation = await sealFencedAttendanceMirrorReadability(req, query, new Map(), authorityAccess, relationSheetIds)
+    if (sealedForRelation.size === 0) return new Set()
+  }
 
   // All in-sheet dependency edges (field_id depends_on depends_on_field_id, same sheet).
   const depRes = await query(
@@ -4041,6 +4117,20 @@ async function classifyFormulaTaint(
     if (foreignSheetId) foreignSheetIds.add(foreignSheetId)
   }
   const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, foreignSheetIds, authorityAccess)
+  // (In the early branch above no foreign sheet was collected, so the map is empty and the seal there is the whole seal.)
+  sealedForRelation ??= await sealFencedAttendanceMirrorReadability(req, query, readability, authorityAccess, relationSheetIds)
+
+  // AOI-15: the relation-aggregation formulas of this sheet, candidate or not, that read a mirror sealed for them. Each is
+  // tainted itself (below) and counts as a masked dependency in the walk, so the formulas over it are tainted too.
+  const sealedRelAggFieldIds = new Set<string>()
+  if (sealedForRelation.size > 0) {
+    for (const [fieldId, { foreignSheetId }] of relAggByField) {
+      if (foreignSheetId && sealedForRelation.has(foreignSheetId)) sealedRelAggFieldIds.add(fieldId)
+    }
+    for (const [fieldId, foreignSheetId] of outsideRelAggSheetByField) {
+      if (sealedForRelation.has(foreignSheetId)) sealedRelAggFieldIds.add(fieldId)
+    }
+  }
 
   // A computed (lookup/rollup) field is "masked" iff its foreign target field is masked.
   const maskedComputedFieldIds = new Set<string>()
@@ -4050,7 +4140,7 @@ async function classifyFormulaTaint(
       maskedComputedFieldIds.add(fieldId)
     }
   }
-  if (maskedComputedFieldIds.size === 0 && relAggByField.size === 0) return new Set()
+  if (maskedComputedFieldIds.size === 0 && relAggByField.size === 0 && sealedRelAggFieldIds.size === 0) return new Set()
 
   // For each candidate FORMULA field, transitively resolve whether it reaches a masked computed
   // field via same-sheet formula→formula edges (bounded — visited-guarded, no cycles). Non-formula
@@ -4067,7 +4157,7 @@ async function classifyFormulaTaint(
       if (visited.has(current)) continue
       visited.add(current)
       for (const dep of dependsOnByField.get(current) ?? []) {
-        if (maskedComputedFieldIds.has(dep)) { leaks = true; break }
+        if (maskedComputedFieldIds.has(dep) || sealedRelAggFieldIds.has(dep)) { leaks = true; break }
         // Only chase further through formula→formula edges (a formula's deps that are themselves
         // formulas); a dep on a non-formula, non-masked-computed field is a leaf.
         if (formulaFieldIds.has(dep)) stack.push(dep)
@@ -4088,6 +4178,7 @@ async function classifyFormulaTaint(
   for (const [fieldId, { call, foreignSheetId }] of relAggByField) {
     if (!foreignSheetId) continue
     if (
+      sealedRelAggFieldIds.has(fieldId) ||
       shouldMaskForeignField(readability, foreignSheetId, call.targetFieldId, false) ||
       shouldMaskForeignField(readability, foreignSheetId, call.criteria.fieldId, false)
     ) {
