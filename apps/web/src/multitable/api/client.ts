@@ -4244,6 +4244,11 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async getManualRowCopyPreview(sheetId: string, recordId: string): Promise<{ data: Record<string, unknown> }> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/copy-preview${qs({ recordId })}`)
+    return this.parseJson(res)
+  }
+
   // 复制为新行: a NEW manual row from the whitelisted columns of `recordId` (the server picks the columns).
   async copyAsManualRow(recordId: string, params?: {
     sheetId?: string

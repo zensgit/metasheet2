@@ -304,6 +304,7 @@ export class MultitableFormulaEngine {
     fields: MultitableField[],
     onlyFormulaFieldIds?: ReadonlySet<string>,
     patchSchema?: PatchDerivedSchema,
+    resultMode: 'record' | 'updates' = 'record',
   ): Promise<Record<string, unknown> | null> {
     try {
       // Resolve each formula field's expression. Field-defined formulas store the
@@ -332,7 +333,7 @@ export class MultitableFormulaEngine {
         return expression ? [{ field, expression }] : []
       })
 
-      if (formulaTargets.length === 0) return patchSchema ? null : data
+      if (formulaTargets.length === 0) return patchSchema ? null : resultMode === 'updates' ? {} : data
 
       const updates: Record<string, unknown> = {}
       for (const { field, expression } of formulaTargets) {
@@ -395,7 +396,7 @@ export class MultitableFormulaEngine {
         }
         throw error
       }
-      return patchSchema ? updates : { ...data, ...updates }
+      return patchSchema || resultMode === 'updates' ? updates : { ...data, ...updates }
     } catch (error) {
       // The typed fenced-write failure MUST cross this boundary (see the fenced-txn catch above) — it is
       // the one failure class the caller may not treat as "no materialization, carry on".

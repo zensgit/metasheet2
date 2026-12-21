@@ -15,12 +15,16 @@ interface Options {
   contextKey: () => string
   policyKey: () => string
   canWrite: (recordId: string, field: MetaField) => boolean
+  copyValue?: (row: MetaRecord, field: MetaField) => unknown
   commit: (changes: RangeChange[]) => Promise<unknown>
   focus: (point: CellPoint) => void
 }
 
 type Drag = { kind: 'select'; signature: string }
   | { kind: 'fill'; source: CellRange; mode: FillMode; signature: string; rows: MetaRecord[] }
+
+type PasteTarget = { range: CellRange; signature: string; context: string; generation: number }
+const STALE_PASTE = Symbol('stale range paste')
 
 export function useGridRangeSelection(options: Options) {
   const anchor = ref<CellPoint | null>(null)
@@ -37,8 +41,32 @@ export function useGridRangeSelection(options: Options) {
   ]))
   let drag: Drag | null = null
   let generation = 0
+  let clipboardRead: { offerShortcut: boolean } | null = null
+  let nativePaste: PasteTarget | typeof STALE_PASTE | null = null
+
+  function invalidatePaste() {
+    const canceled = clipboardRead
+    if (canceled) {
+      clipboardRead = null
+      busy.value = false
+      status.value = 'STALE'
+    }
+    if (canceled?.offerShortcut || (nativePaste && nativePaste !== STALE_PASTE)) {
+      // The next native paste must still be consumed, including with range mode disabled.
+      nativePaste = STALE_PASTE
+      status.value = 'STALE'
+    }
+  }
+
+  function clearPendingPaste() {
+    const hadIntent = clipboardRead !== null || nativePaste !== null
+    invalidatePaste()
+    nativePaste = null
+    if (hadIntent) status.value = ''
+  }
 
   function clear() {
+    invalidatePaste()
     generation++
     drag = null
     anchor.value = end.value = null
@@ -48,7 +76,7 @@ export function useGridRangeSelection(options: Options) {
     if (drag || busy.value) status.value = 'STALE'
     clear()
   }, { flush: 'sync' })
-  watch(options.editing, editing => { if (editing) clear() })
+  watch(options.editing, editing => { if (editing) clear() }, { flush: 'sync' })
   // PASTE_BUSY only describes the operation that was running; an operation that ends without a status
   // of its own (e.g. nothing to write) must not leave it on screen.
   watch(busy, isBusy => { if (!isBusy && status.value === 'PASTE_BUSY') status.value = '' })
@@ -62,14 +90,15 @@ export function useGridRangeSelection(options: Options) {
     ) }))
   }
   function select(point: CellPoint, extend = false) {
-    if (!enabled.value || busy.value || options.editing() || !valid(point)) return
+    if (!enabled.value || (busy.value && !clipboardRead) || options.editing() || !valid(point)) return
+    invalidatePaste()
     generation++
     if (!extend || !anchor.value) anchor.value = { ...point }
     end.value = { ...point }
     status.value = ''
   }
   function pointerDown(event: MouseEvent, row: number, col: number) {
-    if (!enabled.value || busy.value || options.editing() || event.button !== 0) return
+    if (!enabled.value || (busy.value && !clipboardRead) || options.editing() || event.button !== 0) return
     if (event.target instanceof Element && event.target.closest('button, input, select, textarea, a, [contenteditable="true"]')) return
     event.preventDefault()
     const point = { row, col }
@@ -81,6 +110,7 @@ export function useGridRangeSelection(options: Options) {
   function startFill(event: MouseEvent) {
     if (!enabled.value || busy.value || options.editing() || event.button !== 0 || !selection.value) return
     event.preventDefault()
+    invalidatePaste()
     generation++
     drag = { kind: 'fill', source: { ...selection.value }, mode: mode.value, signature: signature.value, rows: snapshotRows() }
     preview.value = { ...selection.value }
@@ -102,7 +132,7 @@ export function useGridRangeSelection(options: Options) {
   function reportError(error: unknown) {
     const code = error && typeof error === 'object' && 'code' in error
       ? String(error.code) : error instanceof Error ? error.message : ''
-    status.value = ['INVALID_RANGE', 'TOO_LARGE', 'INVALID_CLIPBOARD', 'OUT_OF_BOUNDS', 'READ_ONLY',
+    status.value = ['INVALID_RANGE', 'TOO_LARGE', 'INVALID_CLIPBOARD', 'PASTE_SIZE_MISMATCH', 'OUT_OF_BOUNDS', 'READ_ONLY',
       'INVALID_VALUE', 'INCOMPATIBLE_TYPE', 'INVALID_SERIES', 'RANGE_STALE', 'RANGE_READ_ONLY', 'RANGE_BUSY'].includes(code)
       ? code : 'FAILED'
   }
@@ -152,8 +182,9 @@ export function useGridRangeSelection(options: Options) {
   async function copy() {
     if (!enabled.value || busy.value || options.editing() || !selection.value) return
     const target = selection.value
+    const copyValue = options.copyValue ?? ((row: MetaRecord, field: MetaField) => row.data[field.id])
     const matrix = options.rows().slice(target.top, target.bottom + 1).map(row =>
-      options.fields().slice(target.left, target.right + 1).map(field => row.data[field.id]))
+      options.fields().slice(target.left, target.right + 1).map(field => copyValue(row, field)))
     let text: string
     try { text = serializeClipboardMatrix(matrix) } catch (error) { reportError(error); return }
     const before = signature.value
@@ -164,20 +195,49 @@ export function useGridRangeSelection(options: Options) {
       if (epoch === generation && before === signature.value) status.value = ok ? 'COPIED' : 'CLIPBOARD'
     } finally { busy.value = false }
   }
-  // Toolbar "Paste range" button: a click is not a paste gesture, so the only way to read is the async
-  // Clipboard API. Without it (plain-HTTP deployment) say so and point at the keyboard shortcut, whose
-  // native paste event CAN read there (see pasteText) — instead of a generic failure.
+  function capturePasteTarget(range: CellRange): PasteTarget {
+    return { range: { ...range }, signature: signature.value, context: options.contextKey(), generation }
+  }
+
+  function canPasteInto(target: PasteTarget): boolean {
+    const range = selection.value
+    return enabled.value && !options.editing() && target.generation === generation && target.signature === signature.value
+      && range !== null && range.top === target.range.top && range.left === target.range.left
+      && range.bottom === target.range.bottom && range.right === target.range.right
+  }
+
+  function requestNativePaste(target: PasteTarget) {
+    nativePaste = target
+    status.value = 'CLIPBOARD_USE_SHORTCUT'
+    options.root.value?.focus({ preventScroll: true })
+  }
+
+  // A menu or toolbar click must use the async browser clipboard. If it cannot be read, the next
+  // native gesture belongs to this exact range until consumed, invalidated or explicitly replaced.
   async function paste() {
     if (!enabled.value || busy.value || options.editing() || !selection.value) return
+    clearPendingPaste()
+    const target = capturePasteTarget(selection.value)
     if (!canReadClipboardText()) {
-      status.value = 'CLIPBOARD_USE_SHORTCUT'
-      // Hand focus back to the grid, so the Ctrl+V the message asks for lands on the grid's paste
-      // listener and not on this button (a descendant control the grid deliberately ignores).
-      options.root.value?.focus({ preventScroll: true })
+      requestNativePaste(target)
       return
     }
-    await pasteFrom(readClipboardText)
+    await pasteFrom(target, readClipboardText, true)
   }
+
+  function pastePendingText(text: string): 'handled' | 'stale' | null {
+    const target = nativePaste
+    if (!target) return null
+    nativePaste = null
+    if (target === STALE_PASTE || !canPasteInto(target)) {
+      status.value = 'STALE'
+      return 'stale'
+    }
+    if (busy.value) status.value = 'PASTE_BUSY'
+    else void pasteFrom(target, () => Promise.resolve(text))
+    return 'handled'
+  }
+
   // Keyboard paste: the text already read from the native paste event. Same pipeline as the button.
   // The paste event is already preventDefault-ed by the caller, so every "not now" says why.
   function pasteText(text: string, focus: CellPoint) {
@@ -185,23 +245,29 @@ export function useGridRangeSelection(options: Options) {
     if (busy.value) { status.value = 'PASTE_BUSY'; return true }
     if (!selection.value) select(focus)
     if (!selection.value) { status.value = 'PASTE_NO_TARGET'; return true }
-    void pasteFrom(() => Promise.resolve(text))
+    void pasteFrom(capturePasteTarget(selection.value), () => Promise.resolve(text))
     return true
   }
-  async function pasteFrom(read: () => Promise<string>) {
-    if (!enabled.value || busy.value || options.editing() || !selection.value) return
-    const target = { ...selection.value }
-    const rows = snapshotRows()
-    const before = signature.value
-    const epoch = generation
-    const context = options.contextKey()
+
+  async function pasteFrom(target: PasteTarget, read: () => Promise<string>, offerShortcut = false) {
+    const request = { offerShortcut }
+    clipboardRead = request
     busy.value = true
+    let text: string
     try {
-      const text = await read()
-      if (epoch !== generation || before !== signature.value || !enabled.value || options.editing()) {
-        status.value = 'STALE'
-        return
-      }
+      text = await read()
+    } catch {
+      if (clipboardRead !== request) return
+      clipboardRead = null
+      busy.value = false
+      if (!canPasteInto(target)) status.value = 'STALE'
+      else if (offerShortcut) requestNativePaste(target)
+      return
+    }
+    if (clipboardRead !== request) return
+    clipboardRead = null
+    try {
+      if (!canPasteInto(target)) { status.value = 'STALE'; return }
       // An empty read (empty clipboard, or only an image / only HTML) would parse as one empty cell and
       // tile it over the whole selection: up to 1,000 cells cleared, and range writes cannot be undone.
       // Write nothing and say why. Same rule for the button and for keyboard paste.
@@ -209,11 +275,12 @@ export function useGridRangeSelection(options: Options) {
         status.value = 'CLIPBOARD_EMPTY'
         return
       }
-      const plan = planRangePasteWithSkips({ rows, fields: options.fields(), target,
+      // The signature still matches, and the paste planner uses only row IDs, versions and locks.
+      const plan = planRangePasteWithSkips({ rows: options.rows(), fields: options.fields(), target: target.range,
         matrix: parseClipboardMatrix(text), canWrite: options.canWrite })
-      await commit(plan.changes, context, plan.skippedLockedCells)
+      await commit(plan.changes, target.context, plan.skippedLockedCells)
     } catch (error) {
-      if (epoch === generation && before === signature.value) reportError(error)
+      if (canPasteInto(target)) reportError(error)
     } finally { busy.value = false }
   }
   function keydown(event: KeyboardEvent, focus: CellPoint) {
@@ -231,7 +298,8 @@ export function useGridRangeSelection(options: Options) {
     if (event.key === 'Escape') { clear(); return false }
     if (event.shiftKey && !mod && !event.altKey && event.key.startsWith('Arrow')) {
       event.preventDefault()
-      if (busy.value) return true
+      // As with pointer selection, a valid move can cancel a clipboard read but never an active write.
+      if (busy.value && !clipboardRead) return true
       if (!anchor.value) select(focus)
       const point = { ...(end.value ?? focus) }
       if (event.key === 'ArrowDown') point.row++
@@ -256,5 +324,5 @@ export function useGridRangeSelection(options: Options) {
   onMounted(() => { window.addEventListener('mouseup', pointerUp); window.addEventListener('blur', cancelDrag) })
   onBeforeUnmount(() => { clear(); window.removeEventListener('mouseup', pointerUp); window.removeEventListener('blur', cancelDrag) })
   return { enabled, selection, mode, busy, status, clear, select, pointerDown, pointerEnter, startFill,
-    copy, paste, pasteText, keydown, selected, previewed, handleAt }
+    copy, paste, pasteText, pastePendingText, invalidatePaste, clearPendingPaste, keydown, selected, previewed, handleAt }
 }
