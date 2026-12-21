@@ -45090,6 +45090,10 @@ module.exports = {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	            return
 	          }
+	          if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	            res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	            return
+	          }
 	          if (isDatabaseSchemaError(error)) {
 	            res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	            return
@@ -45782,6 +45786,10 @@ module.exports = {
 	          res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	          return
 	        }
+	        if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	          res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	          return
+	        }
 	        if (isDatabaseSchemaError(error)) {
 	          res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	          return
@@ -46284,6 +46292,10 @@ module.exports = {
 	          }
 	          if (errorCode === 'W4C3A_IMPORT_FREEZE_INVALID') {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	            return
+	          }
+	          if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	            res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	            return
 	          }
 	          logger.error('Attendance integration sync failed', error)
