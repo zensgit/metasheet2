@@ -21,19 +21,24 @@ class Worker extends EventEmitter {
       callback(null)
       const failure = { kind: 'manual-target-error', code: 'RECOVERY_LOCAL_SYNTHETIC_FAILURE',
         cleanupPid: this.receiptMode === 'valid' ? undefined : this.pid }
-      this.emit('message', this.reportError ? failure
-        : { kind: 'manual-target-done',
-          rollbackTableCount: this.receiptMode === 'one-table-short' ? ROLLBACK_MIN_TABLE_COUNT - 1 : ROLLBACK_MIN_TABLE_COUNT,
-          databaseOid: this.receiptMode === 'bad-oid' ? '' : '11',
-          scenario: this.receiptMode === 'wrong-scenario' ? 'unknown' : input.scenario,
-          generationId: this.receiptMode === 'wrong-generation' ? 'other' : input.generationId,
-          backupDigest: this.receiptMode === 'wrong-backup' ? 'b'.repeat(64) : input.backupDigest,
-          staleWorkerClaimQualified: this.receiptMode === 'tuple-only' ? false : input.scenario === 'stale-worker' })
+      const done = {
+        kind: 'manual-target-done',
+        rollbackTableCount: this.receiptMode === 'one-table-short' ? ROLLBACK_MIN_TABLE_COUNT - 1 : ROLLBACK_MIN_TABLE_COUNT,
+        databaseOid: this.receiptMode === 'bad-oid' ? '' : '11',
+        scenario: this.receiptMode === 'wrong-scenario' ? 'unknown' : input.scenario,
+        generationId: this.receiptMode === 'wrong-generation' ? 'other' : input.generationId,
+        backupDigest: this.receiptMode === 'wrong-backup' ? 'b'.repeat(64) : input.backupDigest,
+        staleWorkerClaimQualified: this.receiptMode === 'tuple-only' ? false : input.scenario === 'stale-worker',
+      }
+      this.emit('message', this.reportError ? failure : done)
+      if (this.receiptMode === 'error-then-done') this.emit('message', done)
+      if (this.receiptMode === 'error-then-error') this.emit('message', failure)
       if (this.receiptMode === 'late-exit') return
       if (this.receiptMode === 'late-error') this.emit('message', failure)
       if (this.receiptMode === 'signal') this.signalCode = 'SIGTERM'
       else this.exitCode = this.result
       this.emit('exit', this.exitCode, this.signalCode)
+      if (!this.receiptMode.endsWith('missing-close')) this.emit('close', this.exitCode, this.signalCode)
     }
     if (this.receiptMode === 'timeout') setTimeout(respond, 5)
     else queueMicrotask(respond)
@@ -41,6 +46,7 @@ class Worker extends EventEmitter {
   kill() {
     this.exitCode = 0
     this.emit('exit', 0, null)
+    this.emit('close', 0, null)
   }
 }
 
@@ -59,7 +65,8 @@ function fixture(exitCode: number, forkError?: Error, reportError = false, recei
   const children = new Set<Worker>()
   const run = new Script(program.outputText).runInNewContext({
     ROLLBACK_MIN_TABLE_COUNT,
-    assert, join, fork: () => { if (forkError) throw forkError; return child }, children, setTimeout, clearTimeout,
+    assert, join, fork: () => { if (forkError) throw forkError; return child }, children, clearTimeout,
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, receiptMode === 'missing-close' && ms === 10_000 ? 0 : ms),
     require: { resolve: () => 'tsx/cjs' }, process: { env: {} },
     args: { workRoot: '/synthetic-owned' }, manualTargetPath: '/synthetic-owned/worker',
     targetAttachmentPath: '/synthetic-owned/target/attachments', jwtSecret: 'synthetic-only',
@@ -70,6 +77,7 @@ function fixture(exitCode: number, forkError?: Error, reportError = false, recei
 type Role = 'manual' | 'worker'
 type Failure = 'business' | 'pool' | 'manager' | 'launcher' | 'launcher-signal' | 'launcher-error' | 'mismatched-pid' | 'bad-code'
   | 'early-only' | 'sessions' | 'identity' | 'signal' | 'late-error' | 'late-exit' | 'timeout'
+  | 'error-then-done' | 'error-then-error' | 'error-missing-close'
   | 'listener' | 'probe-timeout' | 'probe-error' | 'prior-residue'
 
 // Run the actual IPC handler and failure-finally path in an isolated Node child.
@@ -196,9 +204,9 @@ function cleanupFixture(role: Role, failure: Failure = 'business') {
     assert: { ...assert, deepEqual: (actual: unknown, expected: unknown) => expect(actual).toEqual(expected) },
     join, randomUUID, children, clearTimeout, admin, names, prefix: 'synthetic',
     setTimeout: (fn: () => void, ms: number) => setTimeout(fn,
-      (failure === 'late-exit' && ms === 10_000) || (failure === 'timeout' && ms === 600_000) ? 0 : ms),
+      (['late-exit', 'error-missing-close'].includes(failure) && ms === 10_000) || (failure === 'timeout' && ms === 600_000) ? 0 : ms),
     fork() {
-      const child = ['late-exit', 'late-error', 'signal', 'timeout'].includes(failure)
+      const child = ['late-exit', 'late-error', 'signal', 'timeout', 'error-then-done', 'error-then-error', 'error-missing-close'].includes(failure)
         ? new Worker(failure === 'timeout' ? 0 : 1, failure !== 'late-error', failure) : forkFailingChild(role, failure)
       child.on('message', (message: { code: string; stages: string[] }) => messages.push(message))
       child.once('exit', code => events.push(`exit:${code}`))
@@ -245,6 +253,7 @@ describe('local backup parent process cleanup', () => {
     ['manual', 'launcher-error'], ['manual', 'timeout'],
     ['manual', 'bad-code'], ['worker', 'bad-code'],
     ['worker', 'pool'], ['manual', 'mismatched-pid'], ['manual', 'signal'], ['manual', 'late-error'], ['manual', 'late-exit'],
+    ['manual', 'error-then-done'], ['manual', 'error-then-error'], ['manual', 'error-missing-close'],
     ['worker', 'mismatched-pid'], ['worker', 'early-only'], ['manual', 'sessions'], ['worker', 'identity'],
   ] as const)('retains owned resources when %s shutdown or database proof fails at %s', async (role, failure) => {
     const f = cleanupFixture(role, failure)
@@ -290,6 +299,67 @@ describe('local backup parent process cleanup', () => {
       .rejects.toThrow('RECOVERY_LOCAL_SYNTHETIC_FAILURE')
     expect(recoverySecret.every(byte => byte === 0)).toBe(true)
     expect([...f.children]).toEqual([])
+  })
+
+  it.each(['a repeated completion', 'a completion for another generation', 'a failure'])(
+    'refuses %s after a valid completion and before exit 0', async secondTerminal => {
+      const f = fixture(0, undefined, false, 'late-exit')
+      const recoverySecret = new Uint8Array(32).fill(1)
+      const input = { scenario: 'process-crash', generationId: 'generation', backupDigest: 'a'.repeat(64),
+        local: { archivePath: '/synthetic-owned/target/archive',
+          custodyPath: '/synthetic-owned/target/custody', recoverySecret } }
+      f.child.once('message', (done: ManualTargetResult & { kind: 'manual-target-done' }) => {
+        setImmediate(() => {
+          if (secondTerminal === 'a failure') {
+            f.child.emit('message', { kind: 'manual-target-error', code: 'RECOVERY_LOCAL_SYNTHETIC_FAILURE',
+              cleanupPid: f.child.pid })
+          } else {
+            const generationId = secondTerminal === 'a completion for another generation' ? 'other' : done.generationId
+            f.child.emit('message', { ...done, generationId })
+          }
+          f.child.exitCode = 0
+          f.child.emit('exit', 0, null)
+          f.child.emit('close', 0, null)
+        })
+      })
+      await expect(f.run(input, new URL('postgresql://synthetic@127.0.0.1:9/synthetic')))
+        .rejects.toThrow('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_DUPLICATE_TERMINAL')
+      expect(f.children.has(f.child)).toBe(true)
+      expect(recoverySecret.every(byte => byte === 0)).toBe(true)
+    })
+
+  it('refuses a second stale-worker completion queued between exit and IPC close', async () => {
+    const f = fixture(0, undefined, false, 'late-exit')
+    const recoverySecret = new Uint8Array(32).fill(1)
+    const input = { scenario: 'stale-worker', generationId: 'generation', backupDigest: 'a'.repeat(64),
+      local: { archivePath: '/synthetic-owned/stale-target/archive',
+        custodyPath: '/synthetic-owned/stale-target/custody', recoverySecret } }
+    f.child.once('message', done => {
+      f.child.exitCode = 0
+      setImmediate(() => {
+        f.child.emit('exit', 0, null)
+        setImmediate(() => {
+          f.child.emit('message', done)
+          f.child.emit('close', 0, null)
+        })
+      })
+    })
+    await expect(f.run(input, new URL('postgresql://synthetic@127.0.0.1:9/synthetic')))
+      .rejects.toThrow('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_DUPLICATE_TERMINAL')
+    expect(f.children.has(f.child)).toBe(true)
+    expect(recoverySecret.every(byte => byte === 0)).toBe(true)
+  })
+
+  it('keeps the target tracked when a successful exit is missing IPC close', async () => {
+    const f = fixture(0, undefined, false, 'missing-close')
+    const recoverySecret = new Uint8Array(32).fill(1)
+    const input = { scenario: 'process-crash', generationId: 'generation', backupDigest: 'a'.repeat(64),
+      local: { archivePath: '/synthetic-owned/target/archive',
+        custodyPath: '/synthetic-owned/target/custody', recoverySecret } }
+    await expect(f.run(input, new URL('postgresql://synthetic@127.0.0.1:9/synthetic')))
+      .rejects.toThrow('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_CLOSE_TIMEOUT')
+    expect(f.children.has(f.child)).toBe(true)
+    expect(recoverySecret.every(byte => byte === 0)).toBe(true)
   })
 
   it.each(['wrong-scenario', 'wrong-generation', 'wrong-backup', 'tuple-only', 'bad-oid', 'one-table-short'])(
