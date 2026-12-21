@@ -2,7 +2,7 @@ name: Phase 5 Nightly Validation (with Regression)
 
 on:
   schedule:
-    - cron: '0 2 * * *'
+    - cron: '35 2 * * 0'
   workflow_dispatch:
     inputs:
       metrics_url:

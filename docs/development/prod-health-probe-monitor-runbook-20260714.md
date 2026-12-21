@@ -7,7 +7,8 @@ Workflow: `.github/workflows/prod-health-probe-monitor.yml`
 A steady-state, external, read-only health probe for the deployed prod stack:
 
 - A GitHub-hosted runner performs `GET http://23.254.236.11:8081/api/health`
-  every 5 minutes (`schedule: */5 * * * *`; GitHub cron jitter is expected and
+  every 2 hours (`schedule: 7 */2 * * *`, throttled from `*/5 * * * *` for
+  private-repo Actions quota safety; GitHub cron jitter is expected and
   acceptable — the alert logic counts runs, not wall-clock minutes).
 - The probe uses **no secrets** (public endpoint). `GITHUB_TOKEN` is used only
   to check out the tested state helper, read run history, dispatch the snapshot

@@ -1,0 +1,32 @@
+MetaSheet Enterprise & Industry Monorepo — Proprietary License
+Copyright (c) 2025-2026 MetaSheet Contributors / zensgit. All Rights Reserved.
+
+1. PROPRIETARY SOFTWARE — ALL RIGHTS RESERVED
+This repository ("metasheet2") is the private enterprise and industry monorepo
+for MetaSheet. Unless otherwise explicitly stated in a separate written
+commercial license agreement executed by the copyright holder:
+
+  - No permission is granted to copy, modify, merge, publish, distribute,
+    sublicense, host as a managed service (SaaS), or sell copies of this
+    software or its source code, in whole or in part.
+  - Access to this repository, if obtained inadvertently or prior to repository
+    visibility restriction, confers NO license, implied or otherwise, under
+    copyright, trade secret, or patent law.
+
+2. FUTURE OPEN-CORE / COMMUNITY EDITION DUAL-LICENSING POLICY
+This enterprise monorepo contains both core collaborative multitable primitives
+and proprietary enterprise/industry modules (including but not limited to
+`plugin-integration-core`, `attendance`, `elearning`, `after-sales`,
+`plugin-intelligent-restore`, Stock Preparation, YiDa/K3/PLM connectors, and
+on-premises packaging/activation toolchains).
+
+Only clean-room exported distributions explicitly published by the copyright
+holder in a designated Community Edition repository are licensed under the GNU
+Affero General Public License v3.0 (AGPL-3.0-only) or a separate commercial
+license. Nothing in this enterprise monorepo is licensed under AGPL-3.0 unless
+and until published in that designated Community Edition distribution.
+
+3. THIRD-PARTY OPEN-SOURCE COMPONENTS
+This software incorporates third-party open-source packages governed by their
+respective licenses (MIT, Apache-2.0, BSD, ISC, and the bpmn.io License for
+`bpmn-js`, whose diagram watermark attribution is preserved unmodified).

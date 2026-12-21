@@ -6,7 +6,7 @@ on:
     types: [checks_requested]
   schedule:
     # Nightly contract regression after attendance gates complete.
-    - cron: '45 4 * * *'
+    - cron: '5 4 * * 0'
   pull_request:
     branches: [main]
 

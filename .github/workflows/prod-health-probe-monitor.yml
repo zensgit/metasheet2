@@ -5,7 +5,7 @@ run-name: Prod Health Probe Monitor${{ vars.PROD_HEALTH_PROBE_SILENCE == 'true' 
 # Steady-state external health probe for the deployed prod stack.
 #
 # - Probes GET /api/health on the prod host from a GitHub-hosted runner every
-#   5 minutes (GitHub cron jitter is acceptable and expected).
+#   2 hours (throttled from 5m for private-repo Actions quota safety; GitHub cron jitter is acceptable and expected).
 # - Alerts ONLY after 3 consecutive failing runs. Consecutive-failure state is
 #   derived from this workflow's own completed-run history via the Actions API
 #   (no cache, no artifacts, no repo variables needed for state).
@@ -13,8 +13,8 @@ run-name: Prod Health Probe Monitor${{ vars.PROD_HEALTH_PROBE_SILENCE == 'true' 
 #   workflow (attendance-remote-log-snapshot-prod.yml, skip_host_sync=true)
 #   as a second vantage point and links that run in the alert.
 # - Alerting = ONE deduplicated GitHub issue (stable title marker
-#   "[prod-health]"); continued failure appends ~hourly heartbeats for the
-#   first ~8h of an outage (streak window caps at 96 runs);
+#   "[prod-health]"); continued failure appends ~8-hourly heartbeats
+#   (streak window caps at 96 runs);
 #   the issue auto-closes after 2 consecutive recoveries.
 # - This monitor NEVER restarts, deploys, or mutates the prod stack. The probe
 #   itself uses no secrets (public endpoint); GITHUB_TOKEN is used only for
@@ -26,7 +26,7 @@ run-name: Prod Health Probe Monitor${{ vars.PROD_HEALTH_PROBE_SILENCE == 'true' 
 
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '7 */2 * * *'
   workflow_dispatch: {}
 
 concurrency:
@@ -45,7 +45,7 @@ env:
   SNAPSHOT_WORKFLOW_FILE: 'attendance-remote-log-snapshot-prod.yml'
   FAIL_THRESHOLD: '3'
   RECOVERY_THRESHOLD: '2'
-  HEARTBEAT_EVERY: '12'
+  HEARTBEAT_EVERY: '4'
 
 jobs:
   probe:

@@ -76,7 +76,7 @@ on:
         default: ''
   schedule:
     # Daily at 03:20 UTC (after strict gates job window).
-    - cron: '20 3 * * *'
+    - cron: '20 3 * * 0'
 
 concurrency:
   # Avoid schedule/manual cross-cancellation while preserving dedupe per trigger source.
