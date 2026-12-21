@@ -76,11 +76,13 @@ describe('Stock-prep demand date cell', () => {
   let app: App | undefined
   let root: HTMLDivElement
   afterEach(() => {
+    vi.useRealTimers()
     app?.unmount()
     root?.remove()
     useLocale().setLocale('en')
   })
   it.each([false, true])('displays dated and review states and edits only the manual override, grouped=%s', async (grouped) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const rows = [
       { id: 'auto', version: 1, data: { date: null, group: 'A' } },
       { id: 'manual', version: 2, data: { date: '2026-12-30', group: 'A' } },
@@ -112,9 +114,12 @@ describe('Stock-prep demand date cell', () => {
     async function open(cell: HTMLTableCellElement) {
       cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       await nextTick()
-      return cell.querySelector('input[type=date]') as HTMLInputElement
+      expect(cell.querySelector('.ms-date__button')).toBeTruthy()
+      return cell.querySelector('[data-ms-date] input') as HTMLInputElement
     }
     function confirm(input: HTMLInputElement) {
+      // Dispatch after Vue attached both the capture and the input listeners.
+      vi.setSystemTime(Date.now() + 1)
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     }
     const untouched = await open(cells()[0])

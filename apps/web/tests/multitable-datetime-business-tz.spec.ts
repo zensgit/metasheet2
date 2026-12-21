@@ -44,6 +44,7 @@ import * as XLSX from 'xlsx'
 import {
   DEFAULT_BUSINESS_TIMEZONE,
   browserTimezoneDiffers,
+  businessTodayKey,
   businessTimezoneLabel,
   calendarDayFromText,
   dateTimeZoneHint,
@@ -704,7 +705,11 @@ describe('picker bridge (S3): the Element Plus panel works in browser-local Date
     await flushUi()
     const panel = document.body.querySelector('[data-meta-datetime-picker-panel]')
     expect(panel).not.toBeNull()
-    expect(panel?.querySelector('.el-picker-panel, .el-date-picker, [class*="el-"]')).not.toBeNull() // the Element Plus panel rendered
+    expect(panel?.querySelector('[data-ms-calendar]')).not.toBeNull()
+    expect(panel?.querySelector('.ms-time-picker input')).not.toBeNull()
+    ;(panel?.querySelector('[data-date="2026-09-25"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
     // What the panel would hand back for the highlighted value: 06:45 local components → the SAME stored instant.
     expect(instance.applyPickedDate(new Date(2026, 8, 24, 6, 45))).toBe(STORED)
     expect(updateSpy).toHaveBeenLastCalledWith(STORED)
@@ -716,6 +721,221 @@ describe('picker bridge (S3): the Element Plus panel works in browser-local Date
     expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
     app.unmount()
     container.remove()
+  })
+
+  it('confirm commits one business-zone instant and keeps saved seconds; cancel and Escape write nothing', async () => {
+    const updateSpy = vi.fn()
+    const withSeconds = '2026-09-24T01:00:07.000Z'
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(MetaDateTimePicker, { modelValue: withSeconds, timezone: 'Asia/Kathmandu', 'onUpdate:modelValue': updateSpy })
+    app.mount(container)
+    await flushUi()
+    const open = () => (container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    open()
+    await flushUi()
+    const first = document.body.querySelector('[data-meta-datetime-picker-panel]') as HTMLElement
+    expect((first.querySelector('input') as HTMLInputElement).value).toBe('06:45:07')
+    ;(first.querySelector('[data-date="2026-09-25"]') as HTMLButtonElement).click()
+    await flushUi()
+    ;(first.querySelector('[data-meta-datetime-picker-cancel]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    open()
+    await flushUi()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    open()
+    await flushUi()
+    ;(document.body.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    open()
+    await flushUi()
+    ;(document.body.querySelector('[data-date="2026-09-25"]') as HTMLButtonElement).click()
+    await flushUi()
+    ;(document.body.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(updateSpy).toHaveBeenCalledWith('2026-09-25T01:00:07.000Z')
+    app.unmount()
+    container.remove()
+  })
+
+  it('Escape on the open trigger closes the panel and does not bubble; a closed trigger still does', async () => {
+    const updateSpy = vi.fn()
+    const container = document.createElement('div')
+    const seen: KeyboardEvent[] = []
+    container.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' || event.key === 'Enter') seen.push(event)
+    })
+    document.body.appendChild(container)
+    const app = createApp(MetaDateTimePicker, { modelValue: STORED, timezone: 'Asia/Kathmandu', 'onUpdate:modelValue': updateSpy })
+    app.mount(container)
+    await flushUi()
+    const trigger = container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(seen.map((event) => event.key)).toEqual(['Enter'])
+    trigger.click()
+    await flushUi()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushUi()
+    expect(seen.map((event) => event.key)).toEqual(['Enter'])
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    expect(updateSpy).not.toHaveBeenCalled()
+    const ime = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true })
+    trigger.click()
+    await flushUi()
+    trigger.dispatchEvent(ime)
+    expect(seen.at(-1)).toBe(ime)
+    expect(ime.defaultPrevented).toBe(false)
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushUi()
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    seen.length = 0
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.defaultPrevented).toBe(false)
+    expect(updateSpy).not.toHaveBeenCalled()
+    app.unmount()
+    container.remove()
+  })
+
+  it('confirming a spring-forward gap uses the business-zone instant', async () => {
+    const updateSpy = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(MetaDateTimePicker, {
+      modelValue: dateTimeValueFromInput('2026-03-08 01:30', 'America/New_York'),
+      timezone: 'America/New_York',
+      'onUpdate:modelValue': updateSpy,
+    })
+    app.mount(container)
+    await flushUi()
+    ;(container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    await flushUi()
+    const panel = document.body.querySelector('[data-meta-datetime-picker-panel]') as HTMLElement
+    const time = panel.querySelector('input') as HTMLInputElement
+    expect(time.value).toBe('01:30')
+    time.value = '02:30'
+    time.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
+    ;(panel.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(updateSpy).toHaveBeenCalledWith('2026-03-08T07:30:00.000Z')
+    app.unmount()
+    container.remove()
+  })
+
+  it('confirming an unchanged fall-back overlap does not move it an hour earlier or drop milliseconds', async () => {
+    const updateSpy = vi.fn()
+    const stored = '2026-11-01T06:30:00.125Z'
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(MetaDateTimePicker, {
+      modelValue: stored,
+      timezone: 'America/New_York',
+      'onUpdate:modelValue': updateSpy,
+    })
+    app.mount(container)
+    await flushUi()
+    ;(container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    await flushUi()
+    const panel = document.body.querySelector('[data-meta-datetime-picker-panel]') as HTMLElement
+    expect((panel.querySelector('input') as HTMLInputElement).value).toBe('01:30')
+    ;(panel.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
+    ;(container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    await flushUi()
+    const again = document.body.querySelector('[data-meta-datetime-picker-panel]') as HTMLElement
+    const time = again.querySelector('input') as HTMLInputElement
+    time.value = '01:31'
+    time.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    ;(again.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(updateSpy).toHaveBeenCalledWith('2026-11-01T05:31:00.000Z')
+    app.unmount()
+    container.remove()
+  })
+
+  it('disables confirm when the picker is disabled or the zone changes under an open draft', async () => {
+    const updateSpy = vi.fn()
+    const state = reactive({
+      modelValue: '2026-09-24T01:00:07.000Z',
+      timezone: 'Asia/Kathmandu',
+      disabled: false,
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      render() {
+        return h(MetaDateTimePicker, {
+          modelValue: state.modelValue,
+          timezone: state.timezone,
+          disabled: state.disabled,
+          'onUpdate:modelValue': updateSpy,
+        })
+      },
+    })
+    app.mount(container)
+    await flushUi()
+    ;(container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    await flushUi()
+    ;(document.body.querySelector('[data-date="2026-09-25"]') as HTMLButtonElement).click()
+    await flushUi()
+    state.disabled = true
+    await flushUi()
+    const confirm = () => document.body.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement
+    expect(confirm().disabled).toBe(true)
+    confirm().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
+    state.disabled = false
+    await flushUi()
+    state.timezone = 'America/New_York'
+    await flushUi()
+    expect(confirm().disabled).toBe(true)
+    confirm().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    expect(updateSpy).not.toHaveBeenCalled()
+    app.unmount()
+    container.remove()
+  })
+
+  it('marks today in the field timezone, not the business zone', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-24T20:00:00.000Z'))
+    setBusinessTimezone('Asia/Kathmandu')
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(MetaDateTimePicker, {
+      modelValue: '2026-09-24T20:00:00.000Z',
+      timezone: 'America/New_York',
+    })
+    try {
+      app.mount(container)
+      await flushUi()
+      ;(container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+      await flushUi()
+      const today = document.body.querySelector('[aria-current="date"]')
+      expect(today?.getAttribute('data-date')).toBe('2026-09-24')
+      expect(today?.getAttribute('data-date')).toBe(businessTodayKey('America/New_York'))
+      expect(businessTodayKey()).toBe('2026-09-25')
+    } finally {
+      app.unmount()
+      container.remove()
+      vi.useRealTimers()
+      resetBusinessTimezone()
+    }
   })
 })
 
@@ -751,6 +971,70 @@ describe('business timezone — UI surfaces (TZ-independent)', () => {
     await flushUi()
     expect(submitSpy).toHaveBeenCalledWith({ fld_dt: STORED })
     expect(view.container.querySelector('[data-meta-datetime-picker-trigger]')).not.toBeNull() // S3: picker beside the box
+    view.unmount()
+  })
+
+  it('a click inside the date-time panel does not replace the text value or the submitted instant', async () => {
+    setBusinessTimezone('Asia/Kathmandu')
+    const submitSpy = vi.fn()
+    const view = mount(() => h(MetaFormView, {
+      fields: [{ id: 'fld_dt', name: 'Visit time', type: 'dateTime', property: { timezone: 'UTC' } }],
+      record: { id: 'rec_1', version: 1, data: { fld_dt: STORED } },
+      loading: false,
+      readOnly: false,
+      onSubmit: submitSpy,
+      onOpenLinkPicker: vi.fn(),
+    }))
+    await flushUi()
+    const input = view.container.querySelector('#field_fld_dt') as HTMLInputElement
+    expect(input.value).toBe('2026-09-24 06:45')
+    ;(view.container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    await flushUi()
+    const day = document.body.querySelector('[data-date="2026-09-25"]') as HTMLButtonElement
+    day.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    day.click()
+    await flushUi()
+    expect(input.value).toBe('2026-09-24 06:45')
+    view.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).toHaveBeenCalledWith({ fld_dt: STORED })
+    view.unmount()
+  })
+
+  it('form date shows the business day and submits the stored value until a new day is committed', async () => {
+    setBusinessTimezone('Asia/Kathmandu')
+    const submitSpy = vi.fn()
+    const view = mount(() => h(MetaFormView, {
+      fields: [
+        { id: 'fld_day', name: 'Day', type: 'date' },
+        { id: 'fld_written', name: 'Written', type: 'date' },
+        { id: 'fld_plain', name: 'Plain', type: 'date' },
+      ],
+      record: {
+        id: 'rec_1',
+        version: 1,
+        data: {
+          fld_day: '2026-09-23T19:00:00.000Z',
+          fld_written: '2026/9/18',
+          fld_plain: '2026-09-24',
+        },
+      },
+      loading: false,
+      readOnly: false,
+      onSubmit: submitSpy,
+      onOpenLinkPicker: vi.fn(),
+    }))
+    await flushUi()
+    expect((view.container.querySelector('#field_fld_day') as HTMLInputElement).value).toBe('2026-09-24')
+    expect((view.container.querySelector('#field_fld_written') as HTMLInputElement).value).toBe('2026-09-18')
+    expect((view.container.querySelector('#field_fld_plain') as HTMLInputElement).value).toBe('2026-09-24')
+    view.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).toHaveBeenCalledWith({
+      fld_day: '2026-09-23T19:00:00.000Z',
+      fld_written: '2026/9/18',
+      fld_plain: '2026-09-24',
+    })
     view.unmount()
   })
 

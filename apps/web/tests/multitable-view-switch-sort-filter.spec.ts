@@ -210,6 +210,7 @@ function mountHarness(
   initialViewId = 'view_all',
   isPersonalMode?: () => boolean,
   onSortFilterWriteFailed?: (viewId: string) => void,
+  toolbarFields: MetaField[] = FIELDS,
 ) {
   const viewId = ref(initialViewId)
   let grid!: ReturnType<typeof useMultitableGrid>
@@ -218,6 +219,7 @@ function mountHarness(
       grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
+        if (grid.filterInvalid?.value) return
         const ex = grid.sortRules.value.find((r) => r.fieldId === fieldId)
         if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
         else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
@@ -230,7 +232,8 @@ function mountHarness(
       function onClearFilters() { grid.clearFilters(); grid.applySortFilter() }
       return () => h('div', [
         h(MetaToolbar, {
-          fields: FIELDS, hiddenFieldIds: grid.hiddenFieldIds.value,
+          fields: toolbarFields, hiddenFieldIds: grid.hiddenFieldIds.value,
+          onFilterInvalid: grid.setFilterInvalid,
           sortRules: grid.sortRules.value, filterRules: grid.filterRules.value,
           filterGroups: grid.filterGroups.value, filterConjunction: grid.filterConjunction.value,
           sortFilterDirty: grid.sortFilterDirty.value,
@@ -542,6 +545,85 @@ describe('view switch: the loaded view is authoritative for sort + filter (客�
     expect(server.updateView).toHaveBeenCalledTimes(2)
     expect(server.updateView.mock.calls[1]).toEqual(['view_all', { sortInfo: viewA().sortInfo }])
     expect(server.store.view_all.sortInfo).toEqual(viewA().sortInfo)
+  })
+
+  it('keeps an invalid date draft through a refresh and never saves the preceding valid filter via sort or pagination', async () => {
+    const server = makeServer()
+    const { container, grid, viewId } = mountHarness(server, 'view_new', undefined, undefined, [
+      ...FIELDS, { id: 'due', name: 'Due', type: 'date' },
+    ])
+    await flush()
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+    grid().addFilterRule(rule)
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    const reads = server.loadView.mock.calls.length
+    grid().page.value = { offset: 0, limit: 50, total: 500, hasMore: true }
+    headerByName(container, '项目号').click()
+    grid().goToPage(2)
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(server.loadView).toHaveBeenCalledTimes(reads)
+    await grid().loadViewData()
+    await flush()
+    expect(server.loadView).toHaveBeenCalledTimes(reads + 1)
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(grid().filterRules.value).toEqual([rule])
+    expect(grid().sortRules.value).toEqual([])
+    expect(grid().sortFilterDirty.value).toBe(true)
+    expect(input.isConnected).toBe(true)
+    expect(input.value).toBe('2027-02-29')
+    input.value = '2028-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([['view_new', {
+      filterInfo: { conjunction: 'and', conditions: [{ ...rule, value: '2028-02-29' }] },
+    }]])
+    grid().setFilterInvalid(true)
+    viewId.value = 'view_all'
+    await flush()
+    expect(grid().filterInvalid.value).toBe(false)
+    expect(grid().filterRules.value).toEqual(viewA().filterInfo.conditions)
+  })
+
+  it('does not overwrite a newer filter read during an invalid date edit', async () => {
+    const server = makeServer()
+    const due = { fieldId: 'due', operator: 'is', value: '2026-12-24' }
+    const peer = { fieldId: 'fld_proj', operator: 'contains', value: 'new' }
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [due, { ...peer, value: 'old' }] }
+    const failed = vi.fn()
+    const { grid, container } = mountHarness(server, 'view_new', undefined, failed, [
+      ...FIELDS, { id: 'due', name: 'Due', type: 'date' },
+    ])
+    await flush()
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel [data-ms-date] input')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [due, peer] }
+    await grid().loadViewData()
+    await flush()
+    expect(input.isConnected).toBe(true)
+    expect(input.value).toBe('2027-02-29')
+    input.value = '2028-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(failed.mock.calls).toEqual([['view_new']])
+    expect(grid().filterRules.value).toEqual([due, peer])
+    expect(grid().sortFilterDirty.value).toBe(false)
   })
 
   it('removing the LAST filter condition (×) then 应用 saves an explicit empty filter', async () => {
