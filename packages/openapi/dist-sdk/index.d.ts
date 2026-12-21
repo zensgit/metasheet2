@@ -13288,6 +13288,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/preflight-reduction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a proposed reduction by record
+         * @description Requires the pull role on the registered project. Echo the full current hold partition and its read receipt. Only the selected hold is excluded from deferredHoldIds. Preflight preserves all quantities. applyEnabled is present only when a separate apply is available.
+         */
+        post: operations["preflightStockPreparationReduction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/apply-reduction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a verified reduction to the opted-in sandbox
+         * @description Requires the pull role on the registered project. Requires sandbox policy, an enabled writer, explicit confirmation, current two-role execution evidence and the original per-record comparison. Reuse of an identical committed command returns its original receipt.
+         */
+        post: operations["applyStockPreparationReduction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-reduction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify a reduction after a lost response
+         * @description Requires the pull role on the registered project. Submit the exact original command including its operation ID. A verified receipt has replayed=true. An unverified receipt returns 409. This lookup never submits another reduction. Use the request body only, with no query parameters. Verification requires a successful audit of the read.
+         */
+        post: operations["recoverStockPreparationReduction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/reductions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read verified project or batch reduction history
+         * @description Requires the pull role on the registered project. Provide snapshotBatchId and snapshotVersion together to restrict the read to one batch. Page numbers start at zero. Rows are sorted by descending snapshot version, then ascending operation ID. Verification requires a successful audit of the read.
+         */
+        get: operations["readStockPreparationReductions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-my-reductions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find the signed-in operator’s reduction receipts
+         * @description Requires the pull role on the registered project. Supply selectors in the body. An operation ID requires page zero. The server derives the actor from the session and returns 409 for an unverifiable operation. Verification requires a successful audit of the read.
+         */
+        post: operations["recoverMyStockPreparationReductions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/notification-endpoints": {
         parameters: {
             query?: never;
@@ -17266,6 +17366,46 @@ export interface paths {
         get: operations["getStockPreparationFlowContext"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-execution-checks/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read execution checks for one visible row
+         * @description Requires current sheet and handoff access with the execution fields visible. An unavailable or stale row may return available=false.
+         */
+        post: operations["readStockPreparationExecutionCheck"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-execution-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm or withdraw a role’s unexecuted quantity
+         * @description Requires the assigned role, an active registration, current row and expected revision. Confirmation requires a quantity between zero and the row total. Withdrawal omits quantity. The two roles must be confirmed by different people.
+         */
+        post: operations["changeStockPreparationExecutionCheck"];
         delete?: never;
         options?: never;
         head?: never;
@@ -28600,6 +28740,216 @@ export interface components {
             items: components["schemas"]["TaskGroupPlacement"][];
             total: number;
         };
+        StockPrepReductionRecord: {
+            recordId: string;
+            recordVersion: number;
+        };
+        StockPrepReductionAllocation: {
+            recordId: string;
+            recordVersion: number;
+            reduceBy: number;
+        };
+        StockPrepReductionSelection: {
+            demandId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            snapshotLineId: string;
+            candidateSetFingerprint: string;
+            comparisonFingerprint?: string;
+            references: components["schemas"]["StockPrepReductionRecord"][];
+        };
+        StockPrepReductionDisposition: {
+            holdId: string;
+            /** @enum {string} */
+            mode: "reduce";
+            /** @enum {string} */
+            treatment: "keep";
+            comparisonSelection: components["schemas"]["StockPrepReductionSelection"];
+            fingerprint: string;
+            /** @description Same length, order and record versions as comparisonSelection.references. Enter zero to retain a record. */
+            allocations: components["schemas"]["StockPrepReductionAllocation"][];
+        };
+        StockPrepReductionPreflightRequest: {
+            tenantId?: string;
+            confirmProjectNo: string;
+            holdIds: string[];
+            deferredHoldIds: string[];
+            holdSetFingerprint: string;
+            planFingerprint: string;
+            sourceContentDigest: string;
+            readReceipt: string;
+            decisionVersion: number;
+            disposition: components["schemas"]["StockPrepReductionDisposition"];
+        };
+        StockPrepReductionApplyRequest: {
+            tenantId?: string;
+            confirmProjectNo: string;
+            holdIds: string[];
+            deferredHoldIds: string[];
+            holdSetFingerprint: string;
+            planFingerprint: string;
+            sourceContentDigest: string;
+            readReceipt: string;
+            decisionVersion: number;
+            disposition: components["schemas"]["StockPrepReductionDisposition"];
+            /** @enum {boolean} */
+            confirmReduction: true;
+            /** Format: uuid */
+            operationId: string;
+        };
+        StockPrepReductionVerified: {
+            /** @enum {string} */
+            status: "verified";
+            /** @enum {boolean} */
+            canApply: false;
+            /** @enum {boolean} */
+            applyEnabled?: true;
+            holdId: string;
+            demandId: string;
+            fingerprint: string;
+            requestedReduction: number;
+            allocations: components["schemas"]["StockPrepReductionAllocation"][];
+        };
+        StockPrepReductionApplied: {
+            /** @enum {string} */
+            state: "selection_applied";
+            decisionVersion: number;
+            selectedHoldIds: string[];
+            deferredHoldIds: string[];
+            receipt: {
+                /** @enum {string} */
+                mode: "reduce";
+                operationId: string;
+                holdId: string;
+                demandId: string;
+                requestedReduction: number;
+                replayed: boolean;
+                allocations: {
+                    recordId: string;
+                    recordVersion: number;
+                    reduceBy: number;
+                    afterQuantity: number;
+                    afterVersion: number;
+                }[];
+            };
+        };
+        StockPrepReductionRecovered: components["schemas"]["StockPrepReductionApplied"] & {
+            receipt?: {
+                /** @enum {boolean} */
+                replayed?: true;
+            };
+        };
+        StockPrepReductionHistoryRow: {
+            operationId: string;
+            /** Format: date-time */
+            committedAt: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            snapshotLineId: string;
+            designUnit: string;
+            beforeQuantity: number;
+            requestedReduction: number;
+            afterQuantity: number;
+            allocations: {
+                recordId: string;
+                recordVersion: number;
+                reduceBy: number;
+                model: string;
+                beforeQuantity: number;
+                afterQuantity: number;
+                afterVersion: number;
+            }[];
+        };
+        StockPrepReductionHistoryPage: {
+            registeredTarget: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            page: {
+                index: number;
+                next: number | null;
+            };
+            rows: components["schemas"]["StockPrepReductionHistoryRow"][];
+        };
+        StockPrepMyReductionLookup: {
+            page: number;
+            tenantId?: string;
+        } | {
+            /** @enum {integer} */
+            page: 0;
+            tenantId?: string;
+            operationId: string;
+        };
+        StockPrepMyReductionPage: {
+            /** @enum {string} */
+            view: "my_reductions";
+            registeredTarget: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            page: {
+                index: number;
+                next: number | null;
+            };
+            rows: components["schemas"]["StockPrepReductionHistoryRow"][];
+        };
+        StockPrepExecutionCheckRead: {
+            recordId: string;
+            recordVersion: number;
+        };
+        StockPrepExecutionCheckUpdate: {
+            recordId: string;
+            recordVersion: number;
+            registrationId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            expectedRevision: number;
+            /** @enum {string} */
+            role: "procurement" | "warehouse";
+            /** @enum {string} */
+            action: "confirm";
+            quantity: number;
+        } | {
+            recordId: string;
+            recordVersion: number;
+            registrationId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            expectedRevision: number;
+            /** @enum {string} */
+            role: "procurement" | "warehouse";
+            /** @enum {string} */
+            action: "withdraw";
+        };
+        StockPrepExecutionCheckState: {
+            /** @enum {boolean} */
+            available: true;
+            sheetId: string;
+            recordId: string;
+            recordVersion: number;
+            registrationId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            componentSpec: string;
+            totalQuantity: number;
+            designUnit: string;
+            revision: number;
+            /** @enum {string} */
+            status: "pending" | "matched" | "conflict" | "unverified";
+            roles: {
+                /** @enum {string} */
+                role: "procurement" | "warehouse";
+                quantity: number | null;
+                canConfirm: boolean;
+                canWithdraw: boolean;
+            }[];
+        };
+        StockPrepExecutionCheckReadResult: {
+            /** @enum {boolean} */
+            available: false;
+        } | components["schemas"]["StockPrepExecutionCheckState"];
     };
     responses: {
         /** @description Values-free e-learning error `{ error: "<code>" }` */
@@ -34034,6 +34384,277 @@ export interface operations {
             };
         };
     };
+    preflightStockPreparationReduction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepReductionPreflightRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionVerified"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    applyStockPreparationReduction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepReductionApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionApplied"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    recoverStockPreparationReduction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepReductionApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionRecovered"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationReductions: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                page?: number;
+                snapshotBatchId?: string;
+                snapshotVersion?: number;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionHistoryPage"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    recoverMyStockPreparationReductions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepMyReductionLookup"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepMyReductionPage"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     listMyNotificationEndpoints: {
         parameters: {
             query?: never;
@@ -35076,6 +35697,112 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readStockPreparationExecutionCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepExecutionCheckRead"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepExecutionCheckReadResult"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description The execution check could not be completed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    changeStockPreparationExecutionCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepExecutionCheckUpdate"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepExecutionCheckState"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description The execution check could not be completed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
         };
     };

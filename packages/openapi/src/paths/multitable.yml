@@ -2803,3 +2803,93 @@ paths:
         '403': { description: Approval read permission or project membership denied }
         '404': { description: Malformed, missing or unreadable approval instance or source sheet }
         '410': { description: Source sheet is deleted }
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks/read:
+    post:
+      operationId: readStockPreparationExecutionCheck
+      summary: Read execution checks for one visible row
+      description: Requires current sheet and handoff access with the execution fields visible. An unavailable or stale row may return available=false.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepExecutionCheckRead'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepExecutionCheckReadResult'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks:
+    post:
+      operationId: changeStockPreparationExecutionCheck
+      summary: Confirm or withdraw a role’s unexecuted quantity
+      description: Requires the assigned role, an active registration, current row and expected revision. Confirmation requires a quantity between zero and the row total. Withdrawal omits quantity. The two roles must be confirmed by different people.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepExecutionCheckUpdate'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepExecutionCheckState'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
