@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref, type App as VueApp } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
 import MsDatePicker from '../src/shared/date/MsDatePicker.vue'
@@ -19,6 +19,8 @@ function mountHost(render: () => ReturnType<typeof h>): HTMLDivElement {
   document.body.appendChild(container)
   const app = createApp({ render })
   app.mount(container)
+  // createInvoker ignores a key at the same Date.now() as attach, including direct Escape.
+  vi.advanceTimersByTime(1)
   mounted.push({ app, container })
   return container
 }
@@ -126,7 +128,10 @@ function mountRange(initialStart = '', initialEnd = '', props: Record<string, un
   return { container, start, end, starts, ends, invalid }
 }
 
-beforeEach(() => setLocale('en'))
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  setLocale('en')
+})
 
 afterEach(() => {
   while (mounted.length) {
@@ -135,6 +140,7 @@ afterEach(() => {
     container.remove()
   }
   setLocale('en')
+  vi.useRealTimers()
 })
 
 describe('rejected drafts after a limit changes', () => {

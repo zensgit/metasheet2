@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref } from 'vue'
 import MsCalendarPanel from '../src/shared/date/MsCalendarPanel.vue'
 import MsDatePicker from '../src/shared/date/MsDatePicker.vue'
@@ -218,6 +218,8 @@ describe('calendar panel', () => {
 
 describe('date picker', () => {
   it('follows the civil entry path used by the date field', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
     await using({ modelValue: '', today: '2028-02-28', quick: true }, async (mounted) => {
       await type(mounted.input(), '20280228')
       expect(mounted.updates).toEqual(['2028-02-28'])
@@ -239,6 +241,8 @@ describe('date picker', () => {
       expect(mounted.updates).toEqual(['2028-02-28', '2028-02-29'])
       expect(mounted.invalids).toEqual([true])
       expect(mounted.container.querySelector('[data-ms-date-error]')).toBeNull()
+      // Vue skips Enter if its capture and target listeners were just attached in this millisecond.
+      vi.advanceTimersByTime(1)
       const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
       mounted.input().dispatchEvent(enter)
       await mounted.flush()
