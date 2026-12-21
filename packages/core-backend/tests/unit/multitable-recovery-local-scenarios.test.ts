@@ -25,7 +25,7 @@ vi.mock('../../src/multitable/recovery-archive-async-restore', () => ({
 import { RecoveryArchiveRestoreJobError } from '../../src/multitable/recovery-archive-restore-jobs'
 import { ROLLBACK_MIN_TABLE_COUNT } from '../../scripts/verify-recovery-local-rollback-contract'
 import {
-  qualifyManualTargetPair, type ManualTargetResult,
+  assertManualTargetCompletion, qualifyManualTargetPair, type ManualTargetResult,
 } from '../../scripts/verify-recovery-local-scenarios'
 import { runGenuineStaleWorkerScenario } from '../../scripts/verify-recovery-local-stale-worker'
 
@@ -73,6 +73,84 @@ describe('same-archive two-scenario qualification', () => {
     expect(qualifyManualTargetPair(crash, stale, 'generation', '')).toEqual(hold)
   })
 })
+
+describe('manual target terminal witness', () => {
+  // These adjacent integers round to the same Number as the observed takeover.
+  const beforeTakeover = '9007199254740995'
+  const takeover = '9007199254740996'
+  const afterTakeover = '9007199254740997'
+  const expectedFences = { blockFence: '9007199254741000', workerFence: takeover }
+  const terminalOperationId = 'aggregate'
+  const staleExpected = { ...expectedFences, terminalOperationId }
+  const done = {
+    block_fence: expectedFences.blockFence,
+    worker_fence: takeover,
+    terminal_operation_id: terminalOperationId,
+  }
+  const mismatch = 'RECOVERY_LOCAL_BACKUP_MANUAL_TERMINAL_MISMATCH'
+
+  it('requires the exact stale-worker takeover and aggregate witness', () => {
+    expect(() => assertManualTargetCompletion('stale-worker', staleExpected, done)).not.toThrow()
+    for (const worker_fence of [beforeTakeover, afterTakeover]) {
+      expect(() => assertManualTargetCompletion('stale-worker', staleExpected, { ...done, worker_fence }))
+        .toThrow(mismatch)
+    }
+    expect(() => assertManualTargetCompletion('stale-worker', staleExpected, {
+      ...done, terminal_operation_id: 'other',
+    })).toThrow(mismatch)
+    expect(() => assertManualTargetCompletion('stale-worker', expectedFences, done)).toThrow(mismatch)
+  })
+
+  it('requires the observed process-crash takeover or a newer worker', () => {
+    expect(() => assertManualTargetCompletion('process-crash', expectedFences, done)).not.toThrow()
+    expect(() => assertManualTargetCompletion('process-crash', expectedFences, {
+      ...done, worker_fence: afterTakeover,
+    })).not.toThrow()
+    expect(() => assertManualTargetCompletion('process-crash', expectedFences, {
+      ...done, worker_fence: beforeTakeover,
+    })).toThrow(mismatch)
+  })
+
+  describe.each(['stale-worker', 'process-crash'] as const)('%s', scenario => {
+    const expected = scenario === 'stale-worker' ? staleExpected : expectedFences
+
+    it('requires the block fence to stay unchanged', () => {
+      expect(() => assertManualTargetCompletion(scenario, expected, { ...done, block_fence: '9007199254741001' }))
+        .toThrow(mismatch)
+    })
+
+    it.each([null, ''])('refuses terminal aggregate %j', terminal_operation_id => {
+      expect(() => assertManualTargetCompletion(scenario, expected, { ...done, terminal_operation_id }))
+        .toThrow(mismatch)
+    })
+
+    it.each(['0', '-1', '', '01', '+1', '1.0', '1e0', ' 1', '1\n'])('refuses invalid fence %j', fence => {
+      expect(() => assertManualTargetCompletion(scenario, { ...expected, blockFence: fence }, {
+        ...done, block_fence: fence,
+      })).toThrow(mismatch)
+      expect(() => assertManualTargetCompletion(scenario, { ...expected, workerFence: fence }, {
+        ...done, worker_fence: fence,
+      })).toThrow(mismatch)
+    })
+
+    it('refuses a noncanonical worker fence on either side of the comparison', () => {
+      const noncanonical = '0' + takeover
+      expect(() => assertManualTargetCompletion(scenario, { ...expected, workerFence: noncanonical }, done))
+        .toThrow(mismatch)
+      expect(() => assertManualTargetCompletion(scenario, expected, { ...done, worker_fence: noncanonical }))
+        .toThrow(mismatch)
+    })
+  })
+})
+
+const finalization = {
+  id: 'job',
+  state: 'done',
+  totalCount: '5001',
+  completedCount: '5001',
+  workerFence: '2',
+  terminalOperationId: 'aggregate',
+}
 
 // Mocked orchestration only: no listener, subprocess, database, filesystem provider or native claim.
 function fixture(mode: 'normal' | 'binding-writes' | 'binding-writes-bigint' | 'chunk-writes' | 'invalid-claim'
@@ -146,7 +224,7 @@ function fixture(mode: 'normal' | 'binding-writes' | 'binding-writes-bigint' | '
     firstApplied = false
     return result
   })
-  mocks.finalize.mockResolvedValue({ state: 'done' })
+  mocks.finalize.mockResolvedValue(finalization)
   return { input: { database, composition, jobId: 'job', generationId: 'generation', signal: controller.signal },
     claimed, query, firstChunks, transaction }
 }
@@ -154,7 +232,12 @@ function fixture(mode: 'normal' | 'binding-writes' | 'binding-writes-bigint' | '
 describe('genuine stale-worker scenario orchestration', () => {
   it('uses the original object for both refusals, then completes with the genuine new claim', async () => {
     const f = fixture()
-    expect(await runGenuineStaleWorkerScenario(f.input)).toEqual({ firstChunks: f.firstChunks, blockFence: '7' })
+    expect(await runGenuineStaleWorkerScenario(f.input)).toEqual({
+      firstChunks: f.firstChunks,
+      blockFence: '7',
+      workerFence: finalization.workerFence,
+      terminalOperationId: finalization.terminalOperationId,
+    })
     expect(mocks.binding.mock.calls.map(call => call[1])).toEqual([f.claimed[0], f.claimed[0]])
     expect(mocks.binding.mock.calls[1][1]).toBe(f.claimed[0])
     expect(mocks.execute.mock.calls[1][0].claim).toBe(f.claimed[0])
@@ -163,6 +246,27 @@ describe('genuine stale-worker scenario orchestration', () => {
     expect(mocks.finalize).toHaveBeenCalledWith(f.transaction, f.claimed[1], { replayHorizonMs: 60_000 })
     expect(f.query.mock.calls.some(([sql]) => /UPDATE|INSERT|DELETE|setval|nextval/i.test(sql))).toBe(false)
     expect(f.query.mock.calls.filter(([sql]) => sql.includes('meta_record_chain_seq'))).toHaveLength(3)
+  })
+  it.each([
+    ['another job', { id: 'other' }],
+    ['unfinished state', { state: 'applying' }],
+    ['different total count', { totalCount: '5000' }],
+    ['numeric total count', { totalCount: 5001 }],
+    ['different completed count', { completedCount: '5000' }],
+    ['numeric completed count', { completedCount: 5001 }],
+    ['worker A fence', { workerFence: '1' }],
+    ['later worker fence', { workerFence: '3' }],
+    ['numeric worker fence', { workerFence: 2 }],
+    ['noncanonical worker fence', { workerFence: '02' }],
+    ['null aggregate ID', { terminalOperationId: null }],
+    ['empty aggregate ID', { terminalOperationId: '' }],
+  ] as const)('refuses finalization with %s after worker B completes', async (_name, mismatch) => {
+    const f = fixture()
+    mocks.finalize.mockResolvedValue({ ...finalization, ...mismatch })
+    await expect(runGenuineStaleWorkerScenario(f.input))
+      .rejects.toThrow('RECOVERY_LOCAL_STALE_WORKER_FINALIZE_MISMATCH')
+    expect(mocks.finalize).toHaveBeenCalledTimes(1)
+    expect(mocks.finalize).toHaveBeenCalledWith(f.transaction, f.claimed[1], { replayHorizonMs: 60_000 })
   })
   it.each([
     ['binding-writes', 'RECOVERY_LOCAL_STALE_WORKER_BINDING_CHANGED_STATE'],
@@ -198,7 +302,12 @@ describe('genuine stale-worker scenario orchestration', () => {
       expect(mocks.claim).toHaveBeenCalledTimes(1)
       expect(f.query.mock.calls.filter(([sql]) => sql.includes('AS expired'))).toHaveLength(1)
       await vi.advanceTimersByTimeAsync(25)
-      await expect(run).resolves.toEqual({ firstChunks: f.firstChunks, blockFence: '7' })
+      await expect(run).resolves.toEqual({
+        firstChunks: f.firstChunks,
+        blockFence: '7',
+        workerFence: finalization.workerFence,
+        terminalOperationId: finalization.terminalOperationId,
+      })
       expect(mocks.claim).toHaveBeenCalledTimes(2)
       expect(f.query.mock.calls.filter(([sql]) => sql.includes('AS expired'))).toHaveLength(2)
     } finally { vi.useRealTimers() }
