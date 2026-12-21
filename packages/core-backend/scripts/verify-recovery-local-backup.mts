@@ -945,43 +945,63 @@ async function runManualTargetChild(input: ManualTargetInput, targetDatabaseUrl:
   }
   children.add(child)
   let reportedFailure: { cleanupPid?: number } | undefined
-  let timedOut = false
+  let retainChild = false
   try {
     return await new Promise<ManualTargetResult>((resolvePromise, reject) => {
       let settled = false
+      let terminal: { result: ManualTargetResult } | { error: string; cleanupPid?: number } | undefined
       const finish = (work: () => void) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         work()
       }
-      const timer = setTimeout(() => finish(() => {
-        timedOut = true
+      let timer = setTimeout(() => finish(() => {
+        retainChild = true
         reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_TIMEOUT'))
       }), 600_000)
       child.once('error', () => finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_SPAWN_FAILED'))))
-      child.once('exit', () => finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_EXITED_WITHOUT_RESULT'))))
+      // Both success and exit-1 cleanup authority are provisional until IPC has drained.
+      // waitForChildExit below independently checks the exit code and signal.
+      child.once('exit', () => {
+        if (!terminal) finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_EXITED_WITHOUT_RESULT')))
+      })
+      child.once('close', () => finish(() => {
+        if (!terminal) return reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_EXITED_WITHOUT_RESULT'))
+        if ('result' in terminal) return resolvePromise(terminal.result)
+        reportedFailure = { cleanupPid: terminal.cleanupPid }
+        reject(new Error(terminal.error))
+      }))
       child.on('message', (message: Partial<ManualTargetResult> & { kind?: string; code?: string; frames?: string[]; cleanupPid?: number }) => {
-        if (message.kind === 'manual-target-done') {
-          finish(() => Number.isSafeInteger(message.rollbackTableCount) && (message.rollbackTableCount ?? 0) >= ROLLBACK_MIN_TABLE_COUNT
-            && message.scenario === input.scenario && message.generationId === input.generationId
-            && message.backupDigest === input.backupDigest && typeof message.databaseOid === 'string'
-            && /^[1-9][0-9]*$/.test(message.databaseOid)
-            && message.staleWorkerClaimQualified === (input.scenario === 'stale-worker')
-            ? resolvePromise({ scenario: message.scenario, generationId: message.generationId,
-              backupDigest: message.backupDigest, databaseOid: message.databaseOid,
-              rollbackTableCount: message.rollbackTableCount!, staleWorkerClaimQualified: message.staleWorkerClaimQualified })
-            : reject(new Error('RECOVERY_LOCAL_ROLLBACK_RESULT_INVALID')))
+        if (settled) return
+        if (terminal) {
+          retainChild = true
+          finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_DUPLICATE_TERMINAL')))
+          return
         }
-        else if (message.kind === 'manual-target-error') {
+        if (message?.kind === 'manual-target-error') {
           if (message.frames?.length) console.log(JSON.stringify({ phase: 'manual-target', frames: message.frames }))
-          finish(() => {
-            if (typeof message.code === 'string' && /^RECOVERY_[A-Z0-9_]+$/.test(message.code)) {
-              reportedFailure = { cleanupPid: message.cleanupPid }
-            }
-            reject(new Error(message.code ?? 'RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_FAILED'))
-          })
+          terminal = typeof message.code === 'string' && /^RECOVERY_[A-Z0-9_]+$/.test(message.code)
+            ? { error: message.code, cleanupPid: message.cleanupPid }
+            : { error: 'RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_FAILED' }
+        } else if (message?.kind === 'manual-target-done'
+          && Number.isSafeInteger(message.rollbackTableCount) && (message.rollbackTableCount ?? 0) >= ROLLBACK_MIN_TABLE_COUNT
+          && message.scenario === input.scenario && message.generationId === input.generationId
+          && message.backupDigest === input.backupDigest && typeof message.databaseOid === 'string'
+          && /^[1-9][0-9]*$/.test(message.databaseOid)
+          && message.staleWorkerClaimQualified === (input.scenario === 'stale-worker')) {
+          terminal = { result: { scenario: message.scenario, generationId: message.generationId,
+            backupDigest: message.backupDigest, databaseOid: message.databaseOid,
+            rollbackTableCount: message.rollbackTableCount!, staleWorkerClaimQualified: message.staleWorkerClaimQualified } }
+        } else {
+          finish(() => reject(new Error('RECOVERY_LOCAL_ROLLBACK_RESULT_INVALID')))
+          return
         }
+        clearTimeout(timer)
+        timer = setTimeout(() => finish(() => {
+          retainChild = true
+          reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_CLOSE_TIMEOUT'))
+        }), 10_000)
       })
       child.send(input, (error) => {
         if (error) finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_SEND_FAILED')))
@@ -990,7 +1010,7 @@ async function runManualTargetChild(input: ManualTargetInput, targetDatabaseUrl:
   } finally {
     try {
       await waitForChildExit(child, reportedFailure)
-      if (!timedOut) children.delete(child)
+      if (!retainChild) children.delete(child)
     } finally {
       input.local.recoverySecret.fill(0)
     }
