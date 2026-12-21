@@ -1,3 +1,5 @@
+import { ROLLBACK_MIN_TABLE_COUNT } from './verify-recovery-local-rollback-contract'
+
 /** Pure acceptance judgement; importing it performs no native IO. */
 export type ManualTargetScenario = 'process-crash' | 'stale-worker'
 export interface ManualTargetResult {
@@ -28,8 +30,8 @@ export function qualifyManualTargetPair(
     && crash.backupDigest === backupDigest && stale.backupDigest === backupDigest
     && /^[1-9][0-9]*$/.test(crash.databaseOid) && /^[1-9][0-9]*$/.test(stale.databaseOid)
     && crash.databaseOid !== stale.databaseOid
-    && Number.isSafeInteger(crash.rollbackTableCount) && crash.rollbackTableCount >= 6
-    && Number.isSafeInteger(stale.rollbackTableCount) && stale.rollbackTableCount >= 6
+    && Number.isSafeInteger(crash.rollbackTableCount) && crash.rollbackTableCount >= ROLLBACK_MIN_TABLE_COUNT
+    && Number.isSafeInteger(stale.rollbackTableCount) && stale.rollbackTableCount >= ROLLBACK_MIN_TABLE_COUNT
     && crash.staleWorkerClaimQualified === false && stale.staleWorkerClaimQualified === true
   return qualified
     ? { result: 'PASS' as const, staleWorkerClaimQualified: true }
