@@ -1232,9 +1232,11 @@ import {
   canDecideCancelRoundWith,
   cancelRoundStatusKeyFromApproval,
   decideCancelRoundFromApproval,
+  describeCancelRoundError,
   isCancelRoundClientRefusal,
   isCancelRoundSystemActor,
   isCancelRoundWorkflow,
+  withdrawCancelRoundFromApproval,
 } from '../../approvals/cancelRound'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import ApprovalUserPicker from '../../approvals/components/ApprovalUserPicker.vue'
@@ -3228,24 +3230,40 @@ async function submitReturn() {
 
 // P5-C-1: 撤回 has no dialog (a popconfirm, not a member-action dialog — deliberately OUT of the
 // grammar unification per the scout brief: wrapping it in one would ADD a flow, not unify one).
-// The only in-scope fix here is message FIDELITY — the old bare `catch {}` discarded whatever the
-// server actually said and always rendered the same fixed copy. `dialogErrorMessage` (already used
-// by `submitAction`/`submitComment` above) prefers the thrown error's own message and falls back to
-// this same fixed string only for a message-less/non-`Error` throw, so a legacy/mocked rejection
-// still renders something instead of a blank toast.
+// Cancel rounds withdraw through the attendance route; every other instance keeps the central action.
+// Registered cancel-round failures use their fixed copy, while other failures keep the server's message.
 async function handleRevoke() {
   if (inFlightAction.value) return
   // Instance-consistency gate: act on the instance actually displayed, never on whatever the
   // route happens to say right now. `null` = mid-switch / mid-load, so this verb does nothing.
   const id = actionInstanceId()
   if (!id) return
+  const displayed = approval.value
+  const cancelRound = displayed?.id === id && isCancelRound.value ? displayed : null
   inFlightAction.value = 'revoke'
   try {
-    await store.executeAction(id, { action: 'revoke' })
+    if (cancelRound) {
+      try {
+        await withdrawCancelRoundFromApproval(cancelRound, isZh.value)
+      } catch (error) {
+        if (isCancelRoundClientRefusal(error) && id === routeInstanceId.value) {
+          await Promise.all([store.loadDetail(id), store.loadHistory(id)]).catch(() => undefined)
+        }
+        throw error
+      }
+      if (id === routeInstanceId.value) await store.loadDetail(id)
+    } else {
+      await store.executeAction(id, { action: 'revoke' })
+    }
     if (stillActingOn(id)) ElMessage.success(t.value.revoked)
     await refreshHistoryForActedInstance(id)
   } catch (error) {
-    if (stillActingOn(id)) ElMessage.error(dialogErrorMessage(error, t.value.revokeFailed))
+    if (stillActingOn(id)) {
+      const message = cancelRound
+        ? describeCancelRoundError(error, isZh.value, t.value.revokeFailed).message
+        : dialogErrorMessage(error, t.value.revokeFailed)
+      ElMessage.error(message)
+    }
   } finally {
     inFlightAction.value = null
   }
