@@ -322,10 +322,34 @@ module.exports = {
       logger,
       security: context.services && context.services.security,
     })
-    const db = createDb({
+    const structuredDb = createDb({
       database: context.api && context.api.database,
       logger,
     })
+    const selectedDispatchHost = context.services?.stockPreparationSelectedDispatchHost
+    const db = typeof selectedDispatchHost?.bindStructuredDatabase === 'function'
+      ? selectedDispatchHost.bindStructuredDatabase(structuredDb)
+      : structuredDb
+    const { records, provisioning } = context.api?.multitable ?? {}
+    const selectedSource = context.config?.stockPrepApplySandbox?.captureSelectedDispatchPreviews === true
+      && process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED === 'true'
+      && typeof selectedDispatchHost?.runArchiveWithin === 'function' && records && provisioning
+      ? require('./lib/stock-preparation-selected-runtime-source.cjs').createSelectedRuntimeSource({
+          db, recordsApi: records, provisioning, permission: 'admin',
+          runArchiveWithin: selectedDispatchHost.runArchiveWithin,
+          readScopes: selectedDispatchHost.readScopes,
+        })
+      : null
+    const originalArchive = selectedSource
+      ? require('./lib/stock-preparation-selected-original-archive.cjs').createSelectedOriginalArchive({
+          recordsApi: records, provisioning, permission: 'admin',
+        })
+      : null
+    const selectedRuntime = selectedSource
+      ? require('./lib/stock-preparation-selected-runtime-dispatch.cjs').createSelectedRuntimeDispatch({
+          db, host: selectedDispatchHost, currentArchive: selectedSource, originalArchive,
+        })
+      : null
     const sqlServerQueryExecutor = createK3WiseSqlServerReadOnlyExecutor({ logger })
     const dataSourceFacade = (context.api && context.api.dataSources) || undefined
     const sealedSnapshotFacade = context.services
@@ -625,6 +649,22 @@ module.exports = {
         stockPreparationProjectWriteLock,
         stockPreparationContinuationStore,
         stockPreparationRefreshGovernance,
+        stockPreparationSelectedDispatch: selectedSource ? {
+          ...selectedRuntime,
+          capture: selectedSource.capture,
+          sandboxOnly: true,
+          originalArchive: {
+            transaction: callback => db.transaction(callback),
+            runArchiveWithin: selectedDispatchHost.runArchiveWithin,
+            readProjectWithin: selectedDispatchHost.readProjectWithin,
+          },
+        } : null,
+        stockPreparationSelectedDispatchHistory: typeof selectedDispatchHost?.readBatchHistory === 'function'
+          ? { transaction: callback => db.transaction(callback), readWithin: selectedDispatchHost.readBatchHistory,
+              listWithin: selectedDispatchHost.listProjectBatches,
+              readReductionsWithin: selectedDispatchHost.readReductionHistory,
+              findReductionWithin: selectedDispatchHost.findReductionWithin }
+          : null,
         stockPreparationGovernedSheetProbe,
         stockPreparationPullBatchStore,
         stockPreparationComponentRulingStore,

@@ -22,6 +22,7 @@ import {
   evaluateFlagRules,
   isActivated,
   isMisconfiguredTruthy,
+  renderFlagValueForOperator,
 } from './global-history-flag-manifest.mjs'
 
 function violationIds(flags) {
@@ -82,9 +83,8 @@ test('approval new-outcome badge switch (test report 2026-10-08): boolean, exact
 })
 
 // 备料存档 switch (table-action MVP persist): gates the one route that writes the MVP snapshot tables, and predates the
-// manifest. Registered with the comparison its only reader performs (trim + lowercase), so flag status reports
-// ' TRUE ' as on rather than as a footgun.
-test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: case-insensitive true, danger high, single reader cited', () => {
+// manifest. Its existing route normalizes the input. The selected workflow requires an exact dependency.
+test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: case-insensitive true for the MVP route', () => {
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
   assert.ok(spec)
   assert.equal(spec.type, 'boolean')
@@ -103,6 +103,45 @@ test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: cas
   assert.ok(spec.purpose.includes('POST /api/integration/table-actions/:actionId/mvp-persist'))
   for (const value of ['true', 'TRUE', ' true ', 'True']) assert.equal(isActivated(spec, value), true, value)
   for (const value of ['1', 'yes', 'on', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
+})
+
+const selectedSandboxSource = 'packages/core-backend/src/plugin-runtime-config.ts'
+function stockPrepSandboxFlagsInSource() {
+  const source = readFileSync(path.join(REPO_ROOT, selectedSandboxSource), 'utf8')
+  return [...new Set([...source.matchAll(/\benv\.(STOCK_PREP_SANDBOX_[A-Z0-9_]+)/g)].map(match => match[1]))].sort()
+}
+
+test('selected dispatch sandbox reads registered exact switches and a redacted deployment allowlist', () => {
+  const mode = 'STOCK_PREP_SANDBOX_MODE'
+  const capture = 'STOCK_PREP_SANDBOX_CAPTURE_SELECTED_DISPATCH_PREVIEWS_ENABLED'
+  const reductions = 'STOCK_PREP_SANDBOX_SELECTED_REDUCTIONS_ENABLED'
+  const targets = 'STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS'
+  const persist = 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED'
+  assert.deepEqual(stockPrepSandboxFlagsInSource(), [mode, capture, reductions, targets].sort())
+  for (const key of [mode, capture, reductions]) {
+    const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+    assert.equal(spec.danger, 'high')
+    assert.equal(spec.type, 'boolean')
+    assert.equal(isActivated(spec, 'true'), true)
+    for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1', 'on']) {
+      assert.equal(isActivated(spec, value), false)
+    }
+  }
+  const list = GLOBAL_HISTORY_FLAG_BY_KEY[targets]
+  assert.equal(list.type, 'list')
+  assert.equal(renderFlagValueForOperator(list, 'synthetic_first, synthetic_second'), 'set(count=2)')
+  for (const key of [capture, reductions, targets]) {
+    assert.equal(GLOBAL_HISTORY_FLAG_BY_KEY[key].source, `${selectedSandboxSource}#resolveSelectedDispatchSandbox`)
+  }
+  const valid = { [mode]: 'true', [persist]: 'true', [capture]: 'true', [reductions]: 'true', [targets]: 'plm_stock_preparation_sandbox' }
+  assert.deepEqual(violationIds(valid), [])
+  for (const value of [undefined, 'false', ' TRUE ']) {
+    for (const key of [mode, persist]) {
+      assert.deepEqual(violationIds({ ...valid, [key]: value }), ['selected-dispatch-without-exact-sandbox-persist'])
+    }
+    assert.deepEqual(violationIds({ ...valid, [capture]: value }), ['selected-reductions-without-dispatch-capture'])
+    assert.deepEqual(violationIds({ ...valid, [reductions]: value }), [])
+  }
 })
 
 // YiDa owner-run 测试连接 (ADR adr-yida-connection-test-20261028, R-64): its own default-OFF switch,
@@ -593,7 +632,7 @@ function globalHistoryFlagsInSource() {
   // (…PROJECT_TARGET_TENANT_CLAIM_REQUIRED, the bare TENANT_CLAIM_REQUIRED) are not flags and never match it.
   const stockPrepTenantClaim = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED')
   // 备料表格动作落表 (a production-write switch that predates this registry, registered 2026-12-06): PLUGIN LIB, this one
-  // exact name, read by http-routes.cjs only. The refusal code STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED has
+  // exact name, also read by the host. The refusal code STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED has
   // a different prefix and suffix, so grep -o never answers it.
   const stockPrepMvpPersist = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED')
   // Derive the reviewed owner-send switches from actual core reads, including phantom detection; the one
@@ -630,7 +669,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -1302,7 +1341,7 @@ test('mutation guard: every FlagSpec.rules[] entry is reachable by evaluateFlagR
   const allRuleIds = GLOBAL_HISTORY_FLAG_MANIFEST.flatMap((spec) => (spec.rules || []).map((r) => r.id))
   assert.deepEqual(
     [...allRuleIds].sort(),
-    ['archive-without-exact-writer-fence', 'credential-chain-without-realtime-revalidation', 'field-retype-convert-with-legacy-manage-schema', 'lossy-without-base', 'pit-reset-intent-with-retention-on', 'sheet-revert-intent-with-retention-on', 'side-door-without-capture', 'undelete-without-revert-gate'].sort(),
+    ['archive-without-exact-writer-fence', 'credential-chain-without-realtime-revalidation', 'field-retype-convert-with-legacy-manage-schema', 'lossy-without-base', 'pit-reset-intent-with-retention-on', 'selected-dispatch-without-exact-sandbox-persist', 'selected-reductions-without-dispatch-capture', 'sheet-revert-intent-with-retention-on', 'side-door-without-capture', 'undelete-without-revert-gate'].sort(),
     'manifest rule set changed — update this test deliberately if a rule was intentionally added/removed',
   )
 })

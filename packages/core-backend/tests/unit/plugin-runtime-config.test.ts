@@ -47,6 +47,84 @@ describe('plugin runtime config resolution', () => {
     })
   })
 
+  describe('selected dispatch sandbox', () => {
+    const plugin = 'plugin-integration-core'
+    const first = 'plm_stock_preparation_sandbox_first'
+    const second = 'plm_stock_preparation_sandbox-second'
+    const capture = 'STOCK_PREP_SANDBOX_CAPTURE_SELECTED_DISPATCH_PREVIEWS_ENABLED'
+    const reduction = 'STOCK_PREP_SANDBOX_SELECTED_REDUCTIONS_ENABLED'
+    const targets = 'STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS'
+    const env = {
+      STOCK_PREP_SANDBOX_MODE: 'true',
+      MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED: 'true',
+      [targets]: ` ${first}, ${second} `,
+      [capture]: 'true',
+      [reduction]: 'true',
+    }
+    const invalid = [undefined, '', 'false', '1', 'TRUE', ' true', 'true ', 'yes', 'on']
+
+    it('requires deployment opt-in independently of both table action JSON objects', () => {
+      const injected = { stockPrepApplySandbox: { enabled: true, captureSelectedDispatchPreviews: true, enableSelectedReductions: true } }
+      const config = resolvePluginRuntimeConfig(plugin, {
+        ...env,
+        [capture]: undefined,
+        INTEGRATION_CORE_TABLE_ACTIONS_JSON: JSON.stringify(injected),
+        INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: JSON.stringify(injected),
+      })
+      expect(config).toEqual({ tableActions: injected, stockPreparationTableActions: injected })
+      expect(resolvePluginRuntimeConfig(plugin, {})).toStrictEqual({})
+      expect(resolvePluginRuntimeConfig('plugin-view-kanban', env)).toStrictEqual({})
+    })
+
+    it('binds only the deployment allowlist when all gates are exact', () => {
+      expect(resolvePluginRuntimeConfig(plugin, env)).toStrictEqual({
+        stockPrepApplySandbox: {
+          enabled: true,
+          allowedTargetObjectIds: [first, second],
+          captureSelectedDispatchPreviews: true,
+          enableSelectedReductions: true,
+        },
+      })
+    })
+
+    it.each(['STOCK_PREP_SANDBOX_MODE', 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED', capture])(
+      'omits the policy without literal true for %s, even with reductions enabled',
+      key => {
+        for (const value of invalid) {
+          expect(resolvePluginRuntimeConfig(plugin, { ...env, [key]: value })).toStrictEqual({})
+        }
+      },
+    )
+
+    it('never infers reduction permission from preview capture', () => {
+      for (const value of invalid) {
+        expect(resolvePluginRuntimeConfig(plugin, { ...env, [reduction]: value }).stockPrepApplySandbox)
+          .toMatchObject({ captureSelectedDispatchPreviews: true, enableSelectedReductions: false })
+      }
+    })
+
+    it('rejects absent, empty, mixed, malformed and direct project targets', () => {
+      for (const value of [undefined, '', '  ', ' , , ', '*', 'plm_stock_preparation', first + ',other',
+        'plm_stock_preparation_sandboxed', first + ' invalid', 'plm_stock_preparation_sandbox_p_' + 'a'.repeat(24)]) {
+        expect(resolvePluginRuntimeConfig(plugin, { ...env, [targets]: value })).toStrictEqual({})
+      }
+    })
+
+    it('rechecks revocations on the same plugin context without enabling an initially dormant runtime', () => {
+      const current: NodeJS.ProcessEnv = { ...env }
+      const config = resolvePluginRuntimeConfig(plugin, current)
+      current[reduction] = 'false'
+      expect(config.stockPrepApplySandbox).toMatchObject({ enableSelectedReductions: false })
+      current[targets] = second
+      expect(config.stockPrepApplySandbox).toMatchObject({ allowedTargetObjectIds: [second] })
+      delete current.STOCK_PREP_SANDBOX_MODE
+      expect(config.stockPrepApplySandbox).toBeUndefined()
+      const dormant = resolvePluginRuntimeConfig(plugin, current)
+      current.STOCK_PREP_SANDBOX_MODE = 'true'
+      expect(dormant).toStrictEqual({})
+    })
+  })
+
   it('injects C6 test failure injection config only when explicitly deploy-enabled', () => {
     const config = resolvePluginRuntimeConfig('plugin-integration-core', {
       METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED: 'true',

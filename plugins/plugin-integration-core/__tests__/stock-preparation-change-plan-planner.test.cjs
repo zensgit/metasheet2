@@ -184,6 +184,139 @@ test('CP-P03 the post-change pair equals the verification AFTER the write; the c
   assert.deepEqual(relationshipHold.detail.postChange, edge3.candidate.detail.postChange)
 })
 
+test('protected changes are exactly a model or an identity name and model pair', () => {
+  const allowed = pairing.isOrdinaryProtectedSpecificationChange
+  const spec = { before: 'M1', after: 'M2' }
+  const name = { before: 'Original', after: 'Updated' }
+  const refresh = { reason: 'plm_system_refresh', fields: { componentSpec: spec } }
+  const paired = { reason: 'component_identity_conflict', fields: { componentSpec: spec, componentName: name } }
+  assert.equal(allowed(refresh), true)
+  const member = { ...refresh, inContinuation: null }
+  assert.equal(pairing.isOrdinarySpecificationOnlyChange(member), true)
+  for (const detail of [
+    { ...paired, inContinuation: null }, { ...member, inContinuation: 'linked' }, { ...member, root: true },
+    { ...member, fields: { componentSpec: { ...spec, reviewOnly: true } } },
+    ...[null, '', ' ', ' M2', {}, 2].map(after => ({ ...member, fields: { componentSpec: { ...spec, after } } })),
+  ]) assert.equal(pairing.isOrdinarySpecificationOnlyChange(detail), false)
+  for (const after of [null, '']) {
+    assert.equal(allowed({ ...refresh, fields: { componentSpec: { before: 'M1', after } } }), true)
+    assert.equal(allowed({ ...paired, fields: { ...paired.fields, componentName: { before: 'Original', after } } }), false)
+  }
+  assert.equal(allowed(paired), true)
+  for (const detail of [
+    null, {}, { ...paired, reason: refresh.reason }, { ...refresh, reason: paired.reason },
+    { ...paired, fields: { componentName: name } },
+    { ...paired, fields: { ...paired.fields, totalQuantity: { before: 1, after: 2 } } },
+    { ...paired, fields: { ...paired.fields, sourceVersion: { before: 'V1', after: 'V2' } } },
+    { ...paired, fields: { ...paired.fields, componentSpec: { before: 'M1', after: 'M1' } } },
+    { ...paired, fields: { ...paired.fields, componentName: { before: 'Updated', after: 'Updated' } } },
+    { ...paired, fields: { ...paired.fields, componentName: { after: 'Updated' } } },
+    { ...paired, fields: { ...paired.fields, componentName: { ...name, reviewOnly: true } } },
+    { ...paired, fields: { ...paired.fields, componentSpec: { before: 'M1', after: {} } } },
+  ]) assert.equal(allowed(detail), false, JSON.stringify(detail))
+})
+
+for (const withName of [false, true]) test(`a department-completed ordinary specification reopens only its matching confirmation (with name=${withName})`, async () => {
+  const previous = await F.firstPullSheet()
+  const original = await F.expand(F.firstPullSource())
+  const refOf = pairing.recordRefOf
+  const sheet = previous.map(row => row.componentSourceId === 'PART-A'
+    ? F.withRecordRef({ ...row, componentSpec: 'M1' }, refOf(row).id, refOf(row).version) : row)
+  const expansion = { ...original, rows: original.rows.map(row => row.componentSourceId === 'PART-A'
+    ? { ...row, componentSpec: 'M2', ...(withName ? { componentName: 'Updated part' } : {}) } : row) }
+  const inputOf = changePlan => F.continuationInput({
+    specSlotDeclared: true, demandEvidence: expansion.demandEvidence, ...(changePlan ? { changePlan } : {}),
+  })
+  const first = F.plan(expansion, sheet, { continuation: inputOf() })
+  assert.equal(first.holds.length, 1)
+  assert.equal(first.holds[0].detail.reason, withName ? 'component_identity_conflict' : 'plm_system_refresh')
+  assert.deepEqual(first.holds[0].detail.fields, { componentSpec: { before: 'M1', after: 'M2' },
+    ...(withName ? { componentName: { before: sheet.find(row => row.componentSourceId === 'PART-A').componentName, after: 'Updated part' } } : {}) })
+  const changePlan = planInputFor(first.holds)
+  const newSheet = finished => sheet.map(row => row.componentSourceId === 'PART-A'
+    ? F.withRecordRef({ ...row, procurementDone: finished, notes: 'synthetic note' }, refOf(row).id, refOf(row).version + 1) : row)
+  const replan = (finished, enabled, candidate = changePlan) => F.plan(expansion, newSheet(finished), {
+    continuation: inputOf(candidate), reopenProtectedSpecification: enabled,
+  })
+
+  const reopened = replan(true, true)
+  assert.deepEqual(reopened.continuation.changePlan, {
+    id: changePlan.id, verdict: 'stale', reason: 'protected_spec_change', recordCount: 1, authorizedUpdates: 0,
+  })
+  assert.equal(reopened.suspended, true)
+  assert.deepEqual(reopened.holds[0].detail.fields, first.holds[0].detail.fields)
+  assert.equal(reopened.holds[0].detail.recordVersion, first.holds[0].detail.recordVersion + 1)
+  assert.equal(reopened.holds[0].fingerprint, first.holds[0].fingerprint)
+  assert.equal(changePlanUpdates(reopened).length, 0)
+  for (const [finished, enabled] of [[true, false], ['true', true], [false, true]]) {
+    const allowed = replan(finished, enabled)
+    assert.equal(allowed.continuation.changePlan.verdict, 'matches')
+    assert.equal(changePlanUpdates(allowed).length, 1)
+  }
+  const changedSource = replan(true, true, { ...changePlan, currentSourceContentDigest: SRC_2 })
+  assert.equal(changedSource.continuation.changePlan.reason, 'change_set_moved')
+})
+
+test('two ordinary specification holds return together only after verifying both targets and the exact confirmation', async () => {
+  const previous = await F.firstPullSheet()
+  const original = await F.expand(F.firstPullSource())
+  function scenario(changes = { 'PART-A': { componentSpec: 'A2' }, 'PART-B': { componentSpec: 'B2' } }) {
+    const sheet = previous.map(row => Object.hasOwn(changes, row.componentSourceId) ? { ...row, componentSpec: 'M1' } : row)
+    const expansion = { ...original, rows: original.rows.map(row => ({ ...row, ...changes[row.componentSourceId] })) }
+    const inputOf = changePlan => F.continuationInput({ specSlotDeclared: true, demandEvidence: expansion.demandEvidence, changePlan })
+    const first = F.plan(expansion, sheet, { continuation: inputOf(null) })
+    const confirmed = planInputFor(first.holds)
+    const replan = (edits, candidate = confirmed, enabled = true) => F.plan(expansion, sheet.map(row => {
+      const edit = edits[row.componentSourceId]
+      if (!edit) return row
+      const { version = 2, ...fields } = edit
+      return F.withRecordRef({ ...row, ...fields }, pairing.recordRefOf(row).id, version)
+    }), { continuation: inputOf(candidate), reopenProtectedSpecification: enabled })
+    return { replan, first, confirmed }
+  }
+  const { first, confirmed, replan } = scenario()
+  const a = { procurementDone: true }
+  const b = { warehouseDone: true }
+  for (const edits of [{ 'PART-A': a }, { 'PART-B': b }, { 'PART-A': a, 'PART-B': b }]) {
+    const reopened = replan(edits)
+    assert.deepEqual(reopened.continuation.changePlan, {
+      id: confirmed.id, verdict: 'stale', reason: 'protected_spec_change', recordCount: 2, authorizedUpdates: 0,
+    })
+    assert.equal(reopened.suspended, true)
+    assert.deepEqual(reopened.holds.map(h => h.fingerprint), first.holds.map(h => h.fingerprint))
+    assert.equal(changePlanUpdates(reopened).length, 0)
+  }
+  const completed = { 'PART-A': a }
+  for (const result of [
+    replan({ 'PART-C': b }), replan({ 'PART-A': { procurementDone: 'true' } }), replan(completed, confirmed, false),
+    replan(completed, { ...confirmed, recordIds: [confirmed.recordIds[0], confirmed.recordIds[0]] }),
+    replan(completed, { ...confirmed, recordIds: confirmed.recordIds.slice(1) }),
+    ...[0, null, Number.MAX_SAFE_INTEGER + 1].map(version => replan({ ...completed, 'PART-B': { version } })),
+    replan({ ...completed, 'PART-B': { [plannerModule.EXISTING_ROW_AMBIGUOUS_FIELDS]: true } }),
+    scenario({ 'PART-A': { componentSpec: 'A2' }, 'PART-B': { componentSpec: 'B2', componentName: 'Renamed' } }).replan(completed),
+    scenario({ 'PART-A': { componentSpec: 'A2' }, 'PART-B': { componentSpec: 'B2', material: 'New' } }).replan(completed),
+    scenario({ 'PART-A': { componentSpec: 'A2' }, 'PART-B': { componentSpec: 'B2' }, 'PART-C': { componentSpec: 'C2' } }).replan(completed),
+  ]) assert.equal(result.continuation.changePlan.verdict, 'matches', 'unsupported shapes retain the ordinary execution guard')
+  assert.equal(replan(completed, { ...confirmed, currentSourceContentDigest: SRC_2 }).continuation.changePlan.reason, 'change_set_moved')
+})
+
+test('a completion on the first page cannot hide an unverified second specification at checkout', async () => {
+  const specRecords = ['a', 'b'].map((recordId, i) => ({ recordId, key: 'key-' + recordId, recordVersion: i + 2,
+    fields: { componentSpec: { before: 'M1', after: 'M2' } } }))
+  const rows = specRecords.map(({ recordId, key, recordVersion }, i) => ({ id: recordId, version: recordVersion,
+    data: { projectNo: F.PROJECT_NO, idempotencyKey: key, active: true, parentSourceId: 'S-001', componentSpec: 'M1', warehouseDone: !i } }))
+  const scan = current => tableActions.__internals.assertTargetSheetHoldsNoForeignActiveRows({
+    async queryRecords({ offset, limit }) { return current.slice(offset, offset + limit) },
+  }, { sheetId: 'sheet', fieldIdMap: { componentSpec: 'physical_spec' } }, F.PROJECT_NO, { specRecords, limit: 1 })
+  const [a, b] = rows
+  assert.equal(await scan(rows), 'protected_spec_change')
+  assert.equal(await scan([b, { ...a, data: { ...a.data, warehouseDone: false } }]), null)
+  for (const tail of [[], [b, b], [{ ...b, id: a.id }], [{ ...b, version: b.version + 1 }],
+    ...[{ active: false }, { parentSourceId: null }, { componentSpec: 'moved' }, { physical_spec: 'M1' },
+      { idempotencyKey: a.data.idempotencyKey }].map(edit => [{ ...b, data: { ...b.data, ...edit } }]),
+  ]) assert.equal(await scan([a, ...tail]), 'protected_spec_unverified')
+})
+
 // ── CP-P04 ───────────────────────────────────────────────────────────────────────────────────────
 
 test('CP-P04 two passes: a matching plan authorizes exactly its changes (identity, quantity, continued old rows); any drift is stale with the first pass\'s holds; pilot exit keeps detection for the plan\'s records (M4)', async () => {

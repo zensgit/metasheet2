@@ -263,6 +263,21 @@ async function main() {
     assert.ok(!JSON.stringify(result.evidence).includes(SECRET), 'evidence stays values-free')
   })
 
+  await run('stored conversion failures persist a blocking exception without creating an invalid draft', async () => {
+    for (const change of [{ lossRate: -1.5 }, { conversionFactor: '1e308' }, { roundingRule: 'unknown' }]) {
+      const api = makeRecordsApi()
+      seedGenerationFixture(api)
+      api.seedPatch(SHEET.rule, api.rowsOf(SHEET.rule)[0].id, change)
+      const result = await runStockPreparationGeneration(baseRunInput(api, makeProvisioning()))
+      assert.equal(result.status, 'blocked')
+      assert.equal(result.ready, false)
+      assert.deepEqual(api.rowsOf(SHEET.prepLine), [])
+      const failed = api.rowsOf(SHEET.exception).find(row => row.data.snapshotLineId === 'g_l1')
+      assert.equal(failed.data.exceptionType, 'invalid_qty')
+      assert.equal(failed.data.severity, 'blocking')
+    }
+  })
+
   // ---- (c) THE INVARIANT ----
   await run('ready is never true while an unresolved blocking exception exists; resolving flips it', async () => {
     const api = makeRecordsApi()

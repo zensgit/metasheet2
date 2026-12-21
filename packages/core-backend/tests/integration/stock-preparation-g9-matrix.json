@@ -21,6 +21,7 @@
     "S3A-26",
     "G9-U08",
     "G9-U03",
+    "G9-MATERIAL-RULES-RACE",
     "G9-S9X-01",
     "G9-U07",
     "G9-PE",
@@ -52,11 +53,12 @@
     "reason": "G9-U03 drills these pull steps' tiers like every route (below the pull tier 403 with nothing written and no audit row; at or above it admitted), but sends the tenantless and cross-tenant callers only INERT requests (an empty body, made-up job ids): the S3A real stack configures no large lane, so no real expansion / apply job id of this tenant exists to address, and a valid start from a foreign caller would leave background work running past the case. Their tenant derivation is the dry-run's own (resolveOperatorValueScope), which the drill does reach on pull.dry-run, pull.apply and pull.reconcile with valid bodies."
   },
   "u03BodyValidationStops": {
-    "codePattern": "^400:[A-Z0-9_]*(?:REQUEST_INVALID|CONFIG_INVALID|PARAMETERS_INVALID|BODY_INVALID|CONFIRM_MISMATCH|PROJECT_NO_REQUIRED|DRY_RUN_TOKEN_REQUIRED)$",
+    "codePattern": "^400:[A-Z0-9_]*(?:REQUEST_INVALID|CONFIG_INVALID|MATERIAL_CHANGE_RULES_INVALID|PARAMETERS_INVALID|BODY_INVALID|CONFIRM_MISMATCH|PROJECT_NO_REQUIRED|DRY_RUN_TOKEN_REQUIRED)$",
     "reason": "G9-U03 refuses any NON-INERT foreign call (the real id, the bogus id and every steering carrier) that stops at body validation instead of reaching the tenant gate or the scoped read, unless it is listed here. The list is EXACT both ways: an unlisted stop and a listed stop that no longer happens both turn G9-U03 red. Every entry is the BODY carrier: the route reads a CLOSED body (an unknown key, here tenantId, is refused before any IO), so that carrier cannot reach the gate on that route by construction; the query and params carriers of the same route do reach it and are refused there.",
     "entries": [
       { "route": "projectTarget.pilotEnable", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the pilot-enable body is closed ({ confirmProjectNo })" },
       { "route": "pullBatch.settingsSet", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the tenant pull-batch settings body is closed ({ expectedVersion, <settings> })" },
+      { "route": "projectTarget.materialChangeRulesSet", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the project material change settings body is closed ({ expectedTargetId, expectedVersion, rules })" },
       { "route": "projectTarget.pullBatchSettingsSet", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the per-sheet pull-batch settings body is closed ({ confirmProjectNo, expectedVersion, <settings> })" },
       { "route": "projectTarget.pullBatchInstall", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the pull-batch install body is closed ({ confirmProjectNo, mode })" },
       { "route": "pull.dry-run", "leg": "steer-body", "callers": ["tenantless"], "why": "the table-action body is closed; the tenantless admin passes the legacy access branch and stops at that parse (a tenant-holding caller is refused at the operator scope first)" },

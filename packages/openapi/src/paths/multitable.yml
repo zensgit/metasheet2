@@ -2504,6 +2504,92 @@ paths:
         '403': { description: Sheet or project access denied }
         '404': { description: Sheet is unavailable }
 
+  /api/multitable/sheets/{sheetId}/stock-prep-fill-progress:
+    post:
+      operationId: readStockPreparationFillProgress
+      summary: Read which authorized project rows still need fields filled
+      description: Read-only progress for the requested visible rows. Existing approvals and sequential handoffs keep their own progress. The response carries record versions and field identifiers without cell values.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordIds]
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  description: Current page or selected row IDs. Duplicate IDs are counted once.
+                  items: { type: string, minLength: 1, maxLength: 255 }
+      responses:
+        '200':
+          description: Authorized coverage or a minimal unavailable response when progress cannot be shown
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ['private, no-store'] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [available]
+                        properties:
+                          available: { type: boolean, enum: [false] }
+                      - type: object
+                        additionalProperties: false
+                        required: [available, sheetId, rows, roles]
+                        properties:
+                          available: { type: boolean, enum: [true] }
+                          sheetId: { type: string }
+                          rows:
+                            type: array
+                            minItems: 1
+                            maxItems: 200
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [id, version]
+                              properties:
+                                id: { type: string }
+                                version: { type: integer, minimum: 0 }
+                          roles:
+                            type: array
+                            minItems: 1
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [stepKey, mine, fieldIds, pendingIds]
+                              properties:
+                                stepKey: { type: string }
+                                mine: { type: boolean }
+                                fieldIds:
+                                  type: array
+                                  minItems: 1
+                                  uniqueItems: true
+                                  items: { type: string }
+                                pendingIds:
+                                  type: array
+                                  maxItems: 200
+                                  uniqueItems: true
+                                  description: IDs from rows with at least one unfilled field for this role
+                                  items: { type: string }
+        '400': { description: Invalid row selection }
+        '401': { description: Authentication required }
+        '403': { description: Sheet or project access denied }
+        '404': { description: Sheet is unavailable }
+
   /api/multitable/sheets/{sheetId}/stock-prep-handoffs:
     get:
       parameters:

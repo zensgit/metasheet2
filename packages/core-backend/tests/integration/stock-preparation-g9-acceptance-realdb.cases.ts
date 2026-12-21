@@ -45,6 +45,8 @@
  *            RULED 2026-11-11 (owner, register R-91, option A): the legacy path stays for non-pilot use while the flag is
  *            off, and the flag being on is a PILOT-ENABLE PRECONDITION — readiness v6's tenant_claim_required, held by
  *            G9-PE below (flag off ⇒ the enable refused with exactly that id). It gates the enable only.
+ *   G9-MATERIAL-RULES-RACE Two admins save against the same version. Both queue on the registration lock, one
+ *            commits and the other gets 409. The next save preserves the winner in history and only commits are audited.
  *   G9-S9X-01 (C-8, RD G2) the MVP archive identity — the default snapshotBatchId and syncRunId, both derived from
  *            buildArchiveRevision — is unchanged across the 批次标识 install + history backfill of an unchanged GOVERNED
  *            sheet, with the switch ON and OFF: the archive after the install keeps the batch already archived. Then the
@@ -180,6 +182,7 @@ const RP = {
   holds: `${REFRESH_BASE}/holds`,
   confirm: `${REFRESH_BASE}/continuations/confirm`,
   executions: `${REFRESH_BASE}/executions`,
+  executionConfirmation: `${REFRESH_BASE}/executions/:executionId/confirmed-changes`,
   recover: `${REFRESH_BASE}/executions/:executionId/recover`,
 }
 const PILOT_PATH = '/api/integration/stock-preparation/projects/:projectNo/target/pilot'
@@ -1098,6 +1101,19 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       st.state.data = CF.secondPullSource({ boms: { 'PART-A': [{ part: 'PART-C', usage: 6 }] } })
       const again = await both(true, () => st.dryRun())
       const c08again = await record('C08-changed-again', { preview: status(again), export: await exportCode() })
+      // This is the P1 recovery case. Check the original plan's reverse binding before reading its history.
+      const original = await planById(cpId)
+      expect(original.execution_id === running[0].id && original.recovered_from_change_plan_id === null).toBe(true)
+      const history = await both<{
+        statusCode: number
+        body: { data: { executionId: string; planFingerprint: string; records: unknown[]; recordCursor: number } }
+      }>(true, () => callRoute(st.routes, 'GET', RP.executionConfirmation, {
+        user: st.users.puller, params: { projectNo: st.projectNo, executionId: running[0].id }, query: { recordCursor: '0' },
+      }))
+      expect(history.statusCode).toBe(200)
+      const page = history.body.data
+      expect(page.executionId === running[0].id && page.planFingerprint === body.planFingerprint).toBe(true)
+      expect(Array.isArray(page.records) && page.records.length > 0 && page.recordCursor === 0).toBe(true)
 
       const observed = {
         A01: { preview: steps[0].preview, token: steps[0].token, rows: steps[0].rows, exportRefused: String(steps[0].export).startsWith('409'), batches: steps[0].batches, links: steps[0].links },
@@ -1157,7 +1173,12 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       expect(cp.statusCode, JSON.stringify(cp.body)).toBe(201)
       const holdRows = await st.holds()
       const executionRows = await st.executions()
+      const registration = (await q(
+        'SELECT id, material_change_rules_version FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2',
+        [st.tenantId, st.projectNo],
+      )).rows[0]
       const REAL: Record<string, string> = {
+        targetId: registration.id,
         holdId: (holdRows.find((row: any) => row.status === 'open') || holdRows[holdRows.length - 1]).id as string,
         continuationId: confirmed.continuationId as string,
         executionId: executionRows[executionRows.length - 1].id as string,
@@ -1174,6 +1195,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       REAL.acknowledgementId = acknowledged.body.data.acknowledgementId
       // Well-formed ids that exist nowhere (a handle of no component, a ruling id never minted): the shape checks pass.
       const BOGUS: Record<string, string> = {
+        targetId: '00000000-0000-4000-8000-000000000000',
         holdId: 'hold_g9_u03_none', continuationId: 'cont_g9_u03_none', executionId: 'exe_g9_u03_none', changePlanId: 'cp_g9_u03_none',
         componentHandle: sheetCensusLib.__internals.componentHandle(st.tenantId, st.projectNo, 'G9-NO-SUCH-PART'),
         acknowledgementId: 'cr_00000000-0000-4000-8000-000000000000',
@@ -1193,6 +1215,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'projectTarget.sharedRecreate': 'pull',
         'projectTarget.pilotRead': 'admin',
         'projectTarget.pilotEnable': 'admin',
+        'projectTarget.materialChangeRulesRead': 'pull',
+        'projectTarget.materialChangeRulesSet': 'admin',
         'projectTarget.pullBatchRead': 'admin',
         'pullBatch.settingsRead': 'admin',
         'pullBatch.settingsSet': 'admin',
@@ -1208,6 +1232,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'refresh.changePlanConfirm': 'pull',
         'refresh.reviewComplete': 'pull',
         'refresh.executions': 'pull',
+        'refresh.executionConfirmation': 'pull',
         'refresh.recover': 'pull',
         'refresh.closeUnverified': 'admin',
         // S6-5 (#6842, G9-S65-U03): the doubled-sheet census (tenant-wide and per project) and the remnant acknowledgement.
@@ -1296,6 +1321,10 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           'refresh.recover': { confirmProjectNo, mode: 'verify' },
           'refresh.closeUnverified': { confirmProjectNo, mode: 'inspect' },
           'projectTarget.pullBatchInstall': { confirmProjectNo, mode: 'dry_run' },
+          'projectTarget.materialChangeRulesSet': {
+            expectedTargetId: ids.targetId, expectedVersion: staleVersion,
+            rules: { active: { preset: 'custom', name: 'G9 synthetic', overrides: {} }, saved: [] },
+          },
           'projectTarget.pullBatchSettingsSet': { confirmProjectNo, expectedVersion: staleVersion, firstPullBatchRule: pullBatchPureLib.DEFAULT_PULL_BATCH_CONFIG.firstPullBatchRule },
           'pullBatch.settingsSet': { expectedVersion: staleVersion, firstPullBatchRule: pullBatchPureLib.DEFAULT_PULL_BATCH_CONFIG.firstPullBatchRule },
           'pull.dry-run': { parameters: { projectNo: st.projectNo } },
@@ -1328,7 +1357,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         const audits = Number((await q('SELECT count(*)::int AS n FROM integration_stock_prep_audit WHERE tenant_id = $1', [st.tenantId])).rows[0].n)
         const plans = (await q(`SELECT id, status FROM ${RT.changePlan} WHERE tenant_id = $1 ORDER BY id`, [st.tenantId])).rows
         const lock = (await q(`SELECT generation, generation_token, lease_id FROM ${PROJECT_WRITE_LOCK_TABLE} WHERE scope_key = $1`, [st.key])).rows
-        const registry = (await q('SELECT status, pilot_enabled_at, pilot_readiness_version, sheet_id FROM integration_stock_prep_project_target WHERE tenant_id = $1', [st.tenantId])).rows
+        const registry = (await q('SELECT status, pilot_enabled_at, pilot_readiness_version, sheet_id, material_change_rules_version, material_change_rules, material_change_rules_history FROM integration_stock_prep_project_target WHERE tenant_id = $1', [st.tenantId])).rows
         const settings = (await q('SELECT * FROM integration_stock_prep_pull_batch_settings WHERE tenant_id = $1', [st.tenantId])).rows
         const rulings = (await q(`SELECT id, kind, status, component_digest FROM ${RULING_TABLE} WHERE tenant_id = $1 ORDER BY id`, [st.tenantId])).rows
         const sheetLedger = (await q('SELECT history_status, version, first_pull_batch_rule, label_format FROM integration_stock_prep_pull_batch_sheet WHERE tenant_id = $1', [st.tenantId])).rows
@@ -1358,7 +1387,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           ? claimedSend(entry, user, request, user.tenantId)
           : both(true, () => callRoute(st.routes, entry.method, entry.path, { user, ...request })))
       // THIS tenant's ids — none may appear in a foreign answer of ANY status, except an id the caller itself sent.
-      const tenantIds = [st.sheetId, st.objectId, ...(await st.rows()).map((row: any) => row.id), ...holdRows.map((row: any) => row.id), ...executionRows.map((row: any) => row.id), REAL.continuationId, REAL.changePlanId, REAL.componentHandle, REAL.acknowledgementId, ...ledgerIds]
+      const tenantIds = [st.sheetId, st.objectId, REAL.targetId, ...(await st.rows()).map((row: any) => row.id), ...holdRows.map((row: any) => row.id), ...executionRows.map((row: any) => row.id), REAL.continuationId, REAL.changePlanId, REAL.componentHandle, REAL.acknowledgementId, ...ledgerIds]
       const leaks: string[] = []
       const leakCheck = (label: string, res: any, sent: string[]) => {
         const text = JSON.stringify(res.body || {})
@@ -1371,7 +1400,22 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         const entry = drilled.find((route: any) => route.id === id)
         ownControl[id] = answerOf(await send(entry, callers.puller, validRequest(entry, REAL)))
       }
-      for (const id of ['refresh.evidence', 'refresh.continuation', 'refresh.recover']) {
+      for (const id of ['projectTarget.materialChangeRulesRead', 'projectTarget.materialChangeRulesSet']) {
+        const entry = drilled.find((route: any) => route.id === id)
+        const caller = id === 'projectTarget.materialChangeRulesRead' ? callers.puller : callers.spAdmin
+        const own = await send(entry, caller, validRequest(entry, REAL))
+        ownControl[id] = answerOf(own)
+        if (id === 'projectTarget.materialChangeRulesRead') {
+          expect(Object.hasOwn(own.body.data, 'history')).toBe(false)
+          const previous = await send(entry, caller, { ...validRequest(entry, REAL), query: { history: 'previous' } })
+          expect(answerOf(previous)).toBe('200:-')
+          expect(previous.body.data.targetId === own.body.data.targetId && previous.body.data.sheetId === own.body.data.sheetId).toBe(true)
+          expect(previous.body.data.version).toBe(own.body.data.version)
+          expect(Array.isArray(previous.body.data.history) && previous.body.data.history.length <= 10).toBe(true)
+          expect(Object.hasOwn(previous.body.data, 'rules')).toBe(false)
+        }
+      }
+      for (const id of ['refresh.evidence', 'refresh.continuation', 'refresh.executionConfirmation', 'refresh.recover']) {
         const entry = drilled.find((route: any) => route.id === id)
         ownControl[id] = answerOf(await send(entry, st.users.puller, validRequest(entry, REAL)))
       }
@@ -1437,7 +1481,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           }
         }
       }
-      // S6-9 (the #6844 follow-up): THE STEERING OF THE TWO SETTINGS-SET ROUTES, asserted. The drill above sends a stale
+      // S6-9 (the #6844 follow-up): THE STEERING OF THE SETTINGS-SET ROUTES, asserted. The drill above sends a stale
       // version, so a version conflict could hide a carrier that is not refused; here every tenant-holding foreign caller
       // and the tenantless admin name THIS tenant on the query / params carrier with THIS tenant's REAL current version
       // (its tenant row's, or 0 when it has none; its sheet row's): refused at the gate (403), and the no-write proof below
@@ -1445,10 +1489,14 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       const tenantSettingsVersion = Number(((await q('SELECT version FROM integration_stock_prep_pull_batch_settings WHERE tenant_id = $1', [st.tenantId])).rows[0] || { version: 0 }).version)
       const sheetSettingsVersion = Number((await q('SELECT version FROM integration_stock_prep_pull_batch_sheet WHERE tenant_id = $1 AND sheet_id = $2', [st.tenantId, st.sheetId])).rows[0].version)
       const settingsSteering: Record<string, string> = {}
-      for (const id of ['pullBatch.settingsSet', 'projectTarget.pullBatchSettingsSet']) {
+      const settingsVersions: Record<string, number> = {
+        'pullBatch.settingsSet': tenantSettingsVersion,
+        'projectTarget.pullBatchSettingsSet': sheetSettingsVersion,
+        'projectTarget.materialChangeRulesSet': Number(registration.material_change_rules_version),
+      }
+      for (const [id, realVersion] of Object.entries(settingsVersions)) {
         const entry = drilled.find((route: any) => route.id === id)
         const request = validRequest(entry, REAL)
-        const realVersion = id === 'pullBatch.settingsSet' ? tenantSettingsVersion : sheetSettingsVersion
         for (const [name, user] of Object.entries(foreign)) {
           for (const carrier of ['query', 'params']) {
             const steered = carrier === 'query'
@@ -1460,7 +1508,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           }
         }
       }
-      const settingsSteeredStale = Object.fromEntries(['pullBatch.settingsSet', 'projectTarget.pullBatchSettingsSet'].flatMap((id) => Object.keys(foreign).flatMap((name) => ['query', 'params'].map((carrier) => [`${name}:${id}:${carrier}`, steering[`${name}:${carrier}`][id]]))))
+      const settingsSteeredStale = Object.fromEntries(Object.keys(settingsVersions).flatMap((id) => Object.keys(foreign).flatMap((name) => ['query', 'params'].map((carrier) => [`${name}:${id}:${carrier}`, steering[`${name}:${carrier}`][id]]))))
       const afterRefusals = await tenantRows()
       // ── THE OWNER-GATED LEG G9-U03-LEGACY-TENANTLESS-ADMIN (PRE-EXISTING product behaviour; ruled 2026-11-11, option A) ──
       const dryRunEntry = drilled.find((route: any) => route.id === 'pull.dry-run')
@@ -1571,7 +1619,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         listedBodyStopsNotSeen: listedBodyStops.filter((stop) => !bodyStops.includes(stop)).sort(),
         // The four decision routes that carry a real id: a cross-tenant caller's VALID body reaches the scoped read.
         decisionForeign: Object.fromEntries(['crossPuller', 'crossAdmin'].map((name) => [name, decisionIds.map((id) => foreignAnswers[name][id])])),
-        // The two settings-set routes, steered (stale version from the drill, then this tenant's REAL version): every
+        executionConfirmationForeign: ['crossPuller', 'crossAdmin'].map((name) => foreignAnswers[name]['refresh.executionConfirmation']),
+        // The settings-set routes, steered (stale version from the drill, then this tenant's REAL version): every
         // carrier naming this tenant is refused at the gate, whatever the version says.
         settingsSteering: { stale: settingsSteeredStale, realVersion: settingsSteering },
         leaks,
@@ -1589,8 +1638,12 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         ownControl: {
           'projectTarget.sharedRecreationStatus': '409:STOCK_PREPARATION_PROJECT_RECREATE_MODE',
           'projectTarget.sharedRecreate': '409:STOCK_PREPARATION_PROJECT_RECREATE_MODE',
+          'projectTarget.materialChangeRulesRead': '200:-',
+          'projectTarget.materialChangeRulesSet': '409:STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT',
           'refresh.evidence': '200:-',
           'refresh.continuation': '200:-',
+          // The last successful execution predates this project's confirmed plan. Never return the newer plan.
+          'refresh.executionConfirmation': '404:STOCK_PREP_REFRESH_EXECUTION_NOT_FOUND',
           'refresh.recover': '409:STOCK_PREP_REFRESH_EXECUTION_NOT_UNFINISHED',
           'refresh.closeUnverified': '409:STOCK_PREP_REFRESH_EXECUTION_NOT_UNFINISHED',
           'refresh.reviewComplete': '409:STOCK_PREP_CHANGE_REVIEW_STALE',
@@ -1607,10 +1660,11 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           crossPuller: ['404:STOCK_PREP_REFRESH_HOLD_NOT_FOUND', '404:STOCK_PREP_CONTINUATION_NOT_FOUND', '409:STOCK_PREP_CHANGE_PLAN_STALE', '404:STOCK_PREP_CHANGE_PLAN_NOT_FOUND'],
           crossAdmin: ['404:STOCK_PREP_REFRESH_HOLD_NOT_FOUND', '404:STOCK_PREP_CONTINUATION_NOT_FOUND', '409:STOCK_PREP_CHANGE_PLAN_STALE', '404:STOCK_PREP_CHANGE_PLAN_NOT_FOUND'],
         },
+        executionConfirmationForeign: ['404:STOCK_PREP_REFRESH_EXECUTION_NOT_FOUND', '404:STOCK_PREP_REFRESH_EXECUTION_NOT_FOUND'],
         settingsSteering: (() => {
           // The tenantless admin is refused for naming a tenant it holds no claim to, the cross-tenant puller below the
           // admin tier, the cross-tenant admin for naming another tenant than its own — on every carrier and version.
-          const expected = Object.fromEntries(['pullBatch.settingsSet', 'projectTarget.pullBatchSettingsSet'].flatMap((id) => [
+          const expected = Object.fromEntries(['pullBatch.settingsSet', 'projectTarget.pullBatchSettingsSet', 'projectTarget.materialChangeRulesSet'].flatMap((id) => [
             ['tenantless', '403:OPERATOR_SCOPE_TENANT_REQUIRED'], ['crossPuller', '403:FORBIDDEN'], ['crossAdmin', '403:OPERATOR_SCOPE_TENANT_MISMATCH'],
           ].flatMap(([name, answer]) => ['query', 'params'].map((carrier) => [`${name}:${id}:${carrier}`, answer]))))
           return { stale: expected, realVersion: expected }
@@ -1680,6 +1734,105 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         crossPuller: ['403'],
       })
     }, 900000)
+
+    g9Case('G9-MATERIAL-RULES-RACE', 'two admins save material rules at v1 concurrently: one v2, one 409, only committed versions in history and audit, other registrations unchanged', async () => {
+      const st = await s3aStack('g9_mr', { pilot: false })
+      const other = await s3aStack('g9_mr_other', { pilot: false })
+      const { tenantId, projectNo, sheetId } = st
+      const tenantIds = [tenantId, other.tenantId]
+      // Control rows: another project in this tenant and the same project number in another tenant.
+      await st.registry.create({ tenantId, projectNo: 'SYN-G9-OTHER', sheetId: st.envTarget.sheetId, objectId: st.envTarget.objectId, createdBy: 'syn' })
+      const route = '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules'
+      const read = (query = {}) => callRoute(st.routes, 'GET', route, { user: st.users.puller, params: { projectNo }, query })
+      const edit = (label: string) => ({
+        user: { id: `u_g9_mr_${label}`, tenantId, permissions: [access.STOCK_PREP_ADMIN] },
+        rules: {
+          active: { preset: 'custom', name: `G9 ${label}`, overrides: { added: 'warn' } },
+          saved: [{ preset: 'spare', name: `G9 copy ${label}`, overrides: {} }],
+        },
+      })
+      type Edit = ReturnType<typeof edit>
+      try {
+        await withSwitch(async () => {
+          const initial = await read()
+          expect(initial.statusCode).toBe(200)
+          expect(initial.body.data).toMatchObject({ projectNo, sheetId, version: 0 })
+          const { targetId } = initial.body.data
+          const controls = async () => (await q(
+            'SELECT * FROM integration_stock_prep_project_target WHERE tenant_id = ANY($1::text[]) AND id <> $2 ORDER BY id',
+            [tenantIds, targetId],
+          )).rows
+          const before = await controls()
+          expect(before).toHaveLength(2)
+          const save = async ({ user, rules }: Edit, expectedVersion: number) => callRoute(st.routes, 'POST', route, {
+            user, params: { projectNo }, body: { expectedTargetId: targetId, expectedVersion, rules },
+          })
+          const check = async (commits: Edit[]) => {
+            const version = commits.length
+            const { rules } = commits[version - 1]
+            const history = commits.slice(0, -1).map((entry, i) => ({ version: i + 1, active: entry.rules.active })).reverse()
+            const current = await read()
+            const previous = await read({ history: 'previous' })
+            expect([current.statusCode, previous.statusCode]).toEqual([200, 200])
+            expect(current.body.data).toMatchObject({ targetId, projectNo, sheetId, status: 'active', version, rules })
+            expect(previous.body.data).toEqual({ targetId, projectNo, sheetId, status: 'active', version, history })
+            expect((await q(
+              `SELECT material_change_rules_version AS version, material_change_rules AS rules, material_change_rules_history AS history
+               FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2 AND id = $3 AND sheet_id = $4`,
+              [tenantId, projectNo, targetId, sheetId],
+            )).rows).toEqual([{ version, rules, history }])
+            expect((await q(
+              `SELECT tenant_id, project_id, subject_id, action, mode, actor, detail FROM integration_stock_prep_audit
+               WHERE tenant_id = ANY($1::text[]) ORDER BY (detail->>'version')::int`, [tenantIds],
+            )).rows).toEqual(commits.map(({ user }, i) => ({
+              tenant_id: tenantId, project_id: projectNo, subject_id: sheetId, action: 'project_fields_update',
+              mode: 'material_change_rules', actor: user.id, detail: { targetId, version: i + 1, tenantClaimVerified: false },
+            })))
+            expect(await controls()).toEqual(before)
+          }
+
+          const seed = edit('seed')
+          expect(await save(seed, 0)).toMatchObject({ statusCode: 200, body: { data: { version: 1, written: true } } })
+          const contenders = [edit('a'), edit('b')]
+          const { PROJECT_TARGET_CREATE_LOCK_PREFIX } = require(path.join(PLUGIN_LIB, 'stock-preparation-project-target-store.cjs'))
+          // A third transaction holds just this tenant's lock until both route transactions are waiting on it.
+          // Keep the switch enabled until both settle, including on a timeout or a failed lock observation.
+          let replies = Promise.allSettled([] as ReturnType<typeof save>[])
+          try {
+            await poolManager.get().transaction(async ({ query }) => {
+              await query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`])
+              replies = Promise.allSettled(contenders.map((entry) => save(entry, 1)))
+              const deadline = Date.now() + 10000
+              do {
+                const { rows } = await query(`SELECT count(DISTINCT pid)::int AS waiting FROM pg_locks
+                  WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
+                if (rows[0].waiting === 2) return
+                await new Promise((resolve) => setTimeout(resolve, 25))
+              } while (Date.now() < deadline)
+              throw new Error('two material rule saves did not queue on the registration lock')
+            })
+          } finally {
+            await replies
+          }
+          const answers = (await replies).map((result) => {
+            if (result.status === 'rejected') throw result.reason
+            return result.value
+          })
+          expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 409])
+          const index = answers.findIndex((res) => res.statusCode === 200)
+          const winner = contenders[index]
+          expect(answers[index].body.data).toMatchObject({ targetId, projectNo, sheetId, version: 2, written: true, rules: winner.rules })
+          expect(codeOf(answers[1 - index])).toBe('STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
+          await check([seed, winner])
+          const next = edit('next')
+          expect(await save(next, 2)).toMatchObject({ statusCode: 200, body: { data: { version: 3, written: true } } })
+          await check([seed, winner, next])
+        })
+      } finally {
+        await q('DELETE FROM integration_stock_prep_audit WHERE tenant_id = ANY($1::text[])', [tenantIds])
+      }
+      g9Pass('G9-MATERIAL-RULES-RACE', { queued: 2, responses: [200, 409], versions: [1, 2, 3], history: [2, 1], audits: 3, unchanged: 2 })
+    })
 
     // ── G9-S9X-01: the MVP archive identity across the 批次标识 install + backfill ──────────────────────────────────────
     g9Case('G9-S9X-01', '(C-8, RD G2, E10 clause 3) on an unchanged GOVERNED pilot sheet: the archive before the 批次标识 install, then the REAL install with its history backfill, then the archive again with the switch ON and OFF — the same default snapshotBatchId and syncRunId (both from buildArchiveRevision): the archive replays the kept batch, never a second one; and again after the issue-confirm write-back fills its machine column', async () => {

@@ -12984,6 +12984,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/selection-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check whether selected material changes can be separated from deferred changes
+         * @description Requires the pull role on the active project registration and a complete read receipt for all open change items. Checks the decision version, proposal fingerprints and item dependencies under the registration lock. Records an audit entry for the check. The existing plan, sheet rows and open items retain their state.
+         */
+        post: operations["checkStockPreparationChangePlanSelection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/snapshot-batches": {
         parameters: {
             query?: never;
@@ -13072,21 +13092,24 @@ export interface paths {
         };
         /**
          * Values-free counts diff of one snapshot batch vs its base (stock-prep view 2)
-         * @description Read-only, values-free diff of the named snapshot batch against its immutable predecessor (auto-picked: same business project, highest snapshotVersion strictly below the current one) or an explicit caller-chosen `baseSnapshotBatchId`. The business project used for the predecessor search is read from the CURRENT batch row itself (the FE diff call sends no `projectId`); the `projectId` query param is only a fallback used when that batch row cannot be read. `workspaceId` is accepted by the query allowlist but has no effect on the result (same dead-parameter note as the LIST route). H-1 gate: BOTH the current and the resolved base batch must be structurally complete (at least one line AND a matching run row) — an incomplete side fails loud with 409 SNAPSHOT_DIFF_BATCH_INCOMPLETE rather than serving a partial/fabricated diff. An unprovisioned substrate (no batch/line/exception sheet exists at all) degrades gracefully to zero counts and `baseSnapshotBatchId: null`, unless an explicit base was requested (then 404).
+         * @description Read-only, values-free diff of the named snapshot batch against its immutable predecessor (auto-picked: same business project, highest snapshotVersion strictly below the current one) or an explicit caller-chosen `baseSnapshotBatchId`. The business project used for the predecessor search is read from the current batch row itself. When supplied, `projectId` must match that stored owner. It cannot replace a missing owner. `workspaceId` is accepted by the query allowlist but has no effect on the result (same dead-parameter note as the LIST route). H-1 gate: BOTH the current and the resolved base batch must be structurally complete (at least one line AND a matching run row) — an incomplete side fails loud with 409 SNAPSHOT_DIFF_BATCH_INCOMPLETE rather than serving a partial/fabricated diff. An unprovisioned substrate (no batch/line/exception sheet exists at all) degrades gracefully to zero counts and `baseSnapshotBatchId: null`, unless an explicit base was requested (then 404).
          */
         get: {
             parameters: {
                 query?: {
                     /** @description Caller-chosen base pair, overriding the predecessor auto-pick. Must differ from `snapshotBatchId` (400 SNAPSHOT_DIFF_BASE_INVALID), must exist (404 SNAPSHOT_DIFF_BASE_NOT_FOUND) and must belong to the same business project as the diffed batch (409 SNAPSHOT_DIFF_BASE_PROJECT_MISMATCH). Only verifiable when the diffed batch's own row exists — a caller-chosen pair against a ghost current id is also 404 SNAPSHOT_DIFF_BASE_NOT_FOUND. */
                     baseSnapshotBatchId?: string;
-                    /** @description Fallback business-project id, used only when the current batch row cannot be read (the normal path reads the project from that row). Does not filter or narrow the diffed batch itself (the batch id already rode the path). */
+                    /** @description Optional business-project constraint. If a stored batch is found, a missing or conflicting owner makes the comparison incomplete. */
                     projectId?: string;
                     /** @description Optional echo of the caller's own tenant. Must equal the authenticated tenant (403 TENANT_MISMATCH otherwise); only a tenantless platform admin may name another. */
                     tenantId?: string;
                     /** @description Accepted by the query allowlist but has no effect on the response. */
                     workspaceId?: string;
                 };
-                header?: never;
+                header?: {
+                    /** @description Send exactly 1 on both comparison requests to include specification changes. Otherwise the server omits specChanged and uses the original comparison. */
+                    "X-Stock-Prep-Snapshot-Spec"?: "1";
+                };
                 path: {
                     /** @description The snapshot batch being diffed (the "current" side). */
                     snapshotBatchId: string;
@@ -13176,14 +13199,17 @@ export interface paths {
                     reviewStatus?: "ready" | "held";
                     /** @description Restrict rows to one diffType. A value outside the vocabulary is a 400 (STOCK_PREPARATION_SNAPSHOT_DIFF_ROWS_REQUEST_INVALID), not an empty result. */
                     diffType?: "added" | "removed" | "changed" | "unchanged" | "held";
-                    /** @description Same fallback semantics as the counts diff route's `projectId`. */
+                    /** @description Same owner constraint as the counts diff route's `projectId`. */
                     projectId?: string;
                     /** @description Optional echo of the caller's own tenant. Must equal the authenticated tenant (403 TENANT_MISMATCH otherwise); only a tenantless platform admin may name another. */
                     tenantId?: string;
                     /** @description Accepted by the query allowlist but has no effect on the response. */
                     workspaceId?: string;
                 };
-                header?: never;
+                header?: {
+                    /** @description Send exactly 1 on both comparison requests to include spec_changed on matched rows. Without this opt-in, the original diff types, filters and counts apply. */
+                    "X-Stock-Prep-Snapshot-Spec"?: "1";
+                };
                 path: {
                     /** @description The snapshot batch being diffed (the "current" side). */
                     snapshotBatchId: string;
@@ -17114,6 +17140,26 @@ export interface paths {
          * @description Calculates dates from the committed project tree. Parents can be on another page. Rows hidden from the caller are omitted and cannot supply dates.
          */
         post: operations["readStockPreparationEffectiveDemandDates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-fill-progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read which authorized project rows still need fields filled
+         * @description Read-only progress for the requested visible rows. Existing approvals and sequential handoffs keep their own progress. The response carries record versions and field identifiers without cell values.
+         */
+        post: operations["readStockPreparationFillProgress"];
         delete?: never;
         options?: never;
         head?: never;
@@ -24248,7 +24294,7 @@ export interface components {
             batchCount: number;
             batches: components["schemas"]["StockPreparationSnapshotBatchSummary"][];
         };
-        /** @description Q4c: values-free per-changeType tally over one snapshot-batch diff's evidence (changeCountsFromEvidence, stock-preparation-snapshot-reads.cjs:263). Exactly these 10 keys; each defaults to 0 when the engine's evidence carries no rows of that changeType. `componentCodeChanged`/`materialChanged` (added Q3c) are independent of `fingerprintChanged` — a row can carry more than one changeType, so these two do not subtract from it. */
+        /** @description Counts of detected changes in the read-only comparison of two snapshots. A row may contribute to multiple categories. Counts contain no source values. The optional specChanged count requires X-Stock-Prep-Snapshot-Spec set to 1. Older servers omit this count even if requested. */
         StockPreparationSnapshotChangeCounts: {
             added: number;
             removed: number;
@@ -24263,6 +24309,8 @@ export interface components {
             componentCodeChanged: number;
             /** @description In-place material substitution at an otherwise unchanged path (Q3c fingerprint decomposition); previously only visible folded into fingerprintChanged. */
             materialChanged: number;
+            /** @description Matched parts with the same known drawing number and different nonblank specifications in both snapshots. Zero means no differences were detected among the comparable rows. Missing specifications are never inferred. */
+            specChanged?: number;
         };
         /** @description Q4c: `data` of GET /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/diff (getSnapshotDiff, stock-preparation-snapshot-reads.cjs:404). Values-free counts-only diff of the named batch against its resolved base (predecessor or caller-chosen). An unprovisioned substrate (no batch/line/exception sheet at all) degrades gracefully to zero counts and a null baseSnapshotBatchId rather than an error. */
         StockPreparationSnapshotDiffResult: {
@@ -24280,11 +24328,11 @@ export interface components {
             /** @enum {string} */
             diffType: "added" | "removed" | "changed" | "unchanged" | "held";
             /**
-             * @description 'held' iff changeTypes includes at least one BLOCKING_CHANGE_TYPES entry (reviewStatusForChangeTypes, stock-preparation-snapshot-diff.cjs:240).
+             * @description The original synchronization verdict. Read-only annotations preserve this status. A specification difference alone can appear as changed and ready. Neither value establishes whether any rows have been dispatched.
              * @enum {string}
              */
             reviewStatus: "ready" | "held";
-            changeTypes: ("added" | "removed" | "quantity_changed" | "unit_changed" | "version_changed" | "path_changed" | "parent_changed" | "material_changed" | "component_code_changed" | "source_fingerprint_changed" | "invalid_qty" | "missing_child_bom" | "duplicate_path_key" | "missing_path_key")[];
+            changeTypes: ("added" | "removed" | "quantity_changed" | "unit_changed" | "version_changed" | "path_changed" | "parent_changed" | "material_changed" | "component_code_changed" | "spec_changed" | "source_fingerprint_changed" | "invalid_qty" | "missing_child_bom" | "duplicate_path_key" | "missing_path_key")[];
             /** @description Fixed diagnostic token naming which diff rule produced this row (e.g. matched_path_changed, missing_from_current_snapshot, new_in_current_snapshot, previous_missing_path_key). Closed set today but not asserted stable across engine versions, so left as a free string rather than an enum. */
             reason: string;
             /** @description Usually 1 (one source line); >1 only for a duplicate_path_key collision row, where it is the number of raw rows collapsed into this one diagnostic entry. */
@@ -33907,6 +33955,85 @@ export interface operations {
             };
         };
     };
+    checkStockPreparationChangePlanSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    tenantId?: string;
+                    confirmProjectNo: string;
+                    /** @description Every open content hold covered by the receipt */
+                    holdIds: string[];
+                    holdSetFingerprint: string;
+                    planFingerprint: string;
+                    sourceContentDigest: string;
+                    readReceipt: string;
+                    decisionVersion: number;
+                    /** @description The explicit deferred subset of holdIds */
+                    deferredHoldIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Checked against the current plan. Selected and deferred items remain open. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {string} */
+                            state: "selection_checked";
+                            decisionVersion: number;
+                            selectedHoldIds: string[];
+                            deferredHoldIds: string[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid selection request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Changed scope or plan */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The project registration or audit service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The dependency or policy check is temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listMyNotificationEndpoints: {
         parameters: {
             query?: never;
@@ -34370,6 +34497,86 @@ export interface operations {
                                 /** @enum {string} */
                                 status: "manual" | "calculated" | "needs_review";
                                 valid: boolean;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid row selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet or project access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readStockPreparationFillProgress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Current page or selected row IDs. Duplicate IDs are counted once. */
+                    recordIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Authorized coverage or a minimal unavailable response when progress cannot be shown */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {boolean} */
+                            available: false;
+                        } | {
+                            /** @enum {boolean} */
+                            available: true;
+                            sheetId: string;
+                            rows: {
+                                id: string;
+                                version: number;
+                            }[];
+                            roles: {
+                                stepKey: string;
+                                mine: boolean;
+                                fieldIds: string[];
+                                /** @description IDs from rows with at least one unfilled field for this role */
+                                pendingIds: string[];
                             }[];
                         };
                     };

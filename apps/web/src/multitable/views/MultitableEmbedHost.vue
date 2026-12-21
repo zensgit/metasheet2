@@ -139,15 +139,8 @@ const cssVars = computed(() => {
   return vars
 })
 
-// --- Deep-link to record on mount ---
-onMounted(() => {
-  if (!batchRoute.value && props.recordId) {
-    // Set URL hash so workbench resolves the deep link
-    try {
-      window.location.hash = `recordId=${encodeURIComponent(props.recordId)}`
-    } catch { /* SSR guard */ }
-  }
-})
+// The workbench opens recordId from its prop and mirrors the expanded inspector
+// into the current entry. Assigning the hash here would add a second Back step.
 
 // --- postMessage API ---
 // Pinned to the first allowlisted parent that messages us, so outbound posts target a concrete
@@ -370,6 +363,11 @@ async function applyHostOverrides(context: ContextSnapshot, requestedContext?: C
   }
   delete nextQuery.recordId
   delete nextQuery.mode
+  // A handoff notification belongs to the original table and view. A host navigation
+  // must never turn the outgoing batch into a deep link for the destination.
+  if (routeContext.sheetId !== context.sheetId || routeContext.viewId !== context.viewId) {
+    delete nextQuery.stockPrepHandoff
+  }
   await router.replace({
     name: AppRouteNames.MULTITABLE,
     params: {

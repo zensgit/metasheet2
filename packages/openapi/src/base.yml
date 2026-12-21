@@ -2947,12 +2947,10 @@ components:
     StockPreparationSnapshotChangeCounts:
       type: object
       description: >-
-        Q4c: values-free per-changeType tally over one snapshot-batch diff's evidence
-        (changeCountsFromEvidence, stock-preparation-snapshot-reads.cjs:263). Exactly these 10
-        keys; each defaults to 0 when the engine's evidence carries no rows of that changeType.
-        `componentCodeChanged`/`materialChanged` (added Q3c) are independent of
-        `fingerprintChanged` — a row can carry more than one changeType, so these two do not
-        subtract from it.
+        Counts of detected changes in the read-only comparison of two snapshots.
+        A row may contribute to multiple categories. Counts contain no source values.
+        The optional specChanged count requires X-Stock-Prep-Snapshot-Spec set to 1.
+        Older servers omit this count even if requested.
       properties:
         added: { type: integer }
         removed: { type: integer }
@@ -2974,6 +2972,13 @@ components:
           description: >-
             In-place material substitution at an otherwise unchanged path (Q3c fingerprint
             decomposition); previously only visible folded into fingerprintChanged.
+        specChanged:
+          type: integer
+          minimum: 0
+          description: >-
+            Matched parts with the same known drawing number and different nonblank
+            specifications in both snapshots. Zero means no differences were detected
+            among the comparable rows. Missing specifications are never inferred.
       required:
         - added
         - removed
@@ -3030,8 +3035,9 @@ components:
           type: string
           enum: [ready, held]
           description: >-
-            'held' iff changeTypes includes at least one BLOCKING_CHANGE_TYPES entry
-            (reviewStatusForChangeTypes, stock-preparation-snapshot-diff.cjs:240).
+            The original synchronization verdict. Read-only annotations preserve this
+            status. A specification difference alone can appear as changed and ready.
+            Neither value establishes whether any rows have been dispatched.
         changeTypes:
           type: array
           items:
@@ -3046,6 +3052,7 @@ components:
               - parent_changed
               - material_changed
               - component_code_changed
+              - spec_changed
               - source_fingerprint_changed
               - invalid_qty
               - missing_child_bom

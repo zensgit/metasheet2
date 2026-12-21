@@ -4310,13 +4310,11 @@ components:
     StockPreparationSnapshotChangeCounts:
       type: object
       description: >-
-        Q4c: values-free per-changeType tally over one snapshot-batch diff's
-        evidence (changeCountsFromEvidence,
-        stock-preparation-snapshot-reads.cjs:263). Exactly these 10 keys; each
-        defaults to 0 when the engine's evidence carries no rows of that
-        changeType. `componentCodeChanged`/`materialChanged` (added Q3c) are
-        independent of `fingerprintChanged` — a row can carry more than one
-        changeType, so these two do not subtract from it.
+        Counts of detected changes in the read-only comparison of two snapshots.
+        A row may contribute to multiple categories. Counts contain no source
+        values. The optional specChanged count requires
+        X-Stock-Prep-Snapshot-Spec set to 1. Older servers omit this count even
+        if requested.
       properties:
         added:
           type: integer
@@ -4347,6 +4345,14 @@ components:
             In-place material substitution at an otherwise unchanged path (Q3c
             fingerprint decomposition); previously only visible folded into
             fingerprintChanged.
+        specChanged:
+          type: integer
+          minimum: 0
+          description: >-
+            Matched parts with the same known drawing number and different
+            nonblank specifications in both snapshots. Zero means no differences
+            were detected among the comparable rows. Missing specifications are
+            never inferred.
       required:
         - added
         - removed
@@ -4418,9 +4424,10 @@ components:
             - ready
             - held
           description: >-
-            'held' iff changeTypes includes at least one BLOCKING_CHANGE_TYPES
-            entry (reviewStatusForChangeTypes,
-            stock-preparation-snapshot-diff.cjs:240).
+            The original synchronization verdict. Read-only annotations preserve
+            this status. A specification difference alone can appear as changed
+            and ready. Neither value establishes whether any rows have been
+            dispatched.
         changeTypes:
           type: array
           items:
@@ -4435,6 +4442,7 @@ components:
               - parent_changed
               - material_changed
               - component_code_changed
+              - spec_changed
               - source_fingerprint_changed
               - invalid_qty
               - missing_child_bom
@@ -34381,6 +34389,142 @@ paths:
           description: Tenant membership verification unavailable
         '503':
           description: Project recreation unavailable
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/selection-check:
+    post:
+      operationId: checkStockPreparationChangePlanSelection
+      summary: >-
+        Check whether selected material changes can be separated from deferred
+        changes
+      description: >-
+        Requires the pull role on the active project registration and a complete
+        read receipt for all open change items. Checks the decision version,
+        proposal fingerprints and item dependencies under the registration lock.
+        Records an audit entry for the check. The existing plan, sheet rows and
+        open items retain their state.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - confirmProjectNo
+                - holdIds
+                - holdSetFingerprint
+                - planFingerprint
+                - sourceContentDigest
+                - readReceipt
+                - decisionVersion
+                - deferredHoldIds
+              properties:
+                tenantId:
+                  type: string
+                confirmProjectNo:
+                  type: string
+                holdIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  uniqueItems: true
+                  description: Every open content hold covered by the receipt
+                  items:
+                    type: string
+                    minLength: 1
+                holdSetFingerprint:
+                  type: string
+                  minLength: 1
+                planFingerprint:
+                  type: string
+                  minLength: 1
+                sourceContentDigest:
+                  type: string
+                  minLength: 1
+                readReceipt:
+                  type: string
+                  minLength: 1
+                decisionVersion:
+                  type: integer
+                  minimum: 0
+                deferredHoldIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  uniqueItems: true
+                  description: The explicit deferred subset of holdIds
+                  items:
+                    type: string
+                    minLength: 1
+      responses:
+        '200':
+          description: >-
+            Checked against the current plan. Selected and deferred items remain
+            open.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - state
+                      - decisionVersion
+                      - selectedHoldIds
+                      - deferredHoldIds
+                    properties:
+                      state:
+                        type: string
+                        enum:
+                          - selection_checked
+                      decisionVersion:
+                        type: integer
+                        minimum: 0
+                      selectedHoldIds:
+                        type: array
+                        items:
+                          type: string
+                      deferredHoldIds:
+                        type: array
+                        items:
+                          type: string
+        '400':
+          description: Invalid selection request
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Changed scope or plan
+          incomplete receipt: null
+          incompatible items: null
+          or project recovery pending: null
+        '501':
+          description: The project registration or audit service is unavailable
+        '503':
+          description: The dependency or policy check is temporarily unavailable
   /api/integration/stock-preparation/snapshot-batches:
     get:
       summary: List a project's immutable BOM snapshot batches (stock-prep view 2)
@@ -34528,20 +34672,31 @@ paths:
         immutable predecessor (auto-picked: same business project, highest
         snapshotVersion strictly below the current one) or an explicit
         caller-chosen `baseSnapshotBatchId`. The business project used for the
-        predecessor search is read from the CURRENT batch row itself (the FE
-        diff call sends no `projectId`); the `projectId` query param is only a
-        fallback used when that batch row cannot be read. `workspaceId` is
-        accepted by the query allowlist but has no effect on the result (same
-        dead-parameter note as the LIST route). H-1 gate: BOTH the current and
-        the resolved base batch must be structurally complete (at least one line
-        AND a matching run row) — an incomplete side fails loud with 409
-        SNAPSHOT_DIFF_BATCH_INCOMPLETE rather than serving a partial/fabricated
-        diff. An unprovisioned substrate (no batch/line/exception sheet exists
-        at all) degrades gracefully to zero counts and `baseSnapshotBatchId:
-        null`, unless an explicit base was requested (then 404).
+        predecessor search is read from the current batch row itself. When
+        supplied, `projectId` must match that stored owner. It cannot replace a
+        missing owner. `workspaceId` is accepted by the query allowlist but has
+        no effect on the result (same dead-parameter note as the LIST route).
+        H-1 gate: BOTH the current and the resolved base batch must be
+        structurally complete (at least one line AND a matching run row) — an
+        incomplete side fails loud with 409 SNAPSHOT_DIFF_BATCH_INCOMPLETE
+        rather than serving a partial/fabricated diff. An unprovisioned
+        substrate (no batch/line/exception sheet exists at all) degrades
+        gracefully to zero counts and `baseSnapshotBatchId: null`, unless an
+        explicit base was requested (then 404).
       security:
         - bearerAuth: []
       parameters:
+        - in: header
+          name: X-Stock-Prep-Snapshot-Spec
+          required: false
+          description: >-
+            Send exactly 1 on both comparison requests to include specification
+            changes. Otherwise the server omits specChanged and uses the
+            original comparison.
+          schema:
+            type: string
+            enum:
+              - '1'
         - in: path
           name: snapshotBatchId
           required: true
@@ -34565,10 +34720,8 @@ paths:
           name: projectId
           required: false
           description: >-
-            Fallback business-project id, used only when the current batch row
-            cannot be read (the normal path reads the project from that row).
-            Does not filter or narrow the diffed batch itself (the batch id
-            already rode the path).
+            Optional business-project constraint. If a stored batch is found, a
+            missing or conflicting owner makes the comparison incomplete.
           schema:
             type: string
         - in: query
@@ -34722,6 +34875,17 @@ paths:
       security:
         - bearerAuth: []
       parameters:
+        - in: header
+          name: X-Stock-Prep-Snapshot-Spec
+          required: false
+          description: >-
+            Send exactly 1 on both comparison requests to include spec_changed
+            on matched rows. Without this opt-in, the original diff types,
+            filters and counts apply.
+          schema:
+            type: string
+            enum:
+              - '1'
         - in: path
           name: snapshotBatchId
           required: true
@@ -34764,7 +34928,7 @@ paths:
         - in: query
           name: projectId
           required: false
-          description: Same fallback semantics as the counts diff route's `projectId`.
+          description: Same owner constraint as the counts diff route's `projectId`.
           schema:
             type: string
         - in: query
@@ -39085,6 +39249,146 @@ paths:
                                 - needs_review
                             valid:
                               type: boolean
+        '400':
+          description: Invalid row selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Sheet or project access denied
+        '404':
+          description: Sheet is unavailable
+  /api/multitable/sheets/{sheetId}/stock-prep-fill-progress:
+    post:
+      operationId: readStockPreparationFillProgress
+      summary: Read which authorized project rows still need fields filled
+      description: >-
+        Read-only progress for the requested visible rows. Existing approvals
+        and sequential handoffs keep their own progress. The response carries
+        record versions and field identifiers without cell values.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  description: >-
+                    Current page or selected row IDs. Duplicate IDs are counted
+                    once.
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+      responses:
+        '200':
+          description: >-
+            Authorized coverage or a minimal unavailable response when progress
+            cannot be shown
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required:
+                          - available
+                        properties:
+                          available:
+                            type: boolean
+                            enum:
+                              - false
+                      - type: object
+                        additionalProperties: false
+                        required:
+                          - available
+                          - sheetId
+                          - rows
+                          - roles
+                        properties:
+                          available:
+                            type: boolean
+                            enum:
+                              - true
+                          sheetId:
+                            type: string
+                          rows:
+                            type: array
+                            minItems: 1
+                            maxItems: 200
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required:
+                                - id
+                                - version
+                              properties:
+                                id:
+                                  type: string
+                                version:
+                                  type: integer
+                                  minimum: 0
+                          roles:
+                            type: array
+                            minItems: 1
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required:
+                                - stepKey
+                                - mine
+                                - fieldIds
+                                - pendingIds
+                              properties:
+                                stepKey:
+                                  type: string
+                                mine:
+                                  type: boolean
+                                fieldIds:
+                                  type: array
+                                  minItems: 1
+                                  uniqueItems: true
+                                  items:
+                                    type: string
+                                pendingIds:
+                                  type: array
+                                  maxItems: 200
+                                  uniqueItems: true
+                                  description: >-
+                                    IDs from rows with at least one unfilled
+                                    field for this role
+                                  items:
+                                    type: string
         '400':
           description: Invalid row selection
         '401':

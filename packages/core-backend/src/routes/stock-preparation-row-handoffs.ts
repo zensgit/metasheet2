@@ -2,11 +2,15 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
+import { canEditWhileLocked, lockableFromRow, type LockGuardRow } from '../multitable/record-lock'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
 import {
   ensureRecordWriteAllowed,
+  loadDeniedRecordIds,
   loadRecordPermissionScopeMap,
   loadRowLevelReadDenyEnabled,
+  loadRowLevelReadDenyEnabledStrict,
+  requiresOwnWriteRowPolicy,
   resolveSheetReadableCapabilities,
   resolveSheetCapabilitiesForAccess,
 } from '../multitable/permission-service'
@@ -30,6 +34,12 @@ import {
   stockPrepProjectSheetsEnabledForManualRows,
 } from '../multitable/stock-preparation-manual-rows-gate'
 import { readStockPreparationDateProjection } from '../multitable/stock-preparation-date-projection'
+import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
+import { changeExecutionCheck, readExecutionChecks } from '../multitable/stock-preparation-execution-checks'
+import { currentExecutionAccess, currentExecutionTarget, currentSignersAllowed, executionActorAllowed, executionOwners } from '../multitable/stock-preparation-execution-scope'
+import { readStockPreparationSelectedReductionReceipts } from '../multitable/stock-preparation-selected-reduction-receipts'
+import { readStockPreparationSelectedAppendReceipts } from '../multitable/stock-preparation-selected-append-receipts'
+import { projectLightFillProgress, type FillRole } from '../multitable/stock-preparation-light-fill'
 import { isManualSupplementRow } from '../multitable/stock-preparation-manual-rows'
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
 import {
@@ -108,8 +118,11 @@ type Context = NonNullable<Awaited<ReturnType<typeof buildRecordPatchContext>>>
 type Field = Context['fields'][number]
 const allowedTypes = new Set(['string', 'longText', 'number', 'boolean', 'date'])
 const initialList = { available: false, canCreate: false, batches: [] }
+const fillSelection = z.object({
+  recordIds: z.array(z.string().trim().min(1).max(255).refine((id) => !id.includes('\0'))).min(1).max(200),
+}).strict()
 
-async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' = 'handoff') {
+async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'fill' = 'handoff') {
   const sheet = req.params.sheetId
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
@@ -191,6 +204,105 @@ function validValue(type: string, value: unknown) {
   }
   return typeof value === 'string'
 }
+
+// Resolve every non-initiator column or show no progress. A hidden or ambiguous assignment
+// must never silently reduce the set of fields needed to appear filled.
+function fillRoles(ctx: Context, s: Scope, steps: HandoffStep[]): FillRole[] | null {
+  const readable = new Map(ctx.readableEchoFields.map((field) => [field.id, field]))
+  if (readable.size !== ctx.readableEchoFields.length || new Set(steps.map((step) => step.key)).size !== steps.length)
+    return null
+  const assigned = new Set<string>()
+  const roles: FillRole[] = []
+  for (const step of steps.slice(1)) {
+    if (!step.editableFieldKeys?.length) return null
+    const mine = step.handlerUserIds.includes(s.actor)
+    const fields: FillRole['fields'] = []
+    for (const key of step.editableFieldKeys) {
+      const id = getObjectFieldId(s.projectId, s.objectId, key)
+      const field = readable.get(id)
+      const guard = ctx.fieldById.get(id)
+      const permission = ctx.fieldPermissions[id]
+      if (
+        assigned.has(id) || !field || !ctx.readableEchoFieldIds.has(id) || !permission?.visible ||
+        !guard || guard.type !== field.type || guard.hidden || guard.readOnly ||
+        (mine && isFieldWriteForbidden(permission)) ||
+        (field.type === 'longText' && field.property?.rich === true) ||
+        (!allowedTypes.has(field.type) && !(field.type === 'select' && guard.options?.length))
+      ) return null
+      assigned.add(id)
+      fields.push({
+        id,
+        type: field.type,
+        options: guard.options && new Set(guard.options),
+        leadTimeDays: key === 'leadTimeDays',
+      })
+    }
+    roles.push({ stepKey: step.key, mine, fields })
+  }
+  return roles
+}
+
+async function readFillProgress(req: Request, q: QueryFn, deps: Dependencies, s: Scope, ids: string[],
+  prepared?: { ctx: Context; config: ReturnType<typeof deploymentHandoffConfig> }) {
+  const unavailable = { available: false }
+  if (!s.canReadHandoffs || !s.operate) return unavailable
+  const config = prepared?.config ?? (deps.config ?? deploymentHandoffConfig)()
+  if (
+    !config.configured || config.tenantId !== s.tenant || config.entryFlow || config.completionCc ||
+    config.steps.length < 2 || !config.steps.some((step) => step.handlerUserIds.includes(s.actor))
+  ) return unavailable
+  const { access, capabilities, sheetScope } = s.auth
+  const ctx = prepared?.ctx ?? await deps.context(req, q, s.sheet, access, capabilities)
+  const roles = ctx && fillRoles(ctx, s, config.steps)
+  if (!roles) return unavailable
+  // An initiator without a filling role may follow the visible selection. A filler must also
+  // be allowed to edit their own columns and rows. Neither branch grants permission to write.
+  const filling = roles.some((role) => role.mine)
+  if (filling && !capabilities.canEditRecord) return unavailable
+  const deniedIds = !access.isAdminRole && await loadRowLevelReadDenyEnabledStrict(q, s.sheet)
+    ? await loadDeniedRecordIds(q, s.sheet, s.actor, ids) : new Set<string>()
+  const readable = ids.filter((id) => !deniedIds.has(id))
+  if (!readable.length) return unavailable
+  const grants = filling && requiresOwnWriteRowPolicy(sheetScope, access.isAdminRole)
+    ? await loadRecordPermissionScopeMap(q, s.sheet, readable, s.actor) : undefined
+  const fieldIds = roles.flatMap((role) => role.fields.map((field) => field.id))
+
+  // Match the handoff trigger's live-record predicate, including completed batches and
+  // voided items. A withdrawn item releases the row, a sealed project releases its IDs.
+  const records = (await q(
+    `SELECT r.id,r.version,r.created_by,r.locked,r.locked_by,
+            (SELECT jsonb_object_agg(f.id, r.data -> f.id) FROM unnest($6::text[]) AS f(id)) AS data
+       FROM meta_records r
+      WHERE r.sheet_id=$1 AND r.id=ANY($2::text[])
+        AND r.data -> $3::text = to_jsonb($4::text) AND r.data -> $5::text = 'true'::jsonb
+        AND NOT EXISTS (
+          SELECT 1 FROM multitable_record_approval_submissions a
+           WHERE a.sheet_id=r.sheet_id AND a.record_id=r.id AND a.status IN ('creating','pending','approved'))
+        AND NOT EXISTS (
+          SELECT 1 FROM stock_prep_row_handoff_items i
+           WHERE i.sheet_id=r.sheet_id AND i.record_id=r.id AND i.status <> 'withdrawn' AND i.project_sealed_at IS NULL)
+      ORDER BY array_position($2::text[],r.id)`,
+    [s.sheet, readable, s.ids.projectNo, s.project, s.ids.active, fieldIds],
+  )).rows as (RecordRow & LockGuardRow)[]
+  const eligible = filling
+    ? records.filter((row) =>
+      ensureRecordWriteAllowed(capabilities, sheetScope, access, row.created_by, 'edit', grants, row.id) &&
+      (row.locked !== true || canEditWhileLocked(s.actor, lockableFromRow(row))),
+    )
+    : records
+  if (eligible.some((row) => !Number.isSafeInteger(row.version) || row.version < 0)) return unavailable
+  const progress = projectLightFillProgress(s.sheet, roles, eligible, resolveMultitableBusinessTimezone())
+  // Do not advertise a check for an arbitrary selection or unconfigured sheet.
+  if (!prepared && ctx && eligible.length === 1 && ids.length === 1 && progress.available
+    && executionOwners(config, s.tenant) && executionFieldsVisible(ctx, s)) {
+    const [row] = eligible
+    const target = await currentExecutionTarget(q, { tenantId: s.tenant, projectNo: s.project, sheetId: s.sheet, actorId: s.actor },
+      { recordId: row.id, recordVersion: row.version }, false)
+    if (target && await currentExecutionAccess(q, s.actor, s.tenant)) return { ...progress, executionCheckAvailable: true }
+  }
+  return progress
+}
+
 // The grid's read-deny and row-edit derivations apply to the entire immutable selection. Lock
 // records in stable order, including rows whose data will subsequently be refused to the caller.
 async function inspectRecords(q: QueryFn, s: Scope, ids: string[], lock: boolean) {
@@ -353,7 +465,9 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
   const ctx = await deps.context(req, q, s.sheet, s.auth.access, s.auth.capabilities)
   const fields = fieldList(ctx, s, step)
   const fieldNames = new Map(ctx?.readableEchoFields.map((f) => [f.id, f.name]) ?? [])
-  let canComplete = !waitingForEntry && s.operate && step.handlerUserIds.includes(s.actor) && readyToComplete(batch, items)
+  // Retry and completion both recheck every active record at write time. Do not
+  // offer either action based on the visible subset alone.
+  let activeRowsEligible = true
   const rows = []
   const visible = await inspectRecords(
     q,
@@ -363,10 +477,9 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
   )
   for (const item of items) {
     const record = visible.get(item.record_id)!
-    if (!record.readable) {
-      if (item.status === 'active') canComplete = false
-      continue
-    }
+    if (item.status === 'active' && (!record.readable || !record.writable || record.approval || !record.available))
+      activeRowsEligible = false
+    if (!record.readable) continue
     const permission = rights(
       batch,
       item,
@@ -382,8 +495,6 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
       permission.canVoid = false
       permission.canWithdraw = permission.canWithdraw && canWithdrawWhileWaiting
     }
-    if (item.status === 'active' && (!record.writable || record.approval || !record.available))
-      canComplete = false
     const values = (fs: Field[]) =>
       fs.map((f) => ({ id: f.id, name: f.name, type: f.type, value: record.row?.data[f.id] ?? null }))
     const pastSteps = permission.canCorrect ? correctionSteps(batch, item, s.actor, s.admin) : []
@@ -434,9 +545,11 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
         })),
     })
   }
+  const canComplete = activeRowsEligible && !waitingForEntry && s.operate &&
+    step.handlerUserIds.includes(s.actor) && readyToComplete(batch, items)
   const retryable = (flow: typeof flows.entry) => !!flow && ['returned', 'blocked'].includes(flow.status)
   const flowActors = (await q('SELECT id,actor_id FROM stock_prep_row_handoff_flows WHERE batch_id=$1', [id])).rows as { id: string; actor_id: string }[]
-  const canRetry = (flow: typeof flows.entry) => retryable(flow) &&
+  const canRetry = (flow: typeof flows.entry) => activeRowsEligible && retryable(flow) &&
     (flow?.phase !== 'entry' || items.every((item) => item.status === 'active')) &&
     (s.admin || flowActors.find((row) => row.id === flow!.id)?.actor_id === s.actor)
   return {
@@ -444,6 +557,66 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
     canRetryEntryFlow: canRetry(flows.entry),
     canRetryCompletionCc: canRetry(flows.completionCc),
   }
+}
+
+const checkId = z.string().min(1).max(255).refine(id => id.trim() === id && !id.includes('\0'))
+const checkVersion = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+const checkRef = z.object({ recordId: checkId, recordVersion: checkVersion }).strict()
+const checkChange = checkRef.extend({
+  registrationId: checkId, snapshotBatchId: checkId, snapshotVersion: checkVersion,
+  expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  role: z.enum(['procurement', 'warehouse']), action: z.enum(['confirm', 'withdraw']),
+  quantity: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+}).strict().refine(body => (body.action === 'confirm') === (body.quantity !== undefined))
+
+function executionFieldsVisible(ctx: Context, s: Scope) {
+  return ['componentSpec', 'totalQuantity', 'procurementDone', 'warehouseDone'].every(key =>
+    ctx.readableEchoFieldIds.has(getObjectFieldId(s.projectId, s.objectId, key)))
+}
+
+async function executionCheck(
+  req: Request, q: QueryFn, deps: Dependencies, initial: Scope | null,
+  ref: z.infer<typeof checkRef>, change?: z.infer<typeof checkChange>,
+) {
+  const stale = () => {
+    if (change) throw new HandoffRefusal(409, 'STOCK_PREP_EXECUTION_CHECK_CONFLICT', '记录或核实依据已变化，请重新读取')
+    return { available: false }
+  }
+  if (!initial) return stale()
+  if (change) await assertSheetLiveForUpdate(q, initial.sheet)
+  const s = await scope(req, q, 'fill')
+  if (!s || s.actor !== initial.actor || s.tenant !== initial.tenant || s.project !== initial.project
+    || s.projectId !== initial.projectId || s.objectId !== initial.objectId || !s.operate || !s.canReadHandoffs) return stale()
+  const config = (deps.config ?? deploymentHandoffConfig)()
+  const owners = executionOwners(config, s.tenant)
+  if (!owners) return stale()
+  if (change && !owners[change.role].includes(s.actor)) denied()
+  if (!change && !await currentExecutionAccess(q, s.actor, s.tenant)) return stale()
+  const ctx = await deps.context(req, q, s.sheet, s.auth.access, s.auth.capabilities)
+  if (!ctx || !executionFieldsVisible(ctx, s)) return stale()
+  const progress = await readFillProgress(req, q, deps, s, [ref.recordId], { ctx, config })
+  if (!('rows' in progress) || !Array.isArray(progress.rows) || progress.rows.length !== 1 || progress.rows[0].version !== ref.recordVersion) return stale()
+  const project = { tenantId: s.tenant, projectNo: s.project, sheetId: s.sheet, actorId: s.actor }
+  const target = await currentExecutionTarget(q, project, { recordId: ref.recordId, recordVersion: ref.recordVersion }, !!change)
+  if (!target) return stale()
+  const b = target.binding
+  if (change && (change.registrationId !== b.registrationId || change.snapshotBatchId !== b.snapshotBatchId
+    || change.snapshotVersion !== b.snapshotVersion)) return stale()
+  if (!target.originalLine) {
+    const reductions = await readStockPreparationSelectedReductionReceipts(q, b)
+    const ledger = await readStockPreparationSelectedAppendReceipts(q, b, reductions)
+    if (!ledger.ok || !ledger.receipts.some(r => r.recordId === b.recordId && r.currentVersion === b.recordVersion
+      && r.demandId === b.demandId && (r.currentQuantity ?? r.quantity) === b.totalQuantity && r.designUnit === b.designUnit)) return stale()
+  }
+  if (change && !await executionActorAllowed(q, target, s.actor, change.role, config)) denied()
+  const state = change ? await changeExecutionCheck(q, b, owners, s.actor, {
+    role: change.role, action: change.action, expectedRevision: change.expectedRevision, quantity: change.quantity,
+  }) : await readExecutionChecks(q, b, owners, s.actor)
+  const status = state.matchedActors && !await currentSignersAllowed(q, target, state.matchedActors, config)
+    ? 'unverified' : state.status
+  const { sheetId, recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion, componentSpec, totalQuantity, designUnit } = b
+  return { available: true, sheetId, recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion,
+    componentSpec, totalQuantity, designUnit, revision: state.revision, roles: state.roles, status }
 }
 
 export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
@@ -690,6 +863,46 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       return failure(res, err)
     }
   }
+  for (const write of [false, true]) {
+    const path = '/sheets/:sheetId/stock-prep-execution-checks' + (write ? '' : '/read')
+    router.post(path, authorize, async (req, res) => {
+      res.set('Cache-Control', 'private, no-store')
+      const parsed = write ? checkChange.safeParse(req.body) : checkRef.safeParse(req.body)
+      if (!parsed.success) return res.status(400).json({ ok: false, error: {
+        code: 'VALIDATION_ERROR', message: '请核对物料、岗位和未执行数量',
+      } })
+      try {
+        const data = await poolManager.get().transaction(async ({ query }) => {
+          if (!write) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+          return executionCheck(req, query, deps, res.locals.stockPrepHandoffScope, parsed.data,
+            write ? parsed.data as z.infer<typeof checkChange> : undefined)
+        })
+        return res.json({ ok: true, data })
+      } catch (err) {
+        if ((err as { code?: string })?.code === '55P03')
+          return failure(res, new HandoffRefusal(409, 'STOCK_PREP_EXECUTION_CHECK_BUSY', '记录正在变更，请重新读取'))
+        return failure(res, err)
+      }
+    })
+  }
+  router.post('/sheets/:sheetId/stock-prep-fill-progress', authorize, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
+    const input = fillSelection.safeParse(req.body)
+    if (!input.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: '请提供当前页的物料明细' } })
+    try {
+      const initial: Scope | null = res.locals.stockPrepHandoffScope
+      const data = await poolManager.get().transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        const s = await scope(req, query, 'fill')
+        if (
+          !s || !initial || s.tenant !== initial.tenant || s.project !== initial.project ||
+          s.projectId !== initial.projectId || s.objectId !== initial.objectId || s.actor !== initial.actor
+        ) return { available: false }
+        return readFillProgress(req, query, deps, s, [...new Set(input.data.recordIds)])
+      })
+      return res.json({ ok: true, data })
+    } catch (err) { return failure(res, err) }
+  })
   router.post('/sheets/:sheetId/stock-prep-effective-demand-dates', authorize, async (req, res) => {
     const input = z.object({ recordIds: z.array(z.string().trim().min(1).max(255)).min(1).max(200) }).strict().safeParse(req.body)
     if (!input.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: '请提供当前页的物料明细' } })
