@@ -1895,6 +1895,7 @@ exec npx vitest run \
   automation-save-block-reasons \
   automation-target-sheet-options \
   AutomationExecutionsView \
+  batchFillProgress.spec.ts \
   builtinCatalogPresentation \
   cancelRoundEntryApproverList \
   cancelRoundEntryAttendancePanel \
@@ -1911,6 +1912,7 @@ exec npx vitest run \
   data-sources-api-preview \
   data-sources-ui \
   dataSourcesLoadFailedReseal \
+  deferredSummary.spec.ts \
   dingtalk-auth-callback \
   dingtalk-internal-view-link-warnings \
   dingtalk-public-form-link-warnings \
@@ -1921,6 +1923,7 @@ exec npx vitest run \
   directoryManagementView \
   directoryMemberComparison \
   employeeCardOAuthFlow \
+  executionHistory.spec.ts \
   featureFlagsApprovalMobile \
   ForcePasswordChangeView.spec.ts \
   formViewValidation \
@@ -1935,6 +1938,9 @@ exec npx vitest run \
   localePreference.spec.ts \
   LoginView.spec.ts \
   managementRouteGuardFailClosed.spec.ts \
+  materialChangeRules.spec.ts \
+  materialDisposition.spec.ts \
+  materialRulesHistoryContract.spec.ts \
   meta-ai-bulk-labels \
   meta-api-error-labels \
   meta-api-token-labels \
@@ -2192,12 +2198,16 @@ exec npx vitest run \
   permissionExceptionSources.spec.ts \
   permissionManagementView \
   personal-view-client \
+  planHoldLinks.spec.ts \
   platform-shell-nav.spec.ts \
+  proposalDisposition.spec.ts \
   public-multitable-form \
+  quantityTrial.spec.ts \
   quickApproval \
   realtime-clients-reconnect.spec.ts \
   realtime-reconnect.spec.ts \
   recordReportPresentation.spec.ts \
+  refreshQueueDeferredFilter.spec.ts \
   requesterPreviewFields \
   roleDelegationView \
   roleManagementSave \
@@ -2217,6 +2227,7 @@ exec npx vitest run \
   shell-topbar-groups.spec.ts \
   shellOrgChipState.spec.ts \
   shellRecentOpens.spec.ts \
+  snapshotDiffGroups.spec.ts \
   statusTag \
   stock-prep-flow-context.spec.ts \
   StockPreparationCodeHelp \
@@ -2224,9 +2235,14 @@ exec npx vitest run \
   StockPreparationDashboardView \
   StockPreparationDataSourceRegistry \
   StockPreparationDiffSummaryExport \
+  StockPreparationDispositionPanel.spec.ts \
   StockPreparationExceptionQueueView \
+  StockPreparationExecutionConfirmation.spec.ts \
+  StockPreparationExecutionCounts.spec.ts \
   StockPreparationGettingStarted \
   StockPreparationHandoff \
+  StockPreparationHomePending.spec.ts \
+  StockPreparationHomePullNavigation.spec.ts \
   StockPreparationHomeQueryLabels \
   StockPreparationInstallRun \
   StockPreparationInstallView \
@@ -2242,7 +2258,9 @@ exec npx vitest run \
   StockPreparationOpsPanel \
   StockPreparationPosturePlainLanguage \
   StockPreparationPrepLineView \
+  StockPreparationPrivatePlanFlow.spec.ts \
   StockPreparationProjectArchive \
+  StockPreparationProjectBatches.spec.ts \
   StockPreparationProjectBoard \
   StockPreparationProjectDelete \
   StockPreparationProjectOverview \
@@ -2253,11 +2271,14 @@ exec npx vitest run \
   StockPreparationProjectWorkspaceView \
   StockPreparationPullBatchLines \
   StockPreparationPullBatchSettingsPanel \
+  StockPreparationQuantityTrial.spec.ts \
   StockPreparationRail \
+  StockPreparationReductionHistory.spec.ts \
   StockPreparationRefreshChangePlan \
   StockPreparationRefreshQueue \
   StockPreparationRefreshRecovery \
   StockPreparationRefreshState \
+  StockPreparationReviewOriginContract.spec.ts \
   StockPreparationRouteFailedPlain \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
@@ -2272,7 +2293,19 @@ exec npx vitest run \
   StockPreparationYidaPreview \
   StockPreparationYidaPushHistory \
   StockPreparationYidaTargets \
+  stockPrepDecisionSession.spec.ts \
+  StockPrepExecutionCheck.spec.ts \
+  stockPrepFollowup.spec.ts \
+  stockPrepHandoffLink.spec.ts \
+  stockPrepHandoffProgress.spec.ts \
+  StockPrepHandoffSession.spec.ts \
+  StockPrepLightFill.spec.ts \
   stockPrepPermissionMatrix \
+  stockPrepPrivateReads.spec.ts \
+  StockPrepRowHandoffIsolation.spec.ts \
+  StockPrepRowHandoffNotification.spec.ts \
+  StockPrepRowHandoffProgressView.spec.ts \
+  stockPrepSnapshotSession.spec.ts \
   tasks-api-m3.spec.ts \
   tasks-api-m4.spec.ts \
   tasks-api.spec.ts \

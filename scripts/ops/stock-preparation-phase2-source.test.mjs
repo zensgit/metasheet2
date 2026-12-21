@@ -45,13 +45,18 @@ test('offline phase-2 source package', async t => {
   const git = (...args) => run(repo, 'git', ['-c', 'core.autocrlf=false', ...args])
   const commit = () => {
     git('add', '--', 'apps', 'packages', 'scripts')
-    git('update-index', '--chmod=+x', runtime)
+    git('update-index', '--chmod=+x', runtime, webRunner)
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
     return git('rev-parse', 'HEAD')
   }
   git('init', '--quiet', '--template=', '--object-format=sha1')
   const src = 'apps/web/src/example.ts'
   const runtime = 'scripts/ops/multitable-onprem-package-build.sh'
+  const webRunner = 'apps/web/scripts/run-required-web-tests.sh'
+  const webTokens = 'apps/web/scripts/run-required-web-tests.tokens'
+  put(repo, webRunner, '#!/usr/bin/env bash\necho base\n')
+  fs.chmodSync(path.join(repo, webRunner), 0o755)
+  put(repo, webTokens, 'base\n')
   const existing = 'packages/core-backend/src/db/migrations/zzzz20261201120000_stock_prep_prior.ts'
   const migration = 'packages/core-backend/src/db/migrations/zzzz20261221080000_stock_prep_example.ts'
   put(repo, src, 'export const label = "原始"\n')
@@ -75,6 +80,8 @@ test('offline phase-2 source package', async t => {
     .replace(/const baseCommit = '[a-f0-9]{40}'/, "const baseCommit = '" + base + "'")
     .replace(/const firstChange = '[a-f0-9]{40}'/, "const firstChange = '" + first + "'")
   put(repo, tool, source)
+  put(repo, webRunner, '#!/usr/bin/env bash\necho prep\n')
+  put(repo, webTokens, 'prep\n')
   put(repo, runtime, '#!/usr/bin/env bash\necho PREP2\n')
   put(repo, 'scripts/ops/stock-preparation-phase2-runtime.test.mjs', 'export const fixture = true\n')
   put(repo, src, 'export const label = "扣减"\n')
@@ -97,9 +104,10 @@ test('offline phase-2 source package', async t => {
     const index = git('write-tree')
     receipt = JSON.parse(build(base, target, 'delivery'))
     assert.equal(git('write-tree'), index)
-    assert.equal(receipt.files, 7)
+    assert.equal(receipt.files, 9)
     const names = JSON.parse(load('manifest.json')).files.map(f => f.file)
     assert.ok(names.includes(flags) && names.includes(flagTest))
+    assert.ok(names.includes(webRunner) && names.includes(webTokens))
     assert.equal(receipt.migrations, 1)
     assert.equal(receipt.targetTree, git('rev-parse', target + '^{tree}'))
     assert.equal(hash(fs.readFileSync(path.join(pack, receipt.archive))), receipt.archiveSha256)

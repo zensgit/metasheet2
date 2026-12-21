@@ -10,6 +10,10 @@ const baseCommit = 'f9c5b850811657a7d37462b77555a8a1fe5944fa'
 const firstChange = '62d4dd506cb0b33a0e2d3e89c45de59addb774ac'
 const scriptPath = 'scripts/ops/stock-preparation-phase2-source.mjs'
 const runtimeBuilder = 'scripts/ops/multitable-onprem-package-build.sh'
+const webTestRunner = 'apps/web/scripts/run-required-web-tests.sh'
+const webTestTokens = 'apps/web/scripts/run-required-web-tests.tokens'
+// Git Bash's GNU tar treats drive letters as remote host names.
+const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar'
 const script = fileURLToPath(import.meta.url)
 const root = process.cwd()
 const artifacts = path.join(root, 'artifacts', 'prep-phase2-48h')
@@ -65,6 +69,11 @@ function assertRefs(base, target) {
 }
 
 function validatePath(file, status, before, after) {
+  if (file === webTestRunner || file === webTestTokens) {
+    const mode = file === webTestRunner ? '100755' : '100644'
+    check(before === mode && after === mode && status === 'M', 'Expected an existing web test registration file')
+    return
+  }
   if (file === runtimeBuilder) {
     check(before === '100755' && after === '100755' && status === 'M', 'Expected the existing executable runtime builder')
     return
@@ -258,10 +267,10 @@ function build({ manifest, patch }, name) {
   const archive = 'prep-phase2-source-' + manifest.target.slice(0, 12) + '.tar.gz'
   const archiveFile = path.join(out, archive)
   const pending = archiveFile + '.partial'
-  run('tar', ['-czf', pending, ...members, hashes], dir)
+  run(tar, ['-czf', pending, ...members, hashes], dir)
   const unpacked = fs.mkdtempSync(path.join(out, '.roundtrip-'))
   try {
-    run('tar', ['-xzf', pending], unpacked)
+    run(tar, ['-xzf', pending], unpacked)
     preflight(unpacked, manifest.base, manifest.target, sumsSha256)
   } finally {
     fs.rmSync(unpacked, { recursive: true, force: true, maxRetries: 3 })

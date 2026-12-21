@@ -9,8 +9,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { execSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -545,19 +545,21 @@ const NON_GH_EXACT = new Set([
 
 // Default: every *.ts under packages/core-backend/src. `{ file }` greps ONE repo-relative file instead (a
 // plugin reads its env flags in its own source, outside that tree).
+// Pass regexes as arguments. cmd.exe treats shell single quotes as literal data.
+const gitGrep = path.join(process.env.ProgramFiles ?? '', 'Git', 'usr', 'bin', 'grep.exe')
+const grep = process.platform === 'win32' && path.isAbsolute(gitGrep) && existsSync(gitGrep) ? gitGrep : 'grep'
+
 function grepFlagTokens(pattern, { file } = {}) {
   const target = path.join(REPO_ROOT, file ?? 'packages/core-backend/src')
-  const command = file
-    ? `grep -hoE '${pattern}' ${target}`
-    : `grep -rhoE '${pattern}' ${target} --include='*.ts'`
+  const args = file ? ['-hoE', pattern, target] : ['-rhoE', pattern, '--include=*.ts', target]
   let out = ''
   try {
-    out = execSync(command, {
+    out = execFileSync(grep, args, {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     })
   } catch (err) {
-    throw new Error(`could not grep ${pattern} under ${target}: ${err.message}`)
+    throw new Error(`could not grep ${pattern} under ${target}: ${err.message}`, { cause: err })
   }
   return [...new Set(out.split('\n').map((s) => s.trim()).filter(Boolean))]
 }
@@ -791,7 +793,7 @@ function grepPluginFlagTokens(pattern) {
   const libDir = path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib')
   let out = ''
   try {
-    out = execSync(`grep -rhoE '${pattern}' ${libDir} --include='*.cjs'`, {
+    out = execFileSync(grep, ['-rhoE', pattern, '--include=*.cjs', libDir], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     })
@@ -1578,7 +1580,7 @@ test('stock-prep sheet-repair switch (batch-refresh step 6d-2a, R-91): boolean, 
   // The host never reads it (grep exits 1 on "no match": that IS the expected answer; any other failure rethrows).
   let hostHits = ''
   try {
-    hostHits = execSync(`grep -rlE 'MULTITABLE_STOCK_PREP_SHEET_REPAIR' ${path.join(REPO_ROOT, 'packages/core-backend/src')} --include='*.ts'`, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    hostHits = execFileSync(grep, ['-rlE', 'MULTITABLE_STOCK_PREP_SHEET_REPAIR', '--include=*.ts', path.join(REPO_ROOT, 'packages/core-backend/src')], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   } catch (error) {
     if (error.status !== 1) throw error
   }
@@ -1778,7 +1780,8 @@ test('AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED: exact true, danger low, 
 function hasReadSite(pattern, options) {
   try {
     return grepFlagTokens(pattern, options).length > 0
-  } catch {
+  } catch (error) {
+    if (error.cause?.status !== 1) throw error
     return false
   }
 }
