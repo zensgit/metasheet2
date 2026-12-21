@@ -844,14 +844,14 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('C21 an import past the prefetch limits pins a frozen day written in a form the calendar step leaves as is', async () => {
+  caseIt('C21 an import past the prefetch limits pins and imports a frozen day written with a zone suffix', async () => {
     const employee = await employeeUser()
     const day = caseDay()
     await freezeDay(employee, day)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
     // A row more than 366 days away exceeds the default prefetch span, so each row reads its own frozen
-    // day. The calendar step leaves 'day 00:00:00+08' as is: the frozen lookup must use the flush guard's
-    // date key. The import's zone (Asia/Shanghai) is not the frozen zone (UTC).
+    // day. The calendar step reads 'day 00:00:00+08' as its canonical date, the flush guard's date key, so
+    // the row finds its frozen day. The import's zone (Asia/Shanghai) is not the frozen zone (UTC).
     const far = shift(day, -400)
     const committed = await importRowDates(employee.userId, [[far, far], [day + ' 00:00:00+08', day], [shift(day, 1), shift(day, 1)]])
     expect(committed.status, committed.raw).toBe(200)
@@ -859,6 +859,9 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     expect(records.map(row => [row.work_date, row.timezone]))
       .toEqual([[far, 'Asia/Shanghai'], [day, 'UTC'], [shift(day, 1), 'Asia/Shanghai']])
     expect(companions.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC']])
+    // The row was imported (08:50Z), not refused: a refused row leaves the frozen day's punches (09:00Z).
+    expect((await live.pool.query(`SELECT first_in_at FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,
+      [live.orgId, employee.userId, day])).rows.map(row => new Date(row.first_in_at).toISOString())).toEqual([at(day, '08:50')])
   })
 
   // Import rows for one user through the preview and through prepare + commit.
@@ -971,19 +974,22 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, day, 'Asia/Tokyo', 'Asia/Shanghai')
   })
 
-  caseIt('C23 inside the prefetch limits an import pins a frozen day written in a form the calendar step leaves as is', async () => {
+  caseIt('C23 inside the prefetch limits an import pins and imports a frozen day written with a zone suffix', async () => {
     const employee = await employeeUser()
     const day = caseDay()
     await freezeDay(employee, day)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    // One user and two days: the frozen days come from one key lookup over the import's range. The row's
-    // key must be the flush guard's date key, not the raw string, or the day is not pinned and the guard
-    // refuses the import.
+    // One user and two days: the frozen days come from one key lookup over the import's range. The calendar
+    // step reads 'day 00:00:00+08' as its canonical date, the flush guard's date key, so the day is pinned
+    // to its frozen zone.
     const committed = await importRowDates(employee.userId, [[day + ' 00:00:00+08', day], [shift(day, 1), shift(day, 1)]])
     expect(committed.status, committed.raw).toBe(200)
     const { records, companions } = await rows(employee.userId)
     expect(records.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [shift(day, 1), 'Asia/Shanghai']])
     expect(companions.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC']])
+    // The row was imported (08:50Z), not refused: a refused row leaves the frozen day's punches (09:00Z).
+    expect((await live.pool.query(`SELECT first_in_at FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,
+      [live.orgId, employee.userId, day])).rows.map(row => new Date(row.first_in_at).toISOString())).toEqual([at(day, '08:50')])
   })
 
   // A frozen day's whole record and companion rows, as text.
