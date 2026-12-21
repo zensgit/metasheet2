@@ -100,6 +100,15 @@ suite('permission exceptions through the fenced command',()=>{
     expect((await db.query('SELECT permissions FROM users WHERE id=$1',[target])).rows[0].permissions).toEqual([code,'other'])
   })
   ;(process.env.PERMISSION_COMMAND_TEST_FAULT==='audit' ? it : it.skip)('rolls back a direct write and receipt after post-fence audit failure',async()=>{
+    // Earlier suites churn users in this isolated fixture. Run maintenance
+    // before preview to reduce races with the audit fault. The command still
+    // takes its own NOWAIT lock once, on a separate connection.
+    await db.query("SET statement_timeout = '3s'")
+    try {
+      await db.query('VACUUM (ANALYZE, TRUNCATE FALSE) public.users')
+    } finally {
+      await db.query('RESET statement_timeout')
+    }
     const p=await preview();expect(p.status).toBe(200);const id=randomUUID()
     const seen:Array<{client:unknown,sql:string}>=[], prototype=Client.prototype as unknown as {query:(...args:unknown[])=>unknown},original=prototype.query
     prototype.query=function(this:unknown,...args:unknown[]) {const sql=typeof args[0]==='string'?args[0]:(args[0] as {text?:unknown}|undefined)?.text;if(typeof sql==='string')seen.push({client:this,sql});return original.apply(this,args)}
