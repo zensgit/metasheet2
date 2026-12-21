@@ -6,8 +6,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const baseCommit = '89fa743e473eea313a4ae212c12eaa580e21a1a5'
-const firstChange = '87825546ece3f3c31e65c67a06b7c09aaa4a679d'
+const baseCommit = 'f9c5b850811657a7d37462b77555a8a1fe5944fa'
+const firstChange = '62d4dd506cb0b33a0e2d3e89c45de59addb774ac'
 const scriptPath = 'scripts/ops/stock-preparation-phase2-source.mjs'
 const runtimeBuilder = 'scripts/ops/multitable-onprem-package-build.sh'
 const script = fileURLToPath(import.meta.url)
