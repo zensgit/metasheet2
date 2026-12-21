@@ -69,3 +69,9 @@ and its exit nonzero. Historical receipts cannot be combined into a new PASS.
 
 Local mocked tests prove orchestration and fail-closed judgement only. Full
 native and staging gates remain independent of this local contract approval.
+
+## Terminal evidence for both targets (2026-12-21 UTC)
+
+Keep the takeover evidence until the job has finished. In A the final worker fence must be at least the value observed at takeover, since the launcher can claim the job again. In B the finalizer must report the selected job as done with 5001 of 5001 records and the exact worker fence held by B. Its aggregate operation ID and worker fence must match the final database read. Both scenarios retain the original block fence. Compare decimal fence values without converting them to floating point.
+
+After the drain reaches 5001 completed entries, match those entries to the revisions of the two committed operations on the target sheet. Each expected record must have exactly one scalar restore update and a completed effect for the same revision, record and field. The operations must account for 5000 and 1 records respectively. Unmatched entries on either side fail the check. The separate synchronous attachment operation and seeded control cannot contribute to the totals.

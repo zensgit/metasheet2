@@ -154,3 +154,13 @@ Eight synthetic IPC cases reproduced the gap on the prior source, including a re
 
 The original controlled-staging objective is preserved. Approval of this local
 repair does not grant any of the remaining external execution gates.
+
+## Takeover and derived effect evidence (2026-12-21 UTC)
+
+The tests use synthetic messages and an isolated relational fixture. Native execution and staging remain on HOLD.
+
+- On `1891942cc` and `e8eea5077`, 12 incorrect finalization responses each went undetected, including a return to worker A's fence. Separately, the previous row and completion checks accepted ten inconsistent sets of 5001 completed effects on each of PostgreSQL 14, 15, 16 and 17.
+- With `faf6b39b0` applied to both versions, Node 20.20.2 and 24.14.1 each passed all 20 local suites. The parent passed 329/329 and the full stack passed 340/340 per Node version. The command was `pnpm --filter @metasheet/core-backend exec vitest run --retry=0 --maxWorkers=3 --minWorkers=1 tests/unit/multitable-recovery-local-`. An initial run refused 23 cases because the workspace filesystem had multiple mounts. The rerun used a private, singly mounted ext4 temporary filesystem with the original checks and the ordinary workspace user.
+- The acceptance TypeScript configuration included the new module and passed on both versions. The child module loaded with its configured Node arguments on both Node versions, with an empty environment and no IPC input. The parent passed `pnpm validate:all`.
+- For the SQL check, create 5001 synthetic current rows, two scalar operations with 5000 and 1 revisions, and one separate attachment revision. Give each scalar revision one completed effect. Keep the valid control, then change a single relationship per savepoint. Exercise duplicate and swapped record IDs, unrelated and attachment revision IDs, wrong operation, sheet, effect field, revision field and action, and an extra revision. Also check an unfinished effect, another job and a different revision source. On each PostgreSQL version the parent on Node 20 and the full stack on Node 24 accepted the control and refused all 13 variants. Transactions were rolled back. These were isolated tables with the columns used by the queries, without running the restore worker.
+- Independent review checked the production finalizer, worker reclaim path, revision writer and effect enqueue against the new checks. Exact-source remote CI, a real shared archive, lease timing, rollback and cleanup evidence still require separate verification.
