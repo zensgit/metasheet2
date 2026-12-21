@@ -23,6 +23,7 @@ vi.mock('../../src/multitable/recovery-archive-async-restore', () => ({
 }))
 
 import { RecoveryArchiveRestoreJobError } from '../../src/multitable/recovery-archive-restore-jobs'
+import { ROLLBACK_MIN_TABLE_COUNT } from '../../scripts/verify-recovery-local-rollback-contract'
 import {
   qualifyManualTargetPair, type ManualTargetResult,
 } from '../../scripts/verify-recovery-local-scenarios'
@@ -41,6 +42,13 @@ describe('same-archive two-scenario qualification', () => {
     expect(qualifyManualTargetPair(crash, stale, 'generation', digest))
       .toEqual({ result: 'PASS', staleWorkerClaimQualified: true })
   })
+  it('accepts both targets exactly at the current rollback contract minimum', () => {
+    expect(qualifyManualTargetPair(
+      { ...crash, rollbackTableCount: ROLLBACK_MIN_TABLE_COUNT },
+      { ...stale, rollbackTableCount: ROLLBACK_MIN_TABLE_COUNT },
+      'generation', digest,
+    )).toEqual({ result: 'PASS', staleWorkerClaimQualified: true })
+  })
   it.each([
     ['missing crash', undefined, stale], ['missing stale', crash, undefined],
     ['two crashes', crash, crash], ['two stale workers', stale, stale],
@@ -53,7 +61,9 @@ describe('same-archive two-scenario qualification', () => {
     ['tuple only', crash, { ...stale, staleWorkerClaimQualified: false }],
     ['claim attributed to dead worker', { ...crash, staleWorkerClaimQualified: true }, stale],
     ['incomplete rollback', crash, { ...stale, rollbackTableCount: 5 }],
-    ['fractional rollback', crash, { ...stale, rollbackTableCount: 6.5 }],
+    ['short crash rollback', { ...crash, rollbackTableCount: ROLLBACK_MIN_TABLE_COUNT - 1 }, stale],
+    ['short stale rollback', crash, { ...stale, rollbackTableCount: ROLLBACK_MIN_TABLE_COUNT - 1 }],
+    ['fractional rollback', crash, { ...stale, rollbackTableCount: ROLLBACK_MIN_TABLE_COUNT + 0.5 }],
     ['invalid scenario', crash, { ...stale, scenario: 'unknown' }],
   ])('keeps %s on HOLD', (_name, a, b) => {
     expect(qualifyManualTargetPair(a as ManualTargetResult | undefined,

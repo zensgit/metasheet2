@@ -33,6 +33,7 @@ import type {
 } from '../tests/utils/recovery-archive-process-worker'
 const require = createRequire(import.meta.url)
 const { qualifyManualTargetPair } = require('./verify-recovery-local-scenarios.ts') as typeof import('./verify-recovery-local-scenarios')
+const { ROLLBACK_MIN_TABLE_COUNT } = require('./verify-recovery-local-rollback-contract.ts') as typeof import('./verify-recovery-local-rollback-contract')
 const { finishSeededRecoveryLocalControl } = require('./verify-recovery-local-seeded-control.ts') as typeof import('./verify-recovery-local-seeded-control')
 const { createAndCaptureManualFixture } = require('./verify-recovery-local-manual-http.ts') as typeof import('./verify-recovery-local-manual-http')
 const {
@@ -962,7 +963,7 @@ async function runManualTargetChild(input: ManualTargetInput, targetDatabaseUrl:
       child.once('exit', () => finish(() => reject(new Error('RECOVERY_LOCAL_BACKUP_MANUAL_TARGET_EXITED_WITHOUT_RESULT'))))
       child.on('message', (message: Partial<ManualTargetResult> & { kind?: string; code?: string; frames?: string[]; cleanupPid?: number }) => {
         if (message.kind === 'manual-target-done') {
-          finish(() => Number.isSafeInteger(message.rollbackTableCount) && (message.rollbackTableCount ?? 0) >= 6
+          finish(() => Number.isSafeInteger(message.rollbackTableCount) && (message.rollbackTableCount ?? 0) >= ROLLBACK_MIN_TABLE_COUNT
             && message.scenario === input.scenario && message.generationId === input.generationId
             && message.backupDigest === input.backupDigest && typeof message.databaseOid === 'string'
             && /^[1-9][0-9]*$/.test(message.databaseOid)
