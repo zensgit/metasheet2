@@ -102,7 +102,7 @@ describe('MO-S2b reference manifests (static)', () => {
   })
 
   it('E11: a bound writer whose type no longer exists is reported (negative case)', () => {
-    const [key, row] = Object.entries(PERSISTED_REFERENCES).find(([, r]) => r.writer?.kind === 'type')!
+    const [key, row] = Object.entries(PERSISTED_REFERENCES).find(([, r]) => !Array.isArray(r.writer) && r.writer?.kind === 'type')!
     const broken = { [key]: { ...row, writer: { ...row.writer!, symbol: 'NoSuchPayloadTypeAnywhere' } } }
     expect(checkPayloadWriters(repo, broken)).toEqual([{ key, expected: row.writerDigest, actual: null }])
     const missingFile = { [key]: { ...row, writer: { ...row.writer!, file: 'packages/core-backend/src/no-such-file.ts' } } }
@@ -214,15 +214,26 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     try {
       const rows = { [key]: row }
       expect(checkPayloadWriters(scratch, rows), 'the scratch copy reproduces the pinned digest').toEqual([])
-      const run = () => spawnSync(path.join(backend, 'node_modules/.bin/tsx'), ['-e',
-        "import('./src/multitable/field-codecs.ts').then(m => { process.stdout.write(JSON.stringify(m.sanitizeFieldProperty('string', {}))); process.exit(0) })"],
-      { cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000 })
-      expect(JSON.parse(run().stdout)).not.toHaveProperty('reviewerUserId')
+      const tsx = createRequire(__filename).resolve('tsx/cli')
+      // Dynamic import of this CommonJS module exposes different named exports on Node 20 and 24.
+      const script = `
+        const { sanitizeFieldProperty } = require('./src/multitable/field-codecs.ts')
+        process.stdout.write(JSON.stringify(sanitizeFieldProperty('string', {})), () => process.exit(0))
+      `
+      const run = (): unknown => {
+        const probe = spawnSync(process.execPath, [tsx, '-e', script], {
+          cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000,
+        })
+        if (probe.error) throw probe.error
+        expect(probe.status, probe.signal ?? probe.stderr).toBe(0)
+        return JSON.parse(probe.stdout)
+      }
+      expect(run()).not.toHaveProperty('reviewerUserId')
       // The last helper of the composition chain (stock-preparation-manual-rows.ts) now emits a person id.
       patch(scratch, 'packages/core-backend/src/multitable/stock-preparation-manual-rows.ts',
         'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {',
         'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {\n  sanitized = { ...sanitized, reviewerUserId: \'probe-reviewer\' }')
-      expect(JSON.parse(run().stdout)).toMatchObject({ reviewerUserId: 'probe-reviewer' })
+      expect(run()).toMatchObject({ reviewerUserId: 'probe-reviewer' })
       expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key, expected: row.writerDigest }])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
   }, 120_000)
