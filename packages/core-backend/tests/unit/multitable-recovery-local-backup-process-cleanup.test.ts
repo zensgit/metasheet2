@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { Script } from 'node:vm'
 import { join } from 'node:path/posix'
+import { ROLLBACK_MIN_TABLE_COUNT } from '../../scripts/verify-recovery-local-rollback-contract'
 import type { ManualTargetResult } from '../../scripts/verify-recovery-local-scenarios'
 import * as ts from 'typescript'
 import { describe, expect, it } from 'vitest'
@@ -21,7 +22,9 @@ class Worker extends EventEmitter {
       const failure = { kind: 'manual-target-error', code: 'RECOVERY_LOCAL_SYNTHETIC_FAILURE',
         cleanupPid: this.receiptMode === 'valid' ? undefined : this.pid }
       this.emit('message', this.reportError ? failure
-        : { kind: 'manual-target-done', rollbackTableCount: 6, databaseOid: this.receiptMode === 'bad-oid' ? '' : '11',
+        : { kind: 'manual-target-done',
+          rollbackTableCount: this.receiptMode === 'one-table-short' ? ROLLBACK_MIN_TABLE_COUNT - 1 : ROLLBACK_MIN_TABLE_COUNT,
+          databaseOid: this.receiptMode === 'bad-oid' ? '' : '11',
           scenario: this.receiptMode === 'wrong-scenario' ? 'unknown' : input.scenario,
           generationId: this.receiptMode === 'wrong-generation' ? 'other' : input.generationId,
           backupDigest: this.receiptMode === 'wrong-backup' ? 'b'.repeat(64) : input.backupDigest,
@@ -55,6 +58,7 @@ function fixture(exitCode: number, forkError?: Error, reportError = false, recei
   const child = new Worker(exitCode, reportError, receiptMode)
   const children = new Set<Worker>()
   const run = new Script(program.outputText).runInNewContext({
+    ROLLBACK_MIN_TABLE_COUNT,
     assert, join, fork: () => { if (forkError) throw forkError; return child }, children, setTimeout, clearTimeout,
     require: { resolve: () => 'tsx/cjs' }, process: { env: {} },
     args: { workRoot: '/synthetic-owned' }, manualTargetPath: '/synthetic-owned/worker',
@@ -188,6 +192,7 @@ function cleanupFixture(role: Role, failure: Failure = 'business') {
     async end() { events.push('admin') },
   }
   const run = new Script(program.outputText).runInNewContext({
+    ROLLBACK_MIN_TABLE_COUNT,
     assert: { ...assert, deepEqual: (actual: unknown, expected: unknown) => expect(actual).toEqual(expected) },
     join, randomUUID, children, clearTimeout, admin, names, prefix: 'synthetic',
     setTimeout: (fn: () => void, ms: number) => setTimeout(fn,
@@ -251,7 +256,7 @@ describe('local backup parent process cleanup', () => {
     expect(f.children.size).toBe(failure === 'sessions' || failure === 'identity' ? 0 : 1)
   })
 
-  it.each([0, 1])('scrubs its secret copy when the worker exits with %i', async exitCode => {
+  it.each([0, 1])('scrubs the secret for a minimum-table receipt when the worker exits with %i', async exitCode => {
     const f = fixture(exitCode)
     const recoverySecret = new Uint8Array(32).fill(1)
     const input = { scenario: 'process-crash', generationId: 'generation', backupDigest: 'a'.repeat(64), local: { archivePath: '/synthetic-owned/target/archive',
@@ -259,7 +264,7 @@ describe('local backup parent process cleanup', () => {
     const operation = f.run(input, new URL('postgresql://synthetic@127.0.0.1:9/synthetic'))
     if (exitCode === 0) await expect(operation).resolves.toEqual({ scenario: 'process-crash',
       generationId: 'generation', backupDigest: 'a'.repeat(64), databaseOid: '11',
-      rollbackTableCount: 6, staleWorkerClaimQualified: false })
+      rollbackTableCount: ROLLBACK_MIN_TABLE_COUNT, staleWorkerClaimQualified: false })
     else await expect(operation).rejects.toThrow('RECOVERY_LOCAL_BACKUP_WORKER_STOP_FAILED')
     expect(recoverySecret.every(byte => byte === 0)).toBe(true)
     expect(f.children.has(f.child)).toBe(exitCode !== 0)
@@ -287,7 +292,7 @@ describe('local backup parent process cleanup', () => {
     expect([...f.children]).toEqual([])
   })
 
-  it.each(['wrong-scenario', 'wrong-generation', 'wrong-backup', 'tuple-only', 'bad-oid'])(
+  it.each(['wrong-scenario', 'wrong-generation', 'wrong-backup', 'tuple-only', 'bad-oid', 'one-table-short'])(
     'refuses a stale-worker receipt with %s and still scrubs the secret', async mode => {
       const f = fixture(0, undefined, false, mode)
       const recoverySecret = new Uint8Array(32).fill(1)
