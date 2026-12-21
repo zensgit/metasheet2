@@ -16458,9 +16458,15 @@ async function loadWorkDateAttributionTailMinutes(db) {
 
 function createPluginAttendanceWorkDateResolver(db, options = {}) {
   const explicitActiveCurrentPort = options.activeCurrent ?? null
+  // effectiveTimezone reads every candidate in one zone. frameTimezoneForWorkDate (an import or
+  // result edit on a frozen day) reads each candidate day in the zone it returns for that day, and
+  // a day it gives no zone for in its own shift zone. Either one reads wall clocks strictly.
+  const frameTimezoneForWorkDate = typeof options.frameTimezoneForWorkDate === 'function'
+    ? options.frameTimezoneForWorkDate
+    : null
   const resolver = createAttendanceWorkDateResolver({
     toWorkDate,
-    buildZonedDate: options.effectiveTimezone === undefined ? buildZonedDate
+    buildZonedDate: options.effectiveTimezone === undefined && !frameTimezoneForWorkDate ? buildZonedDate
       : (...args) => attendanceTimezoneRuntime.uniqueWallInstant(...args),
     addDaysToDateKey,
     normalizeTimeString,
@@ -16471,8 +16477,19 @@ function createPluginAttendanceWorkDateResolver(db, options = {}) {
         lockScheduleFacts: options.lockScheduleFacts === true,
         strictSources: options.strictSources === true,
       })
-      return options.effectiveTimezone === undefined ? candidates
-        : candidates.map(candidate => ({ ...candidate, timezone: options.effectiveTimezone }))
+      if (options.effectiveTimezone !== undefined) {
+        return candidates.map(candidate => ({ ...candidate, timezone: options.effectiveTimezone }))
+      }
+      if (!frameTimezoneForWorkDate) return candidates
+      const frameZones = new Map()
+      for (const candidate of candidates) {
+        if (!frameZones.has(candidate.workDate)) {
+          frameZones.set(candidate.workDate, await frameTimezoneForWorkDate(candidate.workDate))
+        }
+      }
+      return candidates.map(candidate => (frameZones.get(candidate.workDate)
+        ? { ...candidate, timezone: frameZones.get(candidate.workDate) }
+        : candidate))
     },
     async loadOpenRecords(args) {
       return loadOpenRecordsForWorkDateResolver(db, args, explicitActiveCurrentPort)
@@ -16503,6 +16520,23 @@ const LIVE_CALENDAR_FALLBACK_WORK_DATE_REASONS = new Set([
   WORK_DATE_REASON.NO_PUBLISHED_CANDIDATE,
 ])
 
+// Attribution frames for a frozen day (null for a day without a frozen zone): the day itself is read
+// in its frozen zone, the day before in its own frame, its frozen zone when it has one and otherwise
+// its shift zone. An instant inside the previous day's shift in that day's own frame is attributed
+// to that day, so the row is refused (fail closed). knownFrozenKeys is an import's set of frozen
+// user:date keys covering the day before; without it the day before is read when it has a shift.
+function createFrozenDayAttributionFrames(db, { orgId, userId, workDate, frozenTimezone, knownFrozenKeys = null }) {
+  if (!frozenTimezone || !workDate) return null
+  const previousDate = addDaysToDateKey(workDate, -1)
+  return async (candidateWorkDate) => {
+    if (candidateWorkDate === workDate) return frozenTimezone
+    if (candidateWorkDate !== previousDate) return null
+    if (knownFrozenKeys && !knownFrozenKeys.has(`${userId}:${previousDate}`)) return null
+    const previous = await readAttendanceFrozenWriteContext(db, { orgId, userId, workDate: previousDate })
+    return previous?.timezone ?? null
+  }
+}
+
 async function resolveImportRowWorkDateAttribution(options) {
   const {
     db,
@@ -16513,13 +16547,13 @@ async function resolveImportRowWorkDateAttribution(options) {
     lastOutAt,
     timezone,
     explicitShiftId,
-    effectiveTimezone,
+    frameTimezoneForWorkDate,
   } = options
   if (!userId || !workDate || (!firstInAt && !lastOutAt)) {
     return { resolution: null, frozenAttribution: null }
   }
-  // A frozen day's shift windows are read in its frozen zone, as the correction path does.
-  const { adapters } = createPluginAttendanceWorkDateResolver(db, effectiveTimezone ? { effectiveTimezone } : {})
+  // On a frozen day each candidate day is read in its own frame (createFrozenDayAttributionFrames).
+  const { adapters } = createPluginAttendanceWorkDateResolver(db, frameTimezoneForWorkDate ? { frameTimezoneForWorkDate } : {})
   // W4C-3a: request the full winner so prepareOnly can freeze closed attribution/context.
   // Opt-in flag is byte-identical for callers that ignore the additive out-params.
   const resolution = await adapters.import.resolveImportWorkDate({
@@ -22539,7 +22573,17 @@ async function applyAttendanceResultEdit(trx, options) {
     ?? recordMetaForRecompute?.workDateAttributionV1
     ?? null
   const frozenForRecompute = parseFrozenWorkDateAttribution(rawFrozenForRecompute)
-  const { adapters: recomputeAdapters } = createPluginAttendanceWorkDateResolver(trx)
+  // A frozen day without stored attribution is re-resolved in the same frames as the importer.
+  const frameTimezoneForWorkDate = createFrozenDayAttributionFrames(trx, {
+    orgId,
+    userId: record.user_id,
+    workDate,
+    frozenTimezone: frozenWrite?.timezone,
+  })
+  const { adapters: recomputeAdapters } = createPluginAttendanceWorkDateResolver(
+    trx,
+    frameTimezoneForWorkDate ? { frameTimezoneForWorkDate } : {},
+  )
   const recomputeResolution = await recomputeAdapters.recompute.resolveRecomputeWorkDate({
     orgId,
     userId: record.user_id,
@@ -30309,8 +30353,14 @@ module.exports = {
 	        }
 	        // Days with a frozen timezone context (a companion) are computed in that frame.
 	        // Inside the prefetch limits one key lookup selects them; otherwise each row reads its own.
+	        // The lookup starts a day early: attribution reads the day before a frozen day in its own frame.
 	        const frozenWriteKeys = shouldPrefetchWorkContext
-	          ? await readAttendanceFrozenWriteKeys(trx, { orgId, userIds: scopeUserIdList, from: scopeFromDate, to: scopeToDate })
+	          ? await readAttendanceFrozenWriteKeys(trx, {
+	            orgId,
+	            userIds: scopeUserIdList,
+	            from: addDaysToDateKey(scopeFromDate, -1),
+	            to: scopeToDate,
+	          })
 	          : null
 
 				            // Bulk-prefetch existing attendance_records to avoid per-row SELECT ... FOR UPDATE.
@@ -30788,7 +30838,13 @@ module.exports = {
 	            lastOutAt,
 		            timezone: ruleForMetrics.timezone,
 	            explicitShiftId: valueFor('shiftId') || valueFor('shift_id') || null,
-	            effectiveTimezone: frozenWrite?.timezone,
+	            frameTimezoneForWorkDate: createFrozenDayAttributionFrames(trx, {
+	              orgId,
+	              userId: rowUserId,
+	              workDate,
+	              frozenTimezone: frozenWrite?.timezone,
+	              knownFrozenKeys: frozenWriteKeys,
+	            }),
 	          })
 	          const statusRaw = rawStatusValue
 	          const statusOverride = statusRaw != null ? resolveStatusOverride(statusRaw, statusMap) : null
