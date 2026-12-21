@@ -33,8 +33,8 @@ const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as 
 }
 
 // The plugin registers its async import handler on the queue service it is given. Jobs added
-// through the queue run in process, as without a queue (C2b); C24 also runs a queued job that
-// predates the W4C-3a plan (no contract version) through the same handler.
+// through the queue run in process, as without a queue (C2b); C24 and C29 also run a queued job
+// that predates the W4C-3a plan (no contract version) through the same handler.
 type ImportJobHandler = (job: { data: { jobId: string } }) => Promise<unknown>
 let importJobHandler: ImportJobHandler | null = null
 const importQueue = {
@@ -53,7 +53,9 @@ const FROZEN_CONFLICT = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
 // case's days. The result edit window (180 days by default) is measured against the real
 // clock. Zones without DST only (C28 reads a DST zone in the resolver alone, on fixed dates,
 // with no punch clock). With the first day 176 days ago and six-day gaps, at most 29 cases
-// fit (the health check punches on day+2, which must not reach today).
+// fit (the health check punches on day+2, which must not reach today). C28-C31 take no case
+// day: they punch nothing, C29-C31 import only for fresh users on days before the first case
+// day, and they save the default zone at a quiet instant before the next case's day.
 const today = new Date().toISOString().slice(0, 10)
 const shift = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
 const at = (date: string, time: string) => `${date}T${time}:00.000Z`
@@ -1220,8 +1222,281 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       plugin.__attendanceWorkDateResolverForTests.createPluginAttendanceWorkDateResolver(pool, options).adapters.import
     const framed = resolverWith({ frameTimezoneForWorkDate: async (date: string) => (date === '2026-11-01' ? 'America/New_York' : null) })
     await expect(framed.resolveImportWorkDate(input)).rejects.toMatchObject({ code: 'ATTENDANCE_TIMEZONE_WALL_AMBIGUOUS' })
-    // Without frames the shift is read in its own zone (UTC), where 01:30 is one instant.
-    expect((await resolverWith().resolveImportWorkDate(input)).kind).toEqual(expect.any(String))
+    // Without frames the shift is read in its own zone (UTC), where 01:30 is one instant: 01:30Z-10:00Z,
+    // which with the 120-minute tail ends before 14:00Z, so no shift matches. Read in America/New_York the
+    // day's shift would run to 15:00Z and contain 14:00Z.
+    expect(await resolverWith().resolveImportWorkDate(input)).toMatchObject({ kind: 'unresolved', reasonCode: 'NO_MATCHING_SHIFT' })
+  })
+
+  // C29-C31: import bodies through each lane, with no case day (see the header). The rows of a refused
+  // date are month-first, so they name no day; the valid rows use a day before the first case day.
+  const beforeCaseDays = shift(today, -200)
+  const quietInstant = () => at(shift(nextCaseDay, -2), '20:00')
+  const groupName = (label: string) => `refused date ${label} ${randomUUID()}`
+  async function previewBody(body: Record<string, unknown>) {
+    return call('/api/attendance/import/preview', admin.token, { orgId: live.orgId, mode: 'override', ...body })
+  }
+  async function commitBody(body: Record<string, unknown>) {
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    expect(prepared.status, prepared.raw).toBe(200)
+    return call('/api/attendance/import/commit', admin.token, {
+      orgId: live.orgId, mode: 'override', idempotencyKey: 'frozen-writers-' + randomUUID(),
+      commitToken: prepared.json.data.commitToken, ...body,
+    })
+  }
+  async function finishedImportJob(jobId: string) {
+    const deadline = Date.now() + 60_000
+    for (;;) {
+      const job = await call(`/api/attendance/import/jobs/${jobId}?orgId=${live.orgId}`, admin.token, undefined, 'GET')
+      expect(job.status, job.raw).toBe(200)
+      if (['completed', 'failed', 'canceled'].includes(job.json.data.status)) return job.json.data
+      if (Date.now() > deadline) throw new Error('import job did not finish: ' + job.json.data.status)
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+  }
+  // The preview-async route's answer; its member check runs before the job is stored.
+  async function startPreviewAsyncBody(body: Record<string, unknown>) {
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    expect(prepared.status, prepared.raw).toBe(200)
+    return call('/api/attendance/import/preview-async', admin.token, {
+      orgId: live.orgId, mode: 'override', idempotencyKey: 'frozen-writers-preview-' + randomUUID(),
+      commitToken: prepared.json.data.commitToken, ...body,
+    })
+  }
+  async function commitAsyncBody(body: Record<string, unknown>) {
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    expect(prepared.status, prepared.raw).toBe(200)
+    const started = await call('/api/attendance/import/commit-async', admin.token, {
+      orgId: live.orgId, mode: 'override', idempotencyKey: 'frozen-writers-async-' + randomUUID(),
+      commitToken: prepared.json.data.commitToken, ...body,
+    })
+    expect(started.status, started.raw).toBe(200)
+    return finishedImportJob(started.json.data.job.id)
+  }
+  // A queued job with no W4C-3a contract version run through the plugin's handler, as in C24.
+  async function nullVersionJob(body: Record<string, unknown>) {
+    const importRole = 'frozen_writer_importer_' + randomUUID()
+    await live.pool.query("INSERT INTO roles (id,name) VALUES ($1,'frozen writer importer')", [importRole])
+    await live.pool.query("INSERT INTO role_permissions (role_id,permission_code) VALUES ($1,'attendance:import')", [importRole])
+    await live.pool.query('INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)', [admin.userId, importRole])
+    await live.pool.query(`INSERT INTO user_namespace_admissions (user_id,namespace,enabled,source)
+      VALUES ($1,'attendance',true,'test_fixture') ON CONFLICT DO NOTHING`, [admin.userId])
+    expect(importJobHandler, 'the plugin registered its import job handler').toEqual(expect.any(Function))
+    const jobId = randomUUID()
+    const idempotencyKey = 'frozen-writers-null-version-' + randomUUID()
+    const rowCount = Array.isArray(body.rows) ? body.rows.length : 0
+    await live.pool.query(`INSERT INTO attendance_import_jobs
+      (id, org_id, batch_id, created_by, idempotency_key, status, progress, total, payload, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, 'queued', 0, $6, $7::jsonb, now() - interval '1 hour', now() - interval '1 hour')`,
+    [jobId, live.orgId, randomUUID(), admin.userId, idempotencyKey, rowCount, JSON.stringify({
+      orgId: live.orgId, mode: 'override', idempotencyKey, ...body,
+      returnItems: false, skippedSampleLimit: 50, __importEngine: 'standard',
+    })])
+    await importJobHandler!({ data: { jobId } })
+    return (await live.pool.query(`SELECT status, error, w4_contract_version, batch_id::text AS batch_id,
+        payload->'summary'->>'failedRows' AS failed_rows FROM attendance_import_jobs WHERE id=$1 AND org_id=$2`,
+    [jobId, live.orgId])).rows[0]
+  }
+  // Each named group with its members (user IDs), or nothing for a group that does not exist.
+  async function groupsNamed(names: string[]) {
+    return (await live.pool.query(`SELECT g.name,
+        (SELECT coalesce(json_agg(m.user_id ORDER BY m.user_id), '[]'::json) FROM attendance_group_members m
+          WHERE m.group_id=g.id AND m.org_id=g.org_id) AS members
+      FROM attendance_groups g WHERE g.org_id=$1 AND g.name=ANY($2::text[]) ORDER BY g.name`, [live.orgId, names])).rows
+  }
+  async function recordDays(userId: string) {
+    return (await rows(userId)).records.map(row => row.work_date)
+  }
+  const refusedRow = (userId: string, attendanceGroup: string) => ({ userId, workDate: '07/24/2026', fields: { attendanceGroup } })
+  const validRow = (userId: string, attendanceGroup?: string) => ({
+    userId, workDate: beforeCaseDays,
+    fields: { firstInAt: at(beforeCaseDays, '09:00'), lastOutAt: at(beforeCaseDays, '18:00'), ...(attendanceGroup ? { attendanceGroup } : {}) },
+  })
+  const previewRows = (response: { json: any }) => (response.json?.data?.items ?? [])
+    .map((item: { workDate: string, status: string, warnings: string[] }) => [item.workDate, item.status, item.warnings])
+  const skippedRows = (response: { json: any }) => (response.json?.data?.skipped ?? [])
+    .map((entry: { workDate: string | null, warnings: string[] }) => [entry.workDate, entry.warnings])
+
+  caseIt('C29 a row refused for its date names no group in any commit lane: no auto-create, no member, no warning', async () => {
+    await mustSaveDefault('UTC', quietInstant())
+    // (1) Sync commit, a valid row and a refused row that alone names a new group. Before, the commit
+    // answered 200 and created the group, with no member.
+    for (const groupSync of [{ autoCreate: true }, { autoCreate: true, autoAssignMembers: true }]) {
+      const employee = await employeeUser()
+      const group = groupName('sync')
+      const body = { userId: employee.userId, groupSync, rows: [validRow(employee.userId), refusedRow(employee.userId, group)] }
+      const previewed = await previewBody(body)
+      expect(previewed.status, previewed.raw).toBe(200)
+      expect(previewRows(previewed).map(([workDate, status, warnings]: [string, string, string[]]) => [workDate, status === 'invalid', warnings]))
+        .toEqual([[beforeCaseDays, false, []], ['07/24/2026', true, [WORK_DATE_FORMAT_WARNING]]])
+      const committed = await commitBody(body)
+      expect(committed.status, committed.raw).toBe(200)
+      expect(committed.json?.data?.imported).toBe(1)
+      expect(skippedRows(committed)).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
+      expect(await groupsNamed([group]), JSON.stringify(groupSync)).toEqual([])
+      expect(await recordDays(employee.userId)).toEqual([beforeCaseDays])
+    }
+    // (2) Sync commit, the refused row only. Before, the plan carried the group with no target and core
+    // refused it (500 W4C3A_PLAN_PACKAGE_INVALID).
+    const alone = await employeeUser()
+    const aloneGroup = groupName('alone')
+    const aloneCommit = await commitBody({ userId: alone.userId, groupSync: { autoCreate: true }, rows: [refusedRow(alone.userId, aloneGroup)] })
+    expect(aloneCommit.status, aloneCommit.raw).toBe(200)
+    expect(aloneCommit.json?.data?.imported).toBe(0)
+    expect(skippedRows(aloneCommit)).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
+    expect(await groupsNamed([aloneGroup])).toEqual([])
+    expect(await recordDays(alone.userId)).toEqual([])
+    // (3) The null-version job lane, the refused row only: the job completes with the row failed.
+    const queued = await employeeUser()
+    const queuedGroup = groupName('null version')
+    const job = await nullVersionJob({ userId: queued.userId, groupSync: { autoCreate: true }, rows: [refusedRow(queued.userId, queuedGroup)] })
+    expect({ status: job.status, error: job.error, version: job.w4_contract_version, failedRows: job.failed_rows })
+      .toEqual({ status: 'completed', error: null, version: null, failedRows: '1' })
+    expect(await importItems(job.batch_id)).toEqual([{ work_date: null, record_id: null, row_work_date: null, warnings: [WORK_DATE_FORMAT_WARNING] }])
+    expect(await groupsNamed([queuedGroup])).toEqual([])
+    // (4) The commit-async (V1 plan) lane and the legacy import route, each with a valid and a refused row.
+    const asyncEmployee = await employeeUser()
+    const asyncGroup = groupName('commit async')
+    const asyncJob = await commitAsyncBody({
+      userId: asyncEmployee.userId, groupSync: { autoCreate: true }, rows: [validRow(asyncEmployee.userId), refusedRow(asyncEmployee.userId, asyncGroup)],
+    })
+    expect(asyncJob.status, JSON.stringify(asyncJob)).toBe('completed')
+    expect(await groupsNamed([asyncGroup])).toEqual([])
+    expect(await recordDays(asyncEmployee.userId)).toEqual([beforeCaseDays])
+    const legacyEmployee = await employeeUser()
+    const legacyGroup = groupName('legacy route')
+    const legacy = await call('/api/attendance/import', admin.token, {
+      orgId: live.orgId, userId: legacyEmployee.userId, mode: 'override', groupSync: { autoCreate: true },
+      rows: [validRow(legacyEmployee.userId), refusedRow(legacyEmployee.userId, legacyGroup)],
+    })
+    expect(legacy.status, legacy.raw).toBe(200)
+    expect(await groupsNamed([legacyGroup])).toEqual([])
+    expect(await recordDays(legacyEmployee.userId)).toEqual([beforeCaseDays])
+    // (5) Without auto-create, a group that only a refused row names is not reported missing, in the
+    // preview as in the commit (before, both warned); a missing group that a valid row names still is.
+    const warned = await employeeUser()
+    const missingGroup = groupName('missing')
+    const validMissingGroup = groupName('missing valid row')
+    const warnBody = {
+      userId: warned.userId, groupSync: { autoAssignMembers: true },
+      rows: [validRow(warned.userId, validMissingGroup), refusedRow(warned.userId, missingGroup)],
+    }
+    const expectedGroupWarnings = [`Attendance group not found: ${validMissingGroup}`]
+    const warnPreview = await previewBody(warnBody)
+    expect(warnPreview.status, warnPreview.raw).toBe(200)
+    expect(warnPreview.json?.data?.groupWarnings, 'preview').toEqual(expectedGroupWarnings)
+    const warnCommit = await commitBody(warnBody)
+    expect(warnCommit.status, warnCommit.raw).toBe(200)
+    expect(warnCommit.json?.data?.groupWarnings, 'commit').toEqual(expectedGroupWarnings)
+    expect(await groupsNamed([missingGroup, validMissingGroup])).toEqual([])
+    // (6) Control: a valid row after a refused row naming the same new group still creates the group and
+    // makes its user a member.
+    const mixed = await employeeUser()
+    const mixedGroup = groupName('mixed')
+    const mixedCommit = await commitBody({
+      userId: mixed.userId, groupSync: { autoCreate: true, autoAssignMembers: true },
+      rows: [refusedRow(mixed.userId, mixedGroup), validRow(mixed.userId, mixedGroup)],
+    })
+    expect(mixedCommit.status, mixedCommit.raw).toBe(200)
+    expect(mixedCommit.json?.data?.imported).toBe(1)
+    expect(await groupsNamed([mixedGroup])).toEqual([{ name: mixedGroup, members: [mixed.userId] }])
+    expect(await recordDays(mixed.userId)).toEqual([beforeCaseDays])
+  })
+
+  caseIt('C30 the preview checks only the members the commit adds: a row refused for its date is no member check', async () => {
+    await mustSaveDefault('UTC', quietInstant())
+    const group = groupName('existing')
+    await live.pool.query(`INSERT INTO attendance_groups (org_id, name, code, timezone, rule_set_id, description, created_at, updated_at)
+      VALUES ($1, $2, NULL, 'UTC', NULL, NULL, now(), now())`, [live.orgId, group])
+    const [inactive, removed] = [await employeeUser(), await employeeUser()]
+    await live.pool.query('UPDATE users SET is_active=false WHERE id=$1', [inactive.userId])
+    await live.pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [removed.userId, live.orgId])
+    const memberBody = (userId: string, workDate: string) => ({
+      groupSync: { autoAssignMembers: true }, rows: [{ userId, workDate, fields: { attendanceGroup: group } }],
+    })
+    // An inactive user and a user removed from the org, each in a row the commit refuses for its date. The
+    // commit skips the row (200); before, every preview answered 404 USER_NOT_IN_ORG for it.
+    for (const [label, employee] of [['inactive user', inactive], ['removed from the org', removed]] as const) {
+      const body = memberBody(employee.userId, '07/24/2026')
+      const expectedRows = [['07/24/2026', 'invalid', [WORK_DATE_FORMAT_WARNING]]]
+      const previewed = await previewBody(body)
+      expect(previewed.status, `${label}: ${previewed.raw}`).toBe(200)
+      expect(previewRows(previewed), label).toEqual(expectedRows)
+      const started = await startPreviewAsyncBody(body)
+      expect(started.status, `${label}: ${started.raw}`).toBe(200)
+      const asyncPreview = started.status === 200 ? await finishedImportJob(started.json.data.job.id) : null
+      expect(asyncPreview?.status, `${label}: ${JSON.stringify(asyncPreview)}`).toBe('completed')
+      expect((asyncPreview?.preview?.items ?? []).map((item: { workDate: string, status: string, warnings: string[] }) => [item.workDate, item.status, item.warnings]), label)
+        .toEqual(expectedRows)
+      const committed = await commitBody(body)
+      expect(committed.status, `${label}: ${committed.raw}`).toBe(200)
+      expect(committed.json?.data?.imported, label).toBe(0)
+      expect(skippedRows(committed), label).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
+    }
+    // With a valid row of an active user naming the same group, the group is looked up in every lane; still
+    // only that row is a member check, and the commit adds only that member.
+    const sharedGroup = groupName('existing shared')
+    await live.pool.query(`INSERT INTO attendance_groups (org_id, name, code, timezone, rule_set_id, description, created_at, updated_at)
+      VALUES ($1, $2, NULL, 'UTC', NULL, NULL, now(), now())`, [live.orgId, sharedGroup])
+    const active = await employeeUser()
+    const sharedBody = {
+      groupSync: { autoAssignMembers: true },
+      rows: [{ userId: inactive.userId, workDate: '07/24/2026', fields: { attendanceGroup: sharedGroup } }, validRow(active.userId, sharedGroup)],
+    }
+    const sharedPreview = await previewBody(sharedBody)
+    expect(sharedPreview.status, `shared group: ${sharedPreview.raw}`).toBe(200)
+    expect(previewRows(sharedPreview).map(([workDate, status]: [string, string]) => [workDate, status === 'invalid']), 'shared group')
+      .toEqual([['07/24/2026', true], [beforeCaseDays, false]])
+    const sharedStarted = await startPreviewAsyncBody(sharedBody)
+    expect(sharedStarted.status, `shared group: ${sharedStarted.raw}`).toBe(200)
+    const sharedAsync = sharedStarted.status === 200 ? await finishedImportJob(sharedStarted.json.data.job.id) : null
+    expect(sharedAsync?.status, `shared group: ${JSON.stringify(sharedAsync)}`).toBe('completed')
+    const sharedCommit = await commitBody(sharedBody)
+    expect(sharedCommit.status, `shared group: ${sharedCommit.raw}`).toBe(200)
+    expect(sharedCommit.json?.data?.imported, 'shared group').toBe(1)
+    expect(await groupsNamed([sharedGroup])).toEqual([{ name: sharedGroup, members: [active.userId] }])
+    // Control: the inactive user's row with a canonical date is a member assignment, refused by every
+    // preview and by the commit.
+    const isoBody = memberBody(inactive.userId, beforeCaseDays)
+    const isoResponses = [['preview', await previewBody(isoBody)], ['preview-async', await startPreviewAsyncBody(isoBody)], ['commit', await commitBody(isoBody)]] as const
+    for (const [lane, response] of isoResponses) {
+      expect({ status: response.status, code: codeOf(response) }, `${lane}: ${response.raw}`).toEqual({ status: 404, code: 'USER_NOT_IN_ORG' })
+    }
+    expect(await groupsNamed([group])).toEqual([{ name: group, members: [] }])
+    expect([await recordDays(inactive.userId), await recordDays(removed.userId)]).toEqual([[], []])
+  })
+
+  caseIt('C31 only a 10- or 13-digit row date is an epoch value: 11 or 12 digits are refused as a row warning', async () => {
+    // A default zone other than UTC, so the 13-digit control shows the instant is read in the rule zone.
+    await mustSaveDefault('Asia/Tokyo', quietInstant())
+    // YYYYMMDDHHmm and an 11-digit run. Before, both were read as epoch milliseconds and the row was
+    // written on 1976-06-02 or 1970-08-23.
+    for (const workDate of ['202607240830', '20260724083']) {
+      const employee = await employeeUser()
+      const importRows = [{ userId: employee.userId, workDate, fields: { workMinutes: 60 } }]
+      const previewed = await previewBody({ userId: employee.userId, rows: importRows })
+      expect(previewed.status, previewed.raw).toBe(200)
+      expect(previewRows(previewed), workDate).toEqual([[workDate, 'invalid', [WORK_DATE_FORMAT_WARNING]]])
+      const committed = await commitBody({ userId: employee.userId, rows: importRows })
+      expect(committed.status, committed.raw).toBe(200)
+      expect(committed.json?.data?.imported, workDate).toBe(0)
+      expect(skippedRows(committed), workDate).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
+      expect(await recordDays(employee.userId), workDate).toEqual([])
+    }
+    // Control: 13 digits stay an instant. 20:00Z is 05:00 the next day in Asia/Tokyo, the row's day.
+    const employee = await employeeUser()
+    const instant = String(Date.parse(at(beforeCaseDays, '20:00')))
+    expect(instant).toMatch(/^\d{13}$/)
+    const importRows = [{ userId: employee.userId, workDate: instant, fields: { workMinutes: 60 } }]
+    const previewed = await previewBody({ userId: employee.userId, rows: importRows })
+    expect(previewed.status, previewed.raw).toBe(200)
+    expect((previewed.json?.data?.items ?? []).map((item: { workDate: string, status: string }) => [item.workDate, item.status === 'invalid']))
+      .toEqual([[shift(beforeCaseDays, 1), false]])
+    const committed = await commitBody({ userId: employee.userId, rows: importRows })
+    expect(committed.status, committed.raw).toBe(200)
+    expect(committed.json?.data?.imported).toBe(1)
+    expect((await rows(employee.userId)).records.map(row => [row.work_date, row.timezone])).toEqual([[shift(beforeCaseDays, 1), 'Asia/Tokyo']])
+    await mustSaveDefault('UTC', quietInstant())
   })
 
   // Last: enabling the policy is org-wide and is not undone.
