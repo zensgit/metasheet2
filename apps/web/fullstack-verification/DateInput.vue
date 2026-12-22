@@ -4,7 +4,8 @@ import MsDatePicker from '../src/shared/date/MsDatePicker.vue'
 import MsDateTimePicker from '../src/shared/date/MsDateTimePicker.vue'
 import MsDateRangePicker from '../src/shared/date/MsDateRangePicker.vue'
 
-const due = ref('')
+const record = ref(0)
+const due = ref(['', ''])
 const invalid = ref(false)
 const start = ref('')
 const end = ref('')
@@ -17,13 +18,14 @@ const time = ref('17:30:45')
     <h1>任务日期</h1>
     <div class="due">
       <label for="due">截止日期</label>
-      <MsDatePicker id="due" v-model="due" today="2028-02-28" quick @invalid="invalid = $event" />
+      <MsDatePicker id="due" v-model="due[record]" :context-key="record" today="2028-02-28" quick @invalid="invalid = $event" />
     </div>
-    <output data-testid="confirmed" :aria-invalid="invalid">{{ due }}</output>
+    <output data-testid="confirmed" :aria-invalid="invalid">{{ due[record] }}</output>
     <h2>开始时间</h2>
     <MsDateTimePicker v-model:date="date" v-model:time="time" :date-attrs="{ id: 'start-date' }" :time-attrs="{ id: 'start-time' }" />
     <h2>日期范围</h2>
     <MsDateRangePicker v-model:start="start" v-model:end="end" :start-attrs="{ id: 'from' }" :end-attrs="{ id: 'to' }" />
+    <button type="button" @click="record = 1 - record">切换记录</button>
   </section>
 </template>
 

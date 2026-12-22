@@ -5,8 +5,9 @@ import { civilIso } from './calendarDate'
 import MsDatePicker from './MsDatePicker.vue'
 
 const props = defineProps<{
-  start: string
-  end: string
+  start?: string | null
+  end?: string | null
+  contextKey?: string | number
   disabled?: boolean
   readonly?: boolean
   min?: string
@@ -28,8 +29,8 @@ const errorId = `${useId()}-range-error`
 const startInvalid = ref(false)
 const endInvalid = ref(false)
 const reversed = computed(() => {
-  const startIso = civilIso(props.start)
-  const endIso = civilIso(props.end)
+  const startIso = civilIso(props.start ?? '')
+  const endIso = civilIso(props.end ?? '')
   return Boolean(startIso && endIso && endIso < startIso)
 })
 const invalid = computed(() => startInvalid.value || endInvalid.value || reversed.value)
@@ -63,21 +64,26 @@ const endInputAttrs = computed(() => endpointAttrs(
 ))
 
 function onStart(value: string): void {
-  if (value !== props.start) emit('update:start', value)
+  if (value !== (props.start ?? '')) emit('update:start', value)
 }
 
 function onEnd(value: string): void {
-  if (value !== props.end) emit('update:end', value)
+  if (value !== (props.end ?? '')) emit('update:end', value)
 }
 
-watch(invalid, value => emit('invalid', value), { immediate: true })
+watch(
+  [invalid, () => props.contextKey],
+  ([value]) => emit('invalid', value),
+  { immediate: true, flush: 'post' },
+)
 </script>
 
 <template>
   <div class="ms-date-range-picker" role="group" :aria-label="isZh ? '日期范围' : 'Date range'">
     <MsDatePicker
       v-bind="startInputAttrs"
-      :model-value="start"
+      :context-key="contextKey"
+      :model-value="start ?? ''"
       :disabled="disabled"
       :readonly="readonly"
       :min="min"
@@ -90,7 +96,8 @@ watch(invalid, value => emit('invalid', value), { immediate: true })
     <span class="ms-date-range-picker__separator" aria-hidden="true">–</span>
     <MsDatePicker
       v-bind="endInputAttrs"
-      :model-value="end"
+      :context-key="contextKey"
+      :model-value="end ?? ''"
       :disabled="disabled"
       :readonly="readonly"
       :min="min"

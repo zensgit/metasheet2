@@ -48,6 +48,7 @@ import {
   resetCancelRoundLeaveRequestIdCache,
   resolveCancelRoundLeaveRequestId,
   withdrawCancelRound,
+  withdrawCancelRoundFromApproval,
 } from '../src/approvals/cancelRound'
 import { ApprovalApiError } from '../src/approvals/api'
 
@@ -323,11 +324,15 @@ function pendingRound(engineInstanceId: string, overrides: Record<string, unknow
   }
 }
 
-function routeFetch(opts: { round?: unknown; summary?: () => Response; action?: Response | (() => Response) }): void {
+function routeFetch(opts: { round?: unknown; summary?: () => Response; action?: Response | (() => Response); withdraw?: Response | (() => Response) }): void {
   apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
     if (String(url).endsWith('/cancel-round/actions') && init?.method === 'POST') {
       if (typeof opts.action === 'function') return opts.action()
       return opts.action ?? jsonResponse(200, { ok: true, data: { requestId: 'req-7', roundId: 'apr_1', outcome: 'applied', status: 'leave_cancelled' } })
+    }
+    if (String(url).endsWith('/cancel-round/withdraw') && init?.method === 'POST') {
+      if (typeof opts.withdraw === 'function') return opts.withdraw()
+      return opts.withdraw ?? jsonResponse(200, { ok: true, data: { requestId: 'req-7', roundId: 'apr_1', outcome: 'withdrawn', status: 'cancellation_withdrawn' } })
     }
     if (String(url).endsWith('/cancel-round') && !init?.method) {
       if (opts.summary) return opts.summary()
@@ -411,6 +416,101 @@ describe('approver path: the round on screen is the round decided (stale-page gu
     expect(actionCalls()).toHaveLength(1)
     routeFetch({ round: pendingRound('cr_shown'), action: () => jsonResponse(200, { ok: true, data: { requestId: 'req-7' } }) })
     await expect(decideCancelRoundFromApproval(approval, 'approve')).rejects.toMatchObject({ code: CANCEL_ROUND_CLIENT_ACTED_ROUND_UNCONFIRMED })
+  })
+})
+
+describe('requester path: the round on screen is the round withdrawn (stale-page guard)', () => {
+  const withdrawCalls = () => apiFetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/cancel-round/withdraw'))
+  const summaryCalls = () => apiFetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/cancel-round'))
+  const approval = { id: 'cr_shown', businessKey: 'apv_orig' }
+
+  beforeEach(() => {
+    apiGetMock.mockResolvedValue({ id: 'apv_orig', businessKey: 'attendance-request:req-7' })
+  })
+
+  it('reads the summary first, then withdraws with the confirmed round id', async () => {
+    routeFetch({
+      round: pendingRound('cr_shown', { roundId: 'apr_shown' }),
+      withdraw: jsonResponse(200, { ok: true, data: { requestId: 'req-7', roundId: 'apr_shown', outcome: 'withdrawn', status: 'cancellation_withdrawn' } }),
+    })
+    await expect(withdrawCancelRoundFromApproval(approval)).resolves.toBeUndefined()
+    expect(apiFetchMock.mock.calls.map((c) => [c[0], (c[1] as RequestInit | undefined)?.method ?? 'GET'])).toEqual([
+      ['/api/attendance/requests/req-7/cancel-round', 'GET'],
+      ['/api/attendance/requests/req-7/cancel-round/withdraw', 'POST'],
+    ])
+    expect(JSON.parse(String((withdrawCalls()[0][1] as RequestInit).body))).toEqual({ expectedRoundId: 'apr_shown' })
+  })
+
+  it('refuses another engine instance or a non-pending round before sending anything', async () => {
+    routeFetch({ round: pendingRound('cr_newer', { roundId: 'apr_newer' }) })
+    await expect(withdrawCancelRoundFromApproval(approval)).rejects.toMatchObject({ code: CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT })
+    routeFetch({ round: pendingRound('cr_shown', { outcome: 'withdrawn', status: 'cancellation_withdrawn' }) })
+    await expect(withdrawCancelRoundFromApproval(approval)).rejects.toMatchObject({ code: CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT })
+    expect(withdrawCalls()).toHaveLength(0)
+  })
+
+  it('a failed summary read fails closed with ROUND_UNVERIFIED and nothing sent', async () => {
+    routeFetch({ summary: () => jsonResponse(404, { ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } }) })
+    const failure = await withdrawCancelRoundFromApproval(approval, false).catch((e) => e)
+    expect(failure.code).toBe(CANCEL_ROUND_CLIENT_ROUND_UNVERIFIED)
+    expect(failure.message).toBe(CANCEL_ROUND_CLIENT_COPY[CANCEL_ROUND_CLIENT_ROUND_UNVERIFIED].en)
+    expect(withdrawCalls()).toHaveLength(0)
+  })
+
+  it('a 409 with an unchanged round shows the registered withdraw copy after the summary re-read', async () => {
+    routeFetch({
+      round: pendingRound('cr_shown'),
+      withdraw: () => jsonResponse(409, { ok: false, error: { code: 'INVALID_STATUS_TRANSITION', message: 'Approval is already in a terminal status' } }),
+    })
+    const failure = await withdrawCancelRoundFromApproval(approval).catch((e) => e)
+    expect(failure.code).toBe('INVALID_STATUS_TRANSITION')
+    expect(failure.status).toBe(409)
+    expect(failure.message).toBe(CANCEL_ROUND_ERROR_COPY.INVALID_STATUS_TRANSITION.zh)
+    expect(failure.message).toBe('已有审批人处理过,无法再撤回本次撤销申请')
+    expect(isCancelRoundClientRefusal(failure)).toBe(false)
+    expect(summaryCalls()).toHaveLength(2)
+    expect(withdrawCalls()).toHaveLength(1)
+  })
+
+  it('a 409 with a changed round after the summary re-read shows the not-current copy', async () => {
+    let currentRound = pendingRound('cr_shown')
+    routeFetch({
+      summary: () => jsonResponse(200, { ok: true, data: { requestId: 'req-7', documentInstanceId: 'apv_orig', entryEnabled: false, round: currentRound } }),
+      withdraw: () => {
+        currentRound = pendingRound('cr_newer', { roundId: 'apr_newer' })
+        return jsonResponse(409, { ok: false, error: { code: 'INVALID_STATUS_TRANSITION', message: 'Approval is already in a terminal status' } })
+      },
+    })
+    const failure = await withdrawCancelRoundFromApproval(approval).catch((e) => e)
+    expect(failure.code).toBe(CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT)
+    expect(failure.message).toBe(CANCEL_ROUND_CLIENT_COPY[CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT].zh)
+    expect(isCancelRoundClientRefusal(failure)).toBe(true)
+    expect(summaryCalls()).toHaveLength(2)
+    expect(withdrawCalls()).toHaveLength(1)
+  })
+
+  it('refuses a success body naming another round as acted-round unconfirmed', async () => {
+    routeFetch({
+      round: pendingRound('cr_shown'),
+      withdraw: jsonResponse(200, { ok: true, data: { requestId: 'req-7', roundId: 'apr_other', outcome: 'withdrawn', status: 'cancellation_withdrawn' } }),
+    })
+    const failure = await withdrawCancelRoundFromApproval(approval).catch((e) => e)
+    expect(failure.code).toBe(CANCEL_ROUND_CLIENT_ACTED_ROUND_UNCONFIRMED)
+    expect(failure.message).toBe(CANCEL_ROUND_CLIENT_COPY[CANCEL_ROUND_CLIENT_ACTED_ROUND_UNCONFIRMED].zh)
+    expect(isCancelRoundClientRefusal(failure)).toBe(true)
+    expect(withdrawCalls()).toHaveLength(1)
+  })
+
+  it('refuses a success body with no round id as acted-round unconfirmed', async () => {
+    routeFetch({
+      round: pendingRound('cr_shown'),
+      withdraw: jsonResponse(200, { ok: true, data: { requestId: 'req-7', outcome: 'withdrawn', status: 'cancellation_withdrawn' } }),
+    })
+    const failure = await withdrawCancelRoundFromApproval(approval).catch((e) => e)
+    expect(failure.code).toBe(CANCEL_ROUND_CLIENT_ACTED_ROUND_UNCONFIRMED)
+    expect(failure.message).toBe(CANCEL_ROUND_CLIENT_COPY[CANCEL_ROUND_CLIENT_ACTED_ROUND_UNCONFIRMED].zh)
+    expect(isCancelRoundClientRefusal(failure)).toBe(true)
+    expect(withdrawCalls()).toHaveLength(1)
   })
 })
 
