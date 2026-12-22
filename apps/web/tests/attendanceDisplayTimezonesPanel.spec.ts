@@ -409,6 +409,8 @@ describe('saving', () => {
     await pick(1, 'Europe/London')
     await save(answer())
     expect(refusal()).toBe(message)
+    // Only an unconfirmed save may have been stored already.
+    expect(canSave()).toBe(message !== unknown)
     const alert = root.querySelector('[data-display-timezones-refusal]')!
     expect(alert.getAttribute('role')).toBe('alert')
     expect(alert.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -426,6 +428,33 @@ describe('saving', () => {
     expect(values()).toEqual(['Asia/Seoul', '', ''])
     expect(status()).toBe('')
   })
+})
+
+it('after a save without an answer, takes no second save before the list was read again', async () => {
+  const text = '无法确认是否已保存，请重新读取。'
+  await open([], 0)
+  await pick(0, 'Europe/London')
+  await save(new Error('offline'))
+  expect(refusal()).toBe(text)
+  // The save had arrived. Sent again with the old version, it would be refused as another administrator's change.
+  saveButton().click()
+  await settle()
+  await pick(1, 'Asia/Tokyo')
+  saveButton().click()
+  await settle()
+  expect(puts()).toHaveLength(1)
+  expect(refusal()).toBe(text)
+  expect(canSave()).toBe(false)
+
+  send.mockResolvedValueOnce(list(['Europe/London'], 1))
+  readButton().click()
+  await settle()
+  expect(refusal()).toBeNull()
+  await pick(1, 'Asia/Tokyo')
+  expect(canSave()).toBe(true)
+  await save(list(['Europe/London', 'Asia/Tokyo'], 2))
+  expect(JSON.parse(String(puts()[1]![1]!.body))).toEqual({ timezones: ['Europe/London', 'Asia/Tokyo'], expectedVersion: 1 })
+  expect(status()).toContain('附属时区已保存')
 })
 
 describe('the page session', () => {

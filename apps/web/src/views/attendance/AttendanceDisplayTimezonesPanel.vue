@@ -119,7 +119,10 @@ const rowMessages = computed(() => rows.value.map((zone, index): string | null =
     ? props.tr('This is the company timezone, already shown as the main time. Choose another or None.', '这是公司时区，已作为主要时间显示，请改选或选「不显示」。')
     : null
 }))
-const canSave = computed(() => status.value === 'ready' && !saving.value && changed.value && rowMessages.value.every(message => !message))
+// After an unconfirmed save only a new read tells what is stored. A second save with the old version would be
+// refused as another administrator's change, also when the first one had arrived.
+const canSave = computed(() => status.value === 'ready' && !saving.value && refusal.value !== 'unknown'
+  && changed.value && rowMessages.value.every(message => !message))
 
 const options = computed(() => [{ value: '', label: props.tr('None', '不显示') }, ...buildTimezoneOptionEntries(null, locale.value)])
 
