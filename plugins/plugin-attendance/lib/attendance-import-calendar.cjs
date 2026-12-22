@@ -32,8 +32,17 @@ function canonicalizeImportRowWorkDate(value) {
 // are read: YYYY-M-D with '-', '/' or '.' separators, optionally followed by a time and then a
 // zone or offset suffix (the date is taken as written), YYYYMMDD, and epoch seconds (10 digits)
 // or milliseconds (13 digits), the instants parseImportAbsoluteDate reads (UTC date). Month- or
-// day-first dates, two-digit years, other digit runs (11 or 12 digits are no epoch value) and
-// invalid calendar dates give null: the row is refused, never guessed.
+// day-first dates, two-digit years, other digit runs (11 or 12 digits are no epoch value),
+// invalid calendar dates and a zone-suffixed time that no clock shows (99:99, +99:99) give null:
+// the row is refused, never guessed. A time without a zone is ignored, as canonicalizeImportRowWorkDate does.
+const ROW_WORK_DATE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?: ?(Z|([+-])(\d{2})(?::?(\d{2}))?))?)?$/i
+
+// Clock 00:00:00-23:59:59 and, for an offset, at most 14 hours from UTC (no zone is further away).
+function isRealZonedClock([, , , , hour, minute, second = '0', , , , offsetHour = '0', offsetMinute = '0']) {
+  return Number(hour) <= 23 && Number(minute) <= 59 && Number(second) <= 59
+    && Number(offsetMinute) <= 59 && Number(offsetHour) * 60 + Number(offsetMinute) <= 14 * 60
+}
+
 function canonicalImportWorkDate(value) {
   let text
   if (typeof value === 'string') text = value.trim()
@@ -43,15 +52,28 @@ function canonicalImportWorkDate(value) {
     const date = new Date(Number(text.length === 10 ? `${text}000` : text))
     return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10)
   }
-  const match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?: ?(?:Z|[+-]\d{2}(?::?\d{2})?))?)?$/i.exec(text)
-    || /^(\d{4})(\d{2})(\d{2})$/.exec(text)
-  if (!match) return null
+  const match = ROW_WORK_DATE.exec(text) || /^(\d{4})(\d{2})(\d{2})$/.exec(text)
+  if (!match || (match[8] && !isRealZonedClock(match))) return null
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
   const date = new Date(Date.UTC(year, month - 1, day))
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
   return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+// The instant a direct row date names. Besides parseImportAbsoluteDate's spellings, any accepted row
+// date with a time and a full offset or Z is an instant, whatever its separators and padding, so
+// 2026/07/24T00:30:00+08:00 selects the same day as 2026-07-24T00:30:00+08:00. An hour-only offset
+// (+08) is no instant here: the date is taken as written.
+function parseImportRowInstant(value) {
+  const instant = parseImportAbsoluteDate(value)
+  if (instant) return instant
+  const match = ROW_WORK_DATE.exec(String(value ?? '').trim())
+  if (!match || !match[8]) return null
+  const date = canonicalImportWorkDate(value)
+  if (!date) return null
+  return parseImportAbsoluteDate(`${date}T${match[4].padStart(2, '0')}:${match[5]}:${match[6] ?? '00'}${match[7] ?? ''}${match[8]}`)
 }
 
 // True only for a work date already in its canonical form (a real calendar day).
@@ -76,7 +98,9 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
     userMapKeyField: payload.userMapKeyField,
     userMapSourceFields: payload.userMapSourceFields,
   }
-  const instantRows = rows.filter(row => parseImportAbsoluteDate(row.workDate))
+  // Coalescing lanes read any other spelling through normalizeDateOnly (the date as written).
+  const parseRowInstant = coalesce ? parseImportAbsoluteDate : parseImportRowInstant
+  const instantRows = rows.filter(row => parseRowInstant(row.workDate))
   const userIdentifierIndex = instantRows.length
     ? await loadAttendanceImportUserIdentifierIndex(db, orgId,
       instantRows.map(row => resolveRowUserId({ row, ...userOptions })))
@@ -86,11 +110,15 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
   const normalized = []
   const byDay = new Map()
   for (const row of rows) {
-    const instant = parseImportAbsoluteDate(row.workDate)
+    const instant = parseRowInstant(row.workDate)
     // A row date with no canonical reading keeps its text: the importer refuses that row before any
     // lookup or write. Coalescing lanes still read the date through normalizeDateOnly first.
     const written = coalesce ? normalizeDateOnly(row.workDate) : row.workDate
-    let workDate = canonicalImportWorkDate(written) ?? canonicalizeImportRowWorkDate(written)
+    // normalizeDateOnly has already read a complete epoch value. Ten or thirteen digits left over were cut
+    // from a longer value (its first ten characters, or the part before a space) and are no epoch value.
+    // In the direct lanes such digits are an instant, which sets the date below.
+    const cutDigits = /^(?:\d{10}|\d{13})$/.test(written ?? '')
+    let workDate = (cutDigits ? null : canonicalImportWorkDate(written)) ?? canonicalizeImportRowWorkDate(written)
     if (instant) {
       try {
         baseRule ??= await loadDefaultRule(db, orgId, 'import-calendar', 'strict', enforceSessionOrg)
@@ -100,7 +128,7 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
         // The caller must authorize every subject and possible date before exposing this calendar error.
         // Keep all original rows here, including those that could otherwise coalesce.
         const scopeRows = rows.flatMap(input => {
-          const instant = parseImportAbsoluteDate(input.workDate)
+          const instant = parseRowInstant(input.workDate)
           if (!instant) return [input]
           const utcDay = instant.toISOString().slice(0, 10)
           return [-1, 0, 1].map(offset => ({ ...input, workDate: addDaysToDateKey(utcDay, offset) }))
@@ -202,6 +230,7 @@ module.exports = {
   parseImportAbsoluteDate,
   canonicalizeImportRowWorkDate,
   canonicalImportWorkDate,
+  parseImportRowInstant,
   isCanonicalImportWorkDate,
   normalizeImportCalendarRows,
   iterateImportCalendarRows,
