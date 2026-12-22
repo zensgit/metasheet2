@@ -14,6 +14,13 @@ VITE_MULTITABLE_RANGE_FILL_ENABLED=true BUILD_WEB=1 BUILD_BACKEND=1 \
 
 首段标签为 `r90` 时，打包器在暂存目录应用 R90 的 Windows 安装策略。五个脚本的源模板或输出不匹配时构建失败。应用包与外部 PowerShell 引导脚本使用同一个启动入口。生成的 `*-verification` 目录包含应用 ZIP、同版引导脚本、只读校验工具、宜搭模式工具和空白验收表。迁移名称来自构建产物，并按已审核的 551 项名称摘要核对。校验工具绑定本次构建提交和清单。
 
+在 Git Bash 下用 `/c/...` 形式指定自定义输出目录，避免 tar 把盘符解释为远程主机。将 `ZIP` 设为本次生成的应用压缩包路径，执行以下校验。此处保留 API 路由原文，避免 Git Bash 把传给 Windows 版 ripgrep 的路由转换成本机路径。
+
+```bash
+MSYS2_ARG_CONV_EXCL='/manual-fields;/target/manual-rows;/manual-rows/parent-options;/manual-parent-dependents;/integrations/' \
+  bash scripts/ops/multitable-onprem-package-verify.sh "$ZIP"
+```
+
 交付前以独立可信渠道确认整个校验包的来源和摘要。包内摘要用于检查传输完整性，不能证明来源。此目录不含离线依赖缓存、Node、PM2、站点配置或数据库备份。断网安装须另行准备与锁文件及 pnpm 版本匹配的可信缓存。请勿将历史版本的引导脚本、工具或依赖缓存混入目录。
 
 ## 升级前

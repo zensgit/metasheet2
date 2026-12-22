@@ -14,7 +14,9 @@ const names = ['attendance-onprem-start-pm2.ps1', 'multitable-onprem-apply-packa
 const hash = value => createHash('sha256').update(value).digest('hex')
 
 async function stage(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'r90-profile-'))
+  // Windows runners may expose TEMP in 8.3 form. The real installer requires
+  // a canonical configuration path and must keep rejecting linked parents.
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'r90-profile-')))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const scripts = path.join(root, 'scripts', 'ops')
   await fs.mkdir(scripts, { recursive: true })
