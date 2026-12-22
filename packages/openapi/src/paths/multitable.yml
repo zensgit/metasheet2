@@ -2552,6 +2552,7 @@ paths:
                         required: [available, sheetId, rows, roles]
                         properties:
                           available: { type: boolean, enum: [true] }
+                          executionCheckAvailable: { type: boolean, enum: [true] }
                           sheetId: { type: string }
                           rows:
                             type: array
