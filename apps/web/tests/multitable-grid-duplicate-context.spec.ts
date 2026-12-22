@@ -269,11 +269,56 @@ describe('row clipboard', () => {
     for (const index of [1, 0]) dataRows(root)[index].querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
     await nextTick()
     await openRowMenu(cellOf(dataRows(root)[1]))
-    expect(menuText()).not.toContain('Copy as new row')
+    expect(menuText()).toEqual(['Copy cell', 'Paste', 'Edit cell', 'Copy 2 selected rows'])
     await choose('Copy 2 selected rows')
     await vi.waitFor(() => expect(root.textContent).toContain('Paste as new rows'))
     expect(onCopyRows.mock.calls).toEqual([[['r1', 'r2']]])
     expect(writeText.mock.calls).toEqual([['Alpha\tA\nBeta\tB']])
+  })
+
+  it('copies more than 1000 cells of whole rows (the range limit is not theirs)', async () => {
+    const writeText = stubClipboard()
+    const onCopyRows = vi.fn()
+    const visibleFields = Array.from({ length: 1100 }, (_, i): MetaField => ({ id: `f${i}`, name: `F${i}`, type: 'string' }))
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, visibleFields, onCopyRows })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Paste as new rows'))
+    expect(onCopyRows.mock.calls).toEqual([[['r1']]])
+    expect((writeText.mock.calls as unknown as string[][])[0][0].split('\t')).toHaveLength(1100)
+  })
+
+  it('copying a cell afterwards withdraws the waiting rows', async () => {
+    stubClipboard()
+    const onCopyRows = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, canCopyAsNewRow: true, pasteRowCount: 1, onCopyRows })
+    await openRowMenu(cellOf(dataRows(root)[0]))
+    await choose('Copy cell')
+    expect(onCopyRows.mock.calls).toEqual([[[]]])
+  })
+
+  it('keeps the ticks when scrolling appends rows, and clears them on any other change of the rows', async () => {
+    const rows = ref(ROWS)
+    const onSelectionChange = vi.fn()
+    const root = mountGrid(() => ({ rows: rows.value, enableMultiSelect: true, onSelectionChange }))
+    const ticked = () => dataRows(root).map(row => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked)
+    dataRows(root)[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    await nextTick()
+    rows.value = [...ROWS, { id: 'r3', version: 1, data: { title: 'Gamma', kind: 'C' } }]
+    await nextTick()
+    expect(ticked()).toEqual([true, false, false])
+    expect(onSelectionChange.mock.calls).toEqual([[['r1']], [['r1']]])
+    rows.value = [rows.value[1], rows.value[0], rows.value[2]]
+    await nextTick()
+    expect(ticked()).toEqual([false, false, false])
+  })
+
+  it('a row that can only be copied can be ticked', () => {
+    const readOnly = { canEdit: false, canDelete: false, enableMultiSelect: true }
+    const box = (root: HTMLElement) => dataRows(root)[0].querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(box(mountGrid({ ...readOnly, canCopyAsNewRow: true })).disabled).toBe(false)
+    app!.unmount(); container!.remove()
+    expect(box(mountGrid(readOnly)).disabled).toBe(true)
   })
 
   it('still fills the row clipboard when the browser refuses the system clipboard', async () => {

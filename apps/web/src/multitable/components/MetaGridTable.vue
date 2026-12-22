@@ -59,7 +59,7 @@
               role="row"
               :aria-selected="item.row.id === selectedRecordId || undefined"
               class="meta-grid__row"
-              :class="{ 'meta-grid__row--selected': item.row.id === selectedRecordId, 'meta-grid__row--focused': focusRow === item.navIndex }"
+              :class="{ 'meta-grid__row--selected': item.row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === item.row.id, 'meta-grid__row--focused': focusRow === item.navIndex }"
               :style="rowStyle(item.row.id)"
               @click="emit('select-record', item.row.id)"
             >
@@ -201,7 +201,7 @@
               <template v-else>
                 <div class="meta-grid__empty-icon">&#x1F4CB;</div>
                 <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
-                <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+                <div v-if="showFooterAdd || mayAddManualRow" class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ mayAddManualRow ? `+ ${manualRowLabel('entry.create', isZh)}` : l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
               </template>
             </td>
           </tr>
@@ -224,7 +224,7 @@
               role="row"
               :aria-selected="row.id === selectedRecordId || undefined"
               class="meta-grid__row"
-              :class="{ 'meta-grid__row--selected': row.id === selectedRecordId, 'meta-grid__row--focused': focusRow === ri, 'meta-grid__row--frozen-top': isFrozenRow(ri) }"
+              :class="{ 'meta-grid__row--selected': row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === row.id, 'meta-grid__row--focused': focusRow === ri, 'meta-grid__row--frozen-top': isFrozenRow(ri) }"
               :style="rowStyle(row.id)"
               @click="emit('select-record', row.id)"
             >
@@ -412,7 +412,7 @@
               <template v-else>
                 <div class="meta-grid__empty-icon">&#x1F4CB;</div>
                 <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
-                <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+                <div v-if="showFooterAdd || mayAddManualRow" class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ mayAddManualRow ? `+ ${manualRowLabel('entry.create', isZh)}` : l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
               </template>
             </td>
           </tr>
@@ -848,7 +848,8 @@ function toggleRowExpand(rowId: string) {
 
 function rowAllowsAnyBulkAction(recordId: string): boolean {
   const actions = resolveRowActions(recordId)
-  return actions.canEdit === true || actions.canDelete === true
+  // A row that can only be copied (e.g. a PLM row under a write-own policy) can be ticked too; each bulk action filters.
+  return actions.canEdit === true || actions.canDelete === true || props.canCopyAsNewRow === true
 }
 
 const selectableRowIds = computed(() =>
@@ -1559,7 +1560,13 @@ function onBulkEdit(mode: 'set' | 'clear') {
   if (editable.length > 0) emit('bulk-edit', { mode, recordIds: editable })
 }
 
-watch(() => props.rows, () => { selectedIds.value = new Set() })
+watch(() => props.rows, (rows, previous) => {
+  // Scrolling further only appends rows: what was ticked stays ticked. Any other replacement starts over.
+  const appended = rows.length > previous.length && previous.every((row, index) => row.id === rows[index].id)
+  if (!appended) selectedIds.value = new Set()
+  // The workbench drops its copy of the selection on every change of the rows.
+  else if (selectedIds.value.size) emit('selection-change', [...selectedIds.value])
+})
 
 const colSpan = computed(() => props.visibleFields.length + 1 + (props.enableMultiSelect ? 1 : 0))
 
@@ -1860,7 +1867,7 @@ const range = useGridRangeSelection({
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
   copyValue: (row, field) => cellDisplayValue(row, field.id),
-  copyMatrix: copyGridText,
+  copyMatrix: matrix => { retireCopiedRows(); return copyGridText(matrix) },
   canWrite: (recordId, field) => !isRowLocked(recordId) && resolveRowActions(recordId).canEdit
     && !props.fieldReadOnlyIds?.includes(field.id),
   commit: changes => props.commitRange!(changes),
@@ -1898,25 +1905,27 @@ function contextRowIds(recordId: string): string[] {
 }
 
 function rowContextItems(recordId: string): MenuItem[] {
-  const groups: MenuItem[][] = [[], [], [], []]
-  const [open, copy, manual, remove] = groups
   const ids = contextRowIds(recordId)
+  // With several checked rows only the commands that cover them all are offered; the rest would act on one of them.
+  const single = ids.length === 1
+  const open: MenuItem[] = [], clipboard: MenuItem[] = [], create: MenuItem[] = [], remove: MenuItem[] = []
   if (props.contextMenuEnabled) {
-    open.push({ id: 'open-record', label: l('grid.openRecord') })
-    if (resolveRowActions(recordId).canComment) open.push({ id: 'row-comments', label: l('grid.contextComments') })
-    copy.push({ id: 'copy-rows', label: copyRowsLabel(ids.length, isZh.value) })
+    if (single) open.push({ id: 'open-record', label: l('grid.openRecord') })
+    if (single && resolveRowActions(recordId).canComment) open.push({ id: 'row-comments', label: l('grid.contextComments') })
+    clipboard.push({ id: 'copy-rows', label: copyRowsLabel(ids.length, isZh.value) })
     if (props.canCopyAsNewRow && props.pasteRowCount) {
-      copy.push({ id: 'paste-rows', label: pasteRowsLabel(props.pasteRowCount, isZh.value) })
+      clipboard.push({ id: 'paste-rows', label: pasteRowsLabel(props.pasteRowCount, isZh.value) })
     }
     const deletable = ids.filter(id => resolveRowActions(id).canDelete)
     if (deletable.length) remove.push({ id: 'delete-rows', label: deleteRowsLabel(deletable.length, isZh.value) })
   }
-  // One row at a time: with several checked rows it would read as if it covered them all.
-  if (props.canCopyAsNewRow && ids.length === 1) copy.push({ id: 'copy-as-new-row', label: manualRowLabel('entry.copy', isZh.value) })
-  if (props.canCopyManualSibling) manual.push({ id: 'manual-sibling', label: manualRowLabel('entry.copySibling', isZh.value) })
-  if (props.canAddManualChild) manual.push({ id: 'manual-child', label: manualRowLabel('entry.addChild', isZh.value) })
-  if (props.canPrefillManualRow) manual.push({ id: 'prefill', label: manualRowLabel('entry.prefill', isZh.value) })
-  return groups.filter(group => group.length)
+  if (single) {
+    if (props.canCopyAsNewRow) create.push({ id: 'copy-as-new-row', label: manualRowLabel('entry.copy', isZh.value) })
+    if (props.canCopyManualSibling) create.push({ id: 'manual-sibling', label: manualRowLabel('entry.copySibling', isZh.value) })
+    if (props.canAddManualChild) create.push({ id: 'manual-child', label: manualRowLabel('entry.addChild', isZh.value) })
+    if (props.canPrefillManualRow) create.push({ id: 'prefill', label: manualRowLabel('entry.prefill', isZh.value) })
+  }
+  return [open, clipboard, create, remove].filter(group => group.length)
     .flatMap((group, index) => index ? [{ separator: true }, ...group] : group)
 }
 
@@ -2006,7 +2015,7 @@ watch(() => !gridClipboard.pending && gridClipboard.uncertain, uncertain => {
 
 // A stale shortcut can be superseded by a successful grid copy AND an explicit new destination.
 // A copy alone must never turn the old focus coordinates into a write after a sort or refresh.
-async function copyGridText(matrix: unknown[][]) {
+async function copyGridText(matrix: unknown[][], limit?: number) {
   // Start before serialization: an invalid/oversized copy also supersedes an earlier success.
   const sequence = ++gridClipboard.sequence
   const overlapping = gridClipboard.pending
@@ -2017,7 +2026,7 @@ async function copyGridText(matrix: unknown[][]) {
   recopy = attempt
   let copied = false
   try {
-    copied = await copyText(serializeClipboardMatrix(matrix))
+    copied = await copyText(serializeClipboardMatrix(matrix, limit))
   } finally {
     if (sequence === gridClipboard.sequence) {
       gridClipboard.uncertain = !copied && (overlapping || gridClipboard.uncertain)
@@ -2225,14 +2234,22 @@ async function copyContextRows(recordIds: string[]) {
   const matrix = rows.map(row => props.visibleFields.map(field => clipboardCellValue(row, field)))
   emit('copy-rows', rows.map(row => row.id))
   const sequence = ++clipboardSequence
-  const copied = await copyGridText(matrix)
-  copiedRowsText = copied ? serializeClipboardMatrix(matrix) : null
+  // Whole rows are never pasted back over cells, so the range limit (1000 cells: 25 rows of 40 columns) is not theirs.
+  const copied = await copyGridText(matrix, Infinity)
+  copiedRowsText = copied ? serializeClipboardMatrix(matrix, Infinity) : null
   if (sequence !== clipboardSequence) return
   if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
   else contextClipboardStatus.value = copied ? 'grid.contextRowsCopiedText' : 'grid.contextClipboardError'
 }
 
+/** A later cell or range copy is what the user means to paste next: the waiting rows go. */
+function retireCopiedRows() {
+  copiedRowsText = null
+  if (props.pasteRowCount) emit('copy-rows', [])
+}
+
 async function copyContextCell(row: MetaRecord, field: MetaField) {
+  retireCopiedRows()
   const sequence = ++clipboardSequence
   const copied = await copyGridText([[clipboardCellValue(row, field)]])
   if (sequence === clipboardSequence) contextClipboardStatus.value = copied ? 'grid.contextCopied' : 'grid.contextClipboardError'
@@ -3000,6 +3017,8 @@ thead .meta-grid__check-col {
 .meta-grid__cell--editing { padding: 2px 4px; background: #fff; }
 .meta-grid__cell--readonly { color: #666; }
 .meta-grid__cell--focused { outline: 2px solid #409eff; outline-offset: -2px; }
+/* The row an open menu acts on; opening it does not move the selection. */
+.meta-grid__row--menu > td { box-shadow: inset 0 1px 0 var(--ms-color-primary, #245bdb), inset 0 -1px 0 var(--ms-color-primary, #245bdb); }
 /* Floats above the footer. In the flow, its removal by the next right click grew the table's scroll area, and the
    scroll that caused closed the menu just opened (at the last rows, right after a copy). */
 .meta-grid__clipboard-status {

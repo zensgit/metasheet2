@@ -1979,6 +1979,7 @@ describe('W-11 the create entry (the real toolbar and grid, fed the workbench\'s
     ['registered', withBlock(), '+ 新增人工补充行'],
   ] as const)('a kanban view (no footer), %s sheet: the toolbar keeps the entry', async (_label, caps, text) => {
     await mount('kanban', caps)
+    expect(captured.MetaToolbar!['create-in-footer']).toBe(false)
     expect(createButtons(await mountReal('MetaToolbar')).map(entryText)).toEqual([text])
   })
 
@@ -2259,21 +2260,61 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
   })
 
-  it('stops at the first failure and keeps only the rows not added, so pasting again adds none twice', async () => {
+  const refusal = (status: number, message: string, code?: string) => Object.assign(new Error(message), { status, code })
+
+  it('skips a row the server refuses, adds the others, and keeps only the refused one', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'gone', 'c'])
+    workbenchMock.client.copyAsManualRow
+      .mockResolvedValueOnce({ record: null })
+      .mockRejectedValueOnce(refusal(404, '源行已删除'))
+      .mockResolvedValueOnce({ record: null })
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'gone', 'c'])
+    expect(showErrorSpy).toHaveBeenCalledWith('已新增 2 行，1 行未新增。原因：源行已删除')
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(pasteCount()).toBe(1)
+  })
+
+  it.each([['a dropped connection', new Error('网络中断')], ['a gateway error', refusal(502, '网关错误')]])('%s: stops, never offers the unconfirmed row again, keeps the rest', async (_label, error) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mount('grid', withBlock())
     await copyRows(['a', 'b', 'c'])
-    workbenchMock.client.copyAsManualRow
-      .mockResolvedValueOnce({ record: { id: 'a2', version: 1, data: {} } })
-      .mockRejectedValueOnce(new Error('源行已删除'))
+    workbenchMock.client.copyAsManualRow.mockResolvedValueOnce({ record: null }).mockRejectedValueOnce(error)
     await pasteRows()
-    expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，还有 2 行未新增。原因：源行已删除')
-    expect(showSuccessSpy).not.toHaveBeenCalled()
-    expect(pasteCount()).toBe(2)
+    expect(showErrorSpy.mock.calls[0][0]).toContain('已新增 1 行，1 行未新增，1 行结果不明，请先在表中核对')
+    expect(gridMock.loadViewData).toHaveBeenCalled()
     workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
     await pasteRows()
-    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'b', 'c'])
-    expect(showSuccessSpy.mock.calls.map((call) => call[0])).toEqual(['已新增 2 行'])
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('备料: sends the parent as copied, says it is kept, and reports a parent that changed since', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pair = { code: 'parent_code', name: 'parent_name' }
+    Object.assign(gridMock.rows.value[1].data, { [pair.code]: 'A-1', [pair.name]: 'Assembly A' })
+    await mount('grid', withBlock({ ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name }))
+    const plm = gridMock.rows.value[1].id
+    const other = gridMock.rows.value[0].id
+    await copyRows([plm, other])
+    gridMock.rows.value[1].data[pair.code] = 'A-2'
+    workbenchMock.client.copyAsManualRow
+      .mockRejectedValueOnce(refusal(409, 'changed', 'STALE_MANUAL_ROW_PARENT')).mockResolvedValueOnce({ record: null })
+    await pasteRows()
+    expect(confirm.mock.calls[0][0]).toContain('保留各自原来的父组件')
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([
+      [plm, { sheetId: 'sheet_wb', expectedParent: { code: 'A-1', name: 'Assembly A' } }],
+      [other, { sheetId: 'sheet_wb' }],
+    ])
+    expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.selectChild', true))
+  })
+
+  it('an empty copy (a cell was copied since) withdraws the waiting rows', async () => {
+    await mount('grid', withBlock())
+    await copyRows(['a'])
+    await copyRows([])
+    expect(pasteCount()).toBe(0)
   })
 
   it('leaving the sheet mid-paste stops the remaining rows; the clipboard is not offered on another sheet', async () => {

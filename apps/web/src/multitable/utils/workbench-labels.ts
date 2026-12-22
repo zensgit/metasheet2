@@ -606,8 +606,9 @@ export function duplicateRowsSkipped(n: number, isZh: boolean): string {
 }
 
 // Row clipboard (右键「复制此行」/「粘贴为新行」).
-export function pasteRowsConfirm(n: number, isZh: boolean): string {
-  return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同，确定吗？` : `Add ${n} new row${n === 1 ? '' : 's'} to this sheet from the copied rows?`
+export function pasteRowsConfirm(n: number, keepsParents: boolean, isZh: boolean): string {
+  const parents = keepsParents ? (isZh ? '，并保留各自原来的父组件' : ', each under its original parent component') : ''
+  return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同${parents}。确定吗？` : `Add ${n} new row${n === 1 ? '' : 's'} to this sheet from the copied rows${parents}?`
 }
 export function pasteRowsLimit(limit: number, isZh: boolean): string {
   return isZh ? `一次最多粘贴 ${limit} 行，请减少勾选后重新复制。` : `Paste at most ${limit} rows at a time. Copy fewer rows and try again.`
@@ -615,9 +616,12 @@ export function pasteRowsLimit(limit: number, isZh: boolean): string {
 export function rowsPasted(n: number, isZh: boolean): string {
   return isZh ? `已新增 ${n} 行` : `Added ${n} row${n === 1 ? '' : 's'}`
 }
-export function rowsPastePartial(done: number, left: number, reason: string | null, isZh: boolean): string {
-  const why = reason ? (isZh ? `原因：${reason}` : `Reason: ${reason}`) : ''
-  return isZh ? `已新增 ${done} 行，还有 ${left} 行未新增。${why}` : `Added ${done}; ${left} not added. ${why}`.trim()
+export function rowsPastePartial(done: number, left: number, unknown: number, reason: string | null, isZh: boolean): string {
+  const parts = isZh
+    ? [`已新增 ${done} 行`, left ? `${left} 行未新增` : '', unknown ? `${unknown} 行结果不明，请先在表中核对，避免重复` : '']
+    : [`Added ${done}`, left ? `${left} not added` : '', unknown ? `${unknown} unconfirmed: check the sheet before adding it again` : '']
+  const text = parts.filter(Boolean).join(isZh ? '，' : '; ') + (isZh ? '。' : '.')
+  return reason ? `${text}${isZh ? '原因：' : ' Reason: '}${reason}` : text
 }
 export function deleteRowsConfirm(n: number, isZh: boolean): string {
   return isZh ? `确定删除 ${n} 行吗？` : `Delete ${n} row${n === 1 ? '' : 's'}?`

@@ -4045,6 +4045,8 @@ function onCopyAsNewRow(recordId: string) {
 const PASTE_ROWS_LIMIT = 100
 const rowClipboard = shallowRef<{
   sheetId: string; identity: ReturnType<typeof grid.captureWriteIdentity>; recordIds: string[]
+  /** 备料: each row's parent as it stood when copied; the server refuses the copy if it has changed or cannot come along. */
+  parents: Map<string, ManualRowDestination>
 } | null>(null)
 watch(rowsOwnerGeneration, () => { rowClipboard.value = null })
 const pasteRowCount = computed(() => (
@@ -4053,8 +4055,15 @@ const pasteRowCount = computed(() => (
 
 function onCopyRows(recordIds: string[]) {
   const sheetId = workbench.activeSheetId.value
-  if (!sheetId || !recordIds.length) return
-  rowClipboard.value = { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds] }
+  if (!sheetId || !recordIds.length) {
+    rowClipboard.value = null
+    return
+  }
+  const parents = new Map(recordIds.flatMap((id) => {
+    const parent = manualDestinationOf(id, manualRowParentFieldIds.value)
+    return parent ? [[id, parent] as const] : []
+  }))
+  rowClipboard.value = { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds], parents }
 }
 
 async function onPasteRows(source: 'menu' | 'keyboard') {
@@ -4070,36 +4079,50 @@ async function onPasteRows(source: 'menu' | 'keyboard') {
   if (!operation) return
   // Copying a row and then choosing 「粘贴为新行（1 行）」 is explicit already. Several rows, or a shortcut, ask first.
   if ((clip.recordIds.length > 1 || source === 'keyboard')
-    && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, isZh.value))) return
+    && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, clip.parents.size > 0, isZh.value))) return
   rowCopyPending.value = true
   const params = { sheetId: clip.sheetId }
-  const pending = [...clip.recordIds]
+  const failed: string[] = []
   const created: string[] = []
-  let failure: string | null = null
+  let done = 0
+  let unknown = 0
+  let reason: string | null = null
+  let rest = [...clip.recordIds]
   try {
-    // In order, one at a time: the new rows keep the copied order, and a stop leaves a known remainder.
-    while (pending.length && operation.isCurrent()) {
-      const { record } = route === 'manual'
-        ? await workbench.client.copyAsManualRow(pending[0], params)
-        : await workbench.client.duplicateRecord(pending[0], params)
-      pending.shift()
-      if (record?.id) created.push(record.id)
+    // In order, one at a time, so the new rows keep the copied order.
+    while (rest.length && operation.isCurrent()) {
+      const [id, ...later] = rest
+      rest = later
+      try {
+        const expectedParent = clip.parents.get(id)
+        const { record } = route === 'manual'
+          ? await workbench.client.copyAsManualRow(id, { ...params, ...(expectedParent ? { expectedParent } : {}) })
+          : await workbench.client.duplicateRecord(id, params)
+        done++
+        if (record?.id) created.push(record.id)
+      } catch (error: any) {
+        reason ??= error?.code === 'STALE_MANUAL_ROW_PARENT'
+          ? manualRowLabel('parent.selectChild', isZh.value)
+          : error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
+        // The server refused this row (gone, no permission, invalid): the others are still worth adding.
+        if (typeof error?.status === 'number' && error.status < 500) failed.push(id)
+        else {
+          // No clear answer: the row may have been added. It is not offered again, and the rest waits for the user.
+          unknown = 1
+          break
+        }
+      }
     }
-  } catch (error: any) {
-    failure = error?.message ?? wb('toast.pasteRowsFailed', isZh.value)
   } finally {
     rowCopyPending.value = false
   }
-  const done = clip.recordIds.length - pending.length
-  // Only the rows not added yet stay on the clipboard, so pasting again continues and adds none twice.
-  if (pending.length && done > 0 && rowClipboard.value === clip) rowClipboard.value = { ...clip, recordIds: pending }
-  if (!operation.isCurrent()) {
-    if (pending.length) showError(fmtRowsPastePartial(done, pending.length, failure, isZh.value))
-    return
-  }
-  if (done > 0) await grid.loadViewData(grid.page.value.offset)
+  // Only rows known not to be added stay, so pasting again adds none twice.
+  const left = [...failed, ...rest]
+  if ((left.length || unknown) && rowClipboard.value === clip) rowClipboard.value = left.length ? { ...clip, recordIds: left } : null
+  const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
+  if (operation.isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
+  if (report) return showError(report)
   if (!operation.isCurrent()) return
-  if (pending.length) return showError(fmtRowsPastePartial(done, pending.length, failure, isZh.value))
   showSuccess(fmtRowsPasted(done, isZh.value))
   if (created.length === 1) await resolveDeepLink(created[0], { isCurrentOpen: operation.isCurrent })
 }
