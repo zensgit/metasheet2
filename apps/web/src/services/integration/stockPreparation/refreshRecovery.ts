@@ -52,11 +52,13 @@ const DIGEST64_PATTERN = /^[0-9a-f]{64}$/
 // ---------------------------------------------------------------------------
 
 /** 批次标识's link on a list item: the batch ordinal, its label and status (values-free: BI §2.2). */
-export interface StockPrepRecoveryBatchLink {
+export type StockPrepRecoveryBatchLink = {
   batchNo: number
   label: string
   status: string
-}
+  /** Opaque, read-only grouping of verified executions of one ledger row. Older responses omit it. */
+  groupRef?: string
+} | { batchNo: null; label: null; status: null; groupRef?: never }
 
 export interface StockPrepRefreshExecution {
   id: string
@@ -76,7 +78,7 @@ export interface StockPrepRefreshExecution {
   binding: { continuationCount: number; changePlanBound: boolean }
   settlementSubject: boolean
   recoverable: boolean
-  /** N-SWITCH: ABSENT while 批次标识's switch is off; null when on and this execution has no batch. */
+  /** Absent if disabled, null if unlinked, three null fields if a link could not be verified. */
   batch?: StockPrepRecoveryBatchLink | null
 }
 

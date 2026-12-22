@@ -244,6 +244,9 @@ function createResponse() {
   return {
     statusCode: 200,
     body: undefined,
+    headers: { vary: 'Origin' },
+    setHeader(name, value) { this.headers[name.toLowerCase()] = value },
+    getHeader(name) { return this.headers[name.toLowerCase()] },
     status(code) { this.statusCode = code; return this },
     json(body) { this.body = body; return this },
   }
@@ -255,6 +258,8 @@ async function invokeHandler(harness, handlerName, req = {}) {
   try {
     await harness.handlers[handlerName]({
       user: req.user,
+      headers: req.headers,
+      rawHeaders: req.rawHeaders,
       body: req.body || {},
       query: req.query || {},
       params: req.params || {},
@@ -517,6 +522,28 @@ async function testDiffReadRoutesServeTheSameFourKinds() {
       [DIFF_TYPES.CHANGED]: 2, [DIFF_TYPES.ADDED]: 1, [DIFF_TYPES.REMOVED]: 1,
     })
 
+    // A malformed explicit selector must never fall back to the implicit project or predecessor.
+    for (const [handler, expected] of [['stockPreparationSnapshotDiff', diff], ['stockPreparationSnapshotDiffRows', rows]]) {
+      const read = (query) => invokeHandler(harness, handler, {
+        user: ADMIN_USER, params: { snapshotBatchId: BATCH_V2 }, query,
+      })
+      const scoped = await read({ projectId: BUSINESS_PROJECT_ID, baseSnapshotBatchId: BATCH_V1 })
+      assert.equal(scoped.statusCode, 200)
+      assert.deepEqual(scoped.body.data, expected.body.data)
+      for (const key of ['projectId', 'baseSnapshotBatchId']) {
+        for (const value of [['foreign-selector', 'other-selector'], { invalid: 'foreign-selector' }, '   ']) {
+          const refused = await read({ [key]: value })
+          assert.equal(refused.statusCode, 400)
+          assert.equal(refused.body.data, undefined)
+          assert.equal(deepStringIncludes(refused.body, 'foreign-selector'), false)
+        }
+      }
+      const mismatch = await read({ projectId: 'other-project' })
+      assert.equal(mismatch.statusCode, 409)
+      assert.equal(mismatch.body.data, undefined)
+      assert.equal(deepStringIncludes(mismatch.body, 'other-project'), false)
+    }
+
     // values-free：三个响应体里一个业务值都没有（正例自检在断言 1 里 —— 那些值确实到了写侧）。
     for (const res of [list, diff, rows, held]) {
       for (const forbidden of [
@@ -531,6 +558,91 @@ async function testDiffReadRoutesServeTheSameFourKinds() {
     assert.equal(harness.externalWriteCalls.length, 0)
   })
   console.log('  testDiffReadRoutesServeTheSameFourKinds OK')
+}
+
+async function testSnapshotSpecNegotiation() {
+  const store = createInMemoryStagingStore()
+  const seed = (id, data) => store.recordsApi.createRecord({ sheetId: `sheet_${id}`, data })
+  for (const [snapshotBatchId, syncRunId, snapshotVersion] of [[BATCH_V1, RUN_V1, 1], [BATCH_V2, RUN_V2, 2]]) {
+    await seed(BATCH_OBJECT_ID, { snapshotBatchId, syncRunId, snapshotVersion, projectId: BUSINESS_PROJECT_ID })
+    await seed(syncRunPersist.RUN_OBJECT_ID, { runId: syncRunId })
+    // A spec-only change, a spec + rollup, and an already held version + rollup.
+    for (const part of ['A', 'B', 'C']) {
+      await seed(LINE_OBJECT_ID, {
+        snapshotBatchId, pathKey: `/${part}`, childDrawingNo: part, designQty: 2,
+        spec: `synthetic-private-spec-${snapshotVersion}`, totalQuantity: part === 'A' ? 2 : 2 * snapshotVersion,
+        childVersion: part === 'C' ? String(snapshotVersion) : '1',
+      })
+    }
+    // Case-only unit differences, with and without a separate sync hold for quantity.
+    for (const part of ['D', 'E']) {
+      await seed(LINE_OBJECT_ID, {
+        snapshotBatchId, pathKey: `/${part}`, childDrawingNo: part,
+        designUnit: snapshotVersion === 1 ? 'mg' : 'Mg', designQty: part === 'D' ? 2 : snapshotVersion,
+      })
+    }
+  }
+  const writes = store.writes.length
+  const harness = createScenarioBHarness({ recordsApi: store.recordsApi, provisioningApi: store.provisioningApi, rows: [] })
+  const summary = 'stockPreparationSnapshotDiff'
+  const rows = 'stockPreparationSnapshotDiffRows'
+  const header = 'X-Stock-Prep-Snapshot-Spec'
+  const enabled = { headers: { [header]: '1' } }
+  async function read(handler, options = {}, status = 200) {
+    const res = await invokeHandler(harness, handler, {
+      user: ADMIN_USER, params: { snapshotBatchId: BATCH_V2 }, ...options,
+    })
+    assert.equal(res.statusCode, status)
+    assert.equal(res.getHeader('Cache-Control'), 'private, no-store')
+    assert.equal(res.getHeader('Vary'), `Origin, ${header}`)
+    assert.equal(deepStringIncludes(res.body, 'synthetic-private-spec-'), false)
+    for (const unit of ['mg', 'Mg']) assert.equal(deepStringIncludes(res.body, JSON.stringify(unit)), false)
+    if (status !== 200) assert.equal(res.body.data, undefined)
+    return res.body.data
+  }
+  const legacySummary = await read(summary)
+  const legacyRows = await read(rows)
+  assert.equal(Object.hasOwn(legacySummary.changeCounts, 'specChanged'), false)
+  assert.equal(legacySummary.changeCounts.quantityChanged, 2)
+  assert.equal(legacySummary.changeCounts.unitChanged, 0)
+  assert.deepEqual(countByDiffType(legacyRows.rows), { unchanged: 3, changed: 2 })
+  assert.deepEqual(countByChangeType(legacyRows.rows), { quantity_changed: 2, version_changed: 1 })
+  assert.equal(legacyRows.heldRowCount, 2)
+  const currentSummary = await read(summary, enabled)
+  const currentRows = await read(rows, enabled)
+  assert.deepEqual(currentSummary.changeCounts, { ...legacySummary.changeCounts, quantityChanged: 3, unitChanged: 2, specChanged: 3 })
+  assert.deepEqual(countByDiffType(currentRows.rows), { changed: 5 })
+  assert.deepEqual(countByChangeType(currentRows.rows), { quantity_changed: 3, version_changed: 1, spec_changed: 3, unit_changed: 2 })
+  assert.equal(currentRows.heldRowCount, legacyRows.heldRowCount)
+  const identity = result => result.rows.map(row => [row.diffId, row.reviewStatus, row.keyFingerprint])
+  assert.deepEqual(identity(currentRows), identity(legacyRows))
+  const query = { reviewStatus: 'ready', diffType: 'changed', baseSnapshotBatchId: BATCH_V1 }
+  assert.equal((await read(rows, { query })).rowCount, 0)
+  const ready = await read(rows, { ...enabled, query })
+  assert.equal(ready.rowCount, 3)
+  assert.equal(ready.heldRowCount, 2)
+  assert.deepEqual(ready.rows.find(row => row.changeTypes.includes('unit_changed')).changeTypes, ['unit_changed'])
+  const held = await read(rows, { ...enabled, query: { ...query, reviewStatus: 'held' } })
+  assert.equal(held.rowCount, 2)
+  assert.deepEqual(held.rows.find(row => row.changeTypes.includes('unit_changed')).changeTypes, ['quantity_changed', 'unit_changed'])
+  for (const [handler, legacy, current] of [[summary, legacySummary, currentSummary], [rows, legacyRows, currentRows]]) {
+    assert.deepEqual(await read(handler, {
+      headers: { [header.toLowerCase()]: '1' }, rawHeaders: ['Accept', 'application/json', header.toUpperCase(), '1'],
+    }), current)
+    for (const value of [true, 1, 'true', '0', '2', ' 1 ', '1, 1', ['1'], ['1', '1']]) {
+      assert.deepEqual(await read(handler, { headers: { [header]: value } }), legacy)
+    }
+    assert.deepEqual(await read(handler, { headers: { [header]: '1', [header.toLowerCase()]: '1' } }), legacy)
+    assert.deepEqual(await read(handler, { ...enabled, rawHeaders: [header, '1', header.toLowerCase(), '1'] }), legacy)
+    await read(handler, { ...enabled, user: { id: 'reader', tenantId: TENANT_ID, permissions: ['integration:read'] } }, 403)
+    await read(handler, { ...enabled, query: { tenantId: 'other-tenant' } }, 403)
+    await read(handler, { ...enabled, query: { projectId: 'other-project' } }, 409)
+    await read(handler, { ...enabled, query: { baseSnapshotBatchId: BATCH_V2 } }, 400)
+    await read(handler, { ...enabled, query: { compareSpecs: '1' } }, 400)
+  }
+  assert.equal(store.writes.length, writes)
+  assert.equal(harness.externalWriteCalls.length, 0)
+  console.log('  testSnapshotSpecNegotiation OK')
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════
@@ -724,6 +836,7 @@ async function main() {
   await testTwoImmutableBatchesLand()
   await testEngineClassifiesFourChangeKinds()
   await testDiffReadRoutesServeTheSameFourKinds()
+  await testSnapshotSpecNegotiation()
   await testSameBatchRerunConflictsAndDiffIsStable()
   await testMutationRestoringDeletedChildTurnsRemovedRed()
   await testMutationRowCountOnlyDiffTurnsChangedRed()
