@@ -1,11 +1,11 @@
 <template>
   <div class="meta-form-view">
     <div v-if="loading" class="meta-form-view__loading">{{ l('form.loading') }}</div>
-    <template v-else>
-      <div v-if="readOnly" class="meta-form-view__readonly-banner">{{ l('form.readOnly') }}</div>
-      <div v-if="successMessage" class="meta-form-view__success">{{ successMessage }}</div>
-      <div v-if="errorMessage" class="meta-form-view__error">{{ errorMessage }}</div>
-      <form class="meta-form-view__form" @submit.prevent="onSubmit">
+    <template v-if="!loading || hasInvalidDateDraft">
+      <div v-if="readOnly" v-show="!loading" class="meta-form-view__readonly-banner">{{ l('form.readOnly') }}</div>
+      <div v-if="successMessage" v-show="!loading" class="meta-form-view__success">{{ successMessage }}</div>
+      <div v-if="errorMessage" v-show="!loading" class="meta-form-view__error">{{ errorMessage }}</div>
+      <form v-show="!loading" class="meta-form-view__form" @submit.prevent="onSubmit">
         <!-- A4: multi-page header (rendered only when the form has >1 page).
              Pages are RENDER-only grouping; validate() still iterates ALL
              visible fields regardless of which page is active. -->
@@ -18,7 +18,7 @@
           class="meta-form-view__page-description"
         >{{ currentPage.description }}</p>
         <div
-          v-for="field in currentPageFields"
+          v-for="field in renderedFields"
           :key="field.id"
           class="meta-form-view__field"
         >
@@ -142,7 +142,7 @@
             <MsDatePicker
               commit-on-change
               :id="`field_${field.id}`"
-              :key="`${record?.id ?? ''}:${field.id}:${formControlEpoch}`"
+              :key="`${record?.id ?? ''}:${field.id}:${formControlEpoch}:${isFieldReadOnly(field.id)}`"
               class="meta-form-view__input"
               :class="{ 'meta-form-view__input--error': !!fieldErrors?.[field.id] || !!validationErrors[field.id] }"
               :model-value="dateControlText(formData[field.id])"
@@ -164,7 +164,7 @@
             <div class="meta-form-view__datetime">
               <MetaDateTimeInput
                 :id="`field_${field.id}`"
-                :key="`${record?.id ?? ''}:${field.id}:${formControlEpoch}`"
+                :key="`${record?.id ?? ''}:${field.id}:${formControlEpoch}:${isFieldReadOnly(field.id)}`"
                 class="meta-form-view__input"
                 :class="{ 'meta-form-view__input--error': !!fieldErrors?.[field.id] || !!validationErrors[field.id] }"
                 :disabled="isFieldReadOnly(field.id)"
@@ -488,6 +488,8 @@ const lc = (key: MetaCoreLabelKey) => metaCoreLabel(key, isZh.value)
 
 const formData = reactive<Record<string, unknown>>({})
 const validationErrors = ref<Record<string, string>>({})
+const dateDraftInvalid = ref<Record<string, boolean>>({})
+const dateTimeDraftUnparseable = ref<Record<string, boolean>>({})
 const attachmentActivity = ref<Record<string, 'uploading' | 'removing' | 'clearing'>>({})
 const attachmentOperationErrors = ref<Record<string, string>>({})
 const localAttachmentSummaries = ref<Record<string, Record<string, MetaAttachment>>>({})
@@ -546,6 +548,11 @@ watch(formPages, (pages) => {
 
 const currentPage = computed(() => formPages.value[currentPageIndex.value] ?? formPages.value[0] ?? null)
 const currentPageFields = computed(() => currentPage.value?.fields ?? [])
+const renderedFields = computed(() => props.loading
+  ? currentPageFields.value.filter(field =>
+    dateDraftInvalid.value[field.id] || dateTimeDraftUnparseable.value[field.id],
+  )
+  : currentPageFields.value)
 const isFirstPage = computed(() => currentPageIndex.value <= 0)
 const isLastPage = computed(() => currentPageIndex.value >= formPages.value.length - 1)
 const pageIndicatorLabel = computed(() => formPageIndicator(currentPageIndex.value + 1, formPages.value.length, isZh.value))
@@ -575,7 +582,11 @@ const hasUnsavedChanges = computed(() => {
 })
 
 const hasPendingAttachmentActions = computed(() => Object.keys(attachmentActivity.value).length > 0)
-const formDirty = computed(() => hasUnsavedChanges.value || hasPendingAttachmentActions.value)
+const hasInvalidDateDraft = computed(() =>
+  Object.values(dateDraftInvalid.value).some(Boolean) ||
+  Object.values(dateTimeDraftUnparseable.value).some(Boolean),
+)
+const formDirty = computed(() => hasUnsavedChanges.value || hasPendingAttachmentActions.value || hasInvalidDateDraft.value)
 
 function formFieldAffordance(fieldId: string) {
   return resolveFieldCommentAffordance(props.commentPresence, fieldId)
@@ -658,8 +669,6 @@ function syncFromRecord(record: MetaRecord | null | undefined) {
 }
 
 const formControlEpoch = ref(0)
-const dateDraftInvalid = ref<Record<string, boolean>>({})
-const dateTimeDraftUnparseable = ref<Record<string, boolean>>({})
 function setDateDraftInvalid(fieldId: string, invalid: boolean) {
   if (!!dateDraftInvalid.value[fieldId] === invalid) return
   const next = { ...dateDraftInvalid.value }
@@ -778,6 +787,7 @@ function firstInvalidPageIndex(errs: Record<string, string>): number {
 }
 
 function onSubmit() {
+  if (props.loading) return
   if (!validate()) {
     if (dateDraftBlocksPageTurn()) return
     // Jump to the first page carrying an error (validationErrors persists across

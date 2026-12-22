@@ -233,6 +233,7 @@
                 :aria-describedby="fieldAriaDescribedBy(field.id)"
                 @change="emitPatch(field.id, $event)"
                 @update:invalid="setDateTimeDraftInvalid(field.id, $event)"
+                @vue:unmounted="setDateTimeDraftInvalid(field.id, false)"
               />
               <MetaDateTimePicker
                 :key="`${record?.id ?? ''}:${field.id}`"

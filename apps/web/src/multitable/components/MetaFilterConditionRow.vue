@@ -123,6 +123,7 @@
         @change="onValueChange(($event.target as HTMLInputElement).value)"
       />
       <MetaDateTimePicker
+        :key="pickerResetKey"
         :model-value="rule.value"
         :timezone="dateTimeZoneFor(rule.fieldId)"
         @update:model-value="onDateTimePicked"

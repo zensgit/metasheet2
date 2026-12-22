@@ -16,6 +16,8 @@ import { createApp, h, nextTick, ref, type App, type VNodeChild } from 'vue'
 import MetaRecordFieldsPanel from '../src/multitable/components/MetaRecordFieldsPanel.vue'
 import type { AiShortcutState } from '../src/multitable/composables/useAiShortcut'
 import type { MetaAttachment, MetaField, MetaFieldPermission, MetaRecord, MetaRowActions } from '../src/multitable/types'
+import { useLocale } from '../src/composables/useLocale'
+import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
 
 async function flushUi(cycles = 4) {
   for (let i = 0; i < cycles; i += 1) {
@@ -816,6 +818,68 @@ describe('MetaRecordFieldsPanel — a control reused for the next record shows t
     set({ record: sameRecord('rec_B') })
     await flushUi()
     expect(input.value).toBe('')
+  })
+
+  it('a blurred invalid date-time does not keep its local error across read-only or the next record, and a server error still shows', async () => {
+    const serverError = 'Server rejected this time'
+    const { isZh } = useLocale()
+    const localError = metaCoreLabel('cell.dateTimeInvalid', isZh.value)
+    const onPatch = vi.fn()
+    const { container, set } = mountBoundPanel({
+      fields: [F_AT],
+      record: sameRecord('rec_A'),
+      fieldErrors: { fld_at: serverError },
+      onPatch,
+    })
+    await flushUi()
+    const box = () => container.querySelector<HTMLInputElement>('input#drawer_field_fld_at[data-meta-datetime-input]')
+    const alert = () => container.querySelector<HTMLElement>('[data-test="drawer-field-error"][data-field-id="fld_at"]')
+    expect(alert()?.textContent).toBe(serverError)
+
+    const input = box()!
+    input.value = 'not-a-time'
+    input.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(alert()?.textContent).toBe(serverError)
+    expect(onPatch).not.toHaveBeenCalled()
+    input.dispatchEvent(new FocusEvent('blur'))
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+    expect(input.value).toBe('not-a-time')
+    expect(alert()?.textContent).toBe(localError)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+
+    set({ fieldPermissions: { fld_at: { visible: true, readOnly: true } } })
+    await flushUi()
+    expect(box()).toBeNull()
+    expect(alert()?.textContent).toBe(serverError)
+
+    set({ record: sameRecord('rec_B') })
+    await flushUi()
+    expect(box()).toBeNull()
+    expect(alert()?.textContent).toBe(serverError)
+
+    set({
+      record: sameRecord('rec_C'),
+      fieldPermissions: { fld_at: { visible: true, readOnly: false } },
+    })
+    await flushUi()
+    const mounted = box()!
+    expect(mounted.value).toBe('')
+    expect(alert()?.textContent).toBe(serverError)
+    mounted.value = 'not-a-time'
+    mounted.dispatchEvent(new Event('input'))
+    mounted.dispatchEvent(new FocusEvent('blur'))
+    await flushUi()
+    expect(alert()?.textContent).toBe(localError)
+    mounted.focus()
+    set({ record: sameRecord('rec_D') })
+    await flushUi()
+    expect(box()).toBe(mounted)
+    expect(document.activeElement).toBe(mounted)
+    expect(mounted.value).toBe('')
+    expect(alert()?.textContent).toBe(serverError)
+    expect(onPatch).not.toHaveBeenCalled()
   })
 })
 

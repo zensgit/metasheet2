@@ -1280,6 +1280,91 @@ describe('MetaFormView date fields', () => {
     form.unmount()
   })
 
+  it.each(['date', 'dateTime'] as const)('keeps an invalid %s draft dirty through a same-record loading refresh', async type => {
+    const submitSpy = vi.fn()
+    const dirtySpy = vi.fn()
+    const stored = type === 'date' ? '2031-01-02' : '2026-01-15T00:00:00.000Z'
+    const record = ref({ id: 'rec_A', version: 1, data: { when: stored, note: 'before' } })
+    const loading = ref(false)
+    const locked = ref(false)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(() => h(MetaFormView, {
+      fields: [{
+        id: 'when',
+        name: 'When',
+        type,
+        ...(type === 'dateTime' ? { property: { timezone: 'Etc/UTC' } } : {}),
+      }],
+      record: record.value,
+      loading: loading.value,
+      readOnly: locked.value,
+      onSubmit: submitSpy,
+      'onUpdate:dirty': dirtySpy,
+      onOpenLinkPicker: vi.fn(),
+    }))
+    app.mount(container)
+    try {
+      await flushUi()
+      const input = () => container.querySelector<HTMLInputElement>('#field_when')!
+      const typeDraft = (value: string) => {
+        input().value = value
+        input().dispatchEvent(new Event('input', { bubbles: true }))
+        input().dispatchEvent(new Event('change', { bubbles: true }))
+      }
+      const submit = () => container.querySelector('form')!.dispatchEvent(new Event('submit'))
+      const invalidDraft = type === 'date' ? '2027-02-29' : '2026-06-15 25:00'
+
+      typeDraft(invalidDraft)
+      await flushUi()
+      expect.soft(dirtySpy).toHaveBeenLastCalledWith(true)
+
+      loading.value = true
+      await flushUi(1)
+      expect(container.querySelector('form')?.style.display).toBe('none')
+      submit()
+      await flushUi()
+      expect(submitSpy).not.toHaveBeenCalled()
+      record.value = { ...record.value, data: { ...record.value.data } }
+      loading.value = false
+      await flushUi()
+      expect.soft(input().value).toBe(invalidDraft)
+      submit()
+      await flushUi()
+      expect.soft(submitSpy).not.toHaveBeenCalled()
+
+      record.value = { ...record.value, version: 2, data: { ...record.value.data, note: 'updated' } }
+      await flushUi()
+      expect.soft(input().value).toBe(invalidDraft)
+      expect.soft(dirtySpy).toHaveBeenLastCalledWith(true)
+      submit()
+      await flushUi()
+      expect.soft(submitSpy).not.toHaveBeenCalled()
+
+      typeDraft(type === 'date' ? '20261226' : '2026-06-16 11:00')
+      await flushUi()
+      submit()
+      await flushUi()
+      expect(submitSpy).toHaveBeenCalledTimes(1)
+      expect(submitSpy).toHaveBeenCalledWith({
+        note: 'updated',
+        when: type === 'date' ? '2026-12-26' : '2026-06-16T11:00:00.000Z',
+      })
+      typeDraft(invalidDraft)
+      await flushUi()
+      locked.value = true
+      await flushUi()
+      expect(input().disabled).toBe(true)
+      expect(input().value).not.toBe(invalidDraft)
+      locked.value = false
+      await flushUi()
+      expect(input().value).not.toBe(invalidDraft)
+    } finally {
+      app.unmount()
+      container.remove()
+    }
+  })
+
   it('picking a day writes it once, and another field or record does not inherit the draft', async () => {
     const form = mountDates()
     await flushUi()

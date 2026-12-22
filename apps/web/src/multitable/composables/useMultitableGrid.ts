@@ -705,6 +705,7 @@ export function useMultitableGrid(opts: {
       lastBatchId.value = null
       opts.onRowsOwnerChanged?.()
     }
+    dropSortFilterUnlessOwner(identity)
     rowsIdentity = identity
   }
   function isRowsIdentity(identity: GridWriteIdentity) {
@@ -972,6 +973,7 @@ export function useMultitableGrid(opts: {
       // Writes to vid already in flight BEFORE this load (captured before persistSortFilter queues this load's own).
       const writesAhead = vid ? sortFilterWriteTails.get(vid) : undefined
       let ownWrite: Promise<void> | undefined
+      dropSortFilterUnlessOwner()
       if (sortFilterDirty.value && vid && !filterInvalid.value) {
         if (sortFilterBaseline?.viewId === vid) ownWrite = persistSortFilter(vid)
         else resetSortFilterState()
@@ -1068,6 +1070,7 @@ export function useMultitableGrid(opts: {
       if (!keepRows) {
         // The grid no longer shows these rows: drop the edit history and the conflict too, as a view switch does.
         if (denied) {
+          resetSortFilterState()
           for (const [recordId, queue] of recordWriteQueues) {
             if (queue.sheetId === sid) retireRecordWrites(recordId)
           }
@@ -1215,6 +1218,10 @@ export function useMultitableGrid(opts: {
     sortFilterDirty.value = false
     sortFilterBaseline = null
     liveDiscard = null
+  }
+
+  function dropSortFilterUnlessOwner(identity: GridWriteIdentity = readGridWriteIdentity()) {
+    if (!sameGridWriteIdentity(rowsIdentity, identity)) resetSortFilterState()
   }
 
   // Everything a view switch must forget (客户反馈 2026-09-24 #5, #6075 round 2): the sort/filter state AND the
@@ -2608,6 +2615,12 @@ export function useMultitableGrid(opts: {
     resetManualRowsScope(enabled)
     if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
     return loadViewData(0)
+  }
+
+  if (opts.sessionEpoch) {
+    watch(opts.sessionEpoch, () => {
+      dropSortFilterUnlessOwner()
+    }, { flush: 'sync' })
   }
 
   // --- Watch sheet/view changes ---

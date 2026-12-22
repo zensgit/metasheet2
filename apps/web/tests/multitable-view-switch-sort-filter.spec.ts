@@ -211,12 +211,13 @@ function mountHarness(
   isPersonalMode?: () => boolean,
   onSortFilterWriteFailed?: (viewId: string) => void,
   toolbarFields: MetaField[] = FIELDS,
+  sessionEpoch = ref(0),
 ) {
   const viewId = ref(initialViewId)
   let grid!: ReturnType<typeof useMultitableGrid>
   const Harness = defineComponent({
     setup() {
-      grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed })
+      grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed, sessionEpoch })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
         if (grid.filterInvalid?.value) return
@@ -715,6 +716,78 @@ describe('view switch: the loaded view is authoritative for sort + filter (å®¢æˆ
     })
     expect(server.updateView).not.toHaveBeenCalled()
   })
+})
+
+it.each([
+  ['2026-06-01', 'account-b', 'org-a', 'org-a'],
+  ['2026-12-25', 'account-a', 'org-a', 'org-a'],
+  ['2026-12-25', 'account-a', 'org-b', 'org-a'],
+  ['2026-12-25', 'account-a', 'org-a', 'org-b'],
+] as const)('renders %s on the same view after account %s, claim %s, organization %s, and does not write', async (nextDate, account, tenantClaim, tenantHint) => {
+  const sessionEpoch = ref(0)
+  const keys = ['auth_token', 'jwt', 'devToken', 'tenantId', 'workspaceId', 'metasheet.explicitSessionOrg.v1']
+  const saved = keys.map((key) => localStorage.getItem(key))
+  const restore = () => keys.forEach((key, index) => {
+    const value = saved[index]
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+  })
+  const token = (sub: string, claim: string) => `test.${btoa(JSON.stringify({ sub, tenantId: claim }))}.test`
+  keys.forEach((key) => localStorage.removeItem(key))
+  localStorage.setItem('auth_token', token('account-a', 'org-a'))
+  localStorage.setItem('tenantId', 'org-a')
+  try {
+    const server = makeServer()
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+    const { container, viewId, grid } = mountHarness(server, 'view_new', undefined, undefined, [
+      ...FIELDS, { id: 'due', name: 'Due', type: 'date' },
+    ], sessionEpoch)
+    await flush()
+    grid().addFilterRule(rule)
+    filterTrigger(container).click()
+    await flush()
+    const typed = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    typed.value = '2027-02-29'
+    typed.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(typed.getAttribute('aria-invalid')).toBe('true')
+    expect(grid().filterInvalid.value).toBe(true)
+    expect(grid().sortFilterDirty.value).toBe(true)
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [{ ...rule, value: nextDate }] }
+    localStorage.setItem('auth_token', token(account, tenantClaim))
+    localStorage.setItem('tenantId', tenantHint)
+    if (account === 'account-b') {
+      sessionEpoch.value++
+      await flush()
+      expect(grid().filterRules.value).toEqual([])
+      expect(grid().filterInvalid.value).toBe(false)
+    }
+    if (account === 'account-a' && tenantClaim === 'org-a' && tenantHint === 'org-a') {
+      server.loadView.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      await grid().loadViewData()
+      await flush()
+      expect(grid().filterRules.value).toEqual([])
+      expect(grid().filterInvalid.value).toBe(false)
+      expect(server.updateView).not.toHaveBeenCalled()
+      return
+    }
+    await grid().loadViewData()
+    await flush()
+    expect(viewId.value).toBe('view_new')
+    if (!document.querySelector('.meta-toolbar__filter-panel input[aria-label="Filter value"]')) {
+      filterTrigger(container).click()
+      await flush()
+    }
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(grid().filterRules.value).toEqual([{ fieldId: 'due', operator: 'is', value: nextDate }])
+    expect(grid().filterInvalid.value).toBe(false)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(input.value).toBe(nextDate)
+    expect(input.getAttribute('aria-invalid')).not.toBe('true')
+  } finally {
+    restore()
+  }
 })
 
 describe('#6075 round 2: in-flight writes, discarded edits, and the column / grouping state', () => {

@@ -1266,6 +1266,82 @@ describe('business timezone — UI surfaces (TZ-independent)', () => {
     junk.unmount()
   })
 
+  it('filter row: keyboard switch to another empty date-time field in the same zone closes the stale panel and writes nothing', async () => {
+    setBusinessTimezone('Asia/Kathmandu')
+    const fields = [
+      { id: 'fld_start', name: 'Start', type: 'dateTime', property: { timezone: 'UTC' } },
+      { id: 'fld_end', name: 'End', type: 'dateTime', property: { timezone: 'UTC' } },
+    ] as MetaField[]
+    type Rule = { fieldId: string; operator: string; value?: unknown }
+    const state = reactive<{ rule: Rule }>({
+      rule: { fieldId: 'fld_start', operator: 'is', value: '' },
+    })
+    const updates: Rule[] = []
+    const view = mount(() => h(MetaFilterConditionRow, {
+      rule: state.rule,
+      fields,
+      onUpdate: (rule: Rule) => {
+        updates.push(rule)
+        state.rule = rule
+      },
+    }))
+    try {
+      await flushUi()
+      const selects = view.container.querySelectorAll('select')
+      expect(selects).toHaveLength(2)
+      const field = selects[0] as HTMLSelectElement
+      const operator = selects[1] as HTMLSelectElement
+      const text = () => view.container.querySelector('input[data-filter-datetime]') as HTMLInputElement
+      typeInto(text(), '2026-12-15 08:15')
+      await flushUi()
+
+      const trigger = view.container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement | null
+      expect(trigger?.disabled).toBe(false)
+      trigger!.click()
+      await flushUi()
+      const panel = () => document.body.querySelector('[data-meta-datetime-picker-panel]')
+      const openPanel = panel() as HTMLElement | null
+      expect(openPanel).not.toBeNull()
+      const day = openPanel!.querySelector('[data-date]:not([aria-disabled="true"])') as HTMLButtonElement | null
+      expect(day).not.toBeNull()
+      const picked = day!.getAttribute('data-date')
+      day!.click()
+      await flushUi()
+      const time = openPanel!.querySelector('input') as HTMLInputElement | null
+      expect(time?.disabled).toBe(false)
+      time!.value = '08:15'
+      time!.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      const confirm = openPanel!.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement | null
+      expect(confirm?.disabled).toBe(false)
+      expect(updates).toEqual([])
+      expect(text().value).toBe('2026-12-15 08:15')
+
+      expect(Array.from(operator.options, (option) => option.value)).toContain('greater')
+      operator.value = 'greater'
+      operator.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      expect(updates).toEqual([{ fieldId: 'fld_start', operator: 'greater', value: '' }])
+      expect(panel()).not.toBeNull()
+      expect((panel()!.querySelector('input') as HTMLInputElement).value).toBe('08:15')
+      expect(panel()!.querySelector('[aria-selected="true"]')?.getAttribute('data-date')).toBe(picked)
+      expect(text().value).toBe('2026-12-15 08:15')
+
+      expect(Array.from(field.options, (option) => option.value)).toContain('fld_end')
+      field.value = 'fld_end'
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      expect(updates).toEqual([
+        { fieldId: 'fld_start', operator: 'greater', value: '' },
+        { fieldId: 'fld_end', operator: 'is', value: '' },
+      ])
+      expect(panel()).toBeNull()
+      expect(text().value).toBe('')
+    } finally {
+      view.unmount()
+    }
+  })
+
   it('export text (B1) and import parse (B1) agree: both use the business wall clock and round-trip', async () => {
     setBusinessTimezone('Asia/Kathmandu')
     const dt = { id: 'fld_dt', name: 'When', type: 'dateTime', property: { timezone: 'UTC' } } as MetaField
