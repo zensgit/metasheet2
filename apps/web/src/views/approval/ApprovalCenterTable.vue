@@ -62,10 +62,18 @@
         <StatusTag v-else v-bind="closeReasons.tagProps(row)" />
       </template>
     </el-table-column>
-    <!-- 230: room for the zone label the shared formatter appends, e.g. "(GMT+8)". -->
-    <el-table-column :label="t.colCreatedAt" width="230">
+    <!-- An attendance time carries a zone label of any length: "(+08:00 · 北京)", or the IANA id of a
+         zone without a Chinese name. The label is one unit: beside the time when it fits, else whole
+         on a line of its own. 262 holds the longest label at its 12px, and the table still fits a
+         1280px screen. -->
+    <el-table-column :label="t.colCreatedAt" width="262">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
-        {{ formatRowDate(row) }}
+        <template v-if="attendanceInstant && isAttendanceApproval(row)">
+          <template v-for="{ time, label } in [splitZoneLabel(formatRowDate(row))]" :key="time">
+            <span class="approval-center__instant-part">{{ time }}</span>{{ ' ' }}<span v-if="label" class="approval-center__instant-part approval-center__instant-zone">{{ label }}</span>
+          </template>
+        </template>
+        <template v-else>{{ formatRowDate(row) }}</template>
       </template>
     </el-table-column>
     <!-- B1-03 (part 2): 已等待 aging — glanceable severity (>3d warn / >7d urgent), pending-tab
@@ -108,6 +116,7 @@ import BatchPostProgress from './BatchPostProgress.vue'
 import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 import { attendanceTypeTagText, isAttendanceApprovalRow, stepProgressDisplay } from './attendanceRowDisplay'
 import { isAttendanceApproval } from '../../approvals/attendanceRequestLink'
+import { splitZoneLabel } from '../attendance/attendanceCompanyZoneDisplay'
 
 // UF-5 (ui-foundation-design-lock-20260706.md §6): the shared table body behind ApprovalCenterView's
 // four tabs (待我处理/我发起的/抄送我的/已完成), which previously each hand-rolled the same
@@ -260,6 +269,14 @@ defineExpose({
   border-radius: 50%;
   background: var(--el-color-danger);
   vertical-align: middle;
+}
+
+.approval-center__instant-part {
+  display: inline-block;
+}
+
+.approval-center__instant-zone {
+  font-size: 12px;
 }
 
 /* B1-03: 已等待 aging severity — normal inherits the surrounding text color; warn/urgent escalate. */

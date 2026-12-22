@@ -1290,7 +1290,7 @@ import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { apiFetch } from '../../utils/api'
 import {
   attendanceSnapshotInstantLabels, COMPANY_ZONE_LOADING_PLACEHOLDER, companyZoneDegradedHint, companyZoneDisplayLocale, companyZonePageHint,
-  formatCompanyInstant, formatDeviceInstant, readDeviceTimezone, zoneSecondaryRangeLine,
+  companyZoneUnsetHint, deviceZonePageHint, formatCompanyInstant, formatDeviceInstant, readDeviceTimezone, zoneSecondaryRangeLine,
 } from '../attendance/attendanceCompanyZoneDisplay'
 import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import { buildUpcomingNodes, type UpcomingApprovalNode } from '../../approvals/upcomingNodes'
@@ -1871,15 +1871,27 @@ const attendanceSnapshotOrgId = computed(() => {
   const value = approval.value?.formSnapshot?.orgId
   return typeof value === 'string' ? value : null
 })
-const { zone: attendanceCompanyZone, state: attendanceCompanyZoneState } = useAttendanceCompanyTimezone({
+const { zone: attendanceCompanyZone, state: attendanceCompanyZoneState, retryIfUnavailable: retryAttendanceCompanyZone } = useAttendanceCompanyTimezone({
   send: apiFetch,
   enabled: () => isAttendanceSourcedApproval.value && !!canOpenAttendance.value,
   expectedOrgId: () => attendanceSnapshotOrgId.value,
 })
+// Every reload of the approval publishes a new object. `post`: after the zone read that a changed
+// organization starts by itself.
+watch(approval, () => retryAttendanceCompanyZone(), { flush: 'post' })
 const attendanceZoneHint = computed(() => {
-  if (!isAttendanceSourcedApproval.value || attendanceCompanyZoneState.value === 'loading') return ''
-  const zone = attendanceCompanyZone.value
-  return zone ? companyZonePageHint(zone, new Date(), isZh.value) : companyZoneDegradedHint(isZh.value)
+  const state = attendanceCompanyZoneState.value
+  if (!isAttendanceSourcedApproval.value || state === 'loading') return ''
+  if (state === 'unset') return companyZoneUnsetHint(isZh.value)
+  if (state === 'unavailable') return companyZoneDegradedHint(isZh.value)
+  // The offset of the times below, not today's: the requested time, else the created time.
+  const snapshot = approval.value?.formSnapshot
+  const at = new Date([snapshot?.requestedInAt, snapshot?.requestedOutAt, approval.value?.createdAt]
+    .find((value): value is string => typeof value === 'string' && value !== '') ?? Date.now())
+  // `idle`: this viewer may not read attendance, so nothing was read and nothing failed.
+  return attendanceCompanyZone.value
+    ? companyZonePageHint(attendanceCompanyZone.value, at, isZh.value)
+    : deviceZonePageHint(readDeviceTimezone(), at, isZh.value)
 })
 function formatAttendanceSourcedInstant(value: unknown): string | null {
   if (typeof value !== 'string') return null

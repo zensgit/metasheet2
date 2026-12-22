@@ -1786,6 +1786,7 @@ async function handleExportCsv(): Promise<void> {
 let isInitialTabLoad = true
 
 function loadCurrentTab() {
+  attendanceCompanyZone.retryIfUnavailable()
   const filters = {
     search: searchText.value || undefined,
     status: (statusFilter.value || undefined) as ApprovalStatus | undefined,

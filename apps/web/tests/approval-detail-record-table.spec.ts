@@ -1594,7 +1594,8 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
     expect(formValue('结束／申请下班时间')).toBe('-')
     expect(formValue('requestedInAt')).toBeUndefined()
-    expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('公司时区未能读取，以下时间按本机时区显示')
+    // Nothing was read, so nothing failed: the sentence only names the zone in use.
+    expect(container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()).toBe('以下时间按本机时区 +09:00 · 东京 显示')
     expect(container!.textContent).not.toContain(ATTENDANCE_IN)
     expect(container!.textContent).not.toMatch(/GMT|UTC/)
     expect(apiFetchMock.mock.calls.filter((call) => String(call[0]).includes('/api/attendance/'))).toEqual([])
@@ -1772,6 +1773,72 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     release(okJson(SHANGHAI_RULES_ME))
     await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)'))
     expect(container!.textContent).not.toContain('东京')
+  })
+
+  const zoneHint = () => container!.querySelector('[data-attendance-company-zone-hint]')?.textContent?.trim()
+  const rulesMeCalls = () => apiFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('/api/attendance/rules/me'))
+  const rulesMeIn = (zone: string) => ({ ...SHANGHAI_RULES_ME, attendanceTimeContext: { ...SHANGHAI_RULES_ME.attendanceTimeContext, effectiveTimezone: zone,
+    currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(SHANGHAI_RULES_ME.attendanceTimeContext.resolvedForInstant)) } })
+  function serveRulesMe(reply: () => Response) {
+    mockApprovalAccess.value = { isAdmin: false, permissions: ['attendance:read'] }
+    apiFetchMock.mockImplementation(async (path: string) => String(path).startsWith('/api/attendance/rules/me')
+      ? reply() : new Response('{}', { status: 404 }))
+  }
+
+  it('a default rule saved as UTC is a company zone that is not set: labeled device times, and the page says so', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    serveRulesMe(() => okJson(rulesMeIn('UTC')))
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe('公司时区尚未设置，以下时间按本机时区显示'))
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
+    expect(container!.textContent).not.toContain('+00:00')
+  })
+
+  it('a New York company: a July request keeps its summer offset and the sentence names the city only', async () => {
+    mockDeviceZone.value = 'Asia/Kolkata'
+    serveRulesMe(() => okJson(rulesMeIn('America/New_York')))
+    mockActiveApproval.value = attendanceInstance({ createdAt: '2026-12-05T02:00:00.000Z',
+      formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att', requestedInAt: '2026-07-06T13:00:00.000Z' } })
+    await mountView()
+    await vi.waitFor(() => expect(formValue('开始／申请上班时间')).toBe('2026/7/6 09:00:00 (-04:00 · 纽约)'))
+    expect(container!.textContent).toContain('2026/12/4 21:00:00 (-05:00 · 纽约)')
+    expect(zoneHint()).toBe('以下时间为公司时区 纽约')
+  })
+
+  // Moscow moved from +04:00 to +03:00 for good in 2014, so the offset depends on the instant used.
+  it.each([
+    ['the requested time', { requestedInAt: '2013-07-06T06:00:00.000Z' }, '2026-12-05T02:00:00.000Z', '以下时间为公司时区 +04:00 · 莫斯科'],
+    ['the end when there is no start', { requestedInAt: null, requestedOutAt: '2013-07-06T06:00:00.000Z' }, '2026-12-05T02:00:00.000Z', '以下时间为公司时区 +04:00 · 莫斯科'],
+    ['the created time without a requested one', { requestedInAt: null, requestedOutAt: null }, '2013-07-06T06:00:00.000Z', '以下时间为公司时区 +04:00 · 莫斯科'],
+  ])('the page sentence takes its offset from %s, not from today', async (_name, times, createdAt, sentence) => {
+    serveRulesMe(() => okJson(rulesMeIn('Europe/Moscow')))
+    mockActiveApproval.value = attendanceInstance({ createdAt, formSnapshot: { ...attendanceSnapshot(), orgId: 'org_att', ...times } })
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe(sentence))
+  })
+
+  it('reloading the approval reads the zone again after a failed read, and stops once it is known', async () => {
+    mockDeviceZone.value = 'Asia/Tokyo'
+    const answers = [() => new Response('{}', { status: 503 }), () => new Response('{}', { status: 503 }), () => okJson(SHANGHAI_RULES_ME)]
+    serveRulesMe(() => answers.shift()!())
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe('公司时区未能读取，以下时间按本机时区显示'))
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(1)
+
+    // Every reload publishes a new object in the store.
+    mockActiveApproval.value = attendanceInstance()
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(2)
+    mockActiveApproval.value = attendanceInstance()
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(3)
+    expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)')
+    mockActiveApproval.value = attendanceInstance()
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(3)
   })
 
   it('the same snapshot keys on a non-attendance instance keep their raw rendering', async () => {
