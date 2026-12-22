@@ -246,15 +246,38 @@ describe('the pickers', () => {
 
   it('say when a text is not a city', async () => {
     await open(['Asia/Tokyo'], 1)
-    for (const wrong of ['Atlantis', 'UTC', 'Etc/GMT-7']) {
+    // The second line: ids a browser knows and the server refuses, because they do not name a region and a city.
+    for (const wrong of ['Atlantis', 'Nowhere/City', 'UTC', 'Etc/GMT-7',
+      'Japan', 'Portugal', 'CET', 'PRC', 'asia/kolkata', '+12:34', '-12:00', 'SystemV/EST5']) {
       await type(1, wrong)
-      expect(rowMessage(1), wrong).toBe('请从列表中选择城市时区。')
-      expect(canSave(), wrong).toBe(false)
+      expect.soft(rowMessage(1), wrong).toBe('请从列表中选择城市时区。')
+      expect.soft(canSave(), wrong).toBe(false)
     }
     expect(rowMessage(0)).toBeNull()
     await type(1, '')
     expect(rowMessage(1)).toBeNull()
     expect(canSave()).toBe(false)
+  })
+
+  it('mark a saved id in the wrong case, which the server would refuse in the next save', async () => {
+    await open(['Europe/London', 'Asia/TOKYO'], 1)
+    expect([rowMessage(0), rowMessage(1)]).toEqual([null, '请从列表中选择城市时区。'])
+  })
+
+  it('mark none of the zones they offer', async () => {
+    const zones = buildTimezoneOptions(null)
+    expect(zones.length).toBeGreaterThan(400)
+    await open([], 0, { companyTimezone: null })
+    const marked: string[] = []
+    for (let start = 0; start < zones.length; start += 3) {
+      const three = zones.slice(start, start + 3)
+      send.mockResolvedValueOnce(list(three, 1))
+      readButton().click()
+      await settle()
+      expect(values().slice(0, three.length)).toEqual(three)
+      three.forEach((zone, index) => { if (rowMessage(index)) marked.push(zone) })
+    }
+    expect(marked).toEqual([])
   })
 
   it('keep a typed id their list does not have when the field is left after Enter', async () => {

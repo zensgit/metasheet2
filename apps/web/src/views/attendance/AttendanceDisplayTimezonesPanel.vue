@@ -70,7 +70,7 @@ import { apiFetch } from '../../utils/api'
 import AttendanceTimezoneSelect from './AttendanceTimezoneSelect.vue'
 import { ATTENDANCE_DISPLAY_TIMEZONES_MAX, sameAttendanceZone } from './attendanceCompanyZoneDisplay'
 import {
-  attendanceZoneHasNoPlace, buildTimezoneOptionEntries, formatTimezoneOptionLabel, isRecognizedAttendanceTimeZone,
+  buildTimezoneOptionEntries, canonicalAttendanceZoneId, formatTimezoneOptionLabel, isRecognizedAttendanceTimeZone,
 } from './attendanceTimezones'
 
 const props = defineProps<{
@@ -105,10 +105,19 @@ const chosen = computed(() => rows.value.filter(zone => zone !== ''))
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((zone, index) => zone === b[index])
 const changed = computed(() => !sameList(chosen.value, saved.value.timezones))
 
+// The server's own check of an entry (`isCityZone` in attendance-timezone-policy-routes.cjs), so that a row
+// says what the server would refuse: `Japan`, `CET`, `asia/kolkata`, `+12:34`, `Etc/GMT-8`.
+const CITY_ZONE = /^[A-Z][A-Za-z_-]*(?:\/[A-Z][A-Za-z0-9_+-]*)+$/
+function isCityZone(zone: string): boolean {
+  if (!CITY_ZONE.test(zone) || /^(?:etc|systemv)\//i.test(zone) || !isRecognizedAttendanceTimeZone(zone)) return false
+  const canonical = canonicalAttendanceZoneId(zone)
+  return canonical === zone || canonical.toLowerCase() !== zone.toLowerCase()
+}
+
 const rowLabel = (index: number) => props.tr(`Display timezone ${index + 1}`, `附属时区 ${index + 1}`)
 const rowMessages = computed(() => rows.value.map((zone, index): string | null => {
   if (!zone) return null
-  if (!isRecognizedAttendanceTimeZone(zone) || attendanceZoneHasNoPlace(zone)) {
+  if (!isCityZone(zone)) {
     return props.tr('Choose a city timezone from the list.', '请从列表中选择城市时区。')
   }
   const earlier = rows.value.slice(0, index).findIndex(other => sameAttendanceZone(other, zone))
