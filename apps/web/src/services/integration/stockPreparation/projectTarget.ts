@@ -52,9 +52,11 @@
 // (`details.field`, clamped to the whitelist here) and never echoes the value.
 //
 // VALUES-FREE: states, handles, counts and clamped codes. The business strings are the project
-// number the OPERATOR typed, which is sent in the path and never read back from a response, and —
+// number the OPERATOR typed, which is sent in the path and checked against the pending-view target echo, and —
 // on the S3 fields routes only — the three project-level texts the operator reads and edits.
 import { apiFetch } from '../../../utils/api'
+import { isStockPreparationDispatchLocatorHandle } from './bomSnapshotDiff'
+import { readPrivatePage } from './privateRead'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import {
   clampErrorCode,
@@ -639,7 +641,9 @@ export function isStockPrepProjectSheetsDisabled(error: unknown): boolean {
 type SharedRecreationState = { status: 'ready'; deletionId: string | null } | { status: 'deleted'; deletionId: string }
 
 export interface StockPreparationProjectTargetApi {
-  get(projectNo: string): Promise<StockPrepProjectTargetState>
+  get(projectNo: string, ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetState>
+  /** Recheck the active project and the host's view access on an explicit operator click. */
+  readVerifiedTodo?(projectNo: string, boundSheetId: string, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
   create(projectNo: string): Promise<StockPrepProjectTargetCreated>
   list(): Promise<StockPrepProjectTargetList>
   sharedRecreation?(projectNo: string, deletionId?: string): Promise<SharedRecreationState>
@@ -686,9 +690,52 @@ async function readEnvelope<T>(response: Response | undefined, route: string, cl
 
 const TARGET_BASE = '/api/integration/stock-preparation'
 
+// The registry derives a handle even if provisioning skipped the view. Require the
+// host's own permission and the specific provisioned grid, never a default view.
+function verifiedTodoContext(raw: unknown, sheetId: string, viewId: string): { sheetId: string; viewId: string } | null {
+  if (!isRecord(raw) || !isRecord(raw.sheet) || raw.sheet.id !== sheetId
+    || !isRecord(raw.capabilities) || raw.capabilities.canRead !== true
+    || !isRecord(raw.viewPermissions) || !Array.isArray(raw.views)) return null
+  const permission = raw.viewPermissions[viewId]
+  if (!isRecord(permission) || permission.canAccess !== true) return null
+  const matches = raw.views.filter(view => isRecord(view) && view.id === viewId)
+  const view: unknown = matches[0]
+  if (matches.length !== 1 || !isRecord(view) || view.sheetId !== sheetId || view.type !== 'grid'
+    || !isRecord(view.config) || !isRecord(view.config.stockPreparation)) return null
+  const todo = view.config.stockPreparation.todoView
+  return isRecord(todo) && todo.logicalId === 'prep-todo' ? { sheetId, viewId } : null
+}
+
+// The receipt and board use the same host proof. Receipt callers must be able
+// to distinguish lost access from a missing or incorrectly provisioned grid.
+export async function readVerifiedTodoContext(sheetId: string, viewId: string, current: () => boolean): Promise<boolean> {
+  if (!current() || !isStockPreparationDispatchLocatorHandle(sheetId)
+    || !isStockPreparationDispatchLocatorHandle(viewId) || sheetId === viewId) return false
+  const path = `/api/multitable/context?sheetId=${encodeURIComponent(sheetId)}&viewId=${encodeURIComponent(viewId)}`
+  try {
+    await readPrivatePage(path, response => readEnvelope(response, 'GET /api/multitable/context',
+      raw => verifiedTodoContext(raw, sheetId, viewId)), 'Project view session changed', current)
+    return current()
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status
+    if (status === 401 || status === 403) throw error
+    return false
+  }
+}
+
 export function createStockPreparationProjectTargetApi(scope: IntegrationScope): StockPreparationProjectTargetApi {
-  const query = buildQueryString({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
+  const { tenantId, workspaceId } = scope
+  const query = buildQueryString({ tenantId, workspaceId })
   const suffix = query ? `?${query}` : ''
+  const targetRoute = 'GET …/projects/:projectNo/target'
+  const targetUrl = (projectNo: string) => `${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target${suffix}`
+  const readPrivateTarget = (projectNo: string, current: () => boolean) => readPrivatePage(
+    targetUrl(projectNo),
+    response => readEnvelope(response, targetRoute,
+      raw => isRecord(raw) && raw.projectNo === projectNo ? clampStockPrepProjectTargetState(raw) : null),
+    'Project target session changed',
+    () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId,
+  )
   return {
     async sharedRecreation(projectNo, deletionId) {
       const tenant = scope.tenantId
@@ -711,10 +758,25 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
         return raw.status === 'deleted' && id !== null ? { status: 'deleted', deletionId: id } : null
       })
     },
-    async get(projectNo: string) {
-      const route = 'GET …/projects/:projectNo/target'
-      const response = await apiFetch(`${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target${suffix}`)
-      return readEnvelope(response, route, clampStockPrepProjectTargetState)
+    async get(projectNo: string, ownerCurrent?: () => boolean) {
+      if (ownerCurrent) return readPrivateTarget(projectNo, ownerCurrent)
+      return readEnvelope(await apiFetch(targetUrl(projectNo)), targetRoute, clampStockPrepProjectTargetState)
+    },
+    async readVerifiedTodo(projectNo, boundSheetId, current) {
+      const live = () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
+      if (!live() || typeof projectNo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(projectNo)
+        || !isStockPreparationDispatchLocatorHandle(boundSheetId)) return null
+      try {
+        const target = await readPrivateTarget(projectNo, live)
+        const { sheetId, viewId: fill, todoViewId: viewId } = target
+        if (!live() || target.status !== 'active' || sheetId !== boundSheetId
+          || !isStockPreparationDispatchLocatorHandle(fill) || !isStockPreparationDispatchLocatorHandle(viewId)
+          || fill === viewId || fill === sheetId || viewId === sheetId) return null
+        const verified = await readVerifiedTodoContext(sheetId, viewId, live)
+        return verified && live() ? { sheetId, viewId } : null
+      } catch {
+        return null
+      }
     },
     async create(projectNo: string) {
       const route = 'POST …/projects/:projectNo/target'
@@ -890,9 +952,12 @@ export interface StockPrepProjectPullDeps {
   sharedRetry?: { deletionId: string | null; remember: (deletionId: string | null) => void }
 }
 
-async function rereadCounts(api: StockPreparationProjectTargetApi, projectNo: string): Promise<StockPrepProjectTargetState | null> {
+async function rereadCounts(
+  api: StockPreparationProjectTargetApi, projectNo: string, ownerCurrent?: () => boolean,
+): Promise<StockPrepProjectTargetState | null> {
+  if (ownerCurrent?.() === false) return null
   try {
-    return await api.get(projectNo)
+    return ownerCurrent ? await api.get(projectNo, ownerCurrent) : await api.get(projectNo)
   } catch {
     return null
   }
@@ -1028,7 +1093,7 @@ export function stockPrepProjectNumbersMatch(projectNo: string, typed: string): 
  * would refuse it too, but nothing should leave the browser on a typo.
  */
 export async function changeStockPreparationProjectTargetLifecycle(
-  deps: Pick<StockPrepProjectPullDeps, 'targetApi' | 'canPull'>,
+  deps: Pick<StockPrepProjectPullDeps, 'targetApi' | 'canPull' | 'isCurrent'>,
   action: StockPrepProjectLifecycleAction,
   projectNo: string,
   typedProjectNo: string,
@@ -1043,7 +1108,7 @@ export async function changeStockPreparationProjectTargetLifecycle(
   } catch (error) {
     return { kind: 'refused', action, status: projectTargetErrorStatus(error), code: projectTargetErrorCode(error) }
   }
-  return { kind: 'done', action, state: await rereadCounts(api, projectNo) }
+  return { kind: 'done', action, state: await rereadCounts(api, projectNo, deps.isCurrent) }
 }
 
 // ---------------------------------------------------------------------------

@@ -77,6 +77,7 @@ import {
 } from '../src/services/integration/stockPreparation/operatorHomeMemory'
 import type { StockPreparationOperatorDirectory, StockPreparationOperatorProject } from '../src/services/integration/stockPreparation/confirmationQueue'
 import {
+  invalidateStockPreparationOperatorHomeDirectory,
   readStockPreparationOperatorHomeDirectory,
   resetStockPreparationOperatorHomeDirectoryThrottle,
 } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
@@ -96,6 +97,7 @@ function emptyDirectory(): StockPreparationOperatorDirectory {
 function directoryRow(overrides: Record<string, unknown> = {}): StockPreparationOperatorProject {
   return {
     projectId: 'p1',
+    openRefreshHoldCount: 0,
     projectNo: PROJECT_NO,
     projectName: null,
     projectStatus: 'active',
@@ -1389,6 +1391,7 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
 
   it('G1 on the home screen: no card CTA is a filled --ms-color-primary button', () => {
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE,
       directory: directoryWith({ pendingDecisionCount: 2 }),
       directoryLoaded: true,
     })
@@ -1539,6 +1542,34 @@ describe('首页目录读节流 (P0 补项 4c) — operatorHomeDirectory.ts', ()
     await readStockPreparationOperatorHomeDirectory(SCOPE)
     await readStockPreparationOperatorHomeDirectory(SCOPE)
     expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reuse a directory across a token change with the same subject while the board is unmounted', async () => {
+    const previous = localStorage.getItem('auth_token')
+    const subject = btoa(JSON.stringify({ sub: 'synthetic-user' }))
+    try {
+      localStorage.setItem('auth_token', 'test.' + subject + '.old')
+      const first = await readStockPreparationOperatorHomeDirectory(SCOPE)
+      localStorage.setItem('auth_token', 'test.' + subject + '.new')
+      const second = await readStockPreparationOperatorHomeDirectory(SCOPE)
+      expect(second).not.toBe(first)
+      expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('rejects a directory read still in flight when a decision invalidates it, keeping the replacement cached', async () => {
+    let resolve!: (value: Response) => void
+    h.apiFetch.mockReturnValueOnce(new Promise<Response>(done => { resolve = done }))
+    const old = readStockPreparationOperatorHomeDirectory(SCOPE)
+    invalidateStockPreparationOperatorHomeDirectory(SCOPE)
+    const fresh = await readStockPreparationOperatorHomeDirectory(SCOPE)
+    resolve(ok(emptyDirectory()))
+    await expect(old).rejects.toThrow('superseded')
+    expect(await readStockPreparationOperatorHomeDirectory(SCOPE)).toBe(fresh)
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
   })
 
   it('the one request it does make opts into the pull-target U2 flag only', async () => {

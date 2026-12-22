@@ -140,6 +140,8 @@ const EXISTING_ROW_CREATED_BY = Symbol.for('metasheet.stock-preparation.existing
 // Read ONLY by the continuation pairing module (through `recordRefOf`) to bind a continuation's members
 // to concrete record ids and to name hold subjects. Value: frozen `{ id: string, version: number|null }`.
 const EXISTING_ROW_RECORD_REF = Symbol.for('metasheet.stock-preparation.existingRow.recordRef')
+// A logical and physical column mapped to the same cell in the project read.
+const EXISTING_ROW_AMBIGUOUS_FIELDS = Symbol.for('metasheet.stock-preparation.existingRow.ambiguousFields')
 const EXISTING_MISSING_KEY_CONFLICT_TYPES = Object.freeze({
   pluginOrLegacy: 'missing_existing_idempotency_key',
   foreign: 'foreign_existing_row_missing_idempotency_key',
@@ -1525,6 +1527,40 @@ function makeInactiveDecision(existing, runId, plannedAt, humanFields) {
   }
 }
 
+function completedSpecConflictsWithConfirmation(input, first, authorization, continuation) {
+  if (input.reopenProtectedSpecification !== true || first.suspended !== true) return false
+  const count = first.holds.length
+  if (![1, 2].includes(count) || authorization.records.size !== count) return false
+  if (count === 2 && (first.counts[DECISIONS.MANUAL_CONFIRM] || continuation.continuations.length
+    || !sameStringSet(continuation.changePlan.recordIds, [...authorization.records.keys()]))) return false
+  const pairing = continuationModule()
+  const eligible = count === 2 ? pairing.isOrdinarySpecificationOnlyChange : pairing.isOrdinaryProtectedSpecificationChange
+  const targets = []
+  for (const hold of first.holds) {
+    const { detail } = hold
+    if (hold.kind !== 'content_change' || hold.continuationId || hold.confirmable || hold.notConfirmableReason !== 'needs_step5'
+      || !eligible(detail) || detail.inContinuation !== null || hold.subject?.recordId !== detail.recordId) return false
+    const record = authorization.records.get(detail.recordId)
+    if (!record || record.root || record.inContinuation || record.key !== detail.key) return false
+    const fields = Object.keys(record.writeFields)
+    if (fields.length !== Object.keys(detail.fields).length || fields.some(id => !Object.hasOwn(detail.fields, id)
+      || record.writeFields[id].before !== detail.fields[id].before || record.writeFields[id].after !== detail.fields[id].after)) return false
+    const matches = input.existingRows.filter(row => row.idempotencyKey === record.key
+      || row[EXISTING_ROW_RECORD_REF]?.id === record.recordId)
+    if (matches.length !== 1) return false
+    const [row] = matches
+    const ref = row[EXISTING_ROW_RECORD_REF]
+    if (row.idempotencyKey !== record.key || ref?.id !== record.recordId || !Number.isSafeInteger(ref.version)
+      || ref.version < 1 || ref.version !== detail.recordVersion || row.active !== true
+      || row.projectNo !== continuation.projectNo || !row.parentSourceId
+      || (count === 2 && (row[EXISTING_ROW_AMBIGUOUS_FIELDS] || (row.componentSpec ?? null) !== record.writeFields.componentSpec.before))) return false
+    targets.push({ row, after: record.writeFields.componentSpec.after })
+  }
+  // Validate every target before accepting a completion on any one of them.
+  const { changesProtectedStockPreparationSpec } = require('./stock-preparation-selected-dispatch-plan.cjs')
+  return targets.some(({ row, after }) => changesProtectedStockPreparationSpec(row, after))
+}
+
 function planStockPreparationConflicts(input = {}) {
   // Batch-refresh step 4 (PR-1) — the GOVERNED-PROJECT input (design §6.1). Server-held, never
   // request-supplied. ONLY `undefined` means "not governed": the plan below is then BYTE-IDENTICAL to the
@@ -1544,7 +1580,10 @@ function planStockPreparationConflicts(input = {}) {
   // `plan.continuation.changePlan` (the lanes bind the token / execution to it). Pure CPU, twice the planning cost
   // for a project that holds a confirmed plan (stated in the PR body).
   const first = planOnce(input, continuationInput, null)
-  const verdict = continuationModule().changePlanAuthorizationOf({ input: continuationInput, holds: first.holds || [] })
+  const checked = continuationModule().changePlanAuthorizationOf({ input: continuationInput, holds: first.holds || [] })
+  const verdict = checked.verdict === 'matches' && completedSpecConflictsWithConfirmation(input, first, checked.authorization, continuationInput)
+    ? { ...checked, verdict: 'stale', reason: 'protected_spec_change', authorization: null }
+    : checked
   const chosen = verdict.verdict === 'matches' ? planOnce(input, continuationInput, verdict.authorization) : first
   const stanza = Object.freeze({
     id: continuationInput.changePlan.id,
@@ -2044,6 +2083,7 @@ module.exports = {
   ANONYMOUS_HOLD_IDENTITY_PREFIX,
   EXISTING_ROW_CREATED_BY,
   EXISTING_ROW_RECORD_REF,
+  EXISTING_ROW_AMBIGUOUS_FIELDS,
   EXISTING_MISSING_KEY_CONFLICT_TYPES,
   CARRY_PROPOSAL_CONFLICT_TYPE,
   CARRY_PROPOSAL_CONFLICT_SUMMARY,

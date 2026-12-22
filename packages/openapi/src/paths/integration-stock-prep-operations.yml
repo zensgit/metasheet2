@@ -1,0 +1,482 @@
+paths:
+  /api/integration/stock-preparation/projects/{projectNo}/snapshot-batches:
+    get:
+      operationId: listStockPreparationRegisteredBatches
+      summary: 'List received batches for a registered project'
+      description: 'Requires the pull role. The list uses the live project registration, with up to 20 batches per page.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: page
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepProjectBatchPage'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/dispatch-history:
+    get:
+      operationId: readStockPreparationSnapshotDispatchHistory
+      summary: 'Read dispatch receipts for a received batch'
+      description: 'Requires the pull role. The registered target is present only when the source receipt verifies the active registration.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: snapshotBatchId
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: tenantId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: workspaceId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: projectId
+          schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepSnapshotDispatchHistory'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/received-lines:
+    get:
+      operationId: readStockPreparationSnapshotReceivedLines
+      summary: 'Read received material lines for a batch'
+      description: 'Requires the pull role and a retained receipt for the registered project. Pages contain up to 100 lines. Historical annotations appear only when verified.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: snapshotBatchId
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: tenantId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: workspaceId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: projectId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: page
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepSnapshotReceivedLines'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/changes:
+    get:
+      operationId: readStockPreparationSnapshotChanges
+      summary: 'Read changes against the preceding received batch'
+      description: 'Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: snapshotBatchId
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: page
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepSnapshotChangePage'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/target/material-change-rules:
+    get:
+      operationId: readStockPreparationMaterialChangeRules
+      summary: 'Read the registered project’s material change rules'
+      description: 'Requires the pull role. Supply history=previous for a bounded list of earlier settings.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: tenantId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: workspaceId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: history
+          schema: {type: string, enum: [previous]}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data:
+                    oneOf:
+                      - {$ref: '#/components/schemas/StockPrepMaterialChangeRulesState'}
+                      - {$ref: '#/components/schemas/StockPrepMaterialChangeRulesHistory'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    post:
+      operationId: saveStockPreparationMaterialChangeRules
+      summary: 'Save the registered project’s material change rules'
+      description: 'Requires the stock preparation administrator role. Supply the expected registration and version. An identical document returns written=false and retains the current version.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: tenantId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: workspaceId
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepMaterialChangeRulesWrite'}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepMaterialChangeRulesSaved'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/deferred-summary:
+    get:
+      operationId: readStockPreparationDeferredSummary
+      summary: 'Count open and deferred change items'
+      description: 'Requires the pull role and an active registration. This summary does not issue a page read receipt.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: tenantId
+          schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepDeferredSummary'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/dispatch-selected:
+    post:
+      operationId: dispatchStockPreparationSelectedChange
+      summary: 'Dispatch one selected change and defer the others'
+      description: 'Requires the pull role and sandbox dispatch policy. The selection must identify exactly one non-deferred hold. Supplementing uses the selected comparison and independent demand preserves existing records.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepSelectedDispatchRequest'}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepSelectedDispatchResult'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/executions/{executionId}/confirmed-changes:
+    get:
+      operationId: readStockPreparationExecutionConfirmation
+      summary: 'Read the changes confirmed for an execution'
+      description: 'Requires the pull role. Reads the immutable confirmed plan in pages of 20 records. Archived project history is eligible.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: path
+          name: executionId
+          required: true
+          schema: {type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$'}
+        - in: query
+          name: tenantId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: recordCursor
+          schema: {type: integer, minimum: 0, maximum: 4980, multipleOf: 20, default: 0}
+      responses:
+        '200':
+          description: 'Successful result for the current project scope'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepExecutionConfirmationPage'}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}

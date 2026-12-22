@@ -195,8 +195,10 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     fs.mkdirSync(be, { recursive: true })
     fs.cpSync(path.join(backend, 'src'), path.join(be, 'src'), { recursive: true })
     for (const file of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(backend, file), path.join(be, file))
-    fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'))
-    fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'))
+    // A Windows junction links these local directories without requiring a symbolic-link privilege.
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'), linkType)
+    fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'), linkType)
     return scratch
   }
   function patch(root: string, file: string, from: string, to: string): void {
@@ -214,9 +216,14 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     try {
       const rows = { [key]: row }
       expect(checkPayloadWriters(scratch, rows), 'the scratch copy reproduces the pinned digest').toEqual([])
-      const run = () => spawnSync(path.join(backend, 'node_modules/.bin/tsx'), ['-e',
-        "import('./src/multitable/field-codecs.ts').then(m => { process.stdout.write(JSON.stringify(m.sanitizeFieldProperty('string', {}))); process.exit(0) })"],
-      { cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000 })
+      const run = () => {
+        const result = spawnSync(process.execPath, [createRequire(__filename).resolve('tsx/cli'), '-e',
+          "const { sanitizeFieldProperty } = require('./src/multitable/field-codecs.ts'); process.stdout.write(JSON.stringify(sanitizeFieldProperty('string', {})), () => process.exit(0))"],
+        { cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000 })
+        if (result.error) throw result.error
+        expect(result.status, result.stderr).toBe(0)
+        return result
+      }
       expect(JSON.parse(run().stdout)).not.toHaveProperty('reviewerUserId')
       // The last helper of the composition chain (stock-preparation-manual-rows.ts) now emits a person id.
       patch(scratch, 'packages/core-backend/src/multitable/stock-preparation-manual-rows.ts',

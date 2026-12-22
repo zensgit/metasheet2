@@ -816,8 +816,8 @@ describe('EN locale — TasksView list page renders no CJK', () => {
     h_.resolveViewerTimeZone.mockReturnValue('')
     const el = await mountViewAt('/tasks')
 
-    expect(must(el, 'tasks-create-due-date').closest('label')?.textContent?.trim()).toBe('Due date (optional)')
-    expect(must(el, 'tasks-create-due-time').closest('label')?.textContent?.trim()).toBe('Due time (optional)')
+    expect((must(el, 'tasks-create-due-date') as HTMLInputElement).labels?.[0]?.textContent?.trim()).toBe('Due date (optional)')
+    expect((must(el, 'tasks-create-due-time') as HTMLInputElement).labels?.[0]?.textContent?.trim()).toBe('Due time (optional)')
     typeInto(el, 'tasks-create-title', 'New one')
     typeInto(el, 'tasks-create-due-date', '2031-03-04')
     await flush()

@@ -190,6 +190,7 @@
 //           row — keyed by the proven tenant; a header-fillable tenant here would mark another
 //           tenant's project pilot. Set-once; there is no unset surface.
 //       23. GET  …/projects/:projectNo/refresh/holds                       `stockPreparationRefreshHolds`
+//           deferredOnly=true also pins the active sheet and rechecks access before issuing a page receipt.
 //       24. GET  …/projects/:projectNo/refresh/holds/:holdId/evidence      `stockPreparationRefreshHoldEvidence`
 //       25. POST …/projects/:projectNo/refresh/holds/:holdId/keep          `stockPreparationRefreshHoldKeep`
 //       26. POST …/projects/:projectNo/refresh/continuations/confirm       `stockPreparationRefreshContinuationConfirm`
@@ -198,8 +199,11 @@
 //           备料分批拉取第一期 step 4 PR-4 (register R-59), PULL. ONE resolution for the six, in the shared
 //           context builder `stockPreparationRefreshDecisionContext` (http-routes.cjs), at the PULL tier:
 //           the hold page, the evidence and the relationship detail carry the proven tenant's PRIVATE
-//           business values (keys, quantities, before / after cells), and the confirm / keep / end
-//           decide over its step-4 rows and bump its sheet's plan generation. A header-fillable tenant
+//           business values (keys, quantities, before / after cells). Confirm and end decide over its
+//           step-4 rows and bump its sheet's plan generation. Items 25, 26 and 28 recheck the original
+//           PULL actor and tenant before locking and after their audit. Item 25 only records an open
+//           hold's deferral. Item 28 uses the relationship revision and outcome-specific hold facts.
+//           A header-fillable tenant
 //           here would read another tenant's values or confirm a relationship on its sheet; a
 //           TENANTLESS platform admin is refused (403 OPERATOR_SCOPE_TENANT_REQUIRED) — counts are the
 //           board's, values never theirs.
@@ -210,7 +214,14 @@
 //           call site): the change-plan page and the review READ the proven tenant's main sheet (behind the
 //           table-action wall) and its private record set; the confirm and the review decide over its step-4 /
 //           step-5 rows (the confirm bumps its sheet's plan generation). A header-fillable tenant here would read
-//           or approve another tenant's content change.
+//           or approve another tenant's content change. Items 30 and 31 call recheckOperatorAccess after
+//           receipt verification and again after the transactional audit append, before commit. Both
+//           checks bind the original PULL actor and tenant and re-read the request after the directory wait.
+//           For independent project tables, 25, 26, 28, 30 and 31 pin the active registration before consult and
+//           recheck it under lock on the decision transaction, after locking refresh state and before writes.
+//           Hold and written-plan read receipts carry the registration internally across requests. The
+//           relationship confirm also consumes hold receipts. Shared tables retain their original scope,
+//           and pages served while archived cannot count toward an active decision.
 //       32. GET  …/projects/:projectNo/target/manual-rows  `stockPreparationProjectManualRowsGet`
 //       33. POST …/projects/:projectNo/target/manual-rows  `stockPreparationProjectManualRowsSet`
 //           人工补充行 B4 (ADR adr-stock-prep-manual-rows-20261030 §4; register R-68), ADMIN. The GET answers the
@@ -258,6 +269,53 @@
 //           repair ledger rows; the two GETs read that sheet's fills (which human cells are filled — never their
 //           values) and that ledger's run list. Every real run is owner gate ② per sheet. A header-fillable tenant
 //           here would retire or restore rows of another tenant's sheet.
+//
+//       46. GET  …/projects/:projectNo/target/material-change-rules  `stockPreparationProjectMaterialChangeRulesGet`
+//       47. POST …/projects/:projectNo/target/material-change-rules  `stockPreparationProjectMaterialChangeRulesSet`
+//           The PULL read and ADMIN settings change use only the proven tenant's registry row. The POST
+//           checks the registration and version under lock and audits a change in the same transaction.
+//       48. GET  …/projects/:projectNo/refresh/executions/:executionId/confirmed-changes  `stockPreparationRefreshExecutionConfirmation`
+//           The shared stockPreparationRefreshDecisionContext proves the PULL caller's tenant, project and sheet.
+//           The execution id selects a historical record within that scope for a separate audited value read.
+//           After the read audit, recheckOperatorAccess verifies the same PULL actor and membership before delivery.
+//           This does not require the project to remain active.
+//       49. GET  …/projects/:projectNo/refresh/deferred-summary  `stockPreparationRefreshDeferredSummary`
+//           PULL, one active registration, explicit request only. Returns two counts without serving a hold page,
+//           advancing a receipt, or adding any private metadata to the OPERATE directory.
+//       50. GET  …/projects/:projectNo/refresh/executions  `stockPreparationRefreshExecutions`
+//           PULL, shared decision context. The audited execution list may include an attached batch link.
+//           Items 23, 24, 27, 29 and 46–50 call recheckOperatorAccess with the original tenant, actor and tier
+//           after reading the private result or obtaining the settings locks. For 23 and 29 the route guard runs
+//           after audit and any prior receipt lookup, before crediting the page. The deferred filter on 23,
+//           the selected dispatch offer on 29 and the counts on 49 also recheck the active registration.
+//       51. POST …/projects/:projectNo/refresh/change-plans/dispatch-selected  `stockPreparationRefreshChangePlanDispatchSelected`
+//           The shared decision context verifies the PULL actor and pins the active project registration.
+//           The route rechecks sandbox access and the original actor before dispatch and passes the same
+//           check to the executor to repeat while holding the write locks.
+//       52. GET  …/snapshot-batches/:snapshotBatchId/dispatch-history  `stockPreparationSnapshotDispatchHistory`
+//           A separate PULL resolution scopes the physical batch and project sheet to the proven tenant.
+//           The receipt read locks the active registration and checks the same actor before reading and
+//           again after the audit. Only receipts matching this batch and version can be returned.
+//       53. GET  …/snapshot-batches/:snapshotBatchId/received-lines  `stockPreparationSnapshotReceivedLines`
+//           Uses the same registered snapshot reader and native PULL check as item 52. Only the selected
+//           page of archived preparation fields is returned, including lines without a dispatch receipt.
+//       54. GET  …/projects/:projectNo/snapshot-batches  `stockPreparationProjectSnapshotBatches`
+//           Lists a bounded page of retained batch identifiers and versions for the active registration.
+//           The PULL actor and registration are checked under the same lock as the list read and audit.
+//       55. GET  …/snapshot-batches/:snapshotBatchId/changes  `stockPreparationSnapshotChanges`
+//           Uses the registered snapshot reader. Compares consecutive physical archives both retained
+//           by the current registration and audits the page before returning it. No dispatch inference.
+//       56. POST …/projects/:projectNo/refresh/change-plans/preflight-reduction  `stockPreparationRefreshChangePlanPreflightReduction`
+//           Same PULL principal and registration, locked review and read audit only. No hold is resolved.
+//       57. POST …/projects/:projectNo/refresh/change-plans/apply-reduction  `stockPreparationRefreshChangePlanApplyReduction`
+//           Explicit sandbox opt-in. Revalidates the PULL actor, pinned target and locked proof before writing.
+//
+//       58. GET  …/projects/:projectNo/refresh/reductions  `stockPreparationRefreshReductionHistory`
+//           A PULL actor can inspect verified receipts for this active project, optionally for one retained batch.
+//       59. POST …/projects/:projectNo/refresh/change-plans/recover-reduction  `stockPreparationRefreshChangePlanRecoverReduction`
+//           PULL actor and exact original request only. Audited read, cannot apply or close a hold.
+//       60. POST …/projects/:projectNo/refresh/change-plans/recover-my-reductions  `stockPreparationRefreshChangePlanRecoverMyReductions`
+//           The current PULL actor's own committed reductions, even after a new login. Read audit only.
 //
 // A NEW surface of either kind must join this list, not invent another way to decide tenancy. The
 // static enumeration guard in __tests__/stock-preparation-tenant-scoped-write-guard.test.cjs pins
@@ -430,9 +488,8 @@ function principalActorId(user) {
  *   501 OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE the host cannot vouch for principals here
  *   403 OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED  the host says this principal is not in that tenant
  *
- * The host is asked whether or not a verified claim exists. That is the behaviour the scope has
- * shipped with since #5445 and it is kept byte-for-byte: `resolveOperatorValueScope` now calls this
- * function after its tier check, so the two cannot drift apart.
+ * The host is asked whether or not a verified claim exists. An unavailable verdict is refused
+ * without forwarding host diagnostics. `resolveOperatorValueScope` also uses this check after its tier gate.
  *
  * @returns {Promise<{ tenantId: string, actorId: string, tenantClaimVerified: boolean }>}
  */
@@ -478,8 +535,16 @@ async function resolveProvenOwnTenant({
     })
   }
 
-  const verdict = await tenantPrincipalDirectory.verifyTenantMembership({ userId: actorId, tenantId })
-  if (!verdict || verdict.member !== true) {
+  let member
+  try {
+    const verdict = await tenantPrincipalDirectory.verifyTenantMembership({ userId: actorId, tenantId })
+    member = verdict?.member === true
+  } catch {
+    // A host adapter error can carry an HTTP status and private diagnostic fields.
+    // It is never an error envelope for an operator route.
+    throw new StockPreparationOperatorScopeError(503, 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE', 'tenant membership could not be verified')
+  }
+  if (!member) {
     throw new StockPreparationOperatorScopeError(403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED', 'the principal is not a member of its own claimed tenant')
   }
 

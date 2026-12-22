@@ -1,0 +1,51 @@
+// Start in the visible panel for the single selected slide block. Keep the
+// initiator's final view open for the caller's subsequent table checks.
+export async function exerciseHandoff(page, expect, snap) {
+  const panel = page.getByRole('region', { name: '岗位交接演示', exact: true })
+  const role = key => panel.getByTestId('walk-role-' + key)
+  const notice = panel.getByTestId('walk-notice')
+  const row = panel.locator('.handoffs__row')
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+  const step = key => panel.locator('[data-testid="stock-prep-row-handoff-step"][data-step-key="' + key + '"]')
+  const complete = button(panel, '完成本步交接')
+
+  await expect(panel).toBeVisible()
+  await expect(row).toHaveCount(1)
+  await expect(button(row, '导向滑块')).toBeVisible()
+  await expect(role('prep_entry')).toHaveAttribute('aria-pressed', 'true')
+
+  await role('planning').click()
+  await expect(notice).toContainText('暂无交接通知')
+  await expect(button(row, '保存办理结果')).toHaveCount(0)
+
+  await role('process').click()
+  await expect(notice).toContainText('收到备料员的交接')
+  await expect(step('process')).toHaveAttribute('aria-current', 'step')
+  await button(row, '保存办理结果').click()
+  await row.getByLabel('备注', { exact: true }).fill('去毛刺')
+  await expect(role('planning')).toBeDisabled()
+  await snap('工艺填写备注')
+  await button(row, '确认保存办理结果').click()
+  await expect(step('process').getByRole('cell').nth(1)).toHaveText('1')
+  await complete.click()
+
+  await role('planning').click()
+  await expect(notice).toContainText('收到工艺岗的交接')
+  await expect(step('planning')).toHaveAttribute('aria-current', 'step')
+  await button(row, '保存办理结果').click()
+  await row.getByLabel('需求日期', { exact: true }).fill('2026-12-28')
+  await row.getByLabel('提前周期(天)', { exact: true }).fill('0')
+  await button(row, '确认保存办理结果').click()
+  await expect(step('planning').getByRole('cell').nth(1)).toHaveText('1')
+  await complete.click()
+
+  await role('prep_entry').click()
+  await expect(role('prep_entry')).toHaveAttribute('aria-pressed', 'true')
+  await expect(notice).toContainText('本批交接已结束')
+  await expect(step('process')).toContainText('已交接')
+  await expect(step('planning')).toContainText('本步结束')
+  await button(row, '导向滑块').click()
+  const values = panel.getByTestId('walk-material-detail').locator('dd')
+  await expect(values).toHaveText(['去毛刺', '2026-12-28', '0 天'])
+  await snap('发起人核对回填')
+}

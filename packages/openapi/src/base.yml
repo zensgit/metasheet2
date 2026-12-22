@@ -2947,12 +2947,10 @@ components:
     StockPreparationSnapshotChangeCounts:
       type: object
       description: >-
-        Q4c: values-free per-changeType tally over one snapshot-batch diff's evidence
-        (changeCountsFromEvidence, stock-preparation-snapshot-reads.cjs:263). Exactly these 10
-        keys; each defaults to 0 when the engine's evidence carries no rows of that changeType.
-        `componentCodeChanged`/`materialChanged` (added Q3c) are independent of
-        `fingerprintChanged` — a row can carry more than one changeType, so these two do not
-        subtract from it.
+        Counts of detected changes in the read-only comparison of two snapshots.
+        A row may contribute to multiple categories. Counts contain no source values.
+        The optional specChanged count requires X-Stock-Prep-Snapshot-Spec set to 1.
+        Older servers omit this count even if requested.
       properties:
         added: { type: integer }
         removed: { type: integer }
@@ -2974,6 +2972,13 @@ components:
           description: >-
             In-place material substitution at an otherwise unchanged path (Q3c fingerprint
             decomposition); previously only visible folded into fingerprintChanged.
+        specChanged:
+          type: integer
+          minimum: 0
+          description: >-
+            Matched parts with the same known drawing number and different nonblank
+            specifications in both snapshots. Zero means no differences were detected
+            among the comparable rows. Missing specifications are never inferred.
       required:
         - added
         - removed
@@ -3030,8 +3035,9 @@ components:
           type: string
           enum: [ready, held]
           description: >-
-            'held' iff changeTypes includes at least one BLOCKING_CHANGE_TYPES entry
-            (reviewStatusForChangeTypes, stock-preparation-snapshot-diff.cjs:240).
+            The original synchronization verdict. Read-only annotations preserve this
+            status. A specification difference alone can appear as changed and ready.
+            Neither value establishes whether any rows have been dispatched.
         changeTypes:
           type: array
           items:
@@ -3046,6 +3052,7 @@ components:
               - parent_changed
               - material_changed
               - component_code_changed
+              - spec_changed
               - source_fingerprint_changed
               - invalid_qty
               - missing_child_bom
@@ -11392,6 +11399,741 @@ components:
           type: array
           items: { $ref: '#/components/schemas/TaskGroupPlacement' }
         total: { type: integer, minimum: 0 }
+    StockPrepProjectBatchPage:
+      type: object
+      additionalProperties: false
+      required: [batches, page]
+      properties:
+        batches:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotBatchId, snapshotVersion]
+            properties:
+              snapshotBatchId: {type: string, minLength: 1}
+              snapshotVersion: {type: integer, minimum: 1}
+          maxItems: 20
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, next]
+          properties:
+            index: {type: integer, minimum: 0}
+            next: {type: integer, minimum: 1, nullable: true}
+    StockPrepSnapshotDeferral:
+      type: object
+      additionalProperties: false
+      required: [snapshotLineId, deferredAt]
+      properties:
+        snapshotLineId: {type: string, minLength: 1}
+        deferredAt: {type: string, format: date-time}
+    StockPrepSnapshotReceivedLines:
+      type: object
+      additionalProperties: false
+      required: [snapshotBatchId, snapshotVersion, receivedCount, page, rows]
+      properties:
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1}
+        receivedCount: {type: integer, minimum: 0}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, count, next]
+          properties:
+            index: {type: integer, minimum: 0}
+            count: {type: integer, minimum: 1}
+            next: {type: integer, minimum: 1, nullable: true}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, componentCode, componentName, specification, sourceVersion, designUnit, receivedQuantity]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              componentCode: {type: string, nullable: true}
+              componentName: {type: string, nullable: true}
+              specification: {type: string, nullable: true}
+              sourceVersion: {type: string, nullable: true}
+              designUnit: {type: string, nullable: true}
+              receivedQuantity: {type: number, nullable: true}
+          maxItems: 100
+        selectedDeferrals:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepSnapshotDeferral'}
+        standaloneDeferrals:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepSnapshotDeferral'}
+        protectedSpecReviews:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, confirmedAt, invalidatedAt, deferredAt]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              confirmedAt: {type: string, format: date-time}
+              invalidatedAt: {type: string, format: date-time}
+              deferredAt: {type: string, format: date-time, nullable: true}
+              planRecordCount: {type: integer, enum: [2]}
+        appliedSpecChanges:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, beforeSpecification, afterSpecification, confirmedAt, writtenAt, reviewedAt]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              beforeSpecification: {type: string, nullable: true}
+              afterSpecification: {type: string, minLength: 1}
+              confirmedAt: {type: string, format: date-time}
+              writtenAt: {type: string, format: date-time}
+              reviewedAt: {type: string, format: date-time, nullable: true}
+        appliedNameChanges:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, beforeName, afterName, confirmedAt, writtenAt, reviewedAt]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              beforeName: {type: string, nullable: true}
+              afterName: {type: string, minLength: 1}
+              confirmedAt: {type: string, format: date-time}
+              writtenAt: {type: string, format: date-time}
+              reviewedAt: {type: string, format: date-time, nullable: true}
+    StockPrepSnapshotChangePage:
+      type: object
+      additionalProperties: false
+      required: [snapshotBatchId, snapshotVersion, baseSnapshotVersion, counts, reviewCount, page, rows]
+      properties:
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1}
+        baseSnapshotVersion: {type: integer, minimum: 1, nullable: true}
+        counts:
+          type: object
+          additionalProperties: false
+          required: [added, removed, increased, decreased, specChanged]
+          properties:
+            added: {type: integer, minimum: 0}
+            removed: {type: integer, minimum: 0}
+            increased: {type: integer, minimum: 0}
+            decreased: {type: integer, minimum: 0}
+            specChanged: {type: integer, minimum: 0}
+        reviewCount: {type: integer, minimum: 0}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, count, next]
+          properties:
+            index: {type: integer, minimum: 0}
+            count: {type: integer, minimum: 1}
+            next: {type: integer, minimum: 1, nullable: true}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, componentCode, componentName, designUnit, beforeQuantity, afterQuantity, beforeSpecification, afterSpecification, changes]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              componentCode: {type: string, nullable: true}
+              componentName: {type: string, nullable: true}
+              designUnit: {type: string, nullable: true}
+              beforeQuantity: {type: number, nullable: true}
+              afterQuantity: {type: number, nullable: true}
+              beforeSpecification: {type: string, nullable: true}
+              afterSpecification: {type: string, nullable: true}
+              changes:
+                type: array
+                items: {type: string, enum: [added, removed, increased, decreased, specChanged]}
+                minItems: 1
+                uniqueItems: true
+          maxItems: 100
+    StockPrepSnapshotDispatchHistory:
+      type: object
+      additionalProperties: false
+      required: [snapshotBatchId, snapshotVersion, dispatchedCount, rows]
+      properties:
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1}
+        dispatchedCount: {type: integer, minimum: 0}
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required: [projectNo, sheetId, registrationId]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            registrationId: {type: string, minLength: 1}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [snapshotLineId, componentCode, designUnit, receivedQuantity, comparisonQuantity, dispatchedQuantity, recordId, mode]
+            properties:
+              snapshotLineId: {type: string, minLength: 1}
+              componentCode: {type: string, nullable: true}
+              designUnit: {type: string, minLength: 1}
+              receivedQuantity: {type: integer, minimum: 1}
+              comparisonQuantity: {type: integer, minimum: 1, nullable: true}
+              comparisonBasisBatchVersion: {type: integer, minimum: 1}
+              modelChange:
+                type: object
+                additionalProperties: false
+                required: [priorModel, receivedModel]
+                properties:
+                  priorModel: {type: string, minLength: 1}
+                  receivedModel: {type: string, minLength: 1}
+              dispatchedQuantity: {type: integer, minimum: 1}
+              recordId: {type: string, minLength: 1}
+              mode: {type: string, enum: [independent, supplement]}
+    StockPrepMaterialDispositionPlan:
+      type: object
+      additionalProperties: false
+      required: [preset, name, overrides]
+      properties:
+        preset: {type: string, enum: [std, custom, spare]}
+        name: {type: string, minLength: 1, maxLength: 32}
+        overrides:
+          type: object
+          additionalProperties: false
+          properties:
+            added: {type: string, enum: [must, warn, auto]}
+            version_changed: {type: string, enum: [must, warn, log]}
+            parent_changed: {type: string, enum: [must, warn, log]}
+            name_changed: {type: string, enum: [must, warn, log]}
+            path_changed: {type: string, enum: [must, warn]}
+            material_changed: {type: string, enum: [must, warn]}
+            spec_changed: {type: string, enum: [must, warn]}
+            material_type_changed: {type: string, enum: [must, warn]}
+            blank_type_changed: {type: string, enum: [must, warn]}
+            removed: {type: string, enum: [must]}
+            quantity_changed: {type: string, enum: [must]}
+            unit_changed: {type: string, enum: [must]}
+            component_code_changed: {type: string, enum: [must]}
+            source_fingerprint_changed: {type: string, enum: [must]}
+            invalid_qty: {type: string, enum: [must]}
+            missing_child_bom: {type: string, enum: [must]}
+            duplicate_path_key: {type: string, enum: [must]}
+            missing_path_key: {type: string, enum: [must]}
+    StockPrepMaterialChangeRules:
+      type: object
+      additionalProperties: false
+      required: [active, saved]
+      properties:
+        active: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+        saved:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+          maxItems: 20
+          description: 'Names must be unique and must not use reserved preset names.'
+    StockPrepMaterialChangeRulesWrite:
+      type: object
+      additionalProperties: false
+      required: [expectedTargetId, expectedVersion, rules]
+      properties:
+        expectedTargetId: {type: string, minLength: 1}
+        expectedVersion: {type: integer, minimum: 0}
+        rules: {$ref: '#/components/schemas/StockPrepMaterialChangeRules'}
+    StockPrepMaterialChangeRulesState:
+      type: object
+      additionalProperties: false
+      required: [projectNo, targetId, sheetId, status, version, rules, may]
+      properties:
+        projectNo: {type: string, minLength: 1}
+        targetId: {type: string, minLength: 1}
+        sheetId: {type: string, minLength: 1}
+        status: {type: string, enum: [active, archived]}
+        version: {type: integer, minimum: 0}
+        rules: {$ref: '#/components/schemas/StockPrepMaterialChangeRules'}
+        may:
+          type: object
+          additionalProperties: false
+          required: [set]
+          properties:
+            set: {type: boolean}
+    StockPrepMaterialChangeRulesSaved:
+      type: object
+      additionalProperties: false
+      required: [projectNo, targetId, sheetId, status, version, rules, may, written]
+      properties:
+        projectNo: {type: string, minLength: 1}
+        targetId: {type: string, minLength: 1}
+        sheetId: {type: string, minLength: 1}
+        status: {type: string, enum: [active, archived]}
+        version: {type: integer, minimum: 0}
+        rules: {$ref: '#/components/schemas/StockPrepMaterialChangeRules'}
+        may:
+          type: object
+          additionalProperties: false
+          required: [set]
+          properties:
+            set: {type: boolean}
+        written: {type: boolean}
+    StockPrepMaterialChangeRulesHistory:
+      type: object
+      additionalProperties: false
+      required: [projectNo, targetId, sheetId, status, version, history]
+      properties:
+        projectNo: {type: string, minLength: 1}
+        targetId: {type: string, minLength: 1}
+        sheetId: {type: string, minLength: 1}
+        status: {type: string, enum: [active, archived]}
+        version: {type: integer, minimum: 0}
+        history:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [version, active]
+            properties:
+              version: {type: integer, minimum: 1}
+              active: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+          maxItems: 10
+    StockPrepDeferredSummary:
+      type: object
+      additionalProperties: false
+      required: [openCount, deferredCount]
+      properties:
+        openCount: {type: integer, minimum: 0, maximum: 5000}
+        deferredCount: {type: integer, minimum: 0, maximum: 5000}
+    StockPrepSelectedDispatchRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmProjectNo, holdIds, deferredHoldIds, planFingerprint, holdSetFingerprint, sourceContentDigest, readReceipt, decisionVersion, disposition]
+      properties:
+        tenantId: {type: string, minLength: 1}
+        confirmProjectNo: {type: string, minLength: 1}
+        holdIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+          minItems: 1
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        planFingerprint: {type: string, minLength: 1}
+        holdSetFingerprint: {type: string, minLength: 1}
+        sourceContentDigest: {type: string, minLength: 1}
+        readReceipt: {type: string, minLength: 1}
+        decisionVersion: {type: integer, minimum: 0}
+        disposition:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [mode, holdId]
+              properties:
+                mode: {type: string, enum: [independent]}
+                holdId: {type: string, minLength: 1}
+            - type: object
+              additionalProperties: false
+              required: [mode, holdId, comparisonSelection]
+              properties:
+                mode: {type: string, enum: [supplement]}
+                holdId: {type: string, minLength: 1}
+                comparisonSelection: {$ref: '#/components/schemas/StockPrepReductionSelection'}
+                treatment: {type: string, enum: [increment]}
+    StockPrepSelectedDispatchResult:
+      type: object
+      additionalProperties: false
+      required: [state, decisionVersion, selectedHoldIds, deferredHoldIds, receipt]
+      properties:
+        state: {type: string, enum: [selection_applied]}
+        decisionVersion: {type: integer, minimum: 1}
+        selectedHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          maxItems: 1
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        receipt:
+          type: object
+          additionalProperties: false
+          required: [mode, operationId, recordId, recordVersion, quantity, replayed]
+          properties:
+            mode: {type: string, enum: [independent, supplement]}
+            operationId: {type: string, minLength: 1}
+            recordId: {type: string, minLength: 1}
+            recordVersion: {type: integer, minimum: 1}
+            quantity: {type: integer, minimum: 1}
+            replayed: {type: boolean}
+    StockPrepConfirmationCell:
+      oneOf:
+        - {type: string, nullable: true}
+        - {type: number}
+        - {type: boolean}
+    StockPrepExecutionConfirmationPage:
+      type: object
+      additionalProperties: false
+      required: [executionId, planFingerprint, confirmedAt, recordCount, recordCursor, nextCursor, records]
+      properties:
+        executionId: {type: string, minLength: 1}
+        planFingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        confirmedAt: {type: string, format: date-time}
+        recordCount: {type: integer, minimum: 1, maximum: 5000}
+        recordCursor: {type: integer, minimum: 0, multipleOf: 20, maximum: 4980}
+        nextCursor: {type: integer, minimum: 0, multipleOf: 20, nullable: true}
+        records:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, fields]
+            properties:
+              key: {type: string, minLength: 1}
+              fields:
+                type: object
+                minProperties: 1
+                additionalProperties:
+                  type: object
+                  additionalProperties: false
+                  required: [before, after]
+                  properties:
+                    before: {$ref: '#/components/schemas/StockPrepConfirmationCell'}
+                    after: {$ref: '#/components/schemas/StockPrepConfirmationCell'}
+          minItems: 1
+          maxItems: 20
+        queueEvidence:
+          type: object
+          additionalProperties: false
+          required: [firstOpenedAt, lastOpenedAt, holdCount, directCount, candidateCount, relationshipCount]
+          properties:
+            firstOpenedAt: {type: string, format: date-time}
+            lastOpenedAt: {type: string, format: date-time}
+            holdCount: {type: integer, minimum: 1}
+            directCount: {type: integer, minimum: 0}
+            candidateCount: {type: integer, minimum: 0}
+            relationshipCount: {type: integer, minimum: 0}
+    StockPrepReductionRecord:
+      type: object
+      additionalProperties: false
+      required: [recordId, recordVersion]
+      properties:
+        recordId: {type: string, minLength: 1}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+    StockPrepReductionAllocation:
+      type: object
+      additionalProperties: false
+      required: [recordId, recordVersion, reduceBy]
+      properties:
+        recordId: {type: string, minLength: 1}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        reduceBy: {type: integer, minimum: 0, maximum: 9007199254740991}
+    StockPrepReductionSelection:
+      type: object
+      additionalProperties: false
+      required: [demandId, snapshotBatchId, snapshotVersion, snapshotLineId, candidateSetFingerprint, references]
+      properties:
+        demandId: {type: string, minLength: 1}
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        snapshotLineId: {type: string, minLength: 1}
+        candidateSetFingerprint: {type: string, minLength: 1}
+        comparisonFingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        references:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionRecord'}
+          minItems: 1
+    StockPrepReductionDisposition:
+      type: object
+      additionalProperties: false
+      required: [holdId, mode, treatment, comparisonSelection, fingerprint, allocations]
+      properties:
+        holdId: {type: string, minLength: 1}
+        mode: {type: string, enum: [reduce]}
+        treatment: {type: string, enum: [keep]}
+        comparisonSelection: {$ref: '#/components/schemas/StockPrepReductionSelection'}
+        fingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        allocations:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionAllocation'}
+          minItems: 1
+          description: Same length, order and record versions as comparisonSelection.references. Enter zero to retain a record.
+    StockPrepReductionPreflightRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmProjectNo, holdIds, deferredHoldIds, holdSetFingerprint, planFingerprint, sourceContentDigest, readReceipt, decisionVersion, disposition]
+      properties:
+        tenantId: {type: string, minLength: 1}
+        confirmProjectNo: {type: string, minLength: 1}
+        holdIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          uniqueItems: true
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        holdSetFingerprint: {type: string, minLength: 1}
+        planFingerprint: {type: string, minLength: 1}
+        sourceContentDigest: {type: string, minLength: 1}
+        readReceipt: {type: string, minLength: 1}
+        decisionVersion: {type: integer, minimum: 0, maximum: 9007199254740991}
+        disposition: {$ref: '#/components/schemas/StockPrepReductionDisposition'}
+    StockPrepReductionApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [confirmProjectNo, holdIds, deferredHoldIds, holdSetFingerprint, planFingerprint, sourceContentDigest, readReceipt, decisionVersion, disposition, confirmReduction, operationId]
+      properties:
+        tenantId: {type: string, minLength: 1}
+        confirmProjectNo: {type: string, minLength: 1}
+        holdIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          uniqueItems: true
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          uniqueItems: true
+        holdSetFingerprint: {type: string, minLength: 1}
+        planFingerprint: {type: string, minLength: 1}
+        sourceContentDigest: {type: string, minLength: 1}
+        readReceipt: {type: string, minLength: 1}
+        decisionVersion: {type: integer, minimum: 0, maximum: 9007199254740991}
+        disposition: {$ref: '#/components/schemas/StockPrepReductionDisposition'}
+        confirmReduction: {type: boolean, enum: [true]}
+        operationId:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+    StockPrepReductionVerified:
+      type: object
+      additionalProperties: false
+      required: [status, canApply, holdId, demandId, fingerprint, requestedReduction, allocations]
+      properties:
+        status: {type: string, enum: [verified]}
+        canApply: {type: boolean, enum: [false]}
+        applyEnabled: {type: boolean, enum: [true]}
+        holdId: {type: string, minLength: 1}
+        demandId: {type: string, minLength: 1}
+        fingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        requestedReduction: {type: integer, minimum: 1, maximum: 9007199254740991}
+        allocations:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionAllocation'}
+          minItems: 1
+    StockPrepReductionApplied:
+      type: object
+      additionalProperties: false
+      required: [state, decisionVersion, selectedHoldIds, deferredHoldIds, receipt]
+      properties:
+        state: {type: string, enum: [selection_applied]}
+        decisionVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        selectedHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          maxItems: 1
+        deferredHoldIds:
+          type: array
+          items: {type: string, minLength: 1}
+        receipt:
+          type: object
+          additionalProperties: false
+          required: [mode, operationId, holdId, demandId, requestedReduction, replayed, allocations]
+          properties:
+            mode: {type: string, enum: [reduce]}
+            operationId: {type: string, pattern: '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'}
+            holdId: {type: string, minLength: 1}
+            demandId: {type: string, minLength: 1}
+            requestedReduction: {type: integer, minimum: 1, maximum: 9007199254740991}
+            replayed: {type: boolean}
+            allocations:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [recordId, recordVersion, reduceBy, afterQuantity, afterVersion]
+                properties:
+                  recordId: {type: string, minLength: 1}
+                  recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+                  reduceBy: {type: integer, minimum: 0, maximum: 9007199254740991}
+                  afterQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+                  afterVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+              minItems: 1
+    StockPrepReductionRecovered:
+      allOf:
+        - {$ref: '#/components/schemas/StockPrepReductionApplied'}
+        - type: object
+          properties:
+            receipt:
+              type: object
+              properties:
+                replayed: {type: boolean, enum: [true]}
+    StockPrepReductionHistoryRow:
+      type: object
+      additionalProperties: false
+      required: [operationId, committedAt, snapshotBatchId, snapshotVersion, snapshotLineId, designUnit, beforeQuantity, requestedReduction, afterQuantity, allocations]
+      properties:
+        operationId: {type: string, pattern: '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'}
+        committedAt: {type: string, format: date-time}
+        snapshotBatchId: {type: string, minLength: 1}
+        snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        snapshotLineId: {type: string, minLength: 1}
+        designUnit: {type: string, minLength: 1}
+        beforeQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+        requestedReduction: {type: integer, minimum: 1, maximum: 9007199254740991}
+        afterQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+        allocations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [recordId, recordVersion, reduceBy, model, beforeQuantity, afterQuantity, afterVersion]
+            properties:
+              recordId: {type: string, minLength: 1}
+              recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+              reduceBy: {type: integer, minimum: 0, maximum: 9007199254740991}
+              model: {type: string, minLength: 1}
+              beforeQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+              afterQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+              afterVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+          minItems: 1
+    StockPrepReductionHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [registeredTarget, page, rows]
+      properties:
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required: [projectNo, sheetId, registrationId]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            registrationId: {type: string, minLength: 1}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, next]
+          properties:
+            index: {type: integer, minimum: 0, maximum: 9007199254740991}
+            next: {type: integer, minimum: 1, maximum: 9007199254740991, nullable: true}
+        rows:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionHistoryRow'}
+          maxItems: 20
+    StockPrepMyReductionLookup:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [page]
+          properties:
+            page: {type: integer, minimum: 0, maximum: 450359962737049}
+            tenantId: {type: string, minLength: 1}
+        - type: object
+          additionalProperties: false
+          required: [page, operationId]
+          properties:
+            page: {type: integer, enum: [0]}
+            tenantId: {type: string, minLength: 1}
+            operationId: {type: string, pattern: '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'}
+    StockPrepMyReductionPage:
+      type: object
+      additionalProperties: false
+      required: [view, registeredTarget, page, rows]
+      properties:
+        view: {type: string, enum: [my_reductions]}
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required: [projectNo, sheetId, registrationId]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            registrationId: {type: string, minLength: 1}
+        page:
+          type: object
+          additionalProperties: false
+          required: [index, next]
+          properties:
+            index: {type: integer, minimum: 0, maximum: 9007199254740991}
+            next: {type: integer, minimum: 1, maximum: 9007199254740991, nullable: true}
+        rows:
+          type: array
+          items: {$ref: '#/components/schemas/StockPrepReductionHistoryRow'}
+          maxItems: 20
+    StockPrepExecutionCheckRead:
+      type: object
+      additionalProperties: false
+      required: [recordId, recordVersion]
+      properties:
+        recordId: {type: string, minLength: 1, maxLength: 255}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+    StockPrepExecutionCheckUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion, expectedRevision, role, action, quantity]
+          properties:
+            recordId: {type: string, minLength: 1, maxLength: 255}
+            recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            registrationId: {type: string, minLength: 1, maxLength: 255}
+            snapshotBatchId: {type: string, minLength: 1, maxLength: 255}
+            snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+            role: {type: string, enum: [procurement, warehouse]}
+            action: {type: string, enum: [confirm]}
+            quantity: {type: integer, minimum: 0, maximum: 9007199254740991}
+        - type: object
+          additionalProperties: false
+          required: [recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion, expectedRevision, role, action]
+          properties:
+            recordId: {type: string, minLength: 1, maxLength: 255}
+            recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            registrationId: {type: string, minLength: 1, maxLength: 255}
+            snapshotBatchId: {type: string, minLength: 1, maxLength: 255}
+            snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+            expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+            role: {type: string, enum: [procurement, warehouse]}
+            action: {type: string, enum: [withdraw]}
+    StockPrepExecutionCheckState:
+      type: object
+      additionalProperties: false
+      required: [available, sheetId, recordId, recordVersion, registrationId, snapshotBatchId, snapshotVersion, componentSpec, totalQuantity, designUnit, revision, status, roles]
+      properties:
+        available: {type: boolean, enum: [true]}
+        sheetId: {type: string, minLength: 1}
+        recordId: {type: string, minLength: 1, maxLength: 255}
+        recordVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        registrationId: {type: string, minLength: 1, maxLength: 255}
+        snapshotBatchId: {type: string, minLength: 1, maxLength: 255}
+        snapshotVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+        componentSpec: {type: string, minLength: 1}
+        totalQuantity: {type: integer, minimum: 1, maximum: 9007199254740991}
+        designUnit: {type: string, minLength: 1}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+        status: {type: string, enum: [pending, matched, conflict, unverified]}
+        roles:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [role, quantity, canConfirm, canWithdraw]
+            properties:
+              role: {type: string, enum: [procurement, warehouse]}
+              quantity: {type: integer, minimum: 0, maximum: 9007199254740991, nullable: true}
+              canConfirm: {type: boolean}
+              canWithdraw: {type: boolean}
+          minItems: 2
+          maxItems: 2
+    StockPrepExecutionCheckReadResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [available]
+          properties:
+            available: {type: boolean, enum: [false]}
+        - {$ref: '#/components/schemas/StockPrepExecutionCheckState'}
   responses:
     ElearningError:
       description: 'Values-free e-learning error `{ error: "<code>" }`'

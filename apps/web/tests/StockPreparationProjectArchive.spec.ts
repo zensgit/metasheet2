@@ -423,6 +423,49 @@ describe('PA-BOARD — 项目备料页 archives and restores the project\'s own 
     expect(testid(root, 'stock-prep-project-target-lifecycle-result')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.restored_done.zh)
   })
 
+  it('leaves the new project confirmation in place when the previous restore finishes', async () => {
+    routeBoardApi()
+    const otherProject = 'PRJ-SYN-S4-02'
+    const otherSheet = 'sheet_syn_project_other'
+    let finishRestore!: () => void
+    let finishArchive!: () => void
+    const restored = new Promise<void>(resolve => { finishRestore = resolve })
+    const archived = new Promise<void>(resolve => { finishArchive = resolve })
+    const log: string[] = []
+    const api = targetDouble(log, [ARCHIVED(), targetState({ sheetId: otherSheet }),
+      { ...ARCHIVED(), sheetId: otherSheet }], {
+      restore: async () => { await restored; return lifecycleResult('active') },
+      archive: async () => { await archived; return { ...lifecycleResult('archived'), sheetId: otherSheet } },
+    })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: api })
+    await flush()
+    await press(root, 'stock-prep-project-target-restore')
+    await type(root, 'stock-prep-project-target-lifecycle-input', PROJECT)
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    expect(api.calls).toEqual([['restore', PROJECT, PROJECT]])
+
+    await type(root, 'stock-prep-project-board-input', otherProject)
+    await press(root, 'stock-prep-project-board-open')
+    expect(testid(root, 'stock-prep-project-target-status')?.dataset.targetStatus).toBe('active')
+    expect(disabled(root, 'stock-prep-project-target-archive')).toBe(false)
+    await press(root, 'stock-prep-project-target-archive')
+    await type(root, 'stock-prep-project-target-lifecycle-input', otherProject)
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    finishRestore()
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-lifecycle-result')).toBeNull()
+    expect(testid(root, 'stock-prep-project-target-lifecycle-prompt')?.dataset.action).toBe('archive')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-project-no')?.textContent).toBe(otherProject)
+    expect(disabled(root, 'stock-prep-project-target-lifecycle-confirm')).toBe(true)
+    expect(log.filter(entry => entry === 'target.get')).toHaveLength(2)
+
+    finishArchive()
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-status')?.dataset.targetStatus).toBe('archived')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-result')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.archived_done.zh)
+    expect(api.calls).toEqual([['restore', PROJECT, PROJECT], ['archive', otherProject, otherProject]])
+  })
+
   it('a refusal shows its own sentence and code and leaves the line as it was', async () => {
     routeBoardApi()
     const api = targetDouble([], [targetState()], {

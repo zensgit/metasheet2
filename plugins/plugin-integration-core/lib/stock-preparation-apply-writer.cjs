@@ -19,6 +19,7 @@ const {
   derivePackAwarePlmWritableFields,
 } = require('./stock-preparation-conflict-planner.cjs')
 const { isTenantExtensionField } = require('./stock-preparation-extension-namespace.cjs')
+const { changesProtectedStockPreparationSpec } = require('./stock-preparation-selected-dispatch-plan.cjs')
 const {
   PROJECT_WRITE_ERROR_CODES,
   StockPreparationProjectWriteLockError,
@@ -919,7 +920,7 @@ async function rereadExpectedRecord({ recordsApi, target, key, expected, decisio
   return records[0]
 }
 
-async function patchWithVersionFence({ recordsApi, target, key, patch, existing, expected, band, writeFence, index, decision }) {
+async function patchWithVersionFence({ recordsApi, target, key, patch, existing, expected, band, writeFence, index, decision, protectSpecification }) {
   const first = await patchOnce({ recordsApi, target, recordId: existing.id, patch, writeFence, expectedVersion: expected.version })
   if (!first.versionConflict) return first.updated
   const fresh = await rereadExpectedRecord({ recordsApi, target, key, expected, decision })
@@ -927,6 +928,9 @@ async function patchWithVersionFence({ recordsApi, target, key, patch, existing,
   const freshRow = logicalRowOf(fresh, target)
   if (writtenBandDigest(freshRow, band) !== writtenBandDigest(expected.row, band)) {
     throw writerStop('machine_columns_moved', decision)
+  }
+  if (protectSpecification && changesProtectedStockPreparationSpec(freshRow, patch.componentSpec)) {
+    throw writerStop('protected_spec_change', decision)
   }
   // Only columns the plugin does not write moved: the SAME patch once more, against the fresh version, behind the
   // fence again (the lease may have moved while this row was re-read).
@@ -936,7 +940,7 @@ async function patchWithVersionFence({ recordsApi, target, key, patch, existing,
   return second.updated
 }
 
-async function applyPatchDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, expectedRecords, writtenBand }) {
+async function applyPatchDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, expectedRecords, writtenBand, protectCompletedSpecifications }) {
   const key = decisionKey(decision, target)
   let patch = copyPayload(decision.patch, 'decision.patch')
   assertNoHumanFields(patch, `${decision.decision} patch`, humanFields)
@@ -955,9 +959,17 @@ async function applyPatchDecision({ recordsApi, target, decision, humanFields, t
   // The row the lookup found is not the row the plan was computed against (deleted and re-created under the same
   // key since the recompute): nothing of this decision is written, and the run stops.
   if (expected && existing.id !== expected.id) throw writerStop('record_replaced', decision.decision)
+  const protectSpecification = protectCompletedSpecifications && Object.hasOwn(patch, 'componentSpec')
+  if (protectSpecification && !expected) throw writerStop('protected_spec_unverified', decision.decision)
+  if (protectSpecification && changesProtectedStockPreparationSpec(expected.row, patch.componentSpec)) {
+    throw writerStop('protected_spec_change', decision.decision)
+  }
   await fenceBeforeWrite(writeFence, { index, decision: decision.decision, operation: 'patchRecord' })
   const updated = expected
-    ? await patchWithVersionFence({ recordsApi, target, key, patch, existing, expected, band: writtenBand, writeFence, index, decision: decision.decision })
+    ? await patchWithVersionFence({
+      recordsApi, target, key, patch, existing, expected, band: writtenBand, writeFence, index,
+      decision: decision.decision, protectSpecification,
+    })
     : await callFencedRecordsApi('patchRecord', writeFence, () => recordsApi.patchRecord({
       sheetId: target.sheetId,
       recordId: existing.id,
@@ -1150,6 +1162,7 @@ async function applyStockPreparationPlan(input = {}) {
   )
   // PR-8: optional; validated before any IO (a malformed map is a caller defect, never a skipped fence).
   const expectedRecords = normalizeExpectedRecords(input.expectedRecords)
+  const protectCompletedSpecifications = input.protectCompletedSpecifications === true
   const templateFields = fieldMapForTemplate(template)
   // 批次标识 BI-1b: the optional side input, validated BEFORE any IO (500 STAMP_INVALID). Absent => byte-identical.
   const pullBatch = preIo('pull_batch_stamp_admission', () => pullBatchRunOf(input.pullBatchStamp, { plan, target, writeFence: input.writeFence && typeof input.writeFence.beforeWrite === 'function' ? input.writeFence : null }))
@@ -1235,7 +1248,10 @@ async function applyStockPreparationPlan(input = {}) {
           continue
         }
         if (decision.decision === DECISIONS.UPDATE || decision.decision === DECISIONS.INACTIVE) {
-          const applied = await applyPatchDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, expectedRecords, writtenBand })
+          const applied = await applyPatchDecision({
+            recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index,
+            expectedRecords, writtenBand, protectCompletedSpecifications,
+          })
           incrementCounts(counts, decision.decision, applied.status)
           results.push({ index, decision: decision.decision, idempotencyKey: decisionKey(decision, target), ...applied })
           continue

@@ -27,6 +27,9 @@ const lockKit = require('./support/stock-preparation-project-write-lock-kit.cjs'
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
 const tableActions = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 const storeModule = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
+const batchKit = require('./support/stock-preparation-pull-batch-kit.cjs')
+const { createStockPreparationPullBatchStore } = require(path.join(LIB, 'stock-preparation-pull-batch-store.cjs'))
+const { STOCK_PREP_PULL_BATCH_ENABLED_ENV } = require(path.join(LIB, 'stock-preparation-pull-batch-lanes.cjs'))
 const { STOCK_PREP_ADMIN, STOCK_PREP_OPERATE, STOCK_PREP_PULL, STOCK_PREP_READ } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const { PROJECT_WRITE_LOCK_TABLE, sheetWriteScopeKey } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
 const { REFRESH_DECISION_AUDIT } = require(path.join(LIB, 'stock-preparation-refresh-decisions.cjs'))
@@ -105,7 +108,7 @@ function installSheet(h) {
   return sheet
 }
 
-function mount() {
+function mount(serviceExtras = {}) {
   const source = { data: F.firstPullSource(), reads: 0 }
   const adapter = {
     async read(input = {}) {
@@ -121,6 +124,7 @@ function mount() {
     switchOn: true,
     refreshOptions: { lockOnRefreshDb: true },
     serviceExtras: {
+      ...serviceExtras,
       stockPreparationConfirmationDecisionLease: LEASE,
       adapterRegistry: { createAdapter() { return adapter }, listAdapterKinds() { return [] } },
     },
@@ -159,8 +163,8 @@ const recover = (st, executionId, body, options = {}) => call(st, 'POST', PATHS.
 const closeUnverified = (st, executionId, body, options = {}) => call(st, 'POST', PATHS.closeUnverified, { user: ADMIN, executionId, body: { confirmProjectNo: PROJECT, ...body }, ...options })
 
 // A pilot project's first pull with two creates failing: the execution ends `partial` (失败待恢复).
-async function partialWorld() {
-  const st = mount()
+async function partialWorld(serviceExtras) {
+  const st = mount(serviceExtras)
   const preview = dataOf(await st.dryRun())
   assert.equal(preview.status, 'ready', JSON.stringify(preview.status))
   st.sheet.failCreates = 2
@@ -194,7 +198,9 @@ test('RR-02 the executions list: newest first, values-free (no principal), `reco
   const st = await partialWorld()
   try {
     const before = st.audits().length
-    const page = dataOf(await list(st))
+    const response = await list(st)
+    const page = dataOf(response)
+    assert.equal(response.headers['Cache-Control'], 'private, no-store')
     assert.equal(page.items.length, 1)
     const item = page.items[0]
     assert.deepEqual([item.status, item.recoverable, item.settlementSubject, item.binding.changePlanBound], ['partial', true, true, false])
@@ -208,6 +214,176 @@ test('RR-02 the executions list: newest first, values-free (no principal), `reco
     expectRefusal(bad, { status: 400 })
   } finally {
     st.h.restore()
+  }
+})
+
+// Use the real list route and both stores. Only the fixture adds the historical ledger rows.
+async function withBatchHistory(check) {
+  const db = batchKit.createFakePullBatchDb()
+  const key = STOCK_PREP_PULL_BATCH_ENABLED_ENV
+  const previous = process.env[key]
+  delete process.env[key]
+  let st
+  try {
+    st = await partialWorld({ stockPreparationPullBatchStore: createStockPreparationPullBatchStore({ db }) })
+    const [execution] = st.executions()
+    const scope = { tenant_id: TENANT, sheet_id: st.sheetId, project_no: PROJECT }
+    const batch = {
+      ...scope, id: 'pbat_rr_orig', batch_no: 1, label: 'Batch 1', display_day: '2026-11-09',
+      origin: 'live', status: 'closed', closed_at: '2026-11-09T01:00:00Z', closed_reason: 'completed_by_later_execution',
+      source_digest: 'a'.repeat(32),
+    }
+    const link = {
+      ...scope, id: 'pbx_rr_orig', batch_id: batch.id, refresh_execution_id: execution.id,
+      execution_ref: `small:${execution.lease_run_id}`, lane: 'small_apply', created_row_count: 91,
+    }
+    await st.env.db.updateRow(storeModule.REFRESH_STORE_TABLES.execution, { pull_batch_source_digest: batch.source_digest }, { id: execution.id })
+    db.seed(batchKit.T.batch, batch)
+    process.env[key] = 'true'
+    await check({ st, db, execution, batch, link })
+  } finally {
+    st?.h.restore()
+    if (previous === undefined) delete process.env[key]
+    else process.env[key] = previous
+  }
+}
+
+test('RR-02a history requires the original run and live source; a later close, same number or inferred label never supplies evidence', async () => {
+  await withBatchHistory(async ({ st, db, execution, batch, link }) => {
+    const unavailable = { batchNo: null, label: null, status: null }
+    const read = async () => dataOf(await list(st)).items[0]
+    assert.equal((await read()).batch, null, 'a matching source with no link is not a batch')
+    db.seed(batchKit.T.execution, link)
+    const current = await read()
+    const { groupRef } = current.batch
+    assert.match(groupRef, /^pbg_[0-9a-f]{64}$/)
+    assert.deepEqual(current.batch, { batchNo: 1, label: batch.label, status: 'closed', groupRef })
+    assert.ok(!JSON.stringify(st.audits().at(-1).detail).includes(groupRef))
+    assert.deepEqual([current.status, current.written, current.counts], [execution.status, execution.written, execution.counts])
+    const text = JSON.stringify([current, st.audits().at(-1).detail])
+    for (const internal of [batch.id, link.id, execution.lease_run_id, batch.source_digest, 'sourceDigest', 'linkCreatedRowCount']) {
+      assert.ok(!text.includes(internal))
+    }
+    for (const [table, original, patch] of [
+      [batchKit.T.batch, batch, { source_digest: 'b'.repeat(32) }],
+      [batchKit.T.batch, batch, { label: 'Batch 2' }],
+      [batchKit.T.batch, batch, { label: 'Batch 1 (inferred)' }],
+      [batchKit.T.batch, batch, { label: 'Batch 1 (2026-11-10)' }],
+      [batchKit.T.batch, batch, { origin: 'backfill_inferred', evidence: 'created_at', source_digest: null, closed_reason: 'backfill' }],
+      [batchKit.T.execution, link, { execution_ref: 'small:another_run' }],
+      [batchKit.T.execution, link, { lane: 'large_apply' }],
+    ]) {
+      await db.updateRow(table, patch, { id: original.id })
+      assert.deepEqual((await read()).batch, unavailable, Object.keys(patch).join(','))
+      await db.updateRow(table, Object.fromEntries(Object.keys(patch).map(key => [key, original[key] ?? null])), { id: original.id })
+    }
+    const updateExecution = patch => st.env.db.updateRow(storeModule.REFRESH_STORE_TABLES.execution, patch, { id: execution.id })
+    await updateExecution({ pull_batch_source_digest: null })
+    assert.deepEqual((await read()).batch, unavailable, 'an unstamped journaled run cannot own a link')
+    await updateExecution({ intent_version: null, intent_digest: null, intent_entry_count: null })
+    assert.deepEqual((await read()).batch, current.batch, 'pre-106 links still have the original run reference')
+    await db.updateRow(batchKit.T.batch, { status: 'void', closed_reason: 'void_no_rows' }, { id: batch.id })
+    db.seed(batchKit.T.batch, { ...batch, id: 'pbat_rr_reuse', source_digest: 'b'.repeat(32) })
+    assert.deepEqual((await read()).batch, { batchNo: 1, label: batch.label, status: 'void', groupRef })
+  })
+})
+
+test('RR-02c group identity follows the original ledger row across cursors, never a reused number or source', async () => {
+  await withBatchHistory(async ({ st, db, execution, batch, link }) => {
+    db.seed(batchKit.T.execution, link)
+    await db.updateRow(batchKit.T.batch, { status: 'void', closed_reason: 'void_no_rows' }, { id: batch.id })
+    const reused = { ...batch, id: 'pbat_rr_same_label' }
+    db.seed(batchKit.T.batch, reused)
+    for (const index of [1, 2]) {
+      const id = 'exec_extra_' + index
+      const run = 'rr_extra_run_' + index
+      await st.env.db.insertOne(storeModule.REFRESH_STORE_TABLES.execution, {
+        ...execution, id, lease_run_id: run, lease_id: id, pull_batch_source_digest: batch.source_digest,
+        status: 'succeeded', started_at: '2026-11-0' + index + 'T00:00:00.000Z',
+      })
+      db.seed(batchKit.T.execution, {
+        ...link, id: 'pbx_extra_' + index, batch_id: reused.id,
+        refresh_execution_id: id, execution_ref: 'small:' + run,
+      })
+    }
+    const all = dataOf(await list(st))
+    assert.equal(all.items.length, 3)
+    const refs = new Map(all.items.map(item => [item.id, item.batch.groupRef]))
+    assert.equal(refs.get('exec_extra_1'), refs.get('exec_extra_2'))
+    assert.notEqual(refs.get('exec_extra_1'), refs.get(execution.id))
+    let cursor
+    for (const item of all.items) {
+      const result = dataOf(await list(st, { query: { limit: '1', ...(cursor ? { cursor } : {}) } }))
+      assert.equal(result.items.length, 1)
+      assert.deepEqual(result.items[0], item)
+      assert.match(item.batch.groupRef, /^pbg_[0-9a-f]{64}$/)
+      assert.equal(item.batch.label, batch.label)
+      cursor = result.nextCursor
+    }
+    assert.equal(cursor, null)
+    const serialized = JSON.stringify(all)
+    for (const value of [batch.id, reused.id, link.id, batch.source_digest]) assert.ok(!serialized.includes(value))
+    assert.ok(!JSON.stringify(st.audits()).includes('pbg_'))
+  })
+})
+
+test('RR-02b history refuses an out-of-scope batch or link and duplicate links without disclosing a partial page', async () => {
+  await withBatchHistory(async ({ st, db, batch, link }) => {
+    db.seed(batchKit.T.execution, link)
+    for (const [table, original] of [[batchKit.T.batch, batch], [batchKit.T.execution, link]]) {
+      for (const field of ['tenant_id', 'sheet_id', 'project_no']) {
+        await db.updateRow(table, { [field]: 'other_scope' }, { id: original.id })
+        const response = await list(st)
+        expectRefusal(response, { status: 409, reason: 'scope_mismatch' })
+        assert.equal(response.body.data, undefined)
+        await db.updateRow(table, { [field]: original[field] }, { id: original.id })
+      }
+    }
+    db.seed(batchKit.T.execution, { ...link, id: 'pbx_rr_dup', execution_ref: 'small:duplicate' })
+    expectRefusal(await list(st), { status: 409, reason: 'pull_batch_link_ambiguous' })
+  })
+})
+
+test('RR-PRIVATE archived projects retain their uncached execution list', async () => {
+  const st = await partialWorld()
+  try {
+    Object.assign(st.h.registryRows()[0], { status: 'archived', archived_at: new Date('2026-12-19T00:00:00Z'), archived_by: 'u_admin' })
+    const response = await list(st)
+    assert.equal(dataOf(response).items[0].status, 'partial')
+    assert.equal(response.headers['Cache-Control'], 'private, no-store')
+  } finally { st.h.restore() }
+})
+
+test('RR-PRIVATE the execution list rechecks the same puller and tenant after appending its read audit', async () => {
+  for (const [change, code] of [
+    ['revoked', 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'],
+    ['tenant', 'OPERATOR_SCOPE_TENANT_MISMATCH'],
+    ['principal', 'OPERATOR_SCOPE_PRINCIPAL_UNKNOWN'],
+    ['tier', 'OPERATOR_SCOPE_TIER_REQUIRED'],
+  ]) {
+    const st = await partialWorld()
+    try {
+      const user = { ...PULLER }
+      const before = st.audits().length
+      const audit = st.h.services.stockPreparationAuditStore
+      const append = audit.append.bind(audit)
+      audit.append = async entry => {
+        const result = await append(entry)
+        if (change === 'revoked') st.h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => ({ member: false })
+        if (change === 'tenant') user.tenantId = 'tenant-rr-b'
+        if (change === 'principal') user.id = 'u_rr_other'
+        if (change === 'tier') user.permissions = OPERATOR.permissions
+        return result
+      }
+      const response = await list(st, { user })
+      assert.deepEqual(st.audits().slice(before).map(row => [row.mode, row.actor, row.tenantId]), [
+        ['execution_list_read', PULLER.id, TENANT],
+      ])
+      expectRefusal(response, { status: 403, code })
+      assert.equal(response.headers['Cache-Control'], 'private, no-store')
+      assert.equal(response.body.data, undefined)
+      assert.ok(!JSON.stringify(response.body).includes(st.executions()[0].id))
+    } finally { st.h.restore() }
   }
 })
 

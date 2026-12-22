@@ -260,26 +260,35 @@
               <label class="meta-dispatch__label" :for="controlId('due-date')">
                 {{ l('dispatch.dueDateLabel') }}<span class="meta-dispatch__required" :title="l('dispatch.requiredMark')">*</span>
               </label>
-              <input
+              <MsDatePicker
                 :id="controlId('due-date')"
-                v-model="dueDate"
-                type="date"
+                :model-value="dueDate"
+                quick
                 class="meta-dispatch__control"
                 data-testid="record-task-dispatch-due-date"
+                :aria-label="l('dispatch.dueDateLabel')"
                 :disabled="submitting"
                 aria-required="true"
+                @update:model-value="onDueDateChange"
+                @input.stop
+                @change.stop
+                @invalid="onDueDateInvalid"
               />
             </div>
             <div class="meta-dispatch__due">
               <label class="meta-dispatch__label" :for="controlId('due-time')">{{ l('dispatch.dueTimeLabel') }}</label>
-              <input
+              <MsTimePicker
                 :id="controlId('due-time')"
-                v-model="dueTime"
-                type="time"
-                step="60"
+                ref="dueTimePicker"
+                :model-value="dueTime"
                 class="meta-dispatch__control"
                 data-testid="record-task-dispatch-due-time"
+                :aria-label="l('dispatch.dueTimeLabel')"
                 :disabled="submitting || dueDate === ''"
+                @update:model-value="onDueTimeChange"
+                @input.stop
+                @change.stop
+                @invalid="onDueTimeInvalid"
               />
             </div>
           </div>
@@ -314,7 +323,7 @@
             variant="primary"
             class="meta-dispatch__btn"
             data-testid="record-task-dispatch-submit"
-            :disabled="inFlight || resolving"
+            :disabled="inFlight || resolving || dueInputInvalid"
             @click="onSubmit"
           >{{ inFlight ? l('dispatch.submitting') : unknownOutcome ? l('dispatch.retry') : l('dispatch.submit') }}</MtButton>
         </div>
@@ -332,6 +341,8 @@ import { useLocale } from '../../composables/useLocale'
 import { dispatchAccessSkipped, recordLabel, type MetaRecordLabelKey } from '../utils/meta-record-labels'
 import { TASKS_EN, TASKS_ZH } from '../../tasks/labels'
 import TaskPeoplePicker, { type TaskPeoplePicked } from '../../tasks/TaskPeoplePicker.vue'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
+import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { isInputMethodKey, moveFocusWithin } from '../../tasks/focusTrap'
 import {
   createTask,
@@ -422,6 +433,10 @@ const typedInputRef = ref<HTMLInputElement | null>(null)
 const completionMode = ref<CompletionMode>('all')
 const dueDate = ref('')
 const dueTime = ref('')
+const dueDateInvalid = ref(false)
+const dueTimeInvalid = ref(false)
+const dueInputInvalid = computed(() => dueDateInvalid.value || dueTimeInvalid.value)
+const dueTimePicker = ref<InstanceType<typeof MsTimePicker> | null>(null)
 const assigneeError = ref<MetaRecordLabelKey | null>(null)
 const formError = ref<MetaRecordLabelKey | null>(null)
 const inactiveSkipped = ref(false)
@@ -479,6 +494,7 @@ function clearDraft(): void {
   completionMode.value = 'all'
   dueDate.value = ''
   dueTime.value = ''
+  clearDueInputState()
   assigneeError.value = null
   formError.value = null
   inactiveSkipped.value = false
@@ -518,8 +534,38 @@ watch(() => props.binding.changed.value, (changed) => {
 }, { flush: 'sync', immediate: true })
 
 watch(dueDate, (date) => {
-  if (date === '') dueTime.value = ''
+  if (date !== '') return
+  dueTime.value = ''
+  dueTimeInvalid.value = false
+  void nextTick(() => {
+    if (dueDate.value === '') dueTimePicker.value?.reset()
+  })
 })
+
+function clearDueInputState(): void {
+  dueDateInvalid.value = false
+  dueTimeInvalid.value = false
+}
+
+function onDueDateChange(value: string): void {
+  dueDate.value = value
+  formError.value = null
+}
+
+function onDueTimeChange(value: string): void {
+  dueTime.value = value
+  formError.value = null
+}
+
+function onDueDateInvalid(invalid: boolean): void {
+  dueDateInvalid.value = invalid
+  formError.value = null
+}
+
+function onDueTimeInvalid(invalid: boolean): void {
+  dueTimeInvalid.value = invalid
+  formError.value = null
+}
 
 const summaryById = computed(() => {
   const map = new Map<string, PersonSummary>()
@@ -719,6 +765,7 @@ function resetForm(): void {
   completionMode.value = 'all'
   dueDate.value = ''
   dueTime.value = ''
+  clearDueInputState()
   formError.value = null
   sentHere.value = false
   // A picker left open when the open-time read replaced the form does not come back with it.
@@ -734,6 +781,7 @@ function resetForm(): void {
  *  picker gave for its people. The controls stay locked; a retry resends the kept body, not these values. */
 function restoreSentForm(input: CreateTaskInput | null, names: Record<string, string> | null): void {
   formError.value = null
+  clearDueInputState()
   assigneeError.value = null
   inactiveSkipped.value = false
   typedAssignee.value = ''
@@ -1012,7 +1060,7 @@ async function dispatch(
 
 async function onSubmit(): Promise<void> {
   // MtButton already drops clicks while it is disabled; this is the handler's own guard.
-  if (inFlight.value || resolving.value || resultPanel.value || showExisting.value || identityRefusal.value) return
+  if (inFlight.value || resolving.value || resultPanel.value || showExisting.value || identityRefusal.value || dueInputInvalid.value) return
   const current = run.value
   // A retry of a create with an unknown outcome resends exactly the body it sent, under its key.
   const retryInput = current?.failure?.unknown === true ? current.input : null
@@ -1123,8 +1171,8 @@ function onKeydown(event: KeyboardEvent): void {
     onAddTyped()
     return
   }
-  // Every Tab is moved here, wrapping inside the dialog, a date or time input's own parts and a Tab
-  // the input method took aside (see tasks/focusTrap.ts).
+  // Every Tab is moved here, wrapping inside the dialog; a Tab the input method took stays aside
+  // (see tasks/focusTrap.ts).
   if (event.key === 'Tab' && modalRef.value) moveFocusWithin(modalRef.value, event)
 }
 </script>
@@ -1136,7 +1184,14 @@ function onKeydown(event: KeyboardEvent): void {
 .meta-dispatch__body { padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
 .meta-dispatch__row { display: flex; flex-direction: column; gap: 6px; }
 .meta-dispatch__row--due { flex-direction: row; gap: 12px; }
-.meta-dispatch__due { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.meta-dispatch__due { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+.meta-dispatch__due :deep(.ms-date),
+.meta-dispatch__due :deep(.ms-time-picker) { width: 100%; max-width: 100%; }
+.meta-dispatch__due :deep(.ms-date__field) { width: 100%; }
+.meta-dispatch__due :deep(.ms-date__input),
+.meta-dispatch__due :deep(.ms-time-picker input) { width: 100%; min-width: 0; box-sizing: border-box; }
+.meta-dispatch__due :deep(.ms-date__error),
+.meta-dispatch__due :deep(.ms-time-picker__error) { overflow-wrap: anywhere; }
 .meta-dispatch__inline { display: flex; align-items: center; gap: 8px; }
 .meta-dispatch__label { font-size: 12px; color: #909399; }
 .meta-dispatch__sublabel { font-size: 12px; color: #909399; white-space: nowrap; }
