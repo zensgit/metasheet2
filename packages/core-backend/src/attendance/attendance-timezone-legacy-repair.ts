@@ -254,13 +254,13 @@ async function runRepair(pool: AttendanceLegacyRepairPoolV1, input: AttendanceLe
       [e.recordId, e.orgId, e.userId, e.workDate, e.timezone, frame.absoluteWindow.startAt, frame.absoluteWindow.endAt,
         frame.attributionWindow.startAt, frame.attributionWindow.endAt, frame.fingerprint,
         canonicalContextFingerprint(originalFreeze), JSON.stringify(frame), JSON.stringify(originalFreeze)])
-      // The companion insert only locks the record row. A REPEATABLE READ or SERIALIZABLE writer
-      // whose snapshot predates this commit (a core import already waiting on the org timezone key
-      // held above) would neither see the companion nor fail on a lock-only row, and the writers'
-      // frozen-zone check reads that same snapshot. Write the row without changing a value: its revision
-      // trigger bumps the target revision, so that writer gets 40001 on the record or revision and
-      // retries on a snapshot that sees the companion. to_jsonb(record) and its fingerprint stay as
-      // reviewed.
+      // The companion insert only locks the record row, so a REPEATABLE READ or SERIALIZABLE writer whose
+      // snapshot predates this commit would neither see the companion nor fail. Write the row without
+      // changing a value: its revision trigger bumps the target revision. A waiting result edit, approval
+      // or queued import without a plan then gets 40001 and runs again, or fails, on a snapshot that sees
+      // the companion. An import plan reserved before the repair fails its revision check. A core import
+      // that is waiting gets 40001 too, but it retries the plan it already has, which does not read the
+      // companion. to_jsonb(record) and its fingerprint stay as reviewed.
       const touched = await client.query(`UPDATE attendance_records SET updated_at=updated_at
         WHERE id=$1 AND org_id=$2 AND user_id=$3 AND work_date=$4::date RETURNING id`,
       [e.recordId, e.orgId, e.userId, e.workDate])
