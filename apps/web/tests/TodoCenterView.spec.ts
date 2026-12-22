@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import type { PendingItem } from '../src/todo/api'
 import { compareTodoItems } from '../src/todo/todoSort'
 import { TOKEN_KEYS } from '../src/composables/authPrincipal'
@@ -121,12 +121,12 @@ describe('todo center view', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
     app = createApp(TodoCenterView as Component)
-    app.component('router-link', {
-      props: ['to'],
+    app.component('RouterLink', defineComponent({
+      props: { to: { type: String, required: true } },
       render() {
         return h('a', { href: this.$props.to, 'data-router-link-to': this.$props.to }, this.$slots.default ? this.$slots.default() : [])
       },
-    })
+    }))
     app.mount(container)
     await flushUi()
     return container
@@ -1316,6 +1316,399 @@ describe('todo center view', () => {
     vi.advanceTimersByTime(TASKS_SIGNAL_WINDOW_MS)
     await flushUi()
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+  })
+
+  describe('due date filters', () => {
+    const localInstant = (day: string, time = '12:00:00.000') => new Date(`${day}T${time}`).toISOString()
+    const ids = (root: HTMLElement) => Array.from(
+      root.querySelectorAll('[data-testid="todo-center-item"]'),
+      item => item.getAttribute('href')?.split('/').pop(),
+    )
+    const dueItem = (id: string, fields: Partial<PendingItem> = {}): PendingItem => ({
+      ...rows('task', 1)[0], id, title: id, href: `/tasks/${id}`, ...fields,
+    })
+
+    async function chooseDue(root: HTMLElement, value: string): Promise<void> {
+      const select = root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')!
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      await flushUi()
+    }
+
+    async function enterDueDate(root: HTMLElement, value: string): Promise<void> {
+      const input = root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')!
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await flushUi()
+    }
+
+    it('offers every mode and never reuses an old custom day for an empty or invalid draft', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('undated'),
+          dueItem('selected', { dueDate: '2026-12-16', dueTime: null }),
+          dueItem('other', { dueDate: '2026-12-17', dueTime: null }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      const select = root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')!
+      expect(Array.from(select.options, option => option.value)).toEqual(['all', 'today', 'tomorrow', 'week', 'overdue', 'date'])
+      expect(root.querySelector('[data-testid="todo-due-date"]')).toBeNull()
+      expect(ids(root)).toEqual(['undated', 'selected', 'other'])
+
+      await chooseDue(root, 'date')
+      const input = root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')!
+      expect(input.value).toBe('')
+      expect(ids(root)).toEqual([])
+      await enterDueDate(root, '20261216')
+      expect(input.value).toBe('2026-12-16')
+      expect(ids(root)).toEqual(['selected'])
+
+      await enterDueDate(root, '2027-02-29')
+      expect(input.value).toBe('2027-02-29')
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      expect(ids(root)).toEqual([])
+      await enterDueDate(root, '')
+      expect(select.value).toBe('all')
+      expect(root.querySelector('[data-testid="todo-due-date"]')).toBeNull()
+      expect(ids(root)).toEqual(['undated', 'selected', 'other'])
+    })
+
+    it('keeps an invalid custom draft through a failed refresh and accepts a new valid day on retry', async () => {
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('day-a', { dueDate: '2026-12-16', dueTime: null }),
+          dueItem('day-b', { dueDate: '2026-12-17', dueTime: null }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-16')
+      expect(ids(root)).toEqual(['day-a'])
+      await enterDueDate(root, '2027-02-29')
+      expect(ids(root)).toEqual([])
+
+      getTodoItemsSpy.mockRejectedValueOnce(new Error('offline'))
+      capturedOnCountsUpdated!({ count: 2, sources: { task: 'ok' } })
+      await flushUi(8)
+      expect(root.querySelector('[data-testid="todo-center-load-failed"]')).not.toBeNull()
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      root.querySelector<HTMLElement>('[data-testid="todo-center-load-failed"] button')!.click()
+      await flushUi(8)
+
+      const retried = root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')!
+      expect(root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('date')
+      expect(retried.value).toBe('2027-02-29')
+      expect(retried.getAttribute('aria-invalid')).toBe('true')
+      expect(ids(root)).toEqual([])
+      await enterDueDate(root, '2026-12-17')
+      expect(retried.value).toBe('2026-12-17')
+      expect(retried.getAttribute('aria-invalid')).not.toBe('true')
+      expect(ids(root)).toEqual(['day-b'])
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(3)
+    })
+
+    it('shows a confirmed empty result for a valid custom day without requiring a keyword', async () => {
+      getTodoItemsSpy.mockResolvedValue({
+        items: [dueItem('day-a', { dueDate: '2026-12-16', dueTime: null })],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-17')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')?.value).toBe('')
+      expect(ids(root)).toEqual([])
+      expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+    })
+
+    it('uses the stored day for all-day tasks and the viewer-local day for timed tasks', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('undated'),
+          dueItem('all-day-today', { dueDate: '2026-12-16', dueTime: null, dueAt: localInstant('2026-12-15', '23:00:00.000') }),
+          dueItem('all-day-other', { dueDate: '2026-12-15', dueTime: null, dueAt: localInstant('2026-12-16', '13:00:00.000') }),
+          dueItem('timed-today', { dueDate: '2026-12-17', dueTime: '09:00:00', dueAt: localInstant('2026-12-16', '23:59:59.999') }),
+          dueItem('timed-other', { dueDate: '2026-12-16', dueTime: '09:00:00', dueAt: localInstant('2026-12-17', '00:00:00.000') }),
+          dueItem('timed-before-midnight', { dueAt: localInstant('2026-12-15', '23:59:59.999'), dueTime: '23:59:59' }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+
+      await chooseDue(root, 'today')
+      expect(ids(root)).toEqual(['all-day-today', 'timed-today'])
+      await chooseDue(root, 'tomorrow')
+      expect(ids(root)).toEqual(['timed-other'])
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-15')
+      expect(ids(root)).toEqual(['all-day-other', 'timed-before-midnight'])
+      await chooseDue(root, 'all')
+      expect(ids(root)).toContain('undated')
+    })
+
+    it('includes Monday through the instant before next Monday in this week', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('undated'),
+          dueItem('previous-sunday', { dueDate: '2026-12-13', dueTime: null }),
+          dueItem('monday', { dueDate: '2026-12-14', dueTime: null }),
+          dueItem('sunday', { dueDate: '2026-12-20', dueTime: null }),
+          dueItem('next-monday', { dueDate: '2026-12-21', dueTime: null }),
+          dueItem('timed-sunday', { dueAt: localInstant('2026-12-20', '23:59:59.999'), dueTime: '23:59:59' }),
+          dueItem('timed-next-monday', { dueAt: localInstant('2026-12-21', '00:00:00.000'), dueTime: '00:00:00' }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'week')
+      expect(ids(root)).toEqual(['monday', 'sunday', 'timed-sunday'])
+    })
+
+    it('uses strict overdue instants and re-evaluates deadlines and civil days on visibility', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.999'))
+      const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      try {
+        getTodoItemsSpy.mockResolvedValue({
+          items: [
+            dueItem('undated'),
+            dueItem('yesterday', { dueDate: '2026-12-15', dueTime: null, dueAt: localInstant('2027-01-01') }),
+            dueItem('today', { dueDate: '2026-12-16', dueTime: null, dueAt: localInstant('2026-01-01') }),
+            dueItem('before', { dueAt: localInstant('2026-12-16', '23:59:59.998'), dueTime: '23:59:59' }),
+            dueItem('equal', { dueAt: localInstant('2026-12-16', '23:59:59.999'), dueTime: '23:59:59' }),
+            dueItem('next', { dueAt: localInstant('2026-12-17', '00:00:00.000'), dueTime: '00:00:00' }),
+            dueItem('tomorrow', { dueDate: '2026-12-17', dueTime: null }),
+          ],
+          sources: { task: 'ok' },
+        })
+        const root = await mountView()
+        await chooseDue(root, 'overdue')
+        expect(ids(root)).toEqual(['yesterday', 'before'])
+
+        vi.setSystemTime(new Date('2026-12-17T00:00:00.000'))
+        document.dispatchEvent(new Event('visibilitychange'))
+        await flushUi()
+        expect(ids(root)).toEqual(['yesterday', 'today', 'before', 'equal'])
+        await chooseDue(root, 'today')
+        expect(ids(root)).toEqual(['next', 'tomorrow'])
+        expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility)
+        else Reflect.deleteProperty(document, 'visibilityState')
+      }
+    })
+
+    it('uses the new day for Today when the calendar stays open past midnight', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.900'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [dueItem('next', { dueDate: '2026-12-17', dueTime: null })], sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      root.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+      await flushUi()
+      await vi.advanceTimersByTimeAsync(101)
+      root.querySelector<HTMLButtonElement>('[data-ms-date-quick="today"]')!.click()
+      await flushUi()
+      expect(ids(root)).toEqual(['next'])
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('clamps a restored page at midnight even if a continuation still needs a retry', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.900'))
+      const { createRouter, createMemoryHistory } = await import('vue-router')
+      const { installTodoReturn, rememberTodoPosition } = await import('../src/todo/todoReturn')
+      const router = createRouter({ history: createMemoryHistory(), routes: [
+        { path: '/todo', name: 'todo-center', component: {} },
+        { path: '/tasks/:id', name: 'task-detail', component: {} },
+      ] })
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+      const stop = installTodoReturn(router)
+      try {
+        await router.push('/todo')
+        rememberTodoPosition('/tasks/x', { scrollTop: 0, source: 'task', sort: 'due', page: 2, query: '', due: 'today' })
+        await router.push('/tasks/x')
+        await router.push('/todo')
+        const tasks = rows('task', 199).map((item, i) => ({
+          ...item, dueDate: i === 0 ? '2026-12-17' : '2026-12-16', dueTime: null,
+        }))
+        getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+        getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(99), total: 205 })
+          .mockRejectedValueOnce(new Error('offline'))
+        const root = await mountView()
+        await flushUi(8)
+        expect(ids(root)).toHaveLength(98)
+        await vi.advanceTimersByTimeAsync(101)
+        await flushUi()
+        expect(ids(root)).toEqual(['task-0'])
+        expect(root.querySelector('[data-testid="todo-more-failed"]')).not.toBeNull()
+        expect(getTaskPageSpy).toHaveBeenCalledTimes(2)
+      } finally {
+        stop()
+      }
+    })
+
+    it('refreshes overdue and civil-day membership on foreground timers without another read', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.998'))
+      const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      try {
+        getTodoItemsSpy.mockResolvedValue({
+          items: [
+            dueItem('all-day-today', { dueDate: '2026-12-16', dueTime: null }),
+            dueItem('timed-deadline', { dueAt: localInstant('2026-12-16', '23:59:59.999'), dueTime: '23:59:59' }),
+            dueItem('all-day-tomorrow', { dueDate: '2026-12-17', dueTime: null }),
+          ],
+          sources: { task: 'ok' },
+        })
+        const root = await mountView()
+        await chooseDue(root, 'overdue')
+        expect(ids(root)).toEqual([])
+
+        await vi.advanceTimersByTimeAsync(1)
+        await flushUi()
+        expect(ids(root)).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        await flushUi()
+        expect(ids(root)).toEqual(['all-day-today', 'timed-deadline'])
+        expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+        expect(getTaskPageSpy).not.toHaveBeenCalled()
+      } finally {
+        if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility)
+        else Reflect.deleteProperty(document, 'visibilityState')
+      }
+    })
+
+    it('shares date filtering with counts, search, due sorting and lexicographic pagination without another read', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      const tasks: PendingItem[] = rows('task', 105).map(item => ({
+        ...item, dueDate: '2026-12-16', dueTime: null, dueAt: localInstant('2026-12-17'),
+      }))
+      tasks[0] = { ...tasks[0], dueTime: '08:00:00', dueAt: localInstant('2026-12-16', '08:00:00.000') }
+      tasks[103].title = 'Needle last'
+      tasks[104] = { ...tasks[104], dueDate: null, dueTime: null, dueAt: null }
+      const approval = { ...rows('approval', 1)[0], dueAt: localInstant('2026-12-17') }
+      getTodoItemsSpy.mockResolvedValue({ items: [...tasks.slice(0, 100), approval], sources: { task: 'ok', approval: 'ok' } })
+      getTaskPageSpy.mockResolvedValue({ items: tasks.slice(99), total: tasks.length })
+      const root = await mountView()
+      const counts = () => ['all', 'task', 'approval'].map(key =>
+        root.querySelector(`[data-testid="todo-filter-${key}"] span`)?.textContent)
+
+      await chooseDue(root, 'today')
+      expect(counts()).toEqual(['104', '104', '0'])
+      const sort = root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')!
+      sort.value = 'due'
+      sort.dispatchEvent(new Event('change'))
+      await flushUi()
+      expect(ids(root)[0]).toBe('task-0')
+      await search(root, 'task 104')
+      expect(ids(root)).toEqual([])
+      expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+      await search(root, 'needle last')
+      expect(ids(root)).toEqual(['task-103'])
+      expect(counts()).toEqual(['1', '1', '0'])
+      await search(root, '')
+      expect(ids(root)).toHaveLength(100)
+      root.querySelector<HTMLElement>('[data-testid="todo-next"]')!.click()
+      await flushUi()
+      expect(ids(root)).toEqual(['task-96', 'task-97', 'task-98', 'task-99'])
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+      expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not repaint a selected-day task after withdrawal while its continuation is pending', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+      const tasks = rows('task', 100).map(item => ({ ...item, dueDate: '2026-12-16', dueTime: null }))
+      const approval = { ...rows('approval', 1)[0], dueAt: localInstant('2026-12-16', '13:00:00.000') }
+      let finishContinuation!: (value: unknown) => void
+      getTodoItemsSpy.mockResolvedValueOnce({ items: tasks, sources: { task: 'ok' } })
+        .mockResolvedValueOnce({ items: [approval], sources: { approval: 'ok' } })
+      getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finishContinuation = resolve }))
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-16')
+      expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+      expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+
+      capturedOnCountsUpdated!({ count: 1, sources: { approval: 'ok' } })
+      await flushUi(8)
+      expect(root.querySelector('a[href="/tasks/task-0"]')).toBeNull()
+      expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+      finishContinuation({ items: tasks.slice(99), total: tasks.length })
+      await flushUi(8)
+      expect(root.querySelector('a[href^="/tasks/"]')).toBeNull()
+      expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+      expect(root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('date')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')?.value).toBe('2026-12-16')
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('restores a custom day after detail return and clears it on identity switch', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      const { createRouter, createMemoryHistory } = await import('vue-router')
+      const { installTodoReturn } = await import('../src/todo/todoReturn')
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/todo', name: 'todo-center', component: {} },
+          { path: '/tasks/:id', name: 'task-detail', component: {} },
+        ],
+      })
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer-a')
+      const stop = installTodoReturn(router)
+      try {
+        await router.push('/todo')
+        getTodoItemsSpy.mockResolvedValue({
+          items: [
+            dueItem('selected', { dueDate: '2026-12-16', dueTime: null }),
+            dueItem('other', { dueDate: '2026-12-17', dueTime: null }),
+            dueItem('undated'),
+          ],
+          sources: { task: 'ok' },
+        })
+        const first = await mountView()
+        await chooseDue(first, 'date')
+        await enterDueDate(first, '2026-12-16')
+        const link = first.querySelector('[data-testid="todo-center-item"]')!
+        link.addEventListener('click', event => event.preventDefault(), { once: true })
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+        await router.push('/tasks/selected')
+        await router.push('/todo')
+        app?.unmount()
+        container?.remove()
+
+        const restored = await mountView()
+        expect(restored.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('date')
+        expect(restored.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')?.value).toBe('2026-12-16')
+        expect(ids(restored)).toEqual(['selected'])
+
+        localStorage.setItem(TOKEN_KEYS[0], 'viewer-b')
+        window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+        await flushUi(8)
+        expect(restored.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('all')
+        expect(restored.querySelector('[data-testid="todo-due-date"]')).toBeNull()
+        expect(ids(restored)).toEqual(['selected', 'other', 'undated'])
+      } finally {
+        stop()
+      }
+    })
   })
 
   describe('personal task completion', () => {
