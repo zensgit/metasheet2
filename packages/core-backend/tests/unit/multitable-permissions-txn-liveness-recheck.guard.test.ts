@@ -125,6 +125,37 @@ const RESTORE_JOB_BLOCK_LOCK = "multitable/recovery-archive-restore-jobs.ts :: S
 const EMPTY_TABLE_REPLAY_JOIN_LOCK = 'multitable/business-assistant-empty-table.ts :: SELECT v.id FROM meta_views v JOIN meta_sheets s ON s.id = v.sheet_id WHERE v.id = $1 AND s.id = $2 AND s.base_id = $3 AND s.deleted_at IS NULL FOR SHARE OF v, s'
 const FOLLOW_UP_TARGET_JOIN_LOCK = "multitable/business-assistant-follow-up.ts :: SELECT s.base_id,t.actor_id,t.source,t.disclosure,t.field_ids,v.hidden_field_ids, s.system_kind,s.description,s.row_level_read_permissions_enabled,s.conditional_read_rules, v.filter_info,v.sort_info,v.group_info,s.grid_export_closure IS NULL AS grid_export_open FROM business_assistant_follow_up_tables t JOIN meta_sheets s ON s.id=t.sheet_id JOIN meta_views v ON v.id=t.view_id AND v.sheet_id=s.id WHERE t.tenant_id=$1 AND s.id=$2 AND v.id=$3 AND v.type='grid' AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled FOR SHARE OF s,v,t"
 
+const STOCK_PREP_PROJECT_SCOPE_SQL = "SELECT 1 FROM integration_stock_prep_project_target t"
+  + " JOIN plugin_multitable_object_registry r ON r.sheet_id = t.sheet_id AND r.object_id = t.object_id"
+  + " JOIN meta_sheets s ON s.id = t.sheet_id AND s.deleted_at IS NULL"
+  + " WHERE t.tenant_id = $1 AND t.project_no = $2 AND t.id = $3 AND t.sheet_id = $4 AND t.status = 'active'"
+  + " AND r.plugin_name = 'plugin-integration-core' AND r.project_id = $5 AND r.object_id = $6"
+  + " FOR SHARE OF t, r, s"
+
+const STOCK_PREP_BATCH_SCOPE_LOCK = 'multitable/stock-preparation-selected-batch-history.ts :: ' + STOCK_PREP_PROJECT_SCOPE_SQL
+const STOCK_PREP_PROJECT_READER_LOCK = 'services/integration-selected-append-context.ts :: ' + STOCK_PREP_PROJECT_SCOPE_SQL
+
+const STOCK_PREP_REDUCTION_SCOPE_LOCK = "multitable/stock-preparation-selected-reduction-receipts.ts :: SELECT 1 FROM integration_stock_prep_project_target t"
+  + " JOIN plugin_multitable_object_registry r ON r.sheet_id=t.sheet_id AND r.object_id=t.object_id"
+  + " JOIN meta_sheets l ON l.id=t.sheet_id AND l.deleted_at IS NULL"
+  + " WHERE t.id=$1 AND t.tenant_id=$2 AND t.project_no=$3 AND t.sheet_id=$4 AND t.status='active'"
+  + " AND r.project_id=$5 AND r.object_id=$6 AND r.plugin_name='plugin-integration-core'"
+  + " AND ($7::text IS NULL OR EXISTS ("
+  + " SELECT 1 FROM public.integration_stock_prep_selected_source s"
+  + " WHERE s.registration_id=t.id AND s.tenant_id=t.tenant_id AND s.project_no=t.project_no"
+  + " AND s.sheet_id=t.sheet_id AND s.source_batch_id=$7 AND s.source_version=$8"
+  + " ))"
+  + " AND (NOT $9::boolean OR NOT EXISTS ("
+  + " SELECT 1 FROM integration_stock_prep_refresh_hold h"
+  + " WHERE h.tenant_id=t.tenant_id AND h.project_no=t.project_no AND h.sheet_id=t.sheet_id"
+  + " AND h.status='resolved' AND h.resolution='selected_reduction_applied'"
+  + " AND EXISTS (SELECT 1 FROM public.integration_stock_prep_selected_source_member m"
+  + " WHERE m.registration_id=t.id AND m.hold_id=h.id)"
+  + " AND NOT EXISTS (SELECT 1 FROM public.integration_stock_prep_selected_reduction_receipt a"
+  + " WHERE a.registration_id=t.id AND a.hold_id=h.id)"
+  + " ))"
+  + " FOR SHARE OF t,r,l"
+
 const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
   [
     'multitable/sheet-liveness.ts :: SELECT deleted_at FROM meta_sheets WHERE id = $1 FOR UPDATE',
@@ -184,6 +215,18 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'this one (nobody grants on it), reported rather than hidden.',
   ],
   [
+    STOCK_PREP_PROJECT_READER_LOCK,
+    'readProjectWithin pins the live tenant/project registration before exposing its scoped record and execution-evidence readers on the same checkout. A missing target is refused.',
+  ],
+  [
+    STOCK_PREP_BATCH_SCOPE_LOCK,
+    'Batch list and selected-batch history pin the active registration, registry and live sheet in lockBatchTarget. Both refuse before reading archive rows when the target no longer matches.',
+  ],
+  [
+    STOCK_PREP_REDUCTION_SCOPE_LOCK,
+    'Exact reduction recovery and paged history pin the active registration, registry and live sheet in lockReductionTarget. A missing target raises a conflict before any receipt is returned.',
+  ],
+  [
     CLEANING_AUTHORITY_JOIN_LOCK,
     'attendance cleaning authority (seen via (b)) — pins the projection\'s sheet row FOR SHARE together with its '
     + 'registry row, ahead of the permission and record locks that follow; not a permission write. Liveness is read IN the '
@@ -221,6 +264,9 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
  * in the statement text — a verdict cannot rest on prose alone. Every such site is here or in the GAP ledger.
  */
 const SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT = new Map<string, string>([
+  [STOCK_PREP_PROJECT_READER_LOCK, 's.deleted_at IS NULL'],
+  [STOCK_PREP_BATCH_SCOPE_LOCK, 's.deleted_at IS NULL'],
+  [STOCK_PREP_REDUCTION_SCOPE_LOCK, 'l.deleted_at IS NULL'],
   [CLEANING_AUTHORITY_JOIN_LOCK, 'sheet.deleted_at IS NULL'],
   [DERIVED_PROCESSOR_SCOPE_LOCK, 'sheet.deleted_at IS NULL'],
   [EMPTY_TABLE_REPLAY_JOIN_LOCK, 's.deleted_at IS NULL'],

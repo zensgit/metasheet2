@@ -863,28 +863,27 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       return failure(res, err)
     }
   }
-  for (const write of [false, true]) {
-    const path = '/sheets/:sheetId/stock-prep-execution-checks' + (write ? '' : '/read')
-    router.post(path, authorize, async (req, res) => {
-      res.set('Cache-Control', 'private, no-store')
-      const parsed = write ? checkChange.safeParse(req.body) : checkRef.safeParse(req.body)
-      if (!parsed.success) return res.status(400).json({ ok: false, error: {
-        code: 'VALIDATION_ERROR', message: '请核对物料、岗位和未执行数量',
-      } })
-      try {
-        const data = await poolManager.get().transaction(async ({ query }) => {
-          if (!write) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-          return executionCheck(req, query, deps, res.locals.stockPrepHandoffScope, parsed.data,
-            write ? parsed.data as z.infer<typeof checkChange> : undefined)
-        })
-        return res.json({ ok: true, data })
-      } catch (err) {
-        if ((err as { code?: string })?.code === '55P03')
-          return failure(res, new HandoffRefusal(409, 'STOCK_PREP_EXECUTION_CHECK_BUSY', '记录正在变更，请重新读取'))
-        return failure(res, err)
-      }
-    })
+  const executionRoute = (write: boolean) => async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'private, no-store')
+    const parsed = write ? checkChange.safeParse(req.body) : checkRef.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ ok: false, error: {
+      code: 'VALIDATION_ERROR', message: '请核对物料、岗位和未执行数量',
+    } })
+    try {
+      const data = await poolManager.get().transaction(async ({ query }) => {
+        if (!write) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        return executionCheck(req, query, deps, res.locals.stockPrepHandoffScope, parsed.data,
+          write ? parsed.data as z.infer<typeof checkChange> : undefined)
+      })
+      return res.json({ ok: true, data })
+    } catch (err) {
+      if ((err as { code?: string })?.code === '55P03')
+        return failure(res, new HandoffRefusal(409, 'STOCK_PREP_EXECUTION_CHECK_BUSY', '记录正在变更，请重新读取'))
+      return failure(res, err)
+    }
   }
+  router.post('/sheets/:sheetId/stock-prep-execution-checks/read', authorize, executionRoute(false))
+  router.post('/sheets/:sheetId/stock-prep-execution-checks', authorize, executionRoute(true))
   router.post('/sheets/:sheetId/stock-prep-fill-progress', authorize, async (req, res) => {
     res.set('Cache-Control', 'private, no-store')
     const input = fillSelection.safeParse(req.body)
