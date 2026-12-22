@@ -386,6 +386,23 @@ describe('company-zone request times (owner ruling 2026-12-17)', () => {
     expect(root.querySelector('[data-attendance-request-zone]')).toBeNull()
   })
 
+  it('a company without a saved default rule: not set until an administrator saves one and the page is opened again', async () => {
+    deviceZone = 'America/New_York'
+    localStorage.setItem('auth_token', `x.${btoa(JSON.stringify({ sub: 'scheduler', tenantId: 'org-a' }))}.x`)
+    try {
+      await open({ ...timed, metadata: { timezoneContextV1: { timezone: 'UTC' } } },
+        () => reply({ code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' }, 422))
+      await vi.waitFor(() => expect(text('[data-attendance-request-time-hint]')).toBe('公司时区尚未设置，以下时间按本机时区显示'))
+      expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/12 20:00:00 (-05:00 · 纽约) – 2026/12/13 05:00:00 (-05:00 · 纽约)')
+
+      app.unmount()
+      await open(timed, () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+      await vi.waitFor(() => expect(text('[data-attendance-request-time-hint]')).toBe('以下时间为公司时区 +08:00 · 北京'))
+    } finally {
+      localStorage.removeItem('auth_token')
+    }
+  })
+
   it.each([
     ['New York, spring', 'America/New_York', '2026-03-08T03:00:00.000Z', '2026-03-08T10:00:00.000Z', '以下时间为公司时区 纽约',
       '2026/3/7 22:00:00 (-05:00 · 纽约) – 2026/3/8 06:00:00 (-04:00 · 纽约)', '申请时区 2026/3/8 08:30:00 – 2026/3/8 15:30:00（+05:30 · 加尔各答）'],

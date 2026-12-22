@@ -123,6 +123,60 @@ describe('useAttendanceCompanyTimezone', () => {
     expect(result.state.value).toBe('ready')
   })
 
+  // The answer names no organization, so it counts only for the one the sending session is signed for.
+  describe('an organization that never saved a default rule', () => {
+    const noRule = (status = 422) => new Response(JSON.stringify({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }), { status })
+    const signIn = (tenantId?: string) => localStorage.setItem('auth_token', `x.${btoa(JSON.stringify({ sub: 'u', tenantId }))}.x`)
+    afterEach(() => localStorage.removeItem('auth_token'))
+
+    it.each<[string, (() => string) | undefined]>([
+      ['of the record', () => 'org-a'],
+      ['when no record is bound', undefined],
+    ])('means the company zone is not set for the session organization %s, and a refresh does not read it again', async (_name, expectedOrgId) => {
+      signIn('org-a')
+      const send = vi.fn(async () => noRule())
+      const result = use(send, { expectedOrgId })
+      await settle()
+      expect(result.state.value).toBe('unset')
+      expect(result.zone.value).toBeNull()
+      expect(result.serverOrgId.value).toBeNull()
+      result.retryIfUnavailable()
+      await settle()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenCalledWith('/api/attendance/rules/me', expect.anything())
+    })
+
+    it.each<[string, string | undefined, string | null]>([
+      ['the session is signed for another organization', 'org-b', 'org-a'],
+      ['the session names no organization', undefined, 'org-a'],
+      ['neither side names an organization', undefined, null],
+      ['both sides are blank', ' ', ''],
+    ])('stays unavailable when %s', async (_name, session, expected) => {
+      signIn(session)
+      const result = use(vi.fn(async () => noRule()), { expectedOrgId: () => expected })
+      await settle()
+      expect(result.state.value).toBe('unavailable')
+    })
+
+    it('belongs to the session that sent the read, not to the one that is signed in when it arrives', async () => {
+      signIn('org-b')
+      let release!: (value: Response) => void
+      const result = use(vi.fn(() => new Promise<Response>(resolve => { release = resolve })), { expectedOrgId: () => 'org-a' })
+      await settle()
+      signIn('org-a')
+      release(noRule())
+      await settle()
+      expect(result.state.value).toBe('unavailable')
+    })
+
+    it.each([400, 403, 409, 503])('stays unavailable when the same code comes with status %i', async (status) => {
+      signIn('org-a')
+      const result = use(vi.fn(async () => noRule(status)), { expectedOrgId: () => 'org-a' })
+      await settle()
+      expect(result.state.value).toBe('unavailable')
+    })
+  })
+
   describe('retryIfUnavailable (the page\'s own refresh)', () => {
     const good = () => ok({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') })
 

@@ -1795,6 +1795,40 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     expect(container!.textContent).not.toContain('+00:00')
   })
 
+  it('a company without a saved default rule: not set until an administrator saves one and the page is opened again', async () => {
+    const noRule = () => new Response(JSON.stringify({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }), { status: 422 })
+    const signIn = (tenantId: string) => window.localStorage.setItem('auth_token', `x.${btoa(JSON.stringify({ sub: 'u_reviewer', tenantId }))}.x`)
+    const reopen = async (tenantId: string, reply: () => Response) => {
+      app?.unmount()
+      container?.remove()
+      signIn(tenantId)
+      serveRulesMe(reply)
+      await mountView()
+      await flushUi(12)
+    }
+    mockDeviceZone.value = 'Asia/Tokyo'
+    mockActiveApproval.value = attendanceInstance()
+    try {
+      // Signed for another organization, the answer says nothing about this approval's company.
+      await reopen('org_other', noRule)
+      expect(zoneHint()).toBe('公司时区未能读取，以下时间按本机时区显示')
+
+      await reopen('org_att', noRule)
+      expect(zoneHint()).toBe('公司时区尚未设置，以下时间按本机时区显示')
+      expect(formValue('开始／申请上班时间')).toBe('2026/12/5 10:00:00 (+09:00 · 东京)')
+      const reads = rulesMeCalls().length
+      mockActiveApproval.value = attendanceInstance()
+      await flushUi(12)
+      expect(rulesMeCalls()).toHaveLength(reads)
+
+      await reopen('org_att', () => okJson(SHANGHAI_RULES_ME))
+      expect(zoneHint()).toBe('以下时间为公司时区 +08:00 · 北京')
+      expect(formValue('开始／申请上班时间')).toBe('2026/12/5 09:00:00 (+08:00 · 北京)')
+    } finally {
+      window.localStorage.removeItem('auth_token')
+    }
+  })
+
   it('a New York company: a July request keeps its summer offset and the sentence names the city only', async () => {
     mockDeviceZone.value = 'Asia/Kolkata'
     serveRulesMe(() => okJson(rulesMeIn('America/New_York')))

@@ -311,7 +311,7 @@ export function formatDeviceInstant(value: string | null | undefined, locale: st
 }
 
 /**
- * `idle`: no read attempted. `unset`: read, but the default rule holds no real zone (UTC-like).
+ * `idle`: no read attempted. `unset`: read, but no default rule was saved, or it holds no real zone (UTC-like).
  * `unavailable`: the read failed or answered for another organization.
  */
 export type AttendanceCompanyTimezoneState = 'idle' | 'loading' | 'ready' | 'unset' | 'unavailable'

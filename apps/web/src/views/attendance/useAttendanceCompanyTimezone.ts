@@ -1,4 +1,5 @@
 import { onScopeDispose, readonly, ref, watch } from 'vue'
+import { parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import type { ApiFetchOptions } from '../../utils/api'
 import { companyZoneFromDefaultRule, companyZoneFromRulesMe, type AttendanceCompanyTimezoneState } from './attendanceCompanyZoneDisplay'
 import { parseAttendanceCurrentTimeContext } from './attendanceCurrentTimeContext'
@@ -8,6 +9,11 @@ import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './rulesMeContract'
 export type { AttendanceCompanyTimezoneState }
 
 type CompanyZoneFetch = (path: string, options?: ApiFetchOptions) => Promise<Response>
+
+function sessionOrgClaim(): string {
+  const claim = parseJwtPayload(readStoredToken() ?? '')?.tenantId
+  return typeof claim === 'string' ? claim.trim() : ''
+}
 
 /**
  * Reads the company zone (the timezone of this organization's default attendance rule) for a
@@ -19,10 +25,11 @@ type CompanyZoneFetch = (path: string, options?: ApiFetchOptions) => Promise<Res
  *    When `expectedOrgId` is given, the server-resolved `orgId` must equal it (the record's or
  *    request's organization); a mismatch, or a null/empty expected organization, is unavailable.
  *    An `expectedOrgId` that returns `undefined` means "no record bound yet": no check.
+ *    422 `ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED` (no default rule was ever saved) is `unset` too.
  * 2. Only when the source is something else (switch ON): `GET /api/attendance/rules/default`,
  *    accepted only as this organization's own saved rule with a real zone.
- * 3. Anything else (401/403/404/422, a throw, an org mismatch, a borrowed or built-in rule) is
- *    unavailable. The built-in UTC rule is never presented as the company zone.
+ * 3. Anything else (401/403/404, any other 422, a throw, an org mismatch, a borrowed or built-in
+ *    rule) is unavailable. The built-in UTC rule is never presented as the company zone.
  *
  * A failed read is repeated only when the page asks: its own refresh calls `retryIfUnavailable`.
  */
@@ -42,7 +49,9 @@ export function useAttendanceCompanyTimezone(input: {
   async function readJson(path: string, options?: ApiFetchOptions): Promise<Record<string, unknown> | null> {
     const response = await (options ? input.send(path, options) : input.send(path))
     const body = await response.json().catch(() => null) as Record<string, unknown> | null
-    return response.ok && body?.ok === true ? body : null
+    const noDefaultRule = response.status === 422 && body?.ok === false
+      && (body.error as { code?: unknown } | null | undefined)?.code === 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED'
+    return (response.ok && body?.ok === true) || noDefaultRule ? body : null
   }
 
   async function refresh(): Promise<void> {
@@ -66,9 +75,16 @@ export function useAttendanceCompanyTimezone(input: {
     reading = input.enabled()
     if (!reading) return
     const expected = input.expectedOrgId ? input.expectedOrgId() : undefined
+    const sessionOrg = sessionOrgClaim()
     try {
       const me = await readJson('/api/attendance/rules/me', { omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS })
       if (!current(seq)) return
+      if (me?.ok === false) {
+        // This answer names no organization; rules/me takes it only from the signed session, so the token's claim must match.
+        const tied = expected === undefined || (sessionOrg !== '' && sessionOrg === expected?.trim())
+        state.value = tied ? 'unset' : 'unavailable'
+        return
+      }
       const data = me?.data && typeof me.data === 'object' ? me.data as Record<string, unknown> : null
       const orgId = typeof data?.orgId === 'string' && data.orgId.trim() ? data.orgId.trim() : null
       if (!data || !orgId || (expected !== undefined && orgId !== (expected ?? '').trim())) {
