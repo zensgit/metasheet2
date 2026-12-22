@@ -21,8 +21,9 @@
       <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
     </p>
 
-    <template v-else>
-      <div v-if="groups.length" class="todo-center__toolbar">
+    <!-- The picker keeps an illegal draft that the model does not. Hiding this block must not unmount it, or a failed refresh paints the last accepted day while the draft still blocks the list. -->
+    <div v-show="!loadFailed">
+      <div v-show="groups.length" class="todo-center__toolbar">
         <div class="todo-center__filters" role="group" :aria-label="isZh ? '来源' : 'Source'">
           <button
             v-for="key in filters" :key="key"
@@ -50,6 +51,28 @@
             <option value="due">{{ isZh ? '最早截止' : 'Earliest due' }}</option>
           </select>
         </label>
+        <div class="todo-center__due">
+          <label>
+            {{ isZh ? '截止' : 'Due' }}
+            <select v-model="due" data-testid="todo-due-filter" @change="onDueFilterChange">
+              <option value="all">{{ isZh ? '不限' : 'Any date' }}</option>
+              <option value="today">{{ isZh ? '今天' : 'Today' }}</option>
+              <option value="tomorrow">{{ isZh ? '明天' : 'Tomorrow' }}</option>
+              <option value="week">{{ isZh ? '本周' : 'This week' }}</option>
+              <option value="overdue">{{ isZh ? '已逾期' : 'Overdue' }}</option>
+              <option value="date">{{ isZh ? '指定日期' : 'Specific date' }}</option>
+            </select>
+          </label>
+          <MsDatePicker
+            v-if="due === 'date'"
+            v-model="dueDate"
+            :today="localTodayIso(now)"
+            quick
+            data-testid="todo-due-date"
+            :aria-label="isZh ? '指定日期' : 'Specific date'"
+            @invalid="onDueInvalid"
+          />
+        </div>
       </div>
       <p
         v-if="loading"
@@ -63,10 +86,20 @@
         <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
       </p>
       <p
+        v-if="dueDateBlocked"
+        class="todo-center__status"
+        role="status"
+        data-testid="todo-due-hint"
+      >{{ isZh ? '请选择或修正日期。' : 'Choose or correct the date.' }}</p>
+      <p
         v-if="noMatches"
         data-testid="todo-no-match" class="todo-center__status" role="status"
       >
-        {{ isZh ? '没有匹配的待办，请试试其他关键词' : 'No matching to-dos. Try a different search.' }}
+        <template v-if="keyword">{{ isZh ? '没有匹配的待办，请试试其他关键词' : 'No matching to-dos. Try a different search.' }}</template>
+        <template v-else>
+          {{ isZh ? '没有符合该截止日期的待办。' : 'No to-dos match this due date.' }}
+          <button type="button" @click="clearDueFilter">{{ isZh ? '清除筛选' : 'Clear filter' }}</button>
+        </template>
       </p>
       <section
         v-for="group in visibleGroups"
@@ -204,7 +237,7 @@
       >
         {{ isZh ? '暂无可用的待办来源' : 'No todo sources are registered' }}
       </p>
-    </template>
+    </div>
   </div>
 </template>
 
@@ -266,8 +299,11 @@
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
+import { rememberTodoPosition, takeTodoPosition, type TodoPosition } from '../todoReturn'
 import { compareTodoItems } from '../todoSort'
+import { civilIso, localTodayIso } from '../../shared/date/calendarDate'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
+import { isAllDayTodo, isTodoDueFilter, matchesTodoDue, useTodoDueClock, type TodoDueFilter } from '../todoDue'
 import { loadAdditionalTasks, PAGE_SIZE } from '../todoPages'
 import { getTodoItems, getTodoTaskPage, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
@@ -342,17 +378,13 @@ function updatedAtLabel(value: string): string {
   return isZh.value ? `更新于 ${stamp}` : `Updated ${stamp}`
 }
 
-function isAllDayTaskItem(item: PendingItem): boolean {
-  return Boolean(item.source === 'task' && item.dueDate && !item.dueTime)
-}
-
 function hasDueLabel(item: PendingItem): boolean {
-  return Boolean(item.dueAt) || isAllDayTaskItem(item)
+  return Boolean(item.dueAt) || isAllDayTodo(item)
 }
 
 function dueAtLabel(item: PendingItem): string {
   let stamp = item.dueDate
-  if (!isAllDayTaskItem(item)) {
+  if (!isAllDayTodo(item)) {
     if (!item.dueAt) return ''
     stamp = formatItemTimestamp(item.dueAt, isZh.value ? 'zh-CN' : 'en-US')
   }
@@ -405,17 +437,36 @@ const searchInput = ref<HTMLInputElement | null>(null)
 const searchLabel = computed(() => isZh.value ? '搜索待办标题' : 'Search to-do titles')
 const query = ref(restore?.query ?? '')
 const page = ref(restore?.page ?? 1)
+const due = ref<TodoDueFilter>(restore?.due && isTodoDueFilter(restore.due) ? restore.due : 'all')
+const dueDate = ref(civilIso(restore?.dueDate ?? '') ?? '')
+const dueInvalid = ref(false)
 const incomplete = ref(false)
 const loading = ref(true)
 
 function rememberPosition(event: MouseEvent, href: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const scrollTop = root.value?.closest('.app-main')?.scrollTop ?? 0
-  rememberTodoPosition(href, { source: source.value, sort: sort.value, query: query.value, page: page.value, scrollTop })
+  const position: TodoPosition = {
+    source: source.value, sort: sort.value, query: query.value, page: page.value, scrollTop,
+  }
+  // Keep the default snapshot identical for callers that never touch the due filter.
+  if (due.value !== 'all' || dueDate.value !== '') {
+    position.due = due.value
+    position.dueDate = dueDate.value
+  }
+  rememberTodoPosition(href, position)
 }
 
 const groups = shallowRef<TodoGroup[]>([])
 const loadFailed = ref(false)
+const nowMs = useTodoDueClock(() => groups.value.flatMap(group => group.status === 'ok' ? group.items : []))
+const now = computed(() => new Date(nowMs.value))
+const selectedDay = computed(() => dueInvalid.value ? null : civilIso(dueDate.value))
+const dueDateBlocked = computed(() => due.value === 'date' && !selectedDay.value)
+
+function dueAllows(item: PendingItem): boolean {
+  return due.value === 'all' || matchesTodoDue(item, due.value, now.value, selectedDay.value)
+}
 
 function sourceLabel(source: string): string {
   if (source === 'all') return isZh.value ? '全部' : 'All'
@@ -437,7 +488,9 @@ const filteredGroups = computed(() => {
   })
 })
 const selected = computed(() => filteredGroups.value.filter(g => source.value === 'all' || g.source === source.value))
-const noMatches = computed(() => keyword.value && !loading.value && selected.value.length > 0 && countFor(source.value) === 0)
+const dueNarrowing = computed(() => due.value !== 'all' && !dueDateBlocked.value)
+const noMatches = computed(() => !dueDateBlocked.value && !loading.value && selected.value.length > 0
+  && countFor(source.value) === 0 && (keyword.value !== '' || dueNarrowing.value))
 const updatedOrder = computed(() => groups.value
   .flatMap(group => group.status === 'ok' ? group.items : [])
   .sort((a, b) => compareTodoItems(a, b, 'updated')))
@@ -448,11 +501,29 @@ const sorted = computed(() => {
   const term = keyword.value
   const order = sort.value === 'due' ? dueOrder.value : updatedOrder.value
   return order.filter(item => (source.value === 'all' || item.source === source.value)
-    && (!term || item.normalizedTitle.includes(term)))
+    && (!term || item.normalizedTitle.includes(term))
+    && dueAllows(item))
 })
 const totalPages = computed(() => Math.max(1, Math.ceil(sorted.value.length / PAGE_SIZE)))
 
 watch(query, () => goToPage(1))
+watch(totalPages, (pages) => {
+  if (loading.value) return
+  if (page.value > pages) page.value = pages
+})
+watch(dueDate, (value, previous) => {
+  if (due.value !== 'date' || value === previous) return
+  goToPage(1)
+  if (value === '' && previous) {
+    // Let the picker clear its own invalid state before this control leaves the date mode.
+    void nextTick(() => {
+      if (due.value === 'date' && dueDate.value === '') {
+        due.value = 'all'
+        dueInvalid.value = false
+      }
+    })
+  }
+})
 
 function clearSearch(): void {
   query.value = ''
@@ -466,10 +537,32 @@ function chooseSource(key: string): void {
   page.value = 1
 }
 
+function resetDueFilter(): void {
+  due.value = 'all'
+  dueDate.value = ''
+  dueInvalid.value = false
+}
+
+function clearDueFilter(): void {
+  resetDueFilter()
+  goToPage(1)
+}
+
+function onDueFilterChange(): void {
+  dueInvalid.value = false
+  nowMs.value = Date.now()
+  goToPage(1)
+}
+
+function onDueInvalid(invalid: boolean): void {
+  dueInvalid.value = invalid
+  if (invalid) goToPage(1)
+}
+
 function countFor(key: string): number | null {
   const matching = filteredGroups.value.filter(g => key === 'all' || g.source === key)
   if (matching.some(g => g.status !== 'ok' || (g.source === 'task' && (incomplete.value || loading.value)))) return null
-  return matching.reduce((sum, g) => sum + g.items.length, 0)
+  return matching.reduce((sum, g) => sum + (due.value === 'all' ? g.items.length : g.items.filter(dueAllows).length), 0)
 }
 
 function goToPage(next: number): void {
@@ -479,10 +572,12 @@ function goToPage(next: number): void {
   if (main) main.scrollTop = 0
 }
 
-// A search has one empty state. Keep unavailable notices visible in both modes.
+// A search or due filter has one empty state. Keep unavailable notices visible in both modes.
 const visibleGroups = computed<TodoGroup[]>(() => {
+  if (dueDateBlocked.value) return selected.value.filter(group => group.status !== 'ok')
   const items = sorted.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
-  const empty = selected.value.filter(g => g.status !== 'ok' || (!keyword.value && !g.items.length))
+  const empty = selected.value.filter(g => g.status !== 'ok'
+    || (!keyword.value && !g.items.length && !(dueNarrowing.value && items.length === 0)))
   if (!items.length) return empty
   const key = items.every(item => item.source === items[0].source) ? items[0].source : 'all'
   return [...empty, { source: key, status: 'ok', items }]
@@ -568,6 +663,7 @@ async function refresh(): Promise<void> {
     if (signature !== 'invalid' && signature === readAuthSessionSignature()) return true
     restore = null
     query.value = ''
+    resetDueFilter()
     groups.value = []
     return false
   }
@@ -672,6 +768,7 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   chooseSource('all')
   sort.value = 'updated'
   query.value = ''
+  resetDueFilter()
   loadFailed.value = false
   reset()
   listSession = 'invalid'
@@ -765,6 +862,29 @@ defineExpose({ refresh })
   justify-content: space-between;
   margin-bottom: 18px;
   font-size: 14px;
+  max-width: 100%;
+}
+
+.todo-center__due {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.todo-center__due select,
+.todo-center__due :deep(.ms-date) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: min(100%, 12rem);
+}
+
+@media (max-width: 520px) {
+  .todo-center__due {
+    flex: 1 1 100%;
+  }
 }
 
 .todo-center__pager {
