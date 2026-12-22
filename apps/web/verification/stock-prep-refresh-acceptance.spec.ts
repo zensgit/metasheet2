@@ -2966,6 +2966,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     const notice = page.getByTestId('stock-prep-project-target-lifecycle-result')
     const raw = page.getByTestId('stock-prep-received-lines')
     const selectProject = async (projectNo: string) => {
+      await page.getByTestId('stock-prep-project-board-switch').click()
       await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
       const [response] = await Promise.all([
         waitFor(targetPath(projectNo)), page.getByTestId('stock-prep-project-board-open').click(),

@@ -254,8 +254,25 @@ describe('home project list', () => {
     expect(find('card-action')).toBeNull()
     expect(find('empty')).toBeNull()
     expect(find('pull-action')?.textContent).toBe('查看变更待复核')
+    expect((find('card-remove') as HTMLButtonElement).disabled).toBe(true)
     await click('pull-action')
     expect(pull).toHaveBeenCalledWith('S-1')
+  })
+
+  it('reveals a hidden shortcut again when a change starts waiting for review', async () => {
+    const { options } = await render([project('S-HIDE', {
+      pendingDecisionCount: 0, refreshBlocked: null, openRefreshHoldCount: 0,
+    })])
+    await click('card-remove')
+    expect(find('card')).toBeNull()
+    expect(find('hidden-banner')).not.toBeNull()
+    options.directory = directory([project('S-HIDE', {
+      pendingDecisionCount: 0, refreshBlocked: 'change_pending_review', openRefreshHoldCount: 0, pendingReviewCount: 1,
+    })])
+    await nextTick()
+    expect(find('hidden-banner')).toBeNull()
+    expect(find('pull-action')?.textContent).toBe('查看变更待复核')
+    expect((find('card-remove') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('retains the ordinary action without a pull grant and offers no action on the operator’s behalf', async () => {

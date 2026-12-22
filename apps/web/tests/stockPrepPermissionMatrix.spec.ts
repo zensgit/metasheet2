@@ -1057,7 +1057,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     expect(board).toContain('canOpenStockPrepYidaEntries(auth.getAccessSnapshot())')
     expect(board).toContain('<template v-if="yidaEntriesVisible">')
     expect(board).toContain('<StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />')
-    expect(board).toContain("{{ bi('推送宜搭(暂未接入)', 'Push to Yida (not connected yet)') }}")
+    expect(board).toContain("{{ bi('宜搭推送（需管理员权限）', 'Yida push (admin access required)') }}")
     expect(board).not.toContain('hasPermission')
     // The board label promises no single-row send; only the preview's server-switch-gated entry does.
     expect(board).not.toContain('单行确认')

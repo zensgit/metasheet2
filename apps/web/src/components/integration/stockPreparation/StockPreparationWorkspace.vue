@@ -1,31 +1,84 @@
 <template>
-  <PageShell width="wide">
-    <PageHeader
-      :title="bi('备料工作台', 'Stock Preparation')"
-      :subtitle="bi(
-        '从 PLM 读项目和 BOM、从 ERP·K3 读物料,拿不准的地方交给人确认,再生成备料明细。全程不改动这两个系统里的数据。',
-        'Reads projects and BOMs from PLM and materials from ERP/K3, brings anything uncertain to a person, then builds the prep lines. It changes nothing inside either of those systems.',
-      )"
-    />
+  <PageShell width="wide" class="stock-prep">
+    <PageHeader class="stock-prep__header" :title="bi('备料工作台', 'Stock Preparation')">
+      <template #actions>
+        <button
+          ref="helpButton"
+          type="button"
+          class="stock-prep__help-button"
+          data-testid="stock-prep-workbench-help"
+          aria-haspopup="dialog"
+          aria-controls="stock-prep-workbench-help-dialog"
+          @click="openHelp"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M9 9a3 3 0 1 1 4 2.83c-1 .4-1 1-1 2M12 17h.01" />
+          </svg>
+          {{ bi('备料帮助', 'Help') }}
+        </button>
+      </template>
+    </PageHeader>
 
-    <!-- THE FENCE SENTENCE. It keeps every promise the old one made; what changed is that it makes
-         them to the customer admin who has to trust them rather than to the reviewer who wrote them.
-         The API-shaped original is one click away, unedited, because "no K3 Save / Submit / Audit"
-         is the phrasing an implementer matches against the K3 documentation. -->
-    <div class="stock-prep__boundary" data-testid="stock-prep-boundary">
-      <p class="stock-prep__boundary-text">
-        {{ bi(
-          '本工作台只读:不会改动您 ERP/K3 里的任何数据,不会自动去 ERP 新建物料,也没有直接执行 SQL 的入口。这里生成或写回的内容,只落在本系统自己的表里。',
-          'This workspace only reads: it changes nothing inside your ERP/K3, never creates a material there on its own, and offers no direct SQL entry point. Anything it generates or writes lands only in this system\'s own tables.',
-        ) }}
-      </p>
-      <StockPrepTechnicalDetails testid="stock-prep-boundary-tech">
-        {{ bi(
-          '本工作台只读:不做 ERP/K3 写入,不触发 K3 Save / Submit / Audit,不自动创建 ERP 物料,不提供原始 SQL 入口。生成/写回仅为 multitable 内部表操作。',
-          'This workspace is readonly: no ERP/K3 write, no K3 Save / Submit / Audit, no automatic ERP material creation, no raw SQL entry point. Any generate/write is a multitable-internal table op only.',
-        ) }}
-      </StockPrepTechnicalDetails>
-    </div>
+    <!-- Keep the help contents mounted. Opening them neither changes tabs nor reloads a project. -->
+    <dialog
+      id="stock-prep-workbench-help-dialog"
+      ref="helpDialog"
+      class="stock-prep__drawer"
+      data-testid="stock-prep-workbench-help-dialog"
+      aria-labelledby="stock-prep-workbench-help-title"
+      @cancel.prevent="closeHelp"
+      @keydown.esc.stop.prevent="closeHelp"
+      @close="helpButton?.focus({ preventScroll: true })"
+    >
+      <header class="stock-prep__drawer-header">
+        <h2 id="stock-prep-workbench-help-title">{{ bi('备料帮助', 'Stock preparation help') }}</h2>
+        <button
+          ref="helpClose"
+          type="button"
+          class="stock-prep__help-button"
+          data-testid="stock-prep-workbench-help-close"
+          :aria-label="bi('关闭备料帮助', 'Close stock preparation help')"
+          @click="closeHelp"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+        </button>
+      </header>
+      <section v-if="activeView && !expired && !landingPending" :key="activeView.key">
+        <h3>{{ bi(activeView.zh, activeView.en) }}</h3>
+        <p :data-testid="operatorPanel ? `stock-prep-desc-${effectiveKey}` : undefined">
+          {{ bi(activeView.zhDesc, activeView.enDesc) }}
+        </p>
+        <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
+          <p>{{ effectLabel(activeView) }}</p>
+          <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
+            <span class="stock-prep__badge">{{ badgeLabel(activeView) }}</span>
+            <code>{{ activeView.endpoint }}</code>
+          </StockPrepTechnicalDetails>
+        </div>
+      </section>
+      <section class="stock-prep__boundary" data-testid="stock-prep-boundary">
+        <h3>{{ bi('数据来源与写入范围', 'Data sources and changes') }}</h3>
+        <p>{{ bi(
+          '工作台从 PLM 读取项目和 BOM，从 ERP/K3 读取物料。需要核实的内容由您确认，再生成备料明细。',
+          'The workbench reads projects and BOMs from PLM and materials from ERP/K3. Review uncertain items before generating preparation lines.',
+        ) }}</p>
+        <p class="stock-prep__boundary-text">{{ bi(
+          '工作台对 PLM 和 ERP/K3 只读，不会自动创建 ERP 物料。备料明细保存在本系统的表里。',
+          'PLM and ERP/K3 access is read-only. The workbench never creates ERP materials automatically. Preparation lines are saved in this system.',
+        ) }}</p>
+        <p>{{ bi(
+          '打开项目或预览不会发送数据到宜搭。手动推送需要管理员权限、开启发送并单独确认。',
+          'Opening a project or preview sends nothing to Yida. Manual delivery requires admin access, an enabled send switch and separate confirmation.',
+        ) }}</p>
+        <StockPrepTechnicalDetails testid="stock-prep-boundary-tech">
+          {{ bi(
+            '工作台不做 ERP/K3 写入，不触发 K3 Save / Submit / Audit，不提供原始 SQL 入口。',
+            'The workbench cannot write to ERP/K3, trigger K3 Save / Submit / Audit, or run raw SQL.',
+          ) }}
+        </StockPrepTechnicalDetails>
+      </section>
+    </dialog>
 
     <!-- P1-1 (设计稿 §2.2 / D3=A): the horizontal strip became a GROUPED LEFT RAIL. It is the same
          tablist under the same testids — see StockPreparationRail.vue's header — so what moved is the
@@ -69,28 +122,23 @@
     </p>
     <section
       v-else-if="activeView"
+      id="stock-prep-panel"
       class="stock-prep__panel"
+      :class="{ 'stock-prep__panel--operator': operatorPanel }"
       role="tabpanel"
+      :aria-labelledby="`stock-prep-tab-${effectiveKey}`"
       data-testid="stock-prep-panel"
       :data-active="effectiveKey"
     >
-      <h2 class="stock-prep__panel-title">{{ bi(activeView.zh, activeView.en) }}</h2>
-      <p class="stock-prep__panel-desc" :data-testid="`stock-prep-desc-${effectiveKey}`">
-        {{ bi(activeView.zhDesc, activeView.enDesc) }}
-      </p>
-      <!-- A tab that aggregates several existing reads client-side (ops, members, help) has no single
-           endpoint to badge, so this line is skipped for it (`noEndpointBadge`).
-
-           What this line says first is now WHAT THIS TAB CAN CHANGE — the only part of it a customer
-           admin has a use for. The shape badge and the route path are what an implementer greps, so
-           they stay, one click down. -->
-      <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
-        <p class="stock-prep__panel-effect">{{ effectLabel(activeView) }}</p>
-        <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
-          <span class="stock-prep__badge">{{ badgeLabel(activeView) }}</span>
-          <code>{{ activeView.endpoint }}</code>
-        </StockPrepTechnicalDetails>
-      </div>
+      <!-- Home and project details have their own headings and actions. Other tools retain
+           their instructions and any provisioning or confirmation warning next to the controls. -->
+      <template v-if="!operatorPanel">
+        <h2 class="stock-prep__panel-title">{{ bi(activeView.zh, activeView.en) }}</h2>
+        <p class="stock-prep__panel-desc" :data-testid="`stock-prep-desc-${effectiveKey}`">
+          {{ bi(activeView.zhDesc, activeView.enDesc) }}
+        </p>
+        <p v-if="!activeView.noEndpointBadge" class="stock-prep__panel-effect">{{ effectLabel(activeView) }}</p>
+      </template>
       <!-- O1' §附: the confirmation queue is what this page WAS ADOPTED FOR — the human confirmation
            loop's operator entry. It is the only tab a customer operator (stock-prep:read) sees; the
            six MVP tabs below were explicitly not revived by that ruling and stay platform-admin. -->
@@ -331,6 +379,22 @@ const auth = useAuth()
 const scope = getDefaultIntegrationScope()
 const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessionGuard()
 const refreshQueue = ref<InstanceType<typeof StockPreparationRefreshQueueView>>()
+const helpButton = ref<HTMLButtonElement | null>(null)
+const helpDialog = ref<HTMLDialogElement | null>(null)
+const helpClose = ref<HTMLButtonElement | null>(null)
+
+function openHelp(): void {
+  const dialog = helpDialog.value
+  if (!dialog || dialog.open) return
+  dialog.showModal()
+  dialog.scrollTop = 0
+  helpClose.value?.focus({ preventScroll: true })
+}
+
+function closeHelp(): void {
+  if (helpDialog.value?.open) helpDialog.value.close()
+}
+
 function mayLeaveQueue(): boolean {
   return !sessionCurrent() || (refreshQueue.value?.confirmRuleLeave() ?? true)
 }
@@ -447,8 +511,8 @@ const views: StockPreparationViewTab[] = [
     operatorBoard: true,
     zh: '今天要处理',
     en: 'Today',
-    zhDesc: '今天有哪些项目在等您,按「该干什么」排好。点一张卡片就进那个项目;下面还有一个按号码直接打开的入口。',
-    enDesc: 'The projects waiting for you today, grouped by what they need. Click a card to open that project; there is also a box below for opening one by its number.',
+    zhDesc: '按项目号或名称搜索，也可以按待办状态筛选。选择项目查看明细，或直接处理对应的待办。',
+    enDesc: 'Search by project number or name, or filter by status. Select a project to view details or act on a pending task.',
     endpoint: '/api/integration/stock-preparation/operator/projects',
   },
   {
@@ -925,6 +989,7 @@ const activeView = computed(() => {
 // activeKey ref — otherwise a hidden legacy key would title the panel "Confirmation Queue" while
 // mounting the admin-only dashboard beneath it.
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
+const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board')
 
 // Shared project context (view 1 → view 2). The shell is the single owner of the selected
 // projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
@@ -1198,6 +1263,7 @@ let workspaceFillTargetGeneration = 0
 // Do not carry project identifiers or a selection into the next session, even on a reload.
 watch(expired, closed => {
   if (!closed) return
+  closeHelp()
   workspaceFillTargetGeneration++
   workspaceFillTarget.value = null
   selectedProjectNo.value = ''
@@ -1416,6 +1482,12 @@ function badgeLabel(view: StockPreparationViewTab): string {
  * · GET" is what an implementer matches against the route table.
  */
 function effectLabel(view: StockPreparationViewTab): string {
+  if (view.key === 'home') {
+    return bi(
+      '查看项目不会修改数据。有权限的人员可以创建或刷新本系统的项目总览表。',
+      'Browsing projects makes no changes. Authorized users can create or refresh the project overview in this system.',
+    )
+  }
   if (view.provisioning) {
     return bi(
       '这一页会读取安装清单;建表由平台管理员执行,重复运行不会重复建。',
@@ -1433,29 +1505,172 @@ function effectLabel(view: StockPreparationViewTab): string {
 </script>
 
 <style scoped>
-.stock-prep__boundary {
-  margin: 0 0 var(--ms-space-4);
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
+.stock-prep {
+  --ms-text-1: #19283d;
+  --ms-text-2: #596b82;
+  --ms-text-3: var(--ms-text-2);
+  --ms-color-primary: #245dce;
+  --ms-border-light: #e3e9f1;
+  --ms-bg-page: #f4f6fa;
+  --ms-bg-card: #fff;
+  --sp-selected: #edf4ff;
+  --sp-accent: var(--ms-color-primary);
+  box-sizing: border-box;
+  /* .app-main is the flex space left after the wrapping application navigation. */
+  min-height: 100%;
+  padding: 0 clamp(12px, 2vw, 28px) 24px;
   background: var(--ms-bg-page);
+  color: var(--ms-text-1);
+}
+
+@supports (color: light-dark(black, white)) {
+  .stock-prep {
+    color-scheme: light dark;
+    --ms-text-1: light-dark(#19283d, #eaf0fa);
+    --ms-text-2: light-dark(#596b82, #a9b9ce);
+    --ms-border: light-dark(#d1d5db, #465671);
+    --ms-border-light: light-dark(#e3e9f1, #313b4e);
+    --ms-bg-page: light-dark(#f4f6fa, #111723);
+    --ms-bg-card: light-dark(#fff, #181e29);
+    --sp-selected: light-dark(#edf4ff, #22334e);
+    --sp-accent: light-dark(#245dce, #8db8ff);
+  }
+
+  :global(.dark .stock-prep),
+  :global([data-theme="dark"] .stock-prep) { color-scheme: dark; }
+  :global([data-theme="light"] .stock-prep) { color-scheme: light; }
+}
+
+.stock-prep__header {
+  margin: 0 0 18px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ms-border-light);
+}
+
+.stock-prep__header :deep(.ms-page-header__title) {
+  font-size: clamp(18px, 2vw, 22px);
+  line-height: 1.4;
+}
+
+.stock-prep__help-button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--ms-radius-sm);
+  background: transparent;
   color: var(--ms-text-2);
+  font: inherit;
   font-size: 13px;
-  line-height: 1.6;
+  cursor: pointer;
+}
+
+.stock-prep__help-button:hover,
+.stock-prep__help-button:focus-visible {
+  background: var(--sp-selected);
+  color: var(--sp-accent);
+}
+
+.stock-prep__help-button:focus-visible {
+  outline: 2px solid var(--sp-accent);
+}
+
+.stock-prep__help-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.stock-prep__drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  width: min(400px, 100%);
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  margin: 0;
+  padding: 0 20px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-left: 1px solid var(--ms-border-light);
+  background: var(--ms-bg-card);
+  color: var(--ms-text-2);
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.stock-prep__drawer::backdrop {
+  background: rgb(16 31 55 / 28%);
+}
+
+.stock-prep__drawer-header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ms-border-light);
+  background: var(--ms-bg-card);
+}
+
+.stock-prep__drawer h2,
+.stock-prep__drawer h3 {
+  margin: 0;
+  color: var(--ms-text-1);
+  font-size: 17px;
+}
+
+.stock-prep__drawer h3 {
+  margin-top: 20px;
+  font-size: 15px;
+}
+
+.stock-prep__drawer p {
+  margin: 8px 0 0;
+}
+
+@media (max-width: 560px) {
+  .stock-prep__drawer {
+    inset: auto 0 0;
+    width: 100%;
+    height: auto;
+    max-height: 82vh;
+    max-height: 82dvh;
+    padding: 0 16px calc(18px + env(safe-area-inset-bottom));
+    border: 0;
+    border-radius: 16px 16px 0 0;
+  }
 }
 
 /* 左栏 + 右侧内容。窄屏(<900px)折成上下两段 —— DOM 不变,rail 仍是同一个 tablist。
    容器无条件渲染:R11 记的是 ApprovalCenterView 那次把分栏容器做成有条件的 no-op div 的事故。 */
 .stock-prep__layout {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: var(--ms-space-4);
+  grid-template-columns: clamp(164px, 15vw, 196px) minmax(0, 1fr);
+  gap: clamp(16px, 2vw, 28px);
   align-items: start;
 }
 
 @media (max-width: 899px) {
+  .stock-prep__header {
+    margin-bottom: 8px;
+    padding: 8px 0;
+  }
+
   .stock-prep__layout {
     grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 }
 
@@ -1484,10 +1699,9 @@ function effectLabel(view: StockPreparationViewTab): string {
   border-top: 1px solid var(--ms-border-light);
 }
 
-.stock-prep__panel {
+.stock-prep__panel:not(.stock-prep__panel--operator) {
   padding: var(--ms-space-4);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-bg-card);
 }
 
@@ -1503,18 +1717,8 @@ function effectLabel(view: StockPreparationViewTab): string {
   line-height: 1.6;
 }
 
-.stock-prep__boundary-text {
-  margin: 0;
-}
-
-.stock-prep__panel-endpoint {
-  margin: 0 0 var(--ms-space-3);
-  font-size: 12px;
-  color: var(--ms-text-3);
-}
-
 .stock-prep__panel-effect {
-  margin: 0;
+  margin: 0 0 var(--ms-space-3);
   color: var(--ms-text-2);
   font-size: 13px;
   line-height: 1.6;
@@ -1530,7 +1734,7 @@ function effectLabel(view: StockPreparationViewTab): string {
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--el-fill-color-light);
+  background: var(--ms-bg-page);
   color: var(--ms-text-2);
   font-weight: var(--ms-font-weight-title);
 }

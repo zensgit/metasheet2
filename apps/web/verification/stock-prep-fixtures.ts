@@ -2862,12 +2862,14 @@ export async function installStockPrepRoutes(
 // 不是留在某一个 spec 文件里当私有函数:P2-1 的 G1 一度只有类名证据,正是因为这段代码只在 P0 那个
 // 文件里、别的 lane 够不着,而两处注释却都声称它被浏览器证过了。
 
-/** `--ms-color-primary` as the token sheet resolves it — read from the page, never retyped here. */
+/** Resolve the primary token inside the same theme scope as the workbench buttons. */
 export async function primaryFillRgb(page: Page): Promise<string> {
   return page.evaluate(() => {
+    const workspace = document.querySelector('.stock-prep')
+    if (!workspace) throw new Error('Stock preparation workspace is missing')
     const probe = document.createElement('span')
     probe.style.backgroundColor = 'var(--ms-color-primary)'
-    document.body.appendChild(probe)
+    workspace.appendChild(probe)
     const value = getComputedStyle(probe).backgroundColor
     probe.remove()
     return value

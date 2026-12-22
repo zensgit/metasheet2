@@ -4832,8 +4832,8 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   home_one_sheet_per_project: Object.freeze({
     zh: '每个项目一张备料表。',
     en: 'One stock-preparation sheet per project.',
-    zhNext: '在下面输入项目号打开;还没建表的项目,由拉取人员拉取时新建。',
-    enNext: 'Open a project by its number below; a project without a sheet gets one when a pull operator pulls it.',
+    zhNext: '从列表上方按项目号打开。还没建表的项目，由拉取人员首次拉取时建表。',
+    enNext: 'Open a project by number above the list. A pull operator creates its sheet on the first pull.',
   }),
   // 备料分批拉取第一期 step 3 PR B (register R-53 / R-54) — the pilot line on 项目备料页 (ADMIN only). The
   // enable is SET-ONCE: no sentence here offers a way back, because there is none in the product (a mistaken

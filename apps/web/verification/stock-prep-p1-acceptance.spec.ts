@@ -106,6 +106,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       await route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
     })
     await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&tab=home`)
+    await page.getByTestId('stock-prep-home-quick-open').click()
     await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
     await page.getByTestId('stock-prep-project-board-open').click()
     const pull = page.getByTestId('stock-prep-project-sync-run')

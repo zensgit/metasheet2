@@ -910,6 +910,42 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
 
   const RAIL_NARROW_QUERY = '(max-width: 899px)'
 
+  it('keeps decorative icons out of tab names and associates the selected tab with its panel', async () => {
+    h.roles = ['admin']
+    const root = await mountShell()
+    const home = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-home"]')!
+    expect(home.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    home.click()
+    await flushUi()
+    const panel = root.querySelector('[role="tabpanel"]')!
+    expect(home.getAttribute('aria-selected')).toBe('true')
+    expect(home.getAttribute('aria-controls')).toBe(panel.id)
+    expect(panel.getAttribute('aria-labelledby')).toBe(home.id)
+    expect(root.querySelectorAll('[role="tab"][aria-selected="true"]')).toHaveLength(1)
+  })
+
+  it('reveals an offscreen selected tab in the narrow strip without taking focus or switching tabs', async () => {
+    const stub = stubMatchMedia()
+    try {
+      h.roles = ['admin']
+      const root = await mountShell()
+      const strip = root.querySelector<HTMLElement>('[data-testid="stock-prep-tabs"]')!
+      const active = strip.querySelector<HTMLElement>('[aria-selected="true"]')!
+      const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help"]')!
+      trigger.focus()
+      strip.getBoundingClientRect = () => new DOMRect(10, 0, 215, 42)
+      active.getBoundingClientRect = () => new DOMRect(250, 0, 90, 42)
+      stub.fire(true)
+      await flushUi()
+      expect(strip.scrollLeft).toBe(115)
+      expect(document.activeElement).toBe(trigger)
+      expect(strip.querySelector('[aria-selected="true"]')).toBe(active)
+      expect(RAIL_SRC).toMatch(/overflow-x:\s*auto/)
+    } finally {
+      stub.restore()
+    }
+  })
+
   it('R-06: matchMedia 的 change 触发后 aria-orientation 立即变化 —— 不需要 resize 事件', async () => {
     const stub = stubMatchMedia()
     try {

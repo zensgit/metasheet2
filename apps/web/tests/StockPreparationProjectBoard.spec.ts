@@ -1889,11 +1889,16 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).not.toBeNull()
   })
 
-  it('B-04: the status bar carries the project\'s own number and name, counts and timestamps — nothing else', async () => {
+  it('B-04: the heading identifies the project above its next step, with counts in the status section', async () => {
     const root = await mountBoard()
     const status = root.querySelector('[data-testid="stock-prep-project-board-status"]') as HTMLElement
-    expect(status.textContent).toContain(PROJECT_NO)
-    expect(status.textContent).toContain(PROJECT_NAME)
+    const title = root.querySelector('[data-testid="stock-prep-project-board-title"]') as HTMLElement
+    const next = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
+    expect(title.textContent).toContain(PROJECT_NAME)
+    expect(title.textContent).toContain(PROJECT_NO)
+    expect(title.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(title.textContent).not.toContain('stockprep_project_a1')
+    expect(title.textContent).not.toContain('run_a1')
     expect((root.querySelector('[data-testid="stock-prep-project-board-rows"]') as HTMLElement).textContent).toContain('47')
     expect((root.querySelector('[data-testid="stock-prep-project-board-pull-state"]') as HTMLElement).textContent).toContain('47')
     // No internal handle is ever rendered — the projectId and the runId are state, not copy.
@@ -1942,8 +1947,8 @@ describe('项目备料页 — the operator project board', () => {
     expect(yida).not.toBeNull()
     expect(yida.disabled).toBe(true)
     expect(yida.classList.contains('sp-board__button--placeholder')).toBe(true)
-    expect(yida.textContent?.trim()).toBe('推送宜搭(暂未接入)')
-    expect(yida.getAttribute('title')).toBe('宜搭推送暂未接入')
+    expect(yida.textContent?.trim()).toBe('宜搭推送（需管理员权限）')
+    expect(yida.getAttribute('title')).toBe('请联系平台管理员核对宜搭推送权限')
     expect(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]')).toBeNull()
     expect(root.textContent).not.toContain('宜搭准备')
     expect(root.textContent).not.toContain('单行确认')
@@ -1974,7 +1979,7 @@ describe('项目备料页 — the operator project board', () => {
       expect(canOpenStockPrepYidaEntries({ permissions, roles }), `${name} predicate`).toBe(expected)
       expect(toggle !== null, `${name} toggle`).toBe(expected)
       expect(yida.disabled, `${name} entry disabled`).toBe(!expected)
-      expect(yida.textContent?.includes('推送宜搭(暂未接入)'), `${name} placeholder`).toBe(!expected)
+      expect(yida.textContent?.includes('宜搭推送（需管理员权限）'), `${name} placeholder`).toBe(!expected)
       remount()
     }
   })
@@ -2170,7 +2175,7 @@ describe('项目备料页 — the operator project board', () => {
       const yida = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
       expect(yida.disabled).toBe(true)
       expect(yida.classList.contains('sp-board__button--placeholder')).toBe(true)
-      expect(yida.textContent?.trim()).toBe('推送宜搭(暂未接入)')
+      expect(yida.textContent?.trim()).toBe('宜搭推送（需管理员权限）')
     })
 
     it('unmounts when focus discovers a changed permission snapshot', async () => {
@@ -2635,18 +2640,14 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')).toBeNull()
-    // ONE project-number input on the screen, and it is the existing one: the home page contributes
-    // the 「拉一个新项目」 heading and the honest sentence, never a second box with the same label.
-    expect(root.querySelectorAll('[data-testid="stock-prep-project-board-input"]').length).toBe(1)
-    expect(root.querySelectorAll('input[list="stock-prep-board-directory-options"]').length).toBe(1)
-    // R-33: the board WIRES its own pull predicate into the home (`:can-pull="canRunPull"`), so the
-    // puller (this file's default actor) sees 「拉一个新项目」 and an operate-only mount sees the
-    // 「打开一个项目」 variant instead of an invitation to pull.
-    expect(root.querySelector('.sp-home__quick-open-title')?.textContent).toContain('拉一个新项目')
+    expect(root.querySelectorAll('input[list="stock-prep-board-directory-options"]')).toHaveLength(1)
+    const quickOpen = root.querySelector('#stock-prep-quick-open') as HTMLElement
+    expect(quickOpen.style.display).toBe('none')
+    expect(root.querySelector('[data-testid="stock-prep-home-quick-open"]')?.textContent).toContain('拉取项目')
     remount()
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     const floor = await mountBoard({ projectNo: '' })
-    expect(floor.querySelector('.sp-home__quick-open-title')?.textContent).toContain('打开一个项目')
+    expect(floor.querySelector('[data-testid="stock-prep-home-quick-open"]')?.textContent).toContain('按项目号打开')
   })
 
   it('P0-2: every OTHER spec in this file seeds a projectNo and therefore never sees the home page', async () => {
@@ -2680,13 +2681,68 @@ describe('项目备料页 — the operator project board', () => {
     const root = await mountBoard({ projectNo: '' })
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
     const input = root.querySelector('[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
+    const trigger = root.querySelector('[data-testid="stock-prep-home-quick-open"]') as HTMLButtonElement
+    trigger.focus()
+    trigger.click()
+    await flush()
+    expect(document.activeElement).toBe(input)
+    expect((input.closest('#stock-prep-quick-open') as HTMLElement).style.display).not.toBe('none')
     input.value = PROJECT_NO
     input.dispatchEvent(new Event('input'))
     await nextTick()
-    ;(root.querySelector('[data-testid="stock-prep-project-board-open"]') as HTMLButtonElement).click()
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).not.toBeNull()
+    expect(document.activeElement).toBe(root.querySelector('[data-testid="stock-prep-project-board-title"]'))
+  })
+
+  it('switching projects can be cancelled by keyboard without reopening the board', async () => {
+    const root = await mountBoard()
+    const switcher = root.querySelector('[data-testid="stock-prep-project-board-switch"]') as HTMLButtonElement
+    const input = root.querySelector('[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
+    const guide = root.querySelector('[data-testid="stock-prep-project-board-lede"]')?.closest('details')
+    expect(guide?.open).toBe(false)
+    expect(switcher.getAttribute('aria-expanded')).toBe('false')
+    switcher.focus()
+    switcher.click()
+    await flush()
+    expect(document.activeElement).toBe(input)
+    expect(switcher.getAttribute('aria-expanded')).toBe('true')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(switcher.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(switcher)
+    expect(root.querySelector('[data-testid="stock-prep-project-board-title"]')?.textContent).toContain(PROJECT_NO)
+  })
+
+  it('shows ready progress and one working fill action for an operator without pull rights', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    routeApi({ board: ok(boardPayload({ lastExportAt: null })) })
+    const open = vi.fn()
+    const root = await mountBoard({ onOpenMultitable: open })
+    expect(root.querySelector<HTMLElement>('[data-testid="stock-prep-project-board-pull"]')?.style.display).toBe('none')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-rows"]')?.textContent).toContain('47')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-open-multitable"]')).toBeNull()
+    const action = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-next-step-action"]')!
+    expect(action.textContent).toContain('到多维表填写')
+    action.click()
+    expect(open).toHaveBeenCalledWith({ sheetId: SHEET_ID, viewId: VIEW_ID })
+  })
+
+  it.each(['first pull', 'pending decision', 'pull operator'] as const)('keeps the intake panel for %s', async scenario => {
+    if (scenario !== 'pull operator') h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    routeApi({ board: ok(boardPayload({
+      pulledRowCount: scenario === 'first pull' ? 0 : 47,
+      pendingDecisionCount: scenario === 'pending decision' ? 1 : 0,
+      lastExportAt: null,
+    })) })
+    const root = await mountBoard()
+    expect(root.querySelector<HTMLElement>('[data-testid="stock-prep-project-board-pull"]')!.style.display).not.toBe('none')
   })
 
   // ---- 线框 C ①: the way BACK. Without it `?projectNo=` is a one-way door. ----------------------

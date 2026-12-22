@@ -1,8 +1,29 @@
 <template>
   <div class="sp-home" data-testid="stock-prep-operator-home">
-    <!-- G4 诚实态: while the FIRST directory read is still in flight this page knows nothing, so it
-         says nothing about the world. Not an empty state — 「这里还没有您的项目」 is a positive claim,
-         and making it here would be asserting something that has not been checked. -->
+    <header ref="toolbar" class="sp-home__toolbar">
+      <h2 class="sp-home__heading">{{ bi('项目列表', 'Projects') }}</h2>
+      <label v-if="cards.length" class="sp-home__search">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7" /><path d="m16 16 5 5" /></svg>
+        <input
+          v-model="keyword" type="search" data-testid="stock-prep-operator-home-search"
+          :aria-label="bi('筛选项目', 'Filter projects')"
+          :placeholder="bi('搜索项目号或名称', 'Project number or name')"
+          @keydown.esc="keyword = ''"
+        >
+      </label>
+      <button
+        class="sp-home__quick" type="button"
+        data-testid="stock-prep-home-quick-open" aria-controls="stock-prep-quick-open"
+        @click="emit('focus-quick-open')"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path v-if="canPull" d="M12 4v11m-5-5 5 5 5-5M4 15v5h16v-5" />
+          <path v-else d="M3 6h7l2 3h9v10H3zM3 11h18" />
+        </svg>
+        {{ canPull ? bi('拉取项目', 'Pull project') : bi('按项目号打开', 'Open by number') }}
+      </button>
+    </header>
+
     <p
       v-if="!directorySettled"
       class="sp-home__loading"
@@ -11,10 +32,6 @@
     >
       {{ bi('正在读取您的项目清单…', 'Reading your project list…') }}
     </p>
-
-    <!-- 指引位 — the ONE guidance sentence this page ever shows at once (§3 wireframe A ③). Rendered
-         only when something LIVE is actually waiting; when nothing is, the `nothing_today` empty state
-         below carries that same sentence as its title instead of saying it twice. -->
     <p
       v-else-if="guidance"
       class="sp-home__guidance"
@@ -22,11 +39,6 @@
     >
       {{ guidance }}
     </p>
-
-    <!-- U2 契约 (P0 补项 5) — at most ONE of three sentences, in this order, and ONLY when the
-         directory explicitly says so (an older backend, or a directory that has not settled the union
-         read yet, shows NONE of them — see `pullBanner`'s own comment for why `undefined` must never
-         read as `false`). -->
     <p
       v-if="pullBanner"
       class="sp-home__pull-banner"
@@ -36,115 +48,90 @@
       {{ bi(pullBanner.text.zh, pullBanner.text.en) }}
     </p>
 
-    <!-- 打开备料多维表 (this PR) — the entry the operator asked for, and the reason it is HERE.
-         项目备料页 has had this button since it shipped, but that page needs a project number in
-         hand: before anything is pulled it 404s, so on the landing page — where an operator
-         actually starts — there was no way to reach the sheet they fill at all. The handle comes
-         from the directory read this page already makes (`?includePullTargets=1`), so this costs
-         no extra request; it renders ONLY when the server issued one, because a button that
-         cannot land on the right sheet is what the fallback copy on 项目备料页 is for.
-         WHAT IT DOES NOT CLAIM: the handle is not a permission decision. Multitable enforces
-         access when the operator lands. -->
-    <p
-      v-if="fillTarget"
-      class="sp-home__fill"
-      data-testid="stock-prep-operator-home-fill"
-    >
-      <button
-        type="button"
-        class="sp-home__link"
-        data-testid="stock-prep-operator-home-open-multitable"
-        @click="emit('open-multitable')"
-      >
-        {{ bi('打开备料多维表', 'Open the stock-preparation table') }}
-      </button>
-      <span class="sp-home__fill-hint">
-        {{ bi(
-          '请按项目号在备料表里找到您的项目。',
-          'Find your project in the stock-preparation table by its project number.',
-        ) }}
-      </span>
-    </p>
-
-    <!-- 一个项目一张备料表 (S2, R-36) — the projectTarget.list control of the workbench manifest
-         (OPERATE). Rendered only when GET …/project-targets answered, i.e. the server's switch is on;
-         with it off the page says exactly what it said before. -->
-    <div
-      v-if="projectTargets"
-      class="sp-home__project-sheets"
-      data-testid="stock-prep-project-target-list"
-      :data-registered-count="projectTargets.count"
-    >
-      <p class="sp-home__project-sheets-line">
-        {{ bi(oneSheetPerProject.zh, oneSheetPerProject.en) }}
-        {{ bi(`已经有 ${projectTargets.count} 个项目建了表。`, `${projectTargets.count} project(s) have a sheet so far.`) }}
-      </p>
-      <!-- 项目总览表 (S3, ADR §5, register R-37), only inside this block — i.e. once the list answered
-           (switch on). Fix round 1:
-             「建立项目总览」 — the projectOverview.ensure control (PULL): only while the server says the
-               overview is ABSENT and only for a holder of that capability (R6);
-             「刷新项目总览」 — the projectOverview.refresh control (OPERATE): only once a STAMPED overview
-               exists (the server never creates one on a refresh);
-             「打开项目总览」 — a deep link to the 「进行中」 view, rendered only when the HOST answered that this
-               caller can read the sheet (R1: probed, never assumed — the sheet is host-level read-only, so
-               opening it grants nothing, but a link the caller cannot open is not offered). -->
+    <!-- Keep the shared sheet and the registered project sheets distinct. -->
+    <div v-if="fillTarget || projectTargets" class="sp-home__destinations">
       <p
-        v-if="showEnsureOverview || showRefreshOverview || overviewOpenTarget"
-        class="sp-home__overview"
-        data-testid="stock-prep-project-overview"
+        v-if="fillTarget"
+        class="sp-home__fill"
+        data-testid="stock-prep-operator-home-fill"
       >
         <button
-          v-if="showEnsureOverview"
           type="button"
           class="sp-home__link"
-          data-testid="stock-prep-project-overview-ensure"
-          :disabled="overviewBusy"
-          @click="onEnsureOverview"
+          data-testid="stock-prep-operator-home-open-multitable"
+          @click="emit('open-multitable')"
         >
-          {{ overviewBusy
-            ? bi(overviewPlain('overview_ensuring').zh, overviewPlain('overview_ensuring').en)
-            : bi(overviewPlain('overview_ensure_action').zh, overviewPlain('overview_ensure_action').en) }}
-        </button>
-        <button
-          v-if="showRefreshOverview"
-          type="button"
-          class="sp-home__link"
-          data-testid="stock-prep-project-overview-refresh"
-          :disabled="overviewBusy"
-          @click="onRefreshOverview"
-        >
-          {{ overviewBusy
-            ? bi(overviewPlain('overview_refreshing').zh, overviewPlain('overview_refreshing').en)
-            : bi(overviewPlain('overview_refresh_action').zh, overviewPlain('overview_refresh_action').en) }}
-        </button>
-        <button
-          v-if="overviewOpenTarget"
-          type="button"
-          class="sp-home__link"
-          data-testid="stock-prep-project-overview-open"
-          @click="emit('open-multitable', overviewOpenTarget)"
-        >
-          {{ bi(overviewPlain('overview_open_action').zh, overviewPlain('overview_open_action').en) }}
+          {{ bi('打开备料多维表', 'Open the stock-preparation table') }}
         </button>
       </p>
-      <p
-        v-if="showOverviewAbsentHint"
-        class="sp-home__overview-result"
-        data-testid="stock-prep-project-overview-absent"
+      <div
+        v-if="projectTargets"
+        class="sp-home__project-sheets"
+        data-testid="stock-prep-project-target-list"
+        :data-registered-count="projectTargets.count"
       >
-        {{ bi(overviewPlain('overview_absent_hint').zh, overviewPlain('overview_absent_hint').en) }}
-      </p>
-      <p
-        v-if="overviewNotice"
-        class="sp-home__overview-result"
-        data-testid="stock-prep-project-overview-result"
-        :data-result="overviewNotice.kind"
-        role="status"
-      >
-        {{ bi(overviewNoticeText.zh, overviewNoticeText.en) }}
-        <span v-if="overviewNoticeText.zhNext">{{ bi(overviewNoticeText.zhNext, overviewNoticeText.enNext ?? '') }}</span>
-        <code v-if="overviewNotice.kind === 'refused' && overviewNotice.code" class="sp-home__token">{{ overviewNotice.code }}</code>
-      </p>
+        <p class="sp-home__project-sheets-line">
+          {{ bi(oneSheetPerProject.zh, oneSheetPerProject.en) }}
+          {{ bi(`已经有 ${projectTargets.count} 个项目建了表。`, `${projectTargets.count} projects have a sheet.`) }}
+        </p>
+        <p
+          v-if="showEnsureOverview || showRefreshOverview || overviewOpenTarget"
+          class="sp-home__overview"
+          data-testid="stock-prep-project-overview"
+        >
+          <button
+            v-if="showEnsureOverview"
+            type="button"
+            class="sp-home__link"
+            data-testid="stock-prep-project-overview-ensure"
+            :disabled="overviewBusy"
+            @click="onEnsureOverview"
+          >
+            {{ overviewBusy
+              ? bi(overviewPlain('overview_ensuring').zh, overviewPlain('overview_ensuring').en)
+              : bi(overviewPlain('overview_ensure_action').zh, overviewPlain('overview_ensure_action').en) }}
+          </button>
+          <button
+            v-if="showRefreshOverview"
+            type="button"
+            class="sp-home__link"
+            data-testid="stock-prep-project-overview-refresh"
+            :disabled="overviewBusy"
+            @click="onRefreshOverview"
+          >
+            {{ overviewBusy
+              ? bi(overviewPlain('overview_refreshing').zh, overviewPlain('overview_refreshing').en)
+              : bi(overviewPlain('overview_refresh_action').zh, overviewPlain('overview_refresh_action').en) }}
+          </button>
+          <button
+            v-if="overviewOpenTarget"
+            type="button"
+            class="sp-home__link"
+            data-testid="stock-prep-project-overview-open"
+            @click="emit('open-multitable', overviewOpenTarget)"
+          >
+            {{ bi(overviewPlain('overview_open_action').zh, overviewPlain('overview_open_action').en) }}
+          </button>
+        </p>
+        <p
+          v-if="showOverviewAbsentHint"
+          class="sp-home__overview-result"
+          data-testid="stock-prep-project-overview-absent"
+        >
+          {{ bi(overviewPlain('overview_absent_hint').zh, overviewPlain('overview_absent_hint').en) }}
+        </p>
+        <p
+          v-if="overviewNotice"
+          class="sp-home__overview-result"
+          data-testid="stock-prep-project-overview-result"
+          :data-result="overviewNotice.kind"
+          role="status"
+        >
+          {{ bi(overviewNoticeText.zh, overviewNoticeText.en) }}
+          <span v-if="overviewNoticeText.zhNext">{{ bi(overviewNoticeText.zhNext, overviewNoticeText.enNext ?? '') }}</span>
+          <code v-if="overviewNotice.kind === 'refused' && overviewNotice.code" class="sp-home__token">{{ overviewNotice.code }}</code>
+        </p>
+      </div>
     </div>
 
     <EmptyState
@@ -161,27 +148,6 @@
         </button>
       </template>
     </EmptyState>
-
-    <!-- 从列表移除 (客户反馈 2026-09-24 #1a / A8): the cards below were previously permanent and
-         unlabelled — no way to remove one, and nothing explaining that a card is only a shortcut. One
-         static line covers both, and the dynamic confirmation below it is rendered HERE, at the page
-         level, so it survives even when the removed card's own DOM node does not (see `onRemoveCard`'s
-         own comment for why it may not disappear on this click at all). -->
-    <p
-      v-if="cards.length > 0"
-      class="sp-home__cards-explainer"
-      data-testid="stock-prep-operator-home-cards-explainer"
-    >
-      {{ bi(
-        '这些卡片只是快捷入口，移除不会删除任何数据；重新登录后这台电脑记住的列表会清空、隐藏也会失效。',
-        'These cards are only shortcuts. Removing one does not delete any data; signing in again clears what this computer remembers, including anything hidden.',
-      ) }}
-    </p>
-
-    <!-- 全部恢复 (S2, adversarial review 2026-09-26): shown WHENEVER something is hidden, regardless of
-         `cards.length` — when every visible card happens to be hidden this is the ONLY thing left on
-         screen saying so, which is exactly why `resolveOperatorHomeEmptyState` steps aside for
-         `no_projects` in that case (see its own doc) rather than the two contradicting each other. -->
     <p
       v-if="hiddenCount > 0"
       class="sp-home__hidden-banner"
@@ -208,166 +174,177 @@
       {{ bi(removalNoticeText[0], removalNoticeText[1]) }}
     </p>
 
-    <div v-if="cards.length" class="sp-home__search">
-      <label>
-        <span>{{ bi('筛选项目', 'Filter projects') }}</span>
-        <input
-          v-model="keyword" type="search" data-testid="stock-prep-operator-home-search"
-          :placeholder="bi('在列表中搜索项目号或名称', 'Search this list by project number or name')"
-          @keydown.esc="keyword = ''"
-        >
-      </label>
-      <button
-        v-if="pullProjects.length" type="button" class="sp-home__filter"
-        :class="{ 'sp-home__filter--active': pullOnly }" :aria-pressed="pullOnly"
-        data-testid="stock-prep-operator-home-pull-filter" @click="togglePullFilter"
-      >
-        {{ bi('只看拉取待确认', 'Pull confirmations only') }} {{ matchingPullCount }}
-      </button>
-      <button
-        v-if="searchTerm || pullOnly" type="button" class="sp-home__link"
-        data-testid="stock-prep-operator-home-clear-search" @click="clearSearch"
-      >{{ bi('清除筛选', 'Clear filters') }}</button>
-    </div>
-
-    <!-- The shared five status keys stay independent of the home-only pull shortcut. -->
-    <div v-if="cards.length > 0" class="sp-home__filters" data-testid="stock-prep-operator-home-filters">
-      <button
-        v-for="filter in filters"
-        :key="filter.key"
-        type="button"
-        class="sp-home__filter"
-        :class="{ 'sp-home__filter--active': activeFilter === filter.key }"
-        :data-testid="`stock-prep-operator-home-filter-${filter.key}`"
-        :aria-pressed="activeFilter === filter.key ? 'true' : 'false'"
-        :title="filter.key === 'ready' ? bi(readyTooltip.zh, readyTooltip.en) : undefined"
-        @click="toggleFilter(filter.key)"
-      >
-        {{ filter.label }} {{ filter.count }}
-      </button>
-    </div>
-
-    <div v-if="cards.length > 0" class="sp-home__cards" data-testid="stock-prep-operator-home-cards">
-      <!-- G2: pressing a chip whose count is 0 is a NEW empty condition, so it gets its own
-           `data-empty-state` value and its own words rather than an empty box. -->
-      <p
-        v-if="visibleCards.length === 0"
-        class="sp-home__filter-empty"
-        data-testid="stock-prep-operator-home-filter-empty"
-        data-empty-state="filter_empty"
-      >
-        {{ searchTerm || pullOnly
-          ? bi('当前列表中没有匹配的项目。清除筛选后可以查看全部项目。', 'No matches in this list. Clear filters to see all projects.')
-          : bi('这一类现在一个项目都没有。点上面的「全部」看回全部项目。', 'Nothing is in this group right now. Press 全部 above to see every project again.') }}
-      </p>
-      <article
-        v-for="card in visibleCards"
-        :key="card.projectNo"
-        class="sp-home__card"
-        data-testid="stock-prep-operator-home-card"
-        :data-project-no="card.projectNo"
-        :data-posture="card.posture.key"
-      >
-        <header class="sp-home__card-head">
-          <span class="sp-home__card-no">{{ card.projectNo }}</span>
-          <span v-if="card.projectName" class="sp-home__card-name">{{ card.projectName }}</span>
-          <span
-            class="sp-home__badge"
-            :class="`sp-home__badge--${card.posture.tone}`"
-            data-testid="stock-prep-operator-home-card-badge"
-          >{{ badgeText(card) }}</span>
-        </header>
-        <p v-if="cardRowsText(card)" class="sp-home__card-note" data-testid="stock-prep-operator-home-card-rows">
-          {{ cardRowsText(card) }}
-        </p>
-        <p v-if="card.postureFromMemory" class="sp-home__card-note">
-          {{ bi('这台电脑上次打开时的状态', 'As last known on this computer') }}
-        </p>
-        <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
-          {{ bi(
-            '这台电脑还没打开过这个项目,进度看不到;打开一次就知道了。',
-            'This computer has not opened this project yet, so its progress is not visible here — open it once to find out.',
-          ) }}
-        </p>
-        <p
-          v-if="workNote(card)" class="sp-home__card-note"
-          data-testid="stock-prep-operator-home-work-note"
-        >{{ workNote(card) }}</p>
-        <div class="sp-home__card-actions">
+    <section v-if="cards.length" class="sp-home__list" :aria-label="bi('项目列表', 'Projects')">
+      <div class="sp-home__filterbar">
+        <div class="sp-home__filters" role="group" :aria-label="bi('项目状态', 'Project status')" data-testid="stock-prep-operator-home-filters">
           <button
-            v-if="offersPull(card)" type="button" class="sp-home__card-action"
-            data-testid="stock-prep-operator-home-pull-action"
-            @click="openPull(card)"
-          >{{ pullLabel(card) }}</button>
-          <button
-            v-if="offersDeferredLookup(card)" type="button" class="sp-home__card-open"
-            data-testid="stock-prep-home-deferred-summary"
-            :disabled="deferredLookup?.projectNo === card.projectNo && deferredLookup.status === 'loading'"
-            @click="checkDeferred(card)"
-          >{{ bi('查暂缓', 'Check deferrals') }}</button>
-          <button
-            v-if="!offersPull(card) || hasLedger(card)"
+            v-for="filter in filters"
+            :key="filter.key"
             type="button"
-            class="sp-home__card-action"
-            data-testid="stock-prep-operator-home-card-action"
-            :disabled="exportingProjectNo === card.projectNo"
-            @click="onCardAction(card)"
+            class="sp-home__filter"
+            :class="{ 'sp-home__filter--active': activeFilter === filter.key }"
+            :data-testid="`stock-prep-operator-home-filter-${filter.key}`"
+            :aria-pressed="activeFilter === filter.key ? 'true' : 'false'"
+            :title="filter.key === 'ready' ? bi(readyTooltip.zh, readyTooltip.en) : undefined"
+            @click="toggleFilter(filter.key)"
           >
-            {{ cardActionLabel(card) }}
-          </button>
-          <!-- §3 wireframe A ⑥: the secondary 「打开」, present only where the primary does something
-               ELSE. Where the primary already opens the project, a second button by that name would
-               be two controls with one meaning. -->
-          <button
-            v-if="showsOpenButton(card)"
-            type="button"
-            class="sp-home__card-open"
-            data-testid="stock-prep-operator-home-card-open"
-            @click="emit('open-project', card.projectNo)"
-          >
-            {{ bi('打开', 'Open') }}
-          </button>
-          <!-- 从列表移除 (客户反馈 2026-09-24 #1a / A8): a low-emphasis text button, deliberately not
-               styled like either action above it — removing a shortcut is not this card's purpose.
-               [S3] Disabled (never merely omitted) while this card has a LIVE pending decision, with
-               a tooltip saying why — see `canRemoveCard`'s own comment. -->
-          <button
-            type="button"
-            class="sp-home__card-remove"
-            data-testid="stock-prep-operator-home-card-remove"
-            :disabled="!canRemoveCard(card)"
-            :title="!canRemoveCard(card) ? bi('有等您处理的事，不能移除', 'This card has something waiting on you — it cannot be removed') : undefined"
-            @click="onRemoveCard(card)"
-          >
-            {{ bi('从列表移除', 'Remove from list') }}
+            {{ filter.label }} <span>{{ filter.count }}</span>
           </button>
         </div>
-        <p
-          v-if="deferredLookup?.projectNo === card.projectNo && offersDeferredLookup(card)"
-          class="sp-home__deferred-status" role="status" data-testid="stock-prep-operator-home-deferred-status"
+        <button
+          v-if="pullProjects.length" type="button" class="sp-home__filter sp-home__filter--pull"
+          :class="{ 'sp-home__filter--active': pullOnly }" :aria-pressed="pullOnly"
+          data-testid="stock-prep-operator-home-pull-filter" @click="togglePullFilter"
         >
-          <template v-if="deferredLookup.status === 'ready'">
-            {{ deferredLookup.openCount === 0
-              ? bi('当前表没有未处理的变更。', 'There are no open changes on this sheet.')
-              : bi(`当前表还有 ${deferredLookup.openCount} 项未处理，其中 ${deferredLookup.deferredCount} 项已暂缓`,
-                `${deferredLookup.openCount} open on this sheet, including ${deferredLookup.deferredCount} deferred`) }}
-          </template>
-          <template v-else-if="deferredLookup.status === 'loading'">{{ bi('正在查询暂缓数…', 'Checking deferrals…') }}</template>
-          <template v-else>{{ bi('暂缓数暂时无法核实。', 'The deferred count is unavailable.') }}</template>
-        </p>
+          {{ bi('只看拉取待确认', 'Pull confirmations only') }} {{ matchingPullCount }}
+        </button>
+        <button
+          v-if="searchTerm || pullOnly || activeFilter !== 'all'" type="button" class="sp-home__link"
+          data-testid="stock-prep-operator-home-clear-search" @click="clearSearch"
+        >{{ bi('清除筛选', 'Clear filters') }}</button>
+      </div>
+      <div
+        class="sp-home__cards" data-testid="stock-prep-operator-home-cards"
+        :class="{ 'sp-home__cards--counts': projectTargets }"
+      >
+        <div v-if="visibleCards.length" class="sp-home__columns" aria-hidden="true">
+          <span>{{ bi('项目', 'Project') }}</span>
+          <span>{{ bi('当前状态', 'Status') }}</span>
+          <span v-if="projectTargets">{{ bi('备料明细', 'Materials') }}</span>
+          <span>{{ bi('操作', 'Actions') }}</span>
+        </div>
         <p
-          v-if="exportNotice && exportNotice.projectNo === card.projectNo"
-          class="sp-home__card-notice"
-          :class="{ 'sp-home__card-notice--error': exportNotice.tone === 'error' }"
-          :data-testid="exportNotice.tone === 'error'
-            ? 'stock-prep-operator-home-card-error'
-            : 'stock-prep-operator-home-card-export-empty'"
-          role="status"
+          v-if="visibleCards.length === 0"
+          class="sp-home__filter-empty"
+          data-testid="stock-prep-operator-home-filter-empty"
+          data-empty-state="filter_empty"
         >
-          {{ bi(exportNotice.zh, exportNotice.en) }}
+          {{ searchTerm || pullOnly
+            ? bi('当前列表中没有匹配的项目。清除筛选后可以查看全部项目。', 'No matches in this list. Clear filters to see all projects.')
+            : bi('这一类现在一个项目都没有。选择「全部」查看其他项目。', 'Nothing is in this group right now. Select All to see other projects.') }}
         </p>
-      </article>
-    </div>
+        <article
+          v-for="card in visibleCards"
+          :key="card.projectNo"
+          class="sp-home__card"
+          data-testid="stock-prep-operator-home-card"
+          :data-project-no="card.projectNo"
+          :data-posture="card.posture.key"
+        >
+          <header class="sp-home__card-head">
+            <svg class="sp-home__folder" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18" />
+            </svg>
+            <div>
+              <strong v-if="card.projectName" class="sp-home__card-name">{{ card.projectName }}</strong>
+              <span class="sp-home__card-no">{{ card.projectNo }}</span>
+            </div>
+          </header>
+          <div class="sp-home__status">
+            <span
+              class="sp-home__badge"
+              :class="`sp-home__badge--${card.posture.tone}`"
+              data-testid="stock-prep-operator-home-card-badge"
+            >{{ badgeText(card) }}</span>
+            <p v-if="card.postureFromMemory" class="sp-home__card-note">
+              {{ bi('这台电脑上次打开时的状态', 'As last known on this computer') }}
+            </p>
+            <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
+              {{ bi('打开项目查看进度', 'Open for current progress') }}
+            </p>
+            <p
+              v-if="workNote(card)" class="sp-home__card-note"
+              data-testid="stock-prep-operator-home-work-note"
+            >{{ workNote(card) }}</p>
+          </div>
+          <div v-if="projectTargets" class="sp-home__quantity">
+            <span v-if="rowCounts.get(card.projectNo)" data-testid="stock-prep-operator-home-card-rows">{{ rowCounts.get(card.projectNo) }}</span>
+            <span v-else class="sp-home__unavailable" :aria-label="bi('明细数未知', 'Count unknown')">—</span>
+          </div>
+          <div class="sp-home__card-actions">
+            <button
+              v-if="offersPull(card)" type="button" class="sp-home__card-action"
+              data-testid="stock-prep-operator-home-pull-action"
+              @click="openPull(card)"
+            >{{ pullLabel(card) }}</button>
+            <button
+              v-if="!offersPull(card) || hasLedger(card)"
+              type="button"
+              class="sp-home__card-action"
+              data-testid="stock-prep-operator-home-card-action"
+              :disabled="exportingProjectNo === card.projectNo"
+              @click="onCardAction(card)"
+            >
+              {{ cardActionLabel(card) }}
+            </button>
+            <button
+              v-if="showsOpenButton(card)"
+              type="button"
+              class="sp-home__card-open"
+              data-testid="stock-prep-operator-home-card-open"
+              @click="emit('open-project', card.projectNo)"
+            >
+              {{ bi('打开', 'Open') }}
+            </button>
+            <button
+              v-if="offersDeferredLookup(card)" type="button" class="sp-home__card-open"
+              data-testid="stock-prep-home-deferred-summary"
+              :disabled="deferredLookup?.projectNo === card.projectNo && deferredLookup.status === 'loading'"
+              @click="checkDeferred(card)"
+            >{{ bi('查暂缓', 'Check deferrals') }}</button>
+            <details
+              class="sp-home__more" @keydown.esc.stop.prevent="closeActions($event, true)"
+              @focusout="leaveActions"
+            >
+              <summary :aria-label="bi(`${card.projectNo} 的更多操作`, `More actions for ${card.projectNo}`)">
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <circle cx="5" cy="12" r="1.25" /><circle cx="12" cy="12" r="1.25" /><circle cx="19" cy="12" r="1.25" />
+                </svg>
+              </summary>
+              <div class="sp-home__menu">
+                <button
+                  type="button"
+                  class="sp-home__card-remove"
+                  data-testid="stock-prep-operator-home-card-remove"
+                  :disabled="!canRemoveCard(card)"
+                  :title="!canRemoveCard(card) ? bi('有等您处理的事，不能移除', 'This card has something waiting on you — it cannot be removed') : undefined"
+                  @click="removeFromList($event, card)"
+                >
+                  {{ bi('从列表移除', 'Remove from list') }}
+                </button>
+                <small>{{ canRemoveCard(card)
+                  ? bi('只隐藏本机入口，项目数据会保留。', 'Only hides this shortcut on this device.')
+                  : bi('还有待办，暂时不能移除。', 'Finish pending work before removal.') }}</small>
+              </div>
+            </details>
+          </div>
+          <p
+            v-if="deferredLookup?.projectNo === card.projectNo && offersDeferredLookup(card)"
+            class="sp-home__deferred-status" role="status" data-testid="stock-prep-operator-home-deferred-status"
+          >
+            <template v-if="deferredLookup.status === 'ready'">
+              {{ deferredLookup.openCount === 0
+                ? bi('当前表没有未处理的变更。', 'There are no open changes on this sheet.')
+                : bi(`当前表还有 ${deferredLookup.openCount} 项未处理，其中 ${deferredLookup.deferredCount} 项已暂缓`,
+                  `${deferredLookup.openCount} open on this sheet, including ${deferredLookup.deferredCount} deferred`) }}
+            </template>
+            <template v-else-if="deferredLookup.status === 'loading'">{{ bi('正在查询暂缓数…', 'Checking deferrals…') }}</template>
+            <template v-else>{{ bi('暂缓数暂时无法核实。', 'The deferred count is unavailable.') }}</template>
+          </p>
+          <p
+            v-if="exportNotice && exportNotice.projectNo === card.projectNo"
+            class="sp-home__card-notice"
+            :class="{ 'sp-home__card-notice--error': exportNotice.tone === 'error' }"
+            :data-testid="exportNotice.tone === 'error'
+              ? 'stock-prep-operator-home-card-error'
+              : 'stock-prep-operator-home-card-export-empty'"
+            role="status"
+          >
+            {{ bi(exportNotice.zh, exportNotice.en) }}
+          </p>
+        </article>
+      </div>
+    </section>
 
     <!-- 「已归档（N）」 (S3, ADR §5 「首页」): archived projects leave the main list above and wait here,
          collapsed, each with the 「已归档」 tag. Archiving changes no grant, so 「打开」 stays — the
@@ -407,18 +384,9 @@
       </ul>
     </details>
 
-    <!-- 兜底入口 (§3 wireframe A ⑦) — the HEADING AND THE HONEST SENTENCE only. The input itself is
-         the workspace's own existing search box, which the parent renders immediately below this
-         block instead of this component owning a second one: two boxes with byte-identical labels,
-         placeholders and button text — which is what a private copy produced — is precisely the
-         "不知道该点哪个" this redesign exists to remove. Its testids are therefore unchanged and the
-         three existing specs that open a project through them keep working untouched. -->
-    <div class="sp-home__quick-open" data-testid="stock-prep-operator-home-quick-open">
+    <details class="sp-home__quick-open" data-testid="stock-prep-operator-home-quick-open">
+      <summary>{{ bi('列表说明', 'About this list') }}</summary>
       <h3 class="sp-home__quick-open-title">{{ canPull ? bi('拉一个新项目', 'Pull a new project in') : bi('打开一个项目', 'Open a project') }}</h3>
-      <!-- With the switch on (`projectTargets` answered) the old third clause — 「备料表里已经有数据的项目」,
-           read off the ONE env table — is no longer true, so the hint says what is: one sheet per
-           project. Q8: the `mvp` source is 「平台登记」, never 「归档过」 (「已归档」 is the project-sheet
-           lifecycle now). -->
       <p class="sp-home__quick-open-hint" data-testid="stock-prep-operator-home-quick-open-hint">
         <template v-if="projectTargets">{{ bi(oneSheetPerProject.zhNext ?? '', oneSheetPerProject.enNext ?? '') }}</template>
         <template v-else>{{ bi(
@@ -426,7 +394,23 @@
           'Cannot find the number? The list includes projects this computer recently opened, platform-registered projects, and projects that already have data in the stock-preparation table, whoever pulled them in — typing the number in directly always works too.',
         ) }}</template>
       </p>
-    </div>
+      <span v-if="fillTarget" class="sp-home__fill-hint">
+        {{ bi(
+          '请按项目号在备料表里找到您的项目。',
+          'Find your project in the stock-preparation table by its project number.',
+        ) }}
+      </span>
+      <p
+        v-if="cards.length > 0"
+        class="sp-home__cards-explainer"
+        data-testid="stock-prep-operator-home-cards-explainer"
+      >
+        {{ bi(
+          '列表中的项目是快捷入口，移除不会删除任何数据。重新登录后，本机记录的列表会清空，隐藏也会失效。',
+          'These projects are shortcuts. Removing one does not delete any data. Signing in again clears what this computer remembers, including anything hidden.',
+        ) }}
+      </p>
+    </details>
   </div>
 </template>
 
@@ -447,13 +431,8 @@
 // No per-card reads on mount. A click can export a ready project or fetch the current sheet's
 // deferred count. The latter never loads a hold page, creates a receipt or changes the directory.
 //
-// G1 ON THIS SCREEN. §1.2's falsifiable criterion is "任一屏截图里 --ms-color-primary 填充的按钮 ≤ 1",
-// while §3 wireframe A draws a ★ on every card. Rather than leave that contradiction for a reviewer
-// to re-litigate, the card CTA is an OUTLINED accent button — emphasised, unmistakably the card's
-// main action, and not a `--ms-color-primary` fill. The criterion then holds literally on this screen
-// too (zero filled primaries), and the one filled primary in the whole tab stays where §3 wireframe C
-// ③ puts it: the workspace's 「下一步」 bar.
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+// One filled action for quick open. Per-project actions stay outlined.
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
@@ -636,7 +615,13 @@ const directoryProjects = computed(() => {
 const hiddenProjectNos = ref<Set<string>>(new Set(readStockPrepHiddenProjects(props.scope)))
 
 /** [S2] How many projects this browser is currently choosing not to show — see `resolveOperatorHomeEmptyState`'s own doc for why the empty-state logic needs this, and the persistent banner below for why the UI does too. */
-const hiddenCount = computed(() => hiddenProjectNos.value.size)
+const pendingWork = computed(() => homePendingWork(props.directory, props.scope.tenantId))
+// A local shortcut hidden yesterday must reappear when a change now needs review,
+// even if the ordinary confirmation count is still zero.
+const effectiveHidden = computed(() => new Set(
+  [...hiddenProjectNos.value].filter(no => !pendingWork.value.has(no)),
+))
+const hiddenCount = computed(() => effectiveHidden.value.size)
 
 /**
  * S3 (ADR §5 「首页」): the MAIN list excludes archived projects; they go to the collapsed
@@ -645,11 +630,10 @@ const hiddenCount = computed(() => hiddenProjectNos.value.size)
  * a tenant whose every project is archived is never told 「这里还没有您的项目」.
  */
 const partitionedCards = computed(() => partitionOperatorHomeCards(sortOperatorHomeCards(
-  buildOperatorHomeCards(directoryProjects.value, props.memory ?? [], hiddenProjectNos.value),
+  buildOperatorHomeCards(directoryProjects.value, props.memory ?? [], effectiveHidden.value),
 )))
 
 const cards = computed<StockPrepHomeCard[]>(() => partitionedCards.value.active)
-const pendingWork = computed(() => homePendingWork(props.directory, props.scope.tenantId))
 const pullProjects = computed(() => cards.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
 const archivedCards = computed<StockPrepHomeCard[]>(() => partitionedCards.value.archived)
 const archivedHeading = computed(() => stockPrepHomeArchivedHeading(archivedCards.value.length))
@@ -719,8 +703,8 @@ const guidance = computed<string | null>(() => {
     const work = pendingWork.value.get(card.projectNo)
     return work && work.kind !== 'regular'
   })) {
-    return bi('拉取待确认和普通确认分开处理。项目清单中的数量按项目号统计，进入后查看当前表的最新内容。',
-      'Pull and regular confirmations have separate queues. Counts cover each project number. Open a queue for the current sheet.')
+    return bi('待办按项目号汇总，打开后以当前表为准。拉取待确认和普通确认分开处理。',
+      'Counts cover the whole project. Open it to see the current sheet. Pull and regular confirmations have separate queues.')
   }
   const n = actionable.value.live
   if (n <= 0) return null
@@ -734,8 +718,8 @@ const guidance = computed<string | null>(() => {
     ] as const
     : ['有零件在源系统里找不到,补齐之前写不进去。', 'Parts are missing in the source system; nothing can be written until they are fixed.'] as const
   return bi(
-    `今天有 ${n} 个项目在等您。先处理最上面这个:${lead[0]}`,
-    `${n} project(s) are waiting on you today. Start with the one on top: ${lead[1]}`,
+    `今天有 ${n} 个项目待处理。${top.projectNo} ${lead[0]}`,
+    `${n} project(s) need attention today. ${top.projectNo} · ${lead[1]}`,
   )
 })
 
@@ -752,18 +736,19 @@ const oneSheetPerProject: StockPrepPlainEntry = stockPrepProjectTargetPlain('hom
  * when the server counted (the registry's count columns are filled by the overview refresh, S3; until
  * then they are null and the card says nothing rather than 「0 行」).
  */
-function cardRowsText(card: StockPrepHomeCard): string {
-  const list = props.projectTargets
-  if (!list) return ''
-  const row = list.items.find((item) => item.projectNo === card.projectNo)
-  if (!row || row.status === 'absent') return ''
-  const text = stockPrepProjectTargetRowCountText({
-    rowCount: row.rowCount,
-    activeRowCount: row.activeRowCount,
-    rowCountBounded: row.countsBounded,
-  })
-  return text ? bi(text.zh, text.en) : ''
-}
+const rowCounts = computed(() => {
+  const counts = new Map<string, string>()
+  for (const row of props.projectTargets?.items ?? []) {
+    if (counts.has(row.projectNo)) continue
+    const text = row.status === 'absent' ? null : stockPrepProjectTargetRowCountText({
+      rowCount: row.rowCount,
+      activeRowCount: row.activeRowCount,
+      rowCountBounded: row.countsBounded,
+    })
+    counts.set(row.projectNo, text ? bi(text.zh, text.en) : '')
+  }
+  return counts
+})
 
 // ── 项目总览表 (S3, ADR §5, register R-37) ──────────────────────────────────────────────────────────
 
@@ -870,6 +855,7 @@ const overviewNoticeText = computed<StockPrepPlainEntry>(() => {
  */
 const pullBanner = computed(() => resolveStockPrepPullBanner(props.directory))
 
+const toolbar = ref<HTMLElement>()
 const keyword = ref('')
 const searchTerm = computed(() => keyword.value.trim().toLowerCase())
 const pullOnly = ref(false)
@@ -972,7 +958,7 @@ function pullLabel(card: StockPrepHomeCard): string {
 function workNote(card: StockPrepHomeCard): string {
   const work = pendingWork.value.get(card.projectNo)
   if (!work || work.kind === 'regular') return ''
-  if (work.kind === 'check') return bi('请打开项目核对当前拉取状态和待确认项。', 'Open the project to check the current pull status and pending items.')
+  if (work.kind === 'check') return bi('核对拉取状态和待办', 'Check the pull status and pending items')
   if (offersPull(card)) return ''
   return work.kind === 'review' ? bi('变更待复核，请联系拉取人员。', 'Ask a pull operator to review the changes.')
     : bi(`拉取待确认${work.holds ? ' ' + work.holds + ' 项' : ''}，请联系拉取人员。`, 'Contact a pull operator about the pending pull.')
@@ -1004,7 +990,7 @@ function showsOpenButton(card: StockPrepHomeCard): boolean {
  * its own field doc in operatorHomeCards.ts) — a memory-only card's `null` here always allows removal.
  */
 function canRemoveCard(card: StockPrepHomeCard): boolean {
-  return !(card.pendingDecisionCount !== null && card.pendingDecisionCount > 0)
+  return !pendingWork.value.has(card.projectNo) && (card.pendingDecisionCount ?? 0) <= 0
 }
 
 /**
@@ -1057,10 +1043,34 @@ function onRemoveCard(card: StockPrepHomeCard): void {
   emit('remove-recent-project', card.projectNo)
 }
 
+function closeActions(event: Event, restoreFocus = false): void {
+  const menu = (event.currentTarget as HTMLElement).closest('details')
+  if (!menu) return
+  menu.open = false
+  if (restoreFocus) menu.querySelector('summary')?.focus()
+}
+
+function leaveActions(event: FocusEvent): void {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) closeActions(event)
+}
+
+async function removeFromList(event: MouseEvent, card: StockPrepHomeCard): Promise<void> {
+  const button = event.currentTarget as HTMLButtonElement
+  const wasInMenu = button.closest('details')?.open
+  closeActions(event, true)
+  onRemoveCard(card)
+  if (wasInMenu) {
+    await nextTick()
+    if (!button.isConnected) toolbar.value?.querySelector<HTMLElement>('input, button')?.focus()
+  }
+}
+
 /** 全部恢复 (S2) — clears every project this scope hid, on this one browser, right now. */
 function onRestoreAll(): void {
   clearStockPrepHiddenProjects(props.scope)
   hiddenProjectNos.value = new Set()
+  clearRemovalNoticeTimer()
+  removalNotice.value = null
 }
 
 /**
@@ -1078,8 +1088,8 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
     ]
   }
   return [
-    `已从这台电脑的列表里移除项目 ${notice.projectNo}。数据没有删除，还在备料表里；要再看它，去「项目查询」或在下面输入项目号打开。`,
-    `Removed project ${notice.projectNo} from this computer's list. No data was deleted — it is still in the stock-preparation table; to see it again, go to Project Query or open it by number below.`,
+    `已从这台电脑的列表里移除项目 ${notice.projectNo}。数据没有删除。点击「全部恢复」可重新显示。`,
+    `Removed project ${notice.projectNo} from this computer's list. No data was deleted. Select Restore all to show it again.`,
   ]
 })
 
@@ -1164,360 +1174,277 @@ async function exportCard(projectNo: string): Promise<void> {
 }
 </script>
 
+
 <style scoped>
 .sp-home {
+  --ink: var(--ms-text-1, #19283d);
+  --sub: var(--ms-text-2, #596b82);
+  --line: var(--ms-border-light, #e3e9f1);
+  --paper: var(--ms-bg-card, #fff);
+  --blue: var(--sp-accent, #245dce);
+  --wash: color-mix(in srgb, var(--blue) 6%, var(--paper));
+  container: projects / inline-size;
   display: flex;
   flex-direction: column;
-  gap: var(--ms-space-4);
-}
-
-.sp-home__loading {
-  margin: 0;
-  color: var(--ms-text-3);
-  font-size: 13px;
-}
-
-.sp-home__guidance {
-  margin: 0;
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-card);
-  color: var(--ms-text-1);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.sp-home__empty {
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-card);
-}
-
-/* U2 契约 (P0 补项 5): a diagnostic, not an alarm — same muted treatment as every other subordinate
-   hint on this page (§4's 「不吓人」), never the danger/warning color used for a real blocker. */
-.sp-home__pull-banner {
-  margin: 0;
-  padding: var(--ms-space-2) var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-page);
-  color: var(--ms-text-3);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-/* 从列表移除 (客户反馈 2026-09-24 #1a / A8): a muted, always-on line — not a warning, not a tip that
-   only appears once — explaining what the cards below actually are before anyone has to guess. */
-.sp-home__cards-explainer {
-  margin: 0;
-  color: var(--ms-text-3);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-/* 全部恢复 (S2): visually similar to the pull-banner — a diagnostic line, not an alarm — but its own
-   class because its content (count + a live button) differs from every other muted line here. */
-.sp-home__hidden-banner {
-  margin: 0;
-  padding: var(--ms-space-2) var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-page);
-  color: var(--ms-text-3);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-/* The dynamic counterpart above: rendered at the page level (never inside a card's own node) so it
-   survives whether or not the card that triggered it is still in `visibleCards` after this render. */
-.sp-home__removed-notice {
-  margin: 0;
-  padding: var(--ms-space-2) var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-page);
-  color: var(--ms-text-2);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-/* 打开备料多维表 — one line, subordinate to the banner above it: it is a way OUT of this page, not
-   a thing waiting on the operator, so it never competes with 指引位 for attention. */
-.sp-home__fill {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0 0 12px;
-}
-
-.sp-home__fill-hint {
-  color: var(--ms-color-text-secondary, #6b7280);
-  font-size: 12px;
-}
-
-/* S3: the overview line sits inside the project-sheets block — links, not buttons, like 打开备料多维表. */
-.sp-home__project-sheets-line,
-.sp-home__overview,
-.sp-home__overview-result {
-  margin: 0;
-}
-
-.sp-home__overview {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--ms-space-3);
-  margin-top: var(--ms-space-2);
-}
-
-.sp-home__overview-result {
-  margin-top: var(--ms-space-2);
-  color: var(--ms-text-2);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.sp-home__token {
-  margin: 0 4px;
-  font-size: 11px;
-  color: var(--ms-text-3);
-}
-
-/* S3: 「已归档（N）」 — collapsed, muted, below the main list. */
-.sp-home__archived {
-  padding: var(--ms-space-2) var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-page);
-}
-
-.sp-home__archived-summary {
-  cursor: pointer;
-  color: var(--ms-text-2);
-  font-size: 13px;
-}
-
-.sp-home__archived-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ms-space-2);
-  margin: var(--ms-space-2) 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.sp-home__archived-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--ms-space-2);
-}
-.sp-home__link {
-  border: none;
-  background: none;
-  padding: 0;
-  color: var(--ms-color-primary, #1677ff);
-  font: inherit;
-  cursor: pointer;
-  text-decoration: underline;
-}
-
-.sp-home__search, .sp-home__search label, .sp-home__filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ms-space-2);
-}
-
-.sp-home__search label { flex: 1 1 18rem; min-width: 0; }
-.sp-home__search input {
-  flex: 1 1 13rem;
-  box-sizing: border-box;
+  gap: 14px;
   min-width: 0;
-  max-width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--ms-border-light);
-  border-radius: 6px;
-  background: var(--ms-bg-card);
-  color: var(--ms-text-1);
-  font: inherit;
-}
-.sp-home__card-no, .sp-home__card-name { overflow-wrap: anywhere; }
-
-.sp-home__filter {
-  padding: 6px 12px;
-  border: 1px solid var(--ms-border-light);
-  border-radius: 999px;
-  background: var(--ms-bg-page);
-  color: var(--ms-text-2);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
-.sp-home__filter--active {
-  border-color: var(--ms-color-primary);
-  color: var(--ms-color-primary);
-  font-weight: var(--ms-font-weight-title, 600);
+.sp-home p, .sp-home h2, .sp-home h3 { margin: 0; }
+.sp-home :is(button, input, summary) { font: inherit; }
+.sp-home button, .sp-home summary { cursor: pointer; }
+.sp-home button:disabled { opacity: .55; cursor: not-allowed; }
+.sp-home :is(button, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.sp-home svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
 }
-
-.sp-home__cards {
+.sp-home__toolbar, .sp-home__search, .sp-home__quick, .sp-home__destinations,
+.sp-home__overview, .sp-home__project-sheets, .sp-home__filterbar, .sp-home__filters,
+.sp-home__card-head, .sp-home__card-actions, .sp-home__archived-item {
   display: flex;
-  flex-direction: column;
-  gap: var(--ms-space-3);
+  align-items: center;
+  gap: 12px;
 }
-
-.sp-home__filter-empty {
-  margin: 0;
-  color: var(--ms-text-3);
-  font-size: 13px;
-}
-
-.sp-home__card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ms-space-2);
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
+.sp-home__toolbar { flex-wrap: wrap; }
+.sp-home .sp-home__heading { margin-right: auto; font-size: 19px; font-weight: 650; }
+.sp-home__search {
+  gap: 8px;
+  width: clamp(210px, 32%, 345px);
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--sub) 20%, var(--line));
   border-radius: 8px;
-  background: var(--ms-bg-card);
+  color: var(--sub);
 }
-
-.sp-home__card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--ms-space-2);
-}
-
-.sp-home__card-no {
-  font-weight: var(--ms-font-weight-title, 600);
-  color: var(--ms-text-1);
-}
-
-.sp-home__card-name {
-  color: var(--ms-text-2);
-  font-size: 13px;
-}
-
-.sp-home__badge {
-  margin-left: auto;
-  padding: 2px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: var(--ms-font-weight-title, 600);
-}
-
-.sp-home__badge--warning { background: color-mix(in srgb, var(--ms-color-warning) 16%, transparent); color: var(--ms-color-warning); }
-.sp-home__badge--danger { background: color-mix(in srgb, var(--ms-color-danger) 16%, transparent); color: var(--ms-color-danger); }
-.sp-home__badge--primary { background: color-mix(in srgb, var(--ms-color-primary) 16%, transparent); color: var(--ms-color-primary); }
-.sp-home__badge--success { background: color-mix(in srgb, var(--ms-color-success) 16%, transparent); color: var(--ms-color-success); }
-.sp-home__badge--info { background: color-mix(in srgb, var(--ms-color-info) 20%, transparent); color: var(--ms-color-info); }
-.sp-home__badge--neutral { background: var(--ms-bg-page); color: var(--ms-text-3); }
-
-.sp-home__card-note {
-  margin: 0;
-  color: var(--ms-text-3);
-  font-size: 12px;
-}
-
-.sp-home__deferred-status {
-  margin: 0;
-  color: var(--ms-text-1);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.sp-home__card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--ms-space-2);
-}
-
-/* G1: an OUTLINED accent button, deliberately NOT a `--ms-color-primary` fill. See the script
-   header for why the wireframe's per-card ★ is rendered this way. */
-.sp-home__card-action {
-  padding: 7px 14px;
-  border: 1px solid var(--ms-color-primary);
-  border-radius: 6px;
-  background: var(--ms-bg-card);
-  color: var(--ms-color-primary);
-  font: inherit;
-  font-weight: var(--ms-font-weight-title, 600);
-  cursor: pointer;
-}
-
-.sp-home__card-action:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.sp-home__card-open {
-  padding: 7px 14px;
-  border: 1px solid var(--ms-border-light);
-  border-radius: 6px;
-  background: var(--ms-bg-page);
-  color: var(--ms-text-1);
-  font: inherit;
-  cursor: pointer;
-}
-
-/* 从列表移除 — the low-emphasis text button §3's card asks for: no border, no fill, muted colour, so
-   it reads as the least important control on the card rather than a third peer of the two above it. */
-.sp-home__card-remove {
-  align-self: flex-start;
-  margin-left: auto;
+.sp-home__search:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--wash); }
+.sp-home__search input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
   border: none;
-  background: none;
-  padding: 7px 4px;
-  color: var(--ms-text-3);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  text-decoration: underline;
-}
-
-/* [S3] disabled, not merely omitted, while the card has a live pending decision — see the button's
-   own `:title` in the template for the tooltip this pairs with. */
-.sp-home__card-remove:disabled {
-  color: var(--ms-text-4, #b3b8c2);
-  cursor: not-allowed;
-  text-decoration: none;
-}
-
-.sp-home__card-notice {
-  margin: 0;
-  color: var(--ms-text-2);
-  font-size: 12px;
-}
-
-.sp-home__card-notice--error {
-  color: var(--ms-color-danger);
-}
-
-/* Open at the bottom on purpose: the parent renders the ONE project-number input directly beneath
-   this block (see the template comment), and the two read as a single 「拉一个新项目」 card. */
-.sp-home__quick-open {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ms-space-2);
-  padding: var(--ms-space-3) var(--ms-space-3) var(--ms-space-2);
-  border: 1px dashed var(--ms-border-light);
-  border-bottom: none;
-  border-radius: 8px 8px 0 0;
-}
-
-.sp-home__quick-open-title {
-  margin: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+  outline: none;
   font-size: 13px;
-  font-weight: var(--ms-font-weight-title, 600);
-  color: var(--ms-text-1);
 }
-
-.sp-home__quick-open-hint {
-  margin: 0;
-  color: var(--ms-text-3);
+.sp-home__search input::placeholder { color: var(--sub); opacity: .85; }
+.sp-home .sp-home__quick {
+  gap: 7px;
+  min-height: 38px;
+  padding: 7px 15px;
+  border: 1px solid #245dce;
+  border-radius: 8px;
+  background: #245dce;
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+}
+.sp-home__quick:hover { filter: brightness(.93); }
+.sp-home__loading, .sp-home__guidance, .sp-home__destinations, .sp-home__hidden-banner,
+.sp-home__removed-notice, .sp-home__pull-banner { color: var(--sub); font-size: 13px; }
+.sp-home__guidance, .sp-home__pull-banner, .sp-home__hidden-banner, .sp-home__removed-notice {
+  padding: 9px 13px;
+  background: var(--wash);
+  border-radius: 7px;
+}
+.sp-home__guidance::before {
+  content: '';
+  display: inline-block;
+  background: var(--blue);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 9px;
+  vertical-align: 2px;
+}
+.sp-home__pull-banner { color: var(--ink); background: color-mix(in srgb, #eb9b18 12%, var(--paper)); }
+.sp-home__empty[data-empty-state="nothing_today"] { padding: 8px 0; }
+.sp-home__destinations, .sp-home__overview, .sp-home__project-sheets { flex-wrap: wrap; gap: 6px 16px; }
+.sp-home__overview-result { flex-basis: 100%; }
+.sp-home__token { font-size: 12px; }
+.sp-home .sp-home__link, .sp-home .sp-home__card-open, .sp-home .sp-home__card-remove {
+  border: 0;
+  padding: 3px 0;
+  font-size: 13px;
+  background: transparent;
+  color: var(--blue);
+}
+.sp-home :is(.sp-home__link, .sp-home__card-open, .sp-home__card-remove):enabled:hover { text-decoration: underline; }
+.sp-home__list { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
+.sp-home__filterbar { padding: 0 18px; flex-wrap: wrap; gap: 4px 14px; }
+.sp-home__filters { display: flex; flex: 1 1 auto; gap: 0 22px; flex-wrap: wrap; }
+.sp-home .sp-home__filter {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: 13px 0 11px;
+  font-size: 13px;
+  color: var(--sub);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+}
+.sp-home__filter span {
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 6px;
+  text-align: center;
+  background: color-mix(in srgb, var(--sub) 8%, var(--paper));
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sp-home .sp-home__filter:hover { color: var(--blue); }
+.sp-home .sp-home__filter--active { font-weight: 600; color: var(--blue); border-color: currentColor; }
+.sp-home__filter--active span { background: color-mix(in srgb, var(--blue) 11%, var(--paper)); }
+.sp-home__filter-empty { text-align: center; padding: 40px 16px; border-top: 1px solid var(--line); color: var(--sub); }
+.sp-home__cards { --columns: minmax(0, 1fr) minmax(0, .7fr) minmax(260px, 1fr); }
+.sp-home__cards--counts { --columns: minmax(0, 1fr) minmax(0, .66fr) minmax(0, .69fr) minmax(230px, 1.12fr); }
+.sp-home__columns, .sp-home__card {
+  display: grid;
+  grid-template-columns: var(--columns);
+  align-items: center;
+  gap: 10px 18px;
+  border-top: 1px solid var(--line);
+  padding: 15px 18px;
+}
+.sp-home__columns {
+  background: color-mix(in srgb, var(--sub) 5%, var(--paper));
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 550;
+  padding-block: 9px;
+}
+.sp-home__columns > :last-child { text-align: right; padding-right: 8px; }
+.sp-home__card:last-child { border-radius: 0 0 12px 12px; }
+.sp-home__card:is(:hover, :focus-within) { background: color-mix(in srgb, var(--blue) 3%, var(--paper)); }
+.sp-home__card > *, .sp-home__card-head > div { min-width: 0; }
+.sp-home .sp-home__folder { width: 20px; height: 20px; color: var(--blue); stroke-width: 1.6; }
+.sp-home__card-name, .sp-home__card-no { display: block; font-size: 14px; font-weight: 600; }
+.sp-home__card-name + .sp-home__card-no, .sp-home__card-note, .sp-home__unavailable {
+  font-size: 12px;
+  color: var(--sub);
+  font-weight: 400;
+}
+.sp-home__card-no, .sp-home__quantity { font-variant-numeric: tabular-nums; }
+.sp-home__quantity { font-size: 13px; }
+.sp-home .sp-home__card-note { margin-top: 3px; }
+.sp-home__badge {
+  --tone: var(--sub);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 9%, var(--paper));
+}
+.sp-home__badge::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.sp-home__badge--warning { --tone: light-dark(#985300, #f8c36c); }
+.sp-home__badge--danger { --tone: light-dark(#b13435, #ff9a95); }
+.sp-home__badge--primary { --tone: var(--blue); }
+.sp-home__badge--success { --tone: light-dark(#067451, #72dfb0); }
+.sp-home__card-actions { flex-wrap: wrap; gap: 6px 12px; justify-content: flex-end; }
+.sp-home .sp-home__card-action {
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--blue) 27%, var(--paper));
+  padding: 6px 12px;
+  background: var(--wash);
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 550;
+}
+.sp-home__card-action:enabled:hover { border-color: var(--blue); }
+.sp-home__more { position: relative; }
+.sp-home__more summary {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  list-style: none;
+  border-radius: 7px;
+  color: var(--sub);
+}
+.sp-home__more summary::-webkit-details-marker { display: none; }
+.sp-home__more summary:hover, .sp-home__more[open] summary { background: var(--wash); color: var(--blue); }
+.sp-home__more svg { fill: currentColor; stroke-width: 1; }
+.sp-home__menu {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 170px;
+  padding: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px #182c4a1a;
+}
+.sp-home__menu small { display: block; margin-top: 5px; color: var(--sub); font-size: 12px; }
+.sp-home__deferred-status, .sp-home__card-notice { grid-column: 1/-1; color: var(--sub); font-size: 13px; }
+.sp-home__card-notice--error { color: var(--ms-color-danger); }
+.sp-home__quick-open, .sp-home__archived { color: var(--sub); font-size: 13px; }
+.sp-home__quick-open summary, .sp-home__archived-summary { width: fit-content; padding: 5px 0; }
+.sp-home__quick-open :is(h3, p) { font-size: 13px; margin-top: 5px; }
+.sp-home__archived-list { padding: 0; margin: 0; }
+.sp-home__archived-item { padding-block: 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.sp-home__archived-item button { margin-left: auto; }
+
+@container projects (max-width: 780px) {
+  .sp-home__filterbar { padding-inline: 12px; }
+  .sp-home__filters { gap: 0 16px; }
+  .sp-home__columns { display: none; }
+  .sp-home__card { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 14px; }
+  .sp-home__status { max-width: 170px; text-align: right; }
+  .sp-home__quantity { grid-column: 1 / -1; }
+  .sp-home__card-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .sp-home__more { margin-left: auto; }
+}
+@container projects (max-width: 560px) {
+  .sp-home__search { order: 1; width: 100%; }
+  .sp-home__search input { font-size: 16px; }
+  .sp-home__heading { font-size: 17px; }
+  .sp-home .sp-home__quick { padding: 6px 10px; font-size: 13px; }
+  .sp-home__toolbar { gap: 10px; }
+  .sp-home__filterbar { padding-inline: 10px; }
+  .sp-home__filters {
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 0 10px;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+  }
+  .sp-home .sp-home__filter { padding-block: 11px; gap: 4px; font-size: 12px; }
+  .sp-home .sp-home__filter:focus-visible { outline-offset: -2px; }
+  .sp-home__filter span { box-sizing: border-box; min-width: 16px; padding: 0 3px; }
+  .sp-home__card-head { gap: 8px; }
+  .sp-home__status { max-width: 116px; }
+  .sp-home__card-actions { gap: 6px 10px; }
+  .sp-home__card-actions :is(button, summary) { min-height: 36px; }
 }
 </style>

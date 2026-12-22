@@ -65,6 +65,8 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     // 验收条的后半句:「+ 兜底输入框」。空态不是死路 —— 目录读不到项目的人仍然可以直接敲号码进去,
     // 而且那颗按钮此刻是禁用的(输入框空),这就是 P0-07 缺的那个 disabled 正向对照。
     const fallbackInput = page.locator('[data-testid="stock-prep-project-board-input"]')
+    await page.getByTestId('stock-prep-home-quick-open').click()
+    await expect(fallbackInput).toBeFocused()
     await expect(fallbackInput).toBeVisible()
     await expect(fallbackInput).toHaveValue('')
     await expect(page.locator('[data-testid="stock-prep-project-board-open"]')).toBeDisabled()
@@ -98,6 +100,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     // 换一个号:回首页(清掉状态位)→ 用兜底输入框打开另一个项目 → 再进队列。
     await page.locator('[data-testid="stock-prep-tab-home"]').click()
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
+    await page.getByTestId('stock-prep-home-quick-open').click()
     await page.locator('[data-testid="stock-prep-project-board-input"]').fill(SYN_PROJECT_B)
     await page.locator('[data-testid="stock-prep-project-board-open"]').click()
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_B)

@@ -87,6 +87,7 @@
           type="button"
           role="tab"
           class="sp-rail__tab"
+          aria-controls="stock-prep-panel"
           :class="{ 'sp-rail__tab--active': item.key === activeKey }"
           :data-testid="`stock-prep-tab-${item.key}`"
           :data-rail-key="item.key"
@@ -95,6 +96,15 @@
           :tabindex="item.key === rovingKey ? 0 : -1"
           @click="selectTab(item.key)"
         >
+          <svg
+            v-if="icons[item.key]"
+            class="sp-rail__icon"
+            role="presentation"
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+          >
+            <path role="presentation" :d="icons[item.key]" />
+          </svg>
           {{ bi(item.zh, item.en) }}
           <!-- 备料分批拉取第一期 step 4 PR-7 (R-62 ④): an item's count badge — today only 拉取待确认's, the open
                project's open holds, passed ONLY for a PULL-tier viewer. aria-hidden keeps the tab's accessible
@@ -146,7 +156,9 @@
         @click="advancedOpen = !advancedOpen"
       >
         {{ bi('深度工具', 'Advanced tools') }}
-        <span aria-hidden="true">{{ advancedOpen ? '▴' : '▾' }}</span>
+        <svg class="sp-rail__icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
       </button>
       <div
         id="stock-prep-rail-advanced-panel"
@@ -169,6 +181,7 @@
           type="button"
           role="tab"
           class="sp-rail__tab sp-rail__tab--advanced"
+          aria-controls="stock-prep-panel"
           :class="{ 'sp-rail__tab--active': item.key === activeKey }"
           :data-testid="`stock-prep-tab-${item.key}`"
           :data-rail-key="item.key"
@@ -218,14 +231,7 @@
 // SUPERSET of what either single pairing would cover, never a violation of it: a vertical layout that
 // also answers Left/Right, or a horizontal one that also answers Up/Down, has not promised a reader
 // anything the pattern forbids.
-//
-// AND THE NARROW LAYOUT IS NOT PURELY HORIZONTAL ANYWAY (pre-existing, unchanged by this wave, worth
-// writing down where the arrow-key decision is made): the `@media` block below turns the GROUP ROW
-// horizontal while the tabs INSIDE each group stay stacked, so 「horizontal」 is an approximation of a
-// two-dimensional layout rather than a description of it. That is the second, independent reason this
-// handler answers both pairs instead of trusting `orientation` to pick one — whichever pair a reader
-// tries from whichever direction their eye says the next tab lies, it works.
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useMobileViewport } from '../../../composables/useMobileViewport'
 
@@ -256,6 +262,20 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'select', key: string): void }>()
 
 const { locale } = useLocale()
+
+// Icons are decorative. Only the shell's filtered groups add or remove tabs.
+const icons: Record<string, string> = {
+  home: 'M4 5h16v14H4z M4 10h16 M10 10v9',
+  'project-board': 'M3 6h7l2 2h9v12H3z M7 12h10 M7 16h7',
+  'project-query': 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+  'confirmation-queue': 'M4 4h16v16H4z M8 12l3 3 6-7',
+  'refresh-queue': 'M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4',
+  'getting-started': 'M4 6h16v13H4z M9 6V3h6v3 M8 11h8 M8 15h5',
+  install: 'M3 12h5l3-8 4 16 2-8h4',
+  ops: 'M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5 M12 7v5l3 2',
+  members: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M3 20v-1a7 5 0 0 1 14 0v1 M17 5a4 4 0 0 1 0 7 M19 15q3 1 3 5',
+  help: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+}
 
 function bi(zh: string, en: string): string {
   return locale.value === 'zh-CN' ? zh : en
@@ -404,23 +424,36 @@ function handleTablistKeydown(event: KeyboardEvent): void {
 const RAIL_NARROW_QUERY = '(max-width: 899px)'
 const { isMobile: railIsNarrow } = useMobileViewport(RAIL_NARROW_QUERY)
 const orientation = computed<'vertical' | 'horizontal'>(() => (railIsNarrow.value ? 'horizontal' : 'vertical'))
+
+// A deep link or in-panel action can select an off-screen tab without focusing it.
+// Reveal just that tab in its strip, without scrolling the document or moving keyboard focus.
+watch([navEl, railIsNarrow, () => props.activeKey, advancedOpen], () => {
+  if (!railIsNarrow.value) return
+  const active = focusableTabs().find(tab => tab.getAttribute('aria-selected') === 'true')
+  const strip = active?.closest<HTMLElement>('.sp-rail__tablist, .sp-rail__advanced-panel')
+  if (!active || !strip) return
+  const tab = active.getBoundingClientRect()
+  const bounds = strip.getBoundingClientRect()
+  if (tab.left < bounds.left) strip.scrollLeft += tab.left - bounds.left
+  else if (tab.right > bounds.right) strip.scrollLeft += tab.right - bounds.right
+}, { flush: 'post' })
 </script>
 
 <style scoped>
 .sp-rail {
   display: flex;
   flex-direction: column;
-  gap: var(--ms-space-2);
-  padding: var(--ms-space-2) var(--ms-space-2) var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-card);
+  min-width: 0;
+  gap: 14px;
+  color: var(--ms-text-2);
+  font-size: 14px;
+  line-height: 1.45;
 }
 
 .sp-rail__tablist {
   display: flex;
   flex-direction: column;
-  gap: var(--ms-space-3);
+  gap: 18px;
 }
 
 .sp-rail__group {
@@ -430,50 +463,72 @@ const orientation = computed<'vertical' | 'horizontal'>(() => (railIsNarrow.valu
 }
 
 .sp-rail__group-title {
-  margin: 0 0 2px;
-  padding: 0 var(--ms-space-2);
-  color: var(--ms-text-3);
+  margin: 0 0 4px;
+  padding: 0 10px;
   font-size: 12px;
   font-weight: var(--ms-font-weight-title);
   letter-spacing: 0.04em;
 }
 
-.sp-rail__tab {
-  display: block;
+.sp-rail__tab,
+.sp-rail__disclosure {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   width: 100%;
-  border: none;
-  border-left: 2px solid transparent;
-  border-radius: 0 6px 6px 0;
+  min-height: 38px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--ms-radius-md);
   background: transparent;
-  padding: var(--ms-space-2) var(--ms-space-2);
+  padding: 8px 10px;
   color: var(--ms-text-2);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
+.sp-rail__icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
 /* PR-7: the 拉取待确认 count badge. */
 .sp-rail__count {
   display: inline-block;
   min-width: 18px;
-  margin-left: var(--ms-space-1);
+  margin-left: auto;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--ms-color-warning);
-  color: #fff;
+  background: var(--ms-bg-card);
+  color: var(--sp-accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   line-height: 18px;
   text-align: center;
 }
 
-.sp-rail__tab:hover {
+.sp-rail button:hover {
   color: var(--ms-text-1);
-  background: var(--ms-bg-page);
+  background: var(--ms-bg-card);
 }
 
-.sp-rail__tab--active {
-  color: var(--ms-color-primary);
-  border-left-color: var(--ms-color-primary);
+.sp-rail button:focus-visible {
+  outline: 2px solid var(--sp-accent);
+  outline-offset: -2px;
+}
+
+.sp-rail .sp-rail__tab--active {
+  color: var(--sp-accent);
+  background: var(--sp-selected);
+  box-shadow: inset 3px 0 var(--sp-accent);
   font-weight: var(--ms-font-weight-title);
 }
 
@@ -481,25 +536,17 @@ const orientation = computed<'vertical' | 'horizontal'>(() => (railIsNarrow.valu
   display: flex;
   flex-direction: column;
   gap: 2px;
+  border-top: 1px solid var(--ms-border-light);
+  padding-top: 8px;
 }
 
 .sp-rail__disclosure {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  border: none;
-  background: transparent;
-  padding: var(--ms-space-2);
-  color: var(--ms-text-3);
-  font: inherit;
+  justify-content: space-between;
   font-size: 13px;
-  text-align: left;
-  cursor: pointer;
 }
 
-.sp-rail__disclosure:hover {
-  color: var(--ms-text-1);
+.sp-rail__disclosure[aria-expanded='true'] .sp-rail__icon {
+  transform: rotate(180deg);
 }
 
 .sp-rail__advanced-panel {
@@ -524,26 +571,61 @@ const orientation = computed<'vertical' | 'horizontal'>(() => (railIsNarrow.valu
 
 /* 窄屏:左栏折成顶部横排。DOM 不变 —— 仍是同一个 tablist、同一批 tab；深度工具的折叠区留在下面一整行。 */
 @media (max-width: 899px) {
-  .sp-rail__tablist {
+  .sp-rail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 0;
+    border-bottom: 1px solid var(--ms-border-light);
+  }
+
+  .sp-rail__tablist,
+  .sp-rail__advanced-panel {
     flex-direction: row;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--ms-space-2);
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+    gap: 2px;
   }
 
   .sp-rail__group {
-    flex: 1 1 auto;
+    flex: none;
+    flex-direction: row;
   }
 
-  .sp-rail__tab {
-    border-left: none;
-    border-bottom: 2px solid transparent;
-    border-radius: 6px 6px 0 0;
+  .sp-rail__group-title,
+  .sp-rail__tab .sp-rail__icon {
+    display: none;
   }
 
-  .sp-rail__tab--active {
-    border-left-color: transparent;
-    border-bottom-color: var(--ms-color-primary);
+  .sp-rail__tab,
+  .sp-rail__disclosure {
+    flex: none;
+    width: auto;
+    padding: 9px clamp(4px, 1.4vw, 9px);
+    gap: 4px;
+    white-space: nowrap;
+    font-size: 13px;
+    min-height: 42px;
+  }
+
+  .sp-rail .sp-rail__tab--active {
+    background: transparent;
+    border-radius: 0;
+    box-shadow: inset 0 -2px var(--sp-accent);
+  }
+
+  .sp-rail__advanced {
+    display: contents;
+  }
+
+  .sp-rail__disclosure {
+    background: var(--ms-bg-card);
+  }
+
+  .sp-rail__advanced-panel {
+    grid-column: 1 / -1;
+    padding-left: 0;
   }
 }
 </style>

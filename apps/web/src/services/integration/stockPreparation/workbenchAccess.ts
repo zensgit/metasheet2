@@ -889,8 +889,8 @@ export function canUseLegacyMvpTabs(snapshot: StockPrepAccessSnapshot): boolean 
  * (initialization, drafts, preview, approval, sending) runs the core live gate
  * (`automation-live-authority.ts`: the admin role, `role:admin`, or the literal `integration:admin`
  * code — wildcards and `users:write` never qualify), so they render only for that same literal
- * platform admin. Everyone else keeps main's disabled 「推送宜搭(暂未接入)」 placeholder: a
- * stock-prep operator's page is unchanged. The client cannot see the server's namespace admission,
+ * platform admin. Other users see a disabled placeholder explaining the required access.
+ * The client cannot see the server's namespace admission,
  * tenant membership or anchor, so this mirror is WIDER than the server: it also shows the entries to a
  * bare `integration:admin` holder without the admission, to an admin without active membership in the
  * token tenant and to any admin who is not the anchored owner (they get the server's refusal code). It

@@ -845,7 +845,7 @@ describe('从列表移除 (客户反馈 2026-09-24 #1a / A8) — StockPreparatio
     }
   })
 
-  it('the always-on shortcuts explainer is shown above the card grid whenever there is a card, and no longer overclaims a restore-on-login (N2)', () => {
+  it('list help explains what removal does without claiming a restore on login (N2)', () => {
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       directory: emptyDirectory(),
       directoryLoaded: true,
@@ -854,7 +854,8 @@ describe('从列表移除 (客户反馈 2026-09-24 #1a / A8) — StockPreparatio
     try {
       const explainer = root.querySelector('[data-testid="stock-prep-operator-home-cards-explainer"]')
       expect(explainer).not.toBeNull()
-      expect(explainer!.textContent).toContain('这些卡片只是快捷入口')
+      expect(explainer!.closest('details')?.open).toBe(false)
+      expect(explainer!.textContent).toContain('列表中的项目是快捷入口')
       expect(explainer!.textContent).toContain('移除不会删除任何数据')
       // N2: the old wording ("列表会恢复") implied removal undoes itself on its own; the corrected
       // wording says what ACTUALLY happens on the next sign-in — this browser's memory AND its hidden

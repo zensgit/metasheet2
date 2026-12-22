@@ -823,6 +823,70 @@ describe('StockPreparationWorkspace shell', () => {
     expect(endpoint.textContent).not.toMatch(/· GET/)
   })
 
+  it('keeps a single workbench title and puts the home instructions and boundaries in named help', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    const root = await mountShell()
+    const panel = root.querySelector('[data-testid="stock-prep-panel"]')!
+    expect(panel.getAttribute('data-active')).toBe('home')
+    expect(root.querySelectorAll('h1')).toHaveLength(1)
+    expect(root.querySelector('h1')?.textContent).toBe('备料工作台')
+    expect(root.querySelector('.ms-page-header__subtitle')).toBeNull()
+    expect(panel.querySelector('.stock-prep__panel-title')).toBeNull()
+    expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
+    const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help"]')!
+    const dialog = root.querySelector<HTMLDialogElement>('[data-testid="stock-prep-workbench-help-dialog"]')!
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(trigger.getAttribute('aria-controls')).toBe(dialog.id)
+    expect(dialog.open).toBe(false)
+    expect(dialog.querySelector('#' + dialog.getAttribute('aria-labelledby'))?.textContent).toBe('备料帮助')
+    expect(dialog.querySelector('[data-testid="stock-prep-desc-home"]')?.textContent).toContain('项目号或名称')
+    expect(dialog.querySelector('[data-testid="stock-prep-panel-endpoint-tech"]')?.textContent).toContain('/operator/projects')
+    const boundary = dialog.querySelector('[data-testid="stock-prep-boundary"]')!
+    expect(boundary.textContent).toContain('PLM 和 ERP/K3 只读')
+    expect(boundary.textContent).toContain('不会自动创建 ERP 物料')
+    expect(boundary.textContent).toContain('打开项目或预览不会发送数据到宜搭')
+    expect(boundary.textContent).toContain('SQL')
+    expect(boundary.querySelector('[data-testid="stock-prep-boundary-tech"]')?.textContent).toContain('K3 Save / Submit / Audit')
+  })
+
+  it('returns focus after Escape, native cancellation and close without navigating or reloading the project', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    h.route.query = { projectNo: 'SAMPLE' }
+    const root = await mountShell()
+    const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help"]')!
+    const dialog = root.querySelector<HTMLDialogElement>('[data-testid="stock-prep-workbench-help-dialog"]')!
+    const close = dialog.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help-close"]')!
+    // jsdom exposes the dialog element without a browser's top-layer implementation.
+    dialog.showModal = () => { dialog.open = true }
+    dialog.close = () => {
+      dialog.open = false
+      dialog.dispatchEvent(new Event('close'))
+    }
+    const board = root.querySelector('[data-testid="stock-prep-project-board"]')
+    expect(board).not.toBeNull()
+    expect(dialog.querySelector('[data-testid="stock-prep-desc-project-board"]')).not.toBeNull()
+    const calls = h.apiFetch.mock.calls.length
+    const replaces = h.router.replace.mock.calls.length
+    for (const dismiss of [
+      () => close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+      () => dialog.dispatchEvent(new Event('cancel', { cancelable: true })),
+      () => close.click(),
+    ]) {
+      trigger.focus()
+      trigger.click()
+      expect(dialog.open).toBe(true)
+      expect(document.activeElement).toBe(close)
+      dismiss()
+      expect(dialog.open).toBe(false)
+      expect(document.activeElement).toBe(trigger)
+    }
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-project-board"]')).toBe(board)
+    expect(h.router.replace).toHaveBeenCalledTimes(replaces)
+    expect(h.router.push).not.toHaveBeenCalled()
+    expect(h.apiFetch).toHaveBeenCalledTimes(calls)
+  })
+
   it('renders Chinese labels + the readonly-boundary copy when locale is zh-CN', async () => {
     h.locale = 'zh-CN'
     const root = await mountShell()
@@ -852,7 +916,7 @@ describe('StockPreparationWorkspace shell', () => {
     // 旧「异常队列」 was retired (owner 2026-10-27); its English label must not come back either.
     expect(rail.textContent).not.toContain('Exception Queue')
     const boundary = root.querySelector('[data-testid="stock-prep-boundary"]') as HTMLElement
-    expect(boundary.textContent).toMatch(/readonly/i)
+    expect(boundary.textContent).toContain('PLM and ERP/K3 access is read-only')
   })
 
   // O1' §附 moved the landing tab: this page is now the confirmation-queue workbench, so the queue —
@@ -1351,6 +1415,9 @@ describe('StockPreparationWorkspace shell', () => {
     await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
 
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-home"]')!.click()
+    const quickOpen = await waitForSelector(root, '[data-testid="stock-prep-home-quick-open"]') as HTMLButtonElement
+    quickOpen.click()
+    await nextTick()
     const input = await waitForSelector(root, '[data-testid="stock-prep-project-board-input"]') as HTMLInputElement
     input.value = 'SYN-BETA'
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1397,6 +1464,10 @@ describe('StockPreparationWorkspace shell', () => {
     mockStockPrepReads()
     h.route.query = { projectNo: 'SYN-ALPHA', projectId: 'proj-alpha' }
     const root = await mountShell()
+    const switcher = await waitForSelector(root, '[data-testid="stock-prep-project-board-switch"]') as HTMLButtonElement
+    switcher.click()
+    await flushUi()
+    expect(switcher.getAttribute('aria-expanded')).toBe('true')
     const open = await waitForSelector(root, '[data-testid="stock-prep-project-board-open"]:enabled') as HTMLButtonElement
     open.click()
     await nextTick()

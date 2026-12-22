@@ -1,15 +1,84 @@
 <template>
   <div class="sp-board" data-testid="stock-prep-project-board" data-control="stock-prep-operator-project-board">
-    <p class="sp-board__lede" data-testid="stock-prep-project-board-lede">
-      {{ bi(
-        '一个项目,一页做完:先把 BOM 从 PLM 拉过来,再到多维表里填采购和仓库的进度,填完通知下一步,需要给别人时导出成 Excel。',
-        'One project, one page: pull the BOM in from PLM, fill in purchasing and warehouse progress in the multitable, tell the next person when you are done, and export to Excel when someone needs a copy.',
-      ) }}
-    </p>
-
     <p v-if="showHome && projectDeleteSucceeded" class="sp-board__delete-success" role="status" data-testid="stock-prep-project-delete-success">
       {{ bi('项目及全部备料数据已删除。', 'The project and all its stock-preparation data were deleted.') }}
     </p>
+
+    <div v-if="!showHome" class="sp-board__back">
+      <button
+        type="button"
+        class="sp-board__back-button"
+        data-testid="stock-prep-project-board-back-home"
+        @click="goHome"
+      >
+        {{ bi('‹ 返回项目列表', '‹ Back to projects') }}
+      </button>
+      <button
+        ref="switchProjectEl"
+        type="button"
+        class="sp-board__quiet"
+        data-testid="stock-prep-project-board-switch"
+        aria-controls="stock-prep-quick-open"
+        :aria-expanded="quickOpen"
+        @click="quickOpen ? closeQuickOpen() : focusProjectNoInput()"
+      >{{ bi('切换项目', 'Switch project') }}</button>
+    </div>
+
+    <div v-show="quickOpen" id="stock-prep-quick-open" class="sp-board__search" @keydown.esc="closeQuickOpen">
+      <label class="sp-board__field">
+        <span>{{ bi('项目号', 'Project number') }}</span>
+        <input
+          ref="projectNoInputEl"
+          v-model="projectNoInput"
+          type="text"
+          list="stock-prep-board-directory-options"
+          data-testid="stock-prep-project-board-input"
+          :placeholder="bi('输入或选择项目号', 'Enter or select a project number')"
+          @keydown.enter="onProjectNumberEnter"
+        >
+        <!-- D1=A: the union, not the directory alone. The home page's quick-open hint (#6088) says the
+             list holds 「这台电脑最近开过的项目、平台登记的项目,以及备料表里已经有数据的项目」 — so it
+             has to. A directory row is labelled by its own name; a row only this computer's memory
+             knows is labelled with the home page's words for that half of the list, verbatim. The
+             memory is written only when this page opens a project, so "opened" is literally true. -->
+        <datalist id="stock-prep-board-directory-options" data-testid="stock-prep-project-board-datalist">
+          <option
+            v-for="project in directoryProjects"
+            :key="project.projectId ?? project.projectNo ?? ''"
+            :value="project.projectNo ?? ''"
+          >{{ project.projectName ?? '' }}</option>
+          <option
+            v-for="entry in memoryOnlyProjectNos"
+            :key="`memory:${entry}`"
+            :value="entry"
+          >{{ bi('这台电脑最近开过的项目', 'A project this computer recently opened') }}</option>
+        </datalist>
+      </label>
+      <button
+        type="button"
+        class="sp-board__open"
+        data-testid="stock-prep-project-board-open"
+        :disabled="busy || refreshing || projectNoInput.trim().length === 0"
+        @click="openProject"
+      >
+        {{ busy ? bi('正在打开…', 'Opening…') : bi('打开这个项目', 'Open this project') }}
+      </button>
+      <button type="button" class="sp-board__quiet" @click="closeQuickOpen">{{ bi('取消', 'Cancel') }}</button>
+    </div>
+
+    <h2 v-if="!showHome" ref="projectTitleEl" tabindex="-1" class="sp-board__title" :data-testid="board ? 'stock-prep-project-board-title' : undefined">
+      <span class="sp-board__identity">
+        <span>{{ board?.projectName || openedProjectNo }}</span>
+        <span v-if="board?.projectName" class="sp-board__no">{{ board.projectNo }}</span>
+      </span>
+      <!-- P0-6: the workspace title's own posture badge — same word as the home card / the sync
+           panel's own status line, one shared `stockPrepPosture` call. -->
+      <span
+        v-if="board" class="sp-board__posture"
+        :class="`sp-board__posture--${posture.tone}`"
+        data-testid="stock-prep-project-board-posture"
+      >{{ bi(posture.zh, posture.en) }}</span>
+    </h2>
 
     <!-- P0-2 (§2.3 寄生): `?projectNo=` empty renders the task-oriented home page, right here inside
          the SAME `project-board` tab — zero tab-structure change, zero landing-page change. Once a
@@ -36,27 +105,6 @@
       @overview-refreshed="loadProjectTargetList"
       @overview-ensured="loadProjectTargetList"
     />
-
-    <!-- 线框 C ①: the way BACK. Without it `?projectNo=` is a one-way door — once an operator opens
-         any project the home page is unreachable for the rest of the browser session, which would
-         rebuild on the new landing page exactly the dead end this redesign exists to remove. -->
-    <div v-if="!showHome" class="sp-board__back">
-      <button
-        type="button"
-        class="sp-board__back-button"
-        data-testid="stock-prep-project-board-back-home"
-        @click="goHome"
-      >
-        {{ bi('‹ 返回今天要处理', '‹ Back to what needs you today') }}
-      </button>
-      <StockPreparationProjectDelete
-        :key="openedProjectNo"
-        :project-no="openedProjectNo"
-        :scope="scope"
-        :disabled="busy || refreshing"
-        @receipt-closed="returnFromDeleteReceipt"
-      />
-    </div>
 
     <!-- The clamped enum code stays on screen — it is what a person quotes when they ask for help —
          subordinate to a sentence that says what actually happened.
@@ -103,7 +151,13 @@
       data-testid="stock-prep-project-board-next-step"
       :data-next-step="nextStep.key"
     >
-      <p class="sp-board__next-step-text">{{ bi(nextStep.zh, nextStep.en) }}</p>
+      <div>
+        <strong class="sp-board__next-step-label">{{ bi('下一步', 'Next step') }}</strong>
+        <p class="sp-board__next-step-text">{{ bi(nextStep.zh, nextStep.en) }}</p>
+        <p v-if="primaryOpensFillTarget" class="sp-board__fill-hint">
+          {{ bi('填写前请核对表里的项目号。', 'Check the project number in the table before filling it in.') }}
+        </p>
+      </div>
       <button
         v-if="nextStep.action"
         type="button"
@@ -116,51 +170,81 @@
       </button>
     </section>
 
-    <!-- ── 1. 搜项目 ────────────────────────────────────────────────────────────────────────────
-         The SAME native datalist #5445 built for the confirmation queue: option VALUE is the number
-         and option LABEL is the name, so the browser's own type-ahead filters on either. An operator
-         who only remembers 「示例乙型」 finds 200000006 without being told it, and the trained
-         operator who types the number keeps the path they already use. -->
-    <div class="sp-board__search" :class="{ 'sp-board__search--home': showHome }">
-      <label class="sp-board__field">
-        <span>{{ bi('项目号(可按号码或名称搜)', 'Project no. (search by number or name)') }}</span>
-        <input
-          ref="projectNoInputEl"
-          v-model="projectNoInput"
-          type="text"
-          list="stock-prep-board-directory-options"
-          data-testid="stock-prep-project-board-input"
-          :placeholder="bi('项目号或名称', 'Project number or name')"
-          @keyup.enter="openProject"
+    <section v-if="board" class="sp-board__actions" data-testid="stock-prep-project-board-actions">
+      <!-- 从PLM拉取 lives ABOVE, outside `v-if="board"` — see the section that renders it. It is
+           ONE instance either way: mounting a second copy here would give the operator two panels
+           that disagree about which run is in flight. -->
+      <div class="sp-board__buttons">
+        <!-- 通知下一步 — the #5442 contract. ABSENT, not disabled, when the deployment has no
+             handoff chain: a disabled button still tells the operator the capability exists here. -->
+        <button
+          v-if="handoff"
+          type="button"
+          class="sp-board__button"
+          data-testid="stock-prep-project-board-notify-next"
+          :disabled="busy || !notifyPressable"
+          :title="notifyTitle"
+          @click="notifyNext"
         >
-        <!-- D1=A: the union, not the directory alone. The home page's quick-open hint (#6088) says the
-             list holds 「这台电脑最近开过的项目、平台登记的项目,以及备料表里已经有数据的项目」 — so it
-             has to. A directory row is labelled by its own name; a row only this computer's memory
-             knows is labelled with the home page's words for that half of the list, verbatim. The
-             memory is written only when this page opens a project, so "opened" is literally true. -->
-        <datalist id="stock-prep-board-directory-options" data-testid="stock-prep-project-board-datalist">
-          <option
-            v-for="project in directoryProjects"
-            :key="project.projectId ?? project.projectNo ?? ''"
-            :value="project.projectNo ?? ''"
-          >{{ project.projectName ?? '' }}</option>
-          <option
-            v-for="entry in memoryOnlyProjectNos"
-            :key="`memory:${entry}`"
-            :value="entry"
-          >{{ bi('这台电脑最近开过的项目', 'A project this computer recently opened') }}</option>
-        </datalist>
-      </label>
-      <button
-        type="button"
-        class="sp-board__open"
-        data-testid="stock-prep-project-board-open"
-        :disabled="busy || refreshing || projectNoInput.trim().length === 0"
-        @click="openProject"
-      >
-        {{ busy ? bi('正在打开…', 'Opening…') : bi('打开这个项目', 'Open this project') }}
-      </button>
-    </div>
+          {{ notifyLabel }}
+        </button>
+
+        <!-- 导出Excel — the #5437 client, reused. Same route, same gate, same download trigger. -->
+        <button
+          type="button"
+          class="sp-board__button"
+          data-testid="stock-prep-project-board-export"
+          :disabled="busy || !board.projectNo"
+          @click="exportMaterials"
+        >
+          {{ bi('导出物料清单(Excel)', 'Export materials (Excel)') }}
+        </button>
+
+        <!-- 宜搭 — the two preparation entries render only for the literal platform admin the server's
+             live gate admits (`canOpenStockPrepYidaEntries`). Opening either screen approves and sends
+             nothing; the 单行 CREATE entry inside the preview appears only once the server reported its
+             send switch ON. The disabled placeholder describes access, never the site's connection status. -->
+        <template v-if="yidaEntriesVisible">
+          <button
+            type="button"
+            class="sp-board__button sp-board__button--quiet"
+            data-testid="stock-prep-project-board-yida"
+            :title="bi('仅打开本地预演和准备界面；本入口不发送', 'Open local preview and preparation only; this entry does not send')"
+            @click="openYidaPreparation"
+          >
+            {{ bi('打开宜搭准备（不发送）', 'Open Yida preparation (no sending)') }}
+          </button>
+          <button
+            type="button"
+            class="sp-board__button sp-board__button--quiet"
+            data-testid="stock-prep-project-board-yida-preview-toggle"
+            @click="toggleYidaPreview"
+          >宜搭表单配置（不发送）</button>
+        </template>
+        <button
+          v-else
+          type="button"
+          class="sp-board__button sp-board__button--placeholder"
+          data-testid="stock-prep-project-board-yida"
+          disabled
+          :title="bi('请联系平台管理员核对宜搭推送权限', 'Ask a platform administrator to check Yida access')"
+        >
+          {{ bi('宜搭推送（需管理员权限）', 'Yida push (admin access required)') }}
+        </button>
+      </div>
+
+      <StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />
+
+      <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
+        {{ handoffNotice }}
+      </p>
+      <p v-if="exportEmptyNotice" class="sp-board__notice" data-testid="stock-prep-project-board-export-empty">
+        {{ bi(
+          '这个项目号下没有有效的物料行,已下载一份仅含表头的空白模板。',
+          'This project number has no active material rows — an empty, headers-only template was downloaded.',
+        ) }}
+      </p>
+    </section>
 
     <!-- ── 2'. 从PLM拉取, OUTSIDE the board ────────────────────────────────────────────────────────
          THE BUG THIS FIXES. The pull panel used to live inside `v-if="board"`, and the board 404s
@@ -483,7 +567,7 @@
       </div>
     </section>
 
-    <section v-if="openedProjectNo" class="sp-board__pull" data-testid="stock-prep-project-board-pull">
+    <section v-if="openedProjectNo" v-show="!quietReadOnlyBoard" class="sp-board__pull" data-testid="stock-prep-project-board-pull">
       <!-- H14: this page's step 1 is 从PLM拉取数据, and its empty state already sends people to a
            button by that name. `run-variant` makes the button actually carry it. See the panel. -->
       <StockPreparationProjectSyncPanel
@@ -527,17 +611,6 @@
            Everything an operator needs to know before deciding what to press, in one line each. No
            row values: a name, a number, counts, a step key and two timestamps. -->
       <section class="sp-board__status" data-testid="stock-prep-project-board-status">
-        <h3 class="sp-board__title" data-testid="stock-prep-project-board-title">
-          <span class="sp-board__no">{{ board.projectNo }}</span>
-          <span v-if="board.projectName" class="sp-board__name">{{ board.projectName }}</span>
-          <!-- P0-6: the workspace title's own posture badge — same word as the home card / the sync
-               panel's own status line, one shared `stockPrepPosture` call. -->
-          <span
-            class="sp-board__posture"
-            :class="`sp-board__posture--${posture.tone}`"
-            data-testid="stock-prep-project-board-posture"
-          >{{ bi(posture.zh, posture.en) }}</span>
-        </h3>
         <!-- 备料分批拉取第一期 step 4 PR-7 (design §13): THE REFRESH BANNER, for everyone who can open this board —
              counts and words only, never a hold payload. ABSENT (no element at all) for a project the batch refresh
              does not govern, for a complete-and-checked one, and for an older backend that sends no stanza, so every
@@ -736,93 +809,11 @@
         </template>
       </section>
 
-      <!-- ── 3. 四个动作 ────────────────────────────────────────────────────────────────────────
-           从PLM拉取 / 通知下一步 / 导出Excel / 推送宜搭. Every control that renders is one the
-           server answers for this caller (R-11); the ones that do not render say why in words.
-           The 宜搭 entries follow the browser's platform-admin view; the server still checks the
-           anchored owner, namespace admission and tenant membership on every action. -->
-      <section class="sp-board__actions" data-testid="stock-prep-project-board-actions">
-        <!-- 从PLM拉取 lives ABOVE, outside `v-if="board"` — see the section that renders it. It is
-             ONE instance either way: mounting a second copy here would give the operator two panels
-             that disagree about which run is in flight. -->
-        <div class="sp-board__buttons">
-          <!-- 通知下一步 — the #5442 contract. ABSENT, not disabled, when the deployment has no
-               handoff chain: a disabled button still tells the operator the capability exists here. -->
-          <button
-            v-if="handoff"
-            type="button"
-            class="sp-board__button"
-            data-testid="stock-prep-project-board-notify-next"
-            :disabled="busy || !notifyPressable"
-            :title="notifyTitle"
-            @click="notifyNext"
-          >
-            {{ notifyLabel }}
-          </button>
-
-          <!-- 导出Excel — the #5437 client, reused. Same route, same gate, same download trigger. -->
-          <button
-            type="button"
-            class="sp-board__button"
-            data-testid="stock-prep-project-board-export"
-            :disabled="busy || !board.projectNo"
-            @click="exportMaterials"
-          >
-            {{ bi('导出物料清单(Excel)', 'Export materials (Excel)') }}
-          </button>
-
-          <!-- 宜搭 — the two preparation entries render only for the literal platform admin the server's
-               live gate admits (`canOpenStockPrepYidaEntries`). Opening either screen approves and sends
-               nothing; the 单行 CREATE entry inside the preview appears only once the server reported its
-               send switch ON. Everyone else keeps main's PLACEHOLDER below, unchanged: it says「还没接入」
-               in a factory's words, and it is not a permission gate, so it is not an R-11 decoy. -->
-          <template v-if="yidaEntriesVisible">
-            <button
-              type="button"
-              class="sp-board__button"
-              data-testid="stock-prep-project-board-yida"
-              :title="bi('仅打开本地预演和准备界面；本入口不发送', 'Open local preview and preparation only; this entry does not send')"
-              @click="openYidaPreparation"
-            >
-              {{ bi('打开宜搭准备（不发送）', 'Open Yida preparation (no sending)') }}
-            </button>
-            <button
-              type="button"
-              class="sp-board__button"
-              data-testid="stock-prep-project-board-yida-preview-toggle"
-              @click="toggleYidaPreview"
-            >宜搭表单配置（不发送）</button>
-          </template>
-          <button
-            v-else
-            type="button"
-            class="sp-board__button sp-board__button--placeholder"
-            data-testid="stock-prep-project-board-yida"
-            disabled
-            :title="bi('宜搭推送暂未接入', 'Pushing to Yida is not connected yet')"
-          >
-            {{ bi('推送宜搭(暂未接入)', 'Push to Yida (not connected yet)') }}
-          </button>
-        </div>
-
-        <StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />
-
-        <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
-          {{ handoffNotice }}
-        </p>
-        <p v-if="exportEmptyNotice" class="sp-board__notice" data-testid="stock-prep-project-board-export-empty">
-          {{ bi(
-            '这个项目号下没有有效的物料行,已下载一份仅含表头的空白模板。',
-            'This project number has no active material rows — an empty, headers-only template was downloaded.',
-          ) }}
-        </p>
-      </section>
-
       <!-- ── 4. 填写区 ──────────────────────────────────────────────────────────────────────────
            Filling happens in the multitable grid, not here — this page has no editable cell by
            design. What it offers is the shortest path to the right sheet. -->
       <section
-        v-if="!blockLegacyFillTarget || projectTargetFillTarget"
+        v-if="(!blockLegacyFillTarget || projectTargetFillTarget) && !primaryOpensFillTarget"
         class="sp-board__fill" data-testid="stock-prep-project-board-fill"
       >
         <template v-if="board.fillTarget || (targetRecheck !== 'idle' && projectTargetFillTarget)">
@@ -865,6 +856,27 @@
         </template>
       </section>
     </template>
+    <footer v-if="!showHome" class="sp-board__secondary">
+      <details class="sp-board__guide">
+        <summary>{{ bi('备料流程说明', 'Preparation guide') }}</summary>
+        <p class="sp-board__lede" data-testid="stock-prep-project-board-lede">
+          {{ bi(
+            '从 PLM 拉取物料清单。采购和仓库在多维表更新进度，完成后通知下一步。需要交付清单时可导出 Excel。',
+            'Pull the bill of materials from PLM. Purchasing and warehouse staff update progress in the multitable and notify the next person when finished. Export to Excel when a copy is needed.',
+          ) }}
+        </p>
+        <p v-if="quietReadOnlyBoard" class="sp-board__lede">
+          {{ bi('需要再次从 PLM 拉取时，请联系拉取人员或平台管理员。', 'For another PLM pull, contact a pull operator or platform administrator.') }}
+        </p>
+      </details>
+      <StockPreparationProjectDelete
+        :key="openedProjectNo"
+        :project-no="openedProjectNo"
+        :scope="scope"
+        :disabled="busy || refreshing"
+        @receipt-closed="returnFromDeleteReceipt"
+      />
+    </footer>
   </div>
 </template>
 
@@ -1087,6 +1099,10 @@ const handoff = ref<StockPreparationHandoffCursor | null>(null)
 const handoffNotice = ref<string>('')
 const exportEmptyNotice = ref(false)
 const projectNoInputEl = ref<HTMLInputElement | null>(null)
+const switchProjectEl = ref<HTMLButtonElement | null>(null)
+const projectTitleEl = ref<HTMLElement | null>(null)
+const quickOpen = ref(false)
+let quickOpenTrigger: HTMLElement | null = null
 const directory = ref<StockPreparationOperatorDirectory | null>(null)
 const projectDeleteSucceeded = ref(false)
 let directoryGeneration = 0
@@ -1779,6 +1795,16 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
   return step
 })
 
+// An operator can still see reports, warnings and first-pull guidance. Only suppress
+// the empty intake controls when the board positively confirms a ready table.
+const quietReadOnlyBoard = computed(() => !canRunPull.value && board.value?.pullTargetReady
+  && posture.value.key === 'ready' && !refreshBanner.value && !errorCode.value
+  && !busy.value && !refreshing.value && !syncBusy.value && !syncReport.value
+  && (!projectTarget.value || projectTarget.value.status === 'active') && targetRecheck.value === 'idle'
+  && (nextStep.value?.key === 'fill' || nextStep.value?.key === 'notify' || nextStep.value?.key === 'clear'))
+const primaryOpensFillTarget = computed(() => quietReadOnlyBoard.value && nextStep.value?.action === 'open-fill'
+  && !!board.value?.fillTarget && !!composedFillTarget.value)
+
 /**
  * §4.2 rule 4's real condition: everything this browser knows says the operator has just finished
  * confirming and has not yet re-synced. Either half is enough — the live one for "confirmed without
@@ -1931,6 +1957,8 @@ async function loadDirectory(): Promise<void> {
  */
 watch(showHome, (isHome) => {
   if (!isHome) return
+  quickOpen.value = false
+  quickOpenTrigger = null
   resetProjectDirectory()
   void loadDirectory()
 })
@@ -2027,7 +2055,22 @@ async function openProjectByNo(no: string): Promise<void> {
 }
 
 async function openProject(): Promise<void> {
-  await openProjectByNo(projectNoInput.value)
+  const target = projectNoInput.value.trim()
+  if (!target || busy.value || refreshing.value) return
+  const hadFocus = projectNoInputEl.value?.closest('.sp-board__search')?.contains(document.activeElement)
+  await openProjectByNo(target)
+  if (disposed || openedProjectNo.value !== target || !quickOpen.value) return
+  quickOpen.value = false
+  quickOpenTrigger = null
+  if (hadFocus && projectNoInputEl.value?.closest('.sp-board__search')?.contains(document.activeElement)) {
+    (projectTitleEl.value ?? switchProjectEl.value)?.focus()
+  }
+}
+
+function onProjectNumberEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  void openProject()
 }
 
 /** 线框 C ①: back to 今天要处理. The shell owns the URL, so this asks it to drop `?projectNo=`;
@@ -2046,6 +2089,8 @@ function resetProjectDirectory(): void {
 }
 
 function resetHomeContext(): void {
+  quickOpen.value = false
+  quickOpenTrigger = null
   resetProjectDirectory()
   loadGeneration++
   projectTargetGeneration++
@@ -2087,13 +2132,24 @@ const stopProjectDelete = onStockPrepProjectDeleteCommitted(({ projectNo, scope 
 onBeforeUnmount(stopProjectDelete)
 
 async function focusProjectNoInput(): Promise<void> {
+  if (!quickOpen.value) quickOpenTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  quickOpen.value = true
   await nextTick()
   projectNoInputEl.value?.focus()
+}
+
+function closeQuickOpen(): void {
+  quickOpen.value = false
+  if (quickOpenTrigger?.isConnected) quickOpenTrigger.focus()
+  else switchProjectEl.value?.focus()
+  quickOpenTrigger = null
 }
 
 /** P0-2: a home card / the home page's own fallback input opened a project. */
 async function onHomeOpenProject(projectNo: string): Promise<void> {
   if (checkBoardSession()) return
+  quickOpen.value = false
+  quickOpenTrigger = null
   await openProjectByNo(projectNo)
 }
 
@@ -2862,6 +2918,13 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-4);
+  min-width: 0;
+  color: var(--ms-text-1);
+}
+
+.sp-board :is(button, summary, input):focus-visible {
+  outline: 2px solid var(--sp-accent, var(--ms-color-primary));
+  outline-offset: 2px;
 }
 
 .sp-board__lede {
@@ -2875,7 +2938,11 @@ onMounted(async () => {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: var(--ms-space-3);
+  gap: var(--ms-space-2);
+  padding: var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-card);
 }
 
 .sp-board__field {
@@ -2887,8 +2954,12 @@ onMounted(async () => {
 }
 
 .sp-board__field input {
-  min-width: 240px;
-  padding: 6px 8px;
+  box-sizing: border-box;
+  width: min(100%, 260px);
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--ms-text-1);
+  background: var(--ms-bg-card);
   border: 1px solid var(--ms-border-light);
   border-radius: 6px;
   font: inherit;
@@ -2942,6 +3013,7 @@ onMounted(async () => {
 }
 
 .sp-board__status {
+  background: var(--ms-bg-card);
   padding: var(--ms-space-3);
   border: 1px solid var(--ms-border-light);
   border-radius: 8px;
@@ -2949,16 +3021,26 @@ onMounted(async () => {
 
 .sp-board__title {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--ms-space-2);
-  margin: 0 0 var(--ms-space-3);
-  font-size: 15px;
+  gap: var(--ms-space-3);
+  margin: 0;
+  font-size: clamp(20px, 2.5vw, 26px);
+  line-height: 1.3;
 }
 
-.sp-board__name {
+.sp-board__identity {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sp-board__no {
   color: var(--ms-text-2);
+  font-size: 13px;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .sp-board__posture {
@@ -2971,7 +3053,7 @@ onMounted(async () => {
 
 .sp-board__posture--warning { background: color-mix(in srgb, var(--ms-color-warning) 16%, transparent); color: var(--ms-color-warning); }
 .sp-board__posture--danger { background: color-mix(in srgb, var(--ms-color-danger) 16%, transparent); color: var(--ms-color-danger); }
-.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 16%, transparent); color: var(--ms-color-primary); }
+.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 16%, transparent); color: var(--sp-accent, var(--ms-color-primary)); }
 .sp-board__posture--success { background: color-mix(in srgb, var(--ms-color-success) 16%, transparent); color: var(--ms-color-success); }
 .sp-board__posture--info { background: color-mix(in srgb, var(--ms-color-info) 20%, transparent); color: var(--ms-color-info); }
 .sp-board__posture--neutral { background: var(--ms-bg-page); color: var(--ms-text-3); }
@@ -2996,20 +3078,49 @@ onMounted(async () => {
   padding: 4px 0;
   border: none;
   background: none;
-  color: var(--ms-color-primary, #1677ff);
+  color: var(--sp-accent, var(--ms-color-primary));
   font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 
-/* In home mode the search box IS the 「拉一个新项目」 card's input, so it joins the dashed block the
-   home page renders directly above it rather than floating loose under the cards. */
-.sp-board__search--home {
-  margin-top: calc(var(--ms-space-4) * -1);
-  padding: 0 var(--ms-space-3) var(--ms-space-3);
-  border: 1px dashed var(--ms-border-light);
-  border-top: none;
-  border-radius: 0 0 8px 8px;
+.sp-board__quiet,
+.sp-board__button--quiet {
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ms-radius-sm);
+  background: transparent;
+  color: var(--ms-text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sp-board__secondary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ms-space-3);
+  border-top: 1px solid var(--ms-border-light);
+  padding-top: var(--ms-space-3);
+}
+
+.sp-board__guide {
+  min-width: 0;
+  max-width: 65ch;
+  color: var(--ms-text-2);
+  font-size: 13px;
+}
+
+.sp-board__guide summary { cursor: pointer; }
+.sp-board__guide[open] summary { margin-bottom: var(--ms-space-2); }
+
+.sp-board__button:hover:not(:disabled),
+.sp-board__open:hover:not(:disabled),
+.sp-board__quiet:hover {
+  border-color: var(--sp-accent, var(--ms-color-primary));
+  color: var(--sp-accent, var(--ms-color-primary));
 }
 
 .sp-board__next-step {
@@ -3019,9 +3130,10 @@ onMounted(async () => {
   justify-content: space-between;
   gap: var(--ms-space-3);
   padding: var(--ms-space-3);
-  border: 1px solid var(--ms-color-primary);
+  border: 1px solid var(--ms-border-light);
+  border-inline-start: 3px solid var(--ms-color-primary);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--ms-color-primary) 6%, var(--ms-bg-card));
+  background: var(--sp-selected, var(--ms-bg-page));
 }
 
 .sp-board__next-step-text {
@@ -3029,6 +3141,11 @@ onMounted(async () => {
   color: var(--ms-text-1);
   font-size: 13px;
   line-height: 1.7;
+}
+
+.sp-board__next-step-label {
+  color: var(--sp-accent, var(--ms-color-primary));
+  font-size: 13px;
 }
 
 .sp-board__next-step-button {
@@ -3045,7 +3162,7 @@ onMounted(async () => {
 
 .sp-board__facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: var(--ms-space-3);
   margin: 0;
 }
@@ -3083,7 +3200,7 @@ onMounted(async () => {
   border: none;
   background: none;
   padding: 0;
-  color: var(--ms-color-primary, #1677ff);
+  color: var(--sp-accent, var(--ms-color-primary));
   font: inherit;
   cursor: pointer;
   text-decoration: underline;
@@ -3297,5 +3414,11 @@ onMounted(async () => {
 .sp-board__target-rows {
   margin-left: var(--ms-space-2);
   color: var(--ms-text-2);
+}
+@media (max-width: 600px) {
+  .sp-board__field { flex-basis: 100%; }
+  .sp-board__field input { width: 100%; }
+  .sp-board__next-step-button { max-width: 100%; }
+  .sp-board__posture { margin-left: 0; }
 }
 </style>
