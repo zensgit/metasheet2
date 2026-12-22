@@ -1602,7 +1602,8 @@ const activeFilterCount = computed(() => [
 // B3-03: `createdRange` holds plain `YYYY-MM-DD` day boundaries from the picker (or a deep link);
 // widen to inclusive day-start/day-end instants for the server, the same convention
 // ApprovalMetricsView's own since/until range uses. The day is the viewer's own (browser-zone) day,
-// the zone every time in this list is shown in, not the UTC day (localDayRange.ts).
+// not the UTC day (localDayRange.ts). Attendance rows show their created time in the company zone,
+// so for a viewer in another zone such a row's printed day can differ from the day picked here.
 const createdFromQuery = computed(() => (createdRange.value?.[0] ? localDayStartIso(createdRange.value[0]) : undefined))
 const createdToQuery = computed(() => (createdRange.value?.[1] ? localDayEndIso(createdRange.value[1]) : undefined))
 

@@ -35,6 +35,8 @@ vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOri
 
 // The session's platform-admin flag, controllable per test. The entry must NOT follow it.
 const canOpenAttendanceAdmin = ref(true)
+// The mobile card layout needs this flag plus a narrow viewport.
+const approvalMobileFlag = ref(false)
 vi.mock('../src/stores/featureFlags', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/stores/featureFlags')>()
   return {
@@ -44,7 +46,8 @@ vi.mock('../src/stores/featureFlags', async (importOriginal) => {
       return {
         ...flags,
         hasFeature: (key: Parameters<typeof flags.hasFeature>[0]) =>
-          key === 'attendanceAdmin' ? canOpenAttendanceAdmin.value : flags.hasFeature(key),
+          key === 'attendanceAdmin' ? canOpenAttendanceAdmin.value
+            : key === 'approvalMobile' ? approvalMobileFlag.value : flags.hasFeature(key),
       }
     },
   }
@@ -539,6 +542,7 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
     apiFetchSpy.mockReset()
     probeAnswers(403)
     canOpenAttendanceAdmin.value = true
+    approvalMobileFlag.value = false
     sessionIsPlatformAdmin = false
     mockRoute.name = 'approval-list'
     mockRoute.query = {}
@@ -985,6 +989,44 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
       expect(cell('apv_att')).toBe('…')
       release(rulesMe())
       await vi.waitFor(() => expect(cell('apv_att')).toBe('2026/12/5 10:00:00 (+08:00 · 北京)'))
+    })
+
+    // The center mounts one table and one card list per tab, each with its own formatter binding.
+    describe.each([
+      ['pending', mockPendingApprovals],
+      ['mine', mockMyApprovals],
+      ['cc', mockCcApprovals],
+      ['completed', mockCompletedApprovals],
+      ['processed', mockProcessedApprovals],
+    ] as const)('%s tab', (tab, list) => {
+      const originalMatchMedia = window.matchMedia
+      afterEach(() => { window.matchMedia = originalMatchMedia })
+      const pane = () => container!.querySelector<HTMLElement>(`[data-tab-pane="${tab}"]`)!
+
+      beforeEach(() => {
+        localStorage.setItem('user_permissions', JSON.stringify(['approvals:act', 'attendance:read']))
+        serve(() => rulesMe())
+        list.value = [attendance(), native]
+      })
+
+      it('desktop table: the attendance row is in the company zone, the native row is unchanged', async () => {
+        await mountView()
+        const created = (id: string) => pane().querySelector(`[data-el-row="${id}"] [data-el-cell="发起时间"]`)?.textContent?.trim()
+        await vi.waitFor(() => expect(created('apv_att')).toBe('2026/12/5 10:00:00 (+08:00 · 北京)'))
+        expect(created('apv_native')).toBe(formatApprovalInstant(CREATED, 'zh-CN'))
+      })
+
+      it('mobile cards: the attendance tooltip is in the company zone, the native one is unchanged', async () => {
+        approvalMobileFlag.value = true
+        window.matchMedia = ((query: string) => ({
+          matches: query.includes('max-width'), media: query, addEventListener: () => {}, removeEventListener: () => {},
+        })) as unknown as typeof window.matchMedia
+        await mountView()
+        const tooltip = (id: string) => pane()
+          .querySelector(`[data-testid="approval-mobile-card"][data-approval-id="${id}"] .approval-mobile-list__date`)?.getAttribute('title')
+        await vi.waitFor(() => expect(tooltip('apv_att')).toBe('2026/12/5 10:00:00 (+08:00 · 北京)'))
+        expect(tooltip('apv_native')).toBe(formatApprovalInstant(CREATED, 'zh-CN'))
+      })
     })
 
     it('the mobile card tooltip uses the attendance formatter for attendance rows only', async () => {
