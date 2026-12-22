@@ -896,6 +896,7 @@
               <span>{{ tr('Recent requests', '最近申请') }}</span>
               <button class="attendance__btn" :disabled="loading" @click="reloadRequestsWithStatus">{{ tr('Reload', '重载') }}</button>
             </div>
+            <small v-if="requests.length > 0 && overviewCompanyZoneHint" class="attendance__field-hint" data-attendance-requests-zone-hint>{{ overviewCompanyZoneHint }}</small>
             <div v-if="requests.length === 0" class="attendance__empty">{{ tr('No requests.', '暂无申请。') }}</div>
             <ul v-else class="attendance__request-list">
               <li
@@ -10954,6 +10955,7 @@ import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './att
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
 import {
   companyZoneFromCurrentContext,
+  companyZoneCountHint,
   companyZonePageHint,
   companyZoneStatusHint,
   deviceLocalLine,
@@ -13001,7 +13003,7 @@ const overviewTimezoneLabel = computed(() => {
 const overviewRefreshTimezoneContextHint = computed(() =>
   `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const calendarTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
+const calendarTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
   ?? `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const requestTimezoneFieldLabel = computed(() => {
@@ -13011,10 +13013,10 @@ const requestTimezoneFieldLabel = computed(() => {
 const requestTimezoneContextHint = computed(() =>
   `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezoneFieldLabel.value || tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
-const summaryTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
+const summaryTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
   ?? `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
 )
-const anomaliesTimezoneContextHint = computed(() => overviewCompanyZoneHint.value
+const anomaliesTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
   ?? `${tr('Anomalies timezone context', '异常时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 // Status banners append a clause (「时间按公司时区 +08:00 · 北京」), never the list hint
@@ -26881,10 +26883,14 @@ const currentTimeContext = computed(() => parseAttendanceCurrentTimeContext(self
 // zone is unavailable, so is the company zone.
 const overviewCompanyTimezone = computed(() => showOverview.value && resolvedAttendanceTimezone.value
   ? companyZoneFromCurrentContext(currentTimeContext.value) : null)
+// Above the recent-requests list, whose times are all in this zone. The summary, calendar and
+// anomaly cards list no clock time, so they say which zone their days are counted in instead.
 const overviewCompanyZoneHint = computed(() => {
   const zone = overviewCompanyTimezone.value
   return zone ? companyZonePageHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
 })
+const overviewCompanyZoneCountHint = computed(() =>
+  companyZoneCountHint(overviewCompanyTimezone.value, heroClockNow.value ?? new Date(), isZh.value))
 // The viewer's device time as a secondary line under the hero clock, only when its offset differs.
 const heroLocalTime = computed(() =>
   deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value) ?? '')

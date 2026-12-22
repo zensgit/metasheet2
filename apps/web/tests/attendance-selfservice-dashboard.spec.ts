@@ -907,6 +907,16 @@ describe('Attendance self-service dashboard', () => {
   })
 
 
+  /** The zone sentence of the overview card with this heading. */
+  function cardZoneHint(title: string): string | undefined {
+    const card = Array.from(container!.querySelectorAll('.attendance__card')).find(node => node.querySelector('h3')?.textContent?.trim() === title)
+    return card?.querySelector('small.attendance__field-hint')?.textContent?.trim()
+  }
+  /** The zone sentence above the recent-requests list, the one overview list with clock times. */
+  function requestsZoneHint(): string | undefined {
+    return container!.querySelector('.attendance__requests [data-attendance-requests-zone-hint]')?.textContent?.trim()
+  }
+
   it('renders self-service cards with status, request summaries, quick actions, and status guide', async () => {
     app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
@@ -928,7 +938,12 @@ describe('Attendance self-service dashboard', () => {
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Shanghai Store A')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Morning rotation')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('09:00-18:00 · +08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Times below are in the company timezone: +08:00 · Asia/Shanghai')
+    // One sentence per card: the cards that count days say so, only the list of times says "below".
+    for (const title of ['Summary', 'Calendar', 'Anomalies']) {
+      expect(cardZoneHint(title), title).toBe('Counted in the company timezone: +08:00 · Asia/Shanghai')
+    }
+    expect(requestsZoneHint()).toBe('Times below are in the company timezone: +08:00 · Asia/Shanghai')
+    expect(container?.textContent?.match(/Times below are in the company timezone/g)).toHaveLength(1)
     expect(container?.textContent).not.toContain('Summary timezone context')
     expect(container?.textContent).not.toContain('Calendar timezone context')
     expect(container?.textContent).toContain('Request timezone context: +08:00 · Asia/Shanghai')
@@ -2378,7 +2393,59 @@ describe('Attendance self-service dashboard', () => {
       await flushUi()
 
       expect(zoneLine('request-tokyo')).toBe('申请时区 2026/4/15 10:00:00 – 2026/4/15 19:00:00（+09:00 · 东京）')
-      expect(container!.textContent).toContain('以下时间为公司时区 +08:00 · 北京')
+      for (const title of ['汇总', '日历', '异常']) expect(cardZoneHint(title), title).toBe('按公司时区 +08:00 · 北京 统计')
+      expect(requestsZoneHint()).toBe('以下时间为公司时区 +08:00 · 北京')
+    })
+
+    it('an empty recent-requests list carries no sentence about times below', async () => {
+      withRequests([])
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi()
+      expect(cardZoneHint('Summary')).toBe('Counted in the company timezone: +08:00 · Asia/Shanghai')
+      expect(requestsZoneHint()).toBeUndefined()
+      expect(container!.textContent).not.toContain('Times below are in the company timezone')
+    })
+
+    // The sentence stands above every time in the list, so the cancel-round stamps (no label of
+    // their own) must be in the same zone. The process and device zones are other ones.
+    it('a New York company: request times, cancel-round stamps and the sentence agree on both sides of the change', async () => {
+      useLocale().setLocale('zh-CN')
+      deviceZone.value = 'Asia/Kolkata'
+      withRequests([
+        { ...zoned('request-winter', null), requested_in_at: '2026-01-15T14:00:00.000Z', requested_out_at: '2026-01-15T23:00:00.000Z' },
+        { ...zoned('request-summer', null), status: 'approved', user_id: 'employee-7' },
+      ])
+      const withItems = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/api/attendance/rules/me')) {
+          const clock = rulesClockFixture(url)
+          return jsonResponse(200, { ok: true, data: { ...clock,
+            attendanceTimeContext: { ...clock.attendanceTimeContext, effectiveTimezone: 'America/New_York' } } })
+        }
+        if (url.endsWith('/api/attendance/requests/request-summer/cancel-round')) {
+          return jsonResponse(200, { ok: true, data: { requestId: 'request-summer', documentInstanceId: 'apv-1', entryEnabled: false, round: {
+            roundId: 'round-1', engineInstanceId: 'cr-1', outcome: 'pending', status: 'cancellation_pending_approval',
+            startedAt: '2026-04-15T01:00:00.000Z', endedAt: null, closeReason: null, blockCode: null, closedBySystem: false,
+            canWithdraw: false, withdrawBlockedReason: 'APPROVAL_REVOKE_FORBIDDEN', cancellationOutcome: null,
+            deliveries: [{ channelType: 'dingtalk_todo', status: 'delivered', attempts: 1, createdAt: '2026-04-15T01:00:00.000Z',
+              lastAttemptAt: '2026-04-15T01:00:00.000Z', updatedAt: '2026-04-15T01:00:00.000Z' }],
+          } } })
+        }
+        return withItems(input, init)
+      })
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi(16)
+
+      const row = (id: string) => container!.querySelector(`[data-attendance-request-id="${id}"]`)!
+      const requestedIn = (id: string) => row(id).querySelector('[data-attendance-request-in]')?.textContent?.trim()
+      expect(requestsZoneHint()).toBe('以下时间为公司时区 纽约')
+      expect(cardZoneHint('汇总')).toBe('按公司时区 纽约 统计')
+      expect(requestedIn('request-winter')).toBe('入: 2026/1/15 09:00:00 (-05:00 · 纽约)')
+      expect(requestedIn('request-summer')).toBe('入: 2026/4/14 21:00:00 (-04:00 · 纽约)')
+      expect(row('request-summer').querySelector('[data-cancel-round-delivery-created]')?.textContent?.trim()).toBe('创建于 2026/4/14 21:00:00')
     })
 
     it('adds the request-zone line to the compact recent-requests card subtitle', async () => {
