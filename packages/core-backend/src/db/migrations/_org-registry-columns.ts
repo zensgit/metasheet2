@@ -7,6 +7,9 @@
  * tables only. Frozen with the migration. Every organization column of the manifest is listed, unless a migration
  * after this slice creates that very column (MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL below): naming its table in a later
  * migration is not enough (an index, a key or another column of a table that already had its organization column).
+ * Columns that reached main before this slice did, from migrations sorting after it, are listed as well: a database
+ * upgraded from main has run those already (allowUnorderedMigrations), so its backfill has to read them; a fresh one
+ * has no such table yet and the backfill skips the name.
  * tests/unit/org-registry-columns.guard.test.ts holds both directions by the manifest;
  * tests/integration/org-registry.db.test.ts holds them by the schema the backfill runs against (every migration before
  * this slice). Not a migration (the provider skips files starting with an underscore).
@@ -77,6 +80,8 @@ export const MO_A2A_ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
   'integration_stock_prep_pull_batch_sheet.tenant_id', 'integration_stock_prep_refresh_execution.tenant_id',
   'integration_stock_prep_refresh_execution_intent.tenant_id', 'integration_stock_prep_refresh_hold.tenant_id',
   'integration_stock_prep_refresh_state.tenant_id', 'integration_stock_prep_reviewed_cell.tenant_id',
+  'integration_stock_prep_selected_append_receipt.tenant_id', 'integration_stock_prep_selected_reduction_receipt.tenant_id',
+  'integration_stock_prep_selected_source.tenant_id',
   'integration_stock_prep_sheet_repair_claim.tenant_id', 'integration_stock_prep_sheet_repair_run.tenant_id',
   'integration_stock_prep_source_binding.tenant_id', 'integration_templates.tenant_id',
   'integration_write_target_config_audit.tenant_id', 'integration_write_target_configs.tenant_id',
@@ -95,7 +100,7 @@ export const MO_A2A_ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
   'plugin_after_sales_template_installs.tenant_id', 'plugin_automation_rule_registry.tenant_id',
   'plugin_configs.tenant_id', 'plugin_field_policy_registry.tenant_id', 'provider_org_transfers.org_id',
   'security_action_browser_bindings.org_id', 'security_action_challenges.org_id', 'security_events.org_id',
-  'stock_prep_row_handoffs.tenant_id', 'task_group_items.org_id', 'task_groups.org_id', 'task_list_items.org_id',
+  'stock_prep_execution_checks.tenant_id', 'stock_prep_row_handoffs.tenant_id', 'task_group_items.org_id', 'task_groups.org_id', 'task_list_items.org_id',
   'task_lists.org_id', 'task_notification_deliveries.org_id', 'task_source_links.org_id',
   'task_user_settings.org_id', 'tasks.org_id', 'user_external_identity_evidence.org_id',
   'user_external_identity_login_grants.org_id', 'user_external_identity_login_grants.revoked_org_id',

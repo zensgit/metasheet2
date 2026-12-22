@@ -804,6 +804,11 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         await c.query(`INSERT INTO integration_stock_prep_project_write_lock (scope_key, tenant_id, generation_token) VALUES
           ($1, '', 't'), ($2, $3, 't'), ($4, NULL, 't')`, [`k1-${u}`, `k2-${u}`, `L${'o'.repeat(600)}-${u}`, `k3-${u}`])
         await c.query(`INSERT INTO bpmn_process_definitions (key, name, version, bpmn_xml, tenant_id) VALUES ($1, 'n', 1, '<x/>', $2)`, [`k-${u}`, `bpmn-${u}`])
+        // A database upgraded from main: this table's migration sorts after the slice and has run already.
+        await c.query(`INSERT INTO stock_prep_execution_checks (id, tenant_id, project_no, sheet_id, registration_id, snapshot_batch_id,
+          snapshot_version, record_id, record_version, demand_id, component_spec, total_quantity, design_unit, owners_digest, revision, role,
+          actor_id, action, quantity) VALUES ($1, $2, 'p', 's', 'r', 'b', 1, 'm', 1, 'd', 'spec', 1, 'pc', $3, 1, 'warehouse', 'a', 'confirm', 1)`,
+        [randomUUID(), `check-${u}`, '0'.repeat(64)])
 
         await migration.up(kysely(c))
 
@@ -814,6 +819,7 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
           ['', 'backfill', 0, false],
           [` pad-${u}`, 'backfill', 0, false],
           [`bpmn-${u}`, 'backfill', 0, true],
+          [`check-${u}`, 'backfill', 0, true],
           [`conn-${u}`, 'backfill', 0, true],
           ['default', 'backfill', 0, true],
           ['Default', 'backfill', 1, true],
@@ -834,9 +840,9 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         expect(existing).toBeLessThanOrEqual(ORGANIZATION_ID_COLUMNS.length)
         const report = (await readOrganizationReadiness(runnerOf(c)))!
         expect(report.registry.blockers).toEqual({ malformedIds: 3, caseConflicts: 3 })
-        // elearn-, bpmn-, mem- (task settings only), the long id and '' are carried by business tables only; the padded
-        // one and Default have memberships, conn- a connection, prof- a profile.
-        expect(report.registry.onlyInBusinessTables).toBe(5)
+        // elearn-, bpmn-, check-, mem- (task settings only), the long id and '' are carried by business tables only; the
+        // padded one and Default have memberships, conn- a connection, prof- a profile.
+        expect(report.registry.onlyInBusinessTables).toBe(6)
       })
     })
 
