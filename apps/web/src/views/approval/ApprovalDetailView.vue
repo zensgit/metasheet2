@@ -1866,7 +1866,8 @@ const canOpenAttendance = computed(() => canDecideAttendance.value || approvalAc
 // (requested times and process stamps) in the company zone, the org's default attendance-rule zone,
 // read through rules/me and only for a viewer who may read attendance; the snapshot's organization
 // must match. Without it the instants use this device's zone with the attendance offset label and a
-// hint saying so; never `GMT+8`. Mixed lists, mobile, metrics and todo keep the shared formatter.
+// hint saying so; never `GMT+8`. Attendance rows on /approvals and /todo use the company zone too
+// (formatAttendanceRowInstant); metrics keep the shared formatter.
 const attendanceSnapshotOrgId = computed(() => {
   const value = approval.value?.formSnapshot?.orgId
   return typeof value === 'string' ? value : null
