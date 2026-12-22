@@ -5371,4 +5371,588 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
       }, 300_000)
     })
   })
+  // D17 — values from B's records mirror that reach an automation through an ordinary sheet. M2 reads the mirror (a lookup
+  // and a rollup of the employee name, a formula over each) and has a date field; S reads M2's formula (two hops). Nothing
+  // derived is seeded: B's member writes each row with the switch on and the write stores what reads the mirror. Rules are
+  // saved through the sheet's automation route, fired by the date-reminder scan (or a member's edit), and read, retried and
+  // resumed through the runs API. What leaves goes through the live executor's transport seams (AutomationDeps.fetchFn for
+  // webhook and DingTalk group sends, AutomationDeps.notificationService for email), swapped in for this block only.
+  // Controls: B's administrator (the owning organization) and the switch off.
+  describe('D17 values from a mirror through automations', () => {
+    const namingB = () => ({ 'X-Tenant-Id': memberB.orgId, 'X-Org-Id': memberB.orgId })
+    const HOOK = 'https://203.0.113.10/aoi18/'
+    let adminBClaimless: Actor
+    let employeeName = ''
+    let nameField = ''
+    type Planned = { sheetId: string; rowId: string; x: string; f: Record<string, string> }
+    type Built = {
+      defs: Array<[key: string, name: string, type: string, property: unknown]>
+      stored: Record<string, unknown>
+      links: Array<[key: string, foreignRowId: string]>
+      deps: Array<[key: string, dependsOnKey: string]>
+    }
+    /** What left through the executor's seams, in order. */
+    const sent: Array<{ url: string; body: string }> = []
+    const mails: Array<{ subject: string; content: string }> = []
+    let restoreSeams: (() => void) | undefined
+    const yesterday = () => new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+    const d17Log = (label: string, value: unknown) => console.log(`D17 ${label} ${JSON.stringify(value)}`)
+    const named = (value: unknown) => employeeName.length > 0 && JSON.stringify(value ?? null).includes(employeeName)
+    /** The JSON paths of `value` whose string holds the employee name, with field ids shown as their keys. */
+    const namePaths = (value: unknown, sheets: Planned[] = [], path = '$'): string[] => {
+      if (typeof value === 'string') {
+        if (!employeeName || !value.includes(employeeName)) return []
+        let shown = path
+        for (const sheet of sheets) for (const [key, id] of Object.entries(sheet.f)) shown = shown.split(id).join(`<${key}>`)
+        return [shown]
+      }
+      if (Array.isArray(value)) return value.flatMap((v, i) => namePaths(v, sheets, `${path}[${i}]`))
+      if (value && typeof value === 'object') return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => namePaths(v, sheets, `${path}.${k}`))
+      return []
+    }
+    const storedRow = async (rowId: string) =>
+      (await query('SELECT data FROM meta_records WHERE id = $1', [rowId])).rows[0]?.data as Record<string, unknown> | undefined
+    const keysNamed = (sheet: Planned, data: Record<string, unknown> | undefined) =>
+      Object.entries(sheet.f).filter(([, id]) => named(data?.[id])).map(([key]) => key)
+    const sentTo = (tag: string) => sent.filter((s) => s.url.includes(tag))
+    const concat = (...ids: string[]) => ({ expression: `=CONCATENATE(${ids.map((id) => `{${id}}`).join(', ')})` })
+
+    function plan(keys: string[]): Planned {
+      const x = randomBytes(5).toString('hex')
+      return { sheetId: 'sht_aoi18_' + x, rowId: 'rec_d17_' + x, x, f: Object.fromEntries(keys.map((key, i) => [key, `fld_d17${i.toString(36)}_${x}`])) }
+    }
+    async function seed(keys: string[], label: string, build: (p: Planned) => Built): Promise<Planned> {
+      const p = plan(keys)
+      const built = build(p)
+      await query('INSERT INTO meta_sheets (id, base_id, name, description) VALUES ($1, $2, $3, NULL)', [p.sheetId, baseId, label])
+      for (const [order, [key, name, type, property]] of built.defs.entries()) {
+        await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)',
+          [p.f[key], p.sheetId, name, type, JSON.stringify(property), order])
+      }
+      for (const [key, dependsOn] of built.deps) {
+        await query('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id) VALUES ($1, $2, $3, NULL)',
+          [p.sheetId, p.f[key], p.f[dependsOn]])
+      }
+      await query("INSERT INTO meta_views (id, sheet_id, name, type) VALUES ($1, $2, 'Grid', 'grid')", ['view_d17_' + p.x, p.sheetId])
+      const data: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(built.stored)) data[p.f[key]] = value
+      for (const [key, foreignRowId] of built.links) data[p.f[key]] = [...((data[p.f[key]] as string[] | undefined) ?? []), foreignRowId]
+      await query('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3::jsonb, 1)', [p.rowId, p.sheetId, JSON.stringify(data)])
+      for (const [index, [key, foreignRowId]] of built.links.entries()) {
+        await query('INSERT INTO meta_links (id, field_id, record_id, foreign_record_id) VALUES ($1, $2, $3, $4)',
+          [`lnk_d17_${p.x}_${index}`, p.f[key], p.rowId, foreignRowId])
+      }
+      return p
+    }
+    const patchRow = (sheet: Planned, actor: Actor, data: Record<string, unknown>) =>
+      http(`/api/multitable/records/${sheet.rowId}`, actor.token, { method: 'PATCH', body: { sheetId: sheet.sheetId, data }, headers: namingB() })
+    /** M2's keys: the mirror-derived ones are lookup, rollup, formula and overRollup. */
+    const M2_KEYS = ['title', 'link', 'lookup', 'rollup', 'formula', 'overRollup', 'when']
+    /** M2 over B's records mirror plus a date field; B's member writes its title, which stores the formulas' values. */
+    async function m2Of(label: string): Promise<Planned> {
+      const m = await seed(M2_KEYS, label, (p) => ({
+        defs: [
+          ['title', 'Title', 'string', {}],
+          ['link', 'Link', 'link', { foreignSheetId: mirrorB.records }],
+          ['lookup', 'Lookup', 'lookup', { linkFieldId: p.f.link, targetFieldId: nameField, foreignSheetId: mirrorB.records }],
+          ['rollup', 'Rollup', 'rollup', { linkFieldId: p.f.link, targetFieldId: nameField, foreignSheetId: mirrorB.records, aggregation: 'concatenate' }],
+          ['formula', 'Formula', 'formula', concat(p.f.title, p.f.lookup)],
+          ['overRollup', 'Formula over the rollup', 'formula', concat(p.f.title, p.f.rollup)],
+          ['when', 'When', 'date', {}],
+        ],
+        stored: { title: label + ' row', when: yesterday() },
+        links: [['link', mirrorB.rowId]],
+        deps: [['formula', 'title'], ['formula', 'lookup'], ['overRollup', 'title'], ['overRollup', 'rollup']],
+      }))
+      const write = await patchRow(m, memberB, { [m.f.title]: label + ' by B' })
+      expect(write.status, JSON.stringify(write.body?.error)).toBe(200)
+      expect(keysNamed(m, await storedRow(m.rowId)), 'the write stored the values that read the mirror').toEqual(expect.arrayContaining(['formula', 'overRollup']))
+      return m
+    }
+    /** S: a lookup of M2's formula, a formula over it and a date field; B's member writes its title. */
+    async function sOf(m2: Planned, label: string): Promise<Planned> {
+      const s = await seed(['title', 'link', 'lookup', 'formula', 'when'], label, (p) => ({
+        defs: [
+          ['title', 'Title', 'string', {}],
+          ['link', 'Link', 'link', { foreignSheetId: m2.sheetId }],
+          ['lookup', 'Lookup of M2 formula', 'lookup', { linkFieldId: p.f.link, targetFieldId: m2.f.formula, foreignSheetId: m2.sheetId }],
+          ['formula', 'Formula', 'formula', concat(p.f.title, p.f.lookup)],
+          ['when', 'When', 'date', {}],
+        ],
+        stored: { title: label + ' row', when: yesterday() },
+        links: [['link', m2.rowId]],
+        deps: [['formula', 'title'], ['formula', 'lookup']],
+      }))
+      const write = await patchRow(s, memberB, { [s.f.title]: label + ' by B' })
+      expect(write.status, JSON.stringify(write.body?.error)).toBe(200)
+      expect(keysNamed(s, await storedRow(s.rowId)), 'the write stored the formula that reads M2').toContain('formula')
+      return s
+    }
+
+    async function ruleOn(sheet: Planned, actor: Actor, body: Record<string, unknown>): Promise<string> {
+      const reply = await http(`/api/multitable/sheets/${sheet.sheetId}/automations`, actor.token, { method: 'POST', body, headers: namingB() })
+      expect(reply.status, JSON.stringify(reply.body?.error)).toBe(200)
+      return String(reply.body.data.rule.id)
+    }
+    const reminder = (sheet: Planned) => ({
+      triggerType: 'schedule.date_field',
+      triggerConfig: { dateFieldId: sheet.f.when, offsetDays: 1, direction: 'after', timeOfDay: '00:00' },
+    })
+    const webhook = (tag: string) => ({ type: 'send_webhook', config: { url: HOOK + tag } })
+    /** Time passing, emulated as D13 does: the rule's start moves back ten days; then one reminder scan. */
+    async function fire(ruleId: string) {
+      const past = new Date(Date.now() - 10 * 86_400_000).toISOString()
+      await query(`UPDATE automation_rules SET created_at = $1::timestamptz,
+          trigger_config = jsonb_set(trigger_config, '{effectiveAt}', to_jsonb($1::text)) WHERE id = $2`, [past, ruleId])
+      await getAutomationServiceInstance()!.runDateReminderScanNow(ruleId)
+      return waitForRows('SELECT id, status, trigger_event FROM multitable_automation_executions WHERE rule_id = $1 ORDER BY created_at', [ruleId])
+    }
+    /** For each send to `tag`: the keys of `sheet` whose value in the sent body names the employee, and the deleted key. */
+    const bodiesOf = (tag: string, sheet: Planned, deletedKey?: string) => sentTo(tag).map((s) => {
+      const parsed = JSON.parse(s.body) as { data?: Record<string, unknown> }
+      return {
+        named: keysNamed(sheet, parsed.data),
+        ...(deletedKey ? { deletedKey: Object.prototype.hasOwnProperty.call(parsed.data ?? {}, sheet.f[deletedKey]) } : {}),
+      }
+    })
+
+    /** A published approval template with two text fields, approved by A's member. */
+    async function approvalTemplate(): Promise<string> {
+      const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+      const approvals = new ApprovalProductService()
+      const tagged = randomBytes(4).toString('hex')
+      const template = await approvals.createTemplate({
+        key: `d17-${tagged}`, name: 'd17 approval', visibilityScope: { type: 'all', ids: [] },
+        formSchema: { fields: [{ id: 'byRecord', type: 'text', label: 'By record', required: true }, { id: 'byTrigger', type: 'text', label: 'By trigger', required: true }] },
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', name: 'Start', config: {} },
+            { key: 'approval_1', type: 'approval', name: 'Approver', config: { assigneeSources: [{ kind: 'static_user', userIds: [memberA.userId] }], approvalMode: 'single', emptyAssigneePolicy: 'error' } },
+            { key: 'end', type: 'end', name: 'End', config: {} },
+          ],
+          edges: [
+            { key: 'edge-start-approval_1', source: 'start', target: 'approval_1' },
+            { key: 'edge-approval_1-end', source: 'approval_1', target: 'end' },
+          ],
+        },
+      } as never)
+      await approvals.publishTemplate(template.id, { policy: { allowRevoke: true } } as never)
+      return template.id
+    }
+    /** Fires the rule; the approval it started: whether each form field and the stored instance name the employee. */
+    async function approvalFormOf(ruleId: string) {
+      const runs = await fire(ruleId)
+      const bridges = await waitForRows('SELECT approval_instance_id FROM multitable_automation_approval_bridges WHERE execution_id = $1', [String(runs[0].id)])
+      const instance = bridges[0]?.approval_instance_id
+      const rows = instance ? (await query('SELECT form_snapshot, to_jsonb(i)::text AS t FROM approval_instances i WHERE id = $1', [instance])).rows : []
+      const form = (rows[0]?.form_snapshot ?? {}) as Record<string, unknown>
+      return { runs: runs.map((r) => r.status), instance: Boolean(instance), byRecord: named(form.byRecord), byTrigger: named(form.byTrigger), row: named(rows[0]?.t) }
+    }
+    const approvalAction = (templateId: string, m: Planned) => ({
+      type: 'start_approval',
+      config: { templateId, requester: { mode: 'rule_creator' }, formDataMapping: { byRecord: `d17 {{record.${m.f.formula}}}`, byTrigger: `d17 {{trigger.data.${m.f.overRollup}}}` } },
+    })
+
+    beforeAll(async () => {
+      await activate(true)
+      adminBClaimless = { ...adminB, token: await mint(adminB.userId, null, 'admin') }
+      nameField = recordField(memberB.orgId, 'employee_name')
+      employeeName = String((await storedRow(mirrorB.rowId))?.[nameField] ?? '')
+      expect(employeeName.length, 'the mirror row names its employee').toBeGreaterThan(2)
+      const service = getAutomationServiceInstance()
+      expect(service).not.toBeNull()
+      const deps = (service as unknown as { executor: { deps: Record<string, unknown> } }).executor.deps
+      const saved = { fetchFn: deps.fetchFn, notificationService: deps.notificationService }
+      deps.fetchFn = async (url: unknown, init?: { body?: unknown }) => {
+        sent.push({ url: String(url), body: typeof init?.body === 'string' ? init.body : '' })
+        const text = String(url).includes('oapi.dingtalk.com') ? '{"errcode":0,"errmsg":"ok"}' : '{}'
+        return new Response(text, { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      deps.notificationService = {
+        send: async (notification: { subject?: string; content?: string }) => {
+          mails.push({ subject: String(notification.subject ?? ''), content: String(notification.content ?? '') })
+          return { id: 'd17_mail_' + mails.length, status: 'sent' }
+        },
+      }
+      restoreSeams = () => {
+        deps.fetchFn = saved.fetchFn
+        deps.notificationService = saved.notificationService
+      }
+    }, 60_000)
+    afterAll(async () => {
+      restoreSeams?.()
+      await activate(true)
+    }, 60_000)
+
+    it('probe 1 one hop: A\'s administrator\'s rule on M2 fires on the row B\'s member wrote; list, detail, resume and retry of the run hand callers outside B no value from the mirror; B\'s administrator reads them', async () => {
+      const m = await m2Of('d17 p1')
+      const tag = 'p1' + m.x
+      const ruleId = await ruleOn(m, adminA, {
+        name: 'd17 p1', ...reminder(m), actions: [{ type: 'wait_for_callback', config: {} }, webhook(tag)], executionMode: 'workflow_job_v1',
+      })
+      try {
+        const runs = await fire(ruleId)
+        expect(runs).toHaveLength(1)
+        const executionId = String(runs[0].id)
+        const pending = await waitForRows("SELECT resume_token FROM multitable_automation_suspensions WHERE execution_id = $1 AND status = 'pending'", [executionId])
+        expect(pending).toHaveLength(1)
+        const list = await runsList(adminA, `ruleId=${ruleId}&limit=50&tenantId=${memberB.orgId}`, namingB())
+        const detailA = await runDetail(adminA, executionId, '', namingB())
+        const detailClaimless = await runDetail(adminBClaimless, executionId, '', namingB())
+        const detailB = await runDetail(adminB, executionId)
+        const resumeA = await runResume(adminA, String(pending[0].resume_token), '', namingB())
+        const hooksAfterResume = bodiesOf(tag, m)
+        await query("UPDATE multitable_automation_executions SET status = 'failed' WHERE id = $1", [executionId])
+        const retryA = await runRetry(adminA, executionId, '', namingB())
+        const seen = {
+          storedEvent: named(runs[0].trigger_event),
+          list: { status: list.status, listed: listedRunIds(list).includes(executionId), paths: namePaths(list.body, [m]) },
+          detailA: { status: detailA.status, paths: namePaths(detailA.body, [m]) },
+          detailClaimless: { status: detailClaimless.status, paths: namePaths(detailClaimless.body, [m]) },
+          resumeA: { status: resumeA.status, paths: namePaths(resumeA.body, [m]) },
+          hooksAfterResume,
+          retryA: { status: retryA.status, paths: namePaths(retryA.body, [m]) },
+          detailB: { status: detailB.status, named: namePaths(detailB.body, [m]).length > 0 },
+        }
+        d17Log('probe 1', seen)
+        expect(seen).toEqual({
+          storedEvent: true,
+          list: { status: 200, listed: true, paths: [] },
+          detailA: { status: 200, paths: [] },
+          detailClaimless: { status: 200, paths: [] },
+          resumeA: { status: 200, paths: [] },
+          hooksAfterResume: [{ named: [] }],
+          retryA: { status: 200, paths: [] },
+          detailB: { status: 200, named: true },
+        })
+      } finally {
+        await disableRules([ruleId])
+      }
+    }, 300_000)
+
+    it('probe 2 two hops: A\'s administrator\'s rule on S (which reads M2, which reads the mirror) fires; the run detail and the webhook hand A no value from the mirror; B\'s administrator reads the run\'s values', async () => {
+      const m = await m2Of('d17 p2 m2')
+      const s = await sOf(m, 'd17 p2 s')
+      const tag = 'p2' + s.x
+      const ruleId = await ruleOn(s, adminA, { name: 'd17 p2', ...reminder(s), actions: [webhook(tag)] })
+      try {
+        const runs = await fire(ruleId)
+        expect(runs).toHaveLength(1)
+        const executionId = String(runs[0].id)
+        const detailA = await runDetail(adminA, executionId, '', namingB())
+        const detailB = await runDetail(adminB, executionId)
+        const seen = {
+          detailA: { status: detailA.status, paths: namePaths(detailA.body, [s]) },
+          hooks: bodiesOf(tag, s),
+          detailB: { status: detailB.status, named: namePaths(detailB.body, [s]).length > 0 },
+        }
+        d17Log('probe 2', seen)
+        expect(seen).toEqual({ detailA: { status: 200, paths: [] }, hooks: [{ named: [] }], detailB: { status: 200, named: true } })
+      } finally {
+        await disableRules([ruleId])
+      }
+    }, 300_000)
+
+    it('probe 3 a field dropped after the run: the run shows no key of a field M2 no longer has, to anyone; B\'s administrator still reads the current field', async () => {
+      const m = await m2Of('d17 p3')
+      const tag = 'p3' + m.x
+      const ruleId = await ruleOn(m, adminA, { name: 'd17 p3', ...reminder(m), actions: [webhook(tag)] })
+      try {
+        const runs = await fire(ruleId)
+        expect(runs).toHaveLength(1)
+        const executionId = String(runs[0].id)
+        const drop = await http(`/api/multitable/fields/${m.f.formula}`, adminB.token, { method: 'DELETE' })
+        expect(drop.status, JSON.stringify(drop.body?.error)).toBe(200)
+        const stored = ((await query('SELECT trigger_event FROM multitable_automation_executions WHERE id = $1', [executionId])).rows[0]?.trigger_event ?? {}) as { data?: Record<string, unknown> }
+        const keyIn = (reply: Reply) => Object.prototype.hasOwnProperty.call((reply.body?.triggerEvent?.data ?? {}) as object, m.f.formula)
+        const detailA = await runDetail(adminA, executionId, '', namingB())
+        const detailB = await runDetail(adminB, executionId)
+        const seen = {
+          storedKey: Object.prototype.hasOwnProperty.call(stored.data ?? {}, m.f.formula),
+          detailA: { status: detailA.status, droppedKey: keyIn(detailA), paths: namePaths(detailA.body, [m]) },
+          detailB: { status: detailB.status, current: namePaths(detailB.body, [m]).some((p) => p.includes('<overRollup>')) },
+        }
+        d17Log('probe 3', { ...seen, detailBDroppedKey: keyIn(detailB) })
+        expect(seen).toEqual({
+          storedKey: true,
+          detailA: { status: 200, droppedKey: false, paths: [] },
+          detailB: { status: 200, current: true },
+        })
+      } finally {
+        await disableRules([ruleId])
+      }
+    }, 300_000)
+
+    it('probe 4 outbound: the webhook of A\'s administrator\'s rule carries no value from the mirror, from a reminder or from B\'s member\'s edit; B\'s administrator\'s rule carries them', async () => {
+      const m = await m2Of('d17 p4')
+      const tagA = 'p4a' + m.x
+      const tagB = 'p4b' + m.x
+      const tagEdit = 'p4e' + m.x
+      const ruleA = await ruleOn(m, adminA, { name: 'd17 p4 a', ...reminder(m), actions: [webhook(tagA)] })
+      const ruleB = await ruleOn(m, adminB, { name: 'd17 p4 b', ...reminder(m), actions: [webhook(tagB)] })
+      const ruleEdit = await ruleOn(m, adminA, { name: 'd17 p4 edit', triggerType: 'record.updated', triggerConfig: {}, actions: [webhook(tagEdit)] })
+      try {
+        await fire(ruleA)
+        await fire(ruleB)
+        const edit = await patchRow(m, memberB, { [m.f.title]: 'd17 p4 edited by B' })
+        expect(edit.status, JSON.stringify(edit.body?.error)).toBe(200)
+        const editRuns = await waitForRows('SELECT trigger_event FROM multitable_automation_executions WHERE rule_id = $1', [ruleEdit])
+        const seen = {
+          reminderA: bodiesOf(tagA, m),
+          editA: { runs: editRuns.length, eventNamed: editRuns.map((r) => named(r.trigger_event)), hooks: bodiesOf(tagEdit, m) },
+          reminderB: bodiesOf(tagB, m),
+        }
+        d17Log('probe 4', seen)
+        expect(seen).toEqual({
+          reminderA: [{ named: [] }],
+          editA: { runs: 1, eventNamed: [false], hooks: [{ named: [] }] },
+          reminderB: [{ named: ['formula', 'overRollup'] }],
+        })
+      } finally {
+        await disableRules([ruleA, ruleB, ruleEdit])
+      }
+    }, 300_000)
+
+    it('probe 5 conditions: A\'s administrator\'s rule whose condition tests M2\'s formula for the mirror\'s value does not fire; on the title it fires; B\'s administrator\'s rule on the formula fires', async () => {
+      const m = await m2Of('d17 p5')
+      const onFormula = (fieldId: string, value: string) => ({ logic: 'and', conditions: [{ fieldId, operator: 'contains', value }] })
+      const tags = { a: 'p5a' + m.x, title: 'p5t' + m.x, b: 'p5b' + m.x }
+      const ruleA = await ruleOn(m, adminA, { name: 'd17 p5 a', ...reminder(m), conditions: onFormula(m.f.formula, employeeName), actions: [webhook(tags.a)] })
+      const ruleTitle = await ruleOn(m, adminA, { name: 'd17 p5 title', ...reminder(m), conditions: onFormula(m.f.title, 'd17 p5'), actions: [webhook(tags.title)] })
+      const ruleB = await ruleOn(m, adminB, { name: 'd17 p5 b', ...reminder(m), conditions: onFormula(m.f.formula, employeeName), actions: [webhook(tags.b)] })
+      try {
+        const statusOf = async (ruleId: string) => (await fire(ruleId)).map((r) => r.status)
+        const seen = {
+          a: { runs: await statusOf(ruleA), sends: sentTo(tags.a).length },
+          title: { runs: await statusOf(ruleTitle), sends: sentTo(tags.title).length },
+          b: { runs: await statusOf(ruleB), sends: sentTo(tags.b).length },
+        }
+        d17Log('probe 5', seen)
+        expect(seen).toEqual({
+          a: { runs: ['skipped'], sends: 0 },
+          title: { runs: ['success'], sends: 1 },
+          b: { runs: ['success'], sends: 1 },
+        })
+      } finally {
+        await disableRules([ruleA, ruleTitle, ruleB])
+      }
+    }, 300_000)
+
+    it('probe 6 templates: the email and the DingTalk group message of A\'s administrator\'s rule render no value from the mirror; B\'s administrator\'s rule renders them', async () => {
+      const m = await m2Of('d17 p6')
+      const fields = `{{record.${m.f.formula}}} {{record.${m.f.overRollup}}} {{record.${m.f.lookup}}}`
+      const destinationOf = async (actor: Actor, tag: string) => {
+        const created = await http('/api/multitable/dingtalk-groups', actor.token, {
+          method: 'POST',
+          body: { name: 'd17 ' + tag, webhookUrl: `https://oapi.dingtalk.com/robot/send?access_token=${tag}`, scope: 'sheet', sheetId: m.sheetId },
+        })
+        expect(created.status, JSON.stringify(created.body?.error)).toBe(201)
+        return String(created.body.data.id)
+      }
+      const actionsOf = async (actor: Actor, tag: string) => [
+        { type: 'send_email', config: { recipients: [`${tag}@example.com`], subjectTemplate: `d17 ${tag} ${fields}`, bodyTemplate: `d17 ${tag} ${fields}` } },
+        { type: 'send_dingtalk_group_message', config: { destinationId: await destinationOf(actor, tag), titleTemplate: `d17 ${tag}`, bodyTemplate: `d17 ${tag} ${fields}` } },
+      ]
+      const tagA = 'p6a' + m.x
+      const tagB = 'p6b' + m.x
+      const ruleA = await ruleOn(m, adminA, { name: 'd17 p6 a', ...reminder(m), actions: await actionsOf(adminA, tagA) })
+      const ruleB = await ruleOn(m, adminB, { name: 'd17 p6 b', ...reminder(m), actions: await actionsOf(adminB, tagB) })
+      try {
+        await fire(ruleA)
+        await fire(ruleB)
+        const mailsOf = (tag: string) => mails.filter((mail) => mail.subject.includes(tag)).map((mail) => ({ subject: named(mail.subject), content: named(mail.content) }))
+        const groupOf = (tag: string) => sentTo(tag).map((s) => named(s.body))
+        const seen = { mailA: mailsOf(tagA), groupA: groupOf(tagA), mailB: mailsOf(tagB), groupB: groupOf(tagB) }
+        // Recorded, not judged: whether the mirror's value appears in the stored DingTalk deliveries of B's rule as A's administrator lists them.
+        const deliveries = await http(`/api/multitable/sheets/${m.sheetId}/automations/${ruleB}/dingtalk-group-deliveries`, adminA.token, { headers: namingB() })
+        d17Log('probe 6', { ...seen, mirrorValueInDeliveriesOfBForA: { status: deliveries.status, named: named(deliveries.body) } })
+        expect(seen).toEqual({
+          mailA: [{ subject: false, content: false }], groupA: [false],
+          mailB: [{ subject: true, content: true }], groupB: [true],
+        })
+      } finally {
+        await disableRules([ruleA, ruleB])
+      }
+    }, 300_000)
+
+    it('probe 6b approval form mapping: the approval A\'s administrator\'s rule starts holds no value from the mirror, by record or by trigger path; B\'s administrator\'s holds them', async () => {
+      const templateId = await approvalTemplate()
+      const readers = [adminA.userId, adminB.userId]
+      await query("INSERT INTO user_permissions (user_id, permission_code) SELECT unnest($1::text[]), 'approvals:read' ON CONFLICT DO NOTHING", [readers])
+      const m = await m2Of('d17 p6b')
+      const startApproval = approvalAction(templateId, m)
+      const ruleIds: string[] = []
+      try {
+        ruleIds.push(await ruleOn(m, adminA, { name: 'd17 p6b a', ...reminder(m), actions: [startApproval], executionMode: 'workflow_job_v1' }))
+        ruleIds.push(await ruleOn(m, adminB, { name: 'd17 p6b b', ...reminder(m), actions: [startApproval], executionMode: 'workflow_job_v1' }))
+        const seen = { a: await approvalFormOf(ruleIds[0]), b: await approvalFormOf(ruleIds[1]) }
+        d17Log('probe 6b', seen)
+        expect(seen).toEqual({
+          a: { runs: ['running'], instance: true, byRecord: false, byTrigger: false, row: false },
+          b: { runs: ['running'], instance: true, byRecord: true, byTrigger: true, row: true },
+        })
+      } finally {
+        await disableRules(ruleIds)
+        await query("DELETE FROM user_permissions WHERE user_id = ANY($1::text[]) AND permission_code = 'approvals:read'", [readers])
+      }
+    }, 300_000)
+
+    it('probe 7 a retry replays the stored event: after M2\'s formula is dropped, A\'s administrator\'s retry sends no value from the mirror and no key of the dropped field', async () => {
+      const m = await m2Of('d17 p7')
+      const tagA = 'p7a' + m.x
+      const tagB = 'p7b' + m.x
+      const ruleA = await ruleOn(m, adminA, { name: 'd17 p7 a', ...reminder(m), actions: [webhook(tagA)] })
+      const ruleB = await ruleOn(m, adminB, { name: 'd17 p7 b', ...reminder(m), actions: [webhook(tagB)] })
+      try {
+        const runA = String((await fire(ruleA))[0].id)
+        const runB = String((await fire(ruleB))[0].id)
+        const drop = await http(`/api/multitable/fields/${m.f.formula}`, adminB.token, { method: 'DELETE' })
+        expect(drop.status, JSON.stringify(drop.body?.error)).toBe(200)
+        await query("UPDATE multitable_automation_executions SET status = 'failed' WHERE id = ANY($1::text[])", [[runA, runB]])
+        const before = { a: sentTo(tagA).length, b: sentTo(tagB).length }
+        const retryA = await runRetry(adminA, runA, '', namingB())
+        const retryB = await runRetry(adminB, runB)
+        const replayedB = bodiesOf(tagB, m, 'formula').slice(before.b)
+        const seen = {
+          retryA: { status: retryA.status, sends: bodiesOf(tagA, m, 'formula').slice(before.a) },
+          retryB: { status: retryB.status, current: replayedB.map((h) => h.named.includes('overRollup')) },
+        }
+        d17Log('probe 7', { ...seen, retryBSends: replayedB })
+        expect(seen).toEqual({
+          retryA: { status: 200, sends: [{ named: [], deletedKey: false }] },
+          retryB: { status: 200, current: [true] },
+        })
+      } finally {
+        await disableRules([ruleA, ruleB])
+      }
+    }, 300_000)
+
+    it('probe 8 who saved the rule: B\'s administrator\'s rule sends the values; a rule saved with the switch off sends none once it is on; edits across organizations are recorded', async () => {
+      const m = await m2Of('d17 p8')
+      const t = (name: string) => `p8${name}${m.x}`
+      const savedByB = await ruleOn(m, adminB, { name: 'd17 p8 by B', ...reminder(m), actions: [webhook(t('b'))] })
+      let savedOff = ''
+      await activate(false)
+      try {
+        savedOff = await ruleOn(m, adminB, { name: 'd17 p8 saved off', ...reminder(m), actions: [webhook(t('off'))] })
+      } finally {
+        await activate(true)
+      }
+      // Across organizations: A's administrator points B's rule at another target; A's administrator switches B's rule off
+      // and on; B's administrator renames A's rule; A's administrator renames B's rule.
+      const retargeted = await ruleOn(m, adminB, { name: 'd17 p8 retargeted', ...reminder(m), actions: [webhook(t('rt0'))] })
+      const toggled = await ruleOn(m, adminB, { name: 'd17 p8 toggled', ...reminder(m), actions: [webhook(t('tg'))] })
+      const ofA = await ruleOn(m, adminA, { name: 'd17 p8 of A', ...reminder(m), actions: [webhook(t('oa'))] })
+      const ofB = await ruleOn(m, adminB, { name: 'd17 p8 of B', ...reminder(m), actions: [webhook(t('ob'))] })
+      const patch = (actor: Actor, ruleId: string, body: Record<string, unknown>) =>
+        http(`/api/multitable/sheets/${m.sheetId}/automations/${ruleId}`, actor.token, { method: 'PATCH', body, headers: namingB() })
+      try {
+        const edits = {
+          retarget: (await patch(adminA, retargeted, { actions: [webhook(t('rt1'))] })).status,
+          off: (await patch(adminA, toggled, { enabled: false })).status,
+          on: (await patch(adminA, toggled, { enabled: true })).status,
+          renameA: (await patch(adminB, ofA, { name: 'd17 p8 of A renamed by B' })).status,
+          renameB: (await patch(adminA, ofB, { name: 'd17 p8 of B renamed by A' })).status,
+        }
+        for (const ruleId of [savedByB, savedOff, retargeted, toggled, ofA, ofB]) await fire(ruleId)
+        const seen = {
+          savedByB: bodiesOf(t('b'), m),
+          savedOff: bodiesOf(t('off'), m),
+        }
+        const across = {
+          edits,
+          retargetOld: bodiesOf(t('rt0'), m), retargetNew: bodiesOf(t('rt1'), m),
+          toggled: bodiesOf(t('tg'), m), ofARenamedByB: bodiesOf(t('oa'), m), ofBRenamedByA: bodiesOf(t('ob'), m),
+        }
+        d17Log('probe 8', { ...seen, across })
+        expect(seen).toEqual({
+          savedByB: [{ named: ['formula', 'overRollup'] }],
+          savedOff: [{ named: [] }],
+        })
+      } finally {
+        await disableRules([savedByB, savedOff, retargeted, toggled, ofA, ofB].filter(Boolean))
+      }
+    }, 300_000)
+
+    it('switch off: A\'s administrator reads the run\'s values (one and two hops), its webhook, email, DingTalk message, approval and condition see them, a retry replays the dropped field\'s key, and a rule saved with the switch off sends them', async () => {
+      await activate(false)
+      const readers = [adminA.userId, adminB.userId]
+      const ruleIds: string[] = []
+      try {
+        await query("INSERT INTO user_permissions (user_id, permission_code) SELECT unnest($1::text[]), 'approvals:read' ON CONFLICT DO NOTHING", [readers])
+        const m = await m2Of('d17 off')
+        const s = await sOf(m, 'd17 off s')
+        const tag = 'off' + m.x
+        const fields = `{{record.${m.f.formula}}} {{record.${m.f.overRollup}}}`
+        const destination = await http('/api/multitable/dingtalk-groups', adminA.token, {
+          method: 'POST', body: { name: 'd17 ' + tag, webhookUrl: `https://oapi.dingtalk.com/robot/send?access_token=g${tag}`, scope: 'sheet', sheetId: m.sheetId },
+        })
+        expect(destination.status, JSON.stringify(destination.body?.error)).toBe(201)
+        const ruleId = await ruleOn(m, adminA, {
+          name: 'd17 off', ...reminder(m),
+          actions: [
+            webhook(tag),
+            { type: 'send_email', config: { recipients: [`${tag}@example.com`], subjectTemplate: `d17 ${tag} ${fields}`, bodyTemplate: `d17 ${tag} ${fields}` } },
+            { type: 'send_dingtalk_group_message', config: { destinationId: String(destination.body.data.id), titleTemplate: `d17 g${tag}`, bodyTemplate: `d17 g${tag} ${fields}` } },
+          ],
+        })
+        ruleIds.push(ruleId)
+        const ruleCond = await ruleOn(m, adminA, {
+          name: 'd17 off condition', ...reminder(m),
+          conditions: { logic: 'and', conditions: [{ fieldId: m.f.formula, operator: 'contains', value: employeeName }] }, actions: [webhook('c' + tag)],
+        })
+        ruleIds.push(ruleCond)
+        const ruleS = await ruleOn(s, adminA, { name: 'd17 off s', ...reminder(s), actions: [webhook('s' + tag)] })
+        ruleIds.push(ruleS)
+        const ruleApproval = await ruleOn(m, adminA, { name: 'd17 off approval', ...reminder(m), actions: [approvalAction(await approvalTemplate(), m)], executionMode: 'workflow_job_v1' })
+        ruleIds.push(ruleApproval)
+        const executionId = String((await fire(ruleId))[0].id)
+        const condRuns = (await fire(ruleCond)).map((r) => r.status)
+        const executionS = String((await fire(ruleS))[0].id)
+        const approval = await approvalFormOf(ruleApproval)
+        const detailA = await runDetail(adminA, executionId)
+        const detailS = await runDetail(adminA, executionS)
+        const drop = await http(`/api/multitable/fields/${m.f.formula}`, adminB.token, { method: 'DELETE' })
+        expect(drop.status, JSON.stringify(drop.body?.error)).toBe(200)
+        const afterDrop = await runDetail(adminA, executionId)
+        await query("UPDATE multitable_automation_executions SET status = 'failed' WHERE id = $1", [executionId])
+        const before = sentTo(tag).length
+        const retry = await runRetry(adminA, executionId)
+        const seen = {
+          detailA: { status: detailA.status, named: namePaths(detailA.body, [m]).length > 0 },
+          detailS: { status: detailS.status, named: namePaths(detailS.body, [s]).length > 0 },
+          hooks: bodiesOf(tag, m).slice(0, 1),
+          hookS: bodiesOf('s' + tag, s),
+          mail: mails.filter((mail) => mail.subject.includes(tag)).map((mail) => ({ subject: named(mail.subject), content: named(mail.content) })).slice(0, 1),
+          group: sentTo('g' + tag).map((sent) => named(sent.body)).slice(0, 1),
+          approval,
+          condition: { runs: condRuns, sends: sentTo('c' + tag).length },
+          afterDrop: { status: afterDrop.status, droppedKey: Object.prototype.hasOwnProperty.call(afterDrop.body?.triggerEvent?.data ?? {}, m.f.formula) },
+          retry: { status: retry.status, sends: bodiesOf(tag, m, 'formula').slice(before).filter((_, i) => i === 0) },
+        }
+        // A rule saved with the switch off, fired with it off: what probe 8 expects withheld once the switch is on.
+        const savedOff = await ruleOn(m, adminB, { name: 'd17 off saved', ...reminder(m), actions: [webhook('v' + tag)] })
+        ruleIds.push(savedOff)
+        await fire(savedOff)
+        d17Log('switch off', { ...seen, savedOff: bodiesOf('v' + tag, m) })
+        expect({ ...seen, savedOff: bodiesOf('v' + tag, m) }).toEqual({
+          detailA: { status: 200, named: true },
+          detailS: { status: 200, named: true },
+          hooks: [{ named: ['formula', 'overRollup'] }],
+          hookS: [{ named: ['formula'] }],
+          mail: [{ subject: true, content: true }],
+          group: [true],
+          approval: { runs: ['running'], instance: true, byRecord: true, byTrigger: true, row: true },
+          condition: { runs: ['success'], sends: 1 },
+          afterDrop: { status: 200, droppedKey: true },
+          retry: { status: 200, sends: [{ named: ['formula', 'overRollup'], deletedKey: true }] },
+          savedOff: [{ named: ['overRollup'] }],
+        })
+      } finally {
+        await disableRules(ruleIds)
+        await query("DELETE FROM user_permissions WHERE user_id = ANY($1::text[]) AND permission_code = 'approvals:read'", [readers])
+        await activate(true)
+      }
+    }, 300_000)
+  })
 })
