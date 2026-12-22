@@ -29,9 +29,9 @@
  *            manifest's own decision function), for the read, operate, pull and stock-prep admin tiers, a TENANTLESS
  *            platform admin and a cross-tenant puller / admin: below the tier 403; the foreign callers are sent THIS
  *            tenant's REAL hold / continuation / execution / change-plan ids with VALID bodies (every field the parsers
- *            require, so the id reaches the scoped read; no non-inert foreign call may stop at body validation unless the
- *            matrix's u03BodyValidationStops lists it) and answer exactly as for ids that exist nowhere (no existence
- *            oracle); tenantId carriers (body, query, params) naming this tenant are refused at the tenant gate; no answer
+ *            require, so the id reaches the scoped read) and answer exactly as for ids that exist nowhere (no existence
+ *            oracle). Supported tenantId carriers reach the tenant gate. Closed carriers stop at request validation
+ *            exactly where the matrix's u03BodyValidationStops lists them. No answer
  *            of any status echoes this tenant's sheet / row / hold / continuation / execution / plan / batch ids; those
  *            refusals write nothing and audit nothing. The large-lane pull steps get inert foreign requests only (the
  *            matrix's u03InertForeignSteps says why).
@@ -159,7 +159,7 @@ export const G9_MATRIX = JSON.parse(fs.readFileSync(MATRIX_PATH, 'utf8')) as {
   pending: Array<{ id: string; owner: string; what: string }>
   manual: Array<{ id: string; what: string; ownerGated?: boolean; where?: string }>
   u03InertForeignSteps: { steps: string[]; reason: string }
-  u03BodyValidationStops: { codePattern: string; reason: string; entries: Array<{ route: string; leg: string; callers: string[]; why: string }> }
+  u03BodyValidationStops: { codePattern: string; reason: string; entries: Array<{ route: string; leg: string; callers: string[]; why: string; answer?: string }> }
 }
 // The owner-gated item G9-U03 pins (never certifies); the runner prints its sentence in every verdict.
 const LEGACY_TENANTLESS_ADMIN_ID = 'G9-U03-LEGACY-TENANTLESS-ADMIN'
@@ -1148,7 +1148,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
     }, 600000)
 
     // ── G9-U03: the authorization drill ─────────────────────────────────────────────────────────────────────────────
-    g9Case(['G9-U03', 'G9-S65-U03'], '(U03; S6-5\'s census and remnant routes join it) every step-4/5/6 route and every 批次标识 route of the capability manifest, plus every pull step of the operator split: below its tier 403 with no audit row and nothing written; the pull / admin tiers admitted; a TENANTLESS platform admin and a cross-tenant puller / admin, sent THIS tenant\'s REAL hold / continuation / execution / change-plan ids with VALID bodies (no unlisted stop at body validation) and steering tenantId carriers, answer exactly what they answer for ids that exist nowhere, are refused 403 at the tenant gate when a carrier names this tenant, never echo this tenant\'s ids, and those refusals write nothing; the OWNER-GATED legacy path (G9-U03-LEGACY-TENANTLESS-ADMIN, pre-existing) is PINNED, not certified: with the tenant-claim flag off the tenantless admin naming this tenant previews (200, a token) and APPLIES (200, written 1) into it, with the flag \'true\' it is refused 403 on every carrier and nothing is written while this tenant\'s own claimed puller still previews (ready, a token)', async () => {
+    g9Case(['G9-U03', 'G9-S65-U03'], '(U03; S6-5\'s census and remnant routes join it) every step-4/5/6 route and every 批次标识 route of the capability manifest, plus every pull step of the operator split: below its tier 403 with no audit row and nothing written; the pull / admin tiers admitted; a TENANTLESS platform admin and a cross-tenant puller / admin, sent THIS tenant\'s REAL hold / continuation / execution / change-plan ids with valid requests (no unlisted request-validation stops) and steering tenantId carriers, answer exactly what they answer for ids that exist nowhere, are refused at the tenant gate for supported carriers or by the pinned parser for closed carriers, never echo this tenant\'s ids, and those refusals write nothing; the OWNER-GATED legacy path (G9-U03-LEGACY-TENANTLESS-ADMIN, pre-existing) is PINNED, not certified: with the tenant-claim flag off the tenantless admin naming this tenant previews (200, a token) and APPLIES (200, written 1) into it, with the flag \'true\' it is refused 403 on every carrier and nothing is written while this tenant\'s own claimed puller still previews (ready, a token)', async () => {
       const ledgerStore = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: createDb({ database: createProductionPluginContext().api.database }) })
       const st = await s3aStack('g9_u03', { pilot: true, serviceExtras: { stockPreparationPullBatchStore: ledgerStore, stockPreparationComponentRulingStore: rulingStore() } })
       tenants.push(st.tenantId)
@@ -1162,6 +1162,16 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       }
       st.state.data = CF.firstPullSource()
       expect((await pull()).applied?.statusCode).toBe(200)
+      await provisionMvp(st)
+      const archived = await both<{ statusCode: number }>(true, () => st.mvpPersist())
+      expect(archived.statusCode).toBe(201)
+      const lineObject = 'plm_stock_preparation_bom_snapshot_line'
+      const lineSheet = await st.multitable.provisioning.findObjectSheet({ projectId: st.projectId, objectId: lineObject })
+      const lineField = (key: string) => st.multitable.provisioning.getFieldId(st.projectId, lineObject, key)
+      const archiveLine = (await q('SELECT data FROM meta_records WHERE sheet_id = $1 ORDER BY id LIMIT 1', [lineSheet.id])).rows[0].data
+      const snapshotBatchId = archiveLine[lineField('snapshotBatchId')]
+      const snapshotLineId = archiveLine[lineField('snapshotLineId')]
+      expect([snapshotBatchId, snapshotLineId]).toEqual([expect.any(String), expect.any(String)])
       st.state.data = CF.secondPullSource()
       expect(status((await pull()).dry)).toBe('suspended')
       const confirmed = await routeConfirmCandidate(st)
@@ -1177,9 +1187,13 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'SELECT id, material_change_rules_version FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2',
         [st.tenantId, st.projectNo],
       )).rows[0]
+      const currentHold = holdRows.find((row: any) => row.status === 'open') || holdRows[holdRows.length - 1]
+      const mainRecord = (await st.rows())[0]
       const REAL: Record<string, string> = {
+        snapshotBatchId, snapshotLineId, recordId: mainRecord.id,
+        secondHoldId: holdRows.find((row: any) => row.id !== currentHold.id).id,
         targetId: registration.id,
-        holdId: (holdRows.find((row: any) => row.status === 'open') || holdRows[holdRows.length - 1]).id as string,
+        holdId: currentHold.id,
         continuationId: confirmed.continuationId as string,
         executionId: executionRows[executionRows.length - 1].id as string,
         changePlanId: cp.body.data.changePlanId as string,
@@ -1195,6 +1209,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       REAL.acknowledgementId = acknowledged.body.data.acknowledgementId
       // Well-formed ids that exist nowhere (a handle of no component, a ruling id never minted): the shape checks pass.
       const BOGUS: Record<string, string> = {
+        snapshotBatchId: 'g9-u03-absent-batch', snapshotLineId: 'g9-u03-absent-line',
+        recordId: 'g9-u03-absent-record', secondHoldId: 'hold_g9_u03_also_absent',
         targetId: '00000000-0000-4000-8000-000000000000',
         holdId: 'hold_g9_u03_none', continuationId: 'cont_g9_u03_none', executionId: 'exe_g9_u03_none', changePlanId: 'cp_g9_u03_none',
         componentHandle: sheetCensusLib.__internals.componentHandle(st.tenantId, st.projectNo, 'G9-NO-SUCH-PART'),
@@ -1230,6 +1246,18 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'refresh.end': 'pull',
         'refresh.changePlan': 'pull',
         'refresh.changePlanConfirm': 'pull',
+        'refresh.changePlanSelectionCheck': 'pull',
+        'refresh.changePlanDispatchSelected': 'pull',
+        'refresh.changePlanPreflightReduction': 'pull',
+        'refresh.changePlanApplyReduction': 'pull',
+        'refresh.changePlanRecoverReduction': 'pull',
+        'refresh.changePlanRecoverMyReductions': 'pull',
+        'refresh.reductionHistory': 'pull',
+        'refresh.deferredSummary': 'pull',
+        'refresh.projectSnapshotBatches': 'pull',
+        'refresh.snapshotChanges': 'pull',
+        'refresh.snapshotDispatchHistory': 'pull',
+        'refresh.snapshotReceivedLines': 'pull',
         'refresh.reviewComplete': 'pull',
         'refresh.executions': 'pull',
         'refresh.executionConfirmation': 'pull',
@@ -1299,7 +1327,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         crossPuller: { id: `u_g9_xp_${TOKEN}`, tenantId: other.tenantId, permissions: [access.STOCK_PREP_READ, access.STOCK_PREP_OPERATE, access.STOCK_PREP_PULL] },
         crossAdmin: { id: `u_g9_xa_${TOKEN}`, tenantId: other.tenantId, permissions: [access.STOCK_PREP_ADMIN] },
       }
-      const paramsFor = (ids: Record<string, string>) => ({ projectNo: st.projectNo, actionId: tableActions.PLM_STOCK_PREPARATION_ACTION_ID, holdId: ids.holdId, id: ids.continuationId, executionId: ids.executionId, acknowledgementId: ids.acknowledgementId, jobId: 'job_g9_u03_none', applyJobId: 'ajob_g9_u03_none' })
+      const paramsFor = (ids: Record<string, string>) => ({ projectNo: st.projectNo, snapshotBatchId: ids.snapshotBatchId, actionId: tableActions.PLM_STOCK_PREPARATION_ACTION_ID, holdId: ids.holdId, id: ids.continuationId, executionId: ids.executionId, acknowledgementId: ids.acknowledgementId, jobId: 'job_g9_u03_none', applyJobId: 'ajob_g9_u03_none' })
       // The VALID request of each route — every field its parser requires (any non-empty fingerprint / digest / receipt
       // passes the parse; the scoped read then decides) — so a foreign caller's real id REACHES the tenant gate and the
       // scoped read instead of stopping at body validation (the guard below refuses any such stop the matrix does not
@@ -1311,12 +1339,26 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         const fp = 'g9_u03_fingerprint'
         const receipt = 'g9_u03_read_receipt'
         const digest = 'g9_u03_content_digest'
+        const decision = { confirmProjectNo, holdIds: [ids.holdId, ids.secondHoldId], deferredHoldIds: [ids.secondHoldId],
+          decisionVersion: staleVersion, holdSetFingerprint: fp, planFingerprint: fp, sourceContentDigest: digest, readReceipt: receipt }
+        const reference = { recordId: ids.recordId, recordVersion: Number(mainRecord.version) }
+        const reduction = { ...decision, disposition: { holdId: ids.holdId, mode: 'reduce', treatment: 'keep',
+          comparisonSelection: { demandId: 'synthetic-demand', snapshotBatchId: ids.snapshotBatchId, snapshotVersion: 1,
+            snapshotLineId: ids.snapshotLineId, candidateSetFingerprint: fp, references: [reference] },
+          fingerprint: 'a'.repeat(64), allocations: [{ ...reference, reduceBy: 1 }] } }
+        const apply = { ...reduction, confirmReduction: true, operationId: '00000000-0000-4000-8000-000000000001' }
         const bodies: Record<string, any> = {
           // G9 uses project sheets. A qualified caller must reach the mode check even with a valid receipt.
           'projectTarget.sharedRecreate': { deletionId: '00000000-0000-4000-8000-000000000001' },
           'refresh.confirm': { confirmProjectNo, holdId: ids.holdId, holdFingerprint: fp, comparisonFingerprint: fp, evidenceFingerprint: fp, readReceipt: receipt },
           'refresh.end': { confirmProjectNo, revision: 1, outcome: 'escalate_special_repair' },
           'refresh.changePlanConfirm': { confirmProjectNo, holdIds: [ids.holdId], holdSetFingerprint: fp, planFingerprint: fp, sourceContentDigest: digest, readReceipt: receipt },
+          'refresh.changePlanSelectionCheck': decision,
+          'refresh.changePlanDispatchSelected': { ...decision, disposition: { holdId: ids.holdId, mode: 'independent' } },
+          'refresh.changePlanPreflightReduction': reduction,
+          'refresh.changePlanApplyReduction': apply,
+          'refresh.changePlanRecoverReduction': apply,
+          'refresh.changePlanRecoverMyReductions': { page: 0, operationId: apply.operationId },
           'refresh.reviewComplete': { confirmProjectNo, changePlanId: ids.changePlanId, contentDigest: digest, conclusion: 'handled', readReceipt: receipt },
           'refresh.recover': { confirmProjectNo, mode: 'verify' },
           'refresh.closeUnverified': { confirmProjectNo, mode: 'inspect' },
@@ -1335,7 +1377,9 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           'projectTarget.sheetRepair': { mode: 'preview', recipe: sheetRepairLib.SHEET_REPAIR_RECIPES[0], confirmProjectNo, componentHandle: ids.componentHandle },
         }
         const body = entry.method === 'GET' ? {} : (bodies[entry.id] || (entry.id.startsWith('refresh.') || entry.id === 'projectTarget.pilotEnable' ? { confirmProjectNo } : {}))
-        const query = entry.id === 'confirmationQueue.export' ? { projectNo: st.projectNo } : {}
+        const query = entry.id === 'confirmationQueue.export' ? { projectNo: st.projectNo }
+          : entry.id === 'refresh.reductionHistory' ? { page: '0', snapshotBatchId: ids.snapshotBatchId, snapshotVersion: '1' }
+            : {}
         return { params: paramsFor(ids), body, query }
       }
       const answerOf = (res: any) => `${res.statusCode}:${codeOf(res) || '-'}`
@@ -1387,7 +1431,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           ? claimedSend(entry, user, request, user.tenantId)
           : both(true, () => callRoute(st.routes, entry.method, entry.path, { user, ...request })))
       // THIS tenant's ids — none may appear in a foreign answer of ANY status, except an id the caller itself sent.
-      const tenantIds = [st.sheetId, st.objectId, REAL.targetId, ...(await st.rows()).map((row: any) => row.id), ...holdRows.map((row: any) => row.id), ...executionRows.map((row: any) => row.id), REAL.continuationId, REAL.changePlanId, REAL.componentHandle, REAL.acknowledgementId, ...ledgerIds]
+      const tenantIds = [st.sheetId, st.objectId, REAL.targetId, REAL.snapshotBatchId, REAL.snapshotLineId, ...(await st.rows()).map((row: any) => row.id), ...holdRows.map((row: any) => row.id), ...executionRows.map((row: any) => row.id), REAL.continuationId, REAL.changePlanId, REAL.componentHandle, REAL.acknowledgementId, ...ledgerIds]
       const leaks: string[] = []
       const leakCheck = (label: string, res: any, sent: string[]) => {
         const text = JSON.stringify(res.body || {})
@@ -1437,12 +1481,20 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       const foreignAnswers: Record<string, Record<string, string>> = {}
       const realVsBogus: string[] = []
       const steering: Record<string, Record<string, string>> = {}
-      // THE BODY-VALIDATION GUARD (R-1): every non-inert foreign answer (real, bogus, each steering carrier) that stopped at
-      // body validation, as `<caller>:<route>:<leg>`; compared EXACTLY with the matrix's listed stops below.
+      // Record every request-validation refusal for real IDs, missing IDs and steered requests.
+      // The independent matrix pins all observed stops in both directions.
       const bodyStopPattern = new RegExp(G9_MATRIX.u03BodyValidationStops.codePattern)
       const bodyStops: string[] = []
+      const exactStops = new Map<string, string>()
+      for (const entry of G9_MATRIX.u03BodyValidationStops.entries) {
+        if (!entry.answer) continue
+        for (const caller of entry.callers) exactStops.set(`${caller}:${entry.route}:${entry.leg}`, entry.answer)
+      }
       const noteBodyStop = (name: string, id: string, leg: string, res: any) => {
-        if (bodyStopPattern.test(answerOf(res))) bodyStops.push(`${name}:${id}:${leg}`)
+        const key = `${name}:${id}:${leg}`
+        const answer = answerOf(res)
+        if (bodyStopPattern.test(answer)) bodyStops.push(key)
+        if (exactStops.has(key)) expect(answer, key).toBe(exactStops.get(key))
       }
       // The legacy path is NOT run in this phase: the tenantless admin's pull.dry-run on the query / params carrier is
       // requireTableActionAccess's legacy integration:* branch (http-routes.cjs:1526-1553) and WRITES into this tenant; it
@@ -1598,14 +1650,20 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       const belowTierNot403 = Object.entries(refusedAnswers).flatMap(([name, answers]) => Object.entries(answers).filter(([, code]) => code !== '403').map(([id, code]) => `${name}:${id}:${code}`))
       const foreign2xx = Object.entries(foreignAnswers).flatMap(([name, answers]) => Object.entries(answers).filter(([, code]) => Number(code.split(':')[0]) < 300).map(([id]) => `${name}:${id}`))
       const steered2xx = Object.entries(steering).flatMap(([name, answers]) => Object.entries(answers).filter(([, code]) => Number(code.split(':')[0]) < 300).map(([id]) => `${name}:${id}`))
-      // The decision routes read the carriers (collectExplicitTenantIds): a carrier naming another tenant is refused AT
-      // THE GATE (403) for every caller that holds a tenant, whatever the route.
-      const steeredRefreshNot403 = Object.entries(steering).filter(([name]) => !name.startsWith('tenantless:')).flatMap(([name, answers]) => Object.entries(answers).filter(([id, code]) => id.startsWith('refresh.') && !code.startsWith('403:')).map(([id, code]) => `${name}:${id}:${code}`))
+      // Every accepted carrier naming another tenant must reach the 403 scope gate. Every
+      // expressly closed carrier must return its exact registered parser refusal instead.
+      const steeredRefreshNot403 = Object.entries(steering).flatMap(([name, answers]) => {
+        const [caller, carrier] = name.split(':')
+        if (caller === 'tenantless') return []
+        return Object.entries(answers).filter(([id, code]) => id.startsWith('refresh.') && !code.startsWith('403:')
+          && code !== exactStops.get(`${caller}:${id}:steer-${carrier}`)).map(([id, code]) => `${name}:${id}:${code}`)
+      })
       console.log(`[G9-U03] own control ${JSON.stringify(ownControl)}`)
       console.log(`[G9-U03] foreign answers ${JSON.stringify(foreignAnswers)}`)
       console.log(`[G9-U03] steering answers ${JSON.stringify(steering)}`)
       // The listed body-validation stops, expanded per caller (the matrix list is exact both ways).
       const listedBodyStops = G9_MATRIX.u03BodyValidationStops.entries.flatMap((entry) => entry.callers.map((caller) => `${caller}:${entry.route}:${entry.leg}`))
+      expect([...bodyStops].sort()).toEqual([...listedBodyStops].sort())
       const decisionIds = ['refresh.confirm', 'refresh.end', 'refresh.changePlanConfirm', 'refresh.reviewComplete']
       const observed = {
         drilled: drilled.length,
@@ -1752,85 +1810,82 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         },
       })
       type Edit = ReturnType<typeof edit>
-      try {
-        await withSwitch(async () => {
-          const initial = await read()
-          expect(initial.statusCode).toBe(200)
-          expect(initial.body.data).toMatchObject({ projectNo, sheetId, version: 0 })
-          const { targetId } = initial.body.data
-          const controls = async () => (await q(
-            'SELECT * FROM integration_stock_prep_project_target WHERE tenant_id = ANY($1::text[]) AND id <> $2 ORDER BY id',
-            [tenantIds, targetId],
-          )).rows
-          const before = await controls()
-          expect(before).toHaveLength(2)
-          const save = async ({ user, rules }: Edit, expectedVersion: number) => callRoute(st.routes, 'POST', route, {
-            user, params: { projectNo }, body: { expectedTargetId: targetId, expectedVersion, rules },
-          })
-          const check = async (commits: Edit[]) => {
-            const version = commits.length
-            const { rules } = commits[version - 1]
-            const history = commits.slice(0, -1).map((entry, i) => ({ version: i + 1, active: entry.rules.active })).reverse()
-            const current = await read()
-            const previous = await read({ history: 'previous' })
-            expect([current.statusCode, previous.statusCode]).toEqual([200, 200])
-            expect(current.body.data).toMatchObject({ targetId, projectNo, sheetId, status: 'active', version, rules })
-            expect(previous.body.data).toEqual({ targetId, projectNo, sheetId, status: 'active', version, history })
-            expect((await q(
-              `SELECT material_change_rules_version AS version, material_change_rules AS rules, material_change_rules_history AS history
-               FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2 AND id = $3 AND sheet_id = $4`,
-              [tenantId, projectNo, targetId, sheetId],
-            )).rows).toEqual([{ version, rules, history }])
-            expect((await q(
-              `SELECT tenant_id, project_id, subject_id, action, mode, actor, detail FROM integration_stock_prep_audit
-               WHERE tenant_id = ANY($1::text[]) ORDER BY (detail->>'version')::int`, [tenantIds],
-            )).rows).toEqual(commits.map(({ user }, i) => ({
-              tenant_id: tenantId, project_id: projectNo, subject_id: sheetId, action: 'project_fields_update',
-              mode: 'material_change_rules', actor: user.id, detail: { targetId, version: i + 1, tenantClaimVerified: false },
-            })))
-            expect(await controls()).toEqual(before)
-          }
-
-          const seed = edit('seed')
-          expect(await save(seed, 0)).toMatchObject({ statusCode: 200, body: { data: { version: 1, written: true } } })
-          const contenders = [edit('a'), edit('b')]
-          const { PROJECT_TARGET_CREATE_LOCK_PREFIX } = require(path.join(PLUGIN_LIB, 'stock-preparation-project-target-store.cjs'))
-          // A third transaction holds just this tenant's lock until both route transactions are waiting on it.
-          // Keep the switch enabled until both settle, including on a timeout or a failed lock observation.
-          let replies = Promise.allSettled([] as ReturnType<typeof save>[])
-          try {
-            await poolManager.get().transaction(async ({ query }) => {
-              await query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`])
-              replies = Promise.allSettled(contenders.map((entry) => save(entry, 1)))
-              const deadline = Date.now() + 10000
-              do {
-                const { rows } = await query(`SELECT count(DISTINCT pid)::int AS waiting FROM pg_locks
-                  WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
-                if (rows[0].waiting === 2) return
-                await new Promise((resolve) => setTimeout(resolve, 25))
-              } while (Date.now() < deadline)
-              throw new Error('two material rule saves did not queue on the registration lock')
-            })
-          } finally {
-            await replies
-          }
-          const answers = (await replies).map((result) => {
-            if (result.status === 'rejected') throw result.reason
-            return result.value
-          })
-          expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 409])
-          const index = answers.findIndex((res) => res.statusCode === 200)
-          const winner = contenders[index]
-          expect(answers[index].body.data).toMatchObject({ targetId, projectNo, sheetId, version: 2, written: true, rules: winner.rules })
-          expect(codeOf(answers[1 - index])).toBe('STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
-          await check([seed, winner])
-          const next = edit('next')
-          expect(await save(next, 2)).toMatchObject({ statusCode: 200, body: { data: { version: 3, written: true } } })
-          await check([seed, winner, next])
+      // These tenants are unique to this run. Keep the append-only audit evidence, including on failure.
+      await withSwitch(async () => {
+        const initial = await read()
+        expect(initial.statusCode).toBe(200)
+        expect(initial.body.data).toMatchObject({ projectNo, sheetId, version: 0 })
+        const { targetId } = initial.body.data
+        const controls = async () => (await q(
+          'SELECT * FROM integration_stock_prep_project_target WHERE tenant_id = ANY($1::text[]) AND id <> $2 ORDER BY id',
+          [tenantIds, targetId],
+        )).rows
+        const before = await controls()
+        expect(before).toHaveLength(2)
+        const save = async ({ user, rules }: Edit, expectedVersion: number) => callRoute(st.routes, 'POST', route, {
+          user, params: { projectNo }, body: { expectedTargetId: targetId, expectedVersion, rules },
         })
-      } finally {
-        await q('DELETE FROM integration_stock_prep_audit WHERE tenant_id = ANY($1::text[])', [tenantIds])
-      }
+        const check = async (commits: Edit[]) => {
+          const version = commits.length
+          const { rules } = commits[version - 1]
+          const history = commits.slice(0, -1).map((entry, i) => ({ version: i + 1, active: entry.rules.active })).reverse()
+          const current = await read()
+          const previous = await read({ history: 'previous' })
+          expect([current.statusCode, previous.statusCode]).toEqual([200, 200])
+          expect(current.body.data).toMatchObject({ targetId, projectNo, sheetId, status: 'active', version, rules })
+          expect(previous.body.data).toEqual({ targetId, projectNo, sheetId, status: 'active', version, history })
+          expect((await q(
+            `SELECT material_change_rules_version AS version, material_change_rules AS rules, material_change_rules_history AS history
+             FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2 AND id = $3 AND sheet_id = $4`,
+            [tenantId, projectNo, targetId, sheetId],
+          )).rows).toEqual([{ version, rules, history }])
+          expect((await q(
+            `SELECT tenant_id, project_id, subject_id, action, mode, actor, detail FROM integration_stock_prep_audit
+             WHERE tenant_id = ANY($1::text[]) ORDER BY (detail->>'version')::int`, [tenantIds],
+          )).rows).toEqual(commits.map(({ user }, i) => ({
+            tenant_id: tenantId, project_id: projectNo, subject_id: sheetId, action: 'project_fields_update',
+            mode: 'material_change_rules', actor: user.id, detail: { targetId, version: i + 1, tenantClaimVerified: false },
+          })))
+          expect(await controls()).toEqual(before)
+        }
+
+        const seed = edit('seed')
+        expect(await save(seed, 0)).toMatchObject({ statusCode: 200, body: { data: { version: 1, written: true } } })
+        const contenders = [edit('a'), edit('b')]
+        const { PROJECT_TARGET_CREATE_LOCK_PREFIX } = require(path.join(PLUGIN_LIB, 'stock-preparation-project-target-store.cjs'))
+        // A third transaction holds just this tenant's lock until both route transactions are waiting on it.
+        // Keep the switch enabled until both settle, including on a timeout or a failed lock observation.
+        let replies = Promise.allSettled([] as ReturnType<typeof save>[])
+        try {
+          await poolManager.get().transaction(async ({ query }) => {
+            await query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`])
+            replies = Promise.allSettled(contenders.map((entry) => save(entry, 1)))
+            const deadline = Date.now() + 10000
+            do {
+              const { rows } = await query(`SELECT count(DISTINCT pid)::int AS waiting FROM pg_locks
+                WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
+              if (rows[0].waiting === 2) return
+              await new Promise((resolve) => setTimeout(resolve, 25))
+            } while (Date.now() < deadline)
+            throw new Error('two material rule saves did not queue on the registration lock')
+          })
+        } finally {
+          await replies
+        }
+        const answers = (await replies).map((result) => {
+          if (result.status === 'rejected') throw result.reason
+          return result.value
+        })
+        expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 409])
+        const index = answers.findIndex((res) => res.statusCode === 200)
+        const winner = contenders[index]
+        expect(answers[index].body.data).toMatchObject({ targetId, projectNo, sheetId, version: 2, written: true, rules: winner.rules })
+        expect(codeOf(answers[1 - index])).toBe('STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
+        await check([seed, winner])
+        const next = edit('next')
+        expect(await save(next, 2)).toMatchObject({ statusCode: 200, body: { data: { version: 3, written: true } } })
+        await check([seed, winner, next])
+      })
       g9Pass('G9-MATERIAL-RULES-RACE', { queued: 2, responses: [200, 409], versions: [1, 2, 3], history: [2, 1], audits: 3, unchanged: 2 })
     })
 
