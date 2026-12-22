@@ -17,6 +17,8 @@
 
 | 操作 | 用途和限制 |
 | --- | --- |
+| `snapshot-batches` 下的批次列表、`dispatch-history`、`received-lines` 和 `changes` | 结合项目权限和批次归属读取已分派、已接收和变更明细 |
+| 项目目标下的 `material-change-rules` | 分别检查读取和维护权限，保存规则变更及可追溯历史 |
 | 项目刷新下的 `deferred-summary`、`confirmed-changes` 和 `reductions` | 根据项目读取权限查询暂缓、已确认差异和扣减历史 |
 | 变更计划下的 `selection-check` 和 `dispatch-selected` | 先校验所选需求，再按现行授权分派或暂缓 |
 | 变更计划下的 `preflight-reduction` 和 `apply-reduction` | 区分预检和明确确认的写入，提交时重读证据 |
