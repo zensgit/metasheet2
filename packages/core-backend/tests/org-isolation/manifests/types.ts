@@ -61,9 +61,9 @@ export interface PersistedReferenceEntry {
    *  caller-defined payload where any id may be a reference (its owner scans or types it); `AOI`; or `unclassified`. */
   refs: 'none' | 'open' | 'AOI' | 'unclassified' | string[]
   owner: string
-  /** The column's writer (E11): the type it serializes, the function / `Class.method` that builds the payload, or —
-   *  when the writer takes the payload as `unknown` — every call site that hands it one (`callers`: the argument
-   *  expression at `arg` of each call to `symbol`). `writerDigest` pins those declarations and their in-repo closure,
+  /** The column's writer (E11): the serialized type or a producer (a function, `Class.method` or a plugin
+   *  factory's named `factory.member`). For an untyped sink, `callers` binds the argument expression at `arg`
+   *  of each call to `symbol`. `writerDigest` pins those declarations and their in-repo closure,
    *  following type references and the functions they call. */
   writer?: PayloadBinding | PayloadBinding[]
   writerDigest?: string
