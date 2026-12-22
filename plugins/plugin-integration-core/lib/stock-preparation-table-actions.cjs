@@ -27,7 +27,7 @@
 //       `evidenceForDryRun`, not in the dry-run token, not in the ledger, not in the audit row.
 //       Four negative guards pin those four.
 
-const { bomReviewRules, bomReviewReceipts } = require('./stock-preparation-bom-review-receipts.cjs')
+const { bomReviewRules, bomReviewReceipts, sandboxOriginalReceiptRules } = require('./stock-preparation-bom-review-receipts.cjs')
 const crypto = require('node:crypto')
 
 // S1: the project-sheet objectId rule (own-base.cjs holds it beside the base pair; see its note on
@@ -58,10 +58,12 @@ const {
   DECISIONS,
   EXISTING_ROW_CREATED_BY,
   EXISTING_ROW_RECORD_REF,
+  EXISTING_ROW_AMBIGUOUS_FIELDS,
   duplicateExpandedKeyDiagnosticsForRows,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
+const { holdFingerprint, isOrdinarySpecificationOnlyChange } = require('./stock-preparation-continuation-pairing.cjs')
 const {
   buildConflictPolicyReview,
   loadTableScopeConflictPolicies,
@@ -110,7 +112,10 @@ const {
 const { buildExecutionIntent } = require('./stock-preparation-execution-intent.cjs')
 // Batch-refresh step 6a-2 (S6-2; R-91): the recovery assessment (pure) and the refresh store's recovery vocabulary.
 const executionRecovery = require('./stock-preparation-execution-recovery.cjs')
-const { REFRESH_STORE_ERROR_CODES, StockPreparationRefreshStoreError, UNFINISHED_EXECUTION_STATUSES } = require('./stock-preparation-continuation-store.cjs')
+const { changesProtectedStockPreparationSpec } = require('./stock-preparation-selected-dispatch-plan.cjs')
+const {
+  REFRESH_STORE_ERROR_CODES, StockPreparationRefreshStoreError, UNFINISHED_EXECUTION_STATUSES, assertSelectedQuantityNotReduced,
+} = require('./stock-preparation-continuation-store.cjs')
 const {
   applyStockPreparationPlan,
   countAttemptedHostWrites,
@@ -170,6 +175,7 @@ const {
 const {
   classifyManualPrefixRow,
   createManualPrefixCollector,
+  EXISTING_ROWS_MANUAL_PREFIX,
   persistManualRowsLastPull,
   summarizeManualSupplement,
 } = require('./stock-preparation-manual-rows.cjs')
@@ -1161,19 +1167,31 @@ function ensureWriteRecordsApi(recordsApi) {
   return recordsApi
 }
 
+// A shadowed key can conceal a second candidate for an otherwise unique target.
+const EXISTING_ROW_AMBIGUOUS_KEY = Symbol('existingRow.ambiguousKey')
+
+function unmapRecordFields(record, fieldIdMap = {}) {
+  return unmapRecordWithInverse(record, invertFieldIdMap(fieldIdMap || {}))
+}
+
 // GOV-05: the ONE place the records API's `createdBy` (meta_records.created_by) used to be dropped.
 // It rides out on the planner's Symbol key — never as a string key, so it is not a column, not in
 // `Object.keys`, not in stableStringify (buildRevision), not in JSON (responses / token store). Set
 // only when the host surfaced a non-blank string; a NULL created_by (plugin-written row) leaves the
 // key ABSENT. Read from the RECORD envelope, never from `data`: a `createdBy` cell cannot forge it.
-function unmapRecordFields(record, fieldIdMap = {}) {
+function unmapRecordWithInverse(record, inverse) {
   const data = isPlainObject(record && record.data) ? record.data : record
-  const inverse = {}
-  for (const [logical, physical] of Object.entries(fieldIdMap || {})) inverse[physical] = logical
   const out = {}
+  let ambiguous = false
   for (const [field, value] of Object.entries(data || {})) {
-    out[inverse[field] || field] = value
+    const logical = inverse[field] || field
+    if (Object.hasOwn(out, logical)) {
+      ambiguous = true
+      if (logical === 'idempotencyKey') Object.defineProperty(out, EXISTING_ROW_AMBIGUOUS_KEY, { value: true })
+    }
+    out[logical] = value
   }
+  if (ambiguous) Object.defineProperty(out, EXISTING_ROW_AMBIGUOUS_FIELDS, { value: true })
   const createdBy = isPlainObject(record) && data !== record ? record.createdBy : undefined
   if (typeof createdBy === 'string' && createdBy.trim() !== '') out[EXISTING_ROW_CREATED_BY] = createdBy
   return out
@@ -1213,6 +1231,7 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
   // rows and the parked-prefix Symbol are byte-identical (no strip, no Symbol).
   const pullBatchBand = normalizePullBatchReaderBand(options.pullBatchBand, { fieldIdMap: target.fieldIdMap })
   const rows = []
+  const inverse = invertFieldIdMap(target.fieldIdMap || {})
   // 人工补充行 B1 (ADR §5.1): EVERY row whose key starts with `manual:` leaves planning here, page by page — the M′
   // rows as manual rows, the rest counted as unbound prefix rows. Neither enters the array the planner, the
   // revision, the settlement digest, the change plan, the export gate's digest or pilot readiness read; both ride on
@@ -1234,7 +1253,7 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
       throw new StockPreparationTableActionError(500, 'TABLE_ACTION_RECORDS_API_INVALID', 'queryRecords must return an array')
     }
     for (const record of pageRows) {
-      const row = withExistingRowRecordRef(unmapRecordFields(record, target.fieldIdMap), record)
+      const row = withExistingRowRecordRef(unmapRecordWithInverse(record, inverse), record)
       // 批次标识 BI-1b: BEFORE the prefix classification, so a parked manual row carries the Symbol too (BI-2 reads it).
       if (pullBatchBand) stripPullBatchBand(row, record, pullBatchBand)
       const prefixKind = manualPrefixKindOf(target, record, row)
@@ -1252,6 +1271,15 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
   throw new StockPreparationTableActionError(422, 'TABLE_ACTION_EXISTING_ROWS_TOO_LARGE', 'existing stock-preparation rows exceeded maxPages', {
     maxPages,
   })
+}
+
+// Archive replay and selected dispatch use the same server-derived batch columns
+// as a live pull. Labels must never enter the material comparison or its digest.
+function readSelectedProjectRows(recordsApi, provisioning, scope, target) {
+  const pullBatchBand = pullBatchLanes.derivePullBatchBand({
+    provisioning, projectId: scope.tenantId + ':integration-core', target,
+  })
+  return readExistingStockPreparationRows(recordsApi, target, scope.projectNo, { pullBatchBand })
 }
 
 // #5860 option A — ONE SHEET = ONE PROJECT, enforced at the table level.
@@ -1303,13 +1331,68 @@ function stockPreparationRowIsActive(value) {
   return Boolean(value)
 }
 
+// Only computeDryRun's private review lane collects the physical marker set. All other
+// callers still refuse split rows, including the pre-token and in-lease apply checks.
+const SELECTED_REVIEW_SCAN = Symbol('selectedReviewScan')
+const splitMarker = value => typeof value === 'string' && value.trimStart().startsWith('split:')
+
+function refuseSelectedReview() {
+  throw new StockPreparationTableActionError(
+    409,
+    'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED',
+    '此表已有下发的拆分记录，请先到批次历史核对来源和数量。',
+    { reason: 'selected_append_review_required', partial: false },
+  )
+}
+
+// Whole-plan confirmation can change the old side of an existing relationship.
+// Match both its physical record and key during the existing full-sheet scan.
+// Hold presence flags are not evidence of what a department has completed.
+function specificationCheck(records, target, projectNo) {
+  const changes = records?.filter(record => Object.hasOwn(record.fields, 'componentSpec'))
+  if (!changes?.length) return null
+  const byId = new Map(changes.map(record => [record.recordId, record]))
+  const keys = new Set(changes.map(record => record.key))
+  const matched = new Set()
+  const physicalKey = target.fieldIdMap?.idempotencyKey
+  let ambiguous = byId.size !== changes.length || keys.size !== changes.length
+  let protectedChange = false
+  return {
+    observe(raw, row) {
+      const change = byId.get(raw?.id)
+      if (!change && !keys.has(row.idempotencyKey) && !keys.has(raw?.data?.idempotencyKey)
+        && !(physicalKey && keys.has(raw?.data?.[physicalKey]))) return
+      if (!change || matched.has(raw.id) || row[EXISTING_ROW_AMBIGUOUS_FIELDS]
+        || !Number.isSafeInteger(raw.version) || raw.version < 1 || (raw.sheetId != null && raw.sheetId !== target.sheetId)
+        // For an automatic two-row reopening both observations must still be current under the lock.
+        || (Object.hasOwn(change, 'recordVersion') && (raw.version !== change.recordVersion || !row.parentSourceId
+          || (row.componentSpec ?? null) !== change.fields.componentSpec.before))
+        || row.projectNo !== projectNo || row.active !== true || row.idempotencyKey !== change.key) {
+        ambiguous = true
+        return
+      }
+      matched.add(raw.id)
+      if (changesProtectedStockPreparationSpec(row, change.fields.componentSpec.after)) protectedChange = true
+    },
+    refusal() {
+      if (ambiguous || matched.size !== changes.length) return 'protected_spec_unverified'
+      return protectedChange ? 'protected_spec_change' : null
+    },
+  }
+}
+
 async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, projectNo, options = {}) {
   const api = ensureRecordsApi(recordsApi)
   const limit = positiveInteger(options.limit, 'existingRows.limit', DEFAULT_EXISTING_ROWS_PAGE_LIMIT)
   const maxPages = positiveInteger(options.maxPages, 'existingRows.maxPages', DEFAULT_EXISTING_ROWS_MAX_PAGES)
   const filters = {}
   const foreignProjects = new Set()
+  // All pages use the same resolved target. Keep this lookup local to this scan.
+  const inverse = invertFieldIdMap(target.fieldIdMap || {})
+  const physicalKey = target.fieldIdMap?.idempotencyKey
+  const specs = specificationCheck(options.specRecords, target, projectNo)
   let foreignActiveRowCount = 0
+  let hasSelectedAppendMarker = false
   let scanTruncated = true
   for (let page = 0; page < maxPages; page += 1) {
     const offset = page * limit
@@ -1323,7 +1406,23 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
       throw new StockPreparationTableActionError(500, 'TABLE_ACTION_RECORDS_API_INVALID', 'queryRecords must return an array')
     }
     for (const raw of pageRows) {
-      const row = unmapRecordFields(raw, target.fieldIdMap)
+      const row = unmapRecordWithInverse(raw, inverse)
+      specs?.observe(raw, row)
+      if (options.protectSelectedAppends === true && !hasSelectedAppendMarker) {
+        const data = isPlainObject(raw?.data) ? raw.data : raw
+        // The key is only a stop marker here. Proving a dispatched split requires its server-held
+        // receipt. Inspect both aliases before normalization and include inactive rows until a
+        // receipt-aware retirement can distinguish retired rows from accidental inactivation.
+        const physical = physicalKey ? data?.[physicalKey] : undefined
+        const logical = data?.idempotencyKey
+        if (splitMarker(physical) || splitMarker(logical)) {
+          const markers = options[SELECTED_REVIEW_SCAN]
+          if (!markers || row[EXISTING_ROW_AMBIGUOUS_FIELDS] || row.projectNo !== projectNo || row.active !== true
+            || !/^split:v1:[a-f0-9]{64}$/.test(row.idempotencyKey) || !raw.id || markers.has(raw.id)) {
+            hasSelectedAppendMarker = true
+          } else markers.set(raw.id, { key: row.idempotencyKey, version: raw.version })
+        }
+      }
       if (!stockPreparationRowIsActive(row.active)) continue
       if (row.projectNo === projectNo) continue
       foreignActiveRowCount += 1
@@ -1352,6 +1451,8 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
       scan: 'foreign_project',
     })
   }
+  if (hasSelectedAppendMarker) refuseSelectedReview()
+  return specs?.refusal()
 }
 
 // ── #4160: logical-key <-> physical fieldId translation, bound to the ONE records entry point ──────
@@ -2191,6 +2292,20 @@ function expectedRecordsOf(dryRun) {
   return out
 }
 
+// Both preview and apply use their own project read. A hold's presence flags cannot
+// establish completion, and the preview cannot vouch for the later in-lease row.
+function assertSelectedSpecificationUpdate(prior, patch) {
+  if (!Object.hasOwn(patch, 'componentSpec')) return
+  if (!prior || prior.row[EXISTING_ROW_AMBIGUOUS_FIELDS]) {
+    throw new StockPreparationRefreshStoreError(409, REFRESH_STORE_ERROR_CODES.CHANGE_PLAN_STALE,
+      'the specification target could not be verified', { reason: 'protected_spec_unverified', partial: false })
+  }
+  if (changesProtectedStockPreparationSpec(prior.row, patch.componentSpec)) {
+    throw new StockPreparationRefreshStoreError(409, REFRESH_STORE_ERROR_CODES.CHANGE_PLAN_NOT_ALLOWED,
+      'a department has completed this row', { reason: 'protected_spec_change', partial: false })
+  }
+}
+
 // PR-3a (P3-X3): an execution whose apply THREW is finished `failed` with the thrown error's code (a closed
 // token, or `apply_threw`), best effort. A finish that fails here leaves the row `running` — after the
 // release it derives 失败待恢复 and blocks the next apply (RECOVERY_PENDING) until step 6 — and is logged
@@ -2484,7 +2599,134 @@ async function assertB2aReadHardeningBeforeExpansion({ b2aTrialRegistration, b2a
 // 422 refuses before any source read. For a GOVERNED project it also replaces `installedFieldProperties` and
 // `extFieldMapping` with the strict inputs the handle reads (TD-22): a governed computation plans, verifies,
 // settles and writes with those only.
-async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, plannedAt, runId, runOnlyReview, tableScopeReview, installedFieldProperties, extFieldMapping, confirmationDecisionResolver, b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, b2aNow, targetFieldExistence, refreshGovernance, governedEntry = null, pullBatchLane = null }) {
+function planRefreshConflicts({ action, parameters, expansion, existingRows, runId, plannedAt,
+  review, installedFieldProperties, complete, refresh, sourceContentDigest, reopenProtectedSpecification }) {
+  return mapContinuationStraddle(planStockPreparationConflicts)({
+    template: action.template,
+    conflictStrategy: action.conflictStrategy,
+    expandedRows: expansion.rows,
+    ...(action.source.readPlan.bomDetail?.relationshipIdField ? { relationshipProjectNo: parameters.projectNo } : {}),
+    existingRows,
+    rowErrors: expansion.rowErrors,
+    runId: runId || `table-action:${action.actionId}`,
+    plannedAt: plannedAt || new Date().toISOString(),
+    duplicatePolicyReview: review,
+    installedFieldProperties,
+    // The declared extension band also governs which derived pack values the target can bind.
+    extensionFieldIds: action.extensionFieldIds,
+    carryPolicy: action.carryPolicy,
+    preserveReparentedPrepFields: complete,
+    ...(reopenProtectedSpecification ? { reopenProtectedSpecification: true } : {}),
+    ...(refresh?.governed ? { continuation: continuationInputFor(refresh, { action, expansion, sourceContentDigest }) } : {}),
+  })
+}
+
+// Re-plan against fresh scoped rows and the decision's consult. The caller must prove that
+// this complete expansion belongs to the immutable received batch before using the result.
+// Project-specific extension values are outside the raw BOM archive projection.
+function observeSelectedDispatchFromArchive({ action, parameters, expansion, existingRows, consult,
+  generationToken, sourceContentDigest, installedFieldProperties, runOnlyReview, tableScopeReview }) {
+  if (!action || action.extensionFieldIds?.length || consult?.governed !== true
+    || action.projectTarget?.status !== 'active' || action.projectTarget.projectNo !== parameters?.projectNo
+    || consult.scope?.projectNo !== parameters.projectNo || consult.scope.sheetId !== action.target?.sheetId
+    || typeof generationToken !== 'string' || consult.lock?.generation?.generationToken !== generationToken
+    || !Array.isArray(existingRows) || expansion?.valid !== true || expansion.status !== 'expanded'
+    || !Array.isArray(expansion.rows) || !expansion.rows.length || !Array.isArray(expansion.errors)
+    || !Array.isArray(expansion.rowErrors) || !isCompleteComputation(expansion, { hasGlobalErrors: expansion.errors.length > 0 })) return null
+  const observedDigest = stockPreparationSourceContentDigest(buildSourceContentRevision({ action, parameters, expansion }))
+  if (observedDigest !== sourceContentDigest) return null
+  const review = buildConflictPolicyReview({
+    diagnostics: duplicateExpandedKeyDiagnosticsForRows(expansion.rows), runOnlyReview, tableScopeReview,
+  })
+  const plan = planRefreshConflicts({
+    action, parameters, expansion, existingRows, installedFieldProperties, review, complete: true,
+    refresh: { governed: true, consult }, sourceContentDigest: observedDigest,
+  })
+  return { complete: true, generationToken, sourceContentDigest: observedDigest, plan }
+}
+
+// This is a read comparison only. The host proves the complete registered ledger and
+// archived occurrences. Locally require the SAME physical split set in both sheet reads,
+// and require every other row (including the manual collector) to survive by reference.
+async function selectedReviewFor({ project, markers, existingRows, action, parameters, refresh, complete, expansion, sourceContentRevision }) {
+  const originals = []
+  for (const row of existingRows) {
+    if (!splitMarker(row.idempotencyKey)) {
+      originals.push(row)
+      continue
+    }
+    const ref = row[EXISTING_ROW_RECORD_REF]
+    const marker = markers.get(ref?.id)
+    if (!marker || marker.key !== row.idempotencyKey || marker.version !== ref.version) refuseSelectedReview()
+    markers.delete(ref.id)
+  }
+  if (markers.size) refuseSelectedReview()
+  const consult = refresh?.consult
+  if (originals.length === existingRows.length) {
+    if (!refresh?.governed || !consult?.state || typeof project.hasSelectedReduction !== 'function') return null
+    const reduced = await project.hasSelectedReduction(consult.scope)
+    if (reduced === false) return null
+    if (reduced !== true) refuseSelectedReview()
+  }
+  if (!complete || expansion.valid !== true || expansion.status !== 'expanded' || !expansion.rows?.length
+    || !refresh?.governed || action.projectTarget?.status !== 'active' || action.projectTarget.projectNo !== parameters.projectNo
+    || consult.scope?.projectNo !== parameters.projectNo || consult.scope.sheetId !== action.target.sheetId
+    || !consult.lock?.generation?.generationToken || action.extensionFieldIds?.length
+    || !consult.state || consult.state.settledAt || consult.state.settledSheetMachineDigest
+    || consult.changePlans?.some(plan => ['written', 'confirmed'].includes(plan.status))) refuseSelectedReview()
+  const sourceContentDigest = stockPreparationSourceContentDigest(sourceContentRevision)
+  const review = await project({ action, parameters, consult, existingRows, expansion, sourceContentDigest })
+  const rows = review?.comparisonRows
+  if (review?.ok !== true || review.canApply !== false || !Array.isArray(rows) || rows.length !== originals.length
+    || originals.some((row, i) => rows[i] !== row) || rows[EXISTING_ROWS_MANUAL_PREFIX] !== existingRows[EXISTING_ROWS_MANUAL_PREFIX]
+    || (review.projectHolds !== undefined && (typeof review.projectHolds !== 'function'
+      || consult.state.lastComputationLane !== 'small_preview' || consult.state.lastComputationSuspended !== true
+      || consult.state.lastComputationGenerationToken !== consult.lock.generation.generationToken
+      || consult.state.lastComputationSourceContentDigest !== sourceContentDigest))) refuseSelectedReview()
+  return review
+}
+
+// Only closed content lifetimes may leave a re-observation. Never turn an empty
+// review into a clean canonical plan, settlement, export approval or apply token.
+async function selectedReviewPlan(plan, review, consult) {
+  const holds = plan.holds
+  if (!Array.isArray(holds) || !plan.continuation) refuseSelectedReview()
+  let pending = holds
+  if (review.projectHolds) {
+    const result = await review.projectHolds({ holds, plan })
+    if (!Array.isArray(result?.pending) || !Array.isArray(result.processed)) refuseSelectedReview()
+    const processed = new Set(result.processed)
+    const open = new Set(consult.holds.map(hold => hold.fingerprint))
+    pending = holds.filter(hold => !processed.has(hold))
+    if (processed.size !== result.processed.length || pending.length + processed.size !== holds.length
+      || pending.length !== result.pending.length || pending.some((hold, i) => result.pending[i] !== hold)
+      || result.processed.some(hold => hold.kind !== 'content_change' || hold.confirmable !== false
+        || hold.notConfirmableReason !== 'needs_step5' || hold.runbookOnly || open.has(hold.fingerprint))) refuseSelectedReview()
+  }
+  const kinds = {}
+  for (const hold of pending) kinds[hold.kind] = (kinds[hold.kind] || 0) + 1
+  const continuation = { ...plan.continuation, suspended: true,
+    holds: { count: pending.length, confirmable: pending.filter(hold => hold.confirmable).length, kinds } }
+  // An empty original comparison alone proves nothing about prior dispatch.
+  // Keep this fact outside the plan, revision and evidence. It only describes
+  // the exact, nonempty partition verified by the private projection above.
+  return {
+    coveredByDispatch: (holds.length > 0 || review.exactReductionReplay === true) && !pending.length && !consult.holds.length,
+    plan: { ...plan, suspended: true, valid: false, holds: pending, continuation, summary: { ...plan.summary, continuation } },
+  }
+}
+
+function mayReopenProtectedSpecification(consult) {
+  if (consult?.governed !== true || !Array.isArray(consult.changePlans) || !Array.isArray(consult.executions)) return false
+  const plan = consult.changePlans.find(item => item.status === 'confirmed')
+  return Boolean(plan && [1, 2].includes(plan.recordCount) && plan.writeRecordCount === plan.recordCount && plan.executionId === null
+    && Array.isArray(plan.continuationIds) && plan.continuationIds.length === 0 && plan.absorbedCount === 0
+    && !consult.changePlans.some(item => item.status === 'written')
+    && !consult.executions.some(item => item.refreshBinding?.changePlanId === plan.id
+      || UNFINISHED_EXECUTION_STATUSES.includes(item.status)))
+}
+
+async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, plannedAt, runId, runOnlyReview, tableScopeReview, installedFieldProperties, extFieldMapping, confirmationDecisionResolver, b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, b2aNow, targetFieldExistence, refreshGovernance, governedEntry = null, pullBatchLane = null, projectSelectedDispatchReview, prepareProtectedSpecReopen }) {
   assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
   // 目标表字段存在性 — BEFORE the B2a contract, before the first source row, before any plan. A target
   // whose template/ext columns are gone refuses here (422 TARGET_SCHEMA_INCOMPLETE), so no source read,
@@ -2597,7 +2839,10 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // #5860: one sheet = one project. BEFORE the plan (dry-run) and, because apply recomputes this very
   // dry-run before its first write, BEFORE any write on the apply path. Sits after the project-scoped
   // read so the first records read stays the project read every caller and test already pins.
-  await assertTargetSheetHoldsNoForeignActiveRows(recordsApi, action.target, parameters.projectNo)
+  const markers = typeof projectSelectedDispatchReview === 'function' ? new Map() : null
+  await assertTargetSheetHoldsNoForeignActiveRows(recordsApi, action.target, parameters.projectNo, {
+    protectSelectedAppends: true, [SELECTED_REVIEW_SCAN]: markers,
+  })
   const duplicateDiagnostics = duplicateExpandedKeyDiagnosticsForRows(expansion.rows)
   let conflictPolicyReview = buildConflictPolicyReview({
     diagnostics: duplicateDiagnostics,
@@ -2609,37 +2854,17 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // the planner compares it with THIS one); the same value rides the result below.
   const sourceContentRevision = buildSourceContentRevision({ action, parameters, expansion })
   const complete = isCompleteComputation(expansion, { hasGlobalErrors })
+  const reviewOnly = markers ? await selectedReviewFor({ project: projectSelectedDispatchReview, markers,
+    existingRows, action, parameters, refresh, complete, expansion, sourceContentRevision }) : null
+  const reopenProtectedSpecification = typeof prepareProtectedSpecReopen === 'function' && !reviewOnly && complete
+    && mayReopenProtectedSpecification(refresh?.consult)
   // PR-3a: BOTH planner calls (the first plan and the re-plan after the ledger readback) carry the projection
   // for a governed project (P3-G10), and a straddling consult maps to a retryable 409 (P3-G9).
-  const planConflicts = mapContinuationStraddle(planStockPreparationConflicts)
   function planWithReview(review) {
-    return planConflicts({
-      template: action.template,
-      conflictStrategy: action.conflictStrategy,
-      expandedRows: expansion.rows,
-      ...(action.source.readPlan.bomDetail?.relationshipIdField ? { relationshipProjectNo: parameters.projectNo } : {}),
-      existingRows,
-      rowErrors: expansion.rowErrors,
-      runId: runId || `table-action:${action.actionId}`,
-      plannedAt: plannedAt || new Date().toISOString(),
-      duplicatePolicyReview: review,
-      installedFieldProperties,
-      // F1c/F1c-b: the DECLARED extension band. The planner derives 当前组件排序号 / 父组件排序号 /
-      // 名称及规格 / 父组件图号 / 父组件名称 into pack columns only when they are on this list.
-      // IN EXPLICIT BINDING MODE that list is exactly the one `assertTargetFieldMapCompleteness`
-      // already forces the target's fieldIdMap to bind, so a derived value cannot reach the writer
-      // as an unbound `ext_` id. In implicit mode the claim does not hold: that check returns early
-      // (:559 `if (!targetFieldMapHasExplicitBindings(action.target.fieldIdMap)) return`) and the
-      // writer's refusal is gated the same way (stock-preparation-apply-writer.cjs:146
-      // `if (explicit && ...)`), so the logical id passes through instead of failing — there the
-      // backstop is the planner's other gate, `pickFields`' pack-aware writable band.
-      extensionFieldIds: action.extensionFieldIds,
-      // Explicit W4 action policies and governed continuation keep their own carry semantics.
-      carryPolicy: action.carryPolicy,
-      preserveReparentedPrepFields: complete,
-      // PR-3a (O-16 + AMB-1) + PR-8 (`changePlan`, review fix N3 `expectedContent`): exactly the 11-key continuation input,
-      // governed only; absent otherwise.
-      ...(refresh && refresh.governed ? { continuation: continuationInputFor(refresh, { action, expansion, sourceContentDigest: stockPreparationSourceContentDigest(sourceContentRevision) }) } : {}),
+    return planRefreshConflicts({
+      action, parameters, expansion, existingRows: reviewOnly?.comparisonRows ?? existingRows, runId, plannedAt, review, installedFieldProperties, complete, refresh,
+      sourceContentDigest: refresh?.governed ? stockPreparationSourceContentDigest(sourceContentRevision) : null,
+      reopenProtectedSpecification,
     })
   }
   let plan = planWithReview(conflictPolicyReview)
@@ -2649,7 +2874,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // reconcile -> confirm -> dry-run as long as the actual inputs are unchanged.
   const confirmationInputRevision = buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
   let confirmationReview
-  if (typeof confirmationDecisionResolver === 'function' && plan.counts[DECISIONS.MANUAL_CONFIRM] > 0) {
+  if (!reviewOnly && typeof confirmationDecisionResolver === 'function' && plan.counts[DECISIONS.MANUAL_CONFIRM] > 0) {
     const resolved = await confirmationDecisionResolver({
       projectNo: parameters.projectNo,
       plan,
@@ -2666,6 +2891,8 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       confirmationReview = mergedTableScopeReview
     }
   }
+  const selectedReview = reviewOnly && await selectedReviewPlan(plan, reviewOnly, refresh.consult)
+  if (selectedReview) plan = selectedReview.plan
   const revision = buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
   // 人工补充行 B1 (ADR §5.1 / §5.3): the manual rows the read took out, compared with THIS plan's ADD decisions only.
   // Computed AFTER the revision and outside the plan, so nothing hashed moves; null for a sheet without a prefix row.
@@ -2681,7 +2908,11 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     // PR-3a (O-2): a SUSPENDED plan is never applicable — no token, no `small_preview` bump; a governed
     // computation over an incomplete read is never applicable either. `plan.suspended` is absent on every
     // not-governed plan, so that term is true and the not-governed answer is unchanged.
-    canApply: !hasGlobalErrors && !hasHardRowErrors && plan.suspended !== true && !(refresh && refresh.governed && !complete),
+    ...(reviewOnly ? { selectedReviewOnly: true } : {}),
+    ...(reviewOnly?.emptyPreviewContext && plan.holds.length === 0 ? {
+      emptyPreviewContext: reviewOnly.emptyPreviewContext, coveredByDispatch: selectedReview.coveredByDispatch,
+    } : {}),
+    canApply: !reviewOnly && !hasGlobalErrors && !hasHardRowErrors && plan.suspended !== true && !(refresh && refresh.governed && !complete),
     hasGlobalErrors,
     conflictPolicyReview,
     confirmationDecision: confirmationDecisionEvidence(confirmationReview, confirmationInputRevision),
@@ -2799,6 +3030,56 @@ function hasHardApplyBlockingRowErrors(expansion) {
   return rowErrors.some((entry) => isPlainObject(entry) && HARD_APPLY_BLOCKING_ROW_ERROR_TYPES.has(entry.type))
 }
 
+// The intake transaction may roll back AFTER the preview reconciles. Only the immediately
+// preceding, unchanged consultation can attest to that preview's time. The intake still
+// checks the locked state, both physical targets and the original withdrawal lifetime.
+function restorationRetryEvidence(dryRun, result, generationToken, sourceContentDigest) {
+  const { scope, state, holds, decisionVersionObserved } = dryRun.refresh.consult
+  const inScope = row => row && row.tenantId === scope.tenantId && row.sheetId === scope.sheetId && row.projectNo === scope.projectNo
+  const at = state?.lastComputationAt
+  if (dryRun.selectedReviewOnly || !inScope(state) || !optionalString(state.id) || state.id !== result.stateId
+    || !Number.isSafeInteger(state.version) || state.version < 1 || !Number.isSafeInteger(result.version)
+    || state.version + 1 !== result.version || !Number.isSafeInteger(state.decisionVersion) || state.decisionVersion < 0
+    || state.decisionVersion !== decisionVersionObserved || state.decisionVersion !== result.decisionVersion
+    || state.lastComputationLane !== 'small_preview' || state.lastComputationSuspended !== true
+    || typeof at !== 'string' || !Number.isFinite(Date.parse(at)) || new Date(at).toISOString() !== at
+    || !optionalString(generationToken) || state.lastComputationGenerationToken !== generationToken
+    || state.lastComputationSourceContentDigest !== sourceContentDigest || state.holdSetFingerprint !== result.holdSetFingerprint
+    || holds?.length !== 1 || dryRun.plan.holds.length !== 1 || result.holds?.kept !== 1
+    || result.holds.opened !== 0 || result.holds.superseded !== 0 || result.holds.open !== 1) return null
+  const prior = holds[0]
+  const current = dryRun.plan.holds[0]
+  if (!inScope(prior) || !optionalString(prior.id) || prior.status !== 'open' || prior.lastSeenAt !== at
+    || prior.kind !== 'content_change' || prior.confirmable !== false || prior.notConfirmableReason !== 'needs_step5'
+    || prior.runbookOnly || prior.continuationId !== null || !isOrdinarySpecificationOnlyChange(prior.detail)
+    || prior.fingerprint !== current.fingerprint || holdFingerprint(prior) !== prior.fingerprint
+    || !isOrdinarySpecificationOnlyChange(current.detail)) return null
+  // A record version is intentionally outside the hold fingerprint. Compare it explicitly.
+  const { recordId, recordVersion, key } = prior.detail
+  if (!optionalString(recordId) || !optionalString(key) || !Number.isSafeInteger(recordVersion) || recordVersion < 1
+    || prior.subject?.recordId !== recordId || current.detail.recordId !== recordId
+    || current.detail.recordVersion !== recordVersion || current.detail.key !== key) return null
+  const restorationTargets = []
+  for (const row of dryRun.existingRows) {
+    if (row[EXISTING_ROW_AMBIGUOUS_KEY]) return null
+    const ref = row[EXISTING_ROW_RECORD_REF]
+    restorationTargets.push(Object.freeze({
+      recordId: ref?.id ?? null, recordVersion: ref?.version ?? null, key: row.idempotencyKey, projectNo: row.projectNo,
+      active: row.active, parentSourceId: row.parentSourceId ?? null, componentSpec: row.componentSpec ?? null,
+      ambiguous: !!row[EXISTING_ROW_AMBIGUOUS_FIELDS] || !Number.isSafeInteger(ref?.version) || ref.version < 1,
+      procurementDone: row.procurementDone, warehouseDone: row.warehouseDone,
+    }))
+  }
+  return {
+    previousPreview: Object.freeze({
+      stateId: state.id, stateVersion: state.version, decisionVersion: state.decisionVersion,
+      lastComputationAt: at, generationToken, sourceContentDigest, holdSetFingerprint: state.holdSetFingerprint,
+      member: Object.freeze({ id: prior.id, fingerprint: prior.fingerprint, recordId, recordVersion, key }),
+    }),
+    restorationTargets: Object.freeze(restorationTargets),
+  }
+}
+
 async function dryRunStockPreparationAction(input = {}) {
   const action = assertStockPreparationTargetReady(input.action)
   const parameters = normalizeActionParameters(input.parameters)
@@ -2859,6 +3140,9 @@ async function dryRunStockPreparationAction(input = {}) {
     b2aNow: input.now,
     // PR-3a: the route's governance handle (absent = a direct lib caller = the pre-step-4 path).
     refreshGovernance: input.refreshGovernance,
+    // Private server callback, deliberately absent from apply and every other compute entry point.
+    projectSelectedDispatchReview: input.projectSelectedDispatchReview,
+    prepareProtectedSpecReopen: input.prepareProtectedSpecReopen,
     // R-69 1b-i: `null` unless a governed entry passed a signal or a checkpoint.
     governedEntry,
     // 批次标识 BI-1b: the reader strip (always) and, while the switch is on, the band probe fold.
@@ -2890,7 +3174,38 @@ async function dryRunStockPreparationAction(input = {}) {
   // PR-3a (design §8.4, D-13 / TD-24): THE ONE hold reconciliation of a governed, COMPLETE preview — after the
   // pilot guard and BEFORE the token block, so a store failure (503) or a decision that landed since the consult
   // (409 STATE_MOVED) leaves no token and no `small_preview` bump. A settling preview settles here.
-  const refreshOutcome = await reconcileComputation(dryRun, { lane: 'small_preview', ...(recovery ? {} : { settle: { template: action.template } }) })
+  const refreshOutcome = await reconcileComputation(dryRun, {
+    lane: 'small_preview',
+    ...(recovery || dryRun.selectedReviewOnly ? {} : { settle: { template: action.template } }),
+    prepareProtectedSpecReopen: input.prepareProtectedSpecReopen,
+  })
+  // A held refresh can still be a complete raw receipt. Hand its private expansion to
+  // the optional intake only after reconciliation has accepted the complete source.
+  // Never attach this input to the HTTP response or the write token.
+  let receivedArchive
+  if (!recovery && refreshOutcome?.suspended && dryRun.refresh?.complete === true && dryRun.plan.holds?.length
+    && typeof input.onSelectedDispatchPreview === 'function') {
+    const { consult } = dryRun.refresh
+    const { tenantId, projectNo, sheetId } = consult.scope
+    const generationToken = consult.lock?.generation?.generationToken ?? null
+    const sourceContentDigest = stockPreparationSourceContentDigest(dryRun.sourceContentRevision)
+    receivedArchive = await input.onSelectedDispatchPreview(Object.freeze({
+      action,
+      parameters,
+      scope: { tenantId, projectNo, sheetId },
+      generationToken,
+      sourceContentDigest,
+      ...restorationRetryEvidence(dryRun, refreshOutcome.result, generationToken, sourceContentDigest),
+      stateId: refreshOutcome.result.stateId,
+      stateVersion: refreshOutcome.result.version,
+      decisionVersion: refreshOutcome.result.decisionVersion,
+      openedCount: refreshOutcome.result.holds?.opened,
+      supersededCount: refreshOutcome.result.holds?.superseded,
+      holdSetFingerprint: refreshOutcome.result.holdSetFingerprint,
+      holds: dryRun.plan.holds,
+      expansion: dryRun.expansion,
+    }))
+  }
   // Step 5 PR-8 (design §9.3, C04 / C12): a WRITTEN change awaiting review (变更待复核). The preview still reconciled and
   // settled above (the 核对 of what the controlled update wrote); it mints no token unless THIS computation is the
   // controlled update of a confirmed plan it matches — the apply's REVIEW_PENDING refusal, answered in advance.
@@ -2900,6 +3215,16 @@ async function dryRunStockPreparationAction(input = {}) {
   const mintable = dryRun.canApply && !(refreshOutcome && refreshOutcome.suspended) && !recovery && !(review && review.blocksMint)
   let dryRunToken = null
   if (mintable) {
+    // The route supplies this callback only for a registered sandbox puller.
+    // Eligible plans already reopened during reconciliation. Check
+    // the remaining matched updates before superseding any earlier preview.
+    if (typeof input.prepareProtectedSpecReopen === 'function' && refreshOutcome?.changePlan?.verdict === 'matches') {
+      const expected = expectedRecordsOf(dryRun)
+      for (const decision of dryRun.plan.decisions) {
+        if (decision.decision !== DECISIONS.UPDATE) continue
+        assertSelectedSpecificationUpdate(expected.get(decision.idempotencyKey), decision.patch)
+      }
+    }
     // PLAN GENERATION (batch-refresh phase 0 step 1): an applicable preview SUPERSEDES every earlier
     // plan of this write scope. The route's binder bumps the generation (refused 409 while a live
     // writer holds the sheet — then no token is minted) and the token records the generation it was
@@ -2921,7 +3246,7 @@ async function dryRunStockPreparationAction(input = {}) {
     })
   }
   // 批次标识 BI-1b (P-2): ON only, AFTER the token — whether the coming apply would stamp; fail-soft, never refuses.
-  const pullBatchPreview = await pullBatchLanes.previewSmallPullBatch({ lane: pullBatchLane, dryRun, action, parameters })
+  const pullBatchPreview = dryRun.selectedReviewOnly ? null : await pullBatchLanes.previewSmallPullBatch({ lane: pullBatchLane, dryRun, action, parameters })
   // W3a. Computed ONLY when the caller explicitly asked and the route's operator-scope gate let the
   // flag through (http-routes.cjs `tableActionDryRun`) — see the module header. Note the position:
   // AFTER the token was minted from `dryRun.revision`, so it is structurally impossible for this to
@@ -2930,10 +3255,28 @@ async function dryRunStockPreparationAction(input = {}) {
     ? summarizeMissingComponents(dryRun.expansion)
     : null
   // 人工补充行 B1 (ADR §5.3): every refusal above has passed — this preview finished, so its reminder is the latest.
-  await persistManualRowsReminder(input, dryRun, 'dry_run', action)
+  if (!dryRun.selectedReviewOnly) await persistManualRowsReminder(input, dryRun, 'dry_run', action)
+  const status = recovery ? 'recovery_pending' : withReviewStatus(dryRunStatus(dryRun, refreshOutcome), review)
+  // An empty selected review can archive its raw observation independently.
+  // Never include private rows in the response, job storage or an apply token.
+  let reviewContext
+  let alreadyCoveredByDispatch = false
+  if (status === 'suspended' && dryRun.selectedReviewOnly && !dryRunToken && !dryRun.plan.holds.length
+    && refreshOutcome?.result.holds?.open === 0 && refreshOutcome.result.holdSetFingerprint === null
+    && typeof dryRun.emptyPreviewContext === 'function') {
+    const empty = await dryRun.emptyPreviewContext(refreshOutcome.result, dryRun.coveredByDispatch)
+    reviewContext = empty?.context
+    if (typeof reviewContext === 'string' && /^[a-f0-9]{64}$/.test(reviewContext)) {
+      if (dryRun.coveredByDispatch) alreadyCoveredByDispatch = empty.alreadyCoveredByDispatch === true
+      else receivedArchive = empty.receivedArchive
+    }
+  }
   return {
     action: publicActionMetadata(action),
-    status: recovery ? 'recovery_pending' : withReviewStatus(dryRunStatus(dryRun, refreshOutcome), review),
+    status,
+    ...(alreadyCoveredByDispatch ? { alreadyCoveredByDispatch: true } : {}),
+    ...(status === 'suspended' && (receivedArchive === 'available' || receivedArchive === 'unavailable') ? { receivedArchive } : {}),
+    ...(typeof reviewContext === 'string' && /^[a-f0-9]{64}$/.test(reviewContext) ? { restoredQuantityReviewContext: reviewContext } : {}),
     largeBom: isLargeBomBoundedExpansion(dryRun.expansion),
     boundedPreview: largeBomBoundedPreview(dryRun.expansion),
     dryRunToken,
@@ -3149,6 +3492,31 @@ async function prepareStockPreparationMvpSnapshot(input = {}) {
       throw new StockPreparationTableActionError(409, STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH_CODE, 'the sheet does not hold everything this sync read; nothing was stored', { reason: 'sheet_not_settled', pending })
     }
   }
+  // Keep the full expansion private. The paired MVP re-read can prove the first
+  // committed write by parity and journal, without changing formal settlement.
+  if (writtenSourceContentDigest !== null && dryRun.refresh?.governed && dryRun.refresh.complete === true
+    && typeof input.onSelectedOriginalPrepared === 'function') {
+    const { consult } = dryRun.refresh
+    const state = consult.state
+    const generationToken = consult.lock?.generation?.generationToken
+    const settled = state?.settledAt && state.settledSourceContentDigest === writtenSourceContentDigest
+    const first = consult.executions?.length === 1 ? consult.executions[0] : null
+    const firstWriteParity = input.allowFirstWriteParity === true && state?.settledAt === null && state.settledExecutionId === null
+      && state.lastComputationLane === 'small_apply' && state.lastComputationSuspended === false && state.holdSetFingerprint === null
+      && state.lastComputationSourceContentDigest === writtenSourceContentDigest && state.lastComputationGenerationToken === generationToken
+      && first?.written > 0 && first.generationToken === generationToken
+    const execution = settled ? consult.executions?.find(item => item.id === state.settledExecutionId) : firstWriteParity && first
+    if (generationToken && state?.id && state.version
+      && execution?.lane === 'small_apply' && execution.status === 'succeeded' && execution.leaseRunId
+      && consult.scope.tenantId === input.tenantId && consult.scope.projectNo === parameters.projectNo
+      && consult.scope.sheetId === action.target.sheetId) {
+      input.onSelectedOriginalPrepared(Object.freeze({
+        expansion: dryRun.expansion, stateId: state.id, stateVersion: state.version, generationToken,
+        executionId: execution.id, leaseRunId: execution.leaseRunId,
+        ...(firstWriteParity ? { firstWriteParity: true } : {}),
+      }))
+    }
+  }
   return {
     action,
     parameters,
@@ -3309,6 +3677,9 @@ async function applyStockPreparationAction(input = {}) {
     projectSheetGate: input.projectSheetGate,
   })
   const parameters = normalizeActionParameters(input.parameters)
+  const selectedSandbox = input.captureSelectedOriginal === true && applyGate.mode === 'sandbox'
+    && action.projectTarget?.status === 'active' && action.projectTarget.projectNo === parameters.projectNo
+  const captureSelectedOriginal = selectedSandbox && action.source.readPlan?.part?.designUnitField && !action.extensionFieldIds?.length
   // 批次标识 BI-1b: the route's server-held lane input (band + switch + ledger + holder), validated before any IO.
   const pullBatchLane = pullBatchLanes.normalizePullBatchLaneInput(input.pullBatch)
   // PROJECT WRITE GUARD (S5): held by the route around this whole call. Required — no guard, no write
@@ -3352,7 +3723,7 @@ async function applyStockPreparationAction(input = {}) {
   // BEFORE the single-use token is burned, so the operator who creates a fresh sheet (or sweeps the
   // other project) can still apply the plan they proved. The call inside `computeDryRun` runs once
   // more a moment later for the same reason the existence probe does.
-  await assertTargetSheetHoldsNoForeignActiveRows(input.recordsApi, action.target, parameters.projectNo)
+  await assertTargetSheetHoldsNoForeignActiveRows(input.recordsApi, action.target, parameters.projectNo, { protectSelectedAppends: true })
   // I4: claimed only now — the lease is held, so a busy refusal never reached this line.
   const tokenRecord = await consumeDryRunToken(input.tokenStore, input.dryRunToken, {
     actionId: action.actionId,
@@ -3376,7 +3747,8 @@ async function applyStockPreparationAction(input = {}) {
     sourceAdapter: input.sourceAdapter,
     recordsApi: input.recordsApi,
     plannedAt: input.plannedAt,
-    runId: input.runId,
+    // The original archive's provenance joins the row stamp to this exact lease and execution.
+    runId: captureSelectedOriginal ? input.projectWriteRunId : input.runId,
     runOnlyReview,
     tableScopeReview,
     installedFieldProperties: input.installedFieldProperties,
@@ -3402,6 +3774,7 @@ async function applyStockPreparationAction(input = {}) {
     b2aNow: input.now,
     // PR-3a: the consult runs HERE, under the lease (no confirm can bump meanwhile, I2).
     refreshGovernance: input.refreshGovernance,
+    ...(selectedSandbox ? { prepareProtectedSpecReopen: input.prepareProtectedSpecReopen } : {}),
     // 批次标识 BI-1b: the reader strip (always) and, while the switch is on, the band probe fold.
     pullBatchLane,
   })
@@ -3415,7 +3788,10 @@ async function applyStockPreparationAction(input = {}) {
   // Not governed: a token carrying a refresh binding was minted for a governed project and is refused.
   let refreshOutcome = null
   if (dryRun.refresh && dryRun.refresh.governed) {
-    refreshOutcome = await reconcileComputation(dryRun, { lane: 'small_apply' })
+    refreshOutcome = await reconcileComputation(dryRun, {
+      lane: 'small_apply',
+      prepareProtectedSpecReopen: input.prepareProtectedSpecReopen,
+    })
     assertNoUnfinishedExecution(dryRun.refresh.consult, projectWriteGuard)
     if (!dryRun.refresh.complete) {
       throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable', { reason: 'refresh_incomplete_computation', partial: false })
@@ -3448,6 +3824,24 @@ async function applyStockPreparationAction(input = {}) {
   // No-op on the sandbox path (mode!=='production'); rejects before any write on the production path.
   const cleanRowCount = (dryRun.plan.counts[DECISIONS.ADD] || 0) + (dryRun.plan.counts[DECISIONS.UPDATE] || 0)
   assertProductionCleanRowsWithinBound(applyGate, cleanRowCount)
+  const governedApply = Boolean(dryRun.refresh && dryRun.refresh.governed)
+  const intentExpectedRecords = governedApply ? expectedRecordsOf(dryRun) : null
+  // A confirmation may predate opt-in. A governed project can also receive
+  // direct updates after its pilot marker is cleared. Check every planned
+  // quantity and specification against the in-lease rows before starting any execution.
+  const archivedQuantityUpdate = !selectedSandbox && governedApply && action.projectTarget?.status === 'active'
+    && dryRun.plan.decisions.some(d => d.decision === DECISIONS.UPDATE && Object.hasOwn(d.patch, 'totalQuantity'))
+    && await input.hasSelectedArchive(parameters.projectNo)
+  if (governedApply && (selectedSandbox || archivedQuantityUpdate)) {
+    for (const decision of dryRun.plan.decisions) {
+      if (decision.decision !== DECISIONS.UPDATE) continue
+      const prior = intentExpectedRecords.get(decision.idempotencyKey)
+      if (Object.hasOwn(decision.patch, 'totalQuantity')) {
+        assertSelectedQuantityNotReduced(prior?.row.totalQuantity, decision.patch.totalQuantity)
+      }
+      if (selectedSandbox) assertSelectedSpecificationUpdate(prior, decision.patch)
+    }
+  }
   // 批次标识 BI-1b (design §6.1, P-1): the ONE evaluation of this execution — after every refusal above, BEFORE the
   // execution is begun (a pull-batch refusal — 409 INSTALL_IN_PROGRESS, 503 STORE_FAILED — never leaves a governed
   // execution behind). Switch off => null: zero ledger IO, byte-identical writer call and answer.
@@ -3456,14 +3850,12 @@ async function applyStockPreparationAction(input = {}) {
   // target.fieldIdMap, so the scoped API must NOT translate a second time (#4160). PR-3a (TD-30, R-11):
   // built BEFORE the execution is begun, so a throw here leaves no `running` row behind.
   const scopedRecordsApi = await createTargetScopedRecordsApi(input.recordsApi, action.target, { fieldIdTranslation: 'pre_mapped' })
-  const governedApply = Boolean(dryRun.refresh && dryRun.refresh.governed)
   const refreshScope = governedApply ? dryRun.refresh.consult.scope : null
   const storeScope = refreshScope ? { tenantId: refreshScope.tenantId, sheetId: refreshScope.sheetId, projectNo: refreshScope.projectNo } : null
   // Batch-refresh step 6a-1 (S6-1, design §3.2; R-91): the values-free INTENT JOURNAL of this execution, from THIS
   // in-lease recompute (O-10: the plan the writer receives, the versions it fences on, the writer's own pack-aware band)
   // — never the token or a preview. Governed only: a not-governed apply begins no execution and journals nothing (C09).
   const executionPlanDigest = governedApply ? planDigestOf(dryRun.plan) : null
-  const intentExpectedRecords = governedApply ? expectedRecordsOf(dryRun) : null
   const executionIntent = governedApply
     ? buildExecutionIntent({
       plan: dryRun.plan,
@@ -3480,9 +3872,14 @@ async function applyStockPreparationAction(input = {}) {
   // the refresh binding the apply just verified. A begin failure refuses before any write (partial: false).
   // Step 6a-1: ONE transaction with the journal; 批次标识's unprefixed source digest rides along only when this run
   // stamps (R-65; the switch off => no pull-batch run => no key at all).
+  const sourceContentDigest = stockPreparationSourceContentDigest(dryRun.sourceContentRevision)
+  const externalSystemId = action.source.externalSystemId
   const reviewRules = governedApply && process.env.QIAN_STOCK_REVIEW_TARGETS
-    ? bomReviewRules(process.env.QIAN_STOCK_REVIEW_TARGETS, storeScope, action.source.externalSystemId, stockPreparationSourceContentDigest(dryRun.sourceContentRevision))
+    ? bomReviewRules(process.env.QIAN_STOCK_REVIEW_TARGETS, storeScope, externalSystemId, sourceContentDigest)
     : []
+  if (captureSelectedOriginal && governedApply) {
+    reviewRules.push(...sandboxOriginalReceiptRules({ rules: reviewRules, dryRun, externalSystemId, sourceContentDigest }))
+  }
   const execution = governedApply
     ? await dryRun.refresh.handle.store.beginExecution({
       ...storeScope,
@@ -3529,6 +3926,7 @@ async function applyStockPreparationAction(input = {}) {
       // planned against; a conflict re-reads once (human-only move => one retry; a plugin-written column moved =>
       // the run stops 409 STOCK_PREP_CHANGE_PLAN_STALE). Governed or not.
       expectedRecords: expectedRecordsOf(dryRun),
+      ...(selectedSandbox && governedApply ? { protectCompletedSpecifications: true } : {}),
       // 批次标识 BI-1b (design §3.4): the create leg's side input — built AFTER the execution exists (critic M9), so the
       // lazy allocation links the exec_ id. Absent => byte-identical writer call.
       ...(pullBatchRun && pullBatchRun.evaluation.ready ? { pullBatchStamp: pullBatchRun.stampFor(execution) } : {}),
@@ -3900,6 +4298,7 @@ module.exports = {
   resolveTargetFieldIds,
   createTargetScopedRecordsApi,
   dryRunStockPreparationAction,
+  observeSelectedDispatchFromArchive,
   largeBomBackgroundExpansionCaps,
   prepareStockPreparationConfirmationDecisions,
   prepareStockPreparationMvpSnapshot,
@@ -3949,6 +4348,7 @@ module.exports = {
     addRecordsOfPlan,
     manualPrefixKindOf,
     readExistingStockPreparationRows,
+    readSelectedProjectRows,
     assertTargetSheetHoldsNoForeignActiveRows,
     stockPreparationRowIsActive,
     stableStringify,

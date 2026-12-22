@@ -208,7 +208,29 @@
       {{ bi(removalNoticeText[0], removalNoticeText[1]) }}
     </p>
 
-    <!-- 一级常驻筛选 — a row of five count buttons (§3 wireframe A ④), never a dropdown. -->
+    <div v-if="cards.length" class="sp-home__search">
+      <label>
+        <span>{{ bi('筛选项目', 'Filter projects') }}</span>
+        <input
+          v-model="keyword" type="search" data-testid="stock-prep-operator-home-search"
+          :placeholder="bi('在列表中搜索项目号或名称', 'Search this list by project number or name')"
+          @keydown.esc="keyword = ''"
+        >
+      </label>
+      <button
+        v-if="pullProjects.length" type="button" class="sp-home__filter"
+        :class="{ 'sp-home__filter--active': pullOnly }" :aria-pressed="pullOnly"
+        data-testid="stock-prep-operator-home-pull-filter" @click="togglePullFilter"
+      >
+        {{ bi('只看拉取待确认', 'Pull confirmations only') }} {{ matchingPullCount }}
+      </button>
+      <button
+        v-if="searchTerm || pullOnly" type="button" class="sp-home__link"
+        data-testid="stock-prep-operator-home-clear-search" @click="clearSearch"
+      >{{ bi('清除筛选', 'Clear filters') }}</button>
+    </div>
+
+    <!-- The shared five status keys stay independent of the home-only pull shortcut. -->
     <div v-if="cards.length > 0" class="sp-home__filters" data-testid="stock-prep-operator-home-filters">
       <button
         v-for="filter in filters"
@@ -234,7 +256,9 @@
         data-testid="stock-prep-operator-home-filter-empty"
         data-empty-state="filter_empty"
       >
-        {{ bi('这一类现在一个项目都没有。点上面的「全部」看回全部项目。', 'Nothing is in this group right now. Press 全部 above to see every project again.') }}
+        {{ searchTerm || pullOnly
+          ? bi('当前列表中没有匹配的项目。清除筛选后可以查看全部项目。', 'No matches in this list. Clear filters to see all projects.')
+          : bi('这一类现在一个项目都没有。点上面的「全部」看回全部项目。', 'Nothing is in this group right now. Press 全部 above to see every project again.') }}
       </p>
       <article
         v-for="card in visibleCards"
@@ -251,7 +275,7 @@
             class="sp-home__badge"
             :class="`sp-home__badge--${card.posture.tone}`"
             data-testid="stock-prep-operator-home-card-badge"
-          >{{ bi(card.posture.zh, card.posture.en) }}</span>
+          >{{ badgeText(card) }}</span>
         </header>
         <p v-if="cardRowsText(card)" class="sp-home__card-note" data-testid="stock-prep-operator-home-card-rows">
           {{ cardRowsText(card) }}
@@ -265,8 +289,24 @@
             'This computer has not opened this project yet, so its progress is not visible here — open it once to find out.',
           ) }}
         </p>
+        <p
+          v-if="workNote(card)" class="sp-home__card-note"
+          data-testid="stock-prep-operator-home-work-note"
+        >{{ workNote(card) }}</p>
         <div class="sp-home__card-actions">
           <button
+            v-if="offersPull(card)" type="button" class="sp-home__card-action"
+            data-testid="stock-prep-operator-home-pull-action"
+            @click="openPull(card)"
+          >{{ pullLabel(card) }}</button>
+          <button
+            v-if="offersDeferredLookup(card)" type="button" class="sp-home__card-open"
+            data-testid="stock-prep-home-deferred-summary"
+            :disabled="deferredLookup?.projectNo === card.projectNo && deferredLookup.status === 'loading'"
+            @click="checkDeferred(card)"
+          >{{ bi('查暂缓', 'Check deferrals') }}</button>
+          <button
+            v-if="!offersPull(card) || hasLedger(card)"
             type="button"
             class="sp-home__card-action"
             data-testid="stock-prep-operator-home-card-action"
@@ -302,6 +342,19 @@
             {{ bi('从列表移除', 'Remove from list') }}
           </button>
         </div>
+        <p
+          v-if="deferredLookup?.projectNo === card.projectNo && offersDeferredLookup(card)"
+          class="sp-home__deferred-status" role="status" data-testid="stock-prep-operator-home-deferred-status"
+        >
+          <template v-if="deferredLookup.status === 'ready'">
+            {{ deferredLookup.openCount === 0
+              ? bi('当前表没有未处理的变更。', 'There are no open changes on this sheet.')
+              : bi(`当前表还有 ${deferredLookup.openCount} 项未处理，其中 ${deferredLookup.deferredCount} 项已暂缓`,
+                `${deferredLookup.openCount} open on this sheet, including ${deferredLookup.deferredCount} deferred`) }}
+          </template>
+          <template v-else-if="deferredLookup.status === 'loading'">{{ bi('正在查询暂缓数…', 'Checking deferrals…') }}</template>
+          <template v-else>{{ bi('暂缓数暂时无法核实。', 'The deferred count is unavailable.') }}</template>
+        </p>
         <p
           v-if="exportNotice && exportNotice.projectNo === card.projectNo"
           class="sp-home__card-notice"
@@ -391,9 +444,8 @@
 // `remove-recent-project` emit's own comment for why this component reads/writes that ONE piece of
 // storage itself instead of asking the parent.
 //
-// NO NEW READ ON THIS SCREEN, except the one action that IS a real write-shaped user click: exporting
-// a 「可以导出」 card's materials directly from its card (H14 discipline — a button that says
-// 导出物料清单 must actually export, not merely navigate to a page that could).
+// No per-card reads on mount. A click can export a ready project or fetch the current sheet's
+// deferred count. The latter never loads a hold page, creates a receipt or changes the directory.
 //
 // G1 ON THIS SCREEN. §1.2's falsifiable criterion is "任一屏截图里 --ms-color-primary 填充的按钮 ≤ 1",
 // while §3 wireframe A draws a ★ on every card. Rather than leave that contradiction for a reviewer
@@ -401,11 +453,16 @@
 // main action, and not a `--ms-color-primary` fill. The criterion then holds literally on this screen
 // too (zero filled primaries), and the one filled primary in the whole tab stays where §3 wireframe C
 // ③ puts it: the workspace's 「下一步」 bar.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
+import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import EmptyState from '../../status/EmptyState.vue'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import type { StockPreparationOperatorDirectory } from '../../../services/integration/stockPreparation/confirmationQueue'
+import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
+import { readDeferredSummary } from '../../../services/integration/stockPreparation/deferredSummary'
+import { canOpenStockPrepRefreshQueue } from '../../../services/integration/stockPreparation/workbenchAccess'
 import { exportStockPreparationPrepLines } from '../../../services/integration/stockPreparation/confirmationQueue'
 import {
   clearStockPrepHiddenProjects,
@@ -472,6 +529,8 @@ const props = withDefaults(
      * cannot. Defaults to `true` so a parent without a principal keeps today's words.
      */
     canPull?: boolean
+    /** The PULL rail has a separate access predicate from running a project sync. */
+    canOpenRefreshQueue?: boolean
     /**
      * S2 (R-36): the tenant's project-sheet registry list, loaded by the parent with the directory.
      * `null` = the server's switch is off (404 DISABLED) or the list was unreadable — the page then
@@ -498,6 +557,7 @@ const props = withDefaults(
     directoryLoaded: false,
     memory: () => [],
     canPull: true,
+    canOpenRefreshQueue: false,
     projectTargets: null,
     canRefreshOverview: false,
     canEnsureOverview: false,
@@ -510,6 +570,7 @@ const emit = defineEmits<{
   (e: 'open-project', projectNo: string): void
   /** Open the project AND land directly in the confirmation queue, seeded with its number. */
   (e: 'open-project-in-queue', projectNo: string): void
+  (e: 'open-project-in-refresh', projectNo: string): void
   /** Put the cursor in the fallback input the parent renders into this component's own slot. */
   (e: 'focus-quick-open'): void
   /**
@@ -588,6 +649,8 @@ const partitionedCards = computed(() => partitionOperatorHomeCards(sortOperatorH
 )))
 
 const cards = computed<StockPrepHomeCard[]>(() => partitionedCards.value.active)
+const pendingWork = computed(() => homePendingWork(props.directory, props.scope.tenantId))
+const pullProjects = computed(() => cards.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
 const archivedCards = computed<StockPrepHomeCard[]>(() => partitionedCards.value.archived)
 const archivedHeading = computed(() => stockPrepHomeArchivedHeading(archivedCards.value.length))
 
@@ -600,7 +663,7 @@ const emptyState = computed(() => resolveOperatorHomeEmptyState({
   directorySettled: directorySettled.value,
   directoryAvailable: directoryAvailable.value,
   cardCount: cards.value.length + archivedCards.value.length,
-  actionableCount: actionable.value.any,
+  actionableCount: actionable.value.any || cards.value.filter(card => pendingWork.value.has(card.projectNo)).length,
   hiddenCount: hiddenCount.value,
 }))
 
@@ -652,6 +715,13 @@ const emptyStateText = computed(() => {
  */
 const guidance = computed<string | null>(() => {
   if (emptyState.value) return null
+  if (cards.value.some(card => {
+    const work = pendingWork.value.get(card.projectNo)
+    return work && work.kind !== 'regular'
+  })) {
+    return bi('拉取待确认和普通确认分开处理。项目清单中的数量按项目号统计，进入后查看当前表的最新内容。',
+      'Pull and regular confirmations have separate queues. Counts cover each project number. Open a queue for the current sheet.')
+  }
   const n = actionable.value.live
   if (n <= 0) return null
   const top = cards.value.find((card) => !card.postureFromMemory
@@ -800,10 +870,19 @@ const overviewNoticeText = computed<StockPrepPlainEntry>(() => {
  */
 const pullBanner = computed(() => resolveStockPrepPullBanner(props.directory))
 
+const keyword = ref('')
+const searchTerm = computed(() => keyword.value.trim().toLowerCase())
+const pullOnly = ref(false)
+const searchMatches = computed(() => cards.value.filter(card =>
+  !searchTerm.value || card.projectNo.toLowerCase().includes(searchTerm.value)
+  || (typeof card.projectName === 'string' && card.projectName.toLowerCase().includes(searchTerm.value))))
+const matchingPulls = computed(() => searchMatches.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
+const matchingPullCount = computed(() => matchingPulls.value.length)
+const filteredProjects = computed(() => pullOnly.value ? matchingPulls.value : searchMatches.value)
 const filters = computed(() => STOCK_PREP_HOME_FILTER_KEYS.map((key) => ({
   key,
   label: bi(...stockPrepHomeStatusLabel(key)),
-  count: countOperatorHomeCardsByFilter(cards.value, key),
+  count: countOperatorHomeCardsByFilter(filteredProjects.value, key),
 })))
 
 const activeFilter = ref<StockPrepHomeFilterKey>('all')
@@ -812,15 +891,100 @@ function toggleFilter(key: StockPrepHomeFilterKey): void {
   activeFilter.value = activeFilter.value === key ? 'all' : key
 }
 
-const visibleCards = computed(() => filterOperatorHomeCards(cards.value, activeFilter.value))
+function togglePullFilter(): void {
+  pullOnly.value = !pullOnly.value
+  activeFilter.value = 'all'
+}
+
+function clearSearch(): void {
+  keyword.value = ''
+  pullOnly.value = false
+  activeFilter.value = 'all'
+}
+
+watch([() => props.scope.tenantId, () => props.scope.workspaceId], clearSearch)
+watch(pullProjects, projects => { if (!projects.length) pullOnly.value = false })
+const visibleCards = computed(() => filterOperatorHomeCards(filteredProjects.value, activeFilter.value))
+
+type DeferredLookup =
+  | { projectNo: string; status: 'loading' | 'unavailable' }
+  | { projectNo: string; status: 'ready'; openCount: number; deferredCount: number }
+const deferredLookup = shallowRef<DeferredLookup | null>(null)
+const deferredSession = useStockPrepSessionGuard()
+const auth = useAuth()
+function hasDeferredGrant(): boolean {
+  return props.canOpenRefreshQueue && canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())
+}
+const deferredAllowed = computed(() => !deferredSession.expired.value && props.directoryLoaded && hasDeferredGrant())
+function offersDeferredLookup(card: StockPrepHomeCard): boolean {
+  return deferredAllowed.value && pendingWork.value.get(card.projectNo)?.kind === 'pull'
+}
+
+// Keep only the result requested on this screen. Changing the list or scope also retires in-flight reads.
+watch([() => props.directory, visibleCards, deferredAllowed, () => props.scope.tenantId, () => props.scope.workspaceId],
+  () => { deferredLookup.value = null }, { flush: 'sync' })
+
+async function checkDeferred(card: StockPrepHomeCard): Promise<void> {
+  if (!offersDeferredLookup(card) || !deferredSession.current() || !hasDeferredGrant()) {
+    deferredLookup.value = null
+    return
+  }
+  const projectNo = card.projectNo
+  if (deferredLookup.value?.projectNo === projectNo && deferredLookup.value.status === 'loading') return
+  const request = { projectNo, status: 'loading' } as const
+  deferredLookup.value = request
+  let result: DeferredLookup
+  try {
+    const counts = await readDeferredSummary(props.scope, projectNo)
+    result = { projectNo, status: 'ready', ...counts }
+  } catch {
+    result = { projectNo, status: 'unavailable' }
+  }
+  if (deferredLookup.value !== request) return
+  deferredLookup.value = deferredSession.current() && hasDeferredGrant() ? result : null
+}
+
+function badgeText(card: StockPrepHomeCard): string {
+  const work = pendingWork.value.get(card.projectNo)
+  if (work?.kind === 'regular') return bi(card.posture.zh, card.posture.en)
+  if (work?.kind === 'check') return bi('需核对项目', 'Check project')
+  if (work?.ledger === null) return bi('普通确认数量未知', 'Regular count unavailable')
+  if (work && card.posture.key === 'pending_decision') return bi(`待确认 ${card.pendingDecisionCount} 项`, `${card.pendingDecisionCount} pending`)
+  return bi(card.posture.zh, card.posture.en)
+}
+
+function hasLedger(card: StockPrepHomeCard): boolean {
+  const work = pendingWork.value.get(card.projectNo)
+  return (work?.ledger ?? 0) > 0
+}
+
+function offersPull(card: StockPrepHomeCard): boolean {
+  const work = pendingWork.value.get(card.projectNo)
+  return props.canOpenRefreshQueue && (work?.kind === 'pull' || work?.kind === 'review')
+}
+
+function pullLabel(card: StockPrepHomeCard): string {
+  const work = pendingWork.value.get(card.projectNo)
+  if (work?.kind === 'review') return bi('查看变更待复核', 'Review changes')
+  return work?.holds ? bi(`拉取待确认 ${work.holds} 项`, `Pull confirmations (${work.holds})`) : bi('查看拉取待确认', 'View pull confirmations')
+}
+
+function workNote(card: StockPrepHomeCard): string {
+  const work = pendingWork.value.get(card.projectNo)
+  if (!work || work.kind === 'regular') return ''
+  if (work.kind === 'check') return bi('请打开项目核对当前拉取状态和待确认项。', 'Open the project to check the current pull status and pending items.')
+  if (offersPull(card)) return ''
+  return work.kind === 'review' ? bi('变更待复核，请联系拉取人员。', 'Ask a pull operator to review the changes.')
+    : bi(`拉取待确认${work.holds ? ' ' + work.holds + ' 项' : ''}，请联系拉取人员。`, 'Contact a pull operator about the pending pull.')
+}
+
+function openPull(card: StockPrepHomeCard): void {
+  if (offersPull(card)) emit('open-project-in-refresh', card.projectNo)
+}
 
 function cardActionLabel(card: StockPrepHomeCard): string {
-  if (card.posture.key === 'pending_decision') {
-    const n = card.pendingDecisionCount
-    return n && n > 0
-      ? bi(`去处理这 ${n} 件事`, `Handle these ${n} now`)
-      : bi('去处理这些事', 'Handle these now')
-  }
+  const work = pendingWork.value.get(card.projectNo)
+  if (work) return work.ledger ? bi(`普通确认 ${work.ledger} 项`, `Regular confirmations (${work.ledger})`) : bi('打开这个项目', 'Open this project')
   if (card.posture.key === 'blocked') return bi('看缺哪些件', 'See which parts are missing')
   if (card.posture.key === 'ready') return bi('导出物料清单(Excel)', 'Export materials (Excel)')
   return bi('打开这个项目', 'Open this project')
@@ -828,7 +992,7 @@ function cardActionLabel(card: StockPrepHomeCard): string {
 
 /** True only where the card's own primary action goes somewhere OTHER than this project's workspace. */
 function showsOpenButton(card: StockPrepHomeCard): boolean {
-  return card.posture.key === 'pending_decision' || card.posture.key === 'ready'
+  return offersPull(card) || hasLedger(card) || (!pendingWork.value.has(card.projectNo) && card.posture.key === 'ready')
 }
 
 /**
@@ -920,11 +1084,11 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
 })
 
 function onCardAction(card: StockPrepHomeCard): void {
-  if (card.posture.key === 'pending_decision') {
+  if (hasLedger(card)) {
     emit('open-project-in-queue', card.projectNo)
     return
   }
-  if (card.posture.key === 'ready') {
+  if (card.posture.key === 'ready' && !pendingWork.value.has(card.projectNo)) {
     void exportCard(card.projectNo)
     return
   }
@@ -1159,11 +1323,27 @@ async function exportCard(projectNo: string): Promise<void> {
   text-decoration: underline;
 }
 
-.sp-home__filters {
+.sp-home__search, .sp-home__search label, .sp-home__filters {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--ms-space-2);
 }
+
+.sp-home__search label { flex: 1 1 18rem; min-width: 0; }
+.sp-home__search input {
+  flex: 1 1 13rem;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--ms-border-light);
+  border-radius: 6px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
+}
+.sp-home__card-no, .sp-home__card-name { overflow-wrap: anywhere; }
 
 .sp-home__filter {
   padding: 6px 12px;
@@ -1240,6 +1420,13 @@ async function exportCard(projectNo: string): Promise<void> {
   margin: 0;
   color: var(--ms-text-3);
   font-size: 12px;
+}
+
+.sp-home__deferred-status {
+  margin: 0;
+  color: var(--ms-text-1);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .sp-home__card-actions {
