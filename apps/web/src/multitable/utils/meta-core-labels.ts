@@ -396,14 +396,14 @@ export function jumpToRowTotal(n: number, isZh: boolean): string {
 
 // Row context menu. The counts are the rows the command covers.
 export function copyRowsLabel(n: number, isZh: boolean): string {
-  if (n > 1) return isZh ? `复制选中的 ${n} 行` : `Copy ${n} selected rows`
+  if (n > 1) return isZh ? `复制选中的 ${n} 行` : `Copy selected rows (${n})`
   return isZh ? '复制此行' : 'Copy row'
 }
 export function pasteRowsLabel(n: number, isZh: boolean): string {
   return isZh ? `粘贴为新行（${n} 行）` : `Paste as new rows (${n})`
 }
 export function deleteRowsLabel(n: number, isZh: boolean): string {
-  if (n > 1) return isZh ? `删除选中的 ${n} 行` : `Delete ${n} selected rows`
+  if (n > 1) return isZh ? `删除选中的 ${n} 行` : `Delete selected rows (${n})`
   return isZh ? '删除此行' : 'Delete row'
 }
 
