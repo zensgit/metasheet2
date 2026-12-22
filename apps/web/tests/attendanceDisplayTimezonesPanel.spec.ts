@@ -257,6 +257,25 @@ describe('the pickers', () => {
     expect(canSave()).toBe(false)
   })
 
+  it('keep a typed id their list does not have when the field is left after Enter', async () => {
+    setLocale('en')
+    await open([], 0)
+    const input = pickers()[0]!
+    input.focus()
+    input.value = INDIA_ALIAS
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await settle()
+    expect(input.value).toBe(`+05:30 · ${INDIA_ALIAS}`)
+    // Enter put this label in place of the typed id, so a browser reports a change when the field is left.
+    input.dispatchEvent(new Event('change'))
+    input.blur()
+    await settle()
+    expect(values()).toEqual([INDIA_ALIAS, '', ''])
+    expect(rowMessage(0)).toBeNull()
+    expect(canSave()).toBe(true)
+  })
+
   it('say which earlier row has the same zone, also under its other name', async () => {
     await open([INDIA_ALIAS], 1)
     expect(pickers()[0]!.value).toBe('+05:30 · 加尔各答')
