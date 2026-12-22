@@ -255,6 +255,52 @@
           }
         }
       },
+      "AttendanceDisplayTimezones": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "timezones",
+          "version"
+        ],
+        "properties": {
+          "timezones": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "string"
+            },
+            "description": "City timezones in display order. Empty when the organization shows only its company timezone."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero only while nothing was ever saved. Clearing the list is a save and raises the version."
+          }
+        }
+      },
+      "AttendanceDisplayTimezonesWrite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "timezones",
+          "expectedVersion"
+        ],
+        "properties": {
+          "timezones": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "string"
+            },
+            "description": "IANA city timezones in display order, for example Europe/London, stored as sent. UTC, GMT, Etc ids, fixed offsets and the saved company timezone are refused, and so is the same timezone twice."
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The version last read. Zero when nothing was ever saved."
+          }
+        }
+      },
       "AttendanceEmployeeTimezoneOverrideCreate": {
         "type": "object",
         "additionalProperties": false,
@@ -28311,7 +28357,7 @@
       "x-plugin": "plugin-attendance",
       "get": {
         "summary": "Read the authenticated employee's attendance rules and current timezone",
-        "description": "The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly.",
+        "description": "The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly. displayTimezones is the organization's display-only list and never affects the other fields.",
         "security": [
           {
             "bearerAuth": []
@@ -28372,6 +28418,15 @@
                         },
                         "attendanceTimeContext": {
                           "$ref": "#/components/schemas/AttendanceCurrentTimeContext"
+                        },
+                        "displayTimezones": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 3,
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Additional city timezones the organization shows beside company time, in display order. Absent when the list is empty or could not be read in time."
                         },
                         "assignment": {
                           "type": "object"
@@ -33249,6 +33304,189 @@
           },
           "503": {
             "description": "Preview unavailable due to a missing default, an unexpired trip outside the active membership, a time budget overrun, or a source failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/attendance/display-timezones": {
+      "x-plugin": "plugin-attendance",
+      "get": {
+        "summary": "Read the organization's additional display timezones",
+        "description": "Requires attendance:admin, an active membership and a database grant in the authenticated organization. The list is display only. Calculation, rules, punches and approvals use only the company timezone.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The saved list, or an empty list at version zero",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AttendanceDisplayTimezones"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "FORBIDDEN without attendance:admin or without a session organization. ATTENDANCE_TIMEZONE_FORBIDDEN without an active membership or a database grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization selector mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Save the organization's additional display timezones",
+        "description": "Replaces the whole list. An empty list shows only the company timezone. Organization and administrator come from the authenticated session; the same permission rules as for reading apply. A save changes no rule, timezone policy or attendance record. An error never repeats the submitted timezones.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttendanceDisplayTimezonesWrite"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved at the returned version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AttendanceDisplayTimezones"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ATTENDANCE_TIMEZONE_INVALID_INPUT for a missing, unknown or wrongly typed field. ATTENDANCE_DISPLAY_TIMEZONES_TOO_MANY for more than three entries. ATTENDANCE_DISPLAY_TIMEZONES_INVALID_ZONE for an entry that is not a city timezone. ATTENDANCE_DISPLAY_TIMEZONES_DUPLICATE for the same timezone twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "FORBIDDEN without attendance:admin or without a session organization. ATTENDANCE_TIMEZONE_FORBIDDEN without an active membership or a database grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization selector mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ATTENDANCE_TIMEZONE_CONFIG_CHANGED. expectedVersion is no longer the saved version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "ATTENDANCE_DISPLAY_TIMEZONES_COMPANY_ZONE. An entry is the saved company timezone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure.",
             "content": {
               "application/json": {
                 "schema": {

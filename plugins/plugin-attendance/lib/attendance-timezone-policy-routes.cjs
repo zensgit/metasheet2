@@ -322,6 +322,58 @@ function registerAttendanceTimezonePolicyRoutes({
     }
   }
 
+  // Display only. Calculation, rule, punch, lock, snapshot and fingerprint code must not read this list.
+  function refuseDisplayTimezones(reason, status = 400) {
+    throw new AttendanceTimezonePolicyError('ATTENDANCE_DISPLAY_TIMEZONES_' + reason, status)
+  }
+  function displayTimezonesInput(body) {
+    const { timezones, expectedVersion } = fields(body, ['timezones', 'expectedVersion'])
+    if (!Array.isArray(timezones) || timezones.some(zone => typeof zone !== 'string')) invalid()
+    revision(expectedVersion, true)
+    if (timezones.length > MAX_DISPLAY_TIMEZONES) refuseDisplayTimezones('TOO_MANY')
+    if (!timezones.every(zone => isCityZone(zone))) refuseDisplayTimezones('INVALID_ZONE')
+    const resolved = timezones.map(resolvedTimeZone)
+    if (new Set(resolved).size !== resolved.length) refuseDisplayTimezones('DUPLICATE')
+    return { timezones, expectedVersion, resolved }
+  }
+  async function displayTimezones(req, res, save) {
+    const actor = resolveActor(req, res)
+    if (!actor) return
+    try {
+      const input = save ? displayTimezonesInput(req.body) : null
+      const data = await db.transaction(async trx => {
+        const query = async (text, values) => ({ rows: await trx.query(text, values) })
+        if (await authorizeManage({ query, trx, orgId: actor.orgId, actorId: actor.userId }) !== true) {
+          throw new AttendanceTimezonePolicyError('ATTENDANCE_TIMEZONE_FORBIDDEN', 403)
+        }
+        if (!input) {
+          const { rows: [row] } = await query(
+            'SELECT timezones, version FROM attendance_display_timezones WHERE org_id = $1', [actor.orgId])
+          return row ? { timezones: row.timezones, version: row.version } : { timezones: [], version: 0 }
+        }
+        const company = await query(
+          'SELECT timezone FROM attendance_rules WHERE org_id = $1 AND is_default = true', [actor.orgId])
+        if (company.rows.some(row => input.resolved.includes(resolvedTimeZone(row.timezone)))) {
+          refuseDisplayTimezones('COMPANY_ZONE', 422)
+        }
+        const current = await query(
+          'SELECT version FROM attendance_display_timezones WHERE org_id = $1', [actor.orgId])
+        const saved = (current.rows[0]?.version ?? 0) === input.expectedVersion
+          ? await query(SAVE_DISPLAY_TIMEZONES_SQL, [actor.orgId, input.timezones, actor.userId, input.expectedVersion])
+          : { rows: [] }
+        // No row: the list changed before or while this save ran, also when two first saves meet.
+        if (saved.rows.length !== 1) throw new AttendanceTimezonePolicyError('ATTENDANCE_TIMEZONE_CONFIG_CHANGED', 409)
+        return { timezones: saved.rows[0].timezones, version: saved.rows[0].version }
+      })
+      res.json({ ok: true, data })
+    } catch (error) {
+      const known = error instanceof AttendanceTimezonePolicyError
+      const code = known ? error.code
+        : error?.code === '42P01' ? 'DB_NOT_READY' : 'ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE'
+      res.status(known ? error.status : 503).json({ ok: false, error: { code } })
+    }
+  }
+
   addRoute('GET', '/api/attendance/timezone-policy',
     withPermission('attendance:admin', (req, res) => read(req, res, false)))
   addRoute('GET', '/api/attendance/timezone-policy/employees/:userId',
@@ -336,6 +388,73 @@ function registerAttendanceTimezonePolicyRoutes({
     withPermission('attendance:admin', (req, res) => write(req, res, 'create')))
   addRoute('POST', '/api/attendance/timezone-policy/employees/:userId/:referenceId/close',
     withPermission('attendance:admin', (req, res) => write(req, res, 'close')))
+  addRoute('GET', '/api/attendance/display-timezones',
+    withPermission('attendance:admin', (req, res) => displayTimezones(req, res, false)))
+  addRoute('PUT', '/api/attendance/display-timezones',
+    withPermission('attendance:admin', (req, res) => displayTimezones(req, res, true)))
 }
 
-module.exports = { registerAttendanceTimezonePolicyRoutes }
+// Display only. Calculation, rule, punch, lock, snapshot and fingerprint code must not read this list.
+const MAX_DISPLAY_TIMEZONES = 3
+const SAVE_DISPLAY_TIMEZONES_SQL = `INSERT INTO attendance_display_timezones (org_id, timezones, version, updated_by)
+  VALUES ($1, $2::text[], 1, $3)
+  ON CONFLICT (org_id) DO UPDATE SET timezones = EXCLUDED.timezones,
+    version = attendance_display_timezones.version + 1,
+    updated_by = EXCLUDED.updated_by, updated_at = now()
+  WHERE attendance_display_timezones.version = $4
+  RETURNING timezones, version`
+const DISPLAY_TIMEZONES_READ_BUDGET_MS = 300
+const CITY_ZONE = /^[A-Z][A-Za-z_-]*(?:\/[A-Z][A-Za-z0-9_+-]*)+$/
+
+function resolvedTimeZone(zone) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone
+  } catch { return null }
+}
+
+function isCityZone(zone) {
+  if (!CITY_ZONE.test(zone) || /^(?:etc|systemv)\//i.test(zone)) return false
+  const resolved = resolvedTimeZone(zone)
+  // Same letters in another case (Asia/TOKYO) is not the IANA name.
+  return resolved !== null && (resolved === zone || resolved.toLowerCase() !== zone.toLowerCase())
+}
+
+// The list for GET rules/me. A list that is empty, unreadable or late is []: a deliberate exception to
+// "an optional-source failure is a 503", because that rule protects calculation sources and this is not one.
+function createAttendanceDisplayTimezonesReader({ db, logger, budgetMsForTests }) {
+  // A loaded CI database must not decide the result of a database test.
+  const budgetMs = process.env.NODE_ENV === 'test'
+    ? budgetMsForTests ?? 5000
+    : DISPLAY_TIMEZONES_READ_BUDGET_MS
+  let tablePresent = false
+  async function load(orgId) {
+    if (!tablePresent) {
+      // Before the migration a missing table must not raise a database error on every rules/me read.
+      const probe = await db.query("SELECT to_regclass('attendance_display_timezones') IS NOT NULL AS present", [])
+      if (probe?.[0]?.present !== true) return []
+      tablePresent = true
+    }
+    const rows = await db.query('SELECT timezones FROM attendance_display_timezones WHERE org_id = $1', [orgId])
+    const timezones = rows?.[0]?.timezones
+    return Array.isArray(timezones) ? timezones : []
+  }
+  return async function readAttendanceDisplayTimezones(orgId) {
+    let timer
+    const expired = new Promise(resolve => { timer = setTimeout(resolve, budgetMs, null) })
+    // A failure is only logged, also one that arrives after the budget.
+    const listed = load(orgId).catch(error => {
+      if (error?.code === '42P01') tablePresent = false
+      else logger.warn('Attendance display timezones read failed', { code: error?.code ?? null })
+      return []
+    })
+    try {
+      const result = await Promise.race([listed, expired])
+      if (result === null) logger.warn('Attendance display timezones read timed out')
+      return result ?? []
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+module.exports = { registerAttendanceTimezonePolicyRoutes, createAttendanceDisplayTimezonesReader }

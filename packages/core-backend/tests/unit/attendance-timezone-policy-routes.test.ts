@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url)
 type Request = { params: { userId?: string, referenceId?: string }, allowed?: boolean, body?: unknown }
 type Response = { status: (status: number) => Response, json: (body: unknown) => void }
 type Handler = (req: Request, res: Response) => Promise<void>
-const { registerAttendanceTimezonePolicyRoutes: register } = require(
+const { registerAttendanceTimezonePolicyRoutes: register, createAttendanceDisplayTimezonesReader: createReader } = require(
   '../../../../plugins/plugin-attendance/lib/attendance-timezone-policy-routes.cjs',
 )
 const defaultRow = { id: 'rule-a', timezone: 'Asia/Tokyo', timezone_version: 3 }
@@ -70,8 +70,10 @@ describe('attendance timezone administration read routes', () => {
       'PUT /api/attendance/timezone-policy',
       'POST /api/attendance/timezone-policy/employees/:userId',
       'POST /api/attendance/timezone-policy/employees/:userId/:referenceId/close',
+      'GET /api/attendance/display-timezones',
+      'PUT /api/attendance/display-timezones',
     ])
-    expect(f.permissions).toEqual(Array(7).fill('attendance:admin'))
+    expect(f.permissions).toEqual(Array(9).fill('attendance:admin'))
   })
   it('denies insufficient permission before any transaction or SQL', async () => {
     const f = fixture([])
@@ -563,5 +565,237 @@ describe('default rule save preview', () => {
       throw new Error('Unexpected fixture SQL')
     })
     expect(await f.runWrite(path, { timezone: 'Asia/Shanghai' })).toEqual(impact(1, 1))
+  })
+})
+
+describe('additional display timezones of an organization', () => {
+  const { authorizeAttendanceTimezoneManage } = require('../../../../plugins/plugin-attendance/lib/attendance-timezone-manage-authority.cjs')
+  const getPath = 'GET /api/attendance/display-timezones'
+  const putPath = 'PUT /api/attendance/display-timezones'
+  const ports = { authorizeManage: authorizeAttendanceTimezoneManage }
+  const granted = [{ allowed: true }]
+  const refusal = (status: number, code: string) => ({ status, body: { ok: false, error: { code } } })
+  const saved = (timezones: string[], version: number) => ({ status: 200, body: { ok: true, data: { timezones, version } } })
+  const body = { timezones: ['Europe/London', 'Asia/Kolkata'], expectedVersion: 2 }
+
+  it('reads the saved order and version, and an absent row as an empty list at version 0', async () => {
+    const f = fixture([granted, [{ timezones: ['Europe/London', 'America/New_York'], version: 4 }]], undefined, ports)
+    expect(await f.runWrite(getPath, undefined)).toEqual(saved(['Europe/London', 'America/New_York'], 4))
+    expect(f.query).toHaveBeenCalledTimes(2)
+    expect(f.query.mock.calls[0][1]).toEqual(['admin-a', 'org-a'])
+    expect(f.query.mock.calls[1][1]).toEqual(['org-a'])
+    expect(await fixture([granted, []], undefined, ports).runWrite(getPath, undefined)).toEqual(saved([], 0))
+  })
+  it('saves with exactly four statements and without a lock or a rule write', async () => {
+    const f = fixture([granted, [{ timezone: 'America/New_York' }], [{ version: 2 }], [{ ...body, version: 3 }]], undefined, ports)
+    expect(await f.runWrite(putPath, body)).toEqual(saved(body.timezones, 3))
+    expect(f.transaction).toHaveBeenCalledOnce()
+    const statements = f.query.mock.calls.map(([sql]) => String(sql).replace(/\s+/g, ' ').trim())
+    expect(statements).toEqual([
+      expect.stringMatching(/^SELECT \( EXISTS.+ FROM users u JOIN user_orgs uo /),
+      'SELECT timezone FROM attendance_rules WHERE org_id = $1 AND is_default = true',
+      'SELECT version FROM attendance_display_timezones WHERE org_id = $1',
+      'INSERT INTO attendance_display_timezones (org_id, timezones, version, updated_by) VALUES ($1, $2::text[], 1, $3) '
+        + 'ON CONFLICT (org_id) DO UPDATE SET timezones = EXCLUDED.timezones, version = attendance_display_timezones.version + 1, '
+        + 'updated_by = EXCLUDED.updated_by, updated_at = now() WHERE attendance_display_timezones.version = $4 RETURNING timezones, version',
+    ])
+    for (const sql of statements) expect(sql).not.toMatch(/pg_(?:try_)?advisory|\bFOR (?:NO KEY )?(?:UPDATE|KEY SHARE|SHARE)\b/i)
+    expect(f.query.mock.calls.map(call => call[1])).toEqual([
+      ['admin-a', 'org-a'], ['org-a'], ['org-a'], ['org-a', body.timezones, 'admin-a', 2],
+    ])
+  })
+  it('stores a cleared list, and saves for an organization without its own default rule', async () => {
+    const f = fixture([granted, [], [], [{ timezones: [], version: 1 }]], undefined, ports)
+    expect(await f.runWrite(putPath, { timezones: [], expectedVersion: 0 })).toEqual(saved([], 1))
+    expect(f.query.mock.calls[3][1]).toEqual(['org-a', [], 'admin-a', 0])
+  })
+  it.each([
+    undefined, null, [], {}, { timezones: [] }, { expectedVersion: 0 },
+    { ...body, orgId: 'org-a' }, { ...body, version: 2 },
+    { ...body, timezones: 'Europe/London' }, { ...body, timezones: null }, { ...body, timezones: { 0: 'Europe/London', length: 1 } },
+    { ...body, timezones: [null] }, { ...body, timezones: ['Europe/London', 7] }, { ...body, timezones: [['Europe/London']] },
+    { ...body, expectedVersion: -1 }, { ...body, expectedVersion: 1.5 }, { ...body, expectedVersion: '2' }, { ...body, expectedVersion: null },
+  ].map(value => ({ value })))('refuses the body $value before any transaction', async ({ value }) => {
+    const f = fixture([], undefined, ports)
+    expect(await f.runWrite(putPath, value)).toEqual(refusal(400, 'ATTENDANCE_TIMEZONE_INVALID_INPUT'))
+    expect(f.transaction).not.toHaveBeenCalled()
+  })
+  it('refuses more than three timezones before any transaction', async () => {
+    const f = fixture([], undefined, ports)
+    expect(await f.runWrite(putPath, { timezones: ['Europe/London', 'Asia/Kolkata', 'Asia/Tokyo', 'America/Lima'], expectedVersion: 0 }))
+      .toEqual(refusal(400, 'ATTENDANCE_DISPLAY_TIMEZONES_TOO_MANY'))
+    expect(f.transaction).not.toHaveBeenCalled()
+  })
+  it.each(['UTC', 'GMT', 'Etc/UTC', 'Etc/GMT-8', 'ETC/GMT-8', 'ETC/UTC', '+08:00', 'EST', 'PRC', 'SystemV/EST5', '', 'Asia/Tokyo ',
+    ' Asia/Tokyo', 'Asia/Tokyo\n', 'asia/tokyo', 'Asia/TOKYO', 'Nowhere/City'])(
+    'refuses %j, which is not a city timezone, without repeating it', async zone => {
+      const f = fixture([], undefined, ports)
+      // toEqual on the whole answer: a repeated input would be an extra key or another code.
+      expect(await f.runWrite(putPath, { timezones: ['Europe/London', zone], expectedVersion: 0 }))
+        .toEqual(refusal(400, 'ATTENDANCE_DISPLAY_TIMEZONES_INVALID_ZONE'))
+      expect(f.transaction).not.toHaveBeenCalled()
+    })
+  it('accepts every city timezone this runtime lists', async () => {
+    const zones = Intl.supportedValuesOf('timeZone').filter(zone => zone.includes('/') && !zone.startsWith('Etc/'))
+    expect(zones.length).toBeGreaterThan(400)
+    const refused: string[] = []
+    for (const zone of zones) {
+      const f = fixture([granted, [], [], [{ timezones: [zone], version: 1 }]], undefined, ports)
+      if ((await f.runWrite(putPath, { timezones: [zone], expectedVersion: 0 })).status !== 200) refused.push(zone)
+    }
+    expect(refused).toEqual([])
+  })
+  it.each([
+    ['Europe/London', 'Europe/London'],
+    // Two ids of one city. Remove these two cases if a later Node keeps such ids apart; the pages still show the city once.
+    ['Asia/Calcutta', 'Asia/Kolkata'], ['US/Eastern', 'America/New_York'],
+  ])('refuses %s with %s as the same timezone twice', async (...timezones) => {
+    const f = fixture([], undefined, ports)
+    expect(await f.runWrite(putPath, { timezones, expectedVersion: 0 }))
+      .toEqual(refusal(400, 'ATTENDANCE_DISPLAY_TIMEZONES_DUPLICATE'))
+    expect(f.transaction).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['America/New_York', 'America/New_York'], ['Asia/Shanghai', 'Asia/Shanghai'],
+    // The same alias remark as above.
+    ['Asia/Kolkata', 'Asia/Calcutta'], ['America/New_York', 'US/Eastern'],
+  ])('refuses the saved company timezone %s listed as %s and writes nothing', async (timezone, listed) => {
+    const f = fixture([granted, [{ timezone }]], undefined, ports)
+    expect(await f.runWrite(putPath, { timezones: ['Europe/London', listed], expectedVersion: 0 }))
+      .toEqual(refusal(422, 'ATTENDANCE_DISPLAY_TIMEZONES_COMPANY_ZONE'))
+    expect(f.query).toHaveBeenCalledTimes(2)
+    expect(f.rolledBack).toHaveBeenCalledOnce()
+  })
+  it('accepts a timezone that only has the same offset as the company', async () => {
+    const f = fixture([granted, [{ timezone: 'Asia/Seoul' }], [], [{ timezones: ['Asia/Tokyo'], version: 1 }]], undefined, ports)
+    expect(await f.runWrite(putPath, { timezones: ['Asia/Tokyo'], expectedVersion: 0 })).toEqual(saved(['Asia/Tokyo'], 1))
+  })
+  it.each([
+    { rows: [{ version: 3 }], expectedVersion: 2 }, { rows: [], expectedVersion: 5 }, { rows: [{ version: 1 }], expectedVersion: 0 },
+  ])('refuses a stale version before the write: $rows against $expectedVersion', async ({ rows, expectedVersion }) => {
+    const f = fixture([granted, [], rows, [{ ...body, version: 9 }]], undefined, ports)
+    expect(await f.runWrite(putPath, { ...body, expectedVersion })).toEqual(refusal(409, 'ATTENDANCE_TIMEZONE_CONFIG_CHANGED'))
+    expect(f.query).toHaveBeenCalledTimes(3)
+  })
+  it('reports a change that arrived while the save ran', async () => {
+    const f = fixture([granted, [], [{ version: 2 }], []], undefined, ports)
+    expect(await f.runWrite(putPath, body)).toEqual(refusal(409, 'ATTENDANCE_TIMEZONE_CONFIG_CHANGED'))
+    expect(f.query).toHaveBeenCalledTimes(4)
+  })
+  it.each([[getPath, undefined], [putPath, body]])('refuses %s without permission, session organization or database grant', async (path, input) => {
+    const f = fixture([], undefined, ports)
+    expect(await f.runWrite(path, input, false)).toEqual(refusal(403, 'FORBIDDEN'))
+    expect(f.transaction).not.toHaveBeenCalled()
+    const noActor = fixture([], null, ports)
+    await noActor.runWrite(path, input)
+    expect(noActor.transaction).not.toHaveBeenCalled()
+    for (const rows of [[], [{ allowed: false }]]) {
+      const denied = fixture([rows], undefined, ports)
+      expect(await denied.runWrite(path, input)).toEqual(refusal(403, 'ATTENDANCE_TIMEZONE_FORBIDDEN'))
+      expect(denied.query).toHaveBeenCalledOnce()
+    }
+    const unguarded = fixture([])
+    expect(await unguarded.runWrite(path, input)).toEqual(refusal(503, 'ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE'))
+    expect(unguarded.query).not.toHaveBeenCalled()
+  })
+  it.each([[getPath, undefined, 1], [putPath, body, 2]] as const)('tells a missing table from any other failure on %s', async (path, input, before) => {
+    for (const [error, code] of [
+      [Object.assign(new Error('private value'), { code: '42P01' }), 'DB_NOT_READY'],
+      [Object.assign(new Error('private value'), { code: '57014' }), 'ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE'],
+      [new Error('relation "attendance_display_timezones" does not exist'), 'ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE'],
+    ] as const) {
+      const f = fixture([granted, [], []].slice(0, before), undefined, ports)
+      f.query.mockRejectedValueOnce(error)
+      expect(await f.runWrite(path, input)).toEqual(refusal(503, code))
+    }
+  })
+})
+
+describe('display timezones reader of rules/me', () => {
+  const PRODUCTION_BUDGET_MS = 300
+  const present = [{ present: true }]
+  function reader(query: ReturnType<typeof vi.fn>, options: { budgetMsForTests?: number } = {}) {
+    const warn = vi.fn()
+    return { warn, read: createReader({ db: { query }, logger: { warn }, ...options }) as (orgId: string) => Promise<string[]> }
+  }
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('returns the saved order and asks for the table only until it was seen once', async () => {
+    const query = vi.fn().mockResolvedValueOnce([{ present: false }]).mockResolvedValueOnce(present)
+      .mockResolvedValueOnce([{ timezones: ['Europe/London', 'Asia/Kolkata'] }]).mockResolvedValueOnce([])
+    const { read, warn } = reader(query)
+    expect(await read('org-a')).toEqual([])
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(await read('org-a')).toEqual(['Europe/London', 'Asia/Kolkata'])
+    expect(query).toHaveBeenCalledTimes(3)
+    expect(query).toHaveBeenLastCalledWith('SELECT timezones FROM attendance_display_timezones WHERE org_id = $1', ['org-a'])
+    expect(await read('org-b')).toEqual([])
+    expect(query).toHaveBeenCalledTimes(4)
+    expect(query.mock.calls[3][1]).toEqual(['org-b'])
+    expect(query.mock.calls.filter(([sql]) => sql.includes('to_regclass'))).toHaveLength(2)
+    expect(warn).not.toHaveBeenCalled()
+  })
+  it('looks for the table again after it disappeared, without a warning', async () => {
+    const missing = Object.assign(new Error('private value'), { code: '42P01' })
+    const query = vi.fn().mockResolvedValueOnce(present).mockRejectedValueOnce(missing).mockResolvedValueOnce([{ present: false }])
+    const { read, warn } = reader(query)
+    expect(await read('org-a')).toEqual([])
+    expect(await read('org-a')).toEqual([])
+    expect(query.mock.calls.map(([sql]) => sql.includes('to_regclass'))).toEqual([true, false, true])
+    expect(warn).not.toHaveBeenCalled()
+  })
+  it('treats a failed or malformed read as no list and logs only the error code', async () => {
+    const failed = reader(vi.fn().mockRejectedValue(Object.assign(new Error('private value'), { code: '57014' })))
+    expect(await failed.read('org-a')).toEqual([])
+    expect(failed.warn.mock.calls).toEqual([['Attendance display timezones read failed', { code: '57014' }]])
+    const uncoded = reader(vi.fn(() => { throw new Error('private value') }))
+    expect(await uncoded.read('org-a')).toEqual([])
+    expect(uncoded.warn.mock.calls).toEqual([['Attendance display timezones read failed', { code: null }]])
+    for (const answers of [[undefined], [[]], [present, undefined], [present, []], [present, [{}]], [present, [{ timezones: 'Europe/London' }]]]) {
+      const query = vi.fn()
+      for (const answer of answers) query.mockResolvedValueOnce(answer)
+      const malformed = reader(query)
+      expect(await malformed.read('org-a')).toEqual([])
+      expect(malformed.warn).not.toHaveBeenCalled()
+    }
+  })
+  it.each([
+    ['the injected production budget', 'test', { budgetMsForTests: PRODUCTION_BUDGET_MS }],
+    ['the built-in budget outside tests, where an injected value is ignored', 'production', { budgetMsForTests: 60_000 }],
+  ] as const)('gives up on a read that never settles after 300 ms: %s', async (_name, nodeEnv, options) => {
+    vi.stubEnv('NODE_ENV', nodeEnv)
+    vi.useFakeTimers()
+    const query = vi.fn(() => new Promise(() => {}))
+    const { read, warn } = reader(query, options)
+    const settled = vi.fn()
+    void read('org-a').then(settled)
+    await vi.advanceTimersByTimeAsync(PRODUCTION_BUDGET_MS - 1)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toHaveBeenCalledWith([])
+    expect(warn.mock.calls).toEqual([['Attendance display timezones read timed out']])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('spends one budget on both statements and only logs a failure that comes later', async () => {
+    vi.useFakeTimers()
+    const query = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { setTimeout(resolve, 200, present) }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('private value')), 200) }))
+    const { read, warn } = reader(query, { budgetMsForTests: PRODUCTION_BUDGET_MS })
+    const settled = vi.fn()
+    void read('org-a').then(settled)
+    await vi.advanceTimersByTimeAsync(PRODUCTION_BUDGET_MS)
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(settled).toHaveBeenCalledWith([])
+    expect(warn.mock.calls).toEqual([['Attendance display timezones read timed out']])
+    // The rejection at 400 ms is handled; vitest also fails a run with an unhandled one.
+    await vi.advanceTimersByTimeAsync(PRODUCTION_BUDGET_MS)
+    expect(warn.mock.calls.slice(1)).toEqual([['Attendance display timezones read failed', { code: null }]])
+  })
+  it('leaves no timer behind after a normal read', async () => {
+    vi.useFakeTimers()
+    const { read } = reader(vi.fn().mockResolvedValueOnce(present).mockResolvedValueOnce([{ timezones: ['Asia/Kathmandu'] }]))
+    expect(await read('org-a')).toEqual(['Asia/Kathmandu'])
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

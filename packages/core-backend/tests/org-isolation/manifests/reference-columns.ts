@@ -118,6 +118,7 @@ export const REFERENCE_COLUMNS: Readonly<Record<string, ReferenceColumnEntry>> =
   "attendance_calculation_rollout_events.org_id": {"target":"AOI","rule":"AOI","owner":"AOI","exempt":"AOI"},
   "attendance_calculation_rollout_state.actor_id": {"target":"AOI","rule":"AOI","owner":"AOI","exempt":"AOI"},
   "attendance_calculation_rollout_state.org_id": {"target":"AOI","rule":"AOI","owner":"AOI","exempt":"AOI"},
+  "attendance_display_timezones.org_id": {"target":"AOI","rule":"AOI","owner":"AOI","exempt":"AOI"},
   "attendance_employee_timezone_overrides.org_id": {"target":"AOI","rule":"AOI","owner":"AOI","exempt":"AOI"},
   "attendance_employee_timezone_overrides.user_id": {"target":"AOI","rule":"AOI","owner":"AOI","exempt":"AOI"},
   "attendance_events.org_id": {"target":"AOI","rule":"AOI","owner":"AOI","exempt":"AOI"},
