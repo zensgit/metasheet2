@@ -237,7 +237,7 @@
                     type="button"
                     class="sp-unit__action"
                     data-testid="stock-prep-unit-row-confirm"
-                    :disabled="busy"
+                    :disabled="busy || !candidateBatchId"
                     @click="confirmCandidate(row)"
                   >
                     {{ bi('就按这个算', 'Use this one') }}
@@ -287,7 +287,7 @@
             <span class="sp-unit__field-label">{{ bi('这条规则管多大范围(必选)', 'How wide this rule reaches (required)') }}</span>
             <select v-model="form.scopeType" data-testid="stock-prep-unit-form-scope-type">
               <option value="" disabled>{{ bi('请先选一个', 'Pick one first') }}</option>
-              <option v-for="scope in scopeTypes" :key="scope" :value="scope">{{ scopeLabel(scope) }}</option>
+              <option v-for="ruleScope in scopeTypes" :key="ruleScope" :value="ruleScope">{{ scopeLabel(ruleScope) }}</option>
             </select>
           </label>
           <label v-if="form.scopeType !== 'generic'" class="sp-unit__field">
@@ -336,7 +336,7 @@
           </dd>
           <dt>{{ bi('作用域与取整枚举', 'Scope and rounding vocabularies') }}</dt>
           <dd>
-            <span v-for="scope in scopeTypes" :key="scope"><code>{{ scope }}</code> = {{ scopeLabel(scope) }}; </span>
+            <span v-for="ruleScope in scopeTypes" :key="ruleScope"><code>{{ ruleScope }}</code> = {{ scopeLabel(ruleScope) }}; </span>
             <span v-for="rule in roundingRules" :key="rule"><code>{{ rule }}</code> = {{ roundingLabel(rule) }}; </span>
           </dd>
           <dt>{{ bi('候选是算出来的,不是存下来的', 'Candidates are computed, never stored') }}</dt>
@@ -375,7 +375,7 @@
 // carry none), and error surfaces render only the clamped code / field NAME. Operator-entered rule
 // values flow only UPWARD through the closed rule allowlist; confirmedBy / confirmedAt never enter
 // any body.
-import { computed, nextTick, onMounted, reactive, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch, type Ref } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
@@ -452,6 +452,10 @@ const loading = ref(Boolean(props.projectId))
 const errored = ref(false)
 const summary = ref<StockPreparationUnitConversionSummary | null>(null)
 const candidates = ref<StockPreparationUnitConversionCandidateList | null>(null)
+const candidateBatchId = computed(() => {
+  const id = candidates.value?.snapshotBatchId
+  return typeof id === 'string' && id.trim() ? id : null
+})
 const candidatesErrored = ref(false)
 // Own loading flag for the candidates-only load (H4-3 keyboard): `loading` is owned by loadAll() and
 // never flips during a loadCandidates()-only retry, so the candidates-retry button's :disabled must
@@ -466,7 +470,7 @@ const actionError = ref<{ code: string; field: string | null } | null>(null)
 const formErrorField = ref<string | null>(null)
 const retireRuleId = ref('')
 
-const form = reactive({
+const emptyForm = {
   plmUnit: '',
   erpIssueUnit: '',
   conversionFactor: '',
@@ -477,7 +481,8 @@ const form = reactive({
   minimumIssueQty: '',
   effectiveFrom: '',
   effectiveTo: '',
-})
+}
+const form = reactive({ ...emptyForm })
 
 const summaryScopeEntries = computed(() =>
   Object.entries(summary.value?.scopeTypeCounts ?? {}).map(([key, count]) => ({ key, count })),
@@ -493,14 +498,22 @@ function requestScope(): IntegrationScope & { projectId: string } {
   return { ...props.scope, projectId: props.projectId as string }
 }
 
+const contextGeneration = ref(0)
+let summaryRead = 0
+let candidateRead = 0
+
 async function loadCandidates(): Promise<void> {
+  if (!props.projectId) return
+  const ticket = ++candidateRead
+  candidates.value = null
   candidatesErrored.value = false
   noCompleteBatch.value = false
   candidatesLoading.value = true
   try {
-    candidates.value = await listStockPreparationUnitConversionCandidates(requestScope())
+    const result = await listStockPreparationUnitConversionCandidates(requestScope())
+    if (ticket === candidateRead) candidates.value = result
   } catch (error) {
-    candidates.value = null
+    if (ticket !== candidateRead) return
     // No COMPLETE batch is an expected empty condition, not a failure (values-free neutral state).
     if (error instanceof StockPreparationConfirmApiError && error.code === 'CONFIRM_READS_BATCH_NOT_FOUND') {
       noCompleteBatch.value = true
@@ -508,11 +521,12 @@ async function loadCandidates(): Promise<void> {
       candidatesErrored.value = true
     }
   } finally {
-    candidatesLoading.value = false
+    if (ticket === candidateRead) candidatesLoading.value = false
   }
 }
 
 async function loadAll(): Promise<void> {
+  const ticket = ++summaryRead
   staleCandidates.value = false
   if (!props.projectId) {
     loading.value = false
@@ -528,14 +542,17 @@ async function loadAll(): Promise<void> {
       getStockPreparationUnitConversionSummary(requestScope()),
       loadCandidates(),
     ])
-    summary.value = summaryResult
+    if (ticket === summaryRead) summary.value = summaryResult
   } catch {
+    if (ticket !== summaryRead) return
     // 404-soft: neutral state, NEVER the raw error body.
     errored.value = true
     summary.value = null
     candidates.value = null
+    candidateRead++
+    candidatesLoading.value = false
   } finally {
-    loading.value = false
+    if (ticket === summaryRead) loading.value = false
   }
 }
 
@@ -559,7 +576,10 @@ function resetFeedback(): void {
 }
 
 async function confirmCandidate(row: StockPreparationUnitConversionCandidateRow): Promise<void> {
-  if (!row.contextFingerprint || busy.value || !candidates.value) return
+  const batchId = candidateBatchId.value
+  if (!props.projectId || !batchId || !row.contextFingerprint || busy.value || staleCandidates.value
+    || !candidates.value?.rows.includes(row)) return
+  const context = contextGeneration.value
   resetFeedback()
   busy.value = true
   try {
@@ -568,26 +588,30 @@ async function confirmCandidate(row: StockPreparationUnitConversionCandidateRow)
         contextFingerprint: row.contextFingerprint,
         projectId: props.projectId as string,
         // Pin the confirm to the batch the operator is LOOKING AT (the list's batch handle).
-        snapshotBatchId: candidates.value.snapshotBatchId,
+        snapshotBatchId: batchId,
       },
       requestScope(),
     )
+    if (context !== contextGeneration.value) return
     actionNotice.value = { mode: result.mode, handle: result.conversionRuleId }
     await loadAll()
   } catch (error) {
+    if (context !== contextGeneration.value) return
     if (error instanceof StockPreparationConfirmApiError && error.code === 'CONFIRM_UNIT_CANDIDATE_NOT_FOUND') {
       // Stale computed view → prompt a refresh + re-read; never blind-retry the confirm.
       staleCandidates.value = true
+      candidates.value = null
     } else {
       captureActionError(error)
     }
   } finally {
-    busy.value = false
+    if (context === contextGeneration.value) busy.value = false
   }
 }
 
 async function retireRule(): Promise<void> {
-  if (!retireRuleId.value || busy.value) return
+  if (!props.projectId || !retireRuleId.value || busy.value) return
+  const context = contextGeneration.value
   resetFeedback()
   busy.value = true
   try {
@@ -595,13 +619,14 @@ async function retireRule(): Promise<void> {
       { conversionRuleId: retireRuleId.value },
       requestScope(),
     )
+    if (context !== contextGeneration.value) return
     actionNotice.value = { mode: result.mode, handle: result.conversionRuleId }
     retireRuleId.value = ''
     await loadAll()
   } catch (error) {
-    captureActionError(error)
+    if (context === contextGeneration.value) captureActionError(error)
   } finally {
-    busy.value = false
+    if (context === contextGeneration.value) busy.value = false
   }
 }
 
@@ -636,7 +661,8 @@ function clientValidateRule(): string | null {
 }
 
 async function submitRule(): Promise<void> {
-  if (busy.value) return
+  if (!props.projectId || busy.value) return
+  const context = contextGeneration.value
   resetFeedback()
   formErrorField.value = clientValidateRule()
   if (formErrorField.value) return
@@ -655,21 +681,12 @@ async function submitRule(): Promise<void> {
   busy.value = true
   try {
     const result = await confirmStockPreparationUnitConversionRule({ rule: draft }, requestScope())
+    if (context !== contextGeneration.value) return
     actionNotice.value = { mode: result.mode, handle: result.conversionRuleId }
-    Object.assign(form, {
-      plmUnit: '',
-      erpIssueUnit: '',
-      conversionFactor: '',
-      scopeType: '',
-      scopeKey: '',
-      lossRate: '',
-      roundingRule: 'none',
-      minimumIssueQty: '',
-      effectiveFrom: '',
-      effectiveTo: '',
-    })
+    Object.assign(form, emptyForm)
     await loadAll()
   } catch (error) {
+    if (context !== contextGeneration.value) return
     // Server {field} error → the form's field-error surface (authoritative over the client mirror).
     if (error instanceof StockPreparationConfirmApiError && error.field) {
       formErrorField.value = error.field
@@ -677,7 +694,7 @@ async function submitRule(): Promise<void> {
       captureActionError(error)
     }
   } finally {
-    busy.value = false
+    if (context === contextGeneration.value) busy.value = false
   }
 }
 
@@ -698,17 +715,40 @@ async function restoreRetryFocus(el: Ref<HTMLButtonElement | null>): Promise<voi
 }
 
 async function onRetry(): Promise<void> {
+  const context = contextGeneration.value
   await loadAll()
-  await restoreRetryFocus(retryEl)
+  if (context === contextGeneration.value) await restoreRetryFocus(retryEl)
 }
 
 async function onCandidatesRetry(): Promise<void> {
+  const context = contextGeneration.value
   await loadCandidates()
-  await restoreRetryFocus(candidatesRetryEl)
+  if (context === contextGeneration.value) await restoreRetryFocus(candidatesRetryEl)
 }
 
-onMounted(loadAll)
-watch(() => props.projectId, loadAll)
+function leaveContext(): void {
+  contextGeneration.value++
+  summaryRead++
+  candidateRead++
+  busy.value = false
+  candidatesLoading.value = false
+  loading.value = Boolean(props.projectId)
+  summary.value = null
+  candidates.value = null
+  candidatesErrored.value = false
+  errored.value = false
+  noCompleteBatch.value = false
+  resetFeedback()
+  formErrorField.value = null
+  retireRuleId.value = ''
+  Object.assign(form, emptyForm)
+}
+
+// Invalidate immediately, including an A → B → A revisit. Batch the next read so it
+// uses the complete new scope even when Vue changes multiple props in one render.
+watch([() => props.projectId, () => props.scope.tenantId, () => props.scope.workspaceId], leaveContext, { flush: 'sync' })
+watch(contextGeneration, loadAll, { immediate: true })
+onBeforeUnmount(leaveContext)
 </script>
 
 <style scoped>

@@ -6309,6 +6309,20 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
     const text = JSON.stringify(res.body)
     assert.equal(text.includes('P-OTHER') || text.includes('FOREIGN_PART') || text.includes('FOREIGN_KEY'), false, label + ': no row value leaks')
   }
+  const SPLIT_ID = 'dispatched_split_row'
+  const SPLIT_KEY = `split:v1:${'b'.repeat(64)}`
+  const addSplit = () => records.rows.push({
+    id: SPLIT_ID, sheetId: 'sheet_stock_configured', version: 1,
+    data: { projectNo: 'P-001', idempotencyKey: SPLIT_KEY, active: true, quantity: 3 },
+  })
+  const removeSplit = () => records.rows.splice(records.rows.findIndex((row) => row.id === SPLIT_ID), 1)
+  const assertSplitRefusal = (response) => {
+    assert.equal(response.statusCode, 409)
+    assert.equal(response.body.error.code, 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED')
+    assert.deepEqual({ ...response.body.error.details }, { reason: 'selected_append_review_required', partial: false })
+    assert.ok(!JSON.stringify(response.body).includes(SPLIT_KEY))
+    assert.equal(writeCount(), 0, 'a refused legacy job leaves all business rows intact')
+  }
 
   let res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs', {
     user: READ_USER,
@@ -6333,6 +6347,13 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
   assertForeignRefusal(res, 'PLAN')
   assert.equal(writeCount(), 0, 'PLAN refusal writes nothing')
   removeForeign()
+  addSplit()
+  res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/plan', {
+    user: READ_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
+  })
+  assertSplitRefusal(res)
+  removeSplit()
   res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/plan', {
     user: READ_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
@@ -6350,6 +6371,14 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
   assertForeignRefusal(res, 'START')
   assert.equal(writeCount(), 0, 'START refusal writes nothing')
   removeForeign()
+  addSplit()
+  res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs', {
+    user: WRITE_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
+    body: { confirm: {} },
+  })
+  assertSplitRefusal(res)
+  removeSplit()
   res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs', {
     user: WRITE_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
@@ -6373,6 +6402,19 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
   assertOkResponse(res, 200)
   assert.equal(res.body.data.status, 'queued', 'RUN refusal leaves the apply job in the state it was in')
   removeForeign()
+  addSplit()
+  res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs/:applyJobId/run', {
+    user: WRITE_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId, applyJobId },
+  })
+  assertSplitRefusal(res)
+  res = await invoke(mount.routes, 'GET', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs/:applyJobId', {
+    user: READ_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId, applyJobId },
+  })
+  assertOkResponse(res, 200)
+  assert.equal(res.body.data.status, 'queued', 'split detected after approval does not advance the job')
+  removeSplit()
   res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs/:applyJobId/run', {
     user: WRITE_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId, applyJobId },

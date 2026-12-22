@@ -1633,11 +1633,15 @@ describe('TasksView create form — optional due date', () => {
     await fillTitle(el)
     await setControl(el, 'tasks-create-due-date', '2031-03-04')
     await setControl(el, 'tasks-create-due-time', '09:30')
+    ;(shown(el, 'tasks-create-due-date') as HTMLInputElement).click()
+    await flush()
+    expect(el.querySelector('[data-ms-date-popup]')).not.toBeNull()
     await submit(el)
 
     expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('')
     expect((shown(el, 'tasks-create-due-date') as HTMLInputElement).value).toBe('')
     expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).value).toBe('')
+    expect(el.querySelector('[data-ms-date-popup]')).toBeNull()
   })
 
   it('a browser zone that is not a usable name sends nothing and says how to set the date instead', async () => {
@@ -1682,5 +1686,191 @@ describe('TasksView create form — optional due date', () => {
     await setControl(el, 'tasks-create-due-date', '')
     expect(shown(el, 'tasks-create-due-error')).toBeNull()
     expect(h.createTask).not.toHaveBeenCalled()
+  })
+
+  it('keeps real input contracts while quick selection, month navigation and date edits preserve the time', async () => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    const el = await mountReady()
+    const form = shown(el, 'tasks-create-form') as HTMLFormElement
+    const bubbled: string[] = []
+    form.addEventListener('input', () => bubbled.push('input'))
+    form.addEventListener('change', () => bubbled.push('change'))
+    const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+    const time = shown(el, 'tasks-create-due-time') as HTMLInputElement
+    expect(date.type).toBe('text')
+    expect(time.type).toBe('text')
+    expect(date.labels?.[0]?.textContent?.trim()).toBe(TASKS_ZH.createDueDateLabel)
+    expect(time.labels?.[0]?.textContent?.trim()).toBe(TASKS_ZH.createDueTimeLabel)
+    expect(date.getAttribute('aria-label')).toBe(TASKS_ZH.createDueDateLabel)
+    expect(time.getAttribute('aria-label')).toBe(TASKS_ZH.createDueTimeLabel)
+
+    date.value = '20261225'
+    date.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(date.value).toBe('2026-12-25')
+    expect(time.disabled).toBe(false)
+    time.value = '1730'
+    time.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(time.value).toBe('17:30')
+    date.value = '2026/12/26'
+    date.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    expect(date.value).toBe('2026-12-26')
+    expect(time.value).toBe('17:30')
+    expect(bubbled).toEqual([])
+
+    date.click()
+    await flush()
+    const nextMonth = el.querySelector<HTMLButtonElement>('[data-ms-date-popup] [aria-label="下个月"]')!
+    nextMonth.click()
+    await flush()
+    expect(date.value).toBe('2026-12-26')
+    expect(time.value).toBe('17:30')
+    expect(el.querySelector('[data-ms-date-popup]')).not.toBeNull()
+    expect(h.createTask).not.toHaveBeenCalled()
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    nextMonth.dispatchEvent(escape)
+    await flush()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(el.querySelector('[data-ms-date-popup]')).toBeNull()
+    expect(shown(el, 'tasks-create-form')).not.toBeNull()
+
+    date.click()
+    await flush()
+    el.querySelector<HTMLButtonElement>('[data-ms-date-quick="today"]')!.click()
+    await flush()
+    const now = new Date()
+    const today = `${String(now.getFullYear()).padStart(4, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    expect(date.value).toBe(today)
+    expect(date.getAttribute('aria-label')).toBe(TASKS_ZH.createDueDateLabel)
+    expect(time.value).toBe('17:30')
+    expect(h.createTask).not.toHaveBeenCalled()
+    expect(bubbled).toEqual([])
+  })
+
+  it('writes neither an invalid nor an unfinished date draft, then submits the corrected date and kept time', async () => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    h.createTask.mockResolvedValue({ kind: 'ok', id: 'corrected-date' })
+    const el = await mountReady()
+    await fillTitle(el)
+    await setControl(el, 'tasks-create-due-date', '2027-02-27')
+    await setControl(el, 'tasks-create-due-time', '17:30')
+    const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+
+    await setControl(el, 'tasks-create-due-date', '2027-02-29')
+    expect(date.value).toBe('2027-02-29')
+    expect(date.getAttribute('aria-invalid')).toBe('true')
+    expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+    const composingEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true })
+    date.dispatchEvent(composingEnter)
+    expect(composingEnter.defaultPrevented).toBe(false)
+    const calendarButton = date.parentElement!.querySelector<HTMLButtonElement>('[data-ms-date-button]')!
+    calendarButton.click()
+    await flush()
+    expect(el.querySelector('[data-ms-date-popup]')).not.toBeNull()
+    const invalidEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    date.dispatchEvent(invalidEnter)
+    await flush()
+    await submit(el)
+    expect(invalidEnter.defaultPrevented).toBe(true)
+    expect(el.querySelector('[data-ms-date-error]')?.textContent).toContain('日期无效')
+    expect(h.createTask).not.toHaveBeenCalled()
+
+    await setControl(el, 'tasks-create-due-date', '2027-02')
+    expect(date.value).toBe('2027-02')
+    expect(el.querySelector('[data-ms-date-error]')?.textContent).toContain('请输入完整日期')
+    await submit(el)
+    expect(h.createTask).not.toHaveBeenCalled()
+
+    await setControl(el, 'tasks-create-due-date', '2027/02/28')
+    expect(date.value).toBe('2027-02-28')
+    expect(date.getAttribute('aria-invalid')).not.toBe('true')
+    expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).value).toBe('17:30')
+    expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+    await submit(el)
+    expect(sentBody()).toMatchObject({ dueDate: '2027-02-28', dueTime: '17:30', timeZone: 'UTC' })
+  })
+
+  it.each(['', '09:30'] as const)('clearing the date drops an unfinished time draft, its error and every due key (accepted time %j)', async (acceptedTime) => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    h.createTask.mockResolvedValue({ kind: 'ok', id: 'without-date' })
+    const el = await mountReady()
+    await fillTitle(el)
+    await setControl(el, 'tasks-create-due-date', '2031-03-04')
+    const time = shown(el, 'tasks-create-due-time') as HTMLInputElement
+    if (acceptedTime) await setControl(el, 'tasks-create-due-time', acceptedTime)
+    await setControl(el, 'tasks-create-due-time', '09:')
+    expect(time.value).toBe('09:')
+    expect(time.getAttribute('aria-invalid')).toBe('true')
+    expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+
+    await setControl(el, 'tasks-create-due-date', '')
+    const clearedTime = shown(el, 'tasks-create-due-time') as HTMLInputElement
+    expect(clearedTime.value).toBe('')
+    expect(clearedTime.disabled).toBe(true)
+    expect(clearedTime.getAttribute('aria-invalid')).not.toBe('true')
+    expect(el.querySelector('.ms-time-picker__error')).toBeNull()
+    await submit(el)
+    expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'createKey', 'title'])
+  })
+
+  it('drops an invalid child draft and open popup on an account switch without losing accepted create values', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'date-creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const el = await mountReady()
+      await fillTitle(el, 'Shared dated draft')
+      await setControl(el, 'tasks-create-due-date', '2031-03-04')
+      await setControl(el, 'tasks-create-due-time', '09:30')
+      await setControl(el, 'tasks-create-due-date', '2031-02-30')
+      const oldDate = shown(el, 'tasks-create-due-date') as HTMLInputElement
+      oldDate.click()
+      await flush()
+      expect(el.querySelector('[data-ms-date-popup]')).not.toBeNull()
+
+      localStorage.setItem('auth_token', 'date-creator-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flush(16)
+      const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+      expect(date).not.toBe(oldDate)
+      expect(date.value).toBe('2031-03-04')
+      expect(date.getAttribute('aria-invalid')).not.toBe('true')
+      expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).value).toBe('09:30')
+      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Shared dated draft')
+      expect(el.querySelector('[data-ms-date-popup]')).toBeNull()
+      expect(el.querySelector('[data-ms-date-error]')).toBeNull()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('keeps a changed child error draft and its popup when the preceding valid create finishes', async () => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    const pending = deferred<{ kind: 'ok'; id: string }>()
+    h.createTask.mockReturnValueOnce(pending.promise)
+    const el = await mountReady()
+    await fillTitle(el, 'Keep current title')
+    await setControl(el, 'tasks-create-due-date', '2031-03-04')
+    await setControl(el, 'tasks-create-due-time', '09:30')
+    await submit(el)
+    expect(h.createTask).toHaveBeenCalledTimes(1)
+    await setControl(el, 'tasks-create-due-date', '2031-02-30')
+    const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+    date.click()
+    await flush()
+    expect(date.getAttribute('aria-invalid')).toBe('true')
+    expect(el.querySelector('[data-ms-date-popup]')).not.toBeNull()
+
+    pending.resolve({ kind: 'ok', id: 'created-before-invalid-draft' })
+    await flush()
+    expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Keep current title')
+    expect((shown(el, 'tasks-create-due-date') as HTMLInputElement).value).toBe('2031-02-30')
+    expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).value).toBe('09:30')
+    expect((shown(el, 'tasks-create-due-date') as HTMLInputElement).getAttribute('aria-invalid')).toBe('true')
+    expect(el.querySelector('[data-ms-date-popup]')).not.toBeNull()
+    expect(h.createTask).toHaveBeenCalledTimes(1)
   })
 })

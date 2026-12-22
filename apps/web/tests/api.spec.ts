@@ -19,6 +19,9 @@ function httpResponse(status: number, opts: { receipt?: boolean } = {}): Respons
 describe('apiFetch', () => {
   const store: Record<string, string> = {}
   const localStorageMock = {
+    get length() { return Object.keys(store).length },
+    key: (index: number) => Object.keys(store)[index] ?? null,
+    clear: () => Object.keys(store).forEach((key) => delete store[key]),
     getItem: vi.fn((key: string) => store[key] ?? null),
     setItem: vi.fn((key: string, value: string) => {
       store[key] = value
@@ -32,7 +35,7 @@ describe('apiFetch', () => {
 
   beforeEach(() => {
     ;(globalThis as typeof globalThis & { localStorage: typeof localStorageMock }).localStorage = localStorageMock
-    Object.keys(store).forEach((key) => delete store[key])
+    localStorageMock.clear()
     sessionStorage.clear()
     resetDeleteTransportForTests()
     vi.clearAllMocks()
@@ -558,6 +561,62 @@ describe('apiFetch', () => {
     }
   })
 
+  it.each([
+    { method: 'GET', priorRetries: 0, delay: 1200 },
+    { method: 'HEAD', priorRetries: 1, delay: 3500 },
+  ])('rechecks the original headers after backoff for a guarded $method', async ({ method, priorRetries, delay }) => {
+    vi.useFakeTimers()
+    try {
+      store.auth_token = 'session-a'
+      const sessionChanged = new Error('Session changed')
+      const assertSession = vi.fn((headers: Headers) => {
+        if (headers.get('Authorization') !== authHeaders().Authorization) throw sessionChanged
+      })
+      const fetchMock = vi.fn().mockRejectedValueOnce(transportFailure())
+      if (priorRetries) fetchMock.mockRejectedValueOnce(transportFailure())
+      fetchMock.mockResolvedValue(httpResponse(200))
+      vi.stubGlobal('fetch', fetchMock)
+      const rejected = expect(apiFetch('/api/multitable/records', { method, assertSession })).rejects.toBe(sessionChanged)
+      await flushMicrotasks()
+      if (priorRetries) await vi.advanceTimersByTimeAsync(1200)
+      expect(fetchMock).toHaveBeenCalledTimes(1 + priorRetries)
+
+      // No auth notification and no AbortSignal. The caller must get its original guard refusal.
+      store.auth_token = 'session-b'
+      await vi.advanceTimersByTimeAsync(delay)
+      await rejected
+      const sent = fetchMock.mock.calls[0][1].headers
+      expect(sent.get('Authorization')).toBe('Bearer session-a')
+      expect(assertSession.mock.calls.every(([headers]) => headers === sent)).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(1 + priorRetries)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replays a guarded read with its original headers while the session is current', async () => {
+    vi.useFakeTimers()
+    try {
+      const ok = httpResponse(200)
+      const fetchMock = vi.fn().mockRejectedValueOnce(transportFailure()).mockResolvedValueOnce(ok)
+      vi.stubGlobal('fetch', fetchMock)
+      store.auth_token = 'stable-session'
+      const assertSession = vi.fn((headers: Headers) => {
+        expect(headers.get('Authorization')).toBe(authHeaders().Authorization)
+      })
+      const pending = apiFetch('/api/multitable/records', { assertSession })
+      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(1200)
+      await expect(pending).resolves.toBe(ok)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      const sent = fetchMock.mock.calls[0][1].headers
+      expect(fetchMock.mock.calls[1][1].headers).toBe(sent)
+      expect(assertSession.mock.calls).toEqual([[sent], [sent], [sent]]) // initial send, retry, response
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('F4-B: a GET that never comes back rejects with neutral human copy (code/status/cause) after 3 attempts total', async () => {
     vi.useFakeTimers()
     try {
@@ -882,14 +941,16 @@ describe('apiFetch', () => {
     }
   })
 
-  it('F4-B: aborting DURING the backoff stops the retry immediately and reports the abort, not an outage', async () => {
+  it.each([false, true])('F4-B: aborting during backoff cancels the retry before the session recheck (guarded=%s)', async guarded => {
     vi.useFakeTimers()
     try {
       const controller = new AbortController()
+      const assertSession = guarded ? vi.fn() : undefined
       const fetchMock = vi.fn().mockRejectedValue(transportFailure())
       vi.stubGlobal('fetch', fetchMock)
 
       const settled = apiFetch('/api/multitable/records', {
+        assertSession,
         signal: controller.signal,
         suppressUnauthorizedRedirect: true,
       }).then(() => null, (error: unknown) => error)
@@ -907,6 +968,7 @@ describe('apiFetch', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       await flushMicrotasks()
       expect(fetchMock).toHaveBeenCalledTimes(1)
+      if (assertSession) expect(assertSession).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }

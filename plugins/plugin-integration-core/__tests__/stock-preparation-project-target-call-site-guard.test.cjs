@@ -24,9 +24,9 @@
 //        apply-run — look the registry up by the job's own projectNo and run
 //        `assertLargeBomJobTargetMatchesProjectTarget(` on the stored target BEFORE any IO on it
 //        (apply-run on both the expansion snapshot and the apply job's target, before the gate);
-//   C-07 (R2) the OTHER lib caller of `getTableAction` — the preflight's env-binding probe — declares
-//        `targetPurpose: 'readiness'`, and http-routes.cjs + stock-preparation-preflight.cjs are the
-//        ONLY lib files that call it (a new caller must be argued here);
+//   C-07 (R2) pin all lib callers of getTableAction. Preflight alone probes readiness without
+//        a project. The host's original-row proof reads the locked registration by tenant and
+//        project without a route or a second checkout (C-07b).
 //   C-08 (E2b) `projectSheetGateFor` reads the switch live and the registry objectId from the
 //        RESOLVED target, never a literal and never the deployment objectId.
 //   C-09 (S2, R-36; fix round 1) the project-sheet CREATE reads the deployment's env binding (a
@@ -253,7 +253,7 @@ check('C-06 (R1) the three snapshot-driven large-BOM routes refuse a stale job t
   assert.match(helper, /409,\s*'STOCK_PREPARATION_JOB_TARGET_STALE'/)
 })
 
-check('C-07 (R2) the preflight env-binding probe is a readiness lookup, and the lib callers of getTableAction are exactly two', () => {
+check('C-07 (R2) the preflight env-binding probe is a readiness lookup, and all lib callers of getTableAction are pinned', () => {
   const probes = getTableActionCalls(PREFLIGHT_CODE)
   assert.ok(probes.length >= 1, 'the preflight looks the action up')
   for (const probe of probes) {
@@ -264,7 +264,25 @@ check('C-07 (R2) the preflight env-binding probe is a readiness lookup, and the 
     .filter((name) => name.endsWith('.cjs'))
     .filter((name) => /\.getTableAction\(/.test(stripComments(fs.readFileSync(path.join(LIB, name), 'utf8'))))
     .sort()
-  assert.deepEqual(callers, ['http-routes.cjs', 'stock-preparation-preflight.cjs'])
+  assert.deepEqual(callers, ['http-routes.cjs', 'stock-preparation-preflight.cjs', 'stock-preparation-selected-original-proof.cjs'])
+})
+
+check('C-07b the original proof uses one scoped read of the locked active project and rejects deployment fallback', () => {
+  const proof = stripComments(fs.readFileSync(path.join(LIB, 'stock-preparation-selected-original-proof.cjs'), 'utf8'))
+  const reads = getTableActionCalls(proof)
+  assert.equal(reads.length, 1)
+  assert.deepEqual(reads[0].args.replace(/\s+/g, ''), "{tenantId,projectNo,targetPurpose:'read'}")
+  const lock = proof.indexOf("await trx.selectOneForUpdate('integration_stock_prep_project_target', target)")
+  const resolve = proof.indexOf('await resolveAction(db, scope, registry, actions, provisioning)')
+  assert.ok(lock !== -1 && lock < resolve)
+  const checks = proof.slice(lock, resolve)
+  assert.match(checks, /registry\?\.id !== registrationId/)
+  assert.match(checks, /registry\.status !== 'active'/)
+  assert.match(checks, /registry\.object_id !== deriveProjectSheetObjectId\(tenantId, projectNo\)/)
+  assert.match(proof, /buildProjectTargetBinding\(\{ provisioning, projectId: tenantId \+ ':integration-core', target, extensionFieldIds \}\)/)
+  assert.match(proof, /action\.projectTarget\?\.projectNo !== projectNo/)
+  assert.match(proof, /action\.target\.sheetId !== sheetId/)
+  assert.match(proof, /action\.target\.objectId !== registry\.object_id/)
 })
 
 check('C-08 (E2b) projectSheetGateFor reads the switch per call and the registry objectId from the resolved target', () => {

@@ -584,6 +584,20 @@
       "57baf7412dd103bf5d710913ed884a4e1f64893be66bbab7a7cf0177c72b166f"
     ],
     [
+      "packages/core-backend/src/multitable/stock-preparation-original-execution.ts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/src/multitable/stock-preparation-original-execution.ts",
+      "createRequire",
+      "loader-reference",
+      "bundledReader",
+      "b4bac06206d13c5dd8e41d44bc903819bec69fdadd206146c8954f8562cc48ca"
+    ],
+    [
       "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
       "<non-literal>",
       "require",

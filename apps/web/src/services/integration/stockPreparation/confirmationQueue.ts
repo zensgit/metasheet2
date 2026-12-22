@@ -184,7 +184,7 @@ export interface StockPreparationOperatorProject {
   openExceptionCount: number
   heldLineCount: number
   readyLineCount: number
-  /** Rows in the confirmation ledger still waiting on a human, for THIS project. */
+  /** Pending ledger rows plus open refresh holds when the directory includes the refresh ledger. */
   pendingDecisionCount: number
   /**
    * U2 / 设计稿 N1 — PRESENT ONLY when the caller opted into `includePullTargets=1`. Which store(s)
