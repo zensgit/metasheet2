@@ -2598,7 +2598,6 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('FROM attendance_holidays')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
-      // The preview reads the day's frozen timezone context; this day has none.
       if (sql.includes('FROM attendance_timezone_context_companions')) return []
       throw new Error(`unexpected query: ${sql}`)
     })
@@ -3336,9 +3335,9 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('SET LOCAL statement_timeout')) return []
       if (sql.includes('FROM attendance_holidays')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
-      if (sql.includes('FROM attendance_timezone_context_companions') && sql.includes('record_id=ANY($2::uuid[])')) {
+      if (sql.includes('unnest($2::text[],$3::date[],$4::text[])')) {
         guardCalls.push(params)
-        return [{ record_id: frozenRecordId, timezone: 'Asia/Tokyo' }]
+        return [{ record_id: frozenRecordId }]
       }
       if (sql.includes('FROM attendance_timezone_context_companions')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
@@ -3370,7 +3369,7 @@ describe('attendance UUID route validation', () => {
 
     expect(res.statusCode).toBe(409)
     expect(res.body).toMatchObject({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' } })
-    expect(guardCalls).toEqual([['default', [frozenRecordId]]])
+    expect(guardCalls).toEqual([['default', [importEmployeeId], ['2026-06-10'], [expect.any(String)]]])
     expect(commitSyncImportPlan).not.toHaveBeenCalled()
   })
 

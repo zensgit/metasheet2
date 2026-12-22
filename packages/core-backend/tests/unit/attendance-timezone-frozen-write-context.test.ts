@@ -2,102 +2,69 @@ import { describe, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-const { assertFrozenRecordTimezones, createAttendanceTimezoneCompanionStore } = require('../../../../plugins/plugin-attendance/lib/attendance-timezone-companion-store.cjs')
-const { canonicalContextFingerprint } = require('../../../../plugins/plugin-attendance/lib/attendance-timezone-runtime.cjs')
+const { assertFrozenTimezones, readFrozenTimezones } = require('../../../../plugins/plugin-attendance/lib/attendance-timezone-companion-store.cjs')
 
 class HttpError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message) }
 }
-const CONFLICT = { status: 409, code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' }
+const trxWith = (rows: Array<Record<string, unknown>>) => ({ query: vi.fn(async (_sql: string, _values: unknown[]) => rows) })
 
-describe('assertFrozenRecordTimezones (fail-closed re-zone guard)', () => {
-  function trxWith(rows: Array<{ record_id: string, timezone: string }>) {
-    return { query: vi.fn(async (_sql: string, _values: unknown[]) => rows) }
-  }
-
-  it('issues no query when no write changes a zone', async () => {
-    const trx = trxWith([])
-    await expect(assertFrozenRecordTimezones(trx, HttpError, { orgId: 'org-1', writes: [] })).resolves.toBeUndefined()
-    expect(trx.query).not.toHaveBeenCalled()
-  })
-
-  it('reads the companions of exactly the written records, keyed by org', async () => {
-    const trx = trxWith([])
-    await assertFrozenRecordTimezones(trx, HttpError, { orgId: 'org-1', writes: [{ recordId: 'r1', timezone: 'UTC' }, { recordId: 'r2', timezone: 'Asia/Tokyo' }] })
+describe('readFrozenTimezones', () => {
+  it('reads the frozen zone of each day and of the day before it, keyed by user and day', async () => {
+    const trx = trxWith([
+      { user_id: 'user-1', work_date: '2026-09-01', timezone: 'UTC' },
+      { user_id: 'user-1', work_date: '2026-09-02', timezone: 'Asia/Tokyo' },
+    ])
+    const zones = await readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1', 'user-2'], workDates: ['2026-09-02', '2026-09-05'] })
+    expect([...zones]).toEqual([['user-1:2026-09-01', 'UTC'], ['user-1:2026-09-02', 'Asia/Tokyo']])
     expect(trx.query).toHaveBeenCalledTimes(1)
-    expect(trx.query.mock.calls[0][0]).toContain('FROM attendance_timezone_context_companions')
-    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['r1', 'r2']])
+    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['user-1', 'user-2'], ['2026-09-02', '2026-09-05']])
   })
 
-  it('refuses a write that moves a frozen record to another zone', async () => {
-    const trx = trxWith([{ record_id: 'r1', timezone: 'UTC' }])
-    await expect(assertFrozenRecordTimezones(trx, HttpError, { orgId: 'org-1', writes: [{ recordId: 'r1', timezone: 'Asia/Shanghai' }] }))
-      .rejects.toMatchObject(CONFLICT)
-  })
-
-  it('refuses when any one write of a batch conflicts', async () => {
-    const trx = trxWith([{ record_id: 'r2', timezone: 'UTC' }])
-    await expect(assertFrozenRecordTimezones(trx, HttpError, { orgId: 'org-1', writes: [
-      { recordId: 'r1', timezone: 'Asia/Shanghai' }, { recordId: 'r2', timezone: 'Asia/Shanghai' },
-    ] })).rejects.toMatchObject(CONFLICT)
-  })
-
-  it('allows a write in the companion zone (repair) and a record without a companion', async () => {
-    const trx = trxWith([{ record_id: 'r1', timezone: 'UTC' }])
-    await expect(assertFrozenRecordTimezones(trx, HttpError, { orgId: 'org-1', writes: [
-      { recordId: 'r1', timezone: 'UTC' }, { recordId: 'r3', timezone: 'Asia/Tokyo' },
-    ] })).resolves.toBeUndefined()
+  it('looks up calendar days only, so the text of a row cannot fail the read', async () => {
+    const trx = trxWith([])
+    const workDates = ['2026-02-30', '0000-07-24', '2026-7-8', '07/08/2026', '2026-07-08 08:00+08', ' 2026-07-08', '', null, undefined]
+    expect(await readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1'], workDates })).toEqual(new Map())
+    expect(await readFrozenTimezones(trx, { orgId: 'org-1', userIds: [], workDates: ['2026-07-08'] })).toEqual(new Map())
+    expect(trx.query).not.toHaveBeenCalled()
+    await readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1'], workDates: [...workDates, '2026-07-08'] })
+    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['user-1'], ['2026-07-08']])
   })
 })
 
-describe('companion store frozen reads for legacy writers', () => {
-  const store = createAttendanceTimezoneCompanionStore({ HttpError, validateFrozenContext: () => true, validateFrozenAttribution: () => true })
-  function companionRow(overrides: Record<string, unknown> = {}) {
-    const identity = { workDate: '2026-09-02', source: 'rule', timezone: 'UTC' }
-    const original = { recordId: 'r1' }
-    const frame = {
-      orgId: 'org-1', userId: 'user-1', workDate: '2026-09-02', timezone: 'UTC', identity,
-      fingerprint: canonicalContextFingerprint(identity),
-      context: { rule: { timezone: 'UTC', workStartTime: '09:00', workEndTime: '18:00' }, isWorkingDay: true, holiday: null },
-      absoluteWindow: { startAt: '2026-09-02T09:00:00.000Z', endAt: '2026-09-02T18:00:00.000Z' },
-    }
-    return {
-      record_id: 'r1', org_id: 'org-1', user_id: 'user-1', timezone: 'UTC',
-      context_fingerprint: frame.fingerprint, frame_snapshot: frame,
-      original_freeze_snapshot: original, original_freeze_fingerprint: canonicalContextFingerprint(original),
-      ...overrides,
-    }
-  }
+describe('assertFrozenTimezones (fail-closed re-zone guard)', () => {
+  const writes = [
+    { userId: 'user-1', workDate: '07/08/2026', timezone: 'Asia/Shanghai' },
+    { userId: 'user-2', workDate: '2026-07-09', timezone: 'UTC' },
+  ]
 
-  it('reads one key without a join to attendance_records and restores the frame', async () => {
-    const trx = { query: vi.fn(async () => [companionRow()]) }
-    const result = await store.readFrozenForWorkDate(trx, { orgId: 'org-1', userId: 'user-1', workDate: '2026-09-02' })
-    expect(trx.query.mock.calls[0][0]).toBe('SELECT * FROM attendance_timezone_context_companions WHERE org_id=$1 AND user_id=$2 AND work_date=$3')
-    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', 'user-1', '2026-09-02'])
-    expect(result.recordId).toBe('r1')
-    expect(result.frame.context.rule.timezone).toBe('UTC')
-    expect(result.frame.absoluteWindow.startAt).toBeInstanceOf(Date)
+  it('issues no query without a write', async () => {
+    const trx = trxWith([])
+    await expect(assertFrozenTimezones(trx, HttpError, { orgId: 'org-1', writes: [] })).resolves.toBeUndefined()
+    expect(trx.query).not.toHaveBeenCalled()
   })
 
-  it('returns null for a day without a companion', async () => {
-    const trx = { query: vi.fn(async () => []) }
-    await expect(store.readFrozenForWorkDate(trx, { orgId: 'org-1', userId: 'user-1', workDate: '2026-09-02' })).resolves.toBeNull()
+  it('compares every write on the day PostgreSQL reads from the text the writer binds', async () => {
+    const trx = trxWith([])
+    await expect(assertFrozenTimezones(trx, HttpError, { orgId: 'org-1', writes })).resolves.toBeUndefined()
+    expect(trx.query).toHaveBeenCalledTimes(1)
+    expect(trx.query.mock.calls[0][0]).toContain('unnest($2::text[],$3::date[],$4::text[])')
+    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['user-1', 'user-2'], ['07/08/2026', '2026-07-09'], ['Asia/Shanghai', 'UTC']])
   })
 
-  it.each([
-    ['two companions for one key', [companionRow(), companionRow({ record_id: 'r2' })]],
-    ['a frame whose zone differs from the stored zone', [companionRow({ timezone: 'Asia/Tokyo' })]],
-    ['a tampered fingerprint', [companionRow({ context_fingerprint: 'f'.repeat(64) })]],
-  ])('refuses %s', async (_label, rows) => {
-    const trx = { query: vi.fn(async () => rows) }
-    await expect(store.readFrozenForWorkDate(trx, { orgId: 'org-1', userId: 'user-1', workDate: '2026-09-02' }))
-      .rejects.toMatchObject({ status: 409, code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_INVALID' })
+  it('refuses the whole batch when one write would move a frozen day to another zone', async () => {
+    await expect(assertFrozenTimezones(trxWith([{ record_id: 'r1' }]), HttpError, { orgId: 'org-1', writes }))
+      .rejects.toMatchObject({ status: 409, code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' })
   })
+})
 
-  it('returns the frozen keys of an import scope', async () => {
-    const trx = { query: vi.fn(async () => [{ user_id: 'user-1', work_date: '2026-09-02' }, { user_id: 'user-2', work_date: '2026-09-03' }]) }
-    const keys = await store.readFrozenKeys(trx, { orgId: 'org-1', userIds: ['user-1', 'user-2'], from: '2026-09-01', to: '2026-09-05' })
-    expect([...keys]).toEqual(['user-1:2026-09-02', 'user-2:2026-09-03'])
-    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['user-1', 'user-2'], '2026-09-01', '2026-09-05'])
+// The importer retries a transaction only when the error it catches carries one of these codes.
+describe.each(['40001', '40P01'])('a frozen-zone query that fails with %s', (code) => {
+  const failure = Object.assign(new Error('synthetic serialization failure'), { code })
+  const trx = { query: async () => { throw failure } }
+
+  it('passes the error on unchanged', async () => {
+    await expect(readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1'], workDates: ['2026-07-08'] })).rejects.toBe(failure)
+    await expect(assertFrozenTimezones(trx, HttpError, { orgId: 'org-1', writes: [{ userId: 'user-1', workDate: '2026-07-08', timezone: 'UTC' }] })).rejects.toBe(failure)
   })
 })

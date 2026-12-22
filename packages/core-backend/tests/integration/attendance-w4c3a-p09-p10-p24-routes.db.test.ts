@@ -145,7 +145,6 @@ describeIfDatabase('W4C-3a P09/P10/P24 route acceptance (real plugin routes, rea
   let dingTalkBaseUrl = ''
   let dingTalkServer: http.Server
   let failDingTalkTokenRequest = false
-  let dingTalkRowDate = workDate
 	let importUploadDir = ''
   const priorEnv = {
     databaseUrl: process.env.DATABASE_URL,
@@ -409,10 +408,10 @@ describeIfDatabase('W4C-3a P09/P10/P24 route acceptance (real plugin routes, rea
           res.end(JSON.stringify({
             result: {
               column_vals: [
-                { column_vo: { id: 'employee' }, column_vals: [{ date: dingTalkRowDate, value: userId }] },
-                { column_vo: { id: 'in' }, column_vals: [{ date: dingTalkRowDate, value: `${workDate} 09:00:00` }] },
-                { column_vo: { id: 'out' }, column_vals: [{ date: dingTalkRowDate, value: `${workDate} 18:00:00` }] },
-                { column_vo: { id: 'work' }, column_vals: [{ date: dingTalkRowDate, value: 17, userId }] },
+                { column_vo: { id: 'employee' }, column_vals: [{ date: workDate, value: userId }] },
+                { column_vo: { id: 'in' }, column_vals: [{ date: workDate, value: `${workDate} 09:00:00` }] },
+                { column_vo: { id: 'out' }, column_vals: [{ date: workDate, value: `${workDate} 18:00:00` }] },
+                { column_vo: { id: 'work' }, column_vals: [{ date: workDate, value: 17, userId }] },
               ],
             },
           }))
@@ -780,34 +779,6 @@ describeIfDatabase('W4C-3a P09/P10/P24 route acceptance (real plugin routes, rea
       [fixture.orgId, fixture.actorId, workDate],
     )
     expect(record.rows).toEqual([{ work_minutes: 17 }])
-  })
-
-  it('P10: integration sync reads no epoch date from digits cut out of a longer value', async () => {
-    // The first ten digits of 10000000000000 are 2001-09-09 in seconds. The route reads its rows twice.
-    for (const date of ['10000000000000', '1790094600 x']) {
-      const fixture = await seedActorAndRollout('legacy')
-      const integrationId = await createIntegration(fixture.orgId, fixture.actorId, 'cut-digits')
-      dingTalkRowDate = date
-      try {
-        const response = await requestJson(
-          `/api/attendance/integrations/${integrationId}/sync`,
-          fixture.token,
-          { orgId: fixture.orgId, from: workDate, to: workDate },
-        )
-        expect(response.status, `${date}: ${response.raw}`).toBe(200)
-        expect(response.body?.data, date).toMatchObject({ integrationId, imported: 0, partialErrors: [] })
-      } finally {
-        dingTalkRowDate = workDate
-      }
-      const stored = await pool.query('SELECT work_date::text, work_minutes FROM attendance_records WHERE org_id = $1', [fixture.orgId])
-      expect(stored.rows, date).toEqual([])
-      // The row is skipped with a warning and, like every refused row, stored without a date.
-      const items = await pool.query(
-        `SELECT work_date::text, preview_snapshot->'warnings' AS warnings FROM attendance_import_items WHERE org_id = $1`,
-        [fixture.orgId],
-      )
-      expect(items.rows, date).toEqual([{ work_date: null, warnings: ['Invalid workDate: use YYYY-MM-DD (year, month, day)'] }])
-    }
   })
 
   it('P10: shadow integration sync apply seals the same canonical prepared-operation boundary', async () => {

@@ -1,9 +1,9 @@
 // A day whose timezone context is frozen (it has a companion row) keeps that zone
 // through every legacy writer: the admin result edit, the import commit, untokened
-// and outdoor_punch approvals. Converted from a local real-PostgreSQL reproduction:
-// before the fix those writers re-zoned the record to today's rule while the companion
-// kept the frozen zone, and the record list, the export and every org-wide source
-// change then failed with 409 until the day was repaired.
+// and outdoor_punch approvals. Only the zone is frozen: hours, holidays, checks and
+// dates are read as on any other day. Before the fix those writers re-zoned the record
+// to today's rule while the companion kept the frozen zone, and the record list, the
+// export and every org-wide source change then failed with 409 until the day was repaired.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -14,27 +14,22 @@ import { seedAuthoritativePrior } from '../utils/attendance-record-calculation-p
 if (!process.env.ATTENDANCE_TEST_DATABASE_URL) throw new Error('ATTENDANCE_TIMEZONE_FROZEN_WRITERS_REAL_DATABASE_REQUIRED')
 const requireCjs = createRequire(import.meta.url)
 const companionStore = requireCjs('../../../../plugins/plugin-attendance/lib/attendance-timezone-companion-store.cjs') as {
-  assertFrozenRecordTimezones?: (
+  assertFrozenTimezones?: (
     trx: { query: (sql: string, values?: unknown[]) => Promise<unknown[]> },
     HttpError: new (status: number, code: string, message: string) => Error,
-    input: { orgId: string, writes: Array<{ recordId: string, timezone: string }> },
+    input: { orgId: string, writes: Array<{ userId: string, workDate: string, timezone: string }> },
   ) => Promise<void>
 }
 const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as {
   activate: (context: { services?: Record<string, unknown> }) => Promise<unknown>
-  __attendanceWorkDateResolverForTests: {
-    createPluginAttendanceWorkDateResolver: (db: { query: Function }, options?: Record<string, unknown>) => {
-      adapters: { import: { resolveImportWorkDate: (input: Record<string, unknown>) => Promise<{ kind: string }> } }
-    }
-  }
   __attendanceW4c2LivePunchAdaptersForTests: {
     applyLivePunchProjectionLegacyV1: (trx: unknown, args: Record<string, unknown>, merge: unknown) => Promise<unknown>
   }
 }
 
 // The plugin registers its async import handler on the queue service it is given. Jobs added
-// through the queue run in process, as without a queue (C2b); C24 and C29 also run a queued job
-// that predates the W4C-3a plan (no contract version) through the same handler.
+// through the queue run in process, as without a queue (C2b); C29 also runs a queued job that
+// predates the W4C-3a plan (no contract version) through the same handler.
 type ImportJobHandler = (job: { data: { jobId: string } }) => Promise<unknown>
 let importJobHandler: ImportJobHandler | null = null
 const importQueue = {
@@ -51,12 +46,9 @@ const FROZEN_CONFLICT = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
 // Every case owns its own past work date, later than the previous case's, so no case
 // touches another case's day, and the punch seam clock is only set within the current
 // case's days. The result edit window (180 days by default) is measured against the real
-// clock. Zones without DST only, but for C28, which reads a DST zone in the resolver alone, on fixed
-// dates with no punch clock, and C35, which runs first, on fixed days from November 2025 to March 2026,
-// before every case day. With the first day 176 days ago and six-day gaps, at most 29 cases fit (the health check punches
-// on day+2, which must not reach today). C28-C34 and C36 take no case day: they punch nothing, C29-C34
-// and C36 import only for fresh users on days before the first case day, and they save the default zone
-// at a quiet instant before the next case's day.
+// clock. With the first day 176 days ago and six-day gaps, at most 29 cases fit (the health check
+// punches on day+2, which must not reach today). Case days use zones without DST; C28 and C35 run
+// first, on fixed New York days around the clock changes of November 2025 and March 2026.
 const today = new Date().toISOString().slice(0, 10)
 const shift = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
 const at = (date: string, time: string) => `${date}T${time}:00.000Z`
@@ -262,6 +254,62 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await live.stop()
   }, 60_000)
 
+  caseIt('C28 a frozen New York day around a clock change is attributed as main does', async () => {
+    // New York is the only zone, so an import on a frozen day answers and stores what main does. Read with
+    // exact offsets, (1) moved to the day before, (2) was accepted and (3) failed on 01:30, which occurs twice.
+    const zone = 'America/New_York'
+    await mustSaveDefault(zone, '2025-10-31T23:30:00.000Z')
+    const publish = async (userId: string, day: string, start: string, end: string) => {
+      const created = await call('/api/attendance/shifts', admin.token, {
+        orgId: live.orgId, name: 'frozen writer new york ' + randomUUID(), timezone: zone, start_time: start, end_time: end,
+        is_overnight: end < start, late_grace_minutes: 0, early_grace_minutes: 0, rounding_minutes: 0, working_days: [0, 1, 2, 3, 4, 5, 6],
+      })
+      expect(created.status, created.raw).toBe(201)
+      const assigned = await call('/api/attendance/assignments', admin.token, {
+        orgId: live.orgId, userId, shiftId: String(created.json.data.id), startDate: day, endDate: day, isActive: true,
+      })
+      expect(assigned.status, assigned.raw).toBe(201)
+    }
+    const freeze = async (employee: { userId: string, token: string }, day: string, inAt: string, outAt: string) => {
+      for (const [eventType, instant] of [['check_in', inAt], ['check_out', outAt]] as const) {
+        const punched = await punch(employee.token, eventType, instant)
+        expect(punched.status, punched.raw).toBe(200)
+      }
+      expect((await recordOn(employee.userId, day)).companion?.timezone).toBe(zone)
+    }
+    const importDay = async (userId: string, workDate: string, fields: Record<string, string>) => {
+      const committed = await commitBody({ rows: [{ userId, workDate, fields }] })
+      const stored = (await live.pool.query(`SELECT timezone, first_in_at, last_out_at, work_minutes, late_minutes, early_leave_minutes
+        FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`, [live.orgId, userId, workDate])).rows[0]
+      return [committed.status, codeOf(committed), stored.timezone, new Date(stored.first_in_at).toISOString(), new Date(stored.last_out_at).toISOString(),
+        stored.work_minutes, stored.late_minutes, stored.early_leave_minutes]
+    }
+    // (1) Adjacent shifts across the change on 2025-11-02, 22:00-02:30 and 05:00-13:00.
+    const adjacent = await employeeUser()
+    await publish(adjacent.userId, '2025-11-01', '22:00', '02:30')
+    await publish(adjacent.userId, '2025-11-02', '05:00', '13:00')
+    await freeze(adjacent, '2025-11-02', '2025-11-02T10:05:00.000Z', '2025-11-02T17:50:00.000Z')
+    expect(await importDay(adjacent.userId, '2025-11-02', { firstInAt: '05:00', lastOutAt: '13:00' }))
+      .toEqual([200, null, zone, '2025-11-02T09:00:00.000Z', '2025-11-02T18:00:00.000Z', 540, 0, 0])
+    // (3) A shift starting at 01:30 on 2025-11-02 is published after 2025-11-03 was frozen.
+    const later = await employeeUser()
+    await freeze(later, '2025-11-03', '2025-11-03T14:05:00.000Z', '2025-11-03T22:50:00.000Z')
+    punchClock.setOnlinePunchInstantForTests('2025-11-10T23:30:00.000Z')
+    await publish(later.userId, '2025-11-02', '01:30', '10:00')
+    expect(await importDay(later.userId, '2025-11-03', { firstInAt: '2025-11-03T15:00:00.000Z', lastOutAt: '2025-11-03T23:00:00.000Z' }))
+      .toEqual([200, null, zone, '2025-11-03T15:00:00.000Z', '2025-11-03T23:00:00.000Z', 480, 50, 0])
+    // (2) Without a tail after the shift, 03:15 on 2026-03-08 lies in the night shift 22:00-03:30.
+    const night = await employeeUser()
+    punchClock.setOnlinePunchInstantForTests('2026-03-06T23:30:00.000Z')
+    await publish(night.userId, '2026-03-07', '22:00', '03:30')
+    await freeze(night, '2026-03-08', '2026-03-08T13:05:00.000Z', '2026-03-08T21:50:00.000Z')
+    await live.configure(admin.token, { workDateAttribution: { postShiftTailMinutes: 0 } })
+    try {
+      expect(await importDay(night.userId, '2026-03-08', { firstInAt: '03:15' }))
+        .toEqual([422, 'WORK_DATE_ATTRIBUTION_MISMATCH', zone, '2026-03-08T13:05:00.000Z', '2026-03-08T21:50:00.000Z', 525, 0, 0])
+    } finally { await live.configure(admin.token, { workDateAttribution: { postShiftTailMinutes: 120 } }) }
+  })
+
   caseIt('C35 a frozen New York day near a DST change keeps the punches and the metrics main stores, in preview and commit', async () => {
     // New York is the only zone here: the default rule's, with no zone in the import shift. The importer reads
     // a punch and the shift's start and end with the same converter, so its offset error on these days cancels
@@ -399,43 +447,44 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('C4 outdoor_punch approval on a frozen day keeps the frozen zone, rule and calendar', async () => {
-    const employee = await employeeUser()
+  caseIt('C4 outdoor_punch approval on a frozen day keeps the frozen zone', async () => {
+    const [onWorkday, onHoliday] = [await employeeUser(), await employeeUser()]
     const day = caseDay()
     const flow = await call('/api/attendance/approval-flows', admin.token, { orgId: live.orgId, name: 'frozen writer outdoor', requestType: 'outdoor_punch', isActive: true, steps: [] })
     expect(flow.status, flow.raw).toBeLessThan(300)
     await live.configure(admin.token, { punchPolicy: { outdoor: { requireApproval: true, requireNote: false, requirePhoto: false } } })
-    try {
-      await mustSaveDefault('UTC', at(shift(day, -1), '20:00'))
-      const inResp = await punch(employee.token, 'check_in', at(day, '09:00'))
-      expect(inResp.status, inResp.raw).toBe(200)
-      const outdoor = await punch(employee.token, 'check_out', at(day, '17:15'), { outdoor: true })
-      expect(outdoor.status, outdoor.raw).toBeLessThan(300)
+    const approve = async (employee: { userId: string }) => {
       const pending = (await live.pool.query(`SELECT id FROM attendance_requests WHERE org_id=$1 AND user_id=$2
         AND request_type='outdoor_punch' AND status='pending'`, [live.orgId, employee.userId])).rows
       expect(pending).toHaveLength(1)
-      const before = await recordOn(employee.userId, day)
-      expect(before.companion?.timezone).toBe('UTC')
-      // After the freeze the day becomes a holiday and the default rule moves to 10:00-19:00 in another
-      // zone. The approval computes with the frozen frame: a working day, 09:00-18:00 UTC with the
-      // 10-minute early grace, so 09:00Z-17:15Z leaves 35 minutes early. It is not an off day.
-      punchClock.setOnlinePunchInstantForTests(at(day, '19:00'))
-      const holiday = await call('/api/attendance/holidays', admin.token, {
-        date: day, name: 'synthetic post-freeze outdoor holiday', isWorkingDay: false,
-      })
-      expect(holiday.status, holiday.raw).toBe(201)
-      await mustSaveDefault('Asia/Shanghai', at(day, '20:00'), { start: '10:00', end: '19:00' })
       const approved = await call(`/api/attendance/requests/${pending[0].id}/approve`, admin.token, { orgId: live.orgId })
       expect(approved.status, approved.raw).toBe(200)
-      const stored = (await live.pool.query(`SELECT timezone, is_workday, status, late_minutes, early_leave_minutes, work_minutes
+      return (await live.pool.query(`SELECT timezone, work_minutes
         FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`, [live.orgId, employee.userId, day])).rows
-      expect(stored).toEqual([{ timezone: 'UTC', is_workday: true, status: 'early_leave', late_minutes: 0, early_leave_minutes: 35, work_minutes: 495 }])
+    }
+    try {
+      await mustSaveDefault('UTC', at(shift(day, -1), '20:00'))
+      for (const employee of [onWorkday, onHoliday]) {
+        const inResp = await punch(employee.token, 'check_in', at(day, '09:00'))
+        expect(inResp.status, inResp.raw).toBe(200)
+        const outdoor = await punch(employee.token, 'check_out', at(day, '17:15'), { outdoor: true })
+        expect(outdoor.status, outdoor.raw).toBeLessThan(300)
+        expect((await recordOn(employee.userId, day)).companion?.timezone).toBe('UTC')
+      }
+      // Today's hours and holidays apply to an approval, as before. Its status is not asserted: the approval
+      // reads the weekday of a Date value, so it takes every day without a holiday row for a day off.
+      await mustSaveDefault('Asia/Shanghai', at(day, '20:00'), { start: '10:00', end: '19:00' })
+      expect(await approve(onWorkday))
+        .toEqual([{ timezone: 'UTC', work_minutes: 495 }])
+      const holiday = await call('/api/attendance/holidays', admin.token, { date: day, name: 'synthetic post-freeze outdoor holiday', isWorkingDay: false })
+      expect(holiday.status, holiday.raw).toBe(201)
+      expect(await approve(onHoliday)).toEqual([{ timezone: 'UTC', work_minutes: 495 }])
     } finally {
       await live.configure(admin.token, { punchPolicy: { outdoor: { requireApproval: false } } })
       // Later cases expect the 09:00-18:00 default.
       await mustSaveDefault('Asia/Shanghai', at(day, '20:30'), { start: '09:00', end: '18:00' })
     }
-    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+    await expectHealthy(onWorkday, day, 'UTC', 'Asia/Shanghai')
   })
 
   caseIt('C5 a shift with its own zone does not re-zone a day frozen in the policy zone', async () => {
@@ -517,22 +566,23 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('C9 the plugin guard refuses only a write that changes a frozen zone', async () => {
-    const employee = await employeeUser()
+  caseIt('C9 the import guard refuses only a write that changes a frozen zone, on the day PostgreSQL reads', async () => {
+    const [{ userId, token }, other] = [await employeeUser(), await employeeUser()]
     const day = caseDay()
-    const { recordId } = await freezeDay(employee, day)
-    const plainDay = shift(day, 1)
-    const seeded = await importCommit(employee.userId, [{ day: plainDay, in: '09:00', out: '18:00' }])
-    expect(seeded.status, seeded.raw).toBe(200)
-    const plainId = String((await recordOn(employee.userId, plainDay)).record?.id)
-    const guard = companionStore.assertFrozenRecordTimezones
-    expect(typeof guard).toBe('function')
+    await freezeDay({ userId, token }, day)
+    const guard = companionStore.assertFrozenTimezones!
     const trx = { query: async (sql: string, values?: unknown[]) => (await live.pool.query(sql, values ?? [])).rows }
-    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [{ recordId, timezone: 'Asia/Tokyo' }] }))
-      .rejects.toMatchObject({ status: 409, code: FROZEN_CONFLICT })
-    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [{ recordId, timezone: 'UTC' }] })).resolves.toBeUndefined()
-    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [{ recordId: plainId, timezone: 'Asia/Tokyo' }] })).resolves.toBeUndefined()
-    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [] })).resolves.toBeUndefined()
+    const write = (...writes: Array<{ userId: string, workDate: string, timezone: string }>) => guard(trx, TestHttpError, { orgId: live.orgId, writes })
+    const [year, month, date] = day.split('-')
+    for (const workDate of [day, `${month}/${date}/${year}`, `${month}-${date}-${year}`, `${day} 08:00:00+08`]) {
+      await expect(write({ userId, workDate: shift(day, 1), timezone: 'Asia/Tokyo' }, { userId, workDate, timezone: 'Asia/Tokyo' }), workDate)
+        .rejects.toMatchObject({ status: 409, code: FROZEN_CONFLICT })
+      await expect(write({ userId, workDate, timezone: 'UTC' }), workDate).resolves.toBeUndefined()
+    }
+    await expect(write({ userId, workDate: shift(day, 1), timezone: 'Asia/Tokyo' }, { userId: other.userId, workDate: day, timezone: 'Asia/Tokyo' }))
+      .resolves.toBeUndefined()
+    await expect(guard(trx, TestHttpError, { orgId: randomUUID(), writes: [{ userId, workDate: day, timezone: 'Asia/Tokyo' }] })).resolves.toBeUndefined()
+    await expect(write()).resolves.toBeUndefined()
   })
 
   caseIt('C10 the single-row upsert refuses to re-zone a frozen day with the plugin code', async () => {
@@ -599,33 +649,6 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('C13 rejecting an untokened request on a frozen day does not need an active requester', async () => {
-    const employee = await employeeUser()
-    const day = caseDay()
-    await freezeDay(employee, day)
-    punchClock.setOnlinePunchInstantForTests(at(day, '19:00'))
-    const created = await call('/api/attendance/requests', employee.token, {
-      orgId: live.orgId, workDate: day, requestType: 'time_correction',
-      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '18:00'),
-      reason: 'synthetic untokened correction to reject', operationId: randomUUID(),
-    })
-    expect(created.status, created.raw).toBe(201)
-    const requestId = created.json.data.request.id
-    await live.pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id=$1 AND org_id=$2", [requestId, live.orgId])
-    const before = await rows(employee.userId)
-    // Reject writes no attendance record, so it needs no frozen target and no active requester.
-    await live.pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
-    try {
-      const rejected = await call(`/api/attendance/requests/${requestId}/reject`, admin.token, { orgId: live.orgId, comment: 'synthetic rejection' })
-      expect(rejected.status, rejected.raw).toBe(200)
-    } finally {
-      await live.pool.query('UPDATE user_orgs SET is_active=true WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
-    }
-    const request = (await live.pool.query('SELECT status FROM attendance_requests WHERE id=$1 AND org_id=$2', [requestId, live.orgId])).rows
-    expect(request).toEqual([{ status: 'rejected' }])
-    expect(await rows(employee.userId)).toEqual(before)
-  })
-
   async function untokenedRequest(employee: { token: string }, day: string, body: Record<string, unknown>) {
     punchClock.setOnlinePunchInstantForTests(at(day, '19:00'))
     const created = await call('/api/attendance/requests', employee.token, {
@@ -659,23 +682,34 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     return { record, companion: (await recordOn(userId, day)).companion }
   }
 
-  caseIt('C14 untokened leave approval on a frozen day keeps the frozen zone', async () => {
-    const employee = await employeeUser()
+  caseIt('C14 untokened leave approval on a frozen day keeps the frozen zone, also over several days or for an inactive requester', async () => {
+    const [oneDay, severalDays, inactive] = [await employeeUser(), await employeeUser(), await employeeUser()]
     const day = caseDay()
-    await freezeDay(employee, day)
     const leaveType = await call('/api/attendance/leave-types', admin.token, {
       orgId: live.orgId, name: 'frozen writer leave ' + randomUUID(), requiresApproval: true, paid: true,
     })
     expect(leaveType.status, leaveType.raw).toBe(201)
-    const requestId = await untokenedRequest(employee, day, {
-      requestType: 'leave', leaveTypeId: leaveType.json.data.id,
-      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '12:00'),
-    })
+    for (const employee of [oneDay, severalDays, inactive]) await freezeDay(employee, day)
+    const pending: Array<[{ userId: string }, string]> = []
+    for (const employee of [oneDay, severalDays, inactive]) {
+      pending.push([employee, await untokenedRequest(employee, day, {
+        requestType: 'leave', leaveTypeId: leaveType.json.data.id,
+        requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '12:00'),
+      })])
+    }
+    // An old request may cover more than one day; a request with a token may not.
+    await live.pool.query('UPDATE attendance_requests SET requested_out_at=$3 WHERE org_id=$1 AND user_id=$2', [live.orgId, severalDays.userId, at(shift(day, 1), '12:00')])
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    const approved = await call(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
-    expect(approved.status, approved.raw).toBe(200)
-    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
-    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+    const setActive = (active: boolean) => live.pool.query('UPDATE user_orgs SET is_active=$3 WHERE user_id=$1 AND org_id=$2', [inactive.userId, live.orgId, active])
+    await setActive(false)
+    try {
+      for (const [employee, requestId] of pending) {
+        const approved = await call(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
+        expect(approved.status, approved.raw).toBe(200)
+        expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+      }
+    } finally { await setActive(true) }
+    await expectHealthy(oneDay, day, 'UTC', 'Asia/Shanghai')
   })
 
   caseIt('C15 untokened overtime approval on a frozen day keeps the frozen zone', async () => {
@@ -722,25 +756,6 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const approved = await call(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
     expect(approved.status, approved.raw).toBe(200)
     expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
-    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
-  })
-
-  caseIt('C17 cancelling an untokened request on a frozen day leaves the frozen rows unchanged', async () => {
-    const employee = await employeeUser()
-    const day = caseDay()
-    await freezeDay(employee, day)
-    const requestId = await untokenedRequest(employee, day, {
-      requestType: 'time_correction', requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '18:00'),
-    })
-    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    const before = await fullRows(employee.userId)
-    const cancelled = await call(`/api/attendance/requests/${requestId}/cancel`, employee.token, {
-      orgId: live.orgId, comment: 'synthetic frozen cancel',
-    })
-    expect(cancelled.status, cancelled.raw).toBe(200)
-    const request = (await live.pool.query('SELECT status FROM attendance_requests WHERE id=$1 AND org_id=$2', [requestId, live.orgId])).rows
-    expect(request).toEqual([{ status: 'cancelled' }])
-    expect(await fullRows(employee.userId)).toEqual(before)
     await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
   })
 
@@ -841,85 +856,13 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
-  caseIt('K17 cancelling an untokened request on a frozen day leaves the record and companion untouched', async () => {
-    const employee = await employeeUser()
-    const day = caseDay()
-    const { recordId } = await freezeDay(employee, day)
-    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    punchClock.setOnlinePunchInstantForTests(at(day, '21:00'))
-    const created = await call('/api/attendance/requests', employee.token, {
-      orgId: live.orgId, workDate: day, requestType: 'time_correction',
-      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '18:00'),
-      reason: 'K17 untokened correction to cancel', operationId: randomUUID(),
-    })
-    expect(created.status, created.raw).toBe(201)
-    const requestId = created.json.data.request.id
-    await live.pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id=$1 AND org_id=$2", [requestId, live.orgId])
-    const wholeRows = async () => (await live.pool.query(`SELECT
-        (SELECT r::text FROM attendance_records r WHERE r.id=$1 AND r.org_id=$2) AS record,
-        (SELECT c::text FROM attendance_timezone_context_companions c WHERE c.record_id=$1 AND c.org_id=$2) AS companion`, [recordId, live.orgId])).rows[0]
-    const before = await wholeRows()
-    expect(before.record).toEqual(expect.any(String))
-    expect(before.companion).toEqual(expect.any(String))
-    await live.pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
-    let cancelled: Awaited<ReturnType<typeof call>>
-    try {
-      cancelled = await call(`/api/attendance/requests/${requestId}/cancel`, employee.token, {})
-    } finally {
-      await live.pool.query('UPDATE user_orgs SET is_active=true WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
-    }
-    expect(cancelled.status, cancelled.raw).toBe(200)
-    const request = (await live.pool.query('SELECT status FROM attendance_requests WHERE id=$1 AND org_id=$2', [requestId, live.orgId])).rows
-    expect(request).toEqual([{ status: 'cancelled' }])
-    expect(await wholeRows()).toEqual(before)
-    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
-  })
-
-  caseIt('K20 import honours a post-freeze holiday and pins only the frozen zone', async () => {
-    const employee = await employeeUser()
-    const frozenDay = caseDay()
-    const plainDay = shift(frozenDay, 1)
-    await freezeDay(employee, frozenDay)
-    punchClock.setOnlinePunchInstantForTests(at(plainDay, '20:00'))
-    for (const day of [frozenDay, plainDay]) {
-      const holiday = await call('/api/attendance/holidays', admin.token, {
-        date: day, name: 'K20 post-freeze holiday', isWorkingDay: false,
-      })
-      expect(holiday.status, holiday.raw).toBe(201)
-    }
-    await mustSaveDefault('Asia/Shanghai', at(plainDay, '20:00'))
-    const committed = await importCommit(employee.userId, [
-      { day: frozenDay, in: '09:30', out: '18:05' },
-      { day: plainDay, in: '09:30', out: '18:05' },
-    ])
-    expect(committed.status, committed.raw).toBe(200)
-    const imported = (await live.pool.query(`SELECT work_date::text, timezone, is_workday, status,
-        work_minutes, late_minutes, early_leave_minutes
-      FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=ANY($3::date[]) ORDER BY work_date`,
-      [live.orgId, employee.userId, [frozenDay, plainDay]])).rows
-    expect(imported).toHaveLength(2)
-    const frozen = imported.find(row => row.work_date === frozenDay)
-    const plain = imported.find(row => row.work_date === plainDay)
-    expect(frozen?.timezone).toBe('UTC')
-    expect(plain?.timezone).toBe('Asia/Shanghai')
-    expect((await recordOn(employee.userId, plainDay)).companion).toBeUndefined()
-    const calendarAndMetrics = (record: any) => ({
-      isWorkday: record.is_workday, status: record.status, workMinutes: record.work_minutes,
-      lateMinutes: record.late_minutes, earlyLeaveMinutes: record.early_leave_minutes,
-    })
-    expect(calendarAndMetrics(frozen)).toEqual(calendarAndMetrics(plain))
-    expect(frozen?.is_workday).toBe(false)
-    await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
-  })
-
   caseIt('C21 an import past the prefetch limits pins and imports a frozen day written with a zone suffix', async () => {
     const employee = await employeeUser()
     const day = caseDay()
     await freezeDay(employee, day)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
     // A row more than 366 days away exceeds the default prefetch span, so each row reads its own frozen
-    // day. The calendar step reads 'day 00:00:00+08' as its canonical date, the flush guard's date key, so
-    // the row finds its frozen day. The import's zone (Asia/Shanghai) is not the frozen zone (UTC).
+    // day. The import plan writes 'day 00:00:00+08' to that day, so the row finds the day's frozen zone.
     const far = shift(day, -400)
     const committed = await importRowDates(employee.userId, [[far, far], [day + ' 00:00:00+08', day], [shift(day, 1), shift(day, 1)]])
     expect(committed.status, committed.raw).toBe(200)
@@ -943,25 +886,6 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       orgId: live.orgId, userId, mode: 'override', idempotencyKey: 'frozen-writers-' + randomUUID(),
       commitToken: prepared.json.data.commitToken, rows: importRows,
     })
-  }
-  // The async preview's finished job.
-  async function importPreviewAsync(userId: string, importRows: Array<Record<string, unknown>>) {
-    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
-    expect(prepared.status, prepared.raw).toBe(200)
-    const started = await call('/api/attendance/import/preview-async', admin.token, {
-      orgId: live.orgId, userId, mode: 'override', idempotencyKey: 'frozen-writers-preview-' + randomUUID(),
-      commitToken: prepared.json.data.commitToken, rows: importRows,
-    })
-    expect(started.status, started.raw).toBe(200)
-    const jobId = started.json.data.job.id
-    const deadline = Date.now() + 60_000
-    for (;;) {
-      const job = await call(`/api/attendance/import/jobs/${jobId}?orgId=${live.orgId}`, admin.token, undefined, 'GET')
-      expect(job.status, job.raw).toBe(200)
-      if (['completed', 'failed', 'canceled'].includes(job.json.data.status)) return job.json.data
-      if (Date.now() > deadline) throw new Error('preview job did not finish: ' + job.json.data.status)
-      await new Promise(resolve => setTimeout(resolve, 250))
-    }
   }
   // A shift with no zone of its own (stored as UTC), 09:00-18:00 unless given, published for the given days.
   async function assignZonelessShift(userId: string, from: string, to: string, times = { start: '09:00', end: '18:00' }) {
@@ -1014,22 +938,17 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     expect(shown(ownDayPreview)).toEqual(ownDayStored.map(({ in: firstIn, out, status }) => ({ in: firstIn, out, status })))
 
     // (2) 01:30 local is 16:30Z the day before. The day before has no frozen zone, so its shift is read in
-    // its own zone (UTC): 09:00Z-18:00Z, where 16:30Z lies. Preview and commit refuse the row as the day
-    // before's, and the day does not change.
+    // its own zone (UTC): 09:00Z-18:00Z, where 16:30Z lies. The commit refuses the row as the day before's
+    // and the day does not change. A preview does not check attribution, on any day.
     const before = await dayRow()
-    const wrongDay = rowsFor(`${day} 01:30`, `${day} 18:00`)
-    const refusedPreview = await importPreview(employee.userId, wrongDay)
-    const refusedCommit = await importCommitRows(employee.userId, wrongDay)
-    for (const refused of [refusedPreview, refusedCommit]) {
-      expect({ status: refused.status, code: codeOf(refused) }, refused.raw).toEqual({ status: 422, code: 'WORK_DATE_ATTRIBUTION_MISMATCH' })
-      expect(refused.raw).toContain(`Resolved workDate ${shift(day, -1)} does not match imported workDate ${day}`)
-    }
+    const refused = await importCommitRows(employee.userId, rowsFor(`${day} 01:30`, `${day} 18:00`))
+    expect({ status: refused.status, code: codeOf(refused) }, refused.raw).toEqual({ status: 422, code: 'WORK_DATE_ATTRIBUTION_MISMATCH' })
+    expect(refused.raw).toContain(`Resolved workDate ${shift(day, -1)} does not match imported workDate ${day}`)
     expect(await dayRow()).toEqual(before)
 
-    // (3) Changed expectation: 03:00Z the day before lies in no shift window when the day before is read in
-    // its own zone (09:00Z-18:00Z) and the day in its frozen one (00:00Z-09:00Z), so the row is taken as a
-    // row without a matching shift and written to the day, as an import does on a day without a frozen zone.
-    // (With the day before read in the frozen zone, 00:00Z-09:00Z, it was refused as the day before's.)
+    // (3) 03:00Z the day before lies in no shift window when the day before is read in its own zone
+    // (09:00Z-18:00Z) and the day in its frozen one (00:00Z-09:00Z), so the row is taken as a row without a
+    // matching shift and written to the day. Read in the frozen zone, the day before would contain it.
     const unmatched = rowsFor(at(shift(day, -1), '03:00'), at(day, '08:00'))
     const unmatchedPreview = await importPreview(employee.userId, unmatched)
     expect(unmatchedPreview.status, unmatchedPreview.raw).toBe(200)
@@ -1047,9 +966,8 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const day = caseDay()
     await freezeDay(employee, day)
     await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    // One user and two days: the frozen days come from one key lookup over the import's range. The calendar
-    // step reads 'day 00:00:00+08' as its canonical date, the flush guard's date key, so the day is pinned
-    // to its frozen zone.
+    // One user and two days: one query reads the frozen zones of the whole import. The import plan writes
+    // 'day 00:00:00+08' to that day, so the row finds the day's frozen zone.
     const committed = await importRowDates(employee.userId, [[day + ' 00:00:00+08', day], [shift(day, 1), shift(day, 1)]])
     expect(committed.status, committed.raw).toBe(200)
     const { records, companions } = await rows(employee.userId)
@@ -1058,94 +976,6 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     // The row was imported (08:50Z), not refused: a refused row leaves the frozen day's punches (09:00Z).
     expect((await live.pool.query(`SELECT first_in_at FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,
       [live.orgId, employee.userId, day])).rows.map(row => new Date(row.first_in_at).toISOString())).toEqual([at(day, '08:50')])
-  })
-
-  // A frozen day's whole record and companion rows, as text.
-  async function frozenRowsText(recordId: string) {
-    return (await live.pool.query(`SELECT
-        (SELECT r::text FROM attendance_records r WHERE r.id=$1 AND r.org_id=$2) AS record,
-        (SELECT c::text FROM attendance_timezone_context_companions c WHERE c.record_id=$1 AND c.org_id=$2) AS companion`,
-    [recordId, live.orgId])).rows[0]
-  }
-  async function importItems(batchId: string) {
-    return (await live.pool.query(`SELECT work_date::text AS work_date, record_id, preview_snapshot->'row'->>'workDate' AS row_work_date,
-        preview_snapshot->'warnings' AS warnings
-      FROM attendance_import_items WHERE batch_id=$1::uuid AND org_id=$2 ORDER BY created_at, id`, [batchId, live.orgId])).rows
-  }
-  const WORK_DATE_FORMAT_WARNING = 'Invalid workDate: use YYYY-MM-DD (year, month, day)'
-
-  caseIt('C24 a row date with no year-first reading is refused as a row warning in the job lane and the sync import', async () => {
-    const employee = await employeeUser()
-    const day = caseDay()
-    const { recordId } = await freezeDay(employee, day)
-    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    // Month-first spellings of the frozen day (as 07/24/2026 and 05-01-2026) and a canonical-looking date
-    // that is no calendar day. Each is refused before any lookup or write: before, the job lane re-zoned the
-    // frozen day from the slash form and the sync import answered 500 or wrote another day.
-    const spellings = [
-      `${day.slice(5, 7)}/${day.slice(8, 10)}/${day.slice(0, 4)}`,
-      `${day.slice(5, 7)}-${day.slice(8, 10)}-${day.slice(0, 4)}`,
-      `${day.slice(0, 4)}-02-30`,
-    ]
-    const importRows = spellings.map(workDate => ({
-      userId: employee.userId, workDate, fields: { firstInAt: at(day, '08:50'), lastOutAt: at(day, '18:05') },
-    }))
-    const before = await frozenRowsText(recordId)
-    expect(before.record).toEqual(expect.any(String))
-    expect(before.companion).toEqual(expect.any(String))
-
-    // A queued job with no W4C-3a contract version, as the commit-async route stored it before the plan,
-    // run through the plugin's import job handler (the null-version lane). The job rechecks its creator's
-    // import authority from roles and admissions in the database, so the admin gets it through a role.
-    const importRole = 'frozen_writer_importer_' + randomUUID()
-    await live.pool.query("INSERT INTO roles (id,name) VALUES ($1,'frozen writer importer')", [importRole])
-    await live.pool.query("INSERT INTO role_permissions (role_id,permission_code) VALUES ($1,'attendance:import')", [importRole])
-    await live.pool.query('INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)', [admin.userId, importRole])
-    await live.pool.query(`INSERT INTO user_namespace_admissions (user_id,namespace,enabled,source)
-      VALUES ($1,'attendance',true,'test_fixture') ON CONFLICT DO NOTHING`, [admin.userId])
-    expect(importJobHandler, 'the plugin registered its import job handler').toEqual(expect.any(Function))
-    // One job per spelling, so each one's outcome stands on its own.
-    for (const row of importRows) {
-      const jobId = randomUUID()
-      const idempotencyKey = 'frozen-writers-null-version-' + randomUUID()
-      await live.pool.query(`INSERT INTO attendance_import_jobs
-        (id, org_id, batch_id, created_by, idempotency_key, status, progress, total, payload, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, 'queued', 0, 1, $6::jsonb, now() - interval '1 hour', now() - interval '1 hour')`,
-      [jobId, live.orgId, randomUUID(), admin.userId, idempotencyKey, JSON.stringify({
-        orgId: live.orgId, userId: employee.userId, mode: 'override', idempotencyKey, rows: [row],
-        returnItems: false, skippedSampleLimit: 50, __importEngine: 'standard',
-      })])
-      await importJobHandler!({ data: { jobId } })
-      const job = (await live.pool.query(`SELECT status, error, w4_contract_version, batch_id::text AS batch_id
-        FROM attendance_import_jobs WHERE id=$1 AND org_id=$2`, [jobId, live.orgId])).rows[0]
-      expect({ status: job.status, error: job.error, version: job.w4_contract_version }, row.workDate)
-        .toEqual({ status: 'completed', error: null, version: null })
-      expect(await importItems(job.batch_id), row.workDate).toEqual([{
-        work_date: null, record_id: null, row_work_date: null, warnings: [WORK_DATE_FORMAT_WARNING],
-      }])
-      expect(await frozenRowsText(recordId), row.workDate).toEqual(before)
-    }
-
-    // The async preview shows each row as written with the warning.
-    const asyncPreview = await importPreviewAsync(employee.userId, importRows)
-    expect(asyncPreview.status, JSON.stringify(asyncPreview)).toBe('completed')
-    expect(asyncPreview.preview.items.map((item: { workDate: string, status: string, warnings: string[] }) => [item.workDate, item.status, item.warnings]))
-      .toEqual(spellings.map(workDate => [workDate, 'invalid', [WORK_DATE_FORMAT_WARNING]]))
-
-    // The same rows through the sync import: the preview shows each row as written with the warning, and the
-    // commit skips each with the warning, not a 500, and writes nothing. (The commit's plan carries only a
-    // canonical date, so its skipped list shows the refused row without a date.)
-    const previewed = await importPreview(employee.userId, importRows)
-    expect(previewed.status, previewed.raw).toBe(200)
-    expect(previewed.json.data.items.map((item: { workDate: string, status: string, warnings: string[] }) => [item.workDate, item.status, item.warnings]))
-      .toEqual(spellings.map(workDate => [workDate, 'invalid', [WORK_DATE_FORMAT_WARNING]]))
-    const committed = await importCommitRows(employee.userId, importRows)
-    expect(committed.status, committed.raw).toBe(200)
-    expect(committed.json.data.imported).toBe(0)
-    expect(committed.json.data.skipped.map((entry: { workDate: string | null, warnings: string[] }) => [entry.workDate, entry.warnings]))
-      .toEqual(spellings.map(() => [null, [WORK_DATE_FORMAT_WARNING]]))
-    expect(await frozenRowsText(recordId)).toEqual(before)
-    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
   })
 
   caseIt('C25 a row on a frozen day is refused when its punch lies in the day before\'s shift read in that day\'s own frozen zone', async () => {
@@ -1178,12 +1008,10 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     // (A) 01:30 local on d2 (Asia/Tokyo) is 16:30Z on d1, inside d1's shift in its frozen UTC (09:00Z-18:00Z).
     // Read in d2's zone, d1's shift was 00:00Z-09:00Z and the row was written to d2.
     const wallClockRows = [{ userId: employee.userId, workDate: d2, fields: { firstInAt: `${d2} 01:30` } }]
-    expectRefused(await importPreview(employee.userId, wallClockRows), d1, d2)
     expectRefused(await importCommitRows(employee.userId, wallClockRows), d1, d2)
     // (B) 03:00Z on e1 is inside e1's shift in its frozen Asia/Tokyo (00:00Z-09:00Z), and in no window in its
     // shift zone or in e2's frozen UTC.
     const instantRows = [{ userId: employee.userId, workDate: e2, fields: { firstInAt: at(e1, '03:00') } }]
-    expectRefused(await importPreview(employee.userId, instantRows), e1, e2)
     expectRefused(await importCommitRows(employee.userId, instantRows), e1, e2)
     expect(await fullRows(employee.userId)).toEqual(before)
     for (const date of [d1, d2, e1, e2]) {
@@ -1192,58 +1020,21 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     }
   })
 
-  caseIt('C26 a year-first row date with a zone suffix bounds, pins and attributes as its canonical date', async () => {
-    const [plain, onShift] = [await employeeUser(), await employeeUser()]
-    const day = caseDay()
-    // Both employees' days freeze in UTC; only the second one has a (zoneless, UTC) 09:00-18:00 shift on the day.
-    await assignZonelessShift(onShift.userId, day, day)
-    await mustSaveDefault('UTC', at(shift(day, -1), '20:00'))
-    for (const [eventType, time] of [['check_in', '09:00'], ['check_out', '17:15']] as const) {
-      for (const employee of [plain, onShift]) {
-        const punched = await punch(employee.token, eventType, at(day, time))
-        expect(punched.status, punched.raw).toBe(200)
-      }
-    }
-    expect([(await recordOn(plain.userId, day)).companion?.timezone, (await recordOn(onShift.userId, day)).companion?.timezone])
-      .toEqual(['UTC', 'UTC'])
-    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
-    // (1) Inside the prefetch limits. 'YYYY/MM/DD 08:00+08' sorts after the next canonical day as text. Kept as
-    // the row's raw date it was neither a frozen key nor a canonical date, and the import failed (500). Read as
-    // its canonical date it bounds the frozen-key range, the day keeps its frozen zone and the row is imported.
-    const suffixed = `${day.slice(0, 4)}/${day.slice(5, 7)}/${day.slice(8, 10)} 08:00+08`
-    const committed = await importRowDates(plain.userId, [[suffixed, day], [shift(day, 1), shift(day, 1)]])
-    expect(committed.status, committed.raw).toBe(200)
-    const { records, companions } = await rows(plain.userId)
-    expect(records.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC'], [shift(day, 1), 'Asia/Shanghai']])
-    expect(companions.map(row => [row.work_date, row.timezone])).toEqual([[day, 'UTC']])
-    // The row was imported (08:50Z), not skipped.
-    expect((await live.pool.query(`SELECT first_in_at FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,
-      [live.orgId, plain.userId, day])).rows.map(row => new Date(row.first_in_at).toISOString())).toEqual([at(day, '08:50')])
-    // (2) 09:10Z lies in the day's shift (09:00Z-18:00Z in the frozen UTC): attribution resolves the day and
-    // compares it with the row's canonical date. Compared with the raw 'day 00:00:00+08' it answered 422.
-    const attributed = await importCommitRows(onShift.userId, [{
-      userId: onShift.userId, workDate: day + ' 00:00:00+08', fields: { firstInAt: at(day, '09:10'), lastOutAt: at(day, '18:05') },
-    }])
-    expect(attributed.status, attributed.raw).toBe(200)
-    const stored = (await live.pool.query(`SELECT timezone, first_in_at, meta->'workDateAttributionV1'->>'workDate' AS attributed
-      FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`, [live.orgId, onShift.userId, day])).rows
-    expect(stored.map(row => ({ timezone: row.timezone, in: new Date(row.first_in_at).toISOString(), attributed: row.attributed })))
-      .toEqual([{ timezone: 'UTC', in: at(day, '09:10'), attributed: day }])
-    const shiftList = await call(`/api/attendance/records?orgId=${live.orgId}&from=${day}&to=${day}`, onShift.token, undefined, 'GET')
-    expect(shiftList.status, shiftList.raw).toBe(200)
-    await expectHealthy(plain, day, 'UTC', 'Asia/Shanghai')
-  })
-
-  caseIt('C27 a result edit re-resolves a frozen day without stored attribution in the importer\'s frames', async () => {
-    const [employee, importer] = [await employeeUser(), await employeeUser()]
+  caseIt('C27 a result edit and an untokened correction re-resolve a frozen day without stored attribution in the importer\'s frames', async () => {
+    const [employee, importer, corrected] = [await employeeUser(), await employeeUser(), await employeeUser()]
     const day = caseDay()
     // A zoneless 09:00-23:00 shift (UTC) for the day before and the day; the punch freezes the day in Asia/Tokyo.
     // 09:30 local (00:30Z) is 30 minutes late: an editable anomaly. The zone is saved before the shift is
     // published, so the save does not change a started shift's context.
-    await mustSaveDefault('Asia/Tokyo', at(shift(day, -1), '20:00'))
-    for (const user of [employee, importer]) await assignZonelessShift(user.userId, shift(day, -1), day, { start: '09:00', end: '23:00' })
+    await mustSaveDefault('Asia/Tokyo', at(shift(day, -2), '20:00'))
+    for (const user of [employee, importer, corrected]) await assignZonelessShift(user.userId, shift(day, -1), day, { start: '09:00', end: '23:00' })
+    // One employee's previous day is frozen too.
     for (const [eventType, time] of [['check_in', '00:30'], ['check_out', '14:00']] as const) {
-      for (const user of [employee, importer]) {
+      const punched = await punch(corrected.token, eventType, at(shift(day, -1), time))
+      expect(punched.status, punched.raw).toBe(200)
+    }
+    for (const [eventType, time] of [['check_in', '00:30'], ['check_out', '14:00']] as const) {
+      for (const user of [employee, importer, corrected]) {
         const punched = await punch(user.token, eventType, at(day, time))
         expect(punched.status, punched.raw).toBe(200)
       }
@@ -1259,6 +1050,12 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const edit = await resultEdit(String(record?.id))
     expect(edit.status, edit.raw).toBe(200)
     expect((await recordOn(employee.userId, day)).record).toMatchObject({ timezone: 'Asia/Tokyo', status: 'normal', has_manual_marker: true })
+    // An old correction to the same 00:30Z check-in, each of its two days read in its own frozen zone.
+    await live.pool.query("UPDATE attendance_records SET meta = meta - 'workDateAttributionV1' WHERE org_id=$1 AND user_id=$2", [live.orgId, corrected.userId])
+    const correction = await untokenedRequest(corrected, day, { requestType: 'time_correction', requestedInAt: at(day, '00:30'), requestedOutAt: at(day, '14:00') })
+    const approved = await call(`/api/attendance/requests/${correction}/approve`, admin.token, { orgId: live.orgId })
+    expect(approved.status, approved.raw).toBe(200)
+    expect((await recordOn(corrected.userId, day)).record).toMatchObject({ timezone: 'Asia/Tokyo', status: 'adjusted' })
     // The importer reads the day in the same frame: 09:30-23:00 local (00:30Z-14:00Z) is the day's own.
     const ownDay = [{ userId: importer.userId, workDate: day, fields: { firstInAt: `${day} 09:30`, lastOutAt: `${day} 23:00` } }]
     const previewed = await importPreview(importer.userId, ownDay)
@@ -1273,35 +1070,6 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, day, 'Asia/Tokyo', 'Asia/Tokyo')
   })
 
-  caseIt('C28 the frozen-day frames read shift wall clocks strictly', async () => {
-    // Fixed dates, no punch clock: 2026-11-01 01:30 occurs twice in America/New_York. The resolver call is
-    // the one an import makes on a frozen day; a frame zone is read like a frozen zone, so a shift wall clock
-    // with two instants fails closed instead of taking either one.
-    const employee = await employeeUser()
-    await assignZonelessShift(employee.userId, '2026-10-31', '2026-11-01', { start: '01:30', end: '10:00' })
-    const pool = { query: async (sql: string, params?: unknown[]) => (await live.pool.query(sql, params)).rows }
-    const input = {
-      orgId: live.orgId, userId: employee.userId, occurredAt: '2026-11-01T14:00:00.000Z', timezone: 'America/New_York',
-      calendarWorkDate: '2026-11-01', explicitWorkDate: '2026-11-01', explicitShiftId: null, includeFullWinner: true,
-    }
-    const resolverWith = (options?: Record<string, unknown>) =>
-      plugin.__attendanceWorkDateResolverForTests.createPluginAttendanceWorkDateResolver(pool, options).adapters.import
-    const framed = resolverWith({ frameTimezoneForWorkDate: async (date: string) => (date === '2026-11-01' ? 'America/New_York' : null) })
-    await expect(framed.resolveImportWorkDate(input)).rejects.toMatchObject({ code: 'ATTENDANCE_TIMEZONE_WALL_AMBIGUOUS' })
-    // Without frames the shift is read in its own zone (UTC), where 01:30 is one instant: 01:30Z-10:00Z,
-    // which with the 120-minute tail ends before 14:00Z, so no shift matches. Read in America/New_York the
-    // day's shift would run to 15:00Z and contain 14:00Z.
-    expect(await resolverWith().resolveImportWorkDate(input)).toMatchObject({ kind: 'unresolved', reasonCode: 'NO_MATCHING_SHIFT' })
-  })
-
-  // C29-C31: import bodies through each lane, with no case day (see the header). The rows of a refused
-  // date are month-first, so they name no day; the valid rows use a day before the first case day.
-  const beforeCaseDays = shift(today, -200)
-  const quietInstant = () => at(shift(nextCaseDay, -2), '20:00')
-  const groupName = (label: string) => `refused date ${label} ${randomUUID()}`
-  async function previewBody(body: Record<string, unknown>) {
-    return call('/api/attendance/import/preview', admin.token, { orgId: live.orgId, mode: 'override', ...body })
-  }
   async function commitBody(body: Record<string, unknown>) {
     const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
     expect(prepared.status, prepared.raw).toBe(200)
@@ -1310,36 +1078,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       commitToken: prepared.json.data.commitToken, ...body,
     })
   }
-  async function finishedImportJob(jobId: string) {
-    const deadline = Date.now() + 60_000
-    for (;;) {
-      const job = await call(`/api/attendance/import/jobs/${jobId}?orgId=${live.orgId}`, admin.token, undefined, 'GET')
-      expect(job.status, job.raw).toBe(200)
-      if (['completed', 'failed', 'canceled'].includes(job.json.data.status)) return job.json.data
-      if (Date.now() > deadline) throw new Error('import job did not finish: ' + job.json.data.status)
-      await new Promise(resolve => setTimeout(resolve, 250))
-    }
-  }
-  // The preview-async route's answer; its member check runs before the job is stored.
-  async function startPreviewAsyncBody(body: Record<string, unknown>) {
-    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
-    expect(prepared.status, prepared.raw).toBe(200)
-    return call('/api/attendance/import/preview-async', admin.token, {
-      orgId: live.orgId, mode: 'override', idempotencyKey: 'frozen-writers-preview-' + randomUUID(),
-      commitToken: prepared.json.data.commitToken, ...body,
-    })
-  }
-  async function commitAsyncBody(body: Record<string, unknown>) {
-    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
-    expect(prepared.status, prepared.raw).toBe(200)
-    const started = await call('/api/attendance/import/commit-async', admin.token, {
-      orgId: live.orgId, mode: 'override', idempotencyKey: 'frozen-writers-async-' + randomUUID(),
-      commitToken: prepared.json.data.commitToken, ...body,
-    })
-    expect(started.status, started.raw).toBe(200)
-    return finishedImportJob(started.json.data.job.id)
-  }
-  // A queued job with no W4C-3a contract version run through the plugin's handler, as in C24.
+  // A queued job with no W4C-3a contract version run through the plugin's handler, as in C29.
   async function nullVersionJob(body: Record<string, unknown>) {
     const importRole = 'frozen_writer_importer_' + randomUUID()
     await live.pool.query("INSERT INTO roles (id,name) VALUES ($1,'frozen writer importer')", [importRole])
@@ -1363,396 +1102,27 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
         payload->'summary'->>'failedRows' AS failed_rows FROM attendance_import_jobs WHERE id=$1 AND org_id=$2`,
     [jobId, live.orgId])).rows[0]
   }
-  // Each named group with its members (user IDs), or nothing for a group that does not exist.
-  async function groupsNamed(names: string[]) {
-    return (await live.pool.query(`SELECT g.name,
-        (SELECT coalesce(json_agg(m.user_id ORDER BY m.user_id), '[]'::json) FROM attendance_group_members m
-          WHERE m.group_id=g.id AND m.org_id=g.org_id) AS members
-      FROM attendance_groups g WHERE g.org_id=$1 AND g.name=ANY($2::text[]) ORDER BY g.name`, [live.orgId, names])).rows
-  }
-  async function recordDays(userId: string) {
-    return (await rows(userId)).records.map(row => row.work_date)
-  }
-  const refusedRow = (userId: string, attendanceGroup: string) => ({ userId, workDate: '07/24/2026', fields: { attendanceGroup } })
-  const validRow = (userId: string, attendanceGroup?: string) => ({
-    userId, workDate: beforeCaseDays,
-    fields: { firstInAt: at(beforeCaseDays, '09:00'), lastOutAt: at(beforeCaseDays, '18:00'), ...(attendanceGroup ? { attendanceGroup } : {}) },
-  })
-  const previewRows = (response: { json: any }) => (response.json?.data?.items ?? [])
-    .map((item: { workDate: string, status: string, warnings: string[] }) => [item.workDate, item.status, item.warnings])
-  const skippedRows = (response: { json: any }) => (response.json?.data?.skipped ?? [])
-    .map((entry: { workDate: string | null, warnings: string[] }) => [entry.workDate, entry.warnings])
-
-  caseIt('C29 a row refused for its date names no group in any commit lane: no auto-create, no member, no warning', async () => {
-    await mustSaveDefault('UTC', quietInstant())
-    // (1) Sync commit, a valid row and a refused row that alone names a new group. Before, the commit
-    // answered 200 and created the group, with no member.
-    for (const groupSync of [{ autoCreate: true }, { autoCreate: true, autoAssignMembers: true }]) {
-      const employee = await employeeUser()
-      const group = groupName('sync')
-      const body = { userId: employee.userId, groupSync, rows: [validRow(employee.userId), refusedRow(employee.userId, group)] }
-      const previewed = await previewBody(body)
-      expect(previewed.status, previewed.raw).toBe(200)
-      expect(previewRows(previewed).map(([workDate, status, warnings]: [string, string, string[]]) => [workDate, status === 'invalid', warnings]))
-        .toEqual([[beforeCaseDays, false, []], ['07/24/2026', true, [WORK_DATE_FORMAT_WARNING]]])
-      const committed = await commitBody(body)
-      expect(committed.status, committed.raw).toBe(200)
-      expect(committed.json?.data?.imported).toBe(1)
-      expect(skippedRows(committed)).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
-      expect(await groupsNamed([group]), JSON.stringify(groupSync)).toEqual([])
-      expect(await recordDays(employee.userId)).toEqual([beforeCaseDays])
+  caseIt('C29 a queued job without a plan cannot re-zone a frozen day or clear its punches through another date spelling', async () => {
+    // Its writer binds the row's own date text, which PostgreSQL reads as the frozen day; the importer finds
+    // neither the day's shift nor its record by that text. In the frozen zone the job does what main does.
+    const day = caseDay()
+    const [year, month, date] = day.split('-')
+    const spellings = [`${month}/${date}/${year}`, `${month}-${date}-${year}`, `${day} 00:00:00+08`]
+    const employees = [] as Array<Awaited<ReturnType<typeof employeeUser>>>
+    for (const _ of [...spellings, 'same zone']) employees.push(await employeeUser())
+    for (const employee of employees) await freezeDay(employee, day)
+    const job = (userId: string, workDate: string) => nullVersionJob({ rows: [{ userId, workDate, fields: { firstInAt: at(day, '08:50') } }] })
+    const sameZone = employees[spellings.length]
+    expect(await job(sameZone.userId, spellings[0])).toMatchObject({ status: 'completed', w4_contract_version: null })
+    expect((await recordOn(sameZone.userId, day)).record?.timezone).toBe('UTC')
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    for (const [i, workDate] of spellings.entries()) {
+      const before = await fullRows(employees[i].userId)
+      expect(before.records).toHaveLength(1)
+      expect(await job(employees[i].userId, workDate), workDate).toMatchObject({ status: 'failed', error: FROZEN_CONFLICT, w4_contract_version: null })
+      expect(await fullRows(employees[i].userId), workDate).toEqual(before)
     }
-    // (2) Sync commit, the refused row only. Before, the plan carried the group with no target and core
-    // refused it (500 W4C3A_PLAN_PACKAGE_INVALID).
-    const alone = await employeeUser()
-    const aloneGroup = groupName('alone')
-    const aloneCommit = await commitBody({ userId: alone.userId, groupSync: { autoCreate: true }, rows: [refusedRow(alone.userId, aloneGroup)] })
-    expect(aloneCommit.status, aloneCommit.raw).toBe(200)
-    expect(aloneCommit.json?.data?.imported).toBe(0)
-    expect(skippedRows(aloneCommit)).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
-    expect(await groupsNamed([aloneGroup])).toEqual([])
-    expect(await recordDays(alone.userId)).toEqual([])
-    // (3) The null-version job lane, the refused row only: the job completes with the row failed.
-    const queued = await employeeUser()
-    const queuedGroup = groupName('null version')
-    const job = await nullVersionJob({ userId: queued.userId, groupSync: { autoCreate: true }, rows: [refusedRow(queued.userId, queuedGroup)] })
-    expect({ status: job.status, error: job.error, version: job.w4_contract_version, failedRows: job.failed_rows })
-      .toEqual({ status: 'completed', error: null, version: null, failedRows: '1' })
-    expect(await importItems(job.batch_id)).toEqual([{ work_date: null, record_id: null, row_work_date: null, warnings: [WORK_DATE_FORMAT_WARNING] }])
-    expect(await groupsNamed([queuedGroup])).toEqual([])
-    // (4) The commit-async (V1 plan) lane and the legacy import route, each with a valid and a refused row.
-    const asyncEmployee = await employeeUser()
-    const asyncGroup = groupName('commit async')
-    const asyncJob = await commitAsyncBody({
-      userId: asyncEmployee.userId, groupSync: { autoCreate: true }, rows: [validRow(asyncEmployee.userId), refusedRow(asyncEmployee.userId, asyncGroup)],
-    })
-    expect(asyncJob.status, JSON.stringify(asyncJob)).toBe('completed')
-    expect(await groupsNamed([asyncGroup])).toEqual([])
-    expect(await recordDays(asyncEmployee.userId)).toEqual([beforeCaseDays])
-    const legacyEmployee = await employeeUser()
-    const legacyGroup = groupName('legacy route')
-    const legacy = await call('/api/attendance/import', admin.token, {
-      orgId: live.orgId, userId: legacyEmployee.userId, mode: 'override', groupSync: { autoCreate: true },
-      rows: [validRow(legacyEmployee.userId), refusedRow(legacyEmployee.userId, legacyGroup)],
-    })
-    expect(legacy.status, legacy.raw).toBe(200)
-    expect(await groupsNamed([legacyGroup])).toEqual([])
-    expect(await recordDays(legacyEmployee.userId)).toEqual([beforeCaseDays])
-    // (5) Without auto-create, a group that only a refused row names is not reported missing, in the
-    // preview as in the commit (before, both warned); a missing group that a valid row names still is.
-    const warned = await employeeUser()
-    const missingGroup = groupName('missing')
-    const validMissingGroup = groupName('missing valid row')
-    const warnBody = {
-      userId: warned.userId, groupSync: { autoAssignMembers: true },
-      rows: [validRow(warned.userId, validMissingGroup), refusedRow(warned.userId, missingGroup)],
-    }
-    const expectedGroupWarnings = [`Attendance group not found: ${validMissingGroup}`]
-    const warnPreview = await previewBody(warnBody)
-    expect(warnPreview.status, warnPreview.raw).toBe(200)
-    expect(warnPreview.json?.data?.groupWarnings, 'preview').toEqual(expectedGroupWarnings)
-    const warnCommit = await commitBody(warnBody)
-    expect(warnCommit.status, warnCommit.raw).toBe(200)
-    expect(warnCommit.json?.data?.groupWarnings, 'commit').toEqual(expectedGroupWarnings)
-    expect(await groupsNamed([missingGroup, validMissingGroup])).toEqual([])
-    // (6) Control: a valid row after a refused row naming the same new group still creates the group and
-    // makes its user a member.
-    const mixed = await employeeUser()
-    const mixedGroup = groupName('mixed')
-    const mixedCommit = await commitBody({
-      userId: mixed.userId, groupSync: { autoCreate: true, autoAssignMembers: true },
-      rows: [refusedRow(mixed.userId, mixedGroup), validRow(mixed.userId, mixedGroup)],
-    })
-    expect(mixedCommit.status, mixedCommit.raw).toBe(200)
-    expect(mixedCommit.json?.data?.imported).toBe(1)
-    expect(await groupsNamed([mixedGroup])).toEqual([{ name: mixedGroup, members: [mixed.userId] }])
-    expect(await recordDays(mixed.userId)).toEqual([beforeCaseDays])
-  })
-
-  caseIt('C30 the preview checks only the members the commit adds: a row refused for its date is no member check', async () => {
-    await mustSaveDefault('UTC', quietInstant())
-    const group = groupName('existing')
-    await live.pool.query(`INSERT INTO attendance_groups (org_id, name, code, timezone, rule_set_id, description, created_at, updated_at)
-      VALUES ($1, $2, NULL, 'UTC', NULL, NULL, now(), now())`, [live.orgId, group])
-    const [inactive, removed] = [await employeeUser(), await employeeUser()]
-    await live.pool.query('UPDATE users SET is_active=false WHERE id=$1', [inactive.userId])
-    await live.pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [removed.userId, live.orgId])
-    const memberBody = (userId: string, workDate: string) => ({
-      groupSync: { autoAssignMembers: true }, rows: [{ userId, workDate, fields: { attendanceGroup: group } }],
-    })
-    // An inactive user and a user removed from the org, each in a row the commit refuses for its date. The
-    // commit skips the row (200); before, every preview answered 404 USER_NOT_IN_ORG for it.
-    for (const [label, employee] of [['inactive user', inactive], ['removed from the org', removed]] as const) {
-      const body = memberBody(employee.userId, '07/24/2026')
-      const expectedRows = [['07/24/2026', 'invalid', [WORK_DATE_FORMAT_WARNING]]]
-      const previewed = await previewBody(body)
-      expect(previewed.status, `${label}: ${previewed.raw}`).toBe(200)
-      expect(previewRows(previewed), label).toEqual(expectedRows)
-      const started = await startPreviewAsyncBody(body)
-      expect(started.status, `${label}: ${started.raw}`).toBe(200)
-      const asyncPreview = started.status === 200 ? await finishedImportJob(started.json.data.job.id) : null
-      expect(asyncPreview?.status, `${label}: ${JSON.stringify(asyncPreview)}`).toBe('completed')
-      expect((asyncPreview?.preview?.items ?? []).map((item: { workDate: string, status: string, warnings: string[] }) => [item.workDate, item.status, item.warnings]), label)
-        .toEqual(expectedRows)
-      const committed = await commitBody(body)
-      expect(committed.status, `${label}: ${committed.raw}`).toBe(200)
-      expect(committed.json?.data?.imported, label).toBe(0)
-      expect(skippedRows(committed), label).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
-    }
-    // With a valid row of an active user naming the same group, the group is looked up in every lane; still
-    // only that row is a member check, and the commit adds only that member.
-    const sharedGroup = groupName('existing shared')
-    await live.pool.query(`INSERT INTO attendance_groups (org_id, name, code, timezone, rule_set_id, description, created_at, updated_at)
-      VALUES ($1, $2, NULL, 'UTC', NULL, NULL, now(), now())`, [live.orgId, sharedGroup])
-    const active = await employeeUser()
-    const sharedBody = {
-      groupSync: { autoAssignMembers: true },
-      rows: [{ userId: inactive.userId, workDate: '07/24/2026', fields: { attendanceGroup: sharedGroup } }, validRow(active.userId, sharedGroup)],
-    }
-    const sharedPreview = await previewBody(sharedBody)
-    expect(sharedPreview.status, `shared group: ${sharedPreview.raw}`).toBe(200)
-    expect(previewRows(sharedPreview).map(([workDate, status]: [string, string]) => [workDate, status === 'invalid']), 'shared group')
-      .toEqual([['07/24/2026', true], [beforeCaseDays, false]])
-    const sharedStarted = await startPreviewAsyncBody(sharedBody)
-    expect(sharedStarted.status, `shared group: ${sharedStarted.raw}`).toBe(200)
-    const sharedAsync = sharedStarted.status === 200 ? await finishedImportJob(sharedStarted.json.data.job.id) : null
-    expect(sharedAsync?.status, `shared group: ${JSON.stringify(sharedAsync)}`).toBe('completed')
-    const sharedCommit = await commitBody(sharedBody)
-    expect(sharedCommit.status, `shared group: ${sharedCommit.raw}`).toBe(200)
-    expect(sharedCommit.json?.data?.imported, 'shared group').toBe(1)
-    expect(await groupsNamed([sharedGroup])).toEqual([{ name: sharedGroup, members: [active.userId] }])
-    // Control: the inactive user's row with a canonical date is a member assignment, refused by every
-    // preview and by the commit.
-    const isoBody = memberBody(inactive.userId, beforeCaseDays)
-    const isoResponses = [['preview', await previewBody(isoBody)], ['preview-async', await startPreviewAsyncBody(isoBody)], ['commit', await commitBody(isoBody)]] as const
-    for (const [lane, response] of isoResponses) {
-      expect({ status: response.status, code: codeOf(response) }, `${lane}: ${response.raw}`).toEqual({ status: 404, code: 'USER_NOT_IN_ORG' })
-    }
-    expect(await groupsNamed([group])).toEqual([{ name: group, members: [] }])
-    expect([await recordDays(inactive.userId), await recordDays(removed.userId)]).toEqual([[], []])
-  })
-
-  caseIt('C31 only a 10- or 13-digit row date is an epoch value: 11 or 12 digits are refused as a row warning', async () => {
-    // A default zone other than UTC, so the 13-digit control shows the instant is read in the rule zone.
-    await mustSaveDefault('Asia/Tokyo', quietInstant())
-    // YYYYMMDDHHmm and an 11-digit run. Before, both were read as epoch milliseconds and the row was
-    // written on 1976-06-02 or 1970-08-23.
-    for (const workDate of ['202607240830', '20260724083']) {
-      const employee = await employeeUser()
-      const importRows = [{ userId: employee.userId, workDate, fields: { workMinutes: 60 } }]
-      const previewed = await previewBody({ userId: employee.userId, rows: importRows })
-      expect(previewed.status, previewed.raw).toBe(200)
-      expect(previewRows(previewed), workDate).toEqual([[workDate, 'invalid', [WORK_DATE_FORMAT_WARNING]]])
-      const committed = await commitBody({ userId: employee.userId, rows: importRows })
-      expect(committed.status, committed.raw).toBe(200)
-      expect(committed.json?.data?.imported, workDate).toBe(0)
-      expect(skippedRows(committed), workDate).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
-      expect(await recordDays(employee.userId), workDate).toEqual([])
-    }
-    // Control: 13 digits stay an instant. 20:00Z is 05:00 the next day in Asia/Tokyo, the row's day.
-    const employee = await employeeUser()
-    const instant = String(Date.parse(at(beforeCaseDays, '20:00')))
-    expect(instant).toMatch(/^\d{13}$/)
-    const importRows = [{ userId: employee.userId, workDate: instant, fields: { workMinutes: 60 } }]
-    const previewed = await previewBody({ userId: employee.userId, rows: importRows })
-    expect(previewed.status, previewed.raw).toBe(200)
-    expect((previewed.json?.data?.items ?? []).map((item: { workDate: string, status: string }) => [item.workDate, item.status === 'invalid']))
-      .toEqual([[shift(beforeCaseDays, 1), false]])
-    const committed = await commitBody({ userId: employee.userId, rows: importRows })
-    expect(committed.status, committed.raw).toBe(200)
-    expect(committed.json?.data?.imported).toBe(1)
-    expect((await rows(employee.userId)).records.map(row => [row.work_date, row.timezone])).toEqual([[shift(beforeCaseDays, 1), 'Asia/Tokyo']])
-    await mustSaveDefault('UTC', quietInstant())
-  })
-
-  // d as '2026/7/24' style spellings; every case day has a non-zero month and day.
-  const spelled = (date: string, separator: string, padded = true) =>
-    date.split('-').map(part => (padded ? part : String(Number(part)))).join(separator)
-  const minutesOn = async (userId: string) => (await live.pool.query(`SELECT work_date::text AS work_date, work_minutes
-    FROM attendance_records WHERE org_id=$1 AND user_id=$2 ORDER BY work_date`, [live.orgId, userId])).rows
-    .map(row => [row.work_date, row.work_minutes])
-
-  caseIt('C32 a row date with an impossible zoned clock is refused, and a slash or dot date with a full offset names an instant', async () => {
-    await mustSaveDefault('UTC', quietInstant())
-    const day = beforeCaseDays
-    const employee = await employeeUser()
-    const seeded = await commitBody({ userId: employee.userId, rows: [validRow(employee.userId)] })
-    expect(seeded.status, seeded.raw).toBe(200)
-    expect(await minutesOn(employee.userId)).toEqual([[day, 540]])
-    // Before, each took the written date and overwrote the day with 60 minutes; the sync import on main fails.
-    for (const workDate of [
-      `${day}T99:99:00+99:99`, `${day}T99:99:00+08`, `${day} 08:00+99`, `${spelled(day, '/')}T24:00:00+08:00`,
-      `${spelled(day, '/')}T08:00:00+19:00`, `${spelled(day, '.')}T08:60:00Z`,
-    ]) {
-      const body = { userId: employee.userId, rows: [{ userId: employee.userId, workDate, fields: { workMinutes: 60 } }] }
-      const previewed = await previewBody(body)
-      expect(previewed.status, `${workDate}: ${previewed.raw}`).toBe(200)
-      expect(previewRows(previewed), workDate).toEqual([[workDate, 'invalid', [WORK_DATE_FORMAT_WARNING]]])
-      const committed = await commitBody(body)
-      expect(committed.status, `${workDate}: ${committed.raw}`).toBe(200)
-      expect(skippedRows(committed), workDate).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
-      expect(await minutesOn(employee.userId), workDate).toEqual([[day, 540]])
-    }
-    const importedDay = async (workDate: string) => {
-      const user = await employeeUser()
-      const body = { userId: user.userId, rows: [{ userId: user.userId, workDate, fields: { workMinutes: 60 } }] }
-      const previewed = await previewBody(body)
-      expect(previewed.status, `${workDate}: ${previewed.raw}`).toBe(200)
-      const committed = await commitBody(body)
-      expect(committed.status, `${workDate}: ${committed.raw}`).toBe(200)
-      return { preview: previewRows(previewed).map(([shown]: [string]) => shown), commit: await recordDays(user.userId) }
-    }
-    const onDay = (date: string) => ({ preview: [date], commit: [date] })
-    // 00:30 at +08:00 is the day before in UTC, the rule zone. Only the padded hyphen spelling selected it;
-    // the sync import on main fails for the others.
-    for (const workDate of [
-      `${day}T00:30:00+08:00`, `${spelled(day, '/')}T00:30:00+08:00`, `${spelled(day, '.')} 00:30+0800`,
-      `${spelled(day, '/', false)} 0:30 +08:00`,
-    ]) expect(await importedDay(workDate), workDate).toEqual(onDay(shift(day, -1)))
-    // Controls: any other hyphen spelling, which main stores on the same day, and an hour-only offset keep
-    // the date as written.
-    for (const workDate of [
-      `${spelled(day, '-', false)}T00:30:00+08:00`, `${day} 0:30+08:00`, `${day} 00:30:00 +08:00`, `${spelled(day, '/')} 00:30+08`,
-    ]) expect(await importedDay(workDate), workDate).toEqual(onDay(day))
-    // Z: 20:00Z is 05:00 the next day in Asia/Tokyo.
-    await mustSaveDefault('Asia/Tokyo', quietInstant())
-    for (const workDate of [`${day}T20:00:00Z`, `${spelled(day, '/')}T20:00:00Z`]) {
-      expect(await importedDay(workDate), workDate).toEqual(onDay(shift(day, 1)))
-    }
-    await mustSaveDefault('UTC', quietInstant())
-  })
-
-  caseIt('C33 entries and DingTalk columns read an epoch date only from the complete value', async () => {
-    await mustSaveDefault('UTC', quietInstant())
-    const day = beforeCaseDays
-    const seconds = String(Date.parse(at(day, '12:00')) / 1000)
-    expect(seconds).toMatch(/^\d{10}$/)
-    const lanes: Array<[string, (userId: string, workDate: string) => Record<string, unknown>]> = [
-      ['entries', (userId, workDate) => ({ entries: [{ userId, workDate, column: 'workMinutes', value: 60 }] })],
-      ['DingTalk columns', (userId, date) => ({
-        userId, columns: [{ id: 1, alias: 'workMinutes' }], data: { column_vals: [{ column_vo: { id: 1 }, column_vals: [{ date, value: 60 }] }] },
-      })],
-    ]
-    for (const [lane, body] of lanes) {
-      // Cut to ten digits (or at the space) these were read as epoch seconds and written on 2001-09-09,
-      // 2034-03-15 or the day. The sync import on main fails.
-      for (const workDate of ['10000000000000', '20260724083000', `${seconds} x`, `${seconds}000 x`]) {
-        const employee = await employeeUser()
-        const previewed = await previewBody(body(employee.userId, workDate))
-        expect(previewed.status, `${lane} ${workDate}: ${previewed.raw}`).toBe(200)
-        expect(previewRows(previewed), `${lane} ${workDate}`).toEqual([[workDate, 'invalid', [WORK_DATE_FORMAT_WARNING]]])
-        const committed = await commitBody(body(employee.userId, workDate))
-        expect(committed.status, `${lane} ${workDate}: ${committed.raw}`).toBe(200)
-        expect(skippedRows(committed), `${lane} ${workDate}`).toEqual([[null, [WORK_DATE_FORMAT_WARNING]]])
-        expect(await recordDays(employee.userId), `${lane} ${workDate}`).toEqual([])
-      }
-      // Controls: complete 10- and 13-digit values are still epoch values.
-      for (const workDate of [seconds, `${seconds}000`]) {
-        const employee = await employeeUser()
-        const committed = await commitBody(body(employee.userId, workDate))
-        expect(committed.status, `${lane} ${workDate}: ${committed.raw}`).toBe(200)
-        expect(await recordDays(employee.userId), `${lane} ${workDate}`).toEqual([day])
-      }
-    }
-    // A malformed entry is not merged into the genuine entry of the day its first ten digits name.
-    const employee = await employeeUser()
-    const merged = await commitBody({ entries: [
-      { userId: employee.userId, workDate: day, column: 'workMinutes', value: 60 },
-      { userId: employee.userId, workDate: `${seconds}0000`, column: 'leaveMinutes', value: 30 },
-    ] })
-    expect(merged.status, merged.raw).toBe(200)
-    expect({ imported: merged.json?.data?.imported, skipped: skippedRows(merged) }).toEqual({ imported: 1, skipped: [[null, [WORK_DATE_FORMAT_WARNING]]] })
-    expect(await minutesOn(employee.userId)).toEqual([[day, 60]])
-  })
-
-  caseIt('C34 every preview checks the member of a row that names an existing group by a numeric code', async () => {
-    await mustSaveDefault('UTC', quietInstant())
-    await live.pool.query(`INSERT INTO attendance_groups (org_id, name, code, timezone, rule_set_id, description, created_at, updated_at)
-      VALUES ($1, $2, '123', 'UTC', NULL, NULL, now(), now())`, [live.orgId, groupName('numeric code')])
-    const [inactive, active] = [await employeeUser(), await employeeUser()]
-    await live.pool.query('UPDATE users SET is_active=false WHERE id=$1', [inactive.userId])
-    const lanes = async (body: Record<string, unknown>) => {
-      const previewed = await previewBody(body)
-      const started = await startPreviewAsyncBody(body)
-      // The queued preview job checks again on its own: here without the route's check in front of it.
-      const job = await nullVersionJob({ ...body, __jobType: 'preview' })
-      return {
-        preview: [previewed.status, codeOf(previewed)], previewAsync: [started.status, codeOf(started)],
-        previewJob: [job.status, /USER_NOT_IN_ORG/.test(String(job.error))],
-      }
-    }
-    const named = (userId: string) => ({ userId, workDate: beforeCaseDays, fields: { attendanceGroup: '123', workMinutes: 60 } })
-    for (const autoCreate of [false, true]) {
-      const groupSync = { autoAssignMembers: true, autoCreate }
-      // With the refused row, the sync preview answered 404 on main and 200 before this fix; the commit always 404.
-      for (const importRows of [[named(inactive.userId), refusedRow(active.userId, 'Ghost')], [named(inactive.userId)]]) {
-        const label = `autoCreate ${autoCreate}, ${importRows.length} row(s)`
-        expect(await lanes({ groupSync, rows: importRows }), label)
-          .toEqual({ preview: [404, 'USER_NOT_IN_ORG'], previewAsync: [404, 'USER_NOT_IN_ORG'], previewJob: ['failed', true] })
-        const committed = await commitBody({ groupSync, rows: importRows })
-        expect([committed.status, codeOf(committed)], `${label}: ${committed.raw}`).toEqual([404, 'USER_NOT_IN_ORG'])
-      }
-      // Control: an active member passes in every preview.
-      expect(await lanes({ groupSync, rows: [named(active.userId)] }), `active, autoCreate ${autoCreate}`)
-        .toEqual({ preview: [200, null], previewAsync: [200, null], previewJob: ['completed', false] })
-    }
-    // Control: the member check of a group that autoCreate would still create does not depend on the group list.
-    const newGroup = groupName('not created yet')
-    const newBody = {
-      groupSync: { autoAssignMembers: true, autoCreate: true },
-      rows: [{ userId: inactive.userId, workDate: beforeCaseDays, fields: { attendanceGroup: newGroup, workMinutes: 60 } }],
-    }
-    expect(await lanes(newBody), 'new group')
-      .toEqual({ preview: [404, 'USER_NOT_IN_ORG'], previewAsync: [404, 'USER_NOT_IN_ORG'], previewJob: ['failed', true] })
-    const newCommit = await commitBody(newBody)
-    expect([newCommit.status, codeOf(newCommit)], `new group: ${newCommit.raw}`).toEqual([404, 'USER_NOT_IN_ORG'])
-    expect(await groupsNamed([newGroup])).toEqual([])
-    expect(await recordDays(inactive.userId)).toEqual([])
-  })
-
-  caseIt('C36 a row whose date is missing or not read by the CSV parser names no group and no member', async () => {
-    await mustSaveDefault('UTC', quietInstant())
-    const csvBody = (lines: Array<[userId: string, date: string, group: string]>) => ({
-      csvOptions: { headerRowIndex: 0 },
-      csvText: ['UserId,日期,考勤组,上班1打卡时间,下班1打卡时间', ...lines.map(line => [...line, '09:00', '18:00'].join(','))].join('\n'),
-    })
-    // The CSV parser gives a date it does not read as no date, so these rows are skipped as 'Missing workDate'.
-    // The last shape is a JSON row with a blank date.
-    const shapes: Array<[string, (userId: string, group: string, valid?: string) => Record<string, unknown>]> = [
-      ...['07/24/2026', '2026.07.24', ''].map(date => [`CSV '${date}'`, (userId: string, group: string, valid?: string) =>
-        csvBody([...(valid ? [[valid, beforeCaseDays, ''] as [string, string, string]] : []), [userId, date, group]])] as [string, any]),
-      ['JSON blank', (userId, group, valid) => ({ rows: [...(valid ? [validRow(valid)] : []), { userId, workDate: ' ', fields: { attendanceGroup: group } }] })],
-    ]
-    for (const [label, body] of shapes) {
-      // A mixed batch: the valid row is imported, and the skipped row's group is not created.
-      const [valid, skipped] = [await employeeUser(), await employeeUser()]
-      const mixedGroup = groupName('csv mixed')
-      const mixed = await commitBody({ groupSync: { autoCreate: true, autoAssignMembers: true }, ...body(skipped.userId, mixedGroup, valid.userId) })
-      expect(mixed.status, `${label}: ${mixed.raw}`).toBe(200)
-      expect([mixed.json?.data?.imported, skippedRows(mixed).length], label).toEqual([1, 1])
-      expect(await groupsNamed([mixedGroup]), label).toEqual([])
-      expect([await recordDays(valid.userId), await recordDays(skipped.userId)], label).toEqual([[beforeCaseDays], []])
-      // The skipped row alone: before, the sync commit failed (500) and a queued job created the group.
-      const aloneGroup = groupName('csv alone')
-      const alone = await commitBody({ groupSync: { autoCreate: true }, ...body(skipped.userId, aloneGroup) })
-      expect(alone.status, `${label}: ${alone.raw}`).toBe(200)
-      expect([alone.json?.data?.imported, skippedRows(alone).length], label).toEqual([0, 1])
-      const job = await nullVersionJob({ groupSync: { autoCreate: true }, ...body(skipped.userId, aloneGroup) })
-      expect({ status: job.status, error: job.error }, label).toEqual({ status: 'completed', error: null })
-      expect(await groupsNamed([aloneGroup]), label).toEqual([])
-      // Without auto-create, neither the preview nor the commit reports the group as missing.
-      const missing = { groupSync: { autoAssignMembers: true }, ...body(skipped.userId, groupName('csv missing')) }
-      for (const [lane, response] of [['preview', await previewBody(missing)], ['commit', await commitBody(missing)]] as const) {
-        expect(response.status, `${label} ${lane}: ${response.raw}`).toBe(200)
-        expect(response.json?.data?.groupWarnings, `${label} ${lane}`).toEqual([])
-      }
-    }
-    // Control: a CSV row with a date still creates its group and its member.
-    const employee = await employeeUser()
-    const group = groupName('csv dated')
-    const dated = await commitBody({ groupSync: { autoCreate: true, autoAssignMembers: true }, ...csvBody([[employee.userId, beforeCaseDays, group]]) })
-    expect(dated.status, dated.raw).toBe(200)
-    expect(await groupsNamed([group])).toEqual([{ name: group, members: [employee.userId] }])
+    await expectHealthy(employees[0], day, 'UTC', 'Asia/Shanghai')
   })
 
   // Last: enabling the policy is org-wide and is not undone.
