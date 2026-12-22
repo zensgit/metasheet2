@@ -210,6 +210,23 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await other.query('ROLLBACK') }
   })
 
+  // zzzz20261216190000_attendance_records_frozen_timezone_guard: the trigger function is accepted when it is the
+  // exact migrated one and when it is absent (an image that runs before the migration).
+  it('accepts the frozen-zone guard function and the preceding schema without it', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const installed = await other.query(`SELECT p.proname, t.tgname FROM pg_proc p
+        LEFT JOIN pg_trigger t ON t.tgfoid=p.oid AND t.tgrelid='public.attendance_records'::regclass
+        WHERE p.pronamespace='public'::regnamespace AND p.proname='attendance_records_frozen_timezone_guard'`)
+      expect(installed.rows).toEqual([{ proname: 'attendance_records_frozen_timezone_guard', tgname: 'trg_attendance_records_zz_frozen_timezone_guard' }])
+      await assertAuthorizationOperationSchema(query)
+      await other.query('DROP FUNCTION public.attendance_records_frozen_timezone_guard() CASCADE')
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
   // MO-A1a (zzzz20261211120100_org_directory_sources): the directory-sources addition is accepted when present in
   // full and when absent (an image that runs before the migration); a missing, changed or extra row refuses.
   it('accepts the registered MO-A1a directory-sources addition, present or absent', async () => {
@@ -252,6 +269,11 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic drift'; END $$` },
     { name: 'changed handoff guard execution settings', ddl: 'ALTER FUNCTION public.guard_stock_prep_handoff_record() SET search_path TO public' },
     { name: 'extra handoff guard overload', ddl: "CREATE FUNCTION public.guard_stock_prep_handoff_record(integer) RETURNS integer LANGUAGE sql AS 'SELECT 0'" },
+    { name: 'changed frozen-zone guard body', ddl: `CREATE OR REPLACE FUNCTION public.attendance_records_frozen_timezone_guard()
+        RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'changed frozen-zone guard execution settings', ddl: 'ALTER FUNCTION public.attendance_records_frozen_timezone_guard() SET search_path TO public' },
+    { name: 'frozen-zone guard made security definer', ddl: 'ALTER FUNCTION public.attendance_records_frozen_timezone_guard() SECURITY DEFINER' },
+    { name: 'extra frozen-zone guard overload', ddl: "CREATE FUNCTION public.attendance_records_frozen_timezone_guard(integer) RETURNS integer LANGUAGE sql AS 'SELECT 0'" },
     { name: 'partial directory ownership review foreign keys', ddl: `ALTER TABLE public.directory_account_owner_reviews
         DROP CONSTRAINT directory_account_owner_reviews_source_integration_id_fkey` },
     { name: 'changed directory ownership review deletion behavior', ddl: `ALTER TABLE public.directory_account_owner_reviews
