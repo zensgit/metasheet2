@@ -38,7 +38,10 @@ For a fresh install, check that the selected PM2 home has no existing
 If verification reports a conflicting app, check the PM2 home and installation
 directory before retrying. Leave the other installation running.
 
-R89 and later enable the seven YiDa switches on every Windows install and
+R90 Windows applies and restores with all seven YiDa switches disabled.
+Follow R90-Windows.md in the matching verification kit before applying.
+
+The R89 profile enables the seven YiDa switches on every Windows install and
 upgrade. Add `-NoYidaPush` to both PS1 commands below to set all seven to
 `false`. Planning only reports the choice. Apply backs up the selected file
 before changing it and prints the rollback ID. Installation does not send

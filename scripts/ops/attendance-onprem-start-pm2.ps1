@@ -287,9 +287,18 @@ function Invoke-Pm2Inspection {
   $command = Get-Command -Name $Pm2Command -ErrorAction Stop
   # Windows PowerShell 5.1 turns redirected native stderr into NativeCommandError.
   # Inspection may report an absent app this way. Keep its exit code for the caller.
-  $ErrorActionPreference = 'Continue'
-  $output = & $command @Arguments 2>$null
-  $exitCode = $LASTEXITCODE
+  # R90: PM2 writes UTF-8 JSON. On Chinese Windows a legacy console decoder
+  # can alter paths, consume a backslash, or corrupt preserved app settings.
+  $previousEncoding = [Console]::OutputEncoding
+  try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $ErrorActionPreference = 'Continue'
+    $output = & $command @Arguments 2>$null
+    $exitCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = 'Stop'
+    [Console]::OutputEncoding = $previousEncoding
+  }
   return [pscustomobject]@{ ExitCode = $exitCode; Output = $output }
 }
 
