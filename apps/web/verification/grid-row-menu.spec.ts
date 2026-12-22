@@ -32,6 +32,14 @@ for (const secure of [true, false]) {
     await page.screenshot({ path: `${OUT}/grid-row-menu-paste.png` })
     await menu(page).getByRole('menuitem', { name: '粘贴为新行（2 行）' }).click()
 
+    // A cell offers its own commands only.
+    await row(page, 12).locator('td').nth(3).click({ button: 'right' })
+    await expect(menu(page)).toBeVisible()
+    await expect(menu(page).getByRole('menuitem', { name: '复制单元格' })).toBeVisible()
+    await expect(menu(page).getByRole('menuitem', { name: /新行|此行|选中的/ })).toHaveCount(0)
+    await page.screenshot({ path: `${OUT}/grid-cell-menu.png` })
+    await page.keyboard.press('Escape')
+
     // Ctrl/Cmd+V of the same rows with a cell focused adds rows; it never writes into the cell.
     await row(page, 12).locator('td').nth(3).click()
     await page.keyboard.press('ControlOrMeta+v')

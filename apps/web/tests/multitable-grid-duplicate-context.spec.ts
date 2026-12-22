@@ -214,7 +214,7 @@ describe('row commands act on the row under the pointer (owner 2026-12-22)', () 
     onDeleteRows: vi.fn(), onSelectRecord: vi.fn(), onCreateRecord: vi.fn(), onPatchCell: vi.fn(),
   })
 
-  it.each([['flat', {}], ['grouped', { groupField: KIND_FIELD }]])('%s: a row nobody selected offers every manual-row command, on its number and on its cells', async (_label, extra) => {
+  it.each([['flat', {}], ['grouped', { groupField: KIND_FIELD }]])('%s: a row nobody selected offers every manual-row command on its number, and its cells offer cell commands only', async (_label, extra) => {
     useLocale().setLocale('zh-CN')
     const on = handlers()
     const root = mountGrid({
@@ -224,7 +224,7 @@ describe('row commands act on the row under the pointer (owner 2026-12-22)', () 
     const row = dataRows(root)[1]
     const rowItems = ['打开记录', '复制此行', '复制为新行', '复制为同级人工行', '在此组件下新增子件', '带入新增表单']
     await openRowMenu(cellOf(row))
-    expect(menuText()).toEqual(['复制单元格', '粘贴', '编辑单元格', ...rowItems])
+    expect(menuText()).toEqual(['复制单元格', '粘贴', '编辑单元格'])
     for (const [label, handler] of [
       ['复制为新行', on.onCopyAsNewRow], ['复制为同级人工行', on.onCopyManualSibling],
       ['在此组件下新增子件', on.onAddManualChild], ['带入新增表单', on.onPrefillManualRow],
@@ -241,7 +241,9 @@ describe('row commands act on the row under the pointer (owner 2026-12-22)', () 
   it('a reader gets reading commands only', async () => {
     const root = mountGrid({ contextMenuEnabled: true, canEdit: false, canDelete: false, canComment: false, pasteRowCount: 2 })
     await openRowMenu(cellOf(dataRows(root)[0]))
-    expect(menuText()).toEqual(['Copy cell', 'Open record', 'Copy row'])
+    expect(menuText()).toEqual(['Copy cell'])
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    expect(menuText()).toEqual(['Open record', 'Copy row'])
   })
 
   it('delete covers the checked rows only when the menu row is one of them, and skips undeletable rows', async () => {
@@ -268,12 +270,29 @@ describe('row clipboard', () => {
     const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, onCopyRows })
     for (const index of [1, 0]) dataRows(root)[index].querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
     await nextTick()
-    await openRowMenu(cellOf(dataRows(root)[1]))
-    expect(menuText()).toEqual(['Copy cell', 'Paste', 'Edit cell', 'Copy selected rows (2)'])
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    expect(menuText()).toEqual(['Copy selected rows (2)', 'Copy as new rows (2)'])
     await choose('Copy selected rows (2)')
     await vi.waitFor(() => expect(root.textContent).toContain('Paste as new rows'))
     expect(onCopyRows.mock.calls).toEqual([[['r1', 'r2']]])
     expect(writeText.mock.calls).toEqual([['Alpha\tA\nBeta\tB']])
+  })
+
+  it('on the checkbox of a checked row, copies all checked rows as new rows in one step', async () => {
+    const onCopyAsNewRows = vi.fn()
+    const onCopyAsNewRow = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, onCopyAsNewRow, onCopyAsNewRows })
+    const box = (index: number) => dataRows(root)[index].querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    box(0).click(); await nextTick()
+    await openRowMenu(box(0))
+    expect(menuText()).toContain('Copy row')
+    await choose('Copy as new row')
+    expect(onCopyAsNewRow.mock.calls).toEqual([['r1']])
+    box(1).click(); await nextTick()
+    await openRowMenu(box(0))
+    await choose('Copy as new rows (2)')
+    expect(onCopyAsNewRows.mock.calls).toEqual([[['r1', 'r2']]])
+    expect(onCopyAsNewRow).toHaveBeenCalledTimes(1)
   })
 
   it('copies more than 1000 cells of whole rows (the range limit is not theirs)', async () => {

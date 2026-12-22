@@ -628,6 +628,7 @@
           @toggle-manual-row-filter="onToggleManualRowsFilter"
           @duplicate-record="onDuplicateRecord"
           @copy-as-new-row="onCopyAsNewRow"
+          @copy-as-new-rows="onCopyAsNewRows"
           @copy-rows="onCopyRows"
           @paste-rows="onPasteRows"
           @copy-manual-sibling="onManualSiblingCopy"
@@ -4043,33 +4044,47 @@ function onCopyAsNewRow(recordId: string) {
 // needs no system clipboard read (absent on a plain-HTTP deployment). It belongs to one sheet and one session; it
 // survives a view switch. The source rows are read when pasted.
 const PASTE_ROWS_LIMIT = 100
-const rowClipboard = shallowRef<{
+type CopiedRows = {
   sheetId: string; identity: ReturnType<typeof grid.captureWriteIdentity>; recordIds: string[]
   /** 备料: each row's parent as it stood when copied; the server refuses the copy if it has changed or cannot come along. */
   parents: Map<string, ManualRowDestination>
-} | null>(null)
+}
+const rowClipboard = shallowRef<CopiedRows | null>(null)
 watch(rowsOwnerGeneration, () => { rowClipboard.value = null })
 const pasteRowCount = computed(() => (
   rowClipboard.value && rowClipboard.value.sheetId === workbench.activeSheetId.value ? rowClipboard.value.recordIds.length : 0
 ))
 
-function onCopyRows(recordIds: string[]) {
+function takeRows(recordIds: string[]): CopiedRows | null {
   const sheetId = workbench.activeSheetId.value
-  if (!sheetId || !recordIds.length) {
-    rowClipboard.value = null
-    return
-  }
+  if (!sheetId || !recordIds.length) return null
   const parents = new Map(recordIds.flatMap((id) => {
     const parent = manualDestinationOf(id, manualRowParentFieldIds.value)
     return parent ? [[id, parent] as const] : []
   }))
-  rowClipboard.value = { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds], parents }
+  return { sheetId, identity: grid.captureWriteIdentity(), recordIds: [...recordIds], parents }
+}
+
+function onCopyRows(recordIds: string[]) {
+  rowClipboard.value = takeRows(recordIds)
+}
+
+/** 「复制为新行（N 行）」 on the checked rows: copy and paste in one step. Rows waiting from an earlier copy stay. */
+async function onCopyAsNewRows(recordIds: string[]) {
+  const rows = takeRows(recordIds)
+  if (rows) await addCopiedRows(rows, true)
 }
 
 async function onPasteRows(source: 'menu' | 'keyboard') {
   const clip = rowClipboard.value
+  // Copying a row and then choosing 「粘贴为新行（1 行）」 is explicit already. Several rows, or a shortcut, ask first.
+  if (clip) await addCopiedRows(clip, clip.recordIds.length > 1 || source === 'keyboard')
+}
+
+async function addCopiedRows(clip: CopiedRows, ask: boolean) {
+  const waiting = rowClipboard.value
   const route = gridCopyRoute.value
-  if (!clip || clip.sheetId !== workbench.activeSheetId.value || !route || manualRowDialog.value.visible) return
+  if (clip.sheetId !== workbench.activeSheetId.value || !route || manualRowDialog.value.visible) return
   if (!grid.isWriteIdentityCurrent(clip.identity)) {
     rowClipboard.value = null
     return showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
@@ -4077,9 +4092,7 @@ async function onPasteRows(source: 'menu' | 'keyboard') {
   if (clip.recordIds.length > PASTE_ROWS_LIMIT) return showError(fmtPasteRowsLimit(PASTE_ROWS_LIMIT, isZh.value))
   const operation = beginRowViewOperation(clip.recordIds[0])
   if (!operation) return
-  // Copying a row and then choosing 「粘贴为新行（1 行）」 is explicit already. Several rows, or a shortcut, ask first.
-  if ((clip.recordIds.length > 1 || source === 'keyboard')
-    && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, clip.parents.size > 0, isZh.value))) return
+  if (ask && !window.confirm(fmtPasteRowsConfirm(clip.recordIds.length, clip.parents.size > 0, isZh.value))) return
   rowCopyPending.value = true
   const params = { sheetId: clip.sheetId }
   const failed: string[] = []
@@ -4116,9 +4129,10 @@ async function onPasteRows(source: 'menu' | 'keyboard') {
   } finally {
     rowCopyPending.value = false
   }
-  // Only rows known not to be added stay, so pasting again adds none twice.
+  // Only rows known not to be added wait for 「粘贴为新行」, so pasting again adds none twice.
   const left = [...failed, ...rest]
-  if ((left.length || unknown) && rowClipboard.value === clip) rowClipboard.value = left.length ? { ...clip, recordIds: left } : null
+  if (left.length && rowClipboard.value === waiting) rowClipboard.value = { ...clip, recordIds: left }
+  else if (unknown && rowClipboard.value === clip) rowClipboard.value = null
   const report = left.length || unknown ? fmtRowsPastePartial(done, left.length, unknown, reason, isZh.value) : null
   if (operation.isCurrent() && (done || unknown)) await grid.loadViewData(grid.page.value.offset)
   if (report) return showError(report)

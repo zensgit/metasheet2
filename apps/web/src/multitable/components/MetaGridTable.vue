@@ -59,7 +59,7 @@
               role="row"
               :aria-selected="item.row.id === selectedRecordId || undefined"
               class="meta-grid__row"
-              :class="{ 'meta-grid__row--selected': item.row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === item.row.id, 'meta-grid__row--focused': focusRow === item.navIndex }"
+              :class="{ 'meta-grid__row--selected': item.row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === item.row.id && contextMenu.fieldId === undefined, 'meta-grid__row--focused': focusRow === item.navIndex }"
               :style="rowStyle(item.row.id)"
               @click="emit('select-record', item.row.id)"
             >
@@ -224,7 +224,7 @@
               role="row"
               :aria-selected="row.id === selectedRecordId || undefined"
               class="meta-grid__row"
-              :class="{ 'meta-grid__row--selected': row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === row.id, 'meta-grid__row--focused': focusRow === ri, 'meta-grid__row--frozen-top': isFrozenRow(ri) }"
+              :class="{ 'meta-grid__row--selected': row.id === selectedRecordId, 'meta-grid__row--menu': contextMenu?.recordId === row.id && contextMenu.fieldId === undefined, 'meta-grid__row--focused': focusRow === ri, 'meta-grid__row--frozen-top': isFrozenRow(ri) }"
               :style="rowStyle(row.id)"
               @click="emit('select-record', row.id)"
             >
@@ -606,7 +606,7 @@ import { MAX_FROZEN_TOP_ROWS } from '../utils/frozen-rows'
 import {
   metaCoreLabel,
   selectedCount,
-  copyRowsLabel,
+  copyAsNewRowsLabel, copyRowsLabel,
   pasteRowsLabel,
   deleteRowsLabel,
   commentForRow,
@@ -782,6 +782,7 @@ const emit = defineEmits<{
   (e: 'bulk-restore', recordIds: string[]): void
   (e: 'duplicate-record', recordId: string): void
   (e: 'copy-as-new-row', recordId: string): void
+  (e: 'copy-as-new-rows', recordIds: string[]): void
   (e: 'copy-rows', recordIds: string[]): void
   (e: 'paste-rows', source: 'menu' | 'keyboard'): void
   (e: 'copy-manual-sibling', recordId: string): void
@@ -1924,6 +1925,8 @@ function rowContextItems(recordId: string): MenuItem[] {
     if (props.canCopyManualSibling) create.push({ id: 'manual-sibling', label: manualRowLabel('entry.copySibling', isZh.value) })
     if (props.canAddManualChild) create.push({ id: 'manual-child', label: manualRowLabel('entry.addChild', isZh.value) })
     if (props.canPrefillManualRow) create.push({ id: 'prefill', label: manualRowLabel('entry.prefill', isZh.value) })
+  } else if (props.canCopyAsNewRow) {
+    create.push({ id: 'copy-as-new-rows', label: copyAsNewRowsLabel(ids.length, isZh.value) })
   }
   return [open, clipboard, create, remove].filter(group => group.length)
     .flatMap((group, index) => index ? [{ separator: true }, ...group] : group)
@@ -1976,8 +1979,8 @@ function contextItemsFor(target: ContextTarget): MenuItem[] {
       items.push({ id: 'paste-cell', label: l(selectedRange ? 'grid.contextPasteRange' : 'grid.contextPaste'), disabled: busy })
     }
     if (isEditable(row.id, field)) items.push({ id: 'edit-cell', label: l('grid.contextEditCell'), disabled: busy })
-    // A selected cell range is its own subject; the row commands would act on one of its rows only.
-    return selectedRange ? items : [...items, { separator: true }, ...rowContextItems(row.id)]
+    // A cell offers cell commands only; the row commands are on its checkbox and number.
+    return items
   }
 
   if (!displayRows.value.some(row => row.id === target.recordId)) return []
@@ -2174,6 +2177,7 @@ function onContextSelect(item: MenuItem) {
   if (item.id === 'copy-rows') void copyContextRows(contextRowIds(target.recordId))
   if (item.id === 'paste-rows') emit('paste-rows', 'menu')
   if (item.id === 'copy-as-new-row') emit('copy-as-new-row', target.recordId)
+  if (item.id === 'copy-as-new-rows') emit('copy-as-new-rows', contextRowIds(target.recordId))
   if (item.id === 'manual-sibling') emit('copy-manual-sibling', target.recordId)
   if (item.id === 'manual-child') emit('add-manual-child', target.recordId)
   if (item.id === 'delete-rows') {

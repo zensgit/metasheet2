@@ -611,7 +611,7 @@ export function pasteRowsConfirm(n: number, keepsParents: boolean, isZh: boolean
   return isZh ? `将在本表新增 ${n} 行，内容与复制的行相同${parents}。确定吗？` : `Add ${n} new row${n === 1 ? '' : 's'} to this sheet from the copied rows${parents}?`
 }
 export function pasteRowsLimit(limit: number, isZh: boolean): string {
-  return isZh ? `一次最多粘贴 ${limit} 行，请减少勾选后重新复制。` : `Paste at most ${limit} rows at a time. Copy fewer rows and try again.`
+  return isZh ? `一次最多新增 ${limit} 行，请减少勾选后重试。` : `Add at most ${limit} rows at a time. Tick fewer rows and try again.`
 }
 export function rowsPasted(n: number, isZh: boolean): string {
   return isZh ? `已新增 ${n} 行` : `Added ${n} row${n === 1 ? '' : 's'}`

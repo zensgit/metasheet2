@@ -250,13 +250,13 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.contextPaste': { en: 'Paste', zh: '粘贴' },
   'grid.contextPasteRange': { en: 'Paste into range', zh: '粘贴到选区' },
   'grid.contextRowsCopied': {
-    en: 'Rows copied. Right-click any row and choose "Paste as new rows", or paste into a spreadsheet.',
-    zh: '已复制整行。在任意行上右键选「粘贴为新行」，也可以直接粘贴到 Excel。',
+    en: 'Rows copied. Right-click a row’s checkbox or number and choose "Paste as new rows", or paste into a spreadsheet.',
+    zh: '已复制整行。在行首的选择框或行号上右键选「粘贴为新行」，也可以直接粘贴到 Excel。',
   },
   'grid.contextRowsCopiedText': { en: 'Rows copied. Paste them into a spreadsheet.', zh: '已复制整行，可粘贴到 Excel。' },
   'grid.contextRowsCopiedInApp': {
-    en: 'Rows copied for this sheet. Right-click any row and choose "Paste as new rows".',
-    zh: '已复制整行，可在本表任意行上右键选「粘贴为新行」。浏览器未允许写入系统剪贴板，不能粘贴到 Excel。',
+    en: 'Rows copied for this sheet. Right-click a row’s checkbox or number and choose "Paste as new rows".',
+    zh: '已复制整行，可在本表行首的选择框或行号上右键选「粘贴为新行」。浏览器未允许写入系统剪贴板，不能粘贴到 Excel。',
   },
   'grid.contextRowsNotPasted': {
     en: 'The clipboard holds whole rows and they cannot be added here, so nothing was changed.',
@@ -398,6 +398,9 @@ export function jumpToRowTotal(n: number, isZh: boolean): string {
 export function copyRowsLabel(n: number, isZh: boolean): string {
   if (n > 1) return isZh ? `复制选中的 ${n} 行` : `Copy selected rows (${n})`
   return isZh ? '复制此行' : 'Copy row'
+}
+export function copyAsNewRowsLabel(n: number, isZh: boolean): string {
+  return isZh ? `复制为新行（${n} 行）` : `Copy as new rows (${n})`
 }
 export function pasteRowsLabel(n: number, isZh: boolean): string {
   return isZh ? `粘贴为新行（${n} 行）` : `Paste as new rows (${n})`

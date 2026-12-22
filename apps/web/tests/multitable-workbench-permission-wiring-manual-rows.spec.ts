@@ -2310,6 +2310,26 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(showErrorSpy.mock.calls[0][0]).toContain(manualRowLabel('parent.selectChild', true))
   })
 
+  it('「复制为新行（N 行）」 asks once, adds the checked rows in order, and leaves rows copied earlier waiting', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['earlier'])
+    const run = async () => { await (captured.MetaGridTable!.onCopyAsNewRows as (ids: string[]) => Promise<void>)(['a', 'b']); await flushUi() }
+    await run()
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    expect(pasteCount()).toBe(1)
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    await run()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b'])
+    expect(pasteCount()).toBe(1)
+    workbenchMock.client.copyAsManualRow.mockReset().mockRejectedValueOnce(refusal(404, '源行已删除')).mockResolvedValue({ record: null })
+    await run()
+    expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，1 行未新增。原因：源行已删除')
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'a'])
+  })
+
   it('an empty copy (a cell was copied since) withdraws the waiting rows', async () => {
     await mount('grid', withBlock())
     await copyRows(['a'])
