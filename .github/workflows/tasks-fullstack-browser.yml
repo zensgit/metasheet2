@@ -8,6 +8,7 @@ on:
       - 'apps/web/playwright.tasks-fullstack.config.ts'
       - 'apps/web/tsconfig.verification-tasks-fullstack.json'
       - 'apps/web/fullstack-verification/**'
+      - 'apps/web/src/shared/date/**'
       - 'scripts/ops/tasks-fullstack-seed.mjs'
       - 'scripts/ops/tasks-fullstack-browser-ci-wiring.test.mjs'
 
@@ -98,7 +99,7 @@ jobs:
       - name: Verify single-attempt results and prepare safe diagnostics
         if: always()
         env:
-          EXPECTED: '45'
+          EXPECTED: '54'
         run: node apps/web/fullstack-verification/report.mjs
       # summary.json includes only service log counts and filtered failure traces.
       # Raw traces, logs and storage state can contain login requests or session data.

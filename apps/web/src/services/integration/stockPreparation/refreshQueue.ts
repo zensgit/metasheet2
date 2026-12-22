@@ -20,9 +20,11 @@
 // VALUES. The hold page, the evidence and the relationship detail are VALUE-BEARING by design (the pull tier, audited
 // server-side before the response). This module returns them to the page and keeps nothing: no cache, no storage. The
 // error path carries clamped tokens only (StockPreparationConfirmApiError).
-import { apiFetch } from '../../../utils/api'
 import type { IntegrationScope } from '../workbench'
-import { parseStockPreparationConfirmResponse } from './confirmApi'
+import { parseStockPreparationConfirmResponse, StockPreparationConfirmApiError } from './confirmApi'
+import { parseExecutionConfirmationResponse, type ExecutionConfirmationCalls } from './executionConfirmation'
+import { createMaterialRulesApi, type MaterialRulesApi } from './materialChangeRules'
+import { postPrivateDecision, readPrivatePage } from './privateRead'
 // PR-9: the change-plan calls' shapes (type-only — refreshChangePlan.ts imports this module, never the other way at runtime).
 import type {
   StockPrepChangePlanCalls,
@@ -46,7 +48,7 @@ import type {
 const BASE = '/api/integration/stock-preparation/projects'
 
 /** Mirrors of the server's closed allow-lists (http-routes.cjs). RQ-BODY pins them against the plugin source. */
-export const STOCK_PREP_REFRESH_HOLDS_QUERY_KEYS = Object.freeze(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt'])
+export const STOCK_PREP_REFRESH_HOLDS_QUERY_KEYS = Object.freeze(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt', 'deferredOnly', 'holdPageIdentity'])
 export const STOCK_PREP_REFRESH_EVIDENCE_QUERY_KEYS = Object.freeze(['tenantId', 'cursor'])
 export const STOCK_PREP_REFRESH_DETAIL_QUERY_KEYS = Object.freeze(['tenantId'])
 export const STOCK_PREP_REFRESH_CONFIRM_REQUEST_KEYS = Object.freeze([
@@ -127,6 +129,10 @@ export interface StockPrepRefreshContentChange {
 
 export interface StockPrepRefreshHold {
   id: string
+  /** Audit history of this open hold only. Absent on legacy servers, null when history is unavailable. */
+  previouslyKept?: boolean | null
+  /** Display-only history of a replaced deferral; this hold needs a new decision. */
+  reviewAfterDeferral?: true
   kind: string
   status: string
   confirmable: boolean
@@ -166,7 +172,17 @@ export interface StockPrepRefreshHoldPage {
   refresh: StockPrepRefreshPageSummary
   /** The server's hold-set digest (decisions.cjs `listHolds`); PR-9 cross-checks it against the change plan's. */
   holdSetFingerprint?: string | null
-  page: { holds: StockPrepRefreshHold[]; next: string | null; limit: number; pairLimit: number }
+  /** The private page binding also changes when identical holds are recreated. */
+  holdPageIdentity?: string
+  page: {
+    holds: StockPrepRefreshHold[]
+    next: string | null
+    limit: number
+    pairLimit: number
+    deferredOnly?: true
+    /** Total kept, open holds on this table, across all filtered pages. */
+    deferredCount?: number
+  }
   /** Null for a project the batch refresh does not govern (the server issues no receipt for it). */
   readReceipt: StockPrepRefreshReceipt | null
 }
@@ -187,6 +203,8 @@ export interface StockPrepRefreshDecisionResult {
 }
 
 export interface StockPrepRefreshHoldsQuery {
+  deferredOnly?: boolean
+  holdPageIdentity?: string
   cursor?: string | null
   holdId?: string | null
   pairCursor?: number | null
@@ -227,7 +245,8 @@ export type StockPrepRefreshEndOutcome = 'release_to_normal_refresh' | 'escalate
  * `recoverExecution` (POST …/recover: verify / close) and `closeExecutionUnverified` (POST …/close-unverified: inspect /
  * close, ADMIN).
  */
-export interface StockPrepRefreshQueueApi extends StockPrepChangePlanCalls, StockPrepRecoveryCalls {
+export interface StockPrepRefreshQueueApi extends StockPrepChangePlanCalls, StockPrepRecoveryCalls, Partial<ExecutionConfirmationCalls> {
+  materialRules?: MaterialRulesApi
   listHolds(projectNo: string, query?: StockPrepRefreshHoldsQuery): Promise<StockPrepRefreshHoldPage>
   readEvidence(projectNo: string, holdId: string): Promise<unknown>
   readContinuation(projectNo: string, continuationId: string): Promise<StockPrepRefreshContinuationDetail>
@@ -258,13 +277,51 @@ function projectPath(projectNo: string): string {
   return `${BASE}/${encodeURIComponent(projectNo)}/refresh`
 }
 
-async function postJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const response = await apiFetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  return parseStockPreparationConfirmResponse<T>(response)
+/** On-demand quantity review has a separate response and carries no receipt or pagination. */
+export function readLatestStockPrepQuantityReview(scope: IntegrationScope, projectNo: string, ownerCurrent: () => boolean) {
+  const { tenantId, workspaceId } = scope
+  const suffix = querySuffix({ tenantId: tenantOf(scope), quantityReview: 'latest' })
+  return readPrivatePage(`${projectPath(projectNo)}/change-plans/current${suffix}`,
+    parseStockPreparationConfirmResponse<unknown>, 'Quantity review session changed',
+    () => scope.tenantId === tenantId && scope.workspaceId === workspaceId && ownerCurrent())
+}
+
+function invalidDeferredPage(): never {
+  throw new StockPreparationConfirmApiError(502, 'STOCK_PREP_REFRESH_HOLDS_PAGE_INVALID', null)
+}
+
+function checkHoldsFilter(
+  page: StockPrepRefreshHoldPage['page'],
+  deferredOnly: boolean,
+  cursor: string | null | undefined,
+  holdId: string | null | undefined,
+  pairCursor: number | null | undefined,
+): void {
+  if (!deferredOnly) {
+    if (page && typeof page === 'object' && ('deferredOnly' in page || 'deferredCount' in page)) invalidDeferredPage()
+    return
+  }
+  if (page?.deferredOnly !== true) invalidDeferredPage()
+  const { deferredCount, holds, limit, next } = page
+  if (typeof deferredCount !== 'number' || !Number.isSafeInteger(deferredCount) || deferredCount < 0 || deferredCount > 5000
+    || !Number.isSafeInteger(limit) || limit < 1 || limit > 50 || !Array.isArray(holds)
+    || holds.length > limit || holds.length > deferredCount) invalidDeferredPage()
+  const ids = new Set<string>()
+  for (const hold of holds) {
+    if (hold?.status !== 'open' || hold.previouslyKept !== true || typeof hold.id !== 'string' || !hold.id.trim()
+      || ids.has(hold.id) || hold.id === cursor) invalidDeferredPage()
+    ids.add(hold.id)
+  }
+  if (holdId) {
+    if (holds.length !== 1 || holds[0].id !== holdId || next !== null
+      || (holds[0].pairPage?.index ?? 0) !== (pairCursor ?? 0)) invalidDeferredPage()
+    return
+  }
+  // The cursor identifies the last hold on the preceding page. Only the first page knows its exact offset.
+  if (!cursor && (holds.length !== Math.min(limit, deferredCount) || (next === null) !== (holds.length === deferredCount))) invalidDeferredPage()
+  const minimumSeen = holds.length + (cursor ? 1 : 0)
+  if (minimumSeen > deferredCount) invalidDeferredPage()
+  if (next !== null && (holds.length !== limit || minimumSeen >= deferredCount || next !== holds[holds.length - 1].id)) invalidDeferredPage()
 }
 
 /** Adds `tenantId` when the scope has one; never `workspaceId`. */
@@ -273,28 +330,51 @@ function withTenant(scope: IntegrationScope, body: Record<string, unknown>): Rec
   return tenantId ? { tenantId, ...body } : { ...body }
 }
 
-export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}, readOptions?: Pick<RequestInit, 'cache'>): StockPrepRefreshQueueApi {
+// Keep accepting the legacy cache option. Every private queue GET must bypass the browser cache.
+export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}, _readOptions?: Pick<RequestInit, 'cache'>): StockPrepRefreshQueueApi {
+  const { tenantId, workspaceId } = scope
+  const scopeCurrent = () => scope.tenantId === tenantId && scope.workspaceId === workspaceId
+  function readPage<T>(path: string, parse: (response: Response) => Promise<T>, sessionError?: string) {
+    return readPrivatePage(path, parse, sessionError, scopeCurrent)
+  }
+  function postJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
+    return postPrivateDecision(path, body, parseStockPreparationConfirmResponse<T>, scopeCurrent)
+  }
+  function postReduction(path: string, body: Record<string, unknown>) {
+    return postPrivateDecision(path, withTenant(scope, body),
+      response => parseStockPreparationConfirmResponse<unknown>(response, { requireReceipt: true }), scopeCurrent)
+  }
   return {
-    async listHolds(projectNo, query = {}) {
+    // This queue is tenant-bound. Never forward a workspace hint as an authority.
+    materialRules: createMaterialRulesApi({ tenantId: tenantOf(scope) ?? undefined }, scopeCurrent),
+    async listHolds(projectNo, { deferredOnly, cursor, holdId, pairCursor, receipt, holdPageIdentity } = {}) {
+      const filtered = deferredOnly === true
+      if (filtered && ((cursor && holdId) || (pairCursor != null && (!holdId || !Number.isSafeInteger(pairCursor) || pairCursor < 0)))) {
+        throw new StockPreparationConfirmApiError(400, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', null)
+      }
       const suffix = querySuffix({
         tenantId: tenantOf(scope),
-        cursor: query.cursor ?? null,
-        holdId: query.holdId ?? null,
-        pairCursor: typeof query.pairCursor === 'number' && query.pairCursor > 0 ? query.pairCursor : null,
-        receipt: query.receipt ?? null,
+        cursor,
+        holdId,
+        pairCursor: typeof pairCursor === 'number' && (filtered || pairCursor > 0) ? pairCursor : null,
+        receipt,
+        deferredOnly: filtered ? 'true' : null,
+        holdPageIdentity: filtered ? holdPageIdentity : null,
       })
-      const response = await apiFetch(`${projectPath(projectNo)}/holds${suffix}`)
-      return parseStockPreparationConfirmResponse<StockPrepRefreshHoldPage>(response)
+      const path = `${projectPath(projectNo)}/holds${suffix}`
+      const data = await readPage(path, parseStockPreparationConfirmResponse<StockPrepRefreshHoldPage>,
+        filtered ? 'Deferred page session changed' : undefined)
+      checkHoldsFilter(data?.page, filtered, cursor, holdId, pairCursor)
+      return data
     },
     async readEvidence(projectNo, holdId) {
       const suffix = querySuffix({ tenantId: tenantOf(scope) })
-      const response = await apiFetch(`${projectPath(projectNo)}/holds/${encodeURIComponent(holdId)}/evidence${suffix}`)
-      return parseStockPreparationConfirmResponse<unknown>(response)
+      return readPage(`${projectPath(projectNo)}/holds/${encodeURIComponent(holdId)}/evidence${suffix}`, parseStockPreparationConfirmResponse<unknown>)
     },
     async readContinuation(projectNo, continuationId) {
       const suffix = querySuffix({ tenantId: tenantOf(scope) })
-      const response = await apiFetch(`${projectPath(projectNo)}/continuations/${encodeURIComponent(continuationId)}${suffix}`)
-      return parseStockPreparationConfirmResponse<StockPrepRefreshContinuationDetail>(response)
+      return readPage(`${projectPath(projectNo)}/continuations/${encodeURIComponent(continuationId)}${suffix}`,
+        parseStockPreparationConfirmResponse<StockPrepRefreshContinuationDetail>)
     },
     async keep(projectNo, holdId, body) {
       return postJson(`${projectPath(projectNo)}/holds/${encodeURIComponent(holdId)}/keep`, withTenant(scope, { ...body }))
@@ -314,11 +394,22 @@ export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}, rea
         recordCursor: typeof cursor === 'number' && Number.isInteger(cursor) && cursor > 0 ? cursor : null,
         receipt: query.receipt ?? null,
       })
-      const response = await apiFetch(`${projectPath(projectNo)}/change-plans/current${suffix}`, readOptions)
-      return parseStockPreparationConfirmResponse<StockPrepChangePlanPage>(response)
+      return readPage(`${projectPath(projectNo)}/change-plans/current${suffix}`, parseStockPreparationConfirmResponse<StockPrepChangePlanPage>)
     },
     async confirmChangePlan(projectNo, body): Promise<StockPrepChangePlanConfirmResult> {
       return postJson(`${projectPath(projectNo)}/change-plans/confirm`, withTenant(scope, { ...body }))
+    },
+    async dispatchSelectedChangePlan(projectNo, body) {
+      return postJson(`${projectPath(projectNo)}/change-plans/dispatch-selected`, withTenant(scope, { ...body }))
+    },
+    async preflightSelectedReduction(projectNo, body) {
+      return postReduction(`${projectPath(projectNo)}/change-plans/preflight-reduction`, { ...body })
+    },
+    async applySelectedReduction(projectNo, body) {
+      return postReduction(`${projectPath(projectNo)}/change-plans/apply-reduction`, { ...body })
+    },
+    async recoverSelectedReduction(projectNo, body) {
+      return postReduction(`${projectPath(projectNo)}/change-plans/recover-reduction`, { ...body })
     },
     async completeChangeReview(projectNo, body): Promise<StockPrepChangeReviewResult> {
       return postJson(`${projectPath(projectNo)}/change-reviews/complete`, withTenant(scope, { ...body }))
@@ -326,8 +417,13 @@ export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}, rea
     // S6-3 (refreshRecovery.ts header): `limit` is NEVER sent (the server default, 20); the cursor is the server's own.
     async listExecutions(projectNo, query = {}): Promise<StockPrepRefreshExecutionList> {
       const suffix = querySuffix({ tenantId: tenantOf(scope), cursor: query.cursor ?? null })
-      const response = await apiFetch(`${projectPath(projectNo)}/executions${suffix}`)
-      return parseStockPreparationConfirmResponse<StockPrepRefreshExecutionList>(response)
+      return readPage(`${projectPath(projectNo)}/executions${suffix}`, parseStockPreparationConfirmResponse<StockPrepRefreshExecutionList>)
+    },
+    async readExecutionConfirmation(projectNo, executionId, { recordCursor }) {
+      if (!Number.isSafeInteger(recordCursor) || recordCursor < 0) throw new Error('Invalid confirmation page')
+      const suffix = querySuffix({ tenantId: tenantOf(scope), recordCursor })
+      const path = `${projectPath(projectNo)}/executions/${encodeURIComponent(executionId)}/confirmed-changes`
+      return readPage(`${path}${suffix}`, parseExecutionConfirmationResponse, 'Execution confirmation session changed')
     },
     async recoverExecution(projectNo, executionId, body: StockPrepRecoverVerifyBody | StockPrepRecoverCloseBody): Promise<StockPrepRecoveryVerifyAnswer | StockPrepRecoveryCloseAnswer> {
       return postJson(`${projectPath(projectNo)}/executions/${encodeURIComponent(executionId)}/recover`, withTenant(scope, { ...body }))

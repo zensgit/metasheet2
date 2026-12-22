@@ -56,14 +56,14 @@
       class="sp-project__state sp-project__state--muted"
       data-testid="stock-prep-project-empty"
     >
-      {{ bi('还没有同步过任何项目。', 'Nothing has been synced yet.') }}
+      {{ bi('暂无可查看的项目。', 'No projects are available to view.') }}
     </p>
 
     <!-- Data: values-free summary + per-project rows. -->
     <div v-else-if="overview" class="sp-project__overview" data-testid="stock-prep-project-overview">
       <header class="sp-project__summary" data-testid="stock-prep-project-summary">
         <span class="sp-project__summary-count">
-          {{ bi('已同步的项目', 'Projects synced') }}: {{ overview.projectCount }}
+          {{ bi('项目数', 'Projects') }}: {{ overview.projectCount }}
         </span>
         <span
           v-for="entry in statusEntries"
@@ -88,11 +88,11 @@
           <thead>
             <tr>
               <th scope="col">{{ bi('项目状态', 'Project status') }}</th>
-              <th scope="col">{{ bi('同步过几次', 'Times synced') }}</th>
+              <th scope="col">{{ bi('归档快照数', 'Archived snapshots') }}</th>
               <th scope="col">{{ bi('几件事待处理', 'Things waiting') }}</th>
               <th scope="col">{{ bi('几行可以用', 'Rows usable') }}</th>
               <th scope="col">{{ bi('几行卡着', 'Rows stuck') }}</th>
-              <th scope="col">{{ bi('最近一次同步', 'Last sync') }}</th>
+              <th scope="col">{{ bi('最近同步编号', 'Last sync run ID') }}</th>
               <th scope="col" class="sp-project__col-action">{{ bi('操作', 'Actions') }}</th>
             </tr>
           </thead>
@@ -126,7 +126,7 @@
                   data-testid="stock-prep-project-select"
                   @click="emit('select-project', project.projectId)"
                 >
-                  {{ bi('看这个项目同步了什么', 'See what this project synced') }}
+                  {{ bi('查看归档快照', 'View archived snapshots') }}
                 </button>
                 <!-- 刷新 — re-run the same four-step import for a project that is already in.
                      It ARMS the 项目接入 panel above (focus + the one-sentence explanation) rather

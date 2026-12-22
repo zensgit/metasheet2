@@ -51,12 +51,20 @@
  * AI bulk-fill job on the mirror (J). Each has a switch-off control in the same block. Also: a relation lookup of the
  * mirror and a formula over it (T-chain), the owning organization's and another organization's copy of the formula
  * sheet (T-copy), and both sites against the sheets behind malformed registry rows (M).
+ *
+ * AOI-16 (D15). Under enforcement, chart data, the automation test-run sample and field schema edits of an ordinary
+ * sheet whose fields read B's records mirror read the mirror verdict; the YiDa sheet source is pinned. Each
+ * case seeds its own sheet: a link to the mirror row, a lookup, a rollup, a formula over the lookup, a relation lookup, a
+ * formula over that one, with values stored from the mirror. Controls: the owning organization, the sheets behind the
+ * malformed registry rows, and the switch off.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
 import type { Request } from 'express'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createYidaSheetSourceHostDependencies } from '../../src/integration/yida-sheet-source-host'
+import { parseYidaSheetSourceInput, readYidaSheetSourceRows, yidaSheetSourceErrorCode } from '../../src/integration/yida-sheet-source'
 import type { ResolvedRequestAccess } from '../../src/multitable/access'
 import { getAutomationServiceInstance } from '../../src/multitable/automation-service'
 import { resolveReadableSheetIds } from '../../src/multitable/permission-service'
@@ -1954,6 +1962,735 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
         expect({ detail: detail.status, refresh: refresh.status, leaked: leakedIn(JSON.stringify(detail.body) + JSON.stringify(refresh.body)).length })
           .toEqual({ detail: 403, refresh: 403, leaked: 0 })
       }, 60_000)
+    })
+  })
+
+  describe('D15 chart data, the test-run sample, the YiDa sheet source and field edits over a mirror', () => {
+    const namingB = () => ({ 'X-Tenant-Id': memberB.orgId, 'X-Org-Id': memberB.orgId })
+    const REFUSAL = { ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } }
+    let adminBClaimless: Actor
+    let employeeName = ''
+    let nameField = ''
+    let plainField = ''
+    type DerivedSheet = {
+      sheetId: string; rowId: string; marker: string
+      title: string; link: string; link2: string; lookup: string; rollup: string; formula: string; rel: string; chained: string; plain: string
+    }
+    type DerivedName = 'lookup' | 'rollup' | 'formula' | 'rel' | 'chained'
+    const DERIVED: readonly DerivedName[] = ['lookup', 'rollup', 'formula', 'rel', 'chained']
+    const fakeReq = (userId: string, roles: string[], tenant?: string) =>
+      ({ user: { id: userId, roles }, ...(tenant ? { authenticatedTenantId: tenant } : {}), headers: {}, query: {}, body: {}, get: () => undefined }) as unknown as Request
+    /** The values of the sheet's fields that read the foreign sheet, as they appear in a reply. */
+    const valuesIn = (sheet: DerivedSheet, text: string) => (text.includes(sheet.marker) ? [sheet.marker] : [])
+    const storedRow = async (rowId: string) => (await query('SELECT data FROM meta_records WHERE id = $1', [rowId])).rows[0]?.data as Record<string, unknown> | undefined
+    const fieldRows = async (sheetId: string) =>
+      (await query('SELECT id, type, property FROM meta_fields WHERE sheet_id = $1 ORDER BY id', [sheetId])).rows as Array<{ id: string; type: string; property: unknown }>
+
+    /**
+     * An ordinary sheet in the mirrors' base: a title, a link to `targetRow` of `target`, a second link to an ordinary
+     * sheet, a lookup and a rollup of `targetField`, a formula over the lookup, a relation lookup of `targetField`, a
+     * formula over that one and a formula over the title alone. The row holds a value for each field that reads
+     * the target, each one naming `marker`.
+     */
+    async function seedDerived(target: string, targetField: string, targetRow: string, marker: string): Promise<DerivedSheet> {
+      const suffix = randomBytes(6).toString('hex')
+      const s: DerivedSheet = {
+        sheetId: 'sht_aoi16_derived_' + suffix, rowId: 'rec_d15_' + suffix, marker,
+        title: 'fld_d15t_' + suffix, link: 'fld_d15l_' + suffix, link2: 'fld_d15m_' + suffix, lookup: 'fld_d15k_' + suffix,
+        rollup: 'fld_d15u_' + suffix, formula: 'fld_d15f_' + suffix, rel: 'fld_d15r_' + suffix, chained: 'fld_d15c_' + suffix,
+        plain: 'fld_d15p_' + suffix,
+      }
+      await query('INSERT INTO meta_sheets (id, base_id, name, description) VALUES ($1, $2, $3, NULL)', [s.sheetId, baseId, 'd15 derived sheet'])
+      const defs: Array<[string, string, string, unknown]> = [
+        [s.title, 'Title', 'string', {}],
+        [s.link, 'Link', 'link', { foreignSheetId: target }],
+        [s.link2, 'Other link', 'link', { foreignSheetId: PLAIN }],
+        [s.lookup, 'Lookup', 'lookup', { linkFieldId: s.link, targetFieldId: targetField, foreignSheetId: target }],
+        [s.rollup, 'Rollup', 'rollup', { linkFieldId: s.link, targetFieldId: targetField, aggregation: 'concatenate' }],
+        [s.formula, 'Formula', 'formula', { expression: `=CONCATENATE({${s.title}}, {${s.lookup}})` }],
+        [s.rel, 'Relation lookup', 'formula', { expression: `=RELLOOKUP("${s.link}", "${targetField}", "${targetField}", "isNotEmpty", "x")` }],
+        [s.chained, 'Chained', 'formula', { expression: `=CONCATENATE({${s.title}}, {${s.rel}})` }],
+        [s.plain, 'Plain', 'formula', { expression: `={${s.title}}` }],
+      ]
+      for (const [order, [id, name, type, property]] of defs.entries()) {
+        await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)',
+          [id, s.sheetId, name, type, JSON.stringify(property), order])
+      }
+      for (const [fieldId, dependsOn] of [[s.formula, s.title], [s.formula, s.lookup], [s.rel, s.link], [s.chained, s.title], [s.chained, s.rel], [s.plain, s.title]]) {
+        await query('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id) VALUES ($1, $2, $3, NULL)',
+          [s.sheetId, fieldId, dependsOn])
+      }
+      await query("INSERT INTO meta_views (id, sheet_id, name, type) VALUES ($1, $2, 'Grid', 'grid')", ['view_d15_' + suffix, s.sheetId])
+      const data: Record<string, unknown> = { [s.title]: 'd15 row', [s.link]: [targetRow], [s.link2]: [], [s.plain]: 'd15 row' }
+      for (const name of DERIVED) data[s[name]] = `stored ${name} ${marker}`
+      await query('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3::jsonb, 1)', [s.rowId, s.sheetId, JSON.stringify(data)])
+      await query('INSERT INTO meta_links (id, field_id, record_id, foreign_record_id) VALUES ($1, $2, $3, $4)', ['lnk_d15_' + suffix, s.link, s.rowId, targetRow])
+      return s
+    }
+    const overMirrorB = () => seedDerived(mirrorB.records, nameField, mirrorB.rowId, employeeName)
+    async function overMalformed(target: string): Promise<DerivedSheet> {
+      const targetField = String((await query('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" LIMIT 1', [target])).rows[0].id)
+      const targetRow = String((await query('SELECT id FROM meta_records WHERE sheet_id = $1 LIMIT 1', [target])).rows[0].id)
+      return seedDerived(target, targetField, targetRow, 'd15 malformed marker ' + randomBytes(4).toString('hex'))
+    }
+
+    const chartPreview = (sheet: DerivedSheet, actor: Actor, fieldId: string) =>
+      http(`/api/multitable/sheets/${sheet.sheetId}/charts/preview-data`, actor.token, {
+        method: 'POST', body: { type: 'bar', dataSource: { groupByFieldId: fieldId, aggregation: { function: 'count' } } }, headers: namingB(),
+      })
+    const chartOutcome = (sheet: DerivedSheet, reply: Reply) => ({
+      status: reply.status, restricted: reply.body?.metadata?.restricted === true, values: valuesIn(sheet, JSON.stringify(reply.body)),
+    })
+    const gridValues = async (sheet: DerivedSheet, actor: Actor) => {
+      const grid = await http(`/api/multitable/view?sheetId=${sheet.sheetId}`, actor.token, { headers: namingB() })
+      expect(grid.status, JSON.stringify(grid.body?.error)).toBe(200)
+      return valuesIn(sheet, JSON.stringify(grid.body))
+    }
+    const patchField = (actor: Actor, fieldId: string, body: unknown) =>
+      http(`/api/multitable/fields/${fieldId}`, actor.token, { method: 'PATCH', body, headers: namingB() })
+    const deleteField = (actor: Actor, fieldId: string) =>
+      http(`/api/multitable/fields/${fieldId}`, actor.token, { method: 'DELETE', headers: namingB() })
+    async function configRestore(actor: Actor, sheetId: string, revisionId: string, confirm: 'uncreate' | 'undelete') {
+      const preview = await http(`/api/multitable/sheets/${sheetId}/config-restore-preview`, actor.token, { method: 'POST', body: { revisionId }, headers: namingB() })
+      expect(preview.status, JSON.stringify(preview.body?.error)).toBe(200)
+      return http(`/api/multitable/sheets/${sheetId}/config-restore-execute`, actor.token, {
+        method: 'POST', body: { revisionId, previewToken: preview.body.data.previewToken, confirm }, headers: namingB(),
+      })
+    }
+    const revisionOf = async (sheetId: string, entityId: string, action: 'create' | 'delete') => String((await query(
+      'SELECT id FROM meta_config_revisions WHERE sheet_id = $1 AND entity_id = $2 AND action = $3 ORDER BY created_at DESC, id DESC LIMIT 1',
+      [sheetId, entityId, action])).rows[0]?.id ?? '')
+
+    /** The edit forms: each takes a fresh sheet and makes one edit as `actor`. */
+    const EDITS: Record<string, (s: DerivedSheet, actor: Actor) => Promise<Reply>> = {
+      'formula to text': (s, a) => patchField(a, s.formula, { type: 'string' }),
+      'lookup to text': (s, a) => patchField(a, s.lookup, { type: 'string' }),
+      'rollup to text': (s, a) => patchField(a, s.rollup, { type: 'string' }),
+      'relation lookup to text': (s, a) => patchField(a, s.rel, { type: 'string' }),
+      'relation lookup expression replaced': (s, a) => patchField(a, s.rel, { property: { expression: `={${s.title}}` } }),
+      'formula expression replaced (its stored dependency on the lookup)': (s, a) => patchField(a, s.formula, { property: { expression: `={${s.title}}` } }),
+      'link to text': (s, a) => patchField(a, s.link, { type: 'string' }),
+      'link re-pointed to an ordinary sheet': (s, a) => patchField(a, s.link, { property: { foreignSheetId: PLAIN } }),
+      'lookup re-pointed to the other link': (s, a) => patchField(a, s.lookup, { property: { linkFieldId: s.link2, targetFieldId: plainField, foreignSheetId: PLAIN } }),
+      'delete the lookup (the formula\'s input)': (s, a) => deleteField(a, s.lookup),
+      'delete the link': (s, a) => deleteField(a, s.link),
+      'delete the relation lookup (the chained formula\'s input)': (s, a) => deleteField(a, s.rel),
+    }
+    /** One edit on a fresh sheet: the reply, whether the fields and the row are as they were, and what two foreign
+     *  readers and the editor read in the grid afterwards. */
+    async function edited(make: () => Promise<DerivedSheet>, edit: (s: DerivedSheet, actor: Actor) => Promise<Reply>, actor: Actor) {
+      const s = await make()
+      const fieldsBefore = await fieldRows(s.sheetId)
+      const rowBefore = await storedRow(s.rowId)
+      const reply = await edit(s, actor)
+      return {
+        status: reply.status, body: reply.status === 403 ? reply.body : 'not refused',
+        unchanged: { fields: isDeepStrictEqual(await fieldRows(s.sheetId), fieldsBefore), row: isDeepStrictEqual(await storedRow(s.rowId), rowBefore) },
+        values: { adminA: await gridValues(s, adminA), memberA: await gridValues(s, memberA) },
+      }
+    }
+    const REFUSED_EDIT = { status: 403, body: REFUSAL, unchanged: { fields: true, row: true }, values: { adminA: [], memberA: [] } }
+    const ownerValues = async (s: DerivedSheet) => gridValues(s, memberB)
+    const postField = (actor: Actor, body: Record<string, unknown>) =>
+      http('/api/multitable/fields', actor.token, { method: 'POST', body, headers: namingB() })
+    /** A test-run of a rule (made by B's administrator) on the sheet's row, as `actor`. */
+    async function testRunOf(s: DerivedSheet, actor: Actor) {
+      const rule = await http(`/api/multitable/sheets/${s.sheetId}/automations`, adminB.token, {
+        method: 'POST', body: { name: 'd15 test run', triggerType: 'record.updated', triggerConfig: {}, actionType: 'lock_record', actionConfig: { locked: false } },
+      })
+      expect(rule.status, JSON.stringify(rule.body?.error)).toBe(200)
+      return http(`/api/multitable/sheets/${s.sheetId}/automations/${String(rule.body.data.rule.id)}/test`, actor.token, {
+        method: 'POST', body: { recordId: s.rowId }, headers: namingB(),
+      })
+    }
+    /** Every value under `key`, anywhere in `node`. */
+    const valuesUnderKey = (node: unknown, key: string, found: unknown[] = []): unknown[] => {
+      if (Array.isArray(node)) {
+        for (const item of node) valuesUnderKey(item, key, found)
+      } else if (node && typeof node === 'object') {
+        for (const [k, value] of Object.entries(node as Record<string, unknown>)) {
+          if (k === key) found.push(value)
+          valuesUnderKey(value, key, found)
+        }
+      }
+      return found
+    }
+    /** How many values under the formula's key, in a reply, name the marker. */
+    const formulaKeyValues = (s: DerivedSheet, body: unknown) =>
+      valuesUnderKey(body, s.formula).filter((value) => JSON.stringify(value ?? null).includes(s.marker)).length
+    /** The formula reads the lookup and the rollup (its expression and its dependency rows). */
+    async function withFormulaOverLookupAndRollup(s: DerivedSheet): Promise<DerivedSheet> {
+      await query('UPDATE meta_fields SET property = $2::jsonb WHERE id = $1',
+        [s.formula, JSON.stringify({ expression: `=CONCATENATE({${s.title}}, {${s.lookup}}, {${s.rollup}})` })])
+      await query('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id) VALUES ($1, $2, $3, NULL)',
+        [s.sheetId, s.formula, s.rollup])
+      return s
+    }
+    /** A second lookup, of A's own records mirror through a second link, and the formula over it and B's lookup (A's first). */
+    async function withLookupOfMirrorA(s: DerivedSheet): Promise<DerivedSheet> {
+      const suffix = randomBytes(4).toString('hex')
+      const linkA = 'fld_d15la_' + suffix
+      const lookupA = 'fld_d15ka_' + suffix
+      const nameA = recordField(memberA.orgId, 'employee_name')
+      await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)',
+        [linkA, s.sheetId, 'Link A', 'link', JSON.stringify({ foreignSheetId: mirrorA.records }), 20])
+      await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)',
+        [lookupA, s.sheetId, 'Lookup A', 'lookup', JSON.stringify({ linkFieldId: linkA, targetFieldId: nameA, foreignSheetId: mirrorA.records }), 21])
+      await query('UPDATE meta_fields SET property = $2::jsonb WHERE id = $1',
+        [s.formula, JSON.stringify({ expression: `=CONCATENATE({${lookupA}}, {${s.lookup}})` })])
+      await query('DELETE FROM formula_dependencies WHERE sheet_id = $1 AND field_id = $2', [s.sheetId, s.formula])
+      for (const dependsOn of [lookupA, s.lookup]) {
+        await query('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id) VALUES ($1, $2, $3, NULL)',
+          [s.sheetId, s.formula, dependsOn])
+      }
+      await query('UPDATE meta_records SET data = data || $2::jsonb WHERE id = $1', [s.rowId, JSON.stringify({ [linkA]: [mirrorA.rowId] })])
+      await query('INSERT INTO meta_links (id, field_id, record_id, foreign_record_id) VALUES ($1, $2, $3, $4)', ['lnk_d15a_' + suffix, linkA, s.rowId, mirrorA.rowId])
+      return s
+    }
+
+    beforeAll(async () => {
+      await activate(true)
+      vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNCREATE', 'true')
+      vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
+      vi.stubEnv('MULTITABLE_TOMBSTONE_CAPTURE_ENABLED', 'true')
+      adminBClaimless = { ...adminB, token: await mint(adminB.userId, null, 'admin') }
+      nameField = recordField(memberB.orgId, 'employee_name')
+      employeeName = String((await storedRow(mirrorB.rowId))?.[nameField] ?? '')
+      expect(employeeName.length, 'the mirror row names its employee').toBeGreaterThan(2)
+      plainField = String((await query('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" LIMIT 1', [PLAIN])).rows[0].id)
+    }, 120_000)
+
+    afterAll(() => {
+      vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNCREATE', 'false')
+      vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'false')
+      vi.stubEnv('MULTITABLE_TOMBSTONE_CAPTURE_ENABLED', 'false')
+    })
+
+    describe('enforcement on', () => {
+      beforeAll(async () => {
+        await activate(true)
+      }, 60_000)
+
+      it('chart data: chart preview over a field that reads the mirror answers restricted for a foreign admin, a foreign member, the claimless owner and the claimless owning admin; the title still charts', async () => {
+        const s = await overMirrorB()
+        const seen: Record<string, unknown> = {}
+        const expected: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminA', adminA], ['memberA', memberA], ['claimless', claimless], ['adminB-claimless', adminBClaimless]] as const) {
+          for (const name of DERIVED) {
+            seen[`${label} ${name}`] = chartOutcome(s, await chartPreview(s, actor, s[name]))
+            expected[`${label} ${name}`] = { status: 200, restricted: true, values: [] }
+          }
+          const title = await chartPreview(s, actor, s.title)
+          seen[`${label} title`] = { status: title.status, restricted: title.body?.metadata?.restricted === true, labels: title.body?.dataPoints?.map((p: { label: string }) => p.label) }
+          expected[`${label} title`] = { status: 200, restricted: false, labels: ['d15 row'] }
+        }
+        expect(seen).toEqual(expected)
+        // Control: the owning member reads the stored formula value as a group label.
+        expect(chartOutcome(s, await chartPreview(s, memberB, s.formula))).toEqual({ status: 200, restricted: false, values: [employeeName] })
+      }, 120_000)
+
+      it('chart data: a saved chart over the formula answers restricted for the foreign callers; the owning member reads it', async () => {
+        const s = await overMirrorB()
+        const created = await http(`/api/multitable/sheets/${s.sheetId}/charts`, adminB.token, {
+          method: 'POST', body: { name: 'd15 chart', type: 'bar', dataSource: { groupByFieldId: s.formula, aggregation: { function: 'count' } } },
+        })
+        expect(created.status, JSON.stringify(created.body)).toBe(201)
+        const data = (actor: Actor) => http(`/api/multitable/sheets/${s.sheetId}/charts/${created.body.id}/data`, actor.token, { headers: namingB() })
+        const seen: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminA', adminA], ['memberA', memberA], ['claimless', claimless], ['adminB-claimless', adminBClaimless]] as const) {
+          seen[label] = chartOutcome(s, await data(actor))
+        }
+        expect(seen).toEqual(Object.fromEntries(Object.keys(seen).map((label) => [label, { status: 200, restricted: true, values: [] }])))
+        expect(chartOutcome(s, await data(memberB))).toEqual({ status: 200, restricted: false, values: [employeeName] })
+      }, 120_000)
+
+      it('chart data: malformed registry rows: a chart over the formula is restricted for everyone', async () => {
+        const seen: Record<string, unknown> = {}
+        for (const target of MALFORMED) {
+          const s = await overMalformed(target)
+          for (const [label, actor] of [['adminA', adminA], ['memberA', memberA], ['memberB', memberB], ['memberC', memberC]] as const) {
+            seen[`${target} ${label}`] = chartOutcome(s, await chartPreview(s, actor, s.formula))
+          }
+        }
+        expect(seen).toEqual(Object.fromEntries(Object.keys(seen).map((key) => [key, { status: 200, restricted: true, values: [] }])))
+      }, 120_000)
+
+      it('test-run sample: the automation test-run leaves the fields that read the mirror out of its sample for the foreign callers; the owning admin sees them', async () => {
+        const s = await overMirrorB()
+        const rule = await http(`/api/multitable/sheets/${s.sheetId}/automations`, adminB.token, {
+          method: 'POST', body: { name: 'd15 test run', triggerType: 'record.updated', triggerConfig: {}, actionType: 'lock_record', actionConfig: { locked: false } },
+        })
+        expect(rule.status, JSON.stringify(rule.body?.error)).toBe(200)
+        const ruleId = String(rule.body.data.rule.id)
+        const testRun = (actor: Actor) => http(`/api/multitable/sheets/${s.sheetId}/automations/${ruleId}/test`, actor.token, {
+          method: 'POST', body: { recordId: s.rowId }, headers: namingB(),
+        })
+        const seen: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminA', adminA], ['adminB-claimless', adminBClaimless]] as const) {
+          const reply = await testRun(actor)
+          seen[label] = { status: reply.status, title: JSON.stringify(reply.body).includes('d15 row'), values: valuesIn(s, JSON.stringify(reply.body)) }
+        }
+        expect(seen).toEqual({ adminA: { status: 200, title: true, values: [] }, 'adminB-claimless': { status: 200, title: true, values: [] } })
+        const own = await testRun(adminB)
+        expect({ status: own.status, values: valuesIn(s, JSON.stringify(own.body)) }).toEqual({ status: 200, values: [employeeName] })
+        // Malformed registry rows: left out for everyone.
+        for (const target of MALFORMED) {
+          const m = await overMalformed(target)
+          const mRule = await http(`/api/multitable/sheets/${m.sheetId}/automations`, adminB.token, {
+            method: 'POST', body: { name: 'd15 test run malformed', triggerType: 'record.updated', triggerConfig: {}, actionType: 'lock_record', actionConfig: { locked: false } },
+          })
+          expect(mRule.status).toBe(200)
+          for (const actor of [adminA, adminB]) {
+            const reply = await http(`/api/multitable/sheets/${m.sheetId}/automations/${mRule.body.data.rule.id}/test`, actor.token, { method: 'POST', body: { recordId: m.rowId } })
+            expect({ status: reply.status, values: valuesIn(m, JSON.stringify(reply.body)) }, target).toEqual({ status: 200, values: [] })
+          }
+        }
+      }, 120_000)
+
+      it('test-run sample, pin: the YiDa sheet source refuses every field that reads the mirror as a column or a view filter, for every caller, the owner included; a title column reads', async () => {
+        const s = await overMirrorB()
+        const filterView = 'view_d15_filter_' + randomBytes(4).toString('hex')
+        await query("INSERT INTO meta_views (id, sheet_id, name, type, filter_info) VALUES ($1, $2, 'Filtered', 'grid', $3::jsonb)",
+          [filterView, s.sheetId, JSON.stringify({ conjunction: 'and', conditions: [{ fieldId: s.formula, operator: 'contains', value: 'stored' }] })])
+        const yida = createYidaSheetSourceHostDependencies()
+        const read = (req: Request, columns: Array<{ fieldId: string; source: string }>, viewId?: string) =>
+          readYidaSheetSourceRows(req, parseYidaSheetSourceInput({ kind: 'sheet', sheetId: s.sheetId, ...(viewId ? { viewId } : {}), columns }), yida)
+            .then((result) => ({ rows: result.rowCount, values: valuesIn(s, result.rowsText), title: result.rowsText.includes('d15 row') }), (error) => yidaSheetSourceErrorCode(error))
+        const seen: Record<string, unknown> = {}
+        const expected: Record<string, unknown> = {}
+        for (const [label, req] of [
+          ['adminA', fakeReq(adminA.userId, ['admin'], adminA.orgId)],
+          ['memberA', fakeReq(memberA.userId, [], memberA.orgId)],
+          ['claimless', fakeReq(memberB.userId, [])],
+          ['memberB-owner', fakeReq(memberB.userId, [], memberB.orgId)],
+        ] as const) {
+          for (const name of DERIVED) {
+            seen[`${label} ${name}`] = await read(req, [{ fieldId: s[name], source: 'v' }])
+            expected[`${label} ${name}`] = 'YIDA_SHEET_SOURCE_UNSUPPORTED'
+          }
+          seen[`${label} title`] = await read(req, [{ fieldId: s.title, source: 't' }])
+          expected[`${label} title`] = { rows: 1, values: [], title: true }
+          seen[`${label} filter`] = await read(req, [{ fieldId: s.title, source: 't' }], filterView)
+          expected[`${label} filter`] = 'YIDA_SHEET_SOURCE_UNSUPPORTED'
+        }
+        expect(seen).toEqual(expected)
+      }, 120_000)
+
+      it('field edits: every edit form after which a field no longer reads the mirror is refused 403 FORBIDDEN for A\'s administrator; fields and row are unchanged', async () => {
+        const seen: Record<string, unknown> = {}
+        for (const [form, edit] of Object.entries(EDITS)) seen[form] = await edited(() => overMirrorB(), edit, adminA)
+        expect(seen).toEqual(Object.fromEntries(Object.keys(EDITS).map((form) => [form, REFUSED_EDIT])))
+      }, 300_000)
+
+      it('field edits: the claimless owning admin and the owning admin with the claim are refused too; the owning member\'s grid answers as before', async () => {
+        const seen: Record<string, unknown> = {}
+        const expected: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminB-claimless', adminBClaimless], ['adminB', adminB]] as const) {
+          for (const form of ['formula to text', 'delete the lookup (the formula\'s input)', 'link re-pointed to an ordinary sheet'] as const) {
+            let sheet: DerivedSheet | undefined
+            const outcome = await edited(async () => (sheet = await overMirrorB()), EDITS[form], actor)
+            seen[`${label} ${form}`] = { ...outcome, owner: await ownerValues(sheet as DerivedSheet) }
+            expected[`${label} ${form}`] = { ...REFUSED_EDIT, owner: [employeeName] }
+          }
+        }
+        expect(seen).toEqual(expected)
+      }, 300_000)
+
+      it('field edits: controls: a rename, and the drop of a field nothing else reads through, go through for A\'s administrator', async () => {
+        const rename = await edited(() => overMirrorB(), (s, a) => patchField(a, s.formula, { name: 'd15 renamed formula' }), adminA)
+        const dropLeaf = await edited(() => overMirrorB(), (s, a) => deleteField(a, s.chained), adminA)
+        expect({ rename: { status: rename.status, values: rename.values }, dropLeaf: { status: dropLeaf.status, values: dropLeaf.values } })
+          .toEqual({ rename: { status: 200, values: { adminA: [], memberA: [] } }, dropLeaf: { status: 200, values: { adminA: [], memberA: [] } } })
+      }, 120_000)
+
+      it('field edits: malformed registry rows: the same edits are refused for everyone', async () => {
+        const seen: Record<string, unknown> = {}
+        for (const target of MALFORMED) {
+          for (const form of ['formula to text', 'delete the lookup (the formula\'s input)'] as const) {
+            seen[`${target} ${form}`] = await edited(() => overMalformed(target), EDITS[form], adminA)
+          }
+        }
+        expect(seen).toEqual(Object.fromEntries(Object.keys(seen).map((key) => [key, REFUSED_EDIT])))
+      }, 300_000)
+
+      let refusedUndelete: { sheet: DerivedSheet; revisionId: string } | undefined
+      it('field edits: config restore: un-creating the lookup and undeleting the formula without its lookup are refused 403 FORBIDDEN; an undelete with the lookup live goes through', async () => {
+        // Un-create: B's administrator made the lookup through the field route, so it has a create revision.
+        const created = await overMirrorB()
+        await query('DELETE FROM meta_fields WHERE id = $1', [created.lookup])
+        const post = await http(`/api/multitable/fields`, adminB.token, {
+          method: 'POST', body: { sheetId: created.sheetId, id: created.lookup, name: 'Lookup', type: 'lookup', property: { linkFieldId: created.link, targetFieldId: nameField, foreignSheetId: mirrorB.records } },
+        })
+        expect(post.status, JSON.stringify(post.body?.error)).toBeLessThan(300)
+        const createRevision = await revisionOf(created.sheetId, created.lookup, 'create')
+        expect(createRevision).not.toBe('')
+        const uncreate: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminA', adminA], ['adminB', adminB]] as const) {
+          const reply = await configRestore(actor, created.sheetId, createRevision, 'uncreate')
+          uncreate[label] = { status: reply.status, body: reply.body, lookup: (await fieldRows(created.sheetId)).some((f) => f.id === created.lookup) }
+        }
+        expect(uncreate).toEqual({ adminA: { status: 403, body: REFUSAL, lookup: true }, adminB: { status: 403, body: REFUSAL, lookup: true } })
+        expect(await gridValues(created, adminA)).toEqual([])
+
+        // Undelete: B's administrator deleted the formula (its value went to a tombstone), then the lookup.
+        const s = await overMirrorB()
+        expect((await deleteField(adminB, s.formula)).status).toBe(200)
+        expect((await deleteField(adminB, s.lookup)).status).toBe(200)
+        const deleteRevision = await revisionOf(s.sheetId, s.formula, 'delete')
+        const undelete: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminA', adminA], ['adminB', adminB]] as const) {
+          const reply = await configRestore(actor, s.sheetId, deleteRevision, 'undelete')
+          undelete[label] = { status: reply.status, body: reply.body, formula: (await fieldRows(s.sheetId)).some((f) => f.id === s.formula), stored: s.formula in ((await storedRow(s.rowId)) ?? {}) }
+        }
+        expect(undelete).toEqual({
+          adminA: { status: 403, body: REFUSAL, formula: false, stored: false },
+          adminB: { status: 403, body: REFUSAL, formula: false, stored: false },
+        })
+        refusedUndelete = { sheet: s, revisionId: deleteRevision }
+
+        // Control: the formula alone deleted; its lookup is live, so the undelete goes through and the value stays withheld.
+        const live = await overMirrorB()
+        expect((await deleteField(adminB, live.formula)).status).toBe(200)
+        const back = await configRestore(adminA, live.sheetId, await revisionOf(live.sheetId, live.formula, 'delete'), 'undelete')
+        expect({ status: back.status, stored: live.formula in ((await storedRow(live.rowId)) ?? {}), values: await gridValues(live, adminA) })
+          .toEqual({ status: 200, stored: true, values: [] })
+      }, 300_000)
+
+      it('field edits: a field create under an id the sheet\'s config history names is refused 403 FORBIDDEN for every administrator, the owning ones included; a new id and a generated id go through', async () => {
+        const seen: Record<string, unknown> = {}
+        const expected: Record<string, unknown> = {}
+        const refused = { status: 403, body: REFUSAL, created: false }
+        const s = await overMirrorB()
+        expect((await deleteField(adminA, s.formula)).status).toBe(200)
+        for (const [label, actor] of [['adminA', adminA], ['adminB', adminB], ['adminB-claimless', adminBClaimless]] as const) {
+          const reply = await postField(actor, { sheetId: s.sheetId, id: s.formula, name: 'Formula again', type: 'string' })
+          seen[label] = { status: reply.status, body: reply.body, created: (await fieldRows(s.sheetId)).some((f) => f.id === s.formula) }
+          expected[label] = refused
+        }
+        seen.newId = (await postField(adminA, { sheetId: s.sheetId, id: 'fld_d15n_' + randomBytes(4).toString('hex'), name: 'New', type: 'string' })).status
+        seen.generated = (await postField(adminA, { sheetId: s.sheetId, name: 'Generated', type: 'string' })).status
+        Object.assign(expected, { newId: 201, generated: 201 })
+        // Malformed registry rows: the same.
+        for (const target of MALFORMED) {
+          const m = await overMalformed(target)
+          expect((await deleteField(adminA, m.formula)).status).toBe(200)
+          const reply = await postField(adminA, { sheetId: m.sheetId, id: m.formula, name: 'Formula again', type: 'string' })
+          seen[target] = { status: reply.status, body: reply.body, created: (await fieldRows(m.sheetId)).some((f) => f.id === m.formula) }
+          expected[target] = refused
+        }
+        expect(seen).toEqual(expected)
+      }, 300_000)
+
+      it('field edits: after the formula is dropped, A reads none of its values in the row\'s history, its version restore or its trash restore', async () => {
+        // The version restore and the record history: the owner writes the row first (a revision of the whole row).
+        const s = await overMirrorB()
+        expect((await http(`/api/multitable/records/${s.rowId}`, memberB.token, { method: 'PATCH', body: { sheetId: s.sheetId, data: { [s.title]: 'd15 owner edit' } } })).status).toBe(200)
+        expect((await deleteField(adminA, s.formula)).status).toBe(200)
+        expect((await postField(adminA, { sheetId: s.sheetId, id: s.formula, name: 'Formula again', type: 'string' })).status).toBe(403)
+        const history = await http(`/api/multitable/sheets/${s.sheetId}/records/${s.rowId}/history`, adminA.token, { headers: namingB() })
+        const revision = (await query('SELECT version FROM meta_record_revisions WHERE record_id = $1 ORDER BY created_at DESC LIMIT 1', [s.rowId])).rows[0] as { version: unknown }
+        const current = (await query('SELECT version FROM meta_records WHERE id = $1', [s.rowId])).rows[0] as { version: unknown }
+        const restore = await http(`/api/multitable/sheets/${s.sheetId}/records/${s.rowId}/restore`, adminA.token, {
+          method: 'POST', body: { targetVersion: Number(revision.version), expectedVersion: Number(current.version), fieldIds: [s.formula] }, headers: namingB(),
+        })
+        // The trash restore of the row.
+        const t = await overMirrorB()
+        const trashed = await http(`/api/multitable/records/${t.rowId}`, adminA.token, { method: 'DELETE', headers: namingB() })
+        expect((await deleteField(adminA, t.formula)).status).toBe(200)
+        const tPost = await postField(adminA, { sheetId: t.sheetId, id: t.formula, name: 'Formula again', type: 'string' })
+        const back = await http(`/api/multitable/records/${t.rowId}/restore`, adminA.token, { method: 'POST', body: {}, headers: namingB() })
+        const grid = async (sheet: DerivedSheet, actor: Actor) =>
+          formulaKeyValues(sheet, (await http(`/api/multitable/view?sheetId=${sheet.sheetId}`, actor.token, { headers: namingB() })).body)
+        expect({
+          history: { status: history.status, formula: formulaKeyValues(s, history.body?.data?.items) },
+          restore: { status: restore.status, stored: s.formula in ((await storedRow(s.rowId)) ?? {}) },
+          afterRestore: { adminA: await grid(s, adminA), memberA: await grid(s, memberA), sample: formulaKeyValues(s, (await testRunOf(s, adminA)).body) },
+          trash: { trashed: trashed.status, post: tPost.status, back: back.status },
+          afterTrash: { adminA: await grid(t, adminA), memberA: await grid(t, memberA), sample: formulaKeyValues(t, (await testRunOf(t, adminA)).body) },
+        }).toEqual({
+          history: { status: 200, formula: 0 },
+          restore: { status: 200, stored: false },
+          afterRestore: { adminA: 0, memberA: 0, sample: 0 },
+          trash: { trashed: 200, post: 403, back: 200 },
+          afterTrash: { adminA: 0, memberA: 0, sample: 0 },
+        })
+      }, 300_000)
+
+      it('test-run sample: the sample holds only fields of the sheet, for A\'s administrator, for the owning administrator and over malformed registry rows', async () => {
+        const putBack = async (s: DerivedSheet) => {
+          expect((await http(`/api/multitable/records/${s.rowId}`, adminA.token, { method: 'DELETE', headers: namingB() })).status).toBe(200)
+          expect((await deleteField(adminA, s.formula)).status).toBe(200)
+          expect((await http(`/api/multitable/records/${s.rowId}/restore`, adminA.token, { method: 'POST', body: {}, headers: namingB() })).status).toBe(200)
+          expect(s.formula in ((await storedRow(s.rowId)) ?? {}), 'the row holds the formula\'s key').toBe(true)
+          return s
+        }
+        const s = await putBack(await overMirrorB())
+        const sampleOf = async (sheet: DerivedSheet, actor: Actor) => {
+          const reply = await testRunOf(sheet, actor)
+          return {
+            status: reply.status, formula: formulaKeyValues(sheet, reply.body),
+            others: [sheet.lookup, sheet.rollup, sheet.rel, sheet.chained].filter((id) => valuesUnderKey(reply.body, id).some((v) => JSON.stringify(v ?? null).includes(sheet.marker))).length,
+          }
+        }
+        const seen: Record<string, unknown> = { adminA: await sampleOf(s, adminA), adminB: await sampleOf(s, adminB) }
+        const expected: Record<string, unknown> = { adminA: { status: 200, formula: 0, others: 0 }, adminB: { status: 200, formula: 0, others: 4 } }
+        for (const target of MALFORMED) {
+          const m = await putBack(await overMalformed(target))
+          seen[target] = await sampleOf(m, adminB)
+          expected[target] = { status: 200, formula: 0, others: 0 }
+        }
+        expect(seen).toEqual(expected)
+      }, 300_000)
+
+      it('field edits: undeleting a field whose inputs were replaced after its delete is refused 403 FORBIDDEN for A\'s administrator and the owning administrator; a lookup undeleted with its link live, or naming its sheet itself, goes through', async () => {
+        type World = { s: DerivedSheet; revisionId: string; field: string }
+        // The edits before the undelete are made with the switch off, which is how such a sheet comes to be.
+        await activate(false)
+        const worlds: Record<string, World> = {}
+        // The formula is dropped, then its lookup; then a text field is created as shown.
+        const a1 = await overMirrorB()
+        expect((await deleteField(adminB, a1.formula)).status).toBe(200)
+        expect((await deleteField(adminB, a1.lookup)).status).toBe(200)
+        expect((await postField(adminB, { sheetId: a1.sheetId, id: a1.lookup, name: 'Text', type: 'string' })).status).toBe(201)
+        worlds['lookup replaced'] = { s: a1, revisionId: await revisionOf(a1.sheetId, a1.formula, 'delete'), field: a1.formula }
+        // As above, then the text field is dropped again before the undelete.
+        const a2 = await overMirrorB()
+        expect((await deleteField(adminB, a2.formula)).status).toBe(200)
+        expect((await deleteField(adminB, a2.lookup)).status).toBe(200)
+        expect((await postField(adminB, { sheetId: a2.sheetId, id: a2.lookup, name: 'Text', type: 'string' })).status).toBe(201)
+        expect((await deleteField(adminB, a2.lookup)).status).toBe(200)
+        worlds['lookup replaced, then dropped'] = { s: a2, revisionId: await revisionOf(a2.sheetId, a2.formula, 'delete'), field: a2.formula }
+        // The chained formula is dropped, then the relation lookup; then a text field is created as shown.
+        const a3 = await overMirrorB()
+        expect((await deleteField(adminB, a3.chained)).status).toBe(200)
+        expect((await deleteField(adminB, a3.rel)).status).toBe(200)
+        expect((await postField(adminB, { sheetId: a3.sheetId, id: a3.rel, name: 'Text', type: 'string' })).status).toBe(201)
+        worlds['relation lookup replaced'] = { s: a3, revisionId: await revisionOf(a3.sheetId, a3.chained, 'delete'), field: a3.chained }
+        // A lookup that names its sheet through its link only is dropped (the formula first), then the link (the fields
+        // over it first).
+        const l1 = await overMirrorB()
+        await query("UPDATE meta_fields SET property = property - 'foreignSheetId' WHERE id = $1", [l1.lookup])
+        for (const id of [l1.formula, l1.lookup, l1.rollup, l1.chained, l1.rel, l1.link]) expect((await deleteField(adminB, id)).status).toBe(200)
+        worlds['lookup, its link dropped after it'] = { s: l1, revisionId: await revisionOf(l1.sheetId, l1.lookup, 'delete'), field: l1.lookup }
+        // Control: the same with a lookup that names its sheet itself.
+        const c3 = await overMirrorB()
+        for (const id of [c3.formula, c3.lookup, c3.rollup, c3.chained, c3.rel, c3.link]) expect((await deleteField(adminB, id)).status).toBe(200)
+        // The rollup is dropped, then the link.
+        const l2 = await overMirrorB()
+        for (const id of [l2.rollup, l2.formula, l2.lookup, l2.chained, l2.rel, l2.link]) expect((await deleteField(adminB, id)).status).toBe(200)
+        worlds['rollup, its link dropped after it'] = { s: l2, revisionId: await revisionOf(l2.sheetId, l2.rollup, 'delete'), field: l2.rollup }
+        // Control: the formula and its lookup dropped, nothing re-created; then the lookup alone, its link live.
+        const c1 = await overMirrorB()
+        expect((await deleteField(adminB, c1.formula)).status).toBe(200)
+        expect((await deleteField(adminB, c1.lookup)).status).toBe(200)
+        const c2 = await overMirrorB()
+        expect((await deleteField(adminB, c2.formula)).status).toBe(200)
+        expect((await deleteField(adminB, c2.lookup)).status).toBe(200)
+        await activate(true)
+        const seen: Record<string, unknown> = {}
+        const expected: Record<string, unknown> = {}
+        for (const [name, world] of Object.entries(worlds)) {
+          for (const [label, actor] of [['adminA', adminA], ['adminB', adminB]] as const) {
+            const reply = await configRestore(actor, world.s.sheetId, world.revisionId, 'undelete')
+            seen[`${name} ${label}`] = { status: reply.status, body: reply.body, back: (await fieldRows(world.s.sheetId)).some((f) => f.id === world.field) }
+            expected[`${name} ${label}`] = { status: 403, body: REFUSAL, back: false }
+          }
+        }
+        const control1 = await configRestore(adminA, c1.sheetId, await revisionOf(c1.sheetId, c1.formula, 'delete'), 'undelete')
+        const control2 = await configRestore(adminA, c2.sheetId, await revisionOf(c2.sheetId, c2.lookup, 'delete'), 'undelete')
+        const control3 = await configRestore(adminA, c3.sheetId, await revisionOf(c3.sheetId, c3.lookup, 'delete'), 'undelete')
+        seen.controls = {
+          formulaWithoutItsLookup: control1.status, lookupWithItsLinkLive: control2.status,
+          lookupNamingItsSheet: { status: control3.status, chart: chartOutcome(c3, await chartPreview(c3, adminA, c3.lookup)) },
+        }
+        expected.controls = {
+          formulaWithoutItsLookup: 403, lookupWithItsLinkLive: 200,
+          lookupNamingItsSheet: { status: 200, chart: { status: 200, restricted: true, values: [] } },
+        }
+        expect(seen).toEqual(expected)
+      }, 600_000)
+
+      it('field edits: two edits that each leave the formula one input, sent together twelve times over: at most one goes through each time and none answers a server error', async () => {
+        const runs: Array<{ statuses: number[]; inputs: number }> = []
+        for (let i = 0; i < 12; i++) {
+          const s = await withFormulaOverLookupAndRollup(await overMirrorB())
+          // Even runs drop both inputs; odd runs drop the lookup while the formula's expression drops the rollup.
+          const second = i % 2 === 0 ? deleteField(adminA, s.rollup)
+            : patchField(adminA, s.formula, { property: { expression: `=CONCATENATE({${s.title}}, {${s.lookup}})` } })
+          const replies = await Promise.all([deleteField(adminA, s.lookup), second])
+          const fields = await fieldRows(s.sheetId)
+          const formula = fields.find((f) => f.id === s.formula)
+          const reads = [fields.some((f) => f.id === s.lookup), fields.some((f) => f.id === s.rollup) && JSON.stringify(formula?.property ?? null).includes(s.rollup)]
+          runs.push({ statuses: replies.map((r) => r.status), inputs: reads.filter(Boolean).length })
+        }
+        expect({
+          bothThrough: runs.filter((r) => r.statuses.every((status) => status === 200)).length,
+          serverErrors: runs.filter((r) => r.statuses.some((status) => status >= 500)).length,
+          oneThrough: runs.filter((r) => r.statuses.filter((status) => status === 200).length === 1 && r.statuses.includes(403)).length,
+          inputsLeft: runs.filter((r) => r.inputs >= 1).length,
+        }).toEqual({ bothThrough: 0, serverErrors: 0, oneThrough: 12, inputsLeft: 12 })
+      }, 600_000)
+
+      it('chart data: a formula over a lookup of A\'s mirror and a lookup of B\'s is restricted for A\'s callers and for the owning member; the test-run sample leaves it out; dropping either lookup is refused 403 FORBIDDEN', async () => {
+        const s = await withLookupOfMirrorA(await overMirrorB())
+        const lookupA = (await fieldRows(s.sheetId)).find((f) => f.type === 'lookup' && f.id !== s.lookup)?.id as string
+        const seen: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminA', adminA], ['memberA', memberA], ['memberB', memberB]] as const) {
+          seen[`${label} formula`] = chartOutcome(s, await chartPreview(s, actor, s.formula))
+        }
+        seen['adminA lookup of A\'s mirror'] = (await chartPreview(s, adminA, lookupA)).body?.metadata?.restricted === true
+        const sample = await testRunOf(s, adminA)
+        seen.sample = { status: sample.status, formula: valuesUnderKey(sample.body, s.formula).length, values: valuesIn(s, JSON.stringify(sample.body)) }
+        for (const [label, actor] of [['adminA', adminA], ['adminB', adminB]] as const) {
+          for (const [name, id] of [['B lookup', s.lookup], ['A lookup', lookupA]] as const) {
+            const reply = await deleteField(actor, id)
+            seen[`drop ${name} ${label}`] = { status: reply.status, body: reply.body }
+          }
+        }
+        const refused = { status: 403, body: REFUSAL }
+        expect(seen).toEqual({
+          'adminA formula': { status: 200, restricted: true, values: [] },
+          'memberA formula': { status: 200, restricted: true, values: [] },
+          'memberB formula': { status: 200, restricted: true, values: [] },
+          'adminA lookup of A\'s mirror': false,
+          sample: { status: 200, formula: 0, values: [] },
+          'drop B lookup adminA': refused, 'drop A lookup adminA': refused, 'drop B lookup adminB': refused, 'drop A lookup adminB': refused,
+        })
+        // Malformed registry rows behind the second lookup's sheet: restricted for everyone.
+        const m = await withLookupOfMirrorA(await overMalformed(MALFORMED[0]))
+        expect(chartOutcome(m, await chartPreview(m, adminA, m.formula))).toEqual({ status: 200, restricted: true, values: [] })
+      }, 300_000)
+
+      it('chart data: a formula over a lookup no caller sees is restricted for A\'s callers; the owning member charts it', async () => {
+        const s = await overMirrorB()
+        await query('UPDATE meta_fields SET property = property || \'{"hidden": true}\'::jsonb WHERE id = $1', [s.lookup])
+        const seen: Record<string, unknown> = {}
+        for (const [label, actor] of [['adminA', adminA], ['memberA', memberA], ['memberB', memberB]] as const) seen[label] = chartOutcome(s, await chartPreview(s, actor, s.formula))
+        const m = await overMalformed(MALFORMED[0])
+        await query('UPDATE meta_fields SET property = property || \'{"hidden": true}\'::jsonb WHERE id = $1', [m.lookup])
+        seen.malformed = chartOutcome(m, await chartPreview(m, memberB, m.formula))
+        expect(seen).toEqual({
+          adminA: { status: 200, restricted: true, values: [] },
+          memberA: { status: 200, restricted: true, values: [] },
+          memberB: { status: 200, restricted: false, values: [employeeName] },
+          malformed: { status: 200, restricted: true, values: [] },
+        })
+      }, 300_000)
+
+      it('chart data: a chart whose aggregation field reads the mirror is restricted for A\'s callers and over malformed registry rows; the owning member charts it', async () => {
+        const s = await overMirrorB()
+        const preview = (sheet: DerivedSheet, actor: Actor, aggregation: Record<string, unknown>) =>
+          http(`/api/multitable/sheets/${sheet.sheetId}/charts/preview-data`, actor.token, {
+            method: 'POST', body: { type: 'bar', dataSource: { groupByFieldId: sheet.title, aggregation } }, headers: namingB(),
+          })
+        const seen: Record<string, unknown> = {}
+        const expected: Record<string, unknown> = {}
+        const m = await overMalformed(MALFORMED[0])
+        for (const [name, aggregation] of [['sum over the rollup', { function: 'sum', fieldId: s.rollup }], ['count over the formula', { function: 'count', fieldId: s.formula }]] as const) {
+          for (const [label, actor] of [['adminA', adminA], ['memberA', memberA], ['memberB', memberB]] as const) {
+            seen[`${label} ${name}`] = (await preview(s, actor, aggregation)).body?.metadata?.restricted === true
+            expected[`${label} ${name}`] = label !== 'memberB'
+          }
+          const onMalformed = { ...aggregation, fieldId: name === 'sum over the rollup' ? m.rollup : m.formula }
+          seen[`malformed memberB ${name}`] = (await preview(m, memberB, onMalformed)).body?.metadata?.restricted === true
+          expected[`malformed memberB ${name}`] = true
+        }
+        expect(seen).toEqual(expected)
+      }, 300_000)
+
+      it('field edits: undeleting a formula whose lookup was retyped or re-pointed after the delete is refused 403 FORBIDDEN for A\'s administrator; the formula stays gone', async () => {
+        await activate(false)
+        // The edits before the undelete are made with the switch off, which is how such a sheet comes to be.
+        const retyped = await overMirrorB()
+        expect((await deleteField(adminA, retyped.formula)).status).toBe(200)
+        expect((await patchField(adminA, retyped.lookup, { type: 'string' })).status).toBe(200)
+        const repointed = await overMirrorB()
+        expect((await deleteField(adminA, repointed.formula)).status).toBe(200)
+        expect((await patchField(adminA, repointed.lookup, { property: { linkFieldId: repointed.link2, targetFieldId: plainField, foreignSheetId: PLAIN } })).status).toBe(200)
+        await activate(true)
+        for (const s of [retyped, repointed]) {
+          const undo = await configRestore(adminA, s.sheetId, await revisionOf(s.sheetId, s.formula, 'delete'), 'undelete')
+          expect({ status: undo.status, body: undo.body }).toEqual({ status: 403, body: REFUSAL })
+          expect((await fieldRows(s.sheetId)).some((field) => field.id === s.formula)).toBe(false)
+          expect(formulaKeyValues(s, (await http(`/api/multitable/view?sheetId=${s.sheetId}`, adminA.token, { headers: namingB() })).body)).toBe(0)
+        }
+      }, 300_000)
+
+      it('field edits: an auto-number field create with an order, sent together with a property edit or a drop of a later field twelve times over: none answers a server error', async () => {
+        const outcomes: Array<{ post: number; other: number }> = []
+        for (let i = 0; i < 12; i++) {
+          const s = await overMirrorB()
+          const post = (async () => {
+            await new Promise((resolve) => setTimeout(resolve, (i % 3) * 4))
+            return postField(adminA, { sheetId: s.sheetId, name: 'Auto ' + i, type: 'autoNumber', order: 0 })
+          })()
+          const other = i % 2 === 0
+            ? patchField(adminA, s.plain, { property: { expression: `={${s.title}}` } })
+            : deleteField(adminA, s.plain)
+          const [p, o] = await Promise.all([post, other])
+          outcomes.push({ post: p.status, other: o.status })
+        }
+        expect(outcomes.filter((o) => o.post >= 500 || o.other >= 500)).toEqual([])
+        expect(outcomes.every((o) => o.post === 201 && o.other === 200)).toBe(true)
+      }, 300_000)
+
+      describe('switch off: what refused above was the fence', () => {
+        beforeAll(async () => {
+          await activate(false)
+        }, 60_000)
+
+        it('switch off: the chart, the test-run and the edits answer as before; the YiDa source refuses the formula column as before', async () => {
+          const s = await overMirrorB()
+          const chart = chartOutcome(s, await chartPreview(s, adminA, s.formula))
+          const rule = await http(`/api/multitable/sheets/${s.sheetId}/automations`, adminB.token, {
+            method: 'POST', body: { name: 'd15 test run off', triggerType: 'record.updated', triggerConfig: {}, actionType: 'lock_record', actionConfig: { locked: false } },
+          })
+          const run = await http(`/api/multitable/sheets/${s.sheetId}/automations/${rule.body.data.rule.id}/test`, adminA.token, { method: 'POST', body: { recordId: s.rowId } })
+          const edit = await edited(() => overMirrorB(), EDITS['formula to text'], adminA)
+          const undelete = await configRestore(adminA, String(refusedUndelete?.sheet.sheetId), String(refusedUndelete?.revisionId), 'undelete')
+          const yida = await readYidaSheetSourceRows(fakeReq(adminA.userId, ['admin'], adminA.orgId),
+            parseYidaSheetSourceInput({ kind: 'sheet', sheetId: s.sheetId, columns: [{ fieldId: s.formula, source: 'v' }] }), createYidaSheetSourceHostDependencies())
+            .then(() => 'read', (error) => yidaSheetSourceErrorCode(error))
+          expect({
+            chart: { status: chart.status, restricted: chart.restricted, values: chart.values },
+            run: { status: run.status, values: valuesIn(s, JSON.stringify(run.body)) },
+            edit: { status: edit.status, values: edit.values },
+            undelete: { status: undelete.status, values: await gridValues((refusedUndelete as { sheet: DerivedSheet }).sheet, adminA) },
+            yida,
+          }).toEqual({
+            chart: { status: 200, restricted: false, values: [employeeName] },
+            run: { status: 200, values: [employeeName] },
+            edit: { status: 200, values: { adminA: [employeeName], memberA: [employeeName] } },
+            undelete: { status: 200, values: [employeeName] },
+            yida: 'YIDA_SHEET_SOURCE_UNSUPPORTED',
+          })
+        }, 300_000)
+
+        it('switch off: the field create, the test-run sample and the charts of the two-mirror and the hidden-input sheets answer as before', async () => {
+          const s = await overMirrorB()
+          expect((await deleteField(adminA, s.formula)).status).toBe(200)
+          const post = await postField(adminA, { sheetId: s.sheetId, id: s.formula, name: 'Formula again', type: 'string' })
+          const t = await overMirrorB()
+          expect((await http(`/api/multitable/records/${t.rowId}`, adminA.token, { method: 'DELETE', headers: namingB() })).status).toBe(200)
+          expect((await deleteField(adminA, t.formula)).status).toBe(200)
+          expect((await http(`/api/multitable/records/${t.rowId}/restore`, adminA.token, { method: 'POST', body: {}, headers: namingB() })).status).toBe(200)
+          const sample = await testRunOf(t, adminA)
+          const two = await withLookupOfMirrorA(await overMirrorB())
+          const hidden = await overMirrorB()
+          await query('UPDATE meta_fields SET property = property || \'{"hidden": true}\'::jsonb WHERE id = $1', [hidden.lookup])
+          const aggregated = await overMirrorB()
+          const sum = await http(`/api/multitable/sheets/${aggregated.sheetId}/charts/preview-data`, adminA.token, {
+            method: 'POST', body: { type: 'bar', dataSource: { groupByFieldId: aggregated.title, aggregation: { function: 'sum', fieldId: aggregated.rollup } } }, headers: namingB(),
+          })
+          expect({
+            post: post.status,
+            sample: { status: sample.status, formula: formulaKeyValues(t, sample.body) },
+            twoMirrors: (await chartPreview(two, adminA, two.formula)).body?.metadata?.restricted === true,
+            hiddenInput: (await chartPreview(hidden, adminA, hidden.formula)).body?.metadata?.restricted === true,
+            aggregation: sum.body?.metadata?.restricted === true,
+          }).toEqual({ post: 201, sample: { status: 200, formula: 1 }, twoMirrors: false, hiddenInput: false, aggregation: false })
+        }, 300_000)
+      })
     })
   })
 })

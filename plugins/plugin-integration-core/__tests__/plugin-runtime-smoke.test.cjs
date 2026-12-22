@@ -142,7 +142,13 @@ async function main() {
 
   // --- 3. activate() registers route + namespace -----------------------
   const { context, inspect } = createMockContext()
+  const boundDatabases = []
+  context.services.stockPreparationSelectedDispatchHost = {
+    bindStructuredDatabase(db) { boundDatabases.push(db); return db },
+  }
   await entry.activate(context)
+  assert.equal(boundDatabases.length, 1)
+  assert.equal(typeof boundDatabases[0].transaction, 'function')
 
   assert.ok(inspect.routes.length >= 1, 'at least one route registered')
   const healthRoute = inspect.routes.find((route) => route.method === 'GET' && route.path === '/api/integration/health')
@@ -361,11 +367,31 @@ async function main() {
       await freshEntry.activate(r10Context)
       assert.equal(captured.length, 1, 'R10: activate() registered the routes once')
       const handed = captured[0]
+      assert.equal(handed.stockPreparationSelectedDispatch, null)
       assert.equal(typeof handed.stockPreparationRefreshGovernance.consult, 'function', 'R10: services.stockPreparationRefreshGovernance.consult')
       for (const method of ['reconcileHolds', 'beginExecution', 'finishExecution']) {
         assert.equal(typeof handed.stockPreparationContinuationStore[method], 'function', `R10: services.stockPreparationContinuationStore.${method}`)
       }
       await freshEntry.deactivate()
+      const key = 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED'
+      const previous = process.env[key]
+      try {
+        process.env[key] = 'true'
+        const { context: intake } = createMockContext()
+        intake.config = { stockPrepApplySandbox: { enabled: true, captureSelectedDispatchPreviews: true } }
+        intake.api.multitable = { records: {}, provisioning: {} }
+        intake.services.stockPreparationSelectedDispatchHost = {
+          bindStructuredDatabase: db => db,
+          runArchiveWithin: async () => { throw new Error('activation must not take a write lease') },
+        }
+        await freshEntry.activate(intake)
+        assert.equal(typeof captured[1].stockPreparationSelectedDispatch.capture, 'function')
+        assert.equal(captured[1].stockPreparationSelectedDispatch.execute, undefined)
+        await freshEntry.deactivate()
+      } finally {
+        if (previous === undefined) delete process.env[key]
+        else process.env[key] = previous
+      }
     } finally {
       routesModule.registerIntegrationRoutes = originalRegister
       delete require.cache[require.resolve(ENTRY_PATH)]

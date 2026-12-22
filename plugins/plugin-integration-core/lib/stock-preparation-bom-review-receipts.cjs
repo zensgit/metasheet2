@@ -1,5 +1,8 @@
 'use strict'
 
+const { createHash } = require('node:crypto')
+const { pathTokensOf, __internals: { expectedKeyForTokens } } = require('./stock-preparation-continuation-pairing.cjs')
+
 // The deployment attests the correspondence to a frozen source. The current in-lease expansion
 // and writer supply all target record handles and run stamps. No user request supplies either.
 const locusFields = ['projectNo', 'componentSourceId', 'parentSourceId', 'path', 'sourceVersion']
@@ -36,6 +39,40 @@ function bomReviewRules(configured, scope, externalSystemId, sourceContentDigest
   const ruleLocus = rule => occurrenceLocus(rule, rule.sourceLineId, rule.sourceLineConfig)
   const byLocus = uniqueIndex(candidates, ruleLocus)
   return candidates.filter(rule => byKey.get(rule.key) && byLocus.get(ruleLocus(rule)))
+}
+
+function selectedOriginalReceiptKey(idempotencyKey) {
+  return 'selected:v1:' + createHash('sha256').update(idempotencyKey).digest('hex')
+}
+
+function isOriginalBomReviewKey(key, idempotencyKey) {
+  return /^[a-f0-9]{32}$/.test(key) || key === selectedOriginalReceiptKey(idempotencyKey)
+}
+
+// Sandbox original-row receipts use only rows that were actually written. Use a
+// separate key namespace from configured BOM review and prefer its receipt when
+// it covers the same row. Named relationships still require that configured proof.
+function sandboxOriginalReceiptRules({ rules, dryRun, externalSystemId, sourceContentDigest }) {
+  const { rows } = dryRun.expansion
+  if (!present(externalSystemId) || !/^[a-f0-9]{32}$/.test(sourceContentDigest)
+    || !dryRun.refresh?.complete || dryRun.expansion.status !== 'expanded'
+    || dryRun.expansion.summary?.duplicateSiblingsCollapsed || rows.some(row => row.sourceRelationship)) return []
+  const configured = new Set(rules.map(rule => occurrenceLocus(rule, rule.sourceLineId, rule.sourceLineConfig)))
+  const written = new Set(dryRun.plan.decisions.filter(decision => ['add', 'update'].includes(decision.decision))
+    .map(decision => decision.idempotencyKey))
+  const result = []
+  for (const row of rows) {
+    if (row.active !== true || !written.has(row.idempotencyKey) || configured.has(occurrenceLocus(row))
+      || typeof row.designUnit !== 'string' || !present(row.designUnit)
+      || row.designUnit.trim() !== row.designUnit || /[\u0000-\u001f\u007f]/.test(row.designUnit)) continue
+    const tokens = pathTokensOf(row)
+    if (!tokens || tokens.length < 2 || row.path !== JSON.stringify(tokens) || new Set(tokens).size !== tokens.length
+      || row.componentSourceId !== tokens.at(-1) || row.parentSourceId !== tokens.at(-2)
+      || row.depth !== tokens.length - 1 || row.idempotencyKey !== expectedKeyForTokens(row.projectNo, tokens)) continue
+    const bound = Object.fromEntries(locusFields.map(field => [field, row[field]]))
+    result.push({ ...bound, key: selectedOriginalReceiptKey(row.idempotencyKey), externalSystemId, sourceContentDigest })
+  }
+  return result
 }
 
 function bomReviewReceipts({ rules, dryRun, applyResult, recordRef }) {
@@ -82,4 +119,4 @@ function bomReviewReceipts({ rules, dryRun, applyResult, recordRef }) {
   }
   return Object.keys(receipts).length ? receipts : undefined
 }
-module.exports = { bomReviewRules, bomReviewReceipts }
+module.exports = { bomReviewRules, bomReviewReceipts, sandboxOriginalReceiptRules, isOriginalBomReviewKey }

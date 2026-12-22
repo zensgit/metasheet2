@@ -1,3 +1,5 @@
+import { STOCK_PREPARATION_PROJECT_SHEET_OBJECT_ID_PATTERN } from './multitable/stock-preparation-project-sheet-grant-contract'
+
 const INTEGRATION_CORE_PLUGIN_NAME = 'plugin-integration-core'
 const INTEGRATION_CORE_STOCK_ACTIONS_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON'
 const INTEGRATION_CORE_TABLE_ACTIONS_ENV = 'INTEGRATION_CORE_TABLE_ACTIONS_JSON'
@@ -96,6 +98,29 @@ function parseBooleanEnv(env: NodeJS.ProcessEnv, key: string): boolean {
   if (typeof raw !== 'string' || raw.trim().length === 0) return false
   const normalized = raw.trim().toLowerCase()
   return normalized === 'true' || normalized === '1'
+}
+
+// An explicit plugin policy takes precedence over the plugin's per-request env fallback.
+// Admit deployment sandbox objects only. Project sheets inherit that authorization through
+// their registry binding and must never be listed directly as deployment targets.
+function resolveSelectedDispatchSandbox(env: NodeJS.ProcessEnv) {
+  if (env.STOCK_PREP_SANDBOX_MODE !== 'true'
+    || env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED !== 'true'
+    || env.STOCK_PREP_SANDBOX_CAPTURE_SELECTED_DISPATCH_PREVIEWS_ENABLED !== 'true') return undefined
+
+  const raw = env.STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS
+  if (typeof raw !== 'string') return undefined
+  const allowedTargetObjectIds = raw.split(',').map(id => id.trim()).filter(Boolean)
+  if (!allowedTargetObjectIds.length || allowedTargetObjectIds.some(id =>
+    !/^plm_stock_preparation_sandbox(?:[_-][a-zA-Z0-9_-]+)?$/.test(id)
+    || STOCK_PREPARATION_PROJECT_SHEET_OBJECT_ID_PATTERN.test(id))) return undefined
+
+  return {
+    enabled: true,
+    allowedTargetObjectIds,
+    captureSelectedDispatchPreviews: true,
+    enableSelectedReductions: env.STOCK_PREP_SANDBOX_SELECTED_REDUCTIONS_ENABLED === 'true',
+  }
 }
 
 export function resolvePluginRuntimeConfig(
@@ -204,7 +229,7 @@ export function resolvePluginRuntimeConfig(
     'a JSON object with the pilot declarations (specReadPlanSlot, customerPack)'
   )
 
-  return {
+  const config = {
     ...(tableActions !== undefined ? { tableActions } : {}),
     ...(stockPreparationTableActions !== undefined ? { stockPreparationTableActions } : {}),
     ...(stockPreparationCustomerPacks !== undefined ? { stockPreparationCustomerPacks } : {}),
@@ -220,5 +245,14 @@ export function resolvePluginRuntimeConfig(
           },
         }
       : {}),
+  }
+  if (!resolveSelectedDispatchSandbox(env)) return config
+
+  // Keep revocation live even though the plugin context itself is created only once.
+  return {
+    ...config,
+    get stockPrepApplySandbox() {
+      return resolveSelectedDispatchSandbox(env)
+    },
   }
 }

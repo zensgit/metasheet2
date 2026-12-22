@@ -392,6 +392,11 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   // the read also joins M-12 below.
   'projectTarget.manualRowsRead': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
   'projectTarget.manualRowsSet': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, policy: 'disabled' } }),
+  'projectTarget.materialChangeRulesRead': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
+  'projectTarget.materialChangeRulesSet': () => ({ params: { projectNo: PROJECT_NO }, body: {
+    expectedTargetId: `seed-${TENANT_ID}-${PROJECT_NO}`, expectedVersion: 0,
+    rules: { active: { preset: 'custom', name: '非标设备', overrides: {} }, saved: [] },
+  } }),
   // 批次标识 BI-1b (R-65): the pull-batch status read.
   'projectTarget.pullBatchRead': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
   // 批次标识 BI-7 (R-65): the pull-batch settings read and the two writes (ADMIN). Well-formed bodies, so a 'pass' cell
@@ -412,6 +417,7 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   // PR-4 (R-59): the six refresh routes. Well-formed shapes, so a 'pass' cell reaches the route's own answer
   // (an unconfigured action / no such hold on this bare mount) and never a 400 that could mask the gate.
   'refresh.holds': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
+  'refresh.deferredSummary': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
   'refresh.evidence': () => ({ params: { projectNo: PROJECT_NO, holdId: 'hold_synthetic' }, query: {} }),
   'refresh.keep': () => ({ params: { projectNo: PROJECT_NO, holdId: 'hold_synthetic' }, body: { confirmProjectNo: PROJECT_NO } }),
   'refresh.confirm': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, holdId: 'hold_synthetic', holdFingerprint: 'a'.repeat(64), comparisonFingerprint: 'b'.repeat(64), evidenceFingerprint: 'c'.repeat(64), candidateId: 'd'.repeat(64), readReceipt: 'e'.repeat(32), basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } } }),
@@ -421,10 +427,22 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   // answer on this bare mount, never a 400 that could mask the gate).
   'refresh.changePlan': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
   'refresh.changePlanConfirm': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, holdIds: ['hold_synthetic'], holdSetFingerprint: 'a'.repeat(64), planFingerprint: 'b'.repeat(64), sourceContentDigest: 'c'.repeat(32), readReceipt: 'e'.repeat(32) } }),
+  'refresh.projectSnapshotBatches': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
+  'refresh.snapshotChanges': () => ({ params: { snapshotBatchId: 'batch_synthetic' } }),
+  'refresh.snapshotDispatchHistory': () => ({ params: { snapshotBatchId: 'batch_synthetic' } }),
+  'refresh.snapshotReceivedLines': () => ({ params: { snapshotBatchId: 'batch_synthetic' } }),
+  'refresh.changePlanPreflightReduction': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, holdIds: ['hold_synthetic'], decisionVersion: 1, deferredHoldIds: [], holdSetFingerprint: 'a'.repeat(64), planFingerprint: 'b'.repeat(64), sourceContentDigest: 'c'.repeat(32), readReceipt: 'e'.repeat(32), disposition: { holdId: 'hold_synthetic', mode: 'reduce', treatment: 'keep', fingerprint: 'f'.repeat(64), comparisonSelection: { demandId: 'd', references: [{ recordId: 'r', recordVersion: 1 }], snapshotBatchId: 'b', snapshotLineId: 'l', snapshotVersion: 2, candidateSetFingerprint: 'a'.repeat(64) }, allocations: [{ recordId: 'r', recordVersion: 1, reduceBy: 1 }] } } }),
+  'refresh.reductionHistory': () => ({ params: { projectNo: PROJECT_NO }, query: { page: '0' } }),
+  'refresh.changePlanRecoverMyReductions': () => ({ params: { projectNo: PROJECT_NO }, body: { page: 0 } }),
+  'refresh.changePlanRecoverReduction': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmReduction: true, operationId: '46559b80-12a0-45e2-805d-c59cf536812b', confirmProjectNo: PROJECT_NO, holdIds: ['hold_synthetic'], decisionVersion: 1, deferredHoldIds: [], holdSetFingerprint: 'a'.repeat(64), planFingerprint: 'b'.repeat(64), sourceContentDigest: 'c'.repeat(32), readReceipt: 'e'.repeat(32), disposition: { holdId: 'hold_synthetic', mode: 'reduce', treatment: 'keep', fingerprint: 'f'.repeat(64), comparisonSelection: { demandId: 'd', references: [{ recordId: 'r', recordVersion: 1 }], snapshotBatchId: 'b', snapshotLineId: 'l', snapshotVersion: 2, candidateSetFingerprint: 'a'.repeat(64) }, allocations: [{ recordId: 'r', recordVersion: 1, reduceBy: 1 }] } } }),
+  'refresh.changePlanApplyReduction': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmReduction: true, operationId: '46559b80-12a0-45e2-805d-c59cf536812b', confirmProjectNo: PROJECT_NO, holdIds: ['hold_synthetic'], decisionVersion: 1, deferredHoldIds: [], holdSetFingerprint: 'a'.repeat(64), planFingerprint: 'b'.repeat(64), sourceContentDigest: 'c'.repeat(32), readReceipt: 'e'.repeat(32), disposition: { holdId: 'hold_synthetic', mode: 'reduce', treatment: 'keep', fingerprint: 'f'.repeat(64), comparisonSelection: { demandId: 'd', references: [{ recordId: 'r', recordVersion: 1 }], snapshotBatchId: 'b', snapshotLineId: 'l', snapshotVersion: 2, candidateSetFingerprint: 'a'.repeat(64) }, allocations: [{ recordId: 'r', recordVersion: 1, reduceBy: 1 }] } } }),
+  'refresh.changePlanDispatchSelected': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, holdIds: ['hold_synthetic'], decisionVersion: 1, deferredHoldIds: [], holdSetFingerprint: 'a'.repeat(64), planFingerprint: 'b'.repeat(64), sourceContentDigest: 'c'.repeat(32), readReceipt: 'e'.repeat(32), disposition: { holdId: 'hold_synthetic', mode: 'independent' } } }),
+  'refresh.changePlanSelectionCheck': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, holdIds: ['hold_synthetic', 'deferred_synthetic'], decisionVersion: 1, deferredHoldIds: ['deferred_synthetic'], holdSetFingerprint: 'a'.repeat(64), planFingerprint: 'b'.repeat(64), sourceContentDigest: 'c'.repeat(32), readReceipt: 'e'.repeat(32) } }),
   'refresh.reviewComplete': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, changePlanId: 'chp_synthetic', contentDigest: 'd'.repeat(64), conclusion: 'handled', readReceipt: 'e'.repeat(32) } }),
   // Step 6a-2 (S6-2; R-91): the recovery routes. Well-formed shapes (a 'pass' cell reaches the route's own answer on this
   // bare mount — an unconfigured action / no such execution — never a 400 that could mask the gate).
   'refresh.executions': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
+  'refresh.executionConfirmation': () => ({ params: { projectNo: PROJECT_NO, executionId: 'exe_synthetic' }, query: { recordCursor: '0' } }),
   'refresh.recover': () => ({ params: { projectNo: PROJECT_NO, executionId: 'exec_synthetic' }, body: { confirmProjectNo: PROJECT_NO, mode: 'verify' } }),
   'refresh.closeUnverified': () => ({ params: { projectNo: PROJECT_NO, executionId: 'exec_synthetic' }, body: { confirmProjectNo: PROJECT_NO, mode: 'inspect' } }),
   // Step 6d-1b (S6-5; R-91): the census and the remnant acknowledgement (ADMIN). Well-formed shapes, so a 'pass' cell
@@ -497,6 +515,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'gate',
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -506,6 +526,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'gate',
+    'refresh.deferredSummary': 'gate',
     'refresh.evidence': 'gate',
     'refresh.keep': 'gate',
     'refresh.confirm': 'gate',
@@ -513,8 +534,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'gate',
     'refresh.changePlan': 'gate',
     'refresh.changePlanConfirm': 'gate',
+    'refresh.changePlanSelectionCheck': 'gate',
+    'refresh.changePlanPreflightReduction': 'gate',
+    'refresh.reductionHistory': 'gate',
+    'refresh.changePlanRecoverMyReductions': 'gate',
+    'refresh.changePlanRecoverReduction': 'gate',
+    'refresh.changePlanApplyReduction': 'gate',
+    'refresh.changePlanDispatchSelected': 'gate',
+    'refresh.projectSnapshotBatches': 'gate',
+    'refresh.snapshotChanges': 'gate',
+    'refresh.snapshotDispatchHistory': 'gate',
+    'refresh.snapshotReceivedLines': 'gate',
     'refresh.reviewComplete': 'gate',
     'refresh.executions': 'gate',
+    'refresh.executionConfirmation': 'gate',
     'refresh.recover': 'gate',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -553,6 +586,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'gate',
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -562,6 +597,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'gate',
+    'refresh.deferredSummary': 'gate',
     'refresh.evidence': 'gate',
     'refresh.keep': 'gate',
     'refresh.confirm': 'gate',
@@ -569,8 +605,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'gate',
     'refresh.changePlan': 'gate',
     'refresh.changePlanConfirm': 'gate',
+    'refresh.changePlanSelectionCheck': 'gate',
+    'refresh.changePlanPreflightReduction': 'gate',
+    'refresh.reductionHistory': 'gate',
+    'refresh.changePlanRecoverMyReductions': 'gate',
+    'refresh.changePlanRecoverReduction': 'gate',
+    'refresh.changePlanApplyReduction': 'gate',
+    'refresh.changePlanDispatchSelected': 'gate',
+    'refresh.projectSnapshotBatches': 'gate',
+    'refresh.snapshotChanges': 'gate',
+    'refresh.snapshotDispatchHistory': 'gate',
+    'refresh.snapshotReceivedLines': 'gate',
     'refresh.reviewComplete': 'gate',
     'refresh.executions': 'gate',
+    'refresh.executionConfirmation': 'gate',
     'refresh.recover': 'gate',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -609,6 +657,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'gate',
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -618,6 +668,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'gate',
+    'refresh.deferredSummary': 'gate',
     'refresh.evidence': 'gate',
     'refresh.keep': 'gate',
     'refresh.confirm': 'gate',
@@ -625,8 +676,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'gate',
     'refresh.changePlan': 'gate',
     'refresh.changePlanConfirm': 'gate',
+    'refresh.changePlanSelectionCheck': 'gate',
+    'refresh.changePlanPreflightReduction': 'gate',
+    'refresh.reductionHistory': 'gate',
+    'refresh.changePlanRecoverMyReductions': 'gate',
+    'refresh.changePlanRecoverReduction': 'gate',
+    'refresh.changePlanApplyReduction': 'gate',
+    'refresh.changePlanDispatchSelected': 'gate',
+    'refresh.projectSnapshotBatches': 'gate',
+    'refresh.snapshotChanges': 'gate',
+    'refresh.snapshotDispatchHistory': 'gate',
+    'refresh.snapshotReceivedLines': 'gate',
     'refresh.reviewComplete': 'gate',
     'refresh.executions': 'gate',
+    'refresh.executionConfirmation': 'gate',
     'refresh.recover': 'gate',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -665,6 +728,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'gate',
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -674,6 +739,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'gate',
+    'refresh.deferredSummary': 'gate',
     'refresh.evidence': 'gate',
     'refresh.keep': 'gate',
     'refresh.confirm': 'gate',
@@ -681,8 +747,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'gate',
     'refresh.changePlan': 'gate',
     'refresh.changePlanConfirm': 'gate',
+    'refresh.changePlanSelectionCheck': 'gate',
+    'refresh.changePlanPreflightReduction': 'gate',
+    'refresh.reductionHistory': 'gate',
+    'refresh.changePlanRecoverMyReductions': 'gate',
+    'refresh.changePlanRecoverReduction': 'gate',
+    'refresh.changePlanApplyReduction': 'gate',
+    'refresh.changePlanDispatchSelected': 'gate',
+    'refresh.projectSnapshotBatches': 'gate',
+    'refresh.snapshotChanges': 'gate',
+    'refresh.snapshotDispatchHistory': 'gate',
+    'refresh.snapshotReceivedLines': 'gate',
     'refresh.reviewComplete': 'gate',
     'refresh.executions': 'gate',
+    'refresh.executionConfirmation': 'gate',
     'refresh.recover': 'gate',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -721,6 +799,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'gate',
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -730,6 +810,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'gate',
+    'refresh.deferredSummary': 'gate',
     'refresh.evidence': 'gate',
     'refresh.keep': 'gate',
     'refresh.confirm': 'gate',
@@ -737,8 +818,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'gate',
     'refresh.changePlan': 'gate',
     'refresh.changePlanConfirm': 'gate',
+    'refresh.changePlanSelectionCheck': 'gate',
+    'refresh.changePlanPreflightReduction': 'gate',
+    'refresh.reductionHistory': 'gate',
+    'refresh.changePlanRecoverMyReductions': 'gate',
+    'refresh.changePlanRecoverReduction': 'gate',
+    'refresh.changePlanApplyReduction': 'gate',
+    'refresh.changePlanDispatchSelected': 'gate',
+    'refresh.projectSnapshotBatches': 'gate',
+    'refresh.snapshotChanges': 'gate',
+    'refresh.snapshotDispatchHistory': 'gate',
+    'refresh.snapshotReceivedLines': 'gate',
     'refresh.reviewComplete': 'gate',
     'refresh.executions': 'gate',
+    'refresh.executionConfirmation': 'gate',
     'refresh.recover': 'gate',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -777,6 +870,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'gate',
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -786,6 +881,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'gate',
+    'refresh.deferredSummary': 'gate',
     'refresh.evidence': 'gate',
     'refresh.keep': 'gate',
     'refresh.confirm': 'gate',
@@ -793,8 +889,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'gate',
     'refresh.changePlan': 'gate',
     'refresh.changePlanConfirm': 'gate',
+    'refresh.changePlanSelectionCheck': 'gate',
+    'refresh.changePlanPreflightReduction': 'gate',
+    'refresh.reductionHistory': 'gate',
+    'refresh.changePlanRecoverMyReductions': 'gate',
+    'refresh.changePlanRecoverReduction': 'gate',
+    'refresh.changePlanApplyReduction': 'gate',
+    'refresh.changePlanDispatchSelected': 'gate',
+    'refresh.projectSnapshotBatches': 'gate',
+    'refresh.snapshotChanges': 'gate',
+    'refresh.snapshotDispatchHistory': 'gate',
+    'refresh.snapshotReceivedLines': 'gate',
     'refresh.reviewComplete': 'gate',
     'refresh.executions': 'gate',
+    'refresh.executionConfirmation': 'gate',
     'refresh.recover': 'gate',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -833,6 +941,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'pass',
     'projectTarget.manualRowsRead': 'pass',
     'projectTarget.manualRowsSet': 'pass',
+    'projectTarget.materialChangeRulesRead': 'pass',
+    'projectTarget.materialChangeRulesSet': 'pass',
     'projectTarget.pullBatchRead': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
@@ -842,6 +952,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'pass',
     'projectTarget.sheetRepairRuns': 'pass',
     'refresh.holds': 'pass',
+    'refresh.deferredSummary': 'pass',
     'refresh.evidence': 'pass',
     'refresh.keep': 'pass',
     'refresh.confirm': 'pass',
@@ -849,8 +960,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'pass',
     'refresh.changePlan': 'pass',
     'refresh.changePlanConfirm': 'pass',
+    'refresh.changePlanSelectionCheck': 'pass',
+    'refresh.changePlanPreflightReduction': 'pass',
+    'refresh.reductionHistory': 'pass',
+    'refresh.changePlanRecoverMyReductions': 'pass',
+    'refresh.changePlanRecoverReduction': 'pass',
+    'refresh.changePlanApplyReduction': 'pass',
+    'refresh.changePlanDispatchSelected': 'pass',
+    'refresh.projectSnapshotBatches': 'pass',
+    'refresh.snapshotChanges': 'pass',
+    'refresh.snapshotDispatchHistory': 'pass',
+    'refresh.snapshotReceivedLines': 'pass',
     'refresh.reviewComplete': 'pass',
     'refresh.executions': 'pass',
+    'refresh.executionConfirmation': 'pass',
     'refresh.recover': 'pass',
     'refresh.closeUnverified': 'pass',
     'projectTarget.census': 'pass',
@@ -889,6 +1012,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'pass',
     'projectTarget.manualRowsRead': 'pass',
     'projectTarget.manualRowsSet': 'pass',
+    'projectTarget.materialChangeRulesRead': 'pass',
+    'projectTarget.materialChangeRulesSet': 'pass',
     'projectTarget.pullBatchRead': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
@@ -898,6 +1023,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'pass',
     'projectTarget.sheetRepairRuns': 'pass',
     'refresh.holds': 'pass',
+    'refresh.deferredSummary': 'pass',
     'refresh.evidence': 'pass',
     'refresh.keep': 'pass',
     'refresh.confirm': 'pass',
@@ -905,8 +1031,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'pass',
     'refresh.changePlan': 'pass',
     'refresh.changePlanConfirm': 'pass',
+    'refresh.changePlanSelectionCheck': 'pass',
+    'refresh.changePlanPreflightReduction': 'pass',
+    'refresh.reductionHistory': 'pass',
+    'refresh.changePlanRecoverMyReductions': 'pass',
+    'refresh.changePlanRecoverReduction': 'pass',
+    'refresh.changePlanApplyReduction': 'pass',
+    'refresh.changePlanDispatchSelected': 'pass',
+    'refresh.projectSnapshotBatches': 'pass',
+    'refresh.snapshotChanges': 'pass',
+    'refresh.snapshotDispatchHistory': 'pass',
+    'refresh.snapshotReceivedLines': 'pass',
     'refresh.reviewComplete': 'pass',
     'refresh.executions': 'pass',
+    'refresh.executionConfirmation': 'pass',
     'refresh.recover': 'pass',
     'refresh.closeUnverified': 'pass',
     'projectTarget.census': 'pass',
@@ -949,6 +1087,8 @@ const MATRIX = Object.freeze({
     // 人工补充行 B4 fix round 1 (OQ4): the 拉取人员 READS the switch and the last pull's reminder; only the SET is ADMIN.
     'projectTarget.manualRowsRead': 'pass',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'pass',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -958,6 +1098,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'pass',
+    'refresh.deferredSummary': 'pass',
     'refresh.evidence': 'pass',
     'refresh.keep': 'pass',
     'refresh.confirm': 'pass',
@@ -965,8 +1106,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'pass',
     'refresh.changePlan': 'pass',
     'refresh.changePlanConfirm': 'pass',
+    'refresh.changePlanSelectionCheck': 'pass',
+    'refresh.changePlanPreflightReduction': 'pass',
+    'refresh.reductionHistory': 'pass',
+    'refresh.changePlanRecoverMyReductions': 'pass',
+    'refresh.changePlanRecoverReduction': 'pass',
+    'refresh.changePlanApplyReduction': 'pass',
+    'refresh.changePlanDispatchSelected': 'pass',
+    'refresh.projectSnapshotBatches': 'pass',
+    'refresh.snapshotChanges': 'pass',
+    'refresh.snapshotDispatchHistory': 'pass',
+    'refresh.snapshotReceivedLines': 'pass',
     'refresh.reviewComplete': 'pass',
     'refresh.executions': 'pass',
+    'refresh.executionConfirmation': 'pass',
     'refresh.recover': 'pass',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -1005,6 +1158,8 @@ const MATRIX = Object.freeze({
     'projectTarget.pilotEnable': 'gate',
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
+    'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesSet': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -1014,6 +1169,7 @@ const MATRIX = Object.freeze({
     'projectTarget.sheetRepairFillsReport': 'gate',
     'projectTarget.sheetRepairRuns': 'gate',
     'refresh.holds': 'gate',
+    'refresh.deferredSummary': 'gate',
     'refresh.evidence': 'gate',
     'refresh.keep': 'gate',
     'refresh.confirm': 'gate',
@@ -1021,8 +1177,20 @@ const MATRIX = Object.freeze({
     'refresh.end': 'gate',
     'refresh.changePlan': 'gate',
     'refresh.changePlanConfirm': 'gate',
+    'refresh.changePlanSelectionCheck': 'gate',
+    'refresh.changePlanPreflightReduction': 'gate',
+    'refresh.reductionHistory': 'gate',
+    'refresh.changePlanRecoverMyReductions': 'gate',
+    'refresh.changePlanRecoverReduction': 'gate',
+    'refresh.changePlanApplyReduction': 'gate',
+    'refresh.changePlanDispatchSelected': 'gate',
+    'refresh.projectSnapshotBatches': 'gate',
+    'refresh.snapshotChanges': 'gate',
+    'refresh.snapshotDispatchHistory': 'gate',
+    'refresh.snapshotReceivedLines': 'gate',
     'refresh.reviewComplete': 'gate',
     'refresh.executions': 'gate',
+    'refresh.executionConfirmation': 'gate',
     'refresh.recover': 'gate',
     'refresh.closeUnverified': 'gate',
     'projectTarget.census': 'gate',
@@ -1377,7 +1545,12 @@ async function alignmentHoldsForEverySubsetOfTheVocabulary() {
 function handlerBodyInSource(src, handler) {
   const start = src.indexOf(`    async ${handler}(req, res) {`)
   const end = src.indexOf('\n    },', start)
-  return src.slice(start, end).replace(/\/\/[^\n]*/g, '')
+  const body = src.slice(start, end).replace(/\/\/[^\n]*/g, '')
+  if (!body.includes('return readRegisteredSnapshot(req, res')) return body
+  const sharedStart = src.indexOf('  async function readRegisteredSnapshot(')
+  const sharedEnd = src.indexOf('  async function recheckDeferredAccess(', sharedStart)
+  assert.ok(sharedStart >= 0 && sharedEnd > sharedStart, 'locate the shared snapshot gate')
+  return body + src.slice(sharedStart, sharedEnd).replace(/\/\/[^\n]*/g, '')
 }
 
 function stockPrepGatedHandlersInSource(src) {
@@ -1493,22 +1666,36 @@ async function orphanOperateGrantConfersNothing() {
       'refresh.end',
       'refresh.evidence',
       'refresh.holds',
+      'refresh.deferredSummary',
       'refresh.keep',
       // Batch-refresh step 5 PR-8 (R-63): the change plan — the puller confirms the plan and reviews the change.
       'refresh.changePlan',
       'refresh.changePlanConfirm',
+      'refresh.changePlanSelectionCheck',
+      'refresh.changePlanPreflightReduction',
+      'refresh.reductionHistory',
+      'refresh.changePlanRecoverMyReductions',
+      'refresh.changePlanRecoverReduction',
+      'refresh.changePlanApplyReduction',
+      'refresh.changePlanDispatchSelected',
+      'refresh.projectSnapshotBatches',
+      'refresh.snapshotChanges',
+      'refresh.snapshotDispatchHistory',
+      'refresh.snapshotReceivedLines',
       'refresh.reviewComplete',
       // Batch-refresh step 6a-2 (R-91): the puller lists the executions and recovers one (close-unverified stays ADMIN).
       'refresh.executions',
+      'refresh.executionConfirmation',
       'refresh.recover',
       // 人工补充行 B4 fix round 1 (OQ4): the puller reads the switch and the last pull's reminder (the SET stays ADMIN).
       'projectTarget.manualRowsRead',
+      'projectTarget.materialChangeRulesRead',
     ].sort(),
-    'M-05: on this manifest the pull code adds exactly projectTarget.create / .archive / .restore / .manualRowsRead, projectOverview.ensure, the six refresh routes, the three change-plan routes and the two recovery routes to the operator tier',
+    'M-05: the pull code adds exactly the listed project and refresh capabilities, including the execution confirmation read',
   )
-  // …and the floor operator holds none of the five (archive / restore are the 拉取人员's, Q2; the reminder is for the
+  // …and the floor operator holds none of the six (archive / restore are the 拉取人员's, Q2; the reminder is for the
   // people who pull, OQ4).
-  for (const pullOnly of ['projectOverview.ensure', 'projectTarget.archive', 'projectTarget.create', 'projectTarget.restore', 'projectTarget.manualRowsRead']) {
+  for (const pullOnly of ['projectOverview.ensure', 'projectTarget.archive', 'projectTarget.create', 'projectTarget.restore', 'projectTarget.manualRowsRead', 'projectTarget.materialChangeRulesRead']) {
     assert.ok(
       !grantedStockPrepCapabilities([STOCK_PREP_OPERATE, STOCK_PREP_READ]).includes(pullOnly),
       `M-05: the floor operator (read + operate) is not granted ${pullOnly}`,
@@ -1644,6 +1831,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // property through the host's provisioning port, read back) — manifest member projectTarget.manualRowsSet, its
       // control on the project sync panel. Its READ is the PULL tier (below).
       'stockPreparationProjectManualRowsSet',
+      'stockPreparationProjectMaterialChangeRulesSet',
       'stockPreparationProjectPilotEnable',
       'stockPreparationProjectPilotGet',
       // 批次标识 BI-1b (R-65): READING one project sheet's pull-batch status (columns, ledger, row classes) — manifest
@@ -1682,7 +1870,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // projectTarget.census (control: null; no web page in S6-5). Its three project siblings are listed above.
       'stockPreparationSheetCensusList',
     ],
-    'M-08: STOCK_PREP_ADMIN gates exactly the managed-table relabel handler, the four members handlers, the manual-rows switch SET, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
+    'M-08: STOCK_PREP_ADMIN gates exactly the managed-table relabel handler, the four members handlers, the manual-rows and material change rules SET handlers, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
   )
   // STOCK_PREP_PULL joined the set with the S1 project-sheet CREATE, the named R-11 exception (R-35),
   // and S4 (R-38) added exactly two more — ARCHIVE and RESTORE, which the owner gave to the 拉取人员
@@ -1700,7 +1888,9 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // on the project sync panel for the people who pull (manifest member projectTarget.manualRowsRead); its `may.set`
       // still needs the ADMIN tier the SET's gate admits.
       'stockPreparationProjectManualRowsGet',
+      'stockPreparationProjectMaterialChangeRulesGet',
       'stockPreparationProjectOverviewEnsure',
+      'stockPreparationProjectSnapshotBatches',
       'stockPreparationProjectTargetArchive',
       'stockPreparationProjectTargetCreate',
       'stockPreparationProjectTargetRestore',
@@ -1711,12 +1901,21 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // response. The gate is applied in the ONE shared context builder (stockPreparationRefreshDecisionContext),
       // which every handler body calls first.
       // Batch-refresh step 5 PR-8 (R-63): the change-plan page, its confirm and the review — the same shared context.
+      'stockPreparationRefreshChangePlanApplyReduction',
       'stockPreparationRefreshChangePlanConfirm',
       'stockPreparationRefreshChangePlanCurrent',
+      'stockPreparationRefreshChangePlanDispatchSelected',
+      'stockPreparationRefreshChangePlanPreflightReduction',
+      'stockPreparationRefreshChangePlanRecoverMyReductions',
+      'stockPreparationRefreshChangePlanRecoverReduction',
+      'stockPreparationRefreshChangePlanSelectionCheck',
       'stockPreparationRefreshChangeReviewComplete',
       'stockPreparationRefreshContinuationConfirm',
       'stockPreparationRefreshContinuationEnd',
       'stockPreparationRefreshContinuationGet',
+      'stockPreparationRefreshDeferredSummary',
+      // Execution history reads confirmed business values separately from the values-free list.
+      'stockPreparationRefreshExecutionConfirmation',
       // Batch-refresh step 6a-2 (R-91, design §3.5 / §5.1): the executions list and the verify-and-close — the same
       // shared context (the puller recovers with their own account, G1); manifest members refresh.executions / .recover.
       'stockPreparationRefreshExecutionRecover',
@@ -1724,8 +1923,12 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       'stockPreparationRefreshHoldEvidence',
       'stockPreparationRefreshHoldKeep',
       'stockPreparationRefreshHolds',
+      'stockPreparationRefreshReductionHistory',
+      'stockPreparationSnapshotChanges',
+      'stockPreparationSnapshotDispatchHistory',
+      'stockPreparationSnapshotReceivedLines',
     ],
-    'M-08: STOCK_PREP_PULL gates exactly the project-sheet create, archive and restore handlers, the manual-rows switch READ, the overview ensure, the six refresh routes, the three change-plan routes and the two recovery routes',
+    'M-08: STOCK_PREP_PULL gates exactly the listed project and refresh handlers, including the execution confirmation read',
   )
   // ...and those identifiers really carry the frozen codes (the names alone prove nothing).
   for (const code of [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_ADMIN]) {
@@ -1809,7 +2012,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
   const projectSheetsDescriptionMigration = fs.readFileSync(
     path.join(__dirname, '..', '..', '..', 'packages', 'core-backend', 'src', 'db', 'migrations', 'zzzz20261009120000_update_stock_prep_admin_permission_description_project_sheets.ts'),
     'utf8',
-  )
+  ).replace(/\r\n/g, '\n')
   assert.ok(
     projectSheetsDescriptionMigration.includes(`STOCK_PREP_ADMIN_DESCRIPTION_BEFORE =\n  '${relabelAdminDescription}'`),
     'M-08: the S1 description migration compare-and-sets FROM exactly the 0927 text',
@@ -2111,6 +2314,7 @@ const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
   // Batch-refresh step 6a-2 (R-91): the executions list, the recovery and close-unverified share the refresh routes'
   // decision context (the host-vouched operator scope at the PULL / ADMIN tier).
   'refresh.executions',
+  'refresh.executionConfirmation',
   'refresh.recover',
   'refresh.closeUnverified',
   // Batch-refresh step 6d-1b (R-91): the census reads and the acknowledgement / revoke resolve the host-vouched operator
@@ -2122,6 +2326,7 @@ const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
   // PR-4 (R-59): the six refresh routes resolve the host-vouched operator scope at the PULL tier, before any
   // host work; a carried tenant is already refused with the door open.
   'refresh.holds',
+  'refresh.deferredSummary',
   'refresh.evidence',
   'refresh.keep',
   'refresh.confirm',
@@ -2130,6 +2335,17 @@ const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
   // PR-8 (R-63): the three change-plan routes share that context (the same PULL-tier host-vouched scope).
   'refresh.changePlan',
   'refresh.changePlanConfirm',
+  'refresh.changePlanSelectionCheck',
+  'refresh.changePlanPreflightReduction',
+  'refresh.reductionHistory',
+  'refresh.changePlanRecoverMyReductions',
+  'refresh.changePlanRecoverReduction',
+  'refresh.changePlanApplyReduction',
+  'refresh.changePlanDispatchSelected',
+  'refresh.projectSnapshotBatches',
+  'refresh.snapshotChanges',
+  'refresh.snapshotDispatchHistory',
+  'refresh.snapshotReceivedLines',
   'refresh.reviewComplete',
   // PR B (R-53 / R-54): both pilot routes resolve the host-vouched operator scope (never a header-fillable
   // tenant), so the door adds nothing to them.
@@ -2139,6 +2355,8 @@ const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
   // so the door adds nothing to them.
   'projectTarget.manualRowsRead',
   'projectTarget.manualRowsSet',
+  'projectTarget.materialChangeRulesRead',
+  'projectTarget.materialChangeRulesSet',
   // 批次标识 BI-1b (R-65): the pull-batch status read resolves the host-vouched operator scope too.
   'projectTarget.pullBatchRead',
   // 批次标识 BI-7 (R-65): the three pull-batch settings routes resolve the host-vouched operator scope too.
@@ -2523,6 +2741,9 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
     // both admins). The SET (ADMIN) is deliberately not a shape here: it needs a registered sheet whose key column the
     // host can read and write, so its "served" leg is proven in stock-preparation-manual-rows-switch-routes.test.cjs.
     'projectTarget.manualRowsRead': { method: 'GET', path: '/api/integration/stock-preparation/projects/:projectNo/target/manual-rows', params: { projectNo: PROJECT_NO }, okStatuses: [200] },
+    'projectTarget.materialChangeRulesRead': { method: 'GET', path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', params: { projectNo: PROJECT_NO }, seed: 'active', okStatuses: [200] },
+    'projectTarget.materialChangeRulesSet': { method: 'POST', path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', params: { projectNo: PROJECT_NO }, seed: 'active', okStatuses: [200],
+      body: REQUEST_BY_CAPABILITY['projectTarget.materialChangeRulesSet']().body },
   }
   let served = 0
   for (const [actorName, expectations] of Object.entries(MATRIX)) {
@@ -2534,6 +2755,9 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
       const harness = projectSheetHarness.mountProjectSheetRoutes({ tenantId: TENANT_ID, projectNo: PROJECT_NO, switchOn: true, stampsSystemKind: shape.stampingHost === true })
       try {
         if (shape.seed) harness.seedRegistryRow(PROJECT_NO, { archived: shape.seed === 'archived' })
+        if (capabilityId.startsWith('projectTarget.materialChangeRules')) {
+          Object.assign(harness.registryRows()[0], { material_change_rules: null, material_change_rules_version: 0, material_change_rules_history: [] })
+        }
         if (shape.overviewFirst) {
           const ensured = await projectSheetHarness.call(harness.routes, 'POST', '/api/integration/stock-preparation/project-overview/ensure', { user: ACTORS.platformAdmin || PLATFORM_ADMIN, body: {} })
           assert.equal(ensured.statusCode, 200, `M-12: the overview is ensured before ${capabilityId} (${JSON.stringify(ensured.body && ensured.body.error)})`)
@@ -2563,10 +2787,8 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
       }
     }
   }
-  // Anti-vacuity: puller is served the nine S1–S4 routes plus the B4 switch read (PULL); workbench admin and platform
-  // admin those ten plus the PR B pilot read; the confirming operator the two reads plus the three S3 OPERATE routes.
-  // 10 + 11 + 11 + 5.
-  assert.equal(served, 37, 'M-12: the served cells are exactly the matrix\'s pass cells for the eleven routes')
+  // Puller gets eleven routes, both admins also get pilot read and settings write, and the operator gets five.
+  assert.equal(served, 11 + 13 + 13 + 5, 'M-12: every pass cell is served with the project switch on')
 }
 
 async function main() {
