@@ -312,6 +312,128 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.querySelector('[data-testid="connector-card-ops-sys_1"]')?.textContent?.trim()).toBe('')
   })
 
+  it('disables an active connection without sending config', async () => {
+    let overviewCalls = 0
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/integration/hub/overview')) {
+        overviewCalls += 1
+        return jsonResponse(overviewPayload([
+          hubSystem({ status: overviewCalls === 1 ? 'active' : 'inactive' }),
+        ]))
+      }
+      if (String(url).startsWith('/api/integration/read-source-configs')) {
+        return jsonResponse([approvedConfig()])
+      }
+      if (url === '/api/integration/external-systems' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        expect(body).toMatchObject({
+          id: 'sys_1',
+          name: 'PLM 只读桥',
+          kind: 'data-source:sql-readonly',
+          role: 'source',
+          status: 'inactive',
+        })
+        expect(body).not.toHaveProperty('config')
+        expect(body).not.toHaveProperty('credentials')
+        return jsonResponse({ id: 'sys_1', status: 'inactive' })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-disable-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.textContent).toContain('已停用')
+    expect(root.querySelector('[data-testid="connector-card-enable-sys_1"]')).toBeTruthy()
+    expect(root.textContent).not.toContain('data-source:sql-readonly')
+  })
+
+  it('enables an inactive connection', async () => {
+    let overviewCalls = 0
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/integration/hub/overview')) {
+        overviewCalls += 1
+        return jsonResponse(overviewPayload([
+          hubSystem({ status: overviewCalls === 1 ? 'inactive' : 'active' }),
+        ]))
+      }
+      if (String(url).startsWith('/api/integration/read-source-configs')) {
+        return jsonResponse([])
+      }
+      if (url === '/api/integration/external-systems' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { status?: string }
+        expect(body.status).toBe('active')
+        return jsonResponse({ id: 'sys_1', status: 'active' })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+    const root = await mount()
+    expect(root.textContent).toContain('已停用')
+    ;(root.querySelector('[data-testid="connector-card-enable-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.textContent).toContain('可用')
+    expect(root.querySelector('[data-testid="connector-card-disable-sys_1"]')).toBeTruthy()
+  })
+
+  it('deletes a connection after confirm and keeps the card when delete is refused as in use', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    let overviewCalls = 0
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/integration/hub/overview')) {
+        overviewCalls += 1
+        const systems = overviewCalls === 1 ? [hubSystem()] : []
+        return jsonResponse(overviewPayload(systems))
+      }
+      if (String(url).startsWith('/api/integration/read-source-configs')) {
+        return jsonResponse([])
+      }
+      if (String(url).includes('/api/integration/external-systems/sys_1') && init?.method === 'DELETE') {
+        return jsonResponse({ deleted: true, system: { id: 'sys_1' } })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-delete-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="connector-catalog-empty"]')).toBeTruthy()
+    confirmSpy.mockRestore()
+  })
+
+  it('keeps the card and asks to clear references when delete returns 409', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/integration/hub/overview')) {
+        return jsonResponse(overviewPayload([hubSystem()]))
+      }
+      if (String(url).startsWith('/api/integration/read-source-configs')) {
+        return jsonResponse([])
+      }
+      if (String(url).includes('/api/integration/external-systems/sys_1') && init?.method === 'DELETE') {
+        return errorResponse(409, 'ExternalSystemConflictError', 'external system is used by pipelines')
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-delete-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-sys_1"]')).toBeTruthy()
+    expect(root.textContent).toContain('这个连接仍被使用，请先在实施设置里解除引用。')
+    expect(root.textContent).not.toContain('external system is used by pipelines')
+    confirmSpy.mockRestore()
+  })
+
+  it('does not delete when the confirm dialog is cancelled', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    defaultFetch()
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-delete-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    const deleteCall = apiFetchMock.mock.calls.find((call) => (call[1] as RequestInit | undefined)?.method === 'DELETE')
+    expect(deleteCall).toBeUndefined()
+    expect(root.querySelector('[data-testid="connector-card-sys_1"]')).toBeTruthy()
+    confirmSpy.mockRestore()
+  })
+
   it('SENTINEL: extra host/password/connection fields and forbidden phrases never render', async () => {
     const secrets = {
       connectionString: 'Server=10.20.30.40,1433;Database=PLMDB;User Id=svc_plm;Password=hunter2;',

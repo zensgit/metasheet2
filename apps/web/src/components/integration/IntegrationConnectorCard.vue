@@ -52,14 +52,43 @@
       <router-link class="connector-card__link" to="/plm">{{ bi('去配置', 'Configure') }}</router-link>
     </p>
 
+    <p
+      v-if="actionMessage"
+      class="connector-card__action-message"
+      :data-testid="`connector-card-action-${system.id}`"
+    >{{ actionMessage }}</p>
+
     <footer class="connector-card__foot">
       <button
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-test-${system.id}`"
-        :disabled="testing"
+        :disabled="busy"
         @click="emit('test')"
       >{{ testing ? bi('测试中…', 'Testing…') : bi('测试连接', 'Test connection') }}</button>
+      <button
+        v-if="system.status === 'inactive'"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-enable-${system.id}`"
+        :disabled="busy"
+        @click="emit('enable')"
+      >{{ bi('启用', 'Enable') }}</button>
+      <button
+        v-else
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-disable-${system.id}`"
+        :disabled="busy"
+        @click="emit('disable')"
+      >{{ bi('停用', 'Disable') }}</button>
+      <button
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-delete-${system.id}`"
+        :disabled="busy"
+        @click="emit('delete')"
+      >{{ bi('删除', 'Delete') }}</button>
     </footer>
   </article>
 </template>
@@ -78,12 +107,19 @@ const props = defineProps<{
   system: IntegrationHubSystem
   operations: ReadSourceConfigRow[]
   testing?: boolean
+  acting?: boolean
   testMessage?: string
+  actionMessage?: string
 }>()
 
 const emit = defineEmits<{
   test: []
+  disable: []
+  enable: []
+  delete: []
 }>()
+
+const busy = computed(() => Boolean(props.testing || props.acting))
 
 const { locale } = useLocale()
 
@@ -224,7 +260,8 @@ function operationLabel(op: ReadSourceConfigRow): string {
 .connector-card__tested,
 .connector-card__consumers,
 .connector-card__configure,
-.connector-card__test-result {
+.connector-card__test-result,
+.connector-card__action-message {
   margin: 0;
   color: var(--ms-text-2);
 }
@@ -253,6 +290,7 @@ function operationLabel(op: ReadSourceConfigRow): string {
 
 .connector-card__foot {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--ms-space-2);
 }
 
