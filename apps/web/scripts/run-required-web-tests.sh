@@ -1718,6 +1718,20 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
 # substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Connector catalog (2026-12-22): FIVE tokens added, each a new spec that no CI entry ran before.
+# `connectorWizard.test.ts` covers the SQL / HTTP / K3 save helpers; `dataSourcesRouteRedirect` the
+# one-hop `/data-sources` redirect onto `/integrations/workbench?connect=sql`;
+# `IntegrationConnectorCatalogView` the default catalog page; `IntegrationConnectorWizard` the typed
+# connect wizard; `integrationWorkbenchSectionLanding` the legacy `#int-sec-*` / `?section=` hop onto
+# the implementer page. Inserted at their case-insensitive positions: `connectorWizard.test.ts`
+# between `conditional-formatting-dialog-i18n` and `data-sources-api-preview`;
+# `dataSourcesRouteRedirect` between `dataSourcesLoadFailedReseal` and `dingtalk-auth-callback`;
+# `IntegrationConnectorCatalogView` and `IntegrationConnectorWizard` between
+# `guardPolicy.managementScope.spec.ts` and `integrationErrorCodeLabels`;
+# `integrationWorkbenchSectionLanding` between `IntegrationStockPrepPanel` and
+# `IntegrationWorkbenchView`. Each matches exactly one file under apps/web/tests, and a substring
+# check in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1908,9 +1922,11 @@ exec npx vitest run \
   clipboard-no-bare-navigator-clipboard \
   comment-affordance-color-consistency \
   conditional-formatting-dialog-i18n \
+  connectorWizard.test.ts \
   data-sources-api-preview \
   data-sources-ui \
   dataSourcesLoadFailedReseal \
+  dataSourcesRouteRedirect \
   dingtalk-auth-callback \
   dingtalk-internal-view-link-warnings \
   dingtalk-public-form-link-warnings \
@@ -1925,15 +1941,13 @@ exec npx vitest run \
   ForcePasswordChangeView.spec.ts \
   formViewValidation \
   guardPolicy.managementScope.spec.ts \
+  IntegrationConnectorCatalogView \
+  IntegrationConnectorWizard \
   integrationErrorCodeLabels \
   IntegrationK3WiseSetupView \
   IntegrationPipelineRunSection \
   IntegrationRunDetail \
   IntegrationStockPrepPanel \
-  IntegrationConnectorCatalogView \
-  IntegrationConnectorWizard \
-  connectorWizard.test.ts \
-  dataSourcesRouteRedirect \
   integrationWorkbenchSectionLanding \
   IntegrationWorkbenchView \
   lineDerivation \
