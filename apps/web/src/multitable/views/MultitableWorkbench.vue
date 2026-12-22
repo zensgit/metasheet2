@@ -52,7 +52,7 @@
       </button>
       <button v-if="canCreateBasesAndSheets" class="mt-workbench__mgr-btn" data-action="open-template-library" @click="openTemplateLibrary"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('toolbar.templates', isZh) }}</button>
       <button v-if="caps.canManageFields.value && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="save-sheet-as-template" @click="openSaveSheetAsTemplate"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('saveTpl.open', isZh) }}</button>
-      <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="showDashboardView = !showDashboardView" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
+      <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="toggleDashboard" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
       <button v-if="activeViewType === 'form'" class="mt-workbench__mgr-btn" @click="showFormShareManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.shareForm" /></el-icon> {{ wb('toolbar.shareForm', isZh) }}</button>
       <button class="mt-workbench__mgr-btn" @click="openApiTokenManager(null)"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.apiWebhooks" /></el-icon> {{ wb('toolbar.apiWebhooks', isZh) }}</button>
       <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-trash" @click="showTrash = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.trash" /></el-icon> {{ wb('toolbar.trash', isZh) }}</button>
@@ -336,7 +336,7 @@
           v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && canOpenYidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-          :sheet-id="workbench.activeSheetId.value" :fields="yidaVisibleFields" :views="visibleWorkbenchViews"
+          :sheet-id="workbench.activeSheetId.value" :fields="visiblePageFields" :views="visibleWorkbenchViews"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
         />
       </template>
@@ -387,6 +387,9 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
+        <p v-if="handoffLinkNotice" class="mt-workbench__conflict" role="status" data-testid="handoff-link-notice">
+          {{ handoffLinkNotice }}
+        </p>
         <template v-if="workbench.activeSheetId.value && !showDashboardView && !assistantFollowUpActive && !recordViewDenied && !capabilitiesStale">
           <MetaWorkflowLinks
             v-if="canConfigureWorkflowLinks && showWorkflowLinks"
@@ -397,10 +400,11 @@
             @saved="showWorkflowLinks = false; workflowLinkRevision++; showSuccess(isZh ? '已保存关联流程。' : 'Workflow links saved.')"
           />
           <StockPrepRowHandoffs
-            v-if="canReadRowHandoffs || linkedHandoffId"
-            :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+            v-if="canShowRowHandoffs"
+            ref="handoffPanel"
+            :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
             :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
-            :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh"
+            :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh" :fill-page="stockPrepFillPage"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
           />
           <MetaBatchPush
@@ -1158,6 +1162,9 @@ import MetaToolbar from '../components/MetaToolbar.vue'
 import MetaGridTable from '../components/MetaGridTable.vue'
 import StockPreparationYidaTargets from '../../components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import StockPrepRowHandoffs from '../components/StockPrepRowHandoffs.vue'
+import type { StockPrepFillPage } from '../stockPrepLightFill'
+import { readStockPrepBrowserScope } from '../../utils/stockPrepBrowserScope'
+import { stockPrepHandoffLink } from '../stockPrepHandoffLink'
 import MetaExportDialog, { type ExportConfirmPayload } from '../components/MetaExportDialog.vue'
 import MetaCopySheetDialog from '../components/MetaCopySheetDialog.vue'
 import { copySheetLabel, copySheetSuccessToast } from '../utils/meta-copy-sheet-labels'
@@ -2448,11 +2455,38 @@ const activeViewType = computed(() => {
   if (forcedMode) return forcedMode
   return workbench.activeView.value?.type ?? 'grid'
 })
+const handoffPanel = shallowRef<InstanceType<typeof StockPrepRowHandoffs> | null>(null)
+const handoffDraft = computed(() => handoffPanel.value?.hasDraft === true)
+const handoffSubmitting = computed(() => handoffPanel.value?.submitting === true)
+const handoffLink = computed(() => stockPrepHandoffLink(router?.currentRoute?.value))
 const linkedHandoffId = computed(() => {
-  const value = router?.currentRoute?.value?.query?.stockPrepHandoff
-  return typeof value === 'string' ? value : ''
+  const link = handoffLink.value
+  if (link.kind !== 'notification' || link.sheetId !== workbench.activeSheetId.value ||
+      link.viewId !== workbench.activeViewId.value) return ''
+  return link.batchId
 })
 const canReadRowHandoffs = computed(() => capabilitySource.value?.stockPreparationRowHandoffs === true)
+// A sheet can already be selected while the previous capabilities are still mounted.
+// Only the confirmed owner may even list handoffs. The server separately grants each detail.
+const canShowRowHandoffs = computed(() => workbench.capabilitiesSheetId?.value === workbench.activeSheetId.value &&
+  !!workbench.activeSheetId.value && workbench.capabilities.value?.canRead === true &&
+  grid.viewPermission.value?.canAccess !== false &&
+  workbench.viewPermissions.value[workbench.activeViewId.value]?.canAccess !== false &&
+  currentViewPermission.value?.canAccess !== false && (
+    canReadRowHandoffs.value || !!linkedHandoffId.value || handoffDraft.value || handoffSubmitting.value
+  ))
+const handoffLinkNotice = computed(() => {
+  const link = handoffLink.value
+  if (link.kind === 'absent' || !workbenchReady.value || workbench.loading.value) return ''
+  if (link.kind === 'invalid') return isZh.value
+    ? '交接链接格式不正确，请重新打开原通知。' : 'Invalid handoff link. Reopen the original notification.'
+  if (handoffDraft.value || handoffSubmitting.value || showDashboardView.value) return ''
+  if (!linkedHandoffId.value || !canShowRowHandoffs.value || recordViewDenied.value || assistantFollowUpActive.value) {
+    return isZh.value ? '未打开通知中的交接，请核对当前表、视图和访问权限。'
+      : 'Could not open the notified handoff. Check the table, view and your access.'
+  }
+  return ''
+})
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
   && !gridExportClosed.value && !capabilitiesStale.value
@@ -2923,8 +2957,11 @@ const conflictMessage = computed(() => {
 })
 const prefilledManualRowSaving = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.submitting)
 const rejectedManualRowDraft = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.error !== null)
-const workbenchBusy = computed(() => formSubmitting.value || importSubmitting.value || prefilledManualRowSaving.value)
+const workbenchBusy = computed(() => (
+  formSubmitting.value || importSubmitting.value || prefilledManualRowSaving.value || handoffSubmitting.value
+))
 const hasUnsavedWorkbenchDrafts = computed(() => (
+  handoffDraft.value ||
   formDirty.value ||
   fieldManagerDirty.value ||
   viewManagerDirty.value ||
@@ -5284,6 +5321,7 @@ async function onCreateView(input: {
   sortInfo?: Record<string, unknown>
   groupInfo?: Record<string, unknown>
 }) {
+  if (!canLeaveHandoff()) return
   try {
     const res = await workbench.client.createView({
       sheetId: input.sheetId,
@@ -5651,6 +5689,7 @@ async function onDeleteView(viewId: string) {
   // viewId` AFTER the reload never matches — the exit (and the fallback selectView) silently never
   // ran. Capture whether the deleted view was active BEFORE the reload.
   const wasActive = workbench.activeViewId.value === viewId
+  if (wasActive && !canLeaveHandoff()) return
   try {
     await workbench.client.deleteView(viewId)
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
@@ -5885,6 +5924,11 @@ function exitDashboard() {
   showDashboardView.value = false
 }
 
+function toggleDashboard() {
+  if (!showDashboardView.value && !canLeaveHandoff()) return
+  showDashboardView.value = !showDashboardView.value
+}
+
 let baseSelection = 0
 
 async function onSelectBase(baseId: string) {
@@ -6073,8 +6117,19 @@ function onCancelCommentEdit() {
   commentDraft.value = ''
 }
 
+function canLeaveHandoff() {
+  if (handoffSubmitting.value) {
+    showError(isZh.value ? '交接正在提交，请等待结果后再切换。' : 'Wait for the handoff submission before switching.')
+    return false
+  }
+  return !handoffDraft.value || window.confirm(isZh.value
+    ? '当前交接尚未提交。切换后将丢弃本次编辑，是否继续？'
+    : 'This handoff is not submitted. Switch and discard your changes?')
+}
+
 function confirmDiscardContextChanges() {
   if (prefilledManualRowSaving.value) return false
+  if (handoffSubmitting.value) return canLeaveHandoff()
   if (!hasUnsavedWorkbenchDrafts.value) return true
   return window.confirm(wb('confirm.discardContextChanges', isZh.value))
 }
@@ -6093,6 +6148,7 @@ function confirmDiscardCommentEdit() {
 
 function discardWorkbenchDraftsForExternalContextChange() {
   if (rejectedManualRowDraft.value) closeManualRowDialog()
+  handoffPanel.value?.discardDraft()
   formDirty.value = false
   fieldManagerDirty.value = false
   viewManagerDirty.value = false
@@ -6903,11 +6959,81 @@ const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
 const handoffSelection = ref<string[]>([])
 watch([workbench.activeSheetId, workbench.activeViewId, gridPageSizeUserId, canConfigureWorkflowLinks], () => { showWorkflowLinks.value = false })
-// YiDa has its own read/export selection. Use only loaded, displayed records and fresh
-// visible labels, never the off-page title cache used by the grid's batch restore.
-const yidaVisibleFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
+// Use only loaded, displayed records and fresh visible labels for both projections.
+// The off-page title cache used by batch restore can outlive the current permission scope.
+const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridFields.value)
   .filter(field => workbench.fieldPermissions.value[field.id]?.visible !== false
     && grid.fieldPermissions.value[field.id]?.visible !== false))
+// A dashboard round trip remounts the handoff panel but can reuse the original grid.
+// Verify the grid's row owner as well as workspace hints that are independent of login.
+const fillWorkspace = readStockPrepBrowserScope()
+const stockPrepFillPage = computed<StockPrepFillPage | null>(() => {
+  if (!canReadRowHandoffs.value || !canShowRowHandoffs.value || activeViewType.value !== 'grid'
+    || !grid.rowsMatchQuery?.value || grid.loading.value || grid.error.value || viewLoadError.value
+    || workbench.loading.value || workbench.error.value || capabilitiesStale.value
+    || fillWorkspace === null || readStockPrepBrowserScope() !== fillWorkspace
+    || !grid.isWriteIdentityCurrent(grid.captureWriteIdentity())) return null
+  const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
+  if (!displayed?.length) return null
+  const selection = new Set(handoffSelection.value)
+  const visible = selection.size ? displayed.filter(row => selection.has(row.id)) : displayed
+  if (!visible.length || (selection.size && selection.size !== visible.length)) return null
+  if (visible.length > 200) return { selected: !!selection.size, overLimit: true, rows: [], fields: [] }
+  const fields = visiblePageFields.value
+  const primary = resolvePrimaryField(fields)
+  // The template's first visible field is often the same project number on every line.
+  // Never fetch an off-page label or read a hidden code to disambiguate two occurrences.
+  const visibleIds = new Set(fields.map(field => field.id))
+  const materialFields = [
+    manualRowDependentsCodeFieldId.value,
+    manualRowsBlock.value?.componentNameFieldId ?? bomRelationsBlock.value?.componentNameFieldId,
+  ].filter((id): id is string => !!id && visibleIds.has(id))
+  const { componentSpecFieldId, totalQuantityFieldId } = bomRelationsBlock.value ?? {}
+  const specField = componentSpecFieldId && visibleIds.has(componentSpecFieldId) ? componentSpecFieldId : undefined
+  const quantityField = totalQuantityFieldId && visibleIds.has(totalQuantityFieldId) ? totalQuantityFieldId : undefined
+  const current = new Map(grid.rows.value.map(row => [row.id, row]))
+  const rows = []
+  const materialRows = new Set<string>()
+  const counts = new Map<string, number>()
+  for (const { id, version } of visible) {
+    const record = current.get(id)
+    if (!record || version !== record.version) return null
+    const readText = (field: string) => {
+      const value = record.data[field]
+      return typeof value === 'string' ? value.trim() : ''
+    }
+    const material = materialFields.map(readText).filter(Boolean).join(' · ')
+    if (material) materialRows.add(id)
+    const label = material || (primary ? readText(primary.id) : '')
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+    rows.push({ id, version, label })
+  }
+  const duplicateCaptions = new Map<string, boolean>()
+  const enrichedCounts = new Map<string, number>()
+  for (const row of rows) {
+    if (!row.label || counts.get(row.label) !== 1) {
+      const record = materialRows.has(row.id) ? current.get(row.id) : undefined
+      const spec = specField ? record?.data[specField] : undefined
+      const quantity = quantityField ? record?.data[quantityField] : undefined
+      const details = [
+        typeof spec === 'string' && spec.trim() ? (isZh.value ? `规格 ${spec.trim()}` : `Spec ${spec.trim()}`) : '',
+        typeof quantity === 'number' && Number.isFinite(quantity) && quantity >= 0
+          ? (isZh.value ? `数量 ${quantity}` : `Quantity ${quantity}`) : '',
+      ].filter(Boolean)
+      duplicateCaptions.set(row.id, details.length > 0)
+      if (details.length) row.label = [row.label, ...details].join(' · ')
+    }
+    enrichedCounts.set(row.label, (enrichedCounts.get(row.label) ?? 0) + 1)
+  }
+  const positions = new Map(displayed.map((row, i) => [row.id, i + 1]))
+  for (const row of rows) {
+    const hasDetails = duplicateCaptions.get(row.id)
+    if (hasDetails === undefined || (hasDetails && enrichedCounts.get(row.label) === 1)) continue
+    const pos = positions.get(row.id)
+    row.label = [row.label, isZh.value ? `本页第 ${pos} 行` : `Row ${pos}`].filter(Boolean).join(' · ')
+  }
+  return { selected: !!selection.size, rows, fields: fields.map(({ id, name }) => ({ id, name })) }
+})
 const yidaAvailableRows = computed(() => {
   const viewId = workbench.activeViewId.value
   if (!canOpenYidaTargets.value || !grid.rowsMatchQuery.value || workbench.loading.value || workbench.error.value
@@ -6915,7 +7041,7 @@ const yidaAvailableRows = computed(() => {
     || (viewId && workbench.viewPermissions.value[viewId]?.canAccess === false)) return []
   const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
   if (!displayed?.length) return []
-  const primary = resolvePrimaryField(yidaVisibleFields.value)
+  const primary = resolvePrimaryField(visiblePageFields.value)
   const records = new Map(grid.rows.value.map(row => [row.id, row]))
   // Replacing the page or committing a non-title edit must also invalidate a preview.
   return displayed.flatMap(({ id, version }) => {
@@ -7220,8 +7346,8 @@ async function applyCommentDeepLink(recordId: string, options?: {
 // now survives close, per `onCloseDrawer` above, so it can no longer be the sole hash trigger).
 watch([selectedRecordId, inspectorOpen], ([rid, open]) => {
   try {
-    if (rid && open) window.history.replaceState(null, '', `#recordId=${encodeURIComponent(rid)}`)
-    else if (window.location.hash.includes('recordId=')) window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    if (rid && open) window.history.replaceState(window.history.state, '', `#recordId=${encodeURIComponent(rid)}`)
+    else if (window.location.hash.includes('recordId=')) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
   } catch { /* */ }
 })
 
@@ -8020,10 +8146,19 @@ watch(
 )
 
 watch(
-  () => [props.baseId ?? '', props.sheetId ?? '', props.viewId ?? ''] as const,
-  async ([baseId, sheetId, viewId], [prevBaseId, prevSheetId, prevViewId]) => {
+  () => [props.baseId ?? '', props.sheetId ?? '', props.viewId ?? '',
+    handoffLink.value.kind === 'notification' ? handoffLink.value.batchId : ''] as const,
+  async ([baseId, sheetId, viewId, batchId], [prevBaseId, prevSheetId, prevViewId, prevBatchId]) => {
     if (!workbenchReady.value) return
-    if (baseId === prevBaseId && sheetId === prevSheetId && viewId === prevViewId) return
+    if (baseId === prevBaseId && sheetId === prevSheetId && viewId === prevViewId) {
+      if (!batchId || batchId === prevBatchId) return
+      // Query-only navigation can arrive while the dashboard covers the grid, or after
+      // the sidebar switched tables without changing the URL. Never follow an old query
+      // just because the active table changed.
+      if (linkedHandoffId.value) { exitDashboard(); return }
+      const link = handoffLink.value
+      if (link.kind !== 'notification' || link.sheetId !== sheetId || link.viewId !== viewId) return
+    }
     await requestExternalContextSync({ baseId, sheetId, viewId })
   },
 )

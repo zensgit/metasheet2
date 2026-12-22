@@ -140,7 +140,8 @@ function answer(over: Record<string, unknown> = {}): Record<string, unknown> {
       sheetRow('S-02', {
         captured: { firstPullBatchRule: 'predecessor_suffix', labelFormat: 'ordinal', landing: 'promote_prep_fill', placement: 'right' },
         locks: { firstPullBatchRule: true, labelFormat: true, landing: true, placement: true },
-        lockedAt: '2026-11-07T02:00:00.000Z', historyStatus: 'backfilled', labelLocale: 'en', version: 3, may: { set: false },
+        // The settings panel displays browser-local time, including when the test runs west of UTC.
+        lockedAt: new Date(2026, 10, 7, 10, 0).toISOString(), historyStatus: 'backfilled', labelLocale: 'en', version: 3, may: { set: false },
       }),
       sheetRow('S-03', UNCAPTURED),
       sheetRow('S-04', { registryStatus: 'archived', may: { set: false } }),
@@ -516,7 +517,7 @@ describe('PBS-SHEETS — one row per state', () => {
     expect(lock('S-01').textContent).toContain('未锁定:本表还没有批次,可改')
     expect(lock('S-02').dataset.lock).toBe('locked')
     expect(lock('S-02').textContent).toContain('已锁定:本表已有批次标签,改了会让一张表混用两种含义')
-    expect(rowOf(host, 'S-02').querySelector('[data-testid="stock-prep-pull-batch-settings-sheet-locked-at"]')!.textContent).toMatch(/^锁定于 2026-11-07 \d\d:\d\d$/)
+    expect(rowOf(host, 'S-02').querySelector('[data-testid="stock-prep-pull-batch-settings-sheet-locked-at"]')!.textContent).toBe('锁定于 2026-11-07 10:00')
     expect(lock('S-03').dataset.lock).toBe('not_captured')
     expect(lock('S-03').textContent).toContain('安装时采用')
     expect(rowOf(host, 'S-03').textContent).toContain('这张表还没有记下设置')
