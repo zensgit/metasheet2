@@ -19,6 +19,10 @@ const companionStore = requireCjs('../../../../plugins/plugin-attendance/lib/att
     HttpError: new (status: number, code: string, message: string) => Error,
     input: { orgId: string, writes: Array<{ userId: string, workDate: string, timezone: string }> },
   ) => Promise<void>
+  readFrozenTimezones?: (
+    trx: { query: (sql: string, values?: unknown[]) => Promise<unknown[]> },
+    input: { orgId: string, userIds: string[], workDates: string[] },
+  ) => Promise<Map<string, string>>
 }
 const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as {
   activate: (context: { services?: Record<string, unknown> }) => Promise<unknown>
@@ -583,6 +587,10 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       .resolves.toBeUndefined()
     await expect(guard(trx, TestHttpError, { orgId: randomUUID(), writes: [{ userId, workDate: day, timezone: 'Asia/Tokyo' }] })).resolves.toBeUndefined()
     await expect(write()).resolves.toBeUndefined()
+    // The zone read is bound to the organization too: a member of two must not carry a zone from one to the other.
+    const read = (orgId: string) => companionStore.readFrozenTimezones!(trx, { orgId, userIds: [userId], workDates: [day] })
+    expect(await read(live.orgId)).toEqual(new Map([[`${userId}:${day}`, 'UTC']]))
+    expect(await read(randomUUID())).toEqual(new Map())
   })
 
   caseIt('C10 the single-row upsert refuses to re-zone a frozen day with the plugin code', async () => {
