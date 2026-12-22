@@ -75,7 +75,7 @@
           :key="`${pair.date}-${pickerEpoch}`"
           :id="`tasks-detail-editor-${pair.testid}-date`"
           :data-testid="`tasks-detail-editor-${pair.testid}-date`"
-          :model-value="draft[pair.date] ?? ''"
+          :model-value="modelOf(pair.date)"
           :disabled="pending"
           quick
           :today="taskToday"
@@ -89,7 +89,8 @@
           :key="`${pair.time}-${pickerEpoch}-${timeNonce[pair.time]}`"
           :id="`tasks-detail-editor-${pair.testid}-time`"
           :data-testid="`tasks-detail-editor-${pair.testid}-time`"
-          :model-value="draft[pair.time] ?? ''"
+          :model-value="modelOf(pair.time)"
+          :aria-label="t[pair.timeLabel]"
           :disabled="pending"
           :aria-invalid="fieldErrors[pair.time] ? 'true' : undefined"
           :aria-describedby="fieldErrors[pair.time] ? `tasks-detail-editor-${pair.testid}-time-error` : undefined"
@@ -153,7 +154,7 @@
             name="tasks-detail-editor-reminder"
             value="none"
             data-testid="tasks-detail-editor-remind-none"
-            :checked="draft.remindAt === null"
+            :checked="!showReminderEditor"
             :disabled="pending"
             @change="onReminderMode('none')"
           />
@@ -165,20 +166,20 @@
             name="tasks-detail-editor-reminder"
             value="at"
             data-testid="tasks-detail-editor-remind-at"
-            :checked="draft.remindAt !== null"
+            :checked="showReminderEditor"
             :disabled="pending"
             @change="onReminderMode('at')"
           />
           {{ t.editorReminderAt }}
         </label>
-        <template v-if="draft.remindAt !== null">
+        <template v-if="showReminderEditor">
           <label for="tasks-detail-editor-remind-at-input">
             {{ t.editorReminderTimeLabel }}
             <span v-if="browserZone && draft.timeZone && draft.timeZone !== browserZone">({{ browserZone }})</span>
           </label>
           <TaskReminderInput
             :key="`${pickerEpoch}-${reminderEpoch}`"
-            :remind-at="draft.remindAt"
+            :remind-at="modelOf('remindAt')"
             :disabled="pending"
             :aria-invalid="Boolean(fieldErrors.remindAt)"
             :described-by="fieldErrors.remindAt ? 'tasks-detail-editor-remind-at-error' : undefined"
@@ -277,7 +278,10 @@ function zoneOptionsFor(browserZone: string): TimezoneOption[] {
  *     its date). A second update in the same turn merges onto that draft, not the stale prop;
  *   - the first date on a task without a zone takes the browser's zone ([own-07] below);
  *   - an invalid or unfinished date/time draft stays in the picker, disables submit, and does not
- *     emit the previous value. Discard remounts the pickers. Pending only disables them;
+ *     emit the previous value. While that field is invalid its control keeps the model from the
+ *     moment it became invalid, so a same-task reload can refresh the draft without replacing the
+ *     text. Correcting it, Escape, choosing no reminder, or discard shows the draft again.
+ *     Discard remounts the pickers. Pending only disables them;
  *   - touching the reminder (either choice, or the date/time) marks it touched; only a touched
  *     reminder enters the request. The server decides whether an untouched reminder follows a
  *     changed deadline. `null` is no reminder, `''` is an incomplete custom time, and an ISO
@@ -346,8 +350,9 @@ type DateField = 'dueDate' | 'startDate'
 type TimeField = 'dueTime' | 'startTime'
 type EntryField = DateField | TimeField | 'remindAt'
 
-const invalidFields = ref<Partial<Record<EntryField, boolean>>>({})
-const entryInvalid = computed(() => Object.values(invalidFields.value).some(Boolean))
+/** Model held while a field is invalid. A present key, including `''`, is the invalid field. Display only. */
+const pinnedModels = ref<Partial<Record<EntryField, string>>>({})
+const entryInvalid = computed(() => Object.keys(pinnedModels.value).length > 0)
 
 defineExpose({ entryInvalid })
 
@@ -396,6 +401,7 @@ const showDefaultReminderHint = computed(() => deadlineChanged.value && !props.d
 
 /** The reminder last saved on the server, `null` when the task has none. Seconds stay intact. */
 const originalRemindAt = computed(() => props.task.remindAt ?? null)
+const showReminderEditor = computed(() => 'remindAt' in pinnedModels.value || props.draft.remindAt !== null)
 
 /** Explicit keep of that saved value, including no reminder, while the deadline change remains. */
 const reminderKept = computed(() =>
@@ -444,9 +450,16 @@ function currentDraft(): TaskDraft {
   return pendingDraft ?? props.draft
 }
 
+function modelOf(field: EntryField): string {
+  return pinnedModels.value[field] ?? props.draft[field] ?? ''
+}
+
 function onEntryInvalid(field: EntryField, invalid: boolean): void {
-  if (Boolean(invalidFields.value[field]) === invalid) return
-  invalidFields.value = { ...invalidFields.value, [field]: invalid }
+  if ((field in pinnedModels.value) === invalid) return
+  const nextPinned = { ...pinnedModels.value }
+  if (invalid) nextPinned[field] = currentDraft()[field] ?? ''
+  else delete nextPinned[field]
+  pinnedModels.value = nextPinned
 }
 
 function onText(field: 'title' | 'description', event: Event): void {
@@ -513,7 +526,7 @@ function onReminderAt(value: string): void {
 }
 
 function onDiscard(): void {
-  invalidFields.value = {}
+  pinnedModels.value = {}
   pickerEpoch.value += 1
   emit('discard')
   void focusAfterSwap(() => root.value, 'tasks-detail-editor-heading')

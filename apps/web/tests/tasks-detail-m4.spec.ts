@@ -1976,6 +1976,130 @@ describe('FE-4 lists section', () => {
     expect(requests('PATCH', '/api/tasks/t1')).toHaveLength(0)
   })
 
+  it('keeps a directly invalidated due date through a list refresh, then Escape adopts the latest date', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : {
+      version: reads === 2 ? 4 : 5,
+      title: reads === 2 ? 'Plan' : 'Mine',
+      dueAt: '2031-03-20T02:00:00.000Z',
+      dueDate: '2031-03-20',
+      listIds: ['tl_a', 'tl_b'],
+    })))
+    const el = await mountAt('/tasks/t1')
+    expect(control(el, 'due-date').value).toBe('2031-03-15')
+    await typeInto(el, 'title', 'Mine')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await typeInto(el, 'due-date', '2031-02-29')
+    expect(control(el, 'due-date').value).toBe('2031-02-29')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await pick(el, 'tl_b')
+    await click(el, 'tasks-detail-lists-add-submit')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'title').disabled).toBe(false)
+    expect(control(el, 'due-date').value).toBe('2031-02-29')
+    expect(control(el, 'due-date').disabled).toBe(false)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await save(el)
+    expect(patchBodies()).toEqual([])
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    control(el, 'due-date').dispatchEvent(escape)
+    await flush()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(control(el, 'due-date').value).toBe('2031-03-20')
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 4, title: 'Mine' }])
+  })
+
+  it.each(['no reminder', 'escape'] as const)('keeps a directly invalidated reminder through a list refresh that clears it: %s restores saving', async (recovery) => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : {
+      version: reads === 2 ? 4 : 5,
+      title: reads === 2 ? 'Plan' : 'Mine',
+      remindAt: null,
+      listIds: ['tl_a', 'tl_b'],
+    })))
+    const el = await mountAt('/tasks/t1')
+    expectReminder(el, '2031-03-15T01:30:00.000Z')
+    await typeInto(el, 'title', 'Mine')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await typeInto(el, 'remind-at-input', '2031-02-29')
+    expect(control(el, 'remind-at-input').value).toBe('2031-02-29')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await pick(el, 'tl_b')
+    await click(el, 'tasks-detail-lists-add-submit')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'remind-at-input').value).toBe('2031-02-29')
+    expect(control(el, 'remind-at-input').disabled).toBe(false)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await save(el)
+    expect(patchBodies()).toEqual([])
+    if (recovery === 'no reminder') {
+      await click(el, 'tasks-detail-editor-remind-none')
+    } else {
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      control(el, 'remind-at-input').dispatchEvent(escape)
+      await flush()
+      expect(escape.defaultPrevented).toBe(true)
+    }
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'remind-none').checked).toBe(true)
+    expect(shown(el, 'tasks-detail-editor-remind-at-input')).toBeNull()
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 4, title: 'Mine' }])
+  })
+
+  it('keeps a directly invalidated due time through a list refresh and saves its corrected value', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : {
+      version: reads === 2 ? 4 : 5,
+      title: reads === 2 ? 'Plan' : 'Mine',
+      dueAt: reads === 2 ? '2031-03-15T04:00:00.000Z' : '2031-03-15T03:45:00.000Z',
+      dueTime: reads === 2 ? '12:00:00' : '11:45:00',
+      listIds: ['tl_a', 'tl_b'],
+    })))
+    const el = await mountAt('/tasks/t1')
+    expect(control(el, 'due-time').value).toBe('10:00')
+    await typeInto(el, 'title', 'Mine')
+    await typeInto(el, 'due-time', '25:00')
+    expect(control(el, 'due-time').value).toBe('25:00')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await pick(el, 'tl_b')
+    await click(el, 'tasks-detail-lists-add-submit')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'due-time').value).toBe('25:00')
+    expect(control(el, 'due-time').disabled).toBe(false)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await save(el)
+    expect(patchBodies()).toEqual([])
+    await changeTo(el, 'due-time', '11:45')
+    expect(control(el, 'due-time').value).toBe('11:45')
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+      expectedVersion: 4,
+      title: 'Mine',
+      dueTime: '11:45',
+      timeZone: 'Asia/Shanghai',
+    }])
+  })
+
+  it('distinguishes the start and due time inputs by their own label text', async () => {
+    const el = await mountAt('/tasks/t1')
+    const labels = (['start', 'due'] as const).map((field) => {
+      const input = control(el, `${field}-time`)
+      const label = el.querySelector<HTMLLabelElement>(`label[for="${input.id}"]`)
+      expect(label).not.toBeNull()
+      expect(input.getAttribute('aria-label')).toBe(label?.textContent?.trim())
+      return input.getAttribute('aria-label')
+    })
+    expect(labels[0]).not.toBe(labels[1])
+  })
+
   it('uses the task calendar for quick dates, including after a zone change', async () => {
     vi.setSystemTime(new Date('2026-12-20T03:00:00Z'))
     try {
