@@ -792,6 +792,56 @@ describe('display timezones reader of rules/me', () => {
     await vi.advanceTimersByTimeAsync(PRODUCTION_BUDGET_MS)
     expect(warn.mock.calls.slice(1)).toEqual([['Attendance display timezones read failed', { code: null }]])
   })
+  it.each(['an answer', 'a failure'])('sends no further statement while a late read still holds its connection, until %s ends it', async outcome => {
+    vi.useFakeTimers()
+    const canceled = Object.assign(new Error('private value'), { code: '57014' })
+    const pending: Array<() => void> = []
+    const query = vi.fn((sql: string) => sql.includes('to_regclass') ? Promise.resolve(present) : new Promise((resolve, reject) => {
+      pending.push(() => { outcome === 'an answer' ? resolve([{ timezones: ['Europe/London'] }]) : reject(canceled) })
+    }))
+    const { read, warn } = reader(query, { budgetMsForTests: PRODUCTION_BUDGET_MS })
+    const timedOut = () => warn.mock.calls.filter(([text]) => text === 'Attendance display timezones read timed out').length
+    // Two pages open at the same moment, before anything is known to be slow.
+    const first = [read('org-a'), read('org-b')]
+    await vi.advanceTimersByTimeAsync(PRODUCTION_BUDGET_MS)
+    expect(await Promise.all(first)).toEqual([[], []])
+    const statements = query.mock.calls.length
+    expect(pending).toHaveLength(2)
+    expect(timedOut()).toBe(2)
+
+    // Every later page is answered at once and takes no connection, also when only one of the two has ended.
+    const later = vi.fn()
+    for (let page = 0; page < 5; page += 1) void read('org-a').then(later)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(query).toHaveBeenCalledTimes(statements)
+    expect(later.mock.calls).toEqual(Array(5).fill([[]]))
+    pending[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+    void read('org-a').then(later)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(query).toHaveBeenCalledTimes(statements)
+    expect(later).toHaveBeenCalledTimes(6)
+    expect(timedOut()).toBe(2)
+    expect(vi.getTimerCount()).toBe(0)
+
+    pending[1]!()
+    await vi.advanceTimersByTimeAsync(0)
+    query.mockResolvedValueOnce([{ timezones: ['Asia/Kolkata'] }])
+    expect(await read('org-a')).toEqual(['Asia/Kolkata'])
+    expect(query).toHaveBeenCalledTimes(statements + 1)
+  })
+  it('gives each of several reads at one moment its own list', async () => {
+    const answers: Array<(rows: unknown[]) => void> = []
+    const query = vi.fn((sql: string) => sql.includes('to_regclass') ? Promise.resolve(present)
+      : new Promise<unknown[]>(resolve => { answers.push(resolve) }))
+    const { read, warn } = reader(query)
+    const both = [read('org-a'), read('org-b')]
+    await vi.waitFor(() => { expect(answers).toHaveLength(2) })
+    answers[1]!([{ timezones: ['Asia/Kolkata'] }])
+    answers[0]!([{ timezones: ['Europe/London'] }])
+    expect(await Promise.all(both)).toEqual([['Europe/London'], ['Asia/Kolkata']])
+    expect(warn).not.toHaveBeenCalled()
+  })
   it('leaves no timer behind after a normal read', async () => {
     vi.useFakeTimers()
     const { read } = reader(vi.fn().mockResolvedValueOnce(present).mockResolvedValueOnce([{ timezones: ['Asia/Kathmandu'] }]))

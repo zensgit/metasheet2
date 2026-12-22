@@ -427,6 +427,8 @@ function createAttendanceDisplayTimezonesReader({ db, logger, budgetMsForTests }
     ? budgetMsForTests ?? 5000
     : DISPLAY_TIMEZONES_READ_BUDGET_MS
   let tablePresent = false
+  // Reads that passed the budget and still hold, or wait for, a connection of the main pool.
+  let overdue = 0
   async function load(orgId) {
     if (!tablePresent) {
       // Before the migration a missing table must not raise a database error on every rules/me read.
@@ -439,6 +441,9 @@ function createAttendanceDisplayTimezonesReader({ db, logger, budgetMsForTests }
     return Array.isArray(timezones) ? timezones : []
   }
   return async function readAttendanceDisplayTimezones(orgId) {
+    // The budget ends the wait, not the statement; only the pool's own timeouts end that. Until then no other
+    // read starts, or a blocked table would take one connection after another from rules/me itself.
+    if (overdue > 0) return []
     let timer
     const expired = new Promise(resolve => { timer = setTimeout(resolve, budgetMs, null) })
     // A failure is only logged, also one that arrives after the budget.
@@ -449,7 +454,11 @@ function createAttendanceDisplayTimezonesReader({ db, logger, budgetMsForTests }
     })
     try {
       const result = await Promise.race([listed, expired])
-      if (result === null) logger.warn('Attendance display timezones read timed out')
+      if (result === null) {
+        overdue += 1
+        void listed.then(() => { overdue -= 1 })
+        logger.warn('Attendance display timezones read timed out')
+      }
       return result ?? []
     } finally {
       clearTimeout(timer)
