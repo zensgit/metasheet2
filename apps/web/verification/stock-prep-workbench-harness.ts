@@ -22,7 +22,7 @@
 // registered it would mask exactly that class of defect. The stylesheet is not imported either: the
 // rail's 「默认收起」 assertion turns on the absence of a global `[hidden]` reset, and a lane that
 // pulled in another stylesheet could only weaken that.
-import { createApp, defineComponent, h, type Component } from 'vue'
+import { createApp, defineAsyncComponent, defineComponent, h, type Component } from 'vue'
 import { createMemoryHistory, createRouter, createWebHashHistory, RouterView, useRoute } from 'vue-router'
 import { buildMultitableRoute } from '../src/router/multitableRoute'
 import { AppRouteNames } from '../src/router/types'
@@ -60,7 +60,7 @@ function resolveActor(raw: string | null): ActorKey {
 
 // The Back scenarios mount the real embed host with this probe in place of the
 // grid. Other scenarios mount the probe directly through the production route.
-export const stockPrepHarnessMultitableProbe = defineComponent({
+const stockPrepHarnessMultitableProbe = defineComponent({
   props: {
     sheetId: { type: String, default: '' },
     viewId: { type: String, default: '' },
@@ -77,6 +77,24 @@ export const stockPrepHarnessMultitableProbe = defineComponent({
     }, '待填写')
   },
 })
+
+// The document's scoped import map supplies this component only to the real embed host.
+// Resolve production modules after priming the synthetic identity, as for the workspace below.
+export default new URLSearchParams(window.location.search).get('harnessExecutionGrid') === 'true'
+  ? defineAsyncComponent(async () => {
+    const grids = import.meta.glob<{ default: Component }>([
+      '../src/multitable/components/MetaGridTable.vue',
+      '../src/multitable/components/StockPrepLightFill.vue',
+    ])
+    const [{ createExecutionCheckGrid }, { default: Grid }, { default: LightFill }, { multitableClient }] = await Promise.all([
+      import('./stock-prep-fixtures'),
+      grids['../src/multitable/components/MetaGridTable.vue'](),
+      grids['../src/multitable/components/StockPrepLightFill.vue'](),
+      import('../src/multitable/api/client'),
+    ])
+    return createExecutionCheckGrid(Grid, LightFill, multitableClient)
+  })
+  : stockPrepHarnessMultitableProbe
 
 async function main(): Promise<void> {
   const params = new URLSearchParams(window.location.search)
@@ -119,8 +137,7 @@ async function main(): Promise<void> {
 
   let multitableDestination: Component = stockPrepHarnessMultitableProbe
   if (browserHistory) {
-    // Keep the probed grid out of this harness's TypeScript program. Vite
-    // loads the real host, and the fixture substitutes only the grid module.
+    // Exercise the real host's route and history handling with the child selected above.
     const hosts = import.meta.glob<{ default: Component }>('../src/multitable/views/MultitableEmbedHost.vue')
     const loadHost = hosts['../src/multitable/views/MultitableEmbedHost.vue']
     if (!loadHost) throw new Error('Missing Multitable embed host')

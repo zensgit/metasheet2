@@ -2972,19 +2972,6 @@ export async function openStockPrepHarness(
   options: StockPrepOpenOptions,
 ): Promise<StockPrepRouteLog> {
   const log = await installStockPrepRoutes(page, options.scenario, options.routes ?? {})
-  if (options.query?.harnessBrowserHistory === 'true') {
-    await page.route(url => url.pathname === '/src/multitable/views/MultitableWorkbench.vue', route =>
-      route.fulfill({
-        contentType: 'text/javascript',
-        body: options.query?.harnessExecutionGrid === 'true'
-          ? `import { createExecutionCheckGrid } from '/verification/stock-prep-fixtures.ts'
-             import Grid from '/src/multitable/components/MetaGridTable.vue'
-             import LightFill from '/src/multitable/components/StockPrepLightFill.vue'
-             import { multitableClient } from '/src/multitable/api/client.ts'
-             export default createExecutionCheckGrid(Grid, LightFill, multitableClient)`
-          : "export { stockPrepHarnessMultitableProbe as default } from '/verification/stock-prep-workbench-harness.ts'",
-      }))
-  }
   // A SECOND `openStockPrepHarness` on the same `page` (P0-01 and P1-04 both do it) is a fresh
   // document but the SAME origin, so it inherits everything the first run wrote — including
   // `metasheet.stockPrep.operatorHomeMemory.v2:<tenant>:<principal>`, which the board writes on every

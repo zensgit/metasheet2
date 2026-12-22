@@ -195,6 +195,7 @@ node __tests__/stock-preparation-carry-target-binding.test.cjs
 node __tests__/stock-preparation-suggestion-operators.test.cjs
 node __tests__/stock-preparation-apply-writer.test.cjs
 node __tests__/stock-preparation-selected-dispatch-plan.test.cjs
+node __tests__/stock-preparation-selected-reduction-reads.test.cjs
 node __tests__/stock-preparation-selected-append-data.test.cjs
 node __tests__/stock-preparation-selected-demand-candidates.test.cjs
 node __tests__/stock-preparation-selected-dispatch-service.test.cjs

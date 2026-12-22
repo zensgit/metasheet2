@@ -44,7 +44,7 @@ test('offline phase-2 source package', async t => {
   fs.mkdirSync(repo)
   const git = (...args) => run(repo, 'git', ['-c', 'core.autocrlf=false', ...args])
   const commit = () => {
-    git('add', '--', 'apps', 'packages', 'scripts')
+    git('add', '--', '.github', 'apps', 'packages', 'scripts')
     git('update-index', '--chmod=+x', runtime, webRunner)
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
     return git('rev-parse', 'HEAD')
@@ -52,6 +52,12 @@ test('offline phase-2 source package', async t => {
   git('init', '--quiet', '--template=', '--object-format=sha1')
   const src = 'apps/web/src/example.ts'
   const runtime = 'scripts/ops/multitable-onprem-package-build.sh'
+  const verificationInputs = [
+    '.github/workflows/stock-prep-browser-verify.yml',
+    'apps/web/verification/stock-prep-workbench-harness.html',
+    'packages/core-backend/tsconfig.cache.tests.json',
+  ]
+  for (const file of verificationInputs) put(repo, file, 'baseline\n')
   const webRunner = 'apps/web/scripts/run-required-web-tests.sh'
   const webTokens = 'apps/web/scripts/run-required-web-tests.tokens'
   put(repo, webRunner, '#!/usr/bin/env bash\necho base\n')
@@ -80,6 +86,7 @@ test('offline phase-2 source package', async t => {
     .replace(/const baseCommit = '[a-f0-9]{40}'/, "const baseCommit = '" + base + "'")
     .replace(/const firstChange = '[a-f0-9]{40}'/, "const firstChange = '" + first + "'")
   put(repo, tool, source)
+  for (const file of verificationInputs) put(repo, file, 'reviewed\n')
   put(repo, webRunner, '#!/usr/bin/env bash\necho prep\n')
   put(repo, webTokens, 'prep\n')
   put(repo, runtime, '#!/usr/bin/env bash\necho PREP2\n')
@@ -104,9 +111,10 @@ test('offline phase-2 source package', async t => {
     const index = git('write-tree')
     receipt = JSON.parse(build(base, target, 'delivery'))
     assert.equal(git('write-tree'), index)
-    assert.equal(receipt.files, 9)
+    assert.equal(receipt.files, 12)
     const names = JSON.parse(load('manifest.json')).files.map(f => f.file)
     assert.ok(names.includes(flags) && names.includes(flagTest))
+    assert.ok(verificationInputs.every(file => names.includes(file)))
     assert.ok(names.includes(webRunner) && names.includes(webTokens))
     assert.equal(receipt.migrations, 1)
     assert.equal(receipt.targetTree, git('rev-parse', target + '^{tree}'))
@@ -181,6 +189,10 @@ test('offline phase-2 source package', async t => {
     put(repo, extra, 'echo other\n')
     build(base, commit(), 'unrelated', /Unexpected source path/)
     fs.unlinkSync(path.join(repo, extra))
+    const otherWorkflow = '.github/workflows/unrelated.yml'
+    put(repo, otherWorkflow, 'unrelated\n')
+    build(base, commit(), 'other-workflow', /Unexpected source path/)
+    fs.unlinkSync(path.join(repo, otherWorkflow))
     put(repo, existing, 'export const prior = 2\n')
     build(base, commit(), 'schema', /new stock-preparation migrations only/)
   })
