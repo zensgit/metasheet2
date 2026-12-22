@@ -195,8 +195,10 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     fs.mkdirSync(be, { recursive: true })
     fs.cpSync(path.join(backend, 'src'), path.join(be, 'src'), { recursive: true })
     for (const file of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(backend, file), path.join(be, file))
-    fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'))
-    fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'))
+    // A Windows junction links these local directories without requiring a symbolic-link privilege.
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'), linkType)
+    fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'), linkType)
     return scratch
   }
   function patch(root: string, file: string, from: string, to: string): void {

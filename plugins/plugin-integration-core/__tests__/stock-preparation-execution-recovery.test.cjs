@@ -523,6 +523,67 @@ test('RC-10 listExecutions: newest first (started_at DESC, id DESC), paged by th
   await expectCode(w.store.listExecutions({ ...SCOPE, limit: 0 }), { status: 400 })
 })
 
+test('an original source proof reads one successful exact lease run and its intact journal on the current transaction', async () => {
+  const w = storeWorld()
+  const intent = intentModule.buildExecutionIntent({
+    plan: { decisions: [{ decision: 'add', idempotencyKey: 'k-original', record: { rawQuantity: 2 } }] },
+    planDigest: PLAN_DIGEST,
+  })
+  const begun = await seedExecution(w, { intent })
+  const read = overrides => w.db.transaction(trx => w.store.readSelectedOriginalExecutionWithin(trx, {
+    ...SCOPE, leaseRunId: GUARD.leaseRunId, ...overrides,
+  }))
+  assert.equal(await read(), null, 'running is not evidence of a committed row')
+  const reviewReceipts = { synthetic: { recordId: 'rec_original', sourceContentDigest: 'a'.repeat(32) } }
+  await setStatus(w, begun.id, 'succeeded')
+  await w.db.updateRow(T.execution, { bom_review_receipts: reviewReceipts }, { id: begun.id })
+  const source = await read()
+  assert.equal(source.id, begun.id)
+  assert.deepEqual(source.bom_review_receipts, reviewReceipts)
+  assert.equal(source.intent.digest, intent.digest)
+  assert.equal(Object.hasOwn(source, 'started_by'), false)
+  assert.equal(await read({ leaseRunId: 'different-run' }), null)
+  assert.equal(await read({ tenantId: 'other-synthetic-tenant' }), null)
+  const [row] = w.db.rows(T.execution)
+  await w.db.insertOne(T.execution, { ...row, id: 'duplicate-synthetic-execution', lease_id: 'duplicate-synthetic-lease' })
+  assert.equal(await read(), null)
+  await w.db.updateRow(T.execution, { lease_run_id: 'different-run' }, { id: 'duplicate-synthetic-execution' })
+  await w.db.updateRow(T.intent, { chunk_index: 7 }, { id: `${begun.id}:0` })
+  assert.equal(await read(), null)
+})
+
+test('RC-10a history reads past 1000 equal clocks without counting an execution twice if tie order changes between queries', async () => {
+  const w = storeWorld()
+  await seedExecution(w)
+  const [base] = w.db.rows(T.execution)
+  const rows = Array.from({ length: 1001 }, (_, i) => ({ ...base, id: 'exec_' + String(i).padStart(4, '0') }))
+  w.db.select = async (table, { where, orderBy, limit, offset = 0 }) => {
+    assert.equal(table, T.execution)
+    assert.deepEqual(where, { sheet_id: SHEET, project_no: PROJECT })
+    // SQL may break timestamp ties differently on a later OFFSET page.
+    const source = offset && orderBy?.[0] === 'started_at' ? rows.slice().reverse() : rows
+    return source.slice(offset, offset + limit)
+  }
+  const first = await w.store.listExecutions({ ...SCOPE, limit: 2 })
+  assert.equal(first.total, 1001)
+  assert.deepEqual(first.items.map(row => row.id), ['exec_1000', 'exec_0999'])
+  const last = await w.store.listExecutions({ ...SCOPE, cursor: 'exec_0001' })
+  assert.deepEqual(last.items.map(row => row.id), ['exec_0000'])
+  assert.equal(last.nextCursor, null)
+  rows.push(...Array.from({ length: 4000 }, (_, i) => ({ ...base, id: 'extra_' + i })))
+  await expectCode(w.store.listExecutions(SCOPE), { status: 503, reason: 'row_cap' })
+})
+
+test('RC-10b history rejects duplicate execution ids and mismatched scope before projection or counting', async () => {
+  const w = storeWorld()
+  await seedExecution(w)
+  const [row] = w.db.rows(T.execution)
+  for (const patch of [{}, { tenant_id: 'other' }, { project_no: 'other' }, { sheet_id: 'other' }]) {
+    w.db.select = async () => [row, { ...row, ...(Object.keys(patch).length ? { id: 'exec_other' } : {}), ...patch }]
+    await expectCode(w.store.listExecutions({ ...SCOPE, limit: 1 }), { status: 409 })
+  }
+})
+
 // ── the recovery lib over the small-lane world (the real planner, writer, governance and lock) ───────────────────────
 
 const RW_TENANT = 'tenant_rv_a'

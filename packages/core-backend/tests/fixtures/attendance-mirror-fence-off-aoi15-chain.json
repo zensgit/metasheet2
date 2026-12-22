@@ -1,0 +1,2143 @@
+{
+  "chain-actor:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-actor:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-copy:admin:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title",
+          "fld_aoi15c_rel": "#N/A"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15c_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_rel\":\"#N/A\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-copy:admin:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title",
+          "fld_aoi15c_rel": "#N/A"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15c_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_rel\":\"#N/A\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-copy:writer:no-org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title",
+          "fld_aoi15c_rel": "#N/A"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15c_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_rel\":\"#N/A\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-copy:writer:no-org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title",
+          "fld_aoi15c_rel": "#N/A"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15c_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_rel\":\"#N/A\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-copy:writer:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title",
+          "fld_aoi15c_rel": "#N/A"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15c_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_rel\":\"#N/A\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-copy:writer:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title",
+          "fld_aoi15c_rel": "#N/A"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      },
+      {
+        "params": [
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15c_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_rel\":\"#N/A\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-patch:admin:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-patch:admin:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-patch:writer:no-org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-patch:writer:no-org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-patch:writer:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "chain-patch:writer:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15c_chained": "synthetic titlestored relation value",
+          "fld_aoi15c_chained2": "synthetic titlestored chained value",
+          "fld_aoi15c_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15c_title"
+          ],
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15c_chained\":\"synthetic titlestored relation value\",\"fld_aoi15c_chained2\":\"synthetic titlestored chained value\",\"fld_aoi15c_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_chain_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "copy:admin:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title",
+          "fld_aoi15_formula_opt_out": "synthetic title",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_source_derived",
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567",
+          [
+            "rec_aoi15_foreign"
+          ]
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title\",\"fld_aoi15_formula_opt_out\":\"synthetic title\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "copy:admin:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title",
+          "fld_aoi15_formula_opt_out": "synthetic title",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_source_plain",
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain",
+          [
+            "rec_aoi15_foreign"
+          ]
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title\",\"fld_aoi15_formula_opt_out\":\"synthetic title\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "copy:writer:no-org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title",
+          "fld_aoi15_formula_opt_out": "synthetic title",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_source_derived",
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567",
+          [
+            "rec_aoi15_foreign"
+          ]
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title\",\"fld_aoi15_formula_opt_out\":\"synthetic title\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "copy:writer:no-org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title",
+          "fld_aoi15_formula_opt_out": "synthetic title",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_source_plain",
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain",
+          [
+            "rec_aoi15_foreign"
+          ]
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title\",\"fld_aoi15_formula_opt_out\":\"synthetic title\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "copy:writer:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title",
+          "fld_aoi15_formula_opt_out": "synthetic title",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_source_derived",
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567",
+          [
+            "rec_aoi15_foreign"
+          ]
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title\",\"fld_aoi15_formula_opt_out\":\"synthetic title\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "copy:writer:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title",
+          "fld_aoi15_formula_opt_out": "synthetic title",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          "sht_aoi15_source_plain",
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          [
+            "fld_aoi15_link"
+          ],
+          [
+            "rec_aoi15_identity"
+          ]
+        ],
+        "sql": "SELECT field_id, record_id, foreign_record_id FROM meta_links WHERE field_id = ANY($1::text[]) AND record_id = ANY($2::text[]) AND EXISTS ( SELECT 1 FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id WHERE r.id = foreign_record_id AND s.deleted_at IS NULL)"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain",
+          [
+            "rec_aoi15_foreign"
+          ]
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title\",\"fld_aoi15_formula_opt_out\":\"synthetic title\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  }
+}
