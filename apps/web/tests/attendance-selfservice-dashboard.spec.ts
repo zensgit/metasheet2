@@ -2448,6 +2448,62 @@ describe('Attendance self-service dashboard', () => {
       expect(row('request-summer').querySelector('[data-cancel-round-delivery-created]')?.textContent?.trim()).toBe('创建于 2026/4/14 21:00:00')
     })
 
+    // What the overview says about its zone: the three cards, the sentence above the recent
+    // requests, and the banner after each of the three buttons that print one.
+    async function overviewZoneTexts(zone: string) {
+      useLocale().setLocale('zh-CN')
+      withRequests([zoned('request-plain', null)])
+      const withItems = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (!url.includes('/api/attendance/rules/me')) return withItems(input, init)
+        const clock = rulesClockFixture(url)
+        return jsonResponse(200, { ok: true, data: { ...clock,
+          attendanceTimeContext: { ...clock.attendanceTimeContext, effectiveTimezone: zone } } })
+      })
+      app = createApp(AttendanceView, { mode: 'overview' })
+      app.mount(container!)
+      await flushUi(16)
+      const banner = async (label: string) => {
+        Array.from(container!.querySelectorAll('button')).find(button => button.textContent?.trim() === label)!.click()
+        await flushUi(16)
+        return container!.querySelector('.attendance__status')?.textContent?.trim().split(' · ').slice(1).join(' · ')
+      }
+      return {
+        cards: ['汇总', '日历', '异常'].map(cardZoneHint),
+        requests: requestsZoneHint(),
+        requestedIn: container!.querySelector('[data-attendance-request-id="request-plain"] [data-attendance-request-in]')?.textContent?.trim(),
+        refresh: await banner('刷新'),
+        anomalies: await banner('重载异常'),
+        calendar: await banner('下月'),
+      }
+    }
+
+    it.each([
+      ['a New York company, without the offset of today', 'America/New_York', '纽约', '入: 2026/4/14 21:00:00 (-04:00 · 纽约)'],
+      ['a company at offset zero all year', 'Africa/Abidjan', '+00:00 · Africa/Abidjan', '入: 2026/4/15 01:00:00 (+00:00 · Africa/Abidjan)'],
+    ])('cards and banners name the company zone the same way: %s', async (_name, zone, label, requestedIn) => {
+      expect(await overviewZoneTexts(zone)).toEqual({
+        cards: Array(3).fill(`按公司时区 ${label} 统计`),
+        requests: `以下时间为公司时区 ${label}`,
+        requestedIn,
+        refresh: `时间按公司时区 ${label}`,
+        anomalies: `时间按公司时区 ${label}`,
+        calendar: `时间按公司时区 ${label}`,
+      })
+    })
+
+    it('a default rule still saved as UTC is not called the company zone; the times stay as they were', async () => {
+      expect(await overviewZoneTexts('UTC')).toEqual({
+        cards: ['汇总时区上下文: +00:00', '日历时区上下文: +00:00', '异常时区上下文: +00:00'],
+        requests: undefined,
+        requestedIn: '入: 2026/4/15 01:00:00 (+00:00)',
+        refresh: '总览时区上下文: +00:00',
+        anomalies: '异常时区上下文: +00:00',
+        calendar: '日历时区上下文: +00:00',
+      })
+    })
+
     it('adds the request-zone line to the compact recent-requests card subtitle', async () => {
       withRequests([zoned('request-tokyo', 'Asia/Tokyo'), zoned('request-taipei', 'Asia/Taipei')])
       app = createApp(AttendanceView, { mode: 'overview' })

@@ -13000,8 +13000,8 @@ const overviewTimezoneLabel = computed(() => {
         ? heroClockLoadingText.value
         : tr('Rule timezone unavailable', '规则时区不可用')
 })
-const overviewRefreshTimezoneContextHint = computed(() =>
-  `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
+const overviewRefreshTimezoneContextHint = computed(() => overviewCompanyZoneStatusHint.value
+  ?? `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const calendarTimezoneContextHint = computed(() => overviewCompanyZoneCountHint.value
   ?? `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -13022,7 +13022,7 @@ const anomaliesTimezoneContextHint = computed(() => overviewCompanyZoneCountHint
 // Status banners append a clause (「时间按公司时区 +08:00 · 北京」), never the list hint
 // 「以下时间为公司时区 …」, which reads wrong glued onto a sentence such as 「异常已加载（…）。」.
 const overviewCompanyZoneStatusHint = computed(() => {
-  const zone = overviewCompanyTimezone.value
+  const zone = overviewNamedCompanyTimezone.value
   return zone ? companyZoneStatusHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
 })
 const anomaliesStatusContext = computed(() => overviewCompanyZoneStatusHint.value ?? anomaliesTimezoneContextHint.value)
@@ -26883,14 +26883,18 @@ const currentTimeContext = computed(() => parseAttendanceCurrentTimeContext(self
 // zone is unavailable, so is the company zone.
 const overviewCompanyTimezone = computed(() => showOverview.value && resolvedAttendanceTimezone.value
   ? companyZoneFromCurrentContext(currentTimeContext.value) : null)
+// For the sentences only: a default rule still saved as UTC is a zone nobody chose, so no sentence
+// calls it the company zone. The times keep using it.
+const overviewNamedCompanyTimezone = computed(() =>
+  isAttendanceDefaultRulePlaceholderTimezone(overviewCompanyTimezone.value) ? null : overviewCompanyTimezone.value)
 // Above the recent-requests list, whose times are all in this zone. The summary, calendar and
 // anomaly cards list no clock time, so they say which zone their days are counted in instead.
 const overviewCompanyZoneHint = computed(() => {
-  const zone = overviewCompanyTimezone.value
+  const zone = overviewNamedCompanyTimezone.value
   return zone ? companyZonePageHint(zone, heroClockNow.value ?? new Date(), isZh.value) : null
 })
 const overviewCompanyZoneCountHint = computed(() =>
-  companyZoneCountHint(overviewCompanyTimezone.value, heroClockNow.value ?? new Date(), isZh.value))
+  companyZoneCountHint(overviewNamedCompanyTimezone.value, heroClockNow.value ?? new Date(), isZh.value))
 // The viewer's device time as a secondary line under the hero clock, only when its offset differs.
 const heroLocalTime = computed(() =>
   deviceLocalLine(heroClockNow.value, overviewCompanyTimezone.value, readDeviceTimezone(), isZh.value) ?? '')
