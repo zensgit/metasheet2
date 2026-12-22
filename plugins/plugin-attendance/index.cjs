@@ -9918,7 +9918,7 @@ function createImportGroupMemberAssignmentCollector({
       userIdentifierIndex,
     }).userId
     // The commit skips a row refused for its date before any group step; so does this check.
-    let rejected = !rowUserId || !workDate || isImportWorkDateRefused(workDate)
+    let rejected = !rowUserId || isImportWorkDateRefused(workDate)
     if (!rejected && required.length) {
       rejected = required.some((field) => {
         const value = resolveRequiredFieldValue(row, field)
@@ -10316,11 +10316,12 @@ function mapImportBatchRow(row) {
 // The row warning for a work date with no canonical year-first reading; the row is skipped.
 const IMPORT_WORK_DATE_FORMAT_WARNING = 'Invalid workDate: use YYYY-MM-DD (year, month, day)'
 
-// True for a row the importer refuses with that warning: it has a work date, but no canonical one.
-// Such a row is only a row warning. It names no group and is no member assignment, in the preview
-// as in the commit, so it creates no group, adds no member and fails no member check.
+// True for a row the importer skips for its date: one without a canonical date (that warning), or
+// without any date ('Missing workDate'), as a CSV date the parser does not read becomes. No later step
+// fills the date in. Such a row is only a row warning. It names no group and is no member assignment, in
+// the preview as in the commit, so it creates no group, adds no member and fails no member check.
 function isImportWorkDateRefused(workDate) {
-  return Boolean(workDate) && !isCanonicalImportWorkDate(workDate)
+  return !isCanonicalImportWorkDate(workDate)
 }
 
 	function buildSkippedImportSnapshot({ warnings, row, reason }) {
@@ -29467,7 +29468,8 @@ module.exports = {
 	          requiredFields,
 	          punchRequiredFields,
 	          groupSync: asyncGroupSync,
-	          groupIdMap: asyncGroupSync.autoCreate ? null : await loadAttendanceGroupIdMap(db, orgId),
+	          // As in the commit, an existing group counts also when no name may create it (a numeric code).
+	          groupIdMap: await loadAttendanceGroupIdMap(db, orgId),
 	          prepareOnly: true,
 	        })
 	        : null
@@ -44487,9 +44489,12 @@ module.exports = {
           )
           const groupNames = groupSync ? collectAttendanceGroupNames(rows) : new Map()
           const groupWarnings = []
-          let previewGroupIdMap = null
+          // The member check needs the existing groups whatever the names below: a numeric group code is in no
+          // name list, and a row refused for its date names none.
+          const previewGroupIdMap = groupSync?.autoAssignMembers || (groupNames.size && !groupSync?.autoCreate)
+            ? await loadAttendanceGroupIdMap(db, orgId)
+            : null
           if (groupNames.size && !groupSync?.autoCreate) {
-            previewGroupIdMap = await loadAttendanceGroupIdMap(db, orgId)
             for (const [key, name] of groupNames.entries()) {
               if (!previewGroupIdMap.has(key)) groupWarnings.push(`Attendance group not found: ${name}`)
             }
@@ -45457,7 +45462,7 @@ module.exports = {
 	              requiredFields: previewProfile?.requiredFields ?? [],
 	              punchRequiredFields: previewProfile?.punchRequiredFields ?? [],
 	              groupSync: previewGroupSync,
-	              groupIdMap: previewGroupSync.autoCreate ? null : await loadAttendanceGroupIdMap(db, orgId),
+	              groupIdMap: await loadAttendanceGroupIdMap(db, orgId),
 	              prepareOnly: true,
 	            })
 	            await previewRowSource.iterateRows((row, rowIndex) => previewCollector.addRow(row, rowIndex))
