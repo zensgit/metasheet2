@@ -176,6 +176,8 @@ describe('connector field validation', () => {
     expect(validateK3ConnectorFields({ ...k3Fields, version: '' }).map((item) => item.zh)).toEqual(['请填写版本。'])
     expect(validateK3ConnectorFields({ ...k3Fields, baseUrl: 'k3.example.test' }).map((item) => item.zh))
       .toEqual(['Base URL 不是有效地址。'])
+    expect(validateK3ConnectorFields({ ...k3Fields, baseUrl: 'ftp://k3.example.test' }).map((item) => item.zh))
+      .toEqual(['Base URL 须为 http 或 https。'])
     expect(validateK3ConnectorFields({ ...k3Fields, authorityCode: '' }).map((item) => item.zh)).toEqual(['请填写授权码。'])
     expect(validateK3ConnectorFields({
       ...k3Fields,

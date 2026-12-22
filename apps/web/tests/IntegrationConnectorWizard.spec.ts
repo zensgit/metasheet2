@@ -269,6 +269,20 @@ describe('IntegrationConnectorWizard', () => {
     await flushUi()
     expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写 API Key')
     expect(apiFetchMock).not.toHaveBeenCalled()
+
+    setInput('connector-wizard-http-auth-mode', 'bearer')
+    await flushUi()
+    ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写 Bearer token')
+    expect(apiFetchMock).not.toHaveBeenCalled()
+
+    setInput('connector-wizard-http-auth-mode', 'basic')
+    await flushUi()
+    ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写用户名')
+    expect(apiFetchMock).not.toHaveBeenCalled()
   })
 
   it('says the HTTP connection was saved when the later test fails, and can test again', async () => {
@@ -315,6 +329,70 @@ describe('IntegrationConnectorWizard', () => {
     expect(document.querySelector('[data-testid="connector-wizard-http-submit"]')?.textContent).toContain('再测连接')
 
     ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(1)
+    expect(testCalls).toBe(2)
+    expect(saved).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the SQL connection was saved when the later test fails, and can test again', async () => {
+    let testCalls = 0
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/data-sources/test' && method === 'POST') {
+        return jsonResponse({ ok: true, data: { success: true } })
+      }
+      if (url === '/api/data-sources' && method === 'POST') {
+        return jsonResponse({ ok: true })
+      }
+      if (String(url).includes('/schema')) {
+        return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
+      }
+      if (url === '/api/integration/external-systems' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { name: string; kind: string }
+        return jsonResponse({
+          ok: true,
+          data: {
+            id: 'sys-sql-1',
+            tenantId: 'default',
+            workspaceId: null,
+            name: body.name,
+            kind: body.kind,
+            role: 'source',
+            status: 'active',
+          },
+        })
+      }
+      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
+        testCalls += 1
+        if (testCalls === 1) {
+          return jsonResponse({ ok: false, error: { code: 'TEST_FAILED', message: 'dial tcp 10.0.0.8' } }, 502)
+        }
+        return jsonResponse({ ok: true, data: { ok: true } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    setInput('connector-wizard-sql-name', 'Plant Orders')
+    setInput('connector-wizard-sql-host', 'db.internal')
+    setInput('connector-wizard-sql-database', 'erp')
+    setInput('connector-wizard-sql-username', 'reader')
+    setInput('connector-wizard-sql-password', 'db-secret')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+    setInput('connector-wizard-object', 'orders')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const error = document.querySelector('[data-testid="connector-wizard-error"]')
+    expect(error?.textContent).toContain('已保存，连接测试未通过')
+    expect(error?.textContent).not.toContain('10.0.0.8')
+    expect(saved).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="connector-wizard-sql-submit"]')?.textContent).toContain('再测连接')
+
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
     await flushUi(16)
     expect(postedBodies('/api/integration/external-systems')).toHaveLength(1)
     expect(testCalls).toBe(2)
@@ -438,5 +516,69 @@ describe('IntegrationConnectorWizard', () => {
     await flushUi()
     expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('请填写版本')
     expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('does not save K3 when the Base URL is not http or https', async () => {
+    mountWizard({ open: true, initialKind: 'k3' })
+    await flushUi()
+    setInput('connector-wizard-k3-version', '15.1')
+    setInput('connector-wizard-k3-base-url', 'ftp://k3.example.test')
+    setInput('connector-wizard-k3-authority-code', 'authority-value')
+    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(document.querySelector('[data-testid="connector-wizard-error"]')?.textContent).toContain('Base URL 须为 http 或 https')
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('says the K3 connection was saved when the later test fails, and can test again', async () => {
+    let testCalls = 0
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/integration/external-systems' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { name: string; kind: string; config?: Record<string, unknown> }
+        return jsonResponse({
+          ok: true,
+          data: {
+            id: 'sys-k3-1',
+            tenantId: 'default',
+            workspaceId: null,
+            name: body.name,
+            kind: body.kind,
+            role: 'target',
+            status: 'active',
+            config: body.config ?? {},
+          },
+        })
+      }
+      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
+        testCalls += 1
+        if (testCalls === 1) {
+          return jsonResponse({ ok: false, error: { code: 'TEST_FAILED', message: 'dial tcp 10.0.0.8' } }, 502)
+        }
+        return jsonResponse({ ok: true, data: { ok: true } })
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+
+    mountWizard({ open: true, initialKind: 'k3' })
+    await flushUi()
+    setInput('connector-wizard-k3-name', 'K3 Plant')
+    setInput('connector-wizard-k3-version', '15.1')
+    setInput('connector-wizard-k3-base-url', 'https://k3.example.test')
+    setInput('connector-wizard-k3-authority-code', 'authority-value')
+    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const error = document.querySelector('[data-testid="connector-wizard-error"]')
+    expect(error?.textContent).toContain('已保存，连接测试未通过')
+    expect(error?.textContent).not.toContain('10.0.0.8')
+    expect(saved).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="connector-wizard-k3-submit"]')?.textContent).toContain('再测连接')
+
+    ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+    expect(postedBodies('/api/integration/external-systems')).toHaveLength(1)
+    expect(testCalls).toBe(2)
+    expect(saved).toHaveBeenCalledTimes(1)
   })
 })
