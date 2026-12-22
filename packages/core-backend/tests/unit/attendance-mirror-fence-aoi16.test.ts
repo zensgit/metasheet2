@@ -17,9 +17,11 @@
  *   B1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *
  * FIELD CREATE. POST /fields (a generated id, a caller-chosen new id, a caller-chosen id the sheet's config history
- * names) is compared the same way with tests/fixtures/attendance-mirror-fence-off-aoi16-field-create.json, captured
- * with `AOI16_CAPTURE_CREATE_BASELINE=<path>` on the commit that adds those cases, whose src that route is unchanged
- * in (B1c).
+ * names, and an auto-number field without and with an `order`) is compared the same way with
+ * tests/fixtures/attendance-mirror-fence-off-aoi16-field-create.json, captured with
+ * `AOI16_CAPTURE_CREATE_BASELINE=<path>` on the commit that adds those cases, whose src that route is unchanged
+ * in (B1c). The auto-number cases were added later and captured on the src of main before AOI-16; the cases captured
+ * before stayed byte-identical.
  *
  * Mock query, no database.
  */
@@ -518,7 +520,20 @@ function createCasesFor(foreign: Foreign, admin: Session): Case[] {
   ]
 }
 
-const CREATE_CASES = (['plain', 'derived'] as const).flatMap((foreign) => createCasesFor(foreign, SESSIONS['admin:no-org']))
+/** POST /fields of an auto-number field on the source sheet, with a generated id, without and with an `order`. */
+function autoNumberCreateCasesFor(foreign: Foreign, admin: Session): Case[] {
+  const sheetId = sourceOf(foreign)
+  const post = (body: Record<string, unknown>) => http(admin, 'post', '/api/multitable/fields', { sheetId, type: 'autoNumber', ...body })
+  return [
+    { key: `field-create:auto-number:${foreign}`, foreign, kind: 'create', run: () => post({ name: 'Created number' }) },
+    { key: `field-create:auto-number-order:${foreign}`, foreign, kind: 'create', run: () => post({ name: 'Created number', order: 1 }) },
+  ]
+}
+const isAutoNumberCreate = (testCase: Case) => testCase.key.startsWith('field-create:auto-number')
+
+const CREATE_CASES = (['plain', 'derived'] as const).flatMap((foreign) => [
+  ...createCasesFor(foreign, SESSIONS['admin:no-org']), ...autoNumberCreateCasesFor(foreign, SESSIONS['admin:no-org']),
+])
 
 async function observe(testCase: Case): Promise<Observation> {
   world = testCase.world ? testCase.world() : worldOf(testCase.foreign)
@@ -654,10 +669,11 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
       setSwitch('true')
       const observed = await observe(testCase)
       const sheetId = sourceOf(testCase.foreign)
-      const chosen = !testCase.key.startsWith('field-create:generated-id:')
+      const chosen = !testCase.key.startsWith('field-create:generated-id:') && !isAutoNumberCreate(testCase)
+      // An auto-number create (generated id) adds the field edit fence only.
       const extra = chosen
         ? [{ sql: FENCE_SQL, params: [canonicalSheetFenceKey(sheetId)] }, { sql: FIELD_ID_HISTORY_SQL, params: [sheetId, testCase.key.startsWith('field-create:new-id:') ? 'fld_aoi16_created' : F.formula] }]
-        : []
+        : isAutoNumberCreate(testCase) ? [{ sql: FENCE_SQL, params: [canonicalSheetFenceKey(sheetId)] }] : []
       if (testCase.key.startsWith('field-create:dropped-id:')) {
         const result = observed.result as { status: number; body: string }
         seen[testCase.key] = {
