@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdtempSync, readFileSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { entry, entryViolations, eventClosure, eventEdges, eventImportViolations, eventSqlViolations, processStoreViolations, regenerateDirectoryFixture, sourcePopulation, sourcesAt } from '../helpers/security-events-directory-closure'
@@ -12,7 +13,12 @@ const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const sources = sourcesAt(root)
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/security-events/directory-closure.json', import.meta.url), 'utf8'))
 const registrationHelp = 'Stage new source paths and run tests/helpers/regenerate-security-events-directory.ts --write; inspect every changed entry. Classify new population as pending_other_source, adapter_ready_callsite_pending or excluded with a reason; pending_contract is incomplete.'
-afterEach(() => { expect(expect.getState().assertionCalls).toBeGreaterThan(0) })
+afterEach(async () => {
+  expect(expect.getState().assertionCalls).toBeGreaterThan(0)
+  // Vitest 1.x debounces result updates for 10 ms. Let the worker send them and
+  // receive acknowledgements between synchronous scans of the full source tree.
+  await delay(20)
+})
 
 describe('directory event source and capability registration', () => {
   it('keeps the complete event implementation and its imports registered', () => {
