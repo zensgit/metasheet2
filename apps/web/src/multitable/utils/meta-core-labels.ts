@@ -71,6 +71,11 @@ export type MetaCoreLabelKey =
   //     opens the record inspector — distinct from grid.expandRow above, which toggles the
   //     pre-existing inline row-detail preview and is unrelated to the inspector panel.
   | 'grid.openRecord'
+  | 'grid.contextComments' | 'grid.contextCopyCell' | 'grid.contextCopyRange'
+  | 'grid.contextEditCell' | 'grid.contextPaste' | 'grid.contextPasteRange'
+  | 'grid.contextCopied' | 'grid.contextClipboardError' | 'grid.contextClipboardEmpty'
+  | 'grid.contextCopyPending' | 'grid.contextCopyUncertain'
+  | 'grid.contextPasteShortcut' | 'grid.contextTargetChanged' | 'grid.contextPasteInvalid'
   // --- Record locking (design #2278 follow-up) ---
   | 'grid.lockRow' | 'grid.unlockRow' | 'grid.lockedIndicator'
   | 'grid.errorLockRow' | 'grid.errorUnlockRow'
@@ -237,6 +242,20 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.collapseRow': { en: 'Collapse row', zh: '收起行' },
   'grid.expandRow': { en: 'Expand row', zh: '展开行' },
   'grid.openRecord': { en: 'Open record', zh: '打开记录' },
+  'grid.contextComments': { en: 'Open comments', zh: '打开评论' },
+  'grid.contextCopyCell': { en: 'Copy cell', zh: '复制单元格' },
+  'grid.contextCopyRange': { en: 'Copy range', zh: '复制选区' },
+  'grid.contextEditCell': { en: 'Edit cell', zh: '编辑单元格' },
+  'grid.contextPaste': { en: 'Paste', zh: '粘贴' },
+  'grid.contextPasteRange': { en: 'Paste into range', zh: '粘贴到选区' },
+  'grid.contextCopied': { en: 'Cell copied.', zh: '已复制单元格。' },
+  'grid.contextCopyPending': { en: 'Copy in progress. Wait for it to finish before pasting.', zh: '正在复制，请等待复制完成后再粘贴。' },
+  'grid.contextCopyUncertain': { en: 'Clipboard contents could not be confirmed. Copy again before pasting.', zh: '无法确认剪贴板内容，请重新复制后再粘贴。' },
+  'grid.contextClipboardError': { en: 'Could not copy to the clipboard.', zh: '无法复制到剪贴板。' },
+  'grid.contextClipboardEmpty': { en: 'The clipboard has no text to paste.', zh: '剪贴板没有可粘贴的文字。' },
+  'grid.contextPasteShortcut': { en: 'Press Ctrl+V (⌘V on Mac) to paste here.', zh: '请按 Ctrl+V（Mac 为 ⌘V）粘贴。' },
+  'grid.contextTargetChanged': { en: 'The cell changed. Select it again to paste.', zh: '目标单元格已变化，请重新选择后粘贴。' },
+  'grid.contextPasteInvalid': { en: 'This value cannot be pasted into the field.', zh: '该值无法粘贴到此字段。' },
   'grid.lockRow': { en: 'Lock row', zh: '锁定此行' },
   'grid.unlockRow': { en: 'Unlock row', zh: '解锁此行' },
   'grid.lockedIndicator': { en: 'Row is locked', zh: '该行已锁定' },

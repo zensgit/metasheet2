@@ -4,6 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>备料工作台 browser acceptance harness</title>
+    <!-- Only this document's embed host uses the harness grid. API fixtures never intercept source modules. -->
+    <script type="importmap">
+      {
+        "scopes": {
+          "/src/multitable/views/MultitableEmbedHost.vue": {
+            "/src/multitable/views/MultitableWorkbench.vue": "/verification/stock-prep-workbench-harness.ts"
+          }
+        }
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>

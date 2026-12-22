@@ -98,7 +98,7 @@ export function collectImportEdges(root: string, pattern: RegExp, read: (file: s
   for (const file of listAllFiles(root)) {
     const source = read(file)
     if (!pattern.test(source)) continue
-    const relative = path.relative(root, file)
+    const relative = path.relative(root, file).split(path.sep).join('/')
     if (!SOURCE_EXTENSIONS.includes(path.extname(file))) {
       edges.push([relative, `<unparsed ${path.extname(file) || 'file'}>`])
       continue

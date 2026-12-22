@@ -2504,6 +2504,93 @@ paths:
         '403': { description: Sheet or project access denied }
         '404': { description: Sheet is unavailable }
 
+  /api/multitable/sheets/{sheetId}/stock-prep-fill-progress:
+    post:
+      operationId: readStockPreparationFillProgress
+      summary: Read which authorized project rows still need fields filled
+      description: Read-only progress for the requested visible rows. Existing approvals and sequential handoffs keep their own progress. The response carries record versions and field identifiers without cell values.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordIds]
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  description: Current page or selected row IDs. Duplicate IDs are counted once.
+                  items: { type: string, minLength: 1, maxLength: 255 }
+      responses:
+        '200':
+          description: Authorized coverage or a minimal unavailable response when progress cannot be shown
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ['private, no-store'] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [available]
+                        properties:
+                          available: { type: boolean, enum: [false] }
+                      - type: object
+                        additionalProperties: false
+                        required: [available, sheetId, rows, roles]
+                        properties:
+                          available: { type: boolean, enum: [true] }
+                          executionCheckAvailable: { type: boolean, enum: [true] }
+                          sheetId: { type: string }
+                          rows:
+                            type: array
+                            minItems: 1
+                            maxItems: 200
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [id, version]
+                              properties:
+                                id: { type: string }
+                                version: { type: integer, minimum: 0 }
+                          roles:
+                            type: array
+                            minItems: 1
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [stepKey, mine, fieldIds, pendingIds]
+                              properties:
+                                stepKey: { type: string }
+                                mine: { type: boolean }
+                                fieldIds:
+                                  type: array
+                                  minItems: 1
+                                  uniqueItems: true
+                                  items: { type: string }
+                                pendingIds:
+                                  type: array
+                                  maxItems: 200
+                                  uniqueItems: true
+                                  description: IDs from rows with at least one unfilled field for this role
+                                  items: { type: string }
+        '400': { description: Invalid row selection }
+        '401': { description: Authentication required }
+        '403': { description: Sheet or project access denied }
+        '404': { description: Sheet is unavailable }
+
   /api/multitable/sheets/{sheetId}/stock-prep-handoffs:
     get:
       parameters:
@@ -2717,3 +2804,93 @@ paths:
         '403': { description: Approval read permission or project membership denied }
         '404': { description: Malformed, missing or unreadable approval instance or source sheet }
         '410': { description: Source sheet is deleted }
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks/read:
+    post:
+      operationId: readStockPreparationExecutionCheck
+      summary: Read execution checks for one visible row
+      description: Requires current sheet and handoff access with the execution fields visible. An unavailable or stale row may return available=false.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepExecutionCheckRead'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepExecutionCheckReadResult'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks:
+    post:
+      operationId: changeStockPreparationExecutionCheck
+      summary: Confirm or withdraw a role’s unexecuted quantity
+      description: Requires the assigned role, an active registration, current row and expected revision. Confirmation requires a quantity between zero and the row total. Withdrawal omits quantity. The two roles must be confirmed by different people.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepExecutionCheckUpdate'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepExecutionCheckState'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}

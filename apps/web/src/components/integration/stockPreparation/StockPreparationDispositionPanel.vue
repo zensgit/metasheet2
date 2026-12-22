@@ -1,0 +1,538 @@
+<template>
+  <section v-if="changedRows.length" class="disposition" :aria-label="bi('处置试算', 'Disposition preview')">
+    <div class="heading">
+      <div>
+        <span class="muted">{{ paused ? bi('本地方案 · 已暂停分级', 'Local plan · suggestions paused') : bi('当前处置方式 · 本次预览', 'Current plan · preview only') }}</span>
+        <strong class="current-name">{{ planLabel(current) }}</strong>
+      </div>
+      <button v-if="!paused" ref="moreButton" type="button" :aria-expanded="open" :disabled="saving" @click="toggleOpen">
+        {{ open ? bi('收起', 'Less') : bi('更多', 'More') }}
+      </button>
+    </div>
+    <div v-if="paused" class="paused">
+      <p v-if="!samePlan(candidate, current)">{{ bi('未应用的试算', 'Unapplied trial') }} · {{ planLabel(candidate) }}</p>
+      <p v-if="localCopies.length">{{ bi('本地新增副本', 'New local copies') }} · {{ localCopies.join(bi('、', ', ')) }}</p>
+      <p v-if="trialCopies.length">{{ trialCopySummary }}</p>
+      <div v-if="latest" role="status" class="comparison">
+        <h4>{{ bi('本单最新方案', 'Latest order plan') }} v{{ latest.version }} · {{ planLabel(latest.rules.active) }}</h4>
+        <p class="muted">{{ bi('仅核对本地已应用方案与最新方案。不会合并、覆盖或下发。', 'Review the applied local plan and latest plan. No changes are merged, overwritten or dispatched.') }}</p>
+        <table v-if="fieldDifferences.length">
+          <thead><tr>
+            <th scope="col">{{ bi('变化', 'Change') }}</th>
+            <th scope="col">{{ bi('本地', 'Local') }}</th>
+            <th scope="col">{{ bi('最新', 'Latest') }}</th>
+          </tr></thead>
+          <tbody><tr v-for="diff in fieldDifferences" :key="diff.type">
+            <th scope="row">{{ changeLabel(diff.type) }}</th>
+            <td>{{ levelLabel(diff.local) }}</td><td>{{ levelLabel(diff.remote) }}</td>
+          </tr></tbody>
+        </table>
+        <p v-else>{{ bi('两个方案的字段处置方式相同。', 'The field settings are identical.') }}</p>
+        <p v-if="copiesDiffer" class="muted">{{ bi('两边的副本列表也有变化。重读后只保留本单最新副本。', 'Saved copies differ. Reloading keeps only the latest order copies.') }}</p>
+      </div>
+    </div>
+    <ul v-else-if="filterOptions.length" class="totals filters" :aria-label="bi('按分级筛选本页物料', 'Filter materials on this page by level')">
+      <li v-for="option in filterOptions" :key="option.level" :data-level="option.level">
+        <button
+          type="button" :data-testid="`stock-prep-material-filter-${option.level}`"
+          :aria-pressed="levelFilter === option.level" :disabled="saving || blocked"
+          @click="emit('update:levelFilter', option.level)"
+        >{{ option.label }} <b>{{ option.count }}</b></button>
+      </li>
+    </ul>
+    <ul v-else class="totals" :aria-label="bi('本页分级统计', 'Preview counts on this page')">
+      <li v-for="level in levels" :key="level" :data-level="level">
+        {{ levelLabel(level) }} <b>{{ counts[level] }}</b>
+      </li>
+    </ul>
+
+    <div v-if="open && !paused" class="picker" :inert="saving || undefined" @keydown.esc.stop="closeAndFocus">
+      <fieldset>
+        <legend>{{ bi('选择方案试算', 'Choose a plan to compare') }}</legend>
+        <div class="choices">
+          <button
+            v-for="(option, index) in options" :key="index" type="button"
+            :aria-pressed="historyVersion === null && samePlan(candidate, option)" @click="select(option)"
+          >{{ planLabel(option) }}</button>
+        </div>
+      </fieldset>
+      <StockPreparationDispositionHistory
+        v-if="baseline && loadHistory"
+        :load-history="loadHistory"
+        :is-zh="isZh"
+        :plan-label="planLabel"
+        :selected-version="historyVersion"
+        @choose="chooseHistory"
+        @reload="emit('reloadOrder')"
+      />
+      <div class="comparison">
+        <h4>{{ bi('本页级别变化', 'Level changes on this page') }}</h4>
+        <p class="muted">
+          {{ bi('当前', 'Current') }} · {{ planLabel(current) }} →
+          {{ bi('试算', 'Trial') }} · {{ planLabel(candidate) }}
+          <span v-if="historyVersion !== null">{{ bi(`（历史版本 v${historyVersion}）`, `(from v${historyVersion})`) }}</span>
+        </p>
+        <p v-if="historyVersion !== null" class="muted">
+          {{ writable
+            ? bi('先应用到本项目预览，再单独保存到本订单，才会形成新版本。', 'Apply the plan to this preview, then save it to this order to create a new version.')
+            : bi('选择「应用到本项目预览」后，仅影响本次预览。', 'Apply the plan to use it in this preview only.') }}
+        </p>
+        <p v-if="heldCount" class="muted">
+          {{ bi('原始明细中已挂起的行数', 'Rows on hold in the original detail') }} ·
+          {{ heldCount }} · {{ bi('试算保留挂起状态', 'The hold stays in place') }}
+        </p>
+        <p role="status">
+          {{ differences.length
+            ? bi(`有 ${differences.length} 项级别变化`, `${differences.length} changed on this page`)
+            : fieldOnlyChanges.length
+              ? bi('本页物料的整行级别不变。', 'The overall level of each material stays the same.')
+              : bi('两种方案对本页变更的分级相同。', 'Both plans give these changes the same levels.') }}
+        </p>
+        <ul v-if="differences.length" class="differences">
+          <li v-for="item in differences.slice(0, visibleCount)" :key="item.number">
+            <span>
+              <b>{{ bi(`第 ${item.number} 行`, `Row ${item.number}`) }}</b> · {{ item.description }}
+              <small v-if="item.held" class="muted">({{ bi('原行挂起', 'Source on hold') }})</small>
+            </span>
+            <span>{{ levelLabel(item.before) }} → <strong>{{ levelLabel(item.after) }}</strong></span>
+            <small
+              v-for="field in item.fields" :key="field.type" class="row-field-change muted"
+              data-testid="stock-prep-trial-row-field-change"
+            >{{ changeLabel(field.type) }} · {{ levelLabel(field.before) }} → {{ levelLabel(field.after) }}</small>
+          </li>
+        </ul>
+        <button v-if="differences.length > visibleCount" type="button" @click="visibleCount += pageSize">
+          {{ bi('显示更多变化', 'Show more changes') }}
+        </button>
+        <div v-if="fieldOnlyChanges.length" class="field-changes" data-testid="stock-prep-trial-field-changes">
+          <h4>{{ bi('这些行的字段处置变化了，整行级别不变', 'Field changes that leave the row level unchanged') }}</h4>
+          <ul>
+            <li v-for="item in fieldOnlyChanges" :key="item.type">
+              <div>
+                <b>{{ changeLabel(item.type) }}</b>
+                <details v-if="item.numbers.length > pageSize" :key="item.numbers.join(',')" class="muted">
+                  <summary>{{ bi(`查看 ${item.numbers.length} 行`, `Show ${item.numbers.length} rows`) }}</summary>
+                  {{ rowNumbers(item.numbers) }}
+                </details>
+                <span v-else class="muted"> · {{ rowNumbers(item.numbers) }}</span>
+              </div>
+              <span>{{ levelLabel(item.before) }} → <strong>{{ levelLabel(item.after) }}</strong></span>
+            </li>
+          </ul>
+        </div>
+      </div>
+      <button type="button" :aria-expanded="editing" @click="editing = !editing">
+        {{ bi('改名或自定义字段', 'Rename or customize fields') }}
+      </button>
+      <fieldset v-if="editing" class="editor">
+        <legend>{{ bi('自定义方案', 'Customize plan') }}</legend>
+        <p class="muted">{{ bi('数量、单位、移除和无法确定归属的变化必须人工确认。多个字段同时变化时，以最严格的级别为准。', 'Quantity, unit, removal and uncertain matches require review. The strictest level applies across fields.') }}</p>
+        <label class="name">
+          {{ bi('方案名称', 'Plan name') }}
+          <input
+            type="text" maxlength="32" autocomplete="off" :value="displayName(candidate)"
+            @input="rename"
+          >
+        </label>
+        <div class="fields">
+          <label v-for="type in dispositionChangeTypes" :key="type">
+            <span>{{ changeLabel(type) }}</span>
+            <select v-if="manualFields?.includes(type)" disabled>
+              <option value="must">{{ bi('人工维护 · 必须确认', 'Operator entry · must confirm') }}</option>
+            </select>
+            <select
+              v-else
+              :value="configuredLevel(candidate, type)" :disabled="allowedLevels(type).length === 1"
+              @change="editLevel(type, $event)"
+            >
+              <option v-for="level in allowedLevels(type)" :key="level" :value="level">{{ levelLabel(level) }}</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted">{{ bi('本项目预览最多可复用 20 个副本。', 'You can reuse up to 20 copies in this project preview.') }}</p>
+        <button type="button" :disabled="copyCount >= maxSaved" @click="stageCopy">
+          {{ bi('另存为可复用方案', 'Save as reusable plan') }}
+        </button>
+      </fieldset>
+      <p v-if="feedback" role="status">{{ feedbackText }}</p>
+      <div v-if="trialCopies.length" role="status">
+        <p>{{ trialCopySummary }}</p>
+        <p class="muted">{{ writable
+          ? bi('应用后可保存到本订单。取消试算会移除这些副本。', 'Apply these copies to the preview before saving them to the order. Cancelling the trial removes them.')
+          : bi('应用后可在本页复用。取消试算会移除这些副本。', 'Apply these copies to reuse them on this page. Cancelling the trial removes them.') }}</p>
+      </div>
+      <div class="actions">
+        <button type="button" @click="closeAndFocus">{{ bi('取消试算', 'Cancel trial') }}</button>
+        <button type="button" class="apply" :disabled="!hasUnappliedTrial" @click="apply">
+          {{ bi('应用到本项目预览', 'Use in this project preview') }}
+        </button>
+      </div>
+    </div>
+    <div v-if="writable" v-show="open || dirty || saving" class="save-order">
+      <div class="order-summary">
+        <p class="muted">{{ bi('保存已应用的方案和副本，供下次打开本订单时使用。', 'Save the applied plan and its copies for the next time you open this order.') }}</p>
+        <p v-if="localCopies.length">{{ bi('待保存副本', 'Copies pending save') }} · {{ localCopies.join(bi('、', ', ')) }}</p>
+      </div>
+      <button v-if="dirty" type="button" :disabled="saving || blocked" @click="discardDraft">
+        {{ bi('放弃本单草稿', 'Discard order draft') }}
+      </button>
+      <button
+        type="button" data-testid="stock-prep-project-material-change-rules-set"
+        :disabled="!canSubmit" @click="saveOrder"
+      >
+        {{ saving ? bi('正在保存…', 'Saving…') : bi('保存到本订单', 'Save to this order') }}
+      </button>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import StockPreparationDispositionHistory from './StockPreparationDispositionHistory.vue'
+import type { MaterialRulesHistoryEntry, MaterialRulesState } from '../../../services/integration/stockPreparation/materialChangeRules'
+import {
+  allowedLevels, configuredLevel, defaultPlan, dispositionChangeTypes, evaluateDisposition, levels, parsePlan, presetIds, previewDispositionLevel,
+  type DispositionChangeType, type DispositionLevel, type DispositionPlan, type DispositionRow, type PresetId,
+} from '../../../services/integration/stockPreparation/materialDisposition'
+import { dispositionLevelLabels, materialChangeLabels } from '../../../services/integration/stockPreparation/materialChangeLabels'
+import { proposalChangeTypes } from '../../../services/integration/stockPreparation/proposalDisposition'
+import type { RuleEditorDraft } from './materialRulesDraft'
+
+interface Configuration {
+  active: DispositionPlan
+  saved: DispositionPlan[]
+}
+const props = defineProps<{
+  rows: readonly DispositionRow[]
+  isZh: boolean
+  scopeKey: string
+  configuration?: Configuration
+  loadHistory?: () => Promise<MaterialRulesHistoryEntry[]>
+  levelFilter?: 'all' | DispositionLevel
+  manualFields?: readonly DispositionChangeType[]
+  blocked?: boolean
+  saving?: boolean
+  canSave?: boolean
+  paused?: boolean
+  latest?: MaterialRulesState
+  recoveredDraft?: RuleEditorDraft
+}>()
+const emit = defineEmits<{
+  save: [configuration: Configuration]
+  preview: [plan: DispositionPlan]
+  edited: []
+  reloadOrder: []
+  'update:levelFilter': [level: 'all' | DispositionLevel]
+}>()
+
+const presets = presetIds.map(defaultPlan)
+const englishNames: Record<PresetId, string> = {
+  std: 'Standard equipment', custom: 'Custom equipment', spare: 'After-sales spares',
+}
+const bi = (zh: string, en: string) => props.isZh ? zh : en
+const levelLabel = (level: DispositionLevel) => bi(...dispositionLevelLabels[level])
+const changeLabel = (type: DispositionChangeType) => bi(...materialChangeLabels[type])
+
+function displayName(plan: DispositionPlan) {
+  const builtin = presets.find(p => p.preset === plan.preset)!
+  return plan.name === builtin.name ? bi(builtin.name, englishNames[plan.preset]) : plan.name
+}
+function planLabel(plan: DispositionPlan) {
+  const name = displayName(plan) || bi('未命名方案', 'Unnamed plan')
+  const builtin = presets.find(p => p.preset === plan.preset)!
+  const alias = presets.find(p => p.name === name.trim() || englishNames[p.preset].toLowerCase() === name.trim().toLowerCase())
+  if (alias && alias.preset !== plan.preset) {
+    return name + bi('（基于' + builtin.name + '）', ' (based on ' + englishNames[plan.preset] + ')')
+  }
+  const adjusted = alias && dispositionChangeTypes.some(type => configuredLevel(plan, type) !== configuredLevel(builtin, type))
+  return adjusted ? `${name}${bi('（已调整）', ' (adjusted)')}` : name
+}
+function samePlan(a: DispositionPlan, b: DispositionPlan) {
+  return a.preset === b.preset && a.name === b.name
+    && dispositionChangeTypes.every(type => configuredLevel(a, type) === configuredLevel(b, type))
+}
+function copy(plan: DispositionPlan): DispositionPlan {
+  return { ...plan, overrides: { ...plan.overrides } }
+}
+
+const current = ref(defaultPlan('std'))
+const candidate = ref(defaultPlan('std'))
+const selected = ref(defaultPlan('std'))
+const historyVersion = ref<number | null>(null)
+const saved = ref<DispositionPlan[]>([])
+const trialCopies = ref<DispositionPlan[]>([])
+const copyCount = computed(() => saved.value.length + trialCopies.value.length)
+const trialCopySummary = computed(() => bi('本次试算暂存的副本', 'Temporary copies in this trial')
+  + ' · ' + trialCopies.value.map(planLabel).join(bi('、', ', ')))
+const maxSaved = 20
+const baseline = shallowRef<Configuration>()
+const writable = computed(() => !props.paused && props.canSave === true && Boolean(baseline.value))
+const localCopies = computed(() => saved.value.slice(baseline.value?.saved.length ?? 0).map(planLabel))
+const copiesDiffer = computed(() => {
+  const remote = props.latest?.rules.saved
+  return remote && (remote.length !== saved.value.length || saved.value.some((plan, index) => !samePlan(plan, remote[index])))
+})
+const fieldDifferences = computed(() => {
+  const latest = props.latest?.rules.active
+  if (!latest) return []
+  return dispositionChangeTypes.flatMap(type => {
+    if (props.manualFields?.includes(type)) return []
+    const local = configuredLevel(current.value, type)
+    const remote = configuredLevel(latest, type)
+    return local === remote ? [] : [{ type, local, remote }]
+  })
+})
+const dirty = computed(() => {
+  const loaded = baseline.value
+  return Boolean(loaded && (!samePlan(current.value, loaded.active) || saved.value.length !== loaded.saved.length
+    || saved.value.some((plan, index) => !samePlan(plan, loaded.saved[index]))))
+})
+const hasUnappliedTrial = computed(() => trialCopies.value.length > 0 || historyVersion.value !== null || !samePlan(current.value, candidate.value))
+const hasDraft = computed(() => dirty.value || hasUnappliedTrial.value)
+// Browsing a template or history is not itself an edit. Keep unapplied custom
+// fields separate so restoring a draft never applies it to the freshly read rows.
+const hasEdits = computed(() => dirty.value || trialCopies.value.length > 0
+  || (!samePlan(candidate.value, selected.value) && !samePlan(candidate.value, current.value)))
+function captureDraft(): RuleEditorDraft | null {
+  if (!hasEdits.value) return null
+  const keepTrial = historyVersion.value === null
+  return {
+    active: copy(current.value), saved: saved.value.map(copy), trialCopies: trialCopies.value.map(copy),
+    candidate: copy(keepTrial ? candidate.value : current.value),
+    selected: copy(keepTrial ? selected.value : current.value),
+    open: open.value && (keepTrial || trialCopies.value.length > 0), editing: editing.value && keepTrial,
+  }
+}
+defineExpose({ hasDraft, hasEdits, captureDraft })
+const canSubmit = computed(() => writable.value && dirty.value && !props.saving && !props.blocked && !hasUnappliedTrial.value)
+const options = computed(() => [...presets, ...saved.value, ...trialCopies.value])
+const open = ref(false)
+const editing = ref(false)
+const moreButton = ref<HTMLButtonElement>()
+const pageSize = 8
+const visibleCount = ref(pageSize)
+const feedback = ref<'' | 'name' | 'duplicate'>('')
+const feedbackText = computed(() => {
+  if (feedback.value === 'duplicate') return bi('请为另存的方案取一个不同的名称。', 'Choose a different name for the new plan.')
+  return bi('请输入有效的方案名称（1–32 个字符）。', 'Enter a valid plan name (1–32 characters).')
+})
+
+const changedRows = computed(() => props.rows.flatMap((row, index) => {
+  const level = previewDispositionLevel(row, current.value)
+  return level ? [{ row, number: index + 1, level }] : []
+}))
+const counts = computed(() => {
+  const result: Record<DispositionLevel, number> = { must: 0, warn: 0, auto: 0, log: 0 }
+  for (const item of changedRows.value) result[item.level]++
+  return result
+})
+const filterOptions = computed(() => {
+  if (props.levelFilter === undefined || props.paused) return []
+  const available = levels.filter(level => counts.value[level] > 0)
+  if (available.length < 2) return []
+  return [
+    { level: 'all' as const, label: bi('本页全部', 'All on this page'), count: props.rows.length },
+    ...available.map(level => ({ level, label: levelLabel(level), count: counts.value[level] })),
+  ]
+})
+const heldCount = computed(() => changedRows.value.filter(({ row }) => row.reviewStatus === 'held').length)
+
+// A change to the strictest level need not affect every field in the row.
+// Only an order's classified proposal can support this detail, never a snapshot.
+function changedFieldLevels(row: DispositionRow) {
+  if (!baseline.value || props.paused || row.diffType !== 'changed' || row.reviewStatus !== 'held' || row.rowCount !== 1
+    || !Array.isArray(row.changeTypes) || row.changeTypes.length < 2
+    || row.changeTypes.some(type => !proposalChangeTypes.includes(type) || props.manualFields?.includes(type))) return []
+  const types = [...new Set(row.changeTypes)]
+  if (types.length < 2) return []
+  return types.flatMap(type => {
+    const before = configuredLevel(current.value, type)
+    const after = configuredLevel(candidate.value, type)
+    return before === after ? [] : [{ type, before, after }]
+  })
+}
+
+const differences = computed(() => changedRows.value.flatMap(({ row, number, level }) => {
+  const after = evaluateDisposition(row, candidate.value).level
+  if (after === level) return []
+  const description = row.changeTypes.map(changeLabel).join(bi('、', ', '))
+  return [{
+    number, before: level, after, held: row.reviewStatus === 'held', fields: changedFieldLevels(row),
+    description: description || bi('变更类型未提供', 'Change type unavailable'),
+  }]
+}))
+
+// Quantity can keep the whole row at "must" even when a rule for its name,
+// material or model changed. Only use classified private proposal rows here.
+// A historical snapshot has no such evidence and no order configuration.
+const fieldOnlyChanges = computed(() => {
+  if (!baseline.value || props.paused) return []
+  const grouped = new Map<DispositionChangeType, {
+    type: DispositionChangeType; before: DispositionLevel; after: DispositionLevel; numbers: number[]
+  }>()
+  for (const { row, number, level } of changedRows.value) {
+    if (evaluateDisposition(row, candidate.value).level !== level) continue
+    for (const { type, before, after } of changedFieldLevels(row)) {
+      const existing = grouped.get(type)
+      if (existing) existing.numbers.push(number)
+      else grouped.set(type, { type, before, after, numbers: [number] })
+    }
+  }
+  return [...grouped.values()]
+})
+function rowNumbers(numbers: number[]) {
+  return bi(`第 ${numbers.join('、')} 行`, (numbers.length === 1 ? 'Row ' : 'Rows ') + numbers.join(', '))
+}
+
+function select(plan: DispositionPlan) {
+  historyVersion.value = null
+  selected.value = copy(plan)
+  candidate.value = copy(plan)
+  editing.value = false
+  feedback.value = ''
+  visibleCount.value = pageSize
+}
+function chooseHistory(entry: MaterialRulesHistoryEntry) {
+  select(entry.active)
+  historyVersion.value = entry.version
+}
+function close() {
+  open.value = false
+  trialCopies.value = []
+  select(current.value)
+}
+function toggleOpen() {
+  if (open.value) close()
+  else {
+    select(current.value)
+    open.value = true
+  }
+}
+function closeAndFocus() {
+  close()
+  void nextTick(() => moreButton.value?.focus())
+}
+function rename(event: Event) {
+  historyVersion.value = null
+  candidate.value.name = (event.target as HTMLInputElement).value
+  feedback.value = ''
+}
+function editLevel(type: DispositionChangeType, event: Event) {
+  const value = (event.target as HTMLSelectElement).value as DispositionLevel
+  if (!allowedLevels(type).includes(value)) return
+  historyVersion.value = null
+  candidate.value.overrides[type] = value
+  feedback.value = ''
+  visibleCount.value = pageSize
+}
+function validatedCandidate() {
+  const plan = parsePlan(candidate.value)
+  if (!plan) {
+    editing.value = true
+    feedback.value = 'name'
+  }
+  return plan
+}
+function stageCopy() {
+  if (copyCount.value >= maxSaved) return
+  const plan = validatedCandidate()
+  if (!plan) return
+  const name = plan.name.toLowerCase()
+  if (options.value.some(p => p.name.toLowerCase() === name)
+    || Object.values(englishNames).some(n => n.toLowerCase() === name)) {
+    feedback.value = 'duplicate'
+    return
+  }
+  trialCopies.value.push(plan)
+  select(plan)
+}
+function apply() {
+  const plan = validatedCandidate()
+  if (!plan) return
+  current.value = plan
+  saved.value.push(...trialCopies.value)
+  closeAndFocus()
+}
+function discardDraft() {
+  if (!baseline.value || !writable.value || props.saving || props.blocked) return
+  current.value = copy(baseline.value.active)
+  saved.value = baseline.value.saved.map(copy)
+  closeAndFocus()
+}
+function saveOrder() {
+  if (canSubmit.value) emit('save', { active: copy(current.value), saved: saved.value.map(copy) })
+}
+watch(current, plan => emit('preview', copy(plan)))
+watch(hasDraft, pending => { if (pending) emit('edited') })
+watch(() => props.loadHistory, () => {
+  if (historyVersion.value !== null) select(current.value)
+})
+watch(
+  [() => props.scopeKey, () => props.configuration],
+  ([scope, configuration], [previousScope, previousConfig]) => {
+    // A reused instance can receive the new scope before its configuration finishes loading.
+    const stale = previousScope !== undefined && scope !== previousScope && configuration === previousConfig
+    baseline.value = stale ? undefined : configuration
+    current.value = baseline.value ? copy(baseline.value.active) : defaultPlan('std')
+    saved.value = baseline.value?.saved.map(copy) ?? []
+    close()
+    // Only the first, freshly authorized mount may consume the recovery snapshot.
+    const restored = previousScope === undefined && baseline.value ? props.recoveredDraft : undefined
+    if (restored) {
+      current.value = copy(restored.active)
+      saved.value = restored.saved.map(copy)
+      trialCopies.value = restored.trialCopies?.map(copy) ?? []
+      selected.value = copy(restored.selected)
+      candidate.value = copy(restored.candidate)
+      editing.value = restored.editing
+      open.value = restored.open
+    }
+  },
+  { immediate: true },
+)
+watch(() => changedRows.value.length, length => {
+  if (!length) close()
+})
+</script>
+
+<style scoped>
+.disposition { display: grid; gap: 12px; min-width: 0; padding: 16px; color: var(--ms-text-1); border: 1px solid var(--ms-border-light); border-radius: 8px; }
+.heading, .choices, .totals, .actions, .save-order { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.heading { justify-content: space-between; }
+.heading > div { min-width: 0; }
+.current-name { display: block; overflow-wrap: anywhere; }
+.muted { color: var(--ms-text-2); font-size: 0.875rem; }
+ul { list-style: none; margin: 0; padding: 0; }
+.totals li { padding: 3px 8px; background: var(--ms-bg-page); border-radius: 4px; font-size: 0.875rem; }
+.totals.filters li { padding: 0; }
+.totals b { margin-inline-start: 4px; }
+.picker, .comparison, .editor { display: grid; gap: 10px; min-width: 0; }
+.picker { padding-top: 12px; border-top: 1px solid var(--ms-border-light); }
+.picker > button, .editor > button, .comparison > button { justify-self: start; }
+.disposition :is(h4, p) { margin: 0; }
+fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+legend { margin-bottom: 8px; padding: 0; font-weight: 600; }
+button, input, select { font: inherit; color: inherit; background: var(--ms-bg-page); border: 1px solid var(--ms-border-light); border-radius: 5px; padding: 5px 10px; }
+button { cursor: pointer; overflow-wrap: anywhere; }
+button[aria-pressed="true"], .apply { border-color: var(--ms-color-primary); color: var(--ms-color-primary); }
+button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px currentColor; }
+button:disabled { opacity: .55; cursor: default; }
+.disposition :is(button, input, select):focus-visible { outline: 2px solid var(--ms-color-primary); outline-offset: 2px; }
+.comparison { padding: 10px 0; }
+.paused { min-width: 0; overflow-wrap: anywhere; }
+.paused table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .875rem; }
+.paused th, .paused td { padding: 6px 4px; border-bottom: 1px solid var(--ms-border-light); text-align: start; }
+.differences li, .field-changes li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 7px 0; border-bottom: 1px solid var(--ms-border-light); }
+.row-field-change { flex-basis: 100%; overflow-wrap: anywhere; }
+.field-changes { padding: 10px 12px; background: var(--ms-bg-page); border-radius: 6px; overflow-wrap: anywhere; }
+.field-changes li:last-child { padding-bottom: 0; border: 0; }
+.field-changes summary { cursor: pointer; color: var(--ms-color-primary); }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px 16px; }
+.editor label { display: grid; gap: 4px; }
+.editor .name { max-width: 24rem; }
+.editor :is(select, input) { min-width: 0; max-width: 100%; }
+.actions { justify-content: flex-end; }
+.save-order { border-top: 1px solid var(--ms-border-light); padding-top: 10px; }
+.order-summary { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.picker [role="status"] { overflow-wrap: anywhere; }
+</style>
