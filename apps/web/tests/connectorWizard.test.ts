@@ -151,6 +151,13 @@ describe('connector field validation', () => {
       apiKey: '',
       bearerToken: '',
     }).map((item) => item.zh)).toEqual(['请填写 Bearer token。'])
+    expect(validateHttpConnectorFields({
+      ...httpFields,
+      authMode: 'basic',
+      apiKey: '',
+      username: '',
+      password: '',
+    }).map((item) => item.zh)).toEqual(['请填写用户名。', '请填写密码。'])
     expect(validateHttpConnectorFields(httpFields)).toEqual([])
   })
 
@@ -170,6 +177,14 @@ describe('connector field validation', () => {
     expect(validateK3ConnectorFields({ ...k3Fields, baseUrl: 'k3.example.test' }).map((item) => item.zh))
       .toEqual(['Base URL 不是有效地址。'])
     expect(validateK3ConnectorFields({ ...k3Fields, authorityCode: '' }).map((item) => item.zh)).toEqual(['请填写授权码。'])
+    expect(validateK3ConnectorFields({
+      ...k3Fields,
+      authMode: 'login',
+      authorityCode: '',
+      acctId: '',
+      username: '',
+      password: '',
+    }).map((item) => item.zh)).toEqual(['请填写账套。', '请填写用户名。', '请填写密码。'])
     expect(validateK3ConnectorFields(k3Fields)).toEqual([])
   })
 })
