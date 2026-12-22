@@ -46,3 +46,18 @@ for (const secure of [true, false]) {
     await expect.poll(() => log(page)).toEqual([['copy', ['r2', 'r4']], ['paste', 'menu'], ['paste', 'keyboard']])
   })
 }
+
+test('a row that cannot take the manual commands shows them disabled with the reason', async ({ page }) => {
+  mkdirSync(OUT, { recursive: true })
+  await page.setViewportSize({ width: 1100, height: 640 })
+  await page.goto('/verification/grid-row-menu-harness.html')
+  await checkbox(page, 1).click({ button: 'right' })
+  const child = menu(page).getByRole('menuitem', { name: /在此组件下新增子件/ })
+  await expect(child).toBeDisabled()
+  await expect(child).toContainText('这一行缺少图号或名称')
+  await expect(menu(page).getByRole('menuitem', { name: '复制为新行' })).toBeEnabled()
+  const box = (await menu(page).boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(1100)
+  expect(box.y + box.height).toBeLessThanOrEqual(640)
+  await page.screenshot({ path: `${OUT}/grid-row-menu-reasons.png` })
+})

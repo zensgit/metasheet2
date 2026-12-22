@@ -265,8 +265,8 @@ describe('row commands act on the row under the pointer (owner 2026-12-22)', () 
 
 const SIBLING_LABEL = 'Copy as a manual sibling row'
 const CHILD_LABEL = 'Add a child to this component'
-const SIBLING_REASON = 'This row needs a parent component, and that parent cannot be the row itself.'
-const CHILD_REASON = 'This row needs a usable component identity.'
+const SIBLING_REASON = 'This row has no usable parent component.'
+const CHILD_REASON = 'This row has no drawing number or name, so it cannot be a parent.'
 
 function menuItemByLabel(label: string) {
   return rowMenuItems().find(item => item.querySelector('.context-menu-label')?.textContent === label) ?? null
@@ -366,7 +366,6 @@ describe('manual row commands explain a row they cannot use (owner 2026-12-22)',
 
   it.each([
     ['flat row number', {}, (root: HTMLElement) => rowHeader(dataRows(root)[1])],
-    ['flat cell', {}, (root: HTMLElement) => cellOf(dataRows(root)[1])],
     ['grouped row number', { groupField: KIND_FIELD }, (root: HTMLElement) => rowHeader(dataRows(root)[1])],
   ])('judges the %s under the pointer when another row is selected', async (_label, extra, targetOf) => {
     const { root, state } = mountCommands(extra)

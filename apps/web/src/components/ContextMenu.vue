@@ -285,8 +285,8 @@ onUnmounted(stopListening)
   min-width: 0;
   max-width: 100%;
   margin-top: var(--ms-space-1);
-  color: var(--ms-text-3);
-  font-size: 11px;
+  color: var(--ms-text-1);
+  font-size: 12px;
   line-height: 1.35;
   white-space: normal;
   overflow-wrap: anywhere;

@@ -52,12 +52,12 @@ const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> =
   'parent.selectChild': { en: 'Please reselect a child row with an identifiable parent drawing number.', zh: '请重新选择能确认父组件图号的子件行。' },
   'parent.selectComponent': { en: 'Please reselect a component with a drawing number.', zh: '请重新选择有图号的组件行。' },
   'reason.menuSibling': {
-    en: 'This row needs a parent component, and that parent cannot be the row itself.',
-    zh: '这一行需要已有父组件，且父组件不能是它自己。',
+    en: 'This row has no usable parent component.',
+    zh: '这一行没有可用的父组件。',
   },
   'reason.menuChild': {
-    en: 'This row needs a usable component identity.',
-    zh: '这一行需要可用的组件身份。',
+    en: 'This row has no drawing number or name, so it cannot be a parent.',
+    zh: '这一行缺少图号或名称，不能作为父组件。',
   },
   'entry.create': { en: 'Add manual supplementary row', zh: '新增人工补充行' },
   'entry.copy': { en: 'Copy as new row', zh: '复制为新行' },

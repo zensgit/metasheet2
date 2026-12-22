@@ -41,7 +41,7 @@ describe('context menu hint', () => {
       { id: 'plain', label: 'Copy' },
       { id: 'blocked', label: 'Unavailable', disabled: true },
       { separator: true },
-      { id: 'hinted', label: 'Add child', disabled: true, hint: 'This row needs a usable component identity.' },
+      { id: 'hinted', label: 'Add child', disabled: true, hint: 'This row has no drawing number or name, so it cannot be a parent.' },
     ])
     const [plain, blocked, hinted] = items()
     expect(plain.className).toBe('context-menu-item')
@@ -64,7 +64,7 @@ describe('context menu hint', () => {
     expect(hinted.classList.contains('context-menu-item--hint')).toBe(true)
     expect(hinted.getAttribute('aria-disabled')).toBe('true')
     const hint = hinted.querySelector('.context-menu-hint')
-    expect(hint?.textContent).toBe('This row needs a usable component identity.')
+    expect(hint?.textContent).toBe('This row has no drawing number or name, so it cannot be a parent.')
     expect(hinted.getAttribute('aria-describedby')).toBe(hint?.id)
     expect(document.getElementById(hint!.id)).toBe(hint)
   })

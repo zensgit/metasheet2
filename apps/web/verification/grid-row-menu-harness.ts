@@ -5,6 +5,7 @@ import '../src/styles/tokens.css'
 import { createApp, h, ref } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
+import { manualRowLabel } from '../src/multitable/utils/manual-row-labels'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 
 declare global {
@@ -26,6 +27,11 @@ createApp({
     rows, visibleFields, sortRules: [], loading: false, currentPage: 1, totalPages: 1, startIndex: 0, totalRows: rows.length,
     canEdit: true, canDelete: true, canComment: true, enableMultiSelect: true, searchText: '', rowDensity: 'normal',
     contextMenuEnabled: true, canCopyAsNewRow: true, canCopyManualSibling: true, canAddManualChild: true, canPrefillManualRow: true,
+    // The second row stands for a top-level row without a drawing number.
+    manualRowMenuApplicability: (id: string) => id === 'r1' ? {
+      sibling: { applicable: false, reason: manualRowLabel('reason.menuSibling', true) },
+      child: { applicable: false, reason: manualRowLabel('reason.menuChild', true) },
+    } : { sibling: { applicable: true }, child: { applicable: true } },
     manualRowCreate: true, pasteRowCount: waiting.value,
     onCopyRows: (ids: string[]) => { waiting.value = ids.length; log.push(['copy', ids]) },
     onPasteRows: (source: string) => { log.push(['paste', source]) },
