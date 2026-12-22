@@ -256,11 +256,11 @@ async function runRepair(pool: AttendanceLegacyRepairPoolV1, input: AttendanceLe
         canonicalContextFingerprint(originalFreeze), JSON.stringify(frame), JSON.stringify(originalFreeze)])
       // The companion insert only locks the record row. A REPEATABLE READ or SERIALIZABLE writer
       // whose snapshot predates this commit (a core import already waiting on the org timezone key
-      // held above) would neither see the companion nor fail on a lock-only row, and the database
-      // guard reads that same snapshot. Write the row without changing a value: its revision
+      // held above) would neither see the companion nor fail on a lock-only row, and the writers'
+      // frozen-zone check reads that same snapshot. Write the row without changing a value: its revision
       // trigger bumps the target revision, so that writer gets 40001 on the record or revision and
       // retries on a snapshot that sees the companion. to_jsonb(record) and its fingerprint stay as
-      // reviewed, and the zone does not change, so the frozen-zone guard does not fire.
+      // reviewed.
       const touched = await client.query(`UPDATE attendance_records SET updated_at=updated_at
         WHERE id=$1 AND org_id=$2 AND user_id=$3 AND work_date=$4::date RETURNING id`,
       [e.recordId, e.orgId, e.userId, e.workDate])
