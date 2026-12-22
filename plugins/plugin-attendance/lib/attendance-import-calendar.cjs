@@ -62,15 +62,16 @@ function canonicalImportWorkDate(value) {
   return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
-// The instant a direct row date names. Besides parseImportAbsoluteDate's spellings, any accepted row
-// date with a time and a full offset or Z is an instant, whatever its separators and padding, so
-// 2026/07/24T00:30:00+08:00 selects the same day as 2026-07-24T00:30:00+08:00. An hour-only offset
-// (+08) is no instant here: the date is taken as written.
+// The instant a direct row date names. Besides parseImportAbsoluteDate's spellings, a slash or dot date
+// with a time and a full offset or Z is an instant, so 2026/07/24T00:30:00+08:00 selects the same day
+// as 2026-07-24T00:30:00+08:00. Any other spelling is no instant here and keeps the date as written: a
+// hyphen date parseImportAbsoluteDate does not read (2026-7-24, 0:30, a space before the offset) and
+// an hour-only offset (+08).
 function parseImportRowInstant(value) {
   const instant = parseImportAbsoluteDate(value)
   if (instant) return instant
   const match = ROW_WORK_DATE.exec(String(value ?? '').trim())
-  if (!match || !match[8]) return null
+  if (!match || !match[8] || /^\d+-\d+-/.test(match[0])) return null
   const date = canonicalImportWorkDate(value)
   if (!date) return null
   return parseImportAbsoluteDate(`${date}T${match[4].padStart(2, '0')}:${match[5]}:${match[6] ?? '00'}${match[7] ?? ''}${match[8]}`)
@@ -116,9 +117,10 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
     const written = coalesce ? normalizeDateOnly(row.workDate) : row.workDate
     // normalizeDateOnly has already read a complete epoch value. Ten or thirteen digits left over were cut
     // from a longer value (its first ten characters, or the part before a space) and are no epoch value.
-    // In the direct lanes such digits are an instant, which sets the date below.
+    // Such a row keeps its whole text, so that it is refused also when its rows are read again as direct
+    // rows (integration sync). In the direct lanes such digits are an instant, which sets the date below.
     const cutDigits = /^(?:\d{10}|\d{13})$/.test(written ?? '')
-    let workDate = (cutDigits ? null : canonicalImportWorkDate(written)) ?? canonicalizeImportRowWorkDate(written)
+    let workDate = cutDigits ? String(row.workDate) : canonicalImportWorkDate(written) ?? canonicalizeImportRowWorkDate(written)
     if (instant) {
       try {
         baseRule ??= await loadDefaultRule(db, orgId, 'import-calendar', 'strict', enforceSessionOrg)

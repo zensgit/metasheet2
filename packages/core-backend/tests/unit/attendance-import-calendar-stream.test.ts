@@ -310,7 +310,7 @@ describe('one canonical year-first work date per import row', () => {
   })
 })
 
-describe('a direct row date with a full offset is an instant in every accepted spelling', () => {
+describe('a direct slash or dot row date with a full offset is an instant', () => {
   class TestHttpError extends Error {
     constructor(public status: number, public code: string, message: string) { super(message) }
   }
@@ -344,7 +344,6 @@ describe('a direct row date with a full offset is an instant in every accepted s
     '2026/07/24T00:30:00+08:00',
     '2026.07.24 00:30+0800',
     '2026/7/24 0:30:00 +08:00',
-    '2026-7-24T00:30:00+08:00',
   ])('reads %j as the instant it names', async (value) => {
     expect(parseImportRowInstant(value)?.toISOString()).toBe('2026-07-23T16:30:00.000Z')
     expect(dates(await normalize([value]))).toEqual(['2026-07-23'])
@@ -360,6 +359,30 @@ describe('a direct row date with a full offset is an instant in every accepted s
     '07/24/2026T08:00:00Z',
   ])('reads %j as no instant', (value) => {
     expect(parseImportRowInstant(value)).toBeNull()
+  })
+
+  // As on main: a hyphen date parseImportAbsoluteDate does not read keeps the date as written.
+  const writtenHyphenDates = ['2026-7-24T00:30:00+08:00', '2026-07-24 0:30+08:00', '2026-07-24 00:30:00 +08:00', '2026-7-24T16:30:00Z']
+  it.each(writtenHyphenDates)('keeps the date as written in %j', async (value) => {
+    expect(parseImportRowInstant(value)).toBeNull()
+    // Read without any rule or shift, so neither can fail the row nor move its day.
+    expect(dates(await normalize([value], {}, { loadDefaultRule: unexpectedCall, loadShiftAssignment: unexpectedCall }))).toEqual(['2026-07-24'])
+  })
+
+  it('does not fail the import when the instant of a written hyphen date has no single calendar day', async () => {
+    // A default rule in UTC and a published Shanghai shift that ends on 2026-07-24: midnight in Shanghai on
+    // 07-25 is 07-24 in UTC, so neither day shows the instant.
+    const offsets: Record<string, number> = { UTC: 0, 'Asia/Shanghai': 8 }
+    const shanghaiUntilFriday = {
+      toWorkDate: (instant: Date, timeZone: string) => new Date(instant.getTime() + offsets[timeZone] * 3_600_000).toISOString().slice(0, 10),
+      loadShiftAssignment: async (_db: unknown, _org: unknown, _user: unknown, date: string) => (date <= '2026-07-24' ? { shift: { timezone: 'Asia/Shanghai' } } : null),
+    }
+    const written = await normalize(['2026-7-25T00:00:00+08:00'], {}, shanghaiUntilFriday)
+    expect(written.calendarError).toBeNull()
+    expect(dates(written)).toEqual(['2026-07-25'])
+    // Control: the padded spelling is an instant, on main too, and has no single day here.
+    const padded = await normalize(['2026-07-25T00:00:00+08:00'], {}, shanghaiUntilFriday)
+    expect(padded.calendarError).toMatchObject({ status: 422, code: 'IMPORT_CALENDAR_DATE_UNRESOLVED' })
   })
 
   it('looks up the subject and authorizes the possible days of every such row', async () => {
@@ -381,16 +404,27 @@ describe('a direct row date with a full offset is an instant in every accepted s
     expect(dates(result)).toEqual(['2026-07-24'])
   })
 
-  it('reads no epoch value from digits a coalescing lane cut from a longer value', async () => {
+  it('reads no epoch value from digits a coalescing lane cut from a longer value, also when its rows are read again', async () => {
     // What normalizeDateOnly returns for each: the first ten characters, or the part before a space.
     const cut: Record<string, string> = {
       '10000000000000': '1000000000', '20260724083000': '2026072408', '1790094600000 x': '1790094600000', '20260724 x': '20260724',
     }
-    const result = await normalize(Object.keys(cut), { coalesce: true }, { normalizeDateOnly: (value: string) => cut[value] })
-    expect(Object.fromEntries(Object.keys(cut).map((value, index) => [value, dates(result)[index]]))).toEqual({
-      '10000000000000': '1000000000', '20260724083000': '2026072408', '1790094600000 x': '1790094600000', '20260724 x': '2026-07-24',
-    })
-    expect(dates(result).map(value => isCanonicalImportWorkDate(value)).sort()).toEqual([false, false, false, true])
+    const once = await normalize(Object.keys(cut), { coalesce: true }, { normalizeDateOnly: (value: string) => cut[value] })
+    // The cut value keeps its whole text, which a preview shows and the import plan keeps as raw evidence.
+    const expected = ['10000000000000', '20260724083000', '1790094600000 x', '2026-07-24']
+    expect(dates(once)).toEqual(expected)
+    // Integration sync stores these rows in payload.rows, and the commit reads them again as direct rows.
+    const twice = await normalizeImportCalendarRows({ db: {}, orgId: 'org', payload: {}, rows: once.rows, coalesce: false },
+      utcHelpers({ loadDefaultRule: unexpectedCall }))
+    expect(dates(twice)).toEqual(expected)
+    expect(expected.map(value => isCanonicalImportWorkDate(value))).toEqual([false, false, false, true])
+  })
+
+  it('does not merge two values with the same first ten digits', async () => {
+    const rows = ['10000000000000', '10000000001111'].map(workDate => ({ userId: 'u', workDate, fields: {} }))
+    const result = await normalizeImportCalendarRows({ db: {}, orgId: 'org', payload: {}, rows, coalesce: true },
+      utcHelpers({ normalizeDateOnly: (value: string) => value.slice(0, 10) }))
+    expect(dates(result)).toEqual(['10000000000000', '10000000001111'])
   })
 })
 
