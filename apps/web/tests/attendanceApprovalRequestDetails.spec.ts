@@ -99,6 +99,17 @@ describe('attendance approval business details', () => {
     expect(values()[1]).toBe('2026/12/7 15:00:00 (-05:00 · 纽约)')
   })
 
+  it('shows trip times in the labeled device zone, destination time second, when the company zone is not set', async () => {
+    send.mockResolvedValue(new Response(JSON.stringify({ ok: true, data: { request: { id: 'request-a', request_type: 'business_trip' },
+      businessTrip: { requestId: 'request-a', orgId: 'org-a', userId: 'traveller-a', destinationTimezone: 'Asia/Tokyo',
+        startAt: '2026-07-07T20:00:00Z', endAt: '2026-12-07T20:00:00Z' } } })))
+    mount(request('business_trip'), null, 'unset'); await flush()
+    expect(Array.from(root.querySelectorAll('[data-attendance-zone-primary]')).map(node => node.textContent))
+      .toEqual(['2026/7/7 16:00:00 (-04:00 · 纽约)', '2026/12/7 15:00:00 (-05:00 · 纽约)'])
+    expect(Array.from(root.querySelectorAll('[data-attendance-zone-secondary]')).map(node => node.textContent))
+      .toEqual(['目的地时间 2026/7/8 05:00:00（+09:00 · 东京）', '目的地时间 2026/12/8 05:00:00（+09:00 · 东京）'])
+  })
+
   it('keeps the trip rows in place with a placeholder while the company zone is loading', async () => {
     send.mockResolvedValue(new Response(JSON.stringify({ ok: true, data: { request: { id: 'request-a', request_type: 'business_trip' },
       businessTrip: { requestId: 'request-a', orgId: 'org-a', userId: 'traveller-a', destinationTimezone: 'Asia/Tokyo',

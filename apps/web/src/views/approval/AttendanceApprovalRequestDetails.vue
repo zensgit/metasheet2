@@ -101,7 +101,8 @@ const fields = computed(() => {
   const timed = (en: string, zh: string, shown: { value: string, secondary: string }) => field(en, zh, shown.value, shown.secondary)
   if (props.request.request_type === 'business_trip') {
     const trip = detail.value ?? {}
-    const company = normalizeAttendanceTimeZone(props.companyZone)
+    // Not set: this device's zone stands in for it, as the page sentence above says.
+    const company = normalizeAttendanceTimeZone(props.companyZoneState === 'unset' ? readDeviceTimezone() : props.companyZone)
     if (company || zoneLoading.value) {
       const fields = [
         field('Employee', '出差员工', text(trip.userId)),

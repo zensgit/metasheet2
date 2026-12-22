@@ -64,8 +64,8 @@
     </el-table-column>
     <!-- An attendance time carries a zone label of any length: "(+08:00 · 北京)", or the IANA id of a
          zone without a Chinese name. The label is one unit: beside the time when it fits, else whole
-         on a line of its own. 262 holds the longest label at its 12px, and the table still fits a
-         1280px screen. -->
+         on a line of its own. 262 holds the longest id in the zone list at the label's 12px (237 of
+         238px in Chromium on Windows). -->
     <el-table-column :label="t.colCreatedAt" width="262">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
         <template v-if="attendanceInstant && isAttendanceApproval(row)">

@@ -1841,6 +1841,19 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     expect(rulesMeCalls()).toHaveLength(3)
   })
 
+  it('an approval of another organization after a failed read sends one read, not two', async () => {
+    serveRulesMe(() => new Response('{}', { status: 503 }))
+    mockActiveApproval.value = attendanceInstance()
+    await mountView()
+    await vi.waitFor(() => expect(zoneHint()).toBe('公司时区未能读取，以下时间按本机时区显示'))
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(1)
+
+    mockActiveApproval.value = { ...attendanceInstance(), formSnapshot: { ...attendanceSnapshot(), orgId: 'org-b' } }
+    await flushUi(12)
+    expect(rulesMeCalls()).toHaveLength(2)
+  })
+
   it('the same snapshot keys on a non-attendance instance keep their raw rendering', async () => {
     const snapshot = attendanceSnapshot()
     delete snapshot.attendanceRequestId

@@ -1876,9 +1876,8 @@ const { zone: attendanceCompanyZone, state: attendanceCompanyZoneState, retryIfU
   enabled: () => isAttendanceSourcedApproval.value && !!canOpenAttendance.value,
   expectedOrgId: () => attendanceSnapshotOrgId.value,
 })
-// Every reload of the approval publishes a new object. `post`: after the zone read that a changed
-// organization starts by itself.
-watch(approval, () => retryAttendanceCompanyZone(), { flush: 'post' })
+// Every reload of the approval publishes a new object.
+watch(approval, () => retryAttendanceCompanyZone())
 const attendanceZoneHint = computed(() => {
   const state = attendanceCompanyZoneState.value
   if (!isAttendanceSourcedApproval.value || state === 'loading') return ''
