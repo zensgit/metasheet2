@@ -196,12 +196,13 @@ describe('batch push record details', () => {
     expect(document.querySelectorAll('thead th')).toHaveLength(21)
     expect(document.querySelector('[data-testid="batch-push-vertical-limit"]')?.textContent).toContain('at most 20')
     expect(document.querySelector('[data-testid="batch-push-vertical-limit"]')?.textContent).toContain('21 match')
-    expect(document.body.textContent).not.toContain('Row 20')
+    expect(document.querySelectorAll('thead th')[1]?.textContent).toContain('1 · Only')
+    expect(document.querySelectorAll('thead th')[20]?.textContent).toContain('20 · North')
     const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
     setValue(input, 'Only'); await nextTick()
     expect(document.querySelector('[data-testid="batch-push-vertical-limit"]')).toBeNull()
     expect(document.querySelectorAll('thead th')).toHaveLength(2)
-    expect(document.body.textContent).toContain('Row 0')
+    expect(document.querySelectorAll('thead th')[1]?.textContent).toContain('1 · Only')
     const across = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Horizontal')!
     across.click(); await nextTick()
     expect(document.querySelector('table')?.classList.contains('is-vertical')).toBe(false)

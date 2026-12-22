@@ -71,7 +71,7 @@
             <tr>
               <th scope="col">{{ tr('字段', 'Field') }}</th>
               <th v-for="record in shownRecords" :key="record.id" scope="col" :class="{ 'is-changed': record.changed }" :data-record-id="record.id">
-                {{ rowNumber(record) }}<template v-if="record.label"> · {{ record.label }}</template>
+                {{ rowNumber(record) }}<template v-if="titleField"> · {{ cellText(record, titleField) }}</template>
                 <span v-if="record.changed" class="batch-push-changed-mark">{{ tr('已变化', 'Changed') }}</span>
               </th>
             </tr>
@@ -106,7 +106,7 @@ import {
 
 const props = defineProps<{
   fields: Array<{ id: string; name: string; type: string }>
-  records: Array<{ id: string; label: string; data: Record<string, unknown>; changed: boolean }>
+  records: Array<{ id: string; data: Record<string, unknown>; changed: boolean }>
   formatValue: (value: unknown, type: string) => string
   /** Set while the dialog is maximized so the table is no longer capped at 260px. */
   fill?: boolean
@@ -184,6 +184,10 @@ const columnCountText = computed(() => {
 })
 
 const hiddenFieldNames = computed(() => hiddenFields.value.map(field => field.name).join(tr('、', ', ')))
+
+// Names a record in the vertical layout: the first text field, as the server picks it, but shown through formatValue
+// like every other cell.
+const titleField = computed(() => props.fields.find(field => field.type === 'string' || field.type === 'longText') ?? props.fields[0])
 
 function cellText(record: BatchPushReviewRecord, field: { id: string; name: string; type: string }) {
   return reviewCellText(record, field, props.formatValue)
