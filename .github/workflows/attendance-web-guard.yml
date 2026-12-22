@@ -363,6 +363,7 @@ on:
       - 'apps/web/src/views/attendance/attendanceDayTimeContext.ts'
       - 'apps/web/src/views/attendance/useAttendanceRequestTimezone.ts'
       - 'apps/web/src/views/attendance/attendanceCompanyZoneDisplay.ts'
+      - 'apps/web/src/views/attendance/AttendanceOtherZonesLine.vue'
       - 'apps/web/src/views/attendance/useAttendanceCompanyTimezone.ts'
       - 'apps/web/src/views/attendance/AttendanceRequestTimezoneFields.vue'
       - 'apps/web/tests/attendanceEmployeeWorkspaceCommonIcons.spec.ts'
@@ -566,6 +567,7 @@ jobs:
               apps/web/src/views/attendance/attendanceDayTimeContext.ts|\
               apps/web/src/views/attendance/useAttendanceRequestTimezone.ts|\
               apps/web/src/views/attendance/attendanceCompanyZoneDisplay.ts|\
+              apps/web/src/views/attendance/AttendanceOtherZonesLine.vue|\
               apps/web/src/views/attendance/useAttendanceCompanyTimezone.ts|\
               apps/web/src/views/attendance/AttendanceRequestTimezoneFields.vue|\
               apps/web/tests/attendanceEmployeeWorkspaceCommonIcons.spec.ts|\

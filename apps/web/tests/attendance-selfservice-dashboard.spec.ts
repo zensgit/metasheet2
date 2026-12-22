@@ -2551,6 +2551,87 @@ describe('Attendance self-service dashboard', () => {
       expect(container!.querySelector('[data-testid="attendance-hero-time"]')?.textContent).toMatch(/^\d{2}:\d{2}:\d{2}$/)
       expect(container!.querySelector('[data-attendance-hero-local-time]')).toBeNull()
     })
+
+    describe('other display zones of the organization', () => {
+      const plain = (node: Element | null | undefined) => node?.textContent?.replace(/\s/g, ' ') ?? null
+      const row = (id: string) => container!.querySelector(`[data-attendance-request-id="${id}"]`)!
+      const otherZones = (id: string) => plain(row(id).querySelector('[data-attendance-other-zones]'))
+      const requestsCard = () => plain(container!.querySelector('[data-selfservice-card="requests"]'))
+      const sent = () => vi.mocked(apiFetch).mock.calls.map(([input]) => String(input))
+
+      async function open(items: Record<string, unknown>[], displayTimezones?: string[], companyZone = 'Asia/Shanghai') {
+        const base = vi.mocked(apiFetch).getMockImplementation()!
+        vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+          const url = typeof input === 'string' ? input : (input as Request).url
+          if (url.includes('/api/attendance/requests?')) return jsonResponse(200, { ok: true, data: { items } })
+          if (url.includes('/api/attendance/rules/me')) {
+            const clock = rulesClockFixture(url)
+            return jsonResponse(200, { ok: true, data: { ...clock, ...(displayTimezones ? { displayTimezones } : {}),
+              attendanceTimeContext: { ...clock.attendanceTimeContext, effectiveTimezone: companyZone } } })
+          }
+          return base(input, init)
+        })
+        app = createApp(AttendanceView, { mode: 'overview' })
+        app.mount(container!)
+        await flushUi()
+        vi.mocked(apiFetch).mockImplementation(base)
+      }
+
+      it('without a list: no new element, and the same requests and card as with one', async () => {
+        const items = [zoned('request-tokyo', 'Asia/Tokyo'), zoned('request-plain', null)]
+        await open(items)
+        expect(container!.querySelectorAll('[data-attendance-other-zones]')).toHaveLength(0)
+        const card = requestsCard()
+        const children = row('request-plain').childElementCount
+        const reads = sent()
+        app!.unmount()
+        vi.mocked(apiFetch).mockClear()
+
+        await open(items, ['Asia/Tokyo', 'Europe/London'])
+        // The clock and the two rows; the compact card stays as it was.
+        expect(container!.querySelectorAll('[data-attendance-other-zones]')).toHaveLength(3)
+        expect(row('request-plain').childElementCount).toBe(children + 1)
+        expect(requestsCard()).toBe(card)
+        expect(requestsCard()).not.toContain('Other zones')
+        expect(sent()).toEqual(reads)
+      })
+
+      it('every request shows the same zones, also next to its own request zone', async () => {
+        await open([zoned('request-tokyo', 'Asia/Tokyo'), zoned('request-plain', null)], ['Asia/Tokyo', 'Europe/London'])
+        const line = 'Other zones: Tokyo 10:00 AM – 7:00 PM · London 2:00 AM – 11:00 AM'
+        expect(zoneLine('request-tokyo')).toBe('Request zone: 4/15/2026, 10:00:00 AM – 4/15/2026, 7:00:00 PM (+09:00 · Asia/Tokyo)')
+        expect(plain(row('request-tokyo').querySelector('[data-attendance-request-zone]')?.nextElementSibling)).toBe(line)
+        expect(zoneLine('request-plain')).toBeNull()
+        expect(plain(row('request-plain').querySelector('[data-attendance-request-in]')?.parentElement?.nextElementSibling)).toBe(line)
+      })
+
+      it('a New York company: each request is converted at its own instant', async () => {
+        useLocale().setLocale('zh-CN')
+        await open([
+          { ...zoned('request-winter', null), requested_in_at: '2026-01-15T14:00:00.000Z', requested_out_at: '2026-01-15T23:00:00.000Z' },
+          { ...zoned('request-summer', null), requested_in_at: '2026-07-06T13:00:00.000Z', requested_out_at: '2026-07-06T22:00:00.000Z' },
+          { ...zoned('request-in-only', null), requested_in_at: '2026-03-16T13:00:00.000Z', requested_out_at: null },
+          { ...zoned('request-timeless', null), requested_in_at: null, requested_out_at: null },
+        ], ['Europe/London', 'Asia/Kolkata'], 'America/New_York')
+        expect(otherZones('request-winter')).toBe('其他时区：伦敦 01/15 14:00 – 23:00 · 加尔各答 01/15 19:30 – 01/16 04:30')
+        expect(otherZones('request-summer')).toBe('其他时区：伦敦 07/06 14:00 – 23:00 · 加尔各答 07/06 18:30 – 07/07 03:30')
+        expect(otherZones('request-in-only')).toBe('其他时区：伦敦 13:00 · 加尔各答 18:30')
+        expect(otherZones('request-timeless')).toBeNull()
+      })
+
+      it('drops the device line only when a listed zone already shows the same wall time', async () => {
+        deviceZone.value = 'Asia/Seoul'
+        await open([], ['Asia/Tokyo'])
+        const heroLine = () => plain(container!.querySelector('[data-testid="attendance-hero-punch"] [data-attendance-other-zones]'))
+        expect(heroLine()).toMatch(/^Other zones: Tokyo \d{2}:\d{2}$/)
+        expect(container!.querySelector('[data-attendance-hero-local-time]')).toBeNull()
+        app!.unmount()
+
+        await open([], ['Europe/London'])
+        expect(heroLine()).toMatch(/^Other zones: London \d{2}:\d{2}$/)
+        expect(plain(container!.querySelector('[data-attendance-hero-local-time]'))).toMatch(/^Local \d{2}:\d{2} \(Asia\/Seoul\)$/)
+      })
+    })
   })
 
   it('hides approval actions from employee self-service request cards', async () => {
