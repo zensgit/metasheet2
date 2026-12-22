@@ -242,7 +242,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       context.services.queue = importQueue
       return originalActivate.call(this, context)
     }
-    // C35 is the first case, on 2025-11-02, 2026-03-07 and 2026-03-08; every later case's days follow it.
+    // C28 and C35 run first, on days from 2025-11-01 to 2026-03-08; every later case's days follow them.
     punchClock.setOnlinePunchInstantForTests('2025-10-30T20:00:00.000Z')
     admin = await live.start()
     await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [admin.userId])
@@ -906,10 +906,10 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
   caseIt('C22 an import reads a frozen day in its frozen zone and the day before in its own frame, in preview and commit', async () => {
     const employee = await employeeUser()
     const day = caseDay()
-    // A 09:00-18:00 shift with no zone of its own (stored as UTC) is published for the day before and
-    // the day. As in C5, the punch freezes the shift day in the policy zone, here Asia/Tokyo; the day
-    // before has no frozen zone.
-    await assignZonelessShift(employee.userId, shift(day, -1), day)
+    // A 09:00-18:00 shift with no zone of its own (stored as UTC) is published for the day before, the day
+    // and the day after. As in C5, the punch freezes the shift day in the policy zone, here Asia/Tokyo; the
+    // other two have no frozen zone.
+    await assignZonelessShift(employee.userId, shift(day, -1), shift(day, 1))
     // 09:00-17:15 local is 00:00Z-08:15Z.
     await mustSaveDefault('Asia/Tokyo', at(shift(day, -1), '20:00'))
     const inResp = await punch(employee.token, 'check_in', at(day, '00:00'))
@@ -958,6 +958,12 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     expect(unmatchedStored.map(({ timezone, in: firstIn, out }) => ({ timezone, in: firstIn, out })))
       .toEqual([{ timezone: 'Asia/Tokyo', in: at(shift(day, -1), '03:00'), out: at(day, '08:00') }])
     expect(shown(unmatchedPreview)).toEqual(unmatchedStored.map(({ in: firstIn, out, status }) => ({ in: firstIn, out, status })))
+
+    // (4) The day after is not frozen, so an import on it reads both days in the shift's zone, as before the
+    // fix: 03:00Z on the frozen day lies in no window. Read in its frozen zone, the day would contain it.
+    const nextDay = await importCommitRows(employee.userId, [{ userId: employee.userId, workDate: shift(day, 1), fields: { firstInAt: at(day, '03:00'), lastOutAt: at(shift(day, 1), '08:00') } }])
+    expect(nextDay.status, nextDay.raw).toBe(200)
+    expect((await recordOn(employee.userId, shift(day, 1))).companion).toBeUndefined()
     await expectHealthy(employee, day, 'Asia/Tokyo', 'Asia/Shanghai')
   })
 
