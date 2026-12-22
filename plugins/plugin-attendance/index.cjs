@@ -7145,22 +7145,7 @@ function buildZonedDate(dateString, timeString, timeZone) {
   }
 }
 
-// The instant of a punch's wall clock on a frozen day. buildZonedDate takes the offset at the wall clock
-// read as UTC, which for some hours around a DST change is the other side's offset (03:30 on 2026-03-08 in
-// America/New_York became 04:30). Such a result does not show the wall clock again; it is then read with
-// the offset at the actual instant. A wall clock in a gap has no instant and keeps buildZonedDate's result,
-// and so does one in a fold.
-function buildFrozenDayPunchInstant(dateString, timeString, timeZone) {
-  const single = buildZonedDate(dateString, timeString, timeZone)
-  const wall = buildZonedDate(dateString, timeString)
-  if (!single || !wall) return single
-  const shows = (instant) => instant.getTime() + getTimeZoneOffset(instant, timeZone) * 60000 === wall.getTime()
-  if (shows(single)) return single
-  const actual = new Date(wall.getTime() - getTimeZoneOffset(single, timeZone) * 60000)
-  return shows(actual) ? actual : single
-}
-
-function parseImportedDateTime(value, workDate, timeZone, buildWallInstant = buildZonedDate) {
+function parseImportedDateTime(value, workDate, timeZone) {
   if (!value) return null
   if (value instanceof Date) return value
   const text = String(value).trim()
@@ -7170,15 +7155,15 @@ function parseImportedDateTime(value, workDate, timeZone, buildWallInstant = bui
   const dateMatch = text.match(/\d{4}-\d{2}-\d{2}/)
   const timeMatch = text.match(/\d{2}:\d{2}(:\d{2})?/)
   if (dateMatch && timeMatch) {
-    return buildWallInstant(dateMatch[0], timeMatch[0], timeZone)
+    return buildZonedDate(dateMatch[0], timeMatch[0], timeZone)
   }
   if (timeMatch && workDate) {
-    return buildWallInstant(workDate, timeMatch[0], timeZone)
+    return buildZonedDate(workDate, timeMatch[0], timeZone)
   }
   return parseDateInput(text)
 }
 
-function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInAt, buildWallInstant = buildZonedDate } = {}) {
+function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInAt } = {}) {
   const timezone = rule?.timezone
   const workStartTime = normalizeTimeString(rule?.workStartTime ?? rule?.work_start_time)
   const workEndTime = normalizeTimeString(rule?.workEndTime ?? rule?.work_end_time)
@@ -7192,7 +7177,7 @@ function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInA
     ),
   )
 
-  const parsed = parseImportedDateTime(value, workDate, timezone, buildWallInstant)
+  const parsed = parseImportedDateTime(value, workDate, timezone)
   if (!parsed || !isOvernight || !workStartTime || !workDate) return parsed
   if (value instanceof Date) return parsed
   const text = String(value ?? '').trim()
@@ -7210,16 +7195,14 @@ function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInA
     return parsed
   }
   const nextDate = addDaysToDateKey(workDate, 1)
-  return nextDate ? buildWallInstant(nextDate, timeMatch[0], timezone) : parsed
+  return nextDate ? buildZonedDate(nextDate, timeMatch[0], timezone) : parsed
 }
 
-// frozenDay: rule carries the day's frozen zone (see buildFrozenDayPunchInstant).
-function parseImportedPunchDateTimes({ firstInValue, lastOutValue, workDate, rule, frozenDay = false }) {
-  const buildWallInstant = frozenDay ? buildFrozenDayPunchInstant : buildZonedDate
-  const firstInAt = parseImportedPunchDateTime(firstInValue, workDate, rule, { isFirstIn: true, buildWallInstant })
+function parseImportedPunchDateTimes({ firstInValue, lastOutValue, workDate, rule }) {
+  const firstInAt = parseImportedPunchDateTime(firstInValue, workDate, rule, { isFirstIn: true })
   return {
     firstInAt,
-    lastOutAt: parseImportedPunchDateTime(lastOutValue, workDate, rule, { firstInAt, buildWallInstant }),
+    lastOutAt: parseImportedPunchDateTime(lastOutValue, workDate, rule, { firstInAt }),
   }
 }
 
@@ -30860,7 +30843,6 @@ module.exports = {
 	            lastOutValue: rawLastOutValue,
 	            workDate,
 	            rule: ruleForMetrics,
-	            frozenDay: Boolean(frozenWrite),
 	          })
 	          const importAttribution = await resolveImportRowWorkDateAttribution({
 	            db: trx,
@@ -44762,7 +44744,6 @@ module.exports = {
               lastOutValue: valueFor('lastOutAt'),
               workDate,
               rule: ruleForMetrics,
-              frozenDay: Boolean(frozenWrite),
             })
             if (frozenWrite) {
               await resolveImportRowWorkDateAttribution({
