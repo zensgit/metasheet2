@@ -79,6 +79,26 @@ export interface ConnectorSchemaObject {
   kind: 'table' | 'view'
 }
 
+export interface ConnectorWizardIssue {
+  field: string
+  zh: string
+  en: string
+}
+
+export type ConnectorConnectStage = 'draft-test' | 'create' | 'save' | 'test'
+
+export class ConnectorConnectError extends Error {
+  readonly stage: ConnectorConnectStage
+  readonly savedId?: string
+
+  constructor(stage: ConnectorConnectStage, savedId?: string) {
+    super(stage)
+    this.name = 'ConnectorConnectError'
+    this.stage = stage
+    this.savedId = savedId
+  }
+}
+
 function trim(value: string): string {
   return value.trim()
 }
@@ -124,6 +144,85 @@ function parsePort(value: string): number | '' | undefined {
   if (!normalized) return undefined
   const parsed = Number(normalized)
   return Number.isInteger(parsed) && parsed > 0 ? parsed : ''
+}
+
+function issue(field: string, zh: string, en: string): ConnectorWizardIssue {
+  return { field, zh, en }
+}
+
+function httpUrlIssue(value: string, field: string): ConnectorWizardIssue | null {
+  const normalized = trim(value)
+  if (!normalized) return issue(field, '请填写 Base URL。', 'Base URL is required.')
+  try {
+    const url = new URL(normalized)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return issue(field, 'Base URL 须为 http 或 https。', 'Base URL must use http or https.')
+    }
+  } catch {
+    return issue(field, 'Base URL 不是有效地址。', 'Base URL is not a valid address.')
+  }
+  return null
+}
+
+export function validateSqlConnectorFields(fields: SqlConnectorFields): ConnectorWizardIssue[] {
+  const issues: ConnectorWizardIssue[] = []
+  if (!trim(fields.name)) issues.push(issue('name', '请填写名称。', 'Name is required.'))
+  if (!(SQL_CONNECTOR_TYPES as readonly string[]).includes(fields.sqlType)) {
+    issues.push(issue('sqlType', '请选择数据库类型。', 'Choose a database type.'))
+  }
+  if (!trim(fields.host)) issues.push(issue('host', '请填写主机。', 'Host is required.'))
+  if (trim(fields.port) && parsePort(fields.port) === '') {
+    issues.push(issue('port', '端口须为正整数。', 'Port must be a positive integer.'))
+  }
+  if (!trim(fields.database)) issues.push(issue('database', '请填写数据库。', 'Database is required.'))
+  if (!trim(fields.username)) issues.push(issue('username', '请填写用户名。', 'Username is required.'))
+  if (!fields.password) issues.push(issue('password', '请填写密码。', 'Password is required.'))
+  return issues
+}
+
+export function validateHttpConnectorFields(fields: HttpConnectorFields): ConnectorWizardIssue[] {
+  const issues: ConnectorWizardIssue[] = []
+  if (!trim(fields.name)) issues.push(issue('name', '请填写名称。', 'Name is required.'))
+  const urlIssue = httpUrlIssue(fields.baseUrl, 'baseUrl')
+  if (urlIssue) issues.push(urlIssue)
+  if (!(HTTP_AUTH_MODES as readonly string[]).includes(fields.authMode)) {
+    issues.push(issue('authMode', '请选择认证方式。', 'Choose an authentication mode.'))
+    return issues
+  }
+  if (fields.authMode === 'apiKey' && !trim(fields.apiKey)) {
+    issues.push(issue('apiKey', '请填写 API Key。', 'API Key is required.'))
+  } else if (fields.authMode === 'bearer' && !trim(fields.bearerToken)) {
+    issues.push(issue('bearerToken', '请填写 Bearer token。', 'Bearer token is required.'))
+  } else if (fields.authMode === 'basic') {
+    if (!trim(fields.username)) issues.push(issue('username', '请填写用户名。', 'Username is required.'))
+    if (!fields.password) issues.push(issue('password', '请填写密码。', 'Password is required.'))
+  }
+  return issues
+}
+
+const K3_ISSUE_COPY: Record<string, { zh: string; en: string }> = {
+  webApiName: { zh: '请填写名称。', en: 'Name is required.' },
+  version: { zh: '请填写版本。', en: 'Version is required.' },
+  baseUrl: { zh: '请填写 Base URL。', en: 'Base URL is required.' },
+  authorityCode: { zh: '请填写授权码。', en: 'Authority code is required.' },
+  acctId: { zh: '请填写账套。', en: 'Account ID is required.' },
+  username: { zh: '请填写用户名。', en: 'Username is required.' },
+  password: { zh: '请填写密码。', en: 'Password is required.' },
+}
+
+export function validateK3ConnectorFields(fields: K3ConnectorFields): ConnectorWizardIssue[] {
+  const form = buildK3WizardForm(fields)
+  return validateK3WiseSetupForm(form).map((item) => {
+    if (item.field === 'baseUrl' && item.message.includes('http or https')) {
+      return issue('baseUrl', 'Base URL 须为 http 或 https。', 'Base URL must use http or https.')
+    }
+    if (item.field === 'baseUrl' && item.message.includes('valid URL')) {
+      return issue('baseUrl', 'Base URL 不是有效地址。', 'Base URL is not a valid address.')
+    }
+    const copy = K3_ISSUE_COPY[item.field]
+    if (copy) return issue(item.field, copy.zh, copy.en)
+    return issue(item.field, '请检查 K3 连接信息。', 'Check the K3 connection details.')
+  })
 }
 
 export function buildSqlCreateFormState(fields: SqlConnectorFields, dataSourceId: string): CreateFormState {
@@ -223,11 +322,20 @@ export function buildK3WizardForm(fields: K3ConnectorFields): K3WiseSetupForm {
 export async function createSqlDataSourceAfterDraftTest(fields: SqlConnectorFields): Promise<{ dataSourceId: string }> {
   const dataSourceId = buildConnectorDataSourceId(fields.name)
   const payload = buildSqlCreatePayload(fields, dataSourceId)
-  const draft = await testDataSourceDraftConnection(payload)
-  if (draft.success !== true) {
-    throw new Error(draft.error?.message || 'SQL draft connection test failed')
+  let draft
+  try {
+    draft = await testDataSourceDraftConnection(payload)
+  } catch {
+    throw new ConnectorConnectError('draft-test')
   }
-  await createDataSource(payload)
+  if (draft.success !== true) {
+    throw new ConnectorConnectError('draft-test')
+  }
+  try {
+    await createDataSource(payload)
+  } catch {
+    throw new ConnectorConnectError('create')
+  }
   return { dataSourceId }
 }
 
@@ -236,40 +344,77 @@ export async function loadSqlConnectorObjects(dataSourceId: string): Promise<Con
   return listConnectorSchemaObjects(schema)
 }
 
-export async function bindSqlConnectorSystem(input: {
+export async function saveSqlConnectorSystem(input: {
   name: string
   dataSourceId: string
   object: string
   scope?: IntegrationScope
 }): Promise<WorkbenchExternalSystem> {
   const scope = input.scope ?? getDefaultIntegrationScope()
-  const system = await upsertWorkbenchExternalSystem({
-    ...scope,
-    name: trim(input.name),
-    kind: SQL_READONLY_SYSTEM_KIND,
-    role: 'source',
-    status: 'active',
-    connectionId: input.dataSourceId,
-    config: { object: trim(input.object) },
-  })
-  await testExternalSystemConnection(system.id, scope)
+  try {
+    return await upsertWorkbenchExternalSystem({
+      ...scope,
+      name: trim(input.name),
+      kind: SQL_READONLY_SYSTEM_KIND,
+      role: 'source',
+      status: 'active',
+      connectionId: input.dataSourceId,
+      config: { object: trim(input.object) },
+    })
+  } catch {
+    throw new ConnectorConnectError('save')
+  }
+}
+
+export async function testSavedConnectorSystem(
+  systemId: string,
+  scope: IntegrationScope = getDefaultIntegrationScope(),
+): Promise<void> {
+  try {
+    const result = await testExternalSystemConnection(systemId, scope)
+    if (result.ok === false) throw new ConnectorConnectError('test', systemId)
+  } catch (error) {
+    if (error instanceof ConnectorConnectError) throw error
+    throw new ConnectorConnectError('test', systemId)
+  }
+}
+
+export async function bindSqlConnectorSystem(input: {
+  name: string
+  dataSourceId: string
+  object: string
+  scope?: IntegrationScope
+}): Promise<WorkbenchExternalSystem> {
+  const system = await saveSqlConnectorSystem(input)
+  await testSavedConnectorSystem(system.id, input.scope ?? getDefaultIntegrationScope())
   return system
+}
+
+export async function saveHttpConnector(
+  fields: HttpConnectorFields,
+  scope: IntegrationScope = getDefaultIntegrationScope(),
+): Promise<WorkbenchExternalSystem> {
+  try {
+    return await upsertWorkbenchExternalSystem(buildHttpConnectorUpsertPayload(fields, scope))
+  } catch {
+    throw new ConnectorConnectError('save')
+  }
 }
 
 export async function connectHttpConnector(
   fields: HttpConnectorFields,
   scope: IntegrationScope = getDefaultIntegrationScope(),
 ): Promise<WorkbenchExternalSystem> {
-  const system = await upsertWorkbenchExternalSystem(buildHttpConnectorUpsertPayload(fields, scope))
-  await testExternalSystemConnection(system.id, scope)
+  const system = await saveHttpConnector(fields, scope)
+  await testSavedConnectorSystem(system.id, scope)
   return system
 }
 
-export async function connectK3Connector(fields: K3ConnectorFields): Promise<IntegrationExternalSystem> {
+export async function saveK3Connector(fields: K3ConnectorFields): Promise<IntegrationExternalSystem> {
   const form = buildK3WizardForm(fields)
   const issues = validateK3WiseSetupForm(form)
   if (issues.length > 0) {
-    throw new Error(issues[0].message)
+    throw new ConnectorConnectError('save')
   }
   const payloads = buildK3WiseSetupPayloads(form)
   const webApiConfig = payloads.webApi.config
@@ -278,11 +423,28 @@ export async function connectK3Connector(fields: K3ConnectorFields): Promise<Int
     config.autoSubmit = false
     config.autoAudit = false
   }
-  const system = await upsertIntegrationSystem(payloads.webApi)
-  await testIntegrationSystem(system.id, {
-    tenantId: form.tenantId.trim() || 'default',
-    workspaceId: form.workspaceId.trim() || null,
-    skipHealth: !form.healthPath.trim(),
-  })
+  try {
+    return await upsertIntegrationSystem(payloads.webApi)
+  } catch {
+    throw new ConnectorConnectError('save')
+  }
+}
+
+export async function testSavedK3Connector(system: IntegrationExternalSystem, fields: K3ConnectorFields): Promise<void> {
+  const form = buildK3WizardForm(fields)
+  try {
+    await testIntegrationSystem(system.id, {
+      tenantId: form.tenantId.trim() || 'default',
+      workspaceId: form.workspaceId.trim() || null,
+      skipHealth: !form.healthPath.trim(),
+    })
+  } catch {
+    throw new ConnectorConnectError('test', system.id)
+  }
+}
+
+export async function connectK3Connector(fields: K3ConnectorFields): Promise<IntegrationExternalSystem> {
+  const system = await saveK3Connector(fields)
+  await testSavedK3Connector(system, fields)
   return system
 }
