@@ -8,6 +8,17 @@ const {
   optionalString,
   sameText,
 } = require('./stock-preparation-common.cjs')
+const { VERSION_POLICIES } = require('./stock-preparation-material-match.cjs')
+const {
+  blankCell,
+  createMaterialLookup,
+  designUnitOf,
+  identityKey,
+  issueUnitOf,
+  ruleIsConfirmed,
+  ruleMatchesUnits,
+  unitConverter,
+} = require('./stock-preparation-unit-context.cjs')
 
 const RULE_OUTCOMES = Object.freeze({
   REUSED: 'reused',
@@ -82,37 +93,11 @@ function drawingVersionOf(line) {
   return firstValue(line, ['childVersion', 'plmVersion', 'sourceVersion'])
 }
 
-function designUnitOf(line) {
-  return firstValue(line, ['designUnit', 'plmUnit', 'unit'])
-}
-
-function erpCodeOf(material) {
-  return firstValue(material, ['erpMaterialCode', 'FNumber', 'materialCode'])
-}
-
-function erpInternalIdOf(material) {
-  return firstValue(material, ['erpMaterialInternalId', 'FItemID', 'materialInternalId', 'erpMaterialId'])
-}
-
-function issueUnitOf(material) {
-  return firstValue(material, ['issueUnit', 'FIssueUnit', 'unitName'])
-}
-
 function materialCategoryKeys(material) {
   return [
     material && material.materialCategory,
     material && material.erpMaterialCategory,
     material && material.materialCategoryId,
-  ].map(optionalString).filter(Boolean)
-}
-
-function materialKeys(material, mapping) {
-  return [
-    mapping && mapping.erpMaterialInternalId,
-    mapping && mapping.erpMaterialCode,
-    material && material.erpMaterialId,
-    erpInternalIdOf(material),
-    erpCodeOf(material),
   ].map(optionalString).filter(Boolean)
 }
 
@@ -122,8 +107,14 @@ function activeRows(rows) {
 
 function mappingMatchesLine(mapping, line) {
   if (!sameText(mapping.plmDrawingNo, drawingNoOf(line))) return false
+  const policy = optionalString(mapping.versionPolicy) || VERSION_POLICIES.MANUAL
+  if (policy === VERSION_POLICIES.DRAWING_ONLY) return true
   const mappingVersion = optionalString(mapping.plmVersion)
   const lineVersion = drawingVersionOf(line)
+  if (policy === VERSION_POLICIES.DRAWING_AND_VERSION) {
+    return Boolean(mappingVersion && lineVersion && sameText(mappingVersion, lineVersion))
+  }
+  if (policy !== VERSION_POLICIES.MANUAL) return false
   if (mappingVersion && lineVersion) return sameText(mappingVersion, lineVersion)
   return true
 }
@@ -131,34 +122,21 @@ function mappingMatchesLine(mapping, line) {
 function findMapping(line, mappings) {
   const matches = activeRows(mappings).filter((mapping) => (
     mapping.matchStatus === MATCH_STATUSES.MATCHED &&
-    optionalString(mapping.erpMaterialCode) &&
-    optionalString(mapping.erpMaterialInternalId) &&
     mappingMatchesLine(mapping, line)
   ))
-  return matches.length === 1 ? matches[0] : null
+  if (matches.length !== 1) return null
+  const [mapping] = matches
+  return identityKey(mapping.erpMaterialCode) && identityKey(mapping.erpMaterialInternalId) ? mapping : null
 }
 
-function findMaterial(mapping, materials) {
-  const internalId = optionalString(mapping && mapping.erpMaterialInternalId)
-  const code = optionalString(mapping && mapping.erpMaterialCode)
-  return activeRows(materials).find((material) => (
-    (internalId && materialKeys(material, mapping).some((key) => sameText(key, internalId))) ||
-    (code && sameText(erpCodeOf(material), code))
-  )) || null
-}
-
-function ruleIsConfirmed(rule) {
-  return rule && (rule.requiresConfirmation !== true || optionalString(rule.confirmedBy) || optionalString(rule.confirmedAt))
-}
-
-function ruleMatches(rule, plmUnit, issueUnit, material, mapping) {
-  if (!rule || rule.isActive === false || !ruleIsConfirmed(rule)) return false
-  if (!sameText(rule.plmUnit, plmUnit) || !sameText(rule.erpIssueUnit, issueUnit)) return false
+function ruleMatches(rule, plmUnit, issueUnit, material, lookup) {
+  if (!rule || rule.isActive === false) return false
+  if (!ruleMatchesUnits(rule, plmUnit, issueUnit)) return false
   const scopeType = optionalString(rule.scopeType) || 'generic'
   const scopeKey = optionalString(rule.scopeKey)
   if (scopeType === 'generic') return true
   if (scopeType === 'material') {
-    return materialKeys(material, mapping).some((key) => scopeKey && sameText(key, scopeKey))
+    return lookup.matchesScope(material, rule.scopeKey)
   }
   if (scopeType === 'category') {
     return materialCategoryKeys(material).some((key) => scopeKey && sameText(key, scopeKey))
@@ -166,16 +144,31 @@ function ruleMatches(rule, plmUnit, issueUnit, material, mapping) {
   return false
 }
 
-function selectConfirmedRule(plmUnit, issueUnit, material, mapping, rules) {
-  const matches = activeRows(rules).filter((rule) => ruleMatches(rule, plmUnit, issueUnit, material, mapping))
-  if (!matches.length) return { rule: null, conflict: false }
+function selectConfirmedRule(plmUnit, issueUnit, material, mapping, rules, lookup = createMaterialLookup([material]), lines = []) {
+  const matches = activeRows(rules).filter((rule) => ruleMatches(rule, plmUnit, issueUnit, material, lookup))
+  if (!matches.length) {
+    // The proposed 1:1 rule would itself use the mapping's internal ID as its scope.
+    const conflict = plmUnit === issueUnit && lookup.ambiguousScope(mapping.erpMaterialInternalId)
+    return { rule: null, conflict }
+  }
   const sorted = matches
     .map((rule) => ({ rule, priority: UNIT_SCOPE_PRIORITIES[optionalString(rule.scopeType) || 'generic'] || 99 }))
     .sort((left, right) => left.priority - right.priority)
   const bestPriority = sorted[0].priority
   const best = sorted.filter((entry) => entry.priority === bestPriority)
   if (best.length !== 1) return { rule: null, conflict: true }
-  return { rule: best[0].rule, conflict: false }
+  // Resolve specificity before checking approval, just as the generation engine does.
+  const { rule } = best[0]
+  if (optionalString(rule.scopeType) === 'material' && lookup.ambiguousScope(rule.scopeKey)) {
+    return { rule: null, conflict: true }
+  }
+  const convert = unitConverter(rule)
+  // Older previews may only supply unit metadata. Check every quantity that
+  // is present, including later occurrences of the same drawing and unit.
+  if (!ruleIsConfirmed(rule) || !convert || lines.some(line => !blankCell(line.designQty) && !convert(line.designQty))) {
+    return { rule: null, conflict: false, pending: true }
+  }
+  return { rule, conflict: false }
 }
 
 function contextKey(line, mapping, material) {
@@ -216,16 +209,20 @@ function makeOutcome({ line, mapping, material, outcome, reason, rule }) {
   }
 }
 
-function uniqueLines(lines) {
-  const seen = new Set()
-  const out = []
+function groupUnitLines(lines) {
+  const groups = new Map()
   for (const line of lines) {
-    const key = `${drawingNoOf(line) || ''}|${drawingVersionOf(line) || ''}|${designUnitOf(line) || ''}`
-    if (!drawingNoOf(line) || seen.has(key)) continue
-    seen.add(key)
-    out.push(line)
+    const drawing = drawingNoOf(line)
+    if (!drawing) continue
+    const key = `${drawing}|${drawingVersionOf(line) || ''}|${designUnitOf(line) || ''}`
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(line)
   }
-  return out
+  return groups.values()
+}
+
+function uniqueLines(lines) {
+  return Array.from(groupUnitLines(lines), group => group[0])
 }
 
 function summarizeBy(rows, field) {
@@ -244,7 +241,7 @@ function buildValuesFreeEvidence(input, outcomes) {
       materialMappings: input.materialMappings.length,
       erpMaterials: input.erpMaterials.length,
       unitConversionRules: input.unitConversionRules.length,
-      uniqueUnitContexts: uniqueLines(input.bomSnapshotLines).length,
+      uniqueUnitContexts: outcomes.length,
     },
     result: {
       outcomes: outcomes.length,
@@ -269,14 +266,16 @@ function normalizeInput(input = {}) {
 
 function generateUnitConversionRuleCandidates(input = {}) {
   const normalized = normalizeInput(input)
+  const lookup = createMaterialLookup(normalized.erpMaterials)
   const outcomes = []
-  for (const line of uniqueLines(normalized.bomSnapshotLines)) {
+  for (const group of groupUnitLines(normalized.bomSnapshotLines)) {
+    const [line] = group
     const mapping = findMapping(line, normalized.materialMappings)
     if (!mapping) {
       outcomes.push(makeOutcome({ line, outcome: RULE_OUTCOMES.HELD, reason: HELD_REASONS.MISSING_MAPPING }))
       continue
     }
-    const material = findMaterial(mapping, normalized.erpMaterials)
+    const material = lookup.findMaterial(mapping)
     if (!material) {
       outcomes.push(makeOutcome({ line, mapping, outcome: RULE_OUTCOMES.HELD, reason: HELD_REASONS.MISSING_MATERIAL }))
       continue
@@ -291,7 +290,7 @@ function generateUnitConversionRuleCandidates(input = {}) {
       outcomes.push(makeOutcome({ line, mapping, material, outcome: RULE_OUTCOMES.HELD, reason: HELD_REASONS.MISSING_ISSUE_UNIT }))
       continue
     }
-    const selected = selectConfirmedRule(plmUnit, issueUnit, material, mapping, normalized.unitConversionRules)
+    const selected = selectConfirmedRule(plmUnit, issueUnit, material, mapping, normalized.unitConversionRules, lookup, group)
     if (selected.conflict) {
       outcomes.push(makeOutcome({ line, mapping, material, outcome: RULE_OUTCOMES.HELD, reason: HELD_REASONS.RULE_CONFLICT }))
       continue
@@ -300,7 +299,7 @@ function generateUnitConversionRuleCandidates(input = {}) {
       outcomes.push(makeOutcome({ line, mapping, material, outcome: RULE_OUTCOMES.REUSED, reason: 'confirmed_rule', rule: selected.rule }))
       continue
     }
-    if (sameText(plmUnit, issueUnit)) {
+    if (!selected.pending && plmUnit === issueUnit) {
       outcomes.push(makeOutcome({ line, mapping, material, outcome: RULE_OUTCOMES.CANDIDATE, reason: 'one_to_one_candidate' }))
       continue
     }
@@ -324,7 +323,7 @@ module.exports = {
   __internals: {
     conversionRuleIdFor,
     findMapping,
-    findMaterial,
+    findMaterial: (mapping, materials) => createMaterialLookup(materials).findMaterial(mapping),
     selectConfirmedRule,
     stableHash,
     uniqueLines,

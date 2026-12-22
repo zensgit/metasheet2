@@ -141,14 +141,19 @@ function execCommandCopy(text: string): boolean {
   return ok
 }
 
+// A delayed denial must not run the compatibility copy over a more recent clipboard write.
+let latestCopy = 0
+
 export async function copyText(text: string): Promise<boolean> {
+  const request = ++latestCopy
   const clipboard = nativeClipboard()
   if (typeof clipboard?.writeText === 'function') {
     try {
       await clipboard.writeText(text)
       return true
     } catch {
-      // permission denied / not focused / insecure-context shim: fall through to execCommand
+      if (request !== latestCopy) return false
+      // Only the latest write may fall through to execCommand.
     }
   }
   try {

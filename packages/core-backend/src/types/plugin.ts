@@ -2311,6 +2311,8 @@ export interface PluginServices {
       tenantId: string
     }): Promise<{ member: boolean }>
   }
+  /** Private to integration-core. No raw query, unlinked append or caller-provided authority. */
+  stockPreparationSelectedDispatchHost?: ReturnType<typeof import('../services/integration-selected-append-context').createIntegrationSelectedDispatchContext>['port']
   stockPreparationProjectWriterActivity?: {
     withConnection<T>(operation: (session: Pick<DatabaseTransaction, 'query'>) => Promise<T>): Promise<T>
   }
