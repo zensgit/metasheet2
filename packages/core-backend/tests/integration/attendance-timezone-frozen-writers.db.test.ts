@@ -1690,6 +1690,17 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
       expect(await lanes({ groupSync, rows: [named(active.userId)] }), `active, autoCreate ${autoCreate}`)
         .toEqual({ preview: [200, null], previewAsync: [200, null], previewJob: ['completed', false] })
     }
+    // Control: the member check of a group that autoCreate would still create does not depend on the group list.
+    const newGroup = groupName('not created yet')
+    const newBody = {
+      groupSync: { autoAssignMembers: true, autoCreate: true },
+      rows: [{ userId: inactive.userId, workDate: beforeCaseDays, fields: { attendanceGroup: newGroup, workMinutes: 60 } }],
+    }
+    expect(await lanes(newBody), 'new group')
+      .toEqual({ preview: [404, 'USER_NOT_IN_ORG'], previewAsync: [404, 'USER_NOT_IN_ORG'], previewJob: ['failed', true] })
+    const newCommit = await commitBody(newBody)
+    expect([newCommit.status, codeOf(newCommit)], `new group: ${newCommit.raw}`).toEqual([404, 'USER_NOT_IN_ORG'])
+    expect(await groupsNamed([newGroup])).toEqual([])
     expect(await recordDays(inactive.userId)).toEqual([])
   })
 
