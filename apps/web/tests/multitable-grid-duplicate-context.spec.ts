@@ -263,6 +263,124 @@ describe('row commands act on the row under the pointer (owner 2026-12-22)', () 
   })
 })
 
+const SIBLING_LABEL = 'Copy as a manual sibling row'
+const CHILD_LABEL = 'Add a child to this component'
+const SIBLING_REASON = 'This row needs a parent component, and that parent cannot be the row itself.'
+const CHILD_REASON = 'This row needs a usable component identity.'
+
+function menuItemByLabel(label: string) {
+  return rowMenuItems().find(item => item.querySelector('.context-menu-label')?.textContent === label) ?? null
+}
+
+type MenuApplicability = (recordId: string) => {
+  sibling: { applicable: boolean; reason?: string | null }
+  child: { applicable: boolean; reason?: string | null }
+}
+
+function applicable(recordId: string) {
+  if (recordId === 'r2') {
+    return {
+      sibling: { applicable: false, reason: SIBLING_REASON },
+      child: { applicable: false, reason: CHILD_REASON },
+    }
+  }
+  return {
+    sibling: { applicable: true, reason: null },
+    child: { applicable: true, reason: null },
+  }
+}
+
+describe('manual row commands explain a row they cannot use (owner 2026-12-22)', () => {
+  function mountCommands(extra: Record<string, unknown> = {}) {
+    const on = {
+      onCopyManualSibling: vi.fn(),
+      onAddManualChild: vi.fn(),
+    }
+    const state = vi.fn(applicable)
+    const root = mountGrid({
+      contextMenuEnabled: true,
+      selectedRecordId: 'r1',
+      canCopyManualSibling: true,
+      canAddManualChild: true,
+      canDelete: false,
+      canComment: false,
+      manualRowMenuApplicability: state,
+      ...on,
+      ...extra,
+    })
+    return { root, on, state }
+  }
+
+  it('an applicable row emits each command once', async () => {
+    const { root, on, state } = mountCommands({ selectedRecordId: 'r2' })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    expect(state.mock.calls.every(([id]) => id === 'r1')).toBe(true)
+    const sibling = menuItemByLabel(SIBLING_LABEL)!
+    expect(sibling.disabled).toBe(false)
+    expect(sibling.querySelector('.context-menu-hint')).toBeNull()
+    sibling.click()
+    await nextTick()
+    expect(on.onCopyManualSibling.mock.calls).toEqual([['r1']])
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    menuItemByLabel(CHILD_LABEL)!.click()
+    await nextTick()
+    expect(on.onAddManualChild.mock.calls).toEqual([['r1']])
+    expect(on.onCopyManualSibling).toHaveBeenCalledTimes(1)
+  })
+
+  it('an inapplicable row shows the reason and ignores click and Enter', async () => {
+    const { root, on } = mountCommands()
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    for (const [label, reason] of [[SIBLING_LABEL, SIBLING_REASON], [CHILD_LABEL, CHILD_REASON]] as const) {
+      const item = menuItemByLabel(label)!
+      expect(item.disabled).toBe(true)
+      expect(item.getAttribute('aria-disabled')).toBe('true')
+      const hint = item.querySelector('.context-menu-hint')
+      expect(hint?.textContent).toBe(reason)
+      expect(item.getAttribute('aria-describedby')).toBe(hint?.id)
+      item.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      item.click()
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      item.dispatchEvent(enter)
+      expect(enter.defaultPrevented).toBe(true)
+    }
+    expect(on.onCopyManualSibling).not.toHaveBeenCalled()
+    expect(on.onAddManualChild).not.toHaveBeenCalled()
+  })
+
+  it('keeps both commands out of the menu when the sheet cannot offer them', async () => {
+    const state = vi.fn(applicable)
+    const root = mountGrid({
+      contextMenuEnabled: true,
+      canCopyManualSibling: false,
+      canAddManualChild: false,
+      canDelete: false,
+      canComment: false,
+      manualRowMenuApplicability: state,
+    })
+    await openRowMenu(rowHeader(dataRows(root)[0]))
+    await openRowMenu(rowHeader(dataRows(root)[1]))
+    expect(menuText()).toEqual(['Open record', 'Copy row'])
+    expect(state).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['flat row number', {}, (root: HTMLElement) => rowHeader(dataRows(root)[1])],
+    ['flat cell', {}, (root: HTMLElement) => cellOf(dataRows(root)[1])],
+    ['grouped row number', { groupField: KIND_FIELD }, (root: HTMLElement) => rowHeader(dataRows(root)[1])],
+  ])('judges the %s under the pointer when another row is selected', async (_label, extra, targetOf) => {
+    const { root, state } = mountCommands(extra)
+    await openRowMenu(targetOf(root))
+    expect(state.mock.calls.length).toBeGreaterThan(0)
+    expect(state.mock.calls.length).toBeLessThanOrEqual(4)
+    expect(state.mock.calls.every(([id]) => id === 'r2')).toBe(true)
+    const sibling = menuItemByLabel(SIBLING_LABEL)!
+    expect(sibling.disabled).toBe(true)
+    expect(sibling.querySelector('.context-menu-hint')?.textContent).toBe(SIBLING_REASON)
+    expect(menuItemByLabel(CHILD_LABEL)!.querySelector('.context-menu-hint')?.textContent).toBe(CHILD_REASON)
+  })
+})
+
 describe('row clipboard', () => {
   it('copies the checked rows in table order, by id and as spreadsheet text', async () => {
     const writeText = stubClipboard()

@@ -20,13 +20,18 @@
             role="menuitem"
             tabindex="-1"
             :disabled="item.disabled"
+            :aria-disabled="item.hint && item.disabled ? 'true' : undefined"
+            :aria-describedby="item.hint ? menuHintId(item, index) : undefined"
             class="context-menu-item"
-            :class="{ disabled: item.disabled }"
+            :class="{ disabled: item.disabled, 'context-menu-item--hint': !!item.hint }"
             @click="handleItemClick(item)"
+            @keydown.enter="handleDisabledItemKey($event, item)"
+            @keydown.space="handleDisabledItemKey($event, item)"
           >
             <span v-if="item.icon" class="context-menu-icon">{{ item.icon }}</span>
             <span class="context-menu-label">{{ item.label }}</span>
             <span v-if="item.shortcut" class="context-menu-shortcut">{{ item.shortcut }}</span>
+            <span v-if="item.hint" :id="menuHintId(item, index)" class="context-menu-hint">{{ item.hint }}</span>
           </button>
         </template>
       </div>
@@ -45,6 +50,8 @@ export interface MenuItem {
   action?: () => void
   handler?: () => void
   disabled?: boolean
+  /** Short reason, shown under the label when this command cannot run. */
+  hint?: string
   separator?: boolean
   divider?: boolean
 }
@@ -86,6 +93,16 @@ function dismiss(restoreFocus = false) {
   const returnTo = restoreFocus && opener?.isConnected ? opener : null
   emit('update:modelValue', false)
   if (returnTo && document.activeElement === active) returnTo.focus({ preventScroll: true })
+}
+
+function menuHintId(item: MenuItem, index: number): string {
+  return `context-menu-hint-${item.id ?? index}`
+}
+
+function handleDisabledItemKey(event: KeyboardEvent, item: MenuItem) {
+  if (!item.disabled) return
+  event.preventDefault()
+  event.stopPropagation()
 }
 
 function handleItemClick(item: MenuItem) {
@@ -249,11 +266,30 @@ onUnmounted(stopListening)
   font-size: 14px;
 }
 
+.context-menu-item--hint {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .context-menu-label {
   flex: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.context-menu-hint {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: var(--ms-space-1);
+  color: var(--ms-text-3);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .context-menu-shortcut {

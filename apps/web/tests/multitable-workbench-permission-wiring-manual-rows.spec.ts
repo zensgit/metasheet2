@@ -2033,6 +2033,15 @@ describe('manual sibling and child commands of the row menu', () => {
   // Nothing is ever selected here: each command names its own row.
   const canCopySibling = () => captured.MetaGridTable!['can-copy-manual-sibling']
   const canAddChild = () => captured.MetaGridTable!['can-add-manual-child']
+  const applicability = () => {
+    const grid = captured.MetaGridTable!
+    const fn = grid['manual-row-menu-applicability'] ?? grid.manualRowMenuApplicability
+    expect(typeof fn).toBe('function')
+    return fn as (recordId: string) => {
+      sibling: { applicable: boolean; reason?: string | null }
+      child: { applicable: boolean; reason?: string | null }
+    }
+  }
   const copySibling = (id = 'rec_wb_plm') => (captured.MetaGridTable!.onCopyManualSibling as (id: string) => Promise<void>)(id)
   const addChild = (id = 'rec_wb_plm') => (captured.MetaGridTable!.onAddManualChild as (id: string) => void)(id)
   async function start(caps = withBlock(block), ownCode = 'B-2', parentCode = ' A-1 ') {
@@ -2117,6 +2126,7 @@ describe('manual sibling and child commands of the row menu', () => {
 
   it('submits the selected drawingless manual material by record id only when its sheet opted in', async () => {
     await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    expect(applicability()('rec_wb_manual').child.applicable).toBe(true)
     addChild('rec_wb_manual')
     await flushUi()
     expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toContain('Synthetic part')
@@ -2216,6 +2226,48 @@ describe('manual sibling and child commands of the row menu', () => {
     addChild()
     expect(dialog()).toBeNull()
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  it('judges the named row, not the selected one, and the click uses that same decision', async () => {
+    await start()
+    const ask = applicability()
+    const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
+    select('rec_wb_plm')
+    await flushUi()
+    expect(ask('rec_wb_plm')).toMatchObject({
+      sibling: { applicable: true },
+      child: { applicable: true },
+    })
+    expect(ask('rec_wb_manual')).toEqual({
+      sibling: { applicable: false, reason: manualRowLabel('reason.menuSibling', true) },
+      child: { applicable: false, reason: manualRowLabel('reason.menuChild', true) },
+    })
+    void copySibling('rec_wb_manual')
+    addChild('rec_wb_manual')
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectComponent', true))
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    expect(dialog()).toBeNull()
+
+    select('rec_wb_manual')
+    await flushUi()
+    expect(ask('rec_wb_plm').sibling.applicable).toBe(true)
+    useLocale().setLocale('en')
+    expect(ask('rec_wb_manual').child.reason).toBe(manualRowLabel('reason.menuChild', false))
+    expect(ask('rec_wb_manual').sibling.reason).toBe(manualRowLabel('reason.menuSibling', false))
+  })
+
+  it('a row that is its own parent can take a child, but not a sibling copy', async () => {
+    await start(withBlock(block), 'B-2', 'B-2')
+    const state = applicability()('rec_wb_plm')
+    expect(state.sibling).toEqual({ applicable: false, reason: manualRowLabel('reason.menuSibling', true) })
+    expect(state.child.applicable).toBe(true)
+    void copySibling()
+    expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    addChild()
+    await flushUi()
+    expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toContain('Assembly B')
   })
 })
 
