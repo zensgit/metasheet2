@@ -9,6 +9,7 @@ const {
   isCanonicalImportWorkDate,
   iterateImportCalendarRows,
   normalizeImportCalendarRows,
+  parseImportRowInstant,
 } = require('../../../../plugins/plugin-attendance/lib/attendance-import-calendar.cjs')
 
 function source(count: number) {
@@ -224,6 +225,9 @@ describe('one canonical year-first work date per import row', () => {
     ['2026-1-5 08:00+08', '2026-01-05'],
     ['2026-01-05T23:30:00-05', '2026-01-05'],
     ['2026-01-05 08:00:00.123 +0800', '2026-01-05'],
+    // A time without a zone is ignored, whatever it says.
+    ['2026-07-24 99:99', '2026-07-24'],
+    ['2026/07/24T24:00:00', '2026-07-24'],
     ['1790094600', '2026-09-22'],
     ['1790094600000', '2026-09-22'],
     [1790094600000, '2026-09-22'],
@@ -248,6 +252,15 @@ describe('one canonical year-first work date per import row', () => {
     '202607240830',
     20260724083,
     202607240830,
+    // A zone-suffixed time that no clock shows, and an offset more than 14 hours from UTC.
+    '2026-07-24T99:99:00+99:99',
+    '2026-07-24T24:00:00+08',
+    '2026-07-24T08:60:00+08',
+    '2026-07-24T08:00:60+08',
+    '2026-07-24 08:00+15',
+    '2026-07-24 08:00+14:01',
+    '2026-07-24 08:00+08:60',
+    '2026/07/24T24:00:00Z',
     'not-a-date',
     '',
     '   ',
@@ -294,6 +307,90 @@ describe('one canonical year-first work date per import row', () => {
       coalesce: false,
     }, noCalendarHelpers)
     expect(result.rows.map((row: { workDate: string }) => row.workDate)).toEqual(['202607240830', '20260724083'])
+  })
+})
+
+describe('a direct row date with a full offset is an instant in every accepted spelling', () => {
+  class TestHttpError extends Error {
+    constructor(public status: number, public code: string, message: string) { super(message) }
+  }
+  const unexpectedCall = () => { throw new Error('unexpected calendar helper call') }
+  const addDays = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
+  // A rule in UTC and no published shift, so an instant selects its UTC date.
+  const utcHelpers = (overrides: Record<string, unknown> = {}) => ({
+    loadDefaultRule: async () => ({ timezone: 'UTC', workingDays: [0, 1, 2, 3, 4, 5, 6] }),
+    loadAttendanceGroupRuleSetMap: async () => new Map(),
+    loadRuleSetConfigById: unexpectedCall,
+    resolveAttendanceGroupKey: () => null,
+    normalizeRuleOverride: () => null,
+    toWorkDate: (instant: Date) => instant.toISOString().slice(0, 10),
+    normalizeDateOnly: unexpectedCall,
+    resolveRowUserId: ({ row }: { row: { userId: string } }) => row.userId,
+    resolveImportRowUserReference: (row: { userId: string }) => ({ userId: row.userId }),
+    loadAttendanceImportUserIdentifierIndex: async () => new Map(),
+    loadRotationAssignment: async () => null,
+    loadShiftAssignment: async () => null,
+    addDaysToDateKey: addDays,
+    HttpError: TestHttpError,
+    ...overrides,
+  })
+  const normalize = (dates: string[], options: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) => normalizeImportCalendarRows({
+    db: {}, orgId: 'org', payload: {}, rows: dates.map(workDate => ({ userId: 'u:' + workDate, workDate })), coalesce: false, ...options,
+  }, utcHelpers(overrides))
+  const dates = (result: { rows: Array<{ workDate: string }> }) => result.rows.map(row => row.workDate)
+
+  it.each([
+    '2026-07-24T00:30:00+08:00',
+    '2026/07/24T00:30:00+08:00',
+    '2026.07.24 00:30+0800',
+    '2026/7/24 0:30:00 +08:00',
+    '2026-7-24T00:30:00+08:00',
+  ])('reads %j as the instant it names', async (value) => {
+    expect(parseImportRowInstant(value)?.toISOString()).toBe('2026-07-23T16:30:00.000Z')
+    expect(dates(await normalize([value]))).toEqual(['2026-07-23'])
+  })
+
+  it.each([
+    '2026-07-24 08:00+08',
+    '2026/07/24 08:00+08',
+    '2026-07-24T08:00:00',
+    '2026/07/24',
+    '2026/02/30T12:00:00Z',
+    '2026/07/24T24:00:00Z',
+    '07/24/2026T08:00:00Z',
+  ])('reads %j as no instant', (value) => {
+    expect(parseImportRowInstant(value)).toBeNull()
+  })
+
+  it('looks up the subject and authorizes the possible days of every such row', async () => {
+    const subjects: unknown[] = []
+    await normalize(['2026/07/24T00:30:00+08:00'], {}, {
+      loadAttendanceImportUserIdentifierIndex: async (_db: unknown, _org: unknown, ids: unknown[]) => { subjects.push(...ids); return new Map() },
+    })
+    expect(subjects).toEqual(['u:2026/07/24T00:30:00+08:00'])
+    const deferred = await normalize(['2026/07/24T00:30:00+08:00'], { enforceSessionOrg: true, deferCalendarErrors: true }, {
+      loadDefaultRule: async () => { throw new TestHttpError(422, 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', 'default required') },
+    })
+    expect(deferred.calendarError).toMatchObject({ code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' })
+    expect(deferred.scopeRows.map((row: { workDate: string }) => row.workDate)).toEqual(['2026-07-22', '2026-07-23', '2026-07-24'])
+  })
+
+  it('keeps the written date of a slash spelling in the coalescing lanes', async () => {
+    // As on main: normalizeDateOnly takes its first ten characters.
+    const result = await normalize(['2026/07/24T00:30:00+08:00'], { coalesce: true }, { normalizeDateOnly: (value: string) => value.slice(0, 10) })
+    expect(dates(result)).toEqual(['2026-07-24'])
+  })
+
+  it('reads no epoch value from digits a coalescing lane cut from a longer value', async () => {
+    // What normalizeDateOnly returns for each: the first ten characters, or the part before a space.
+    const cut: Record<string, string> = {
+      '10000000000000': '1000000000', '20260724083000': '2026072408', '1790094600000 x': '1790094600000', '20260724 x': '20260724',
+    }
+    const result = await normalize(Object.keys(cut), { coalesce: true }, { normalizeDateOnly: (value: string) => cut[value] })
+    expect(Object.fromEntries(Object.keys(cut).map((value, index) => [value, dates(result)[index]]))).toEqual({
+      '10000000000000': '1000000000', '20260724083000': '2026072408', '1790094600000 x': '1790094600000', '20260724 x': '2026-07-24',
+    })
+    expect(dates(result).map(value => isCanonicalImportWorkDate(value)).sort()).toEqual([false, false, false, true])
   })
 })
 
