@@ -7,16 +7,21 @@ import { attendanceSessionGuardKey, createAttendanceSessionGuard } from '../src/
 
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ isZh: { value: true } }) }))
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
+  readDeviceTimezone: () => 'America/New_York',
+}))
 const send = vi.mocked(apiFetch)
 let app: App | null = null
 let root: HTMLDivElement
 let principal = 'person-a'
 const request = (type: string, metadata: unknown = {}) => ({ id: 'request-a', request_type: type, metadata })
-function mount(item = request('leave'), companyZone?: string | null) {
+function mount(item = request('leave'), companyZone?: string | null, companyZoneState?: string) {
   const props = reactive({ request: item })
   root = document.createElement('div')
   document.body.appendChild(root)
-  app = createApp({ render: () => h(Details, companyZone === undefined ? { request: props.request } : { request: props.request, companyZone }) })
+  const zone = { ...(companyZone === undefined ? {} : { companyZone }), ...(companyZoneState ? { companyZoneState } : {}) }
+  app = createApp({ render: () => h(Details as any, { request: props.request, ...zone }) })
   app.provide(attendanceSessionGuardKey, createAttendanceSessionGuard('org-a', () => principal))
   app.mount(root)
   return props
@@ -76,6 +81,31 @@ describe('attendance approval business details', () => {
     expect(instant.querySelector('[data-attendance-zone-secondary]')?.textContent).toBe('申请时区 2026/12/8 05:00:00（+09:00 · 东京）')
     expect(zone.textContent).toBe('+09:00 · 东京')
     expect(root.textContent).not.toMatch(/utc|gmt|T20:00/i)
+  })
+
+  it('gives the secondary zone value a line of its own', () => {
+    mount(request('outdoor_punch', { outdoorPunch: { eventType: 'check_in', occurredAt: '2026-12-07T20:00:00Z', timezone: 'Asia/Tokyo', detection: 'marker' } }), 'Asia/Shanghai')
+    expect(getComputedStyle(root.querySelector('[data-attendance-zone-secondary]')!).display).toBe('block')
+  })
+
+  it('shows a placeholder for the outdoor punch while the company zone is loading, never another zone', () => {
+    mount(request('outdoor_punch', { outdoorPunch: { eventType: 'check_in', occurredAt: '2026-12-07T20:00:00Z', timezone: 'Asia/Tokyo', detection: 'marker' } }), null, 'loading')
+    expect(values()[1]).toBe('…')
+    expect(root.querySelector('[data-attendance-zone-secondary]')).toBeNull()
+  })
+
+  it('shows the outdoor punch in the labeled device zone when the company zone is not set', () => {
+    mount(request('outdoor_punch', { outdoorPunch: { eventType: 'check_in', occurredAt: '2026-12-07T20:00:00Z', timezone: 'UTC', detection: 'marker' } }), null, 'unset')
+    expect(values()[1]).toBe('2026/12/7 15:00:00 (-05:00 · 纽约)')
+  })
+
+  it('keeps the trip rows in place with a placeholder while the company zone is loading', async () => {
+    send.mockResolvedValue(new Response(JSON.stringify({ ok: true, data: { request: { id: 'request-a', request_type: 'business_trip' },
+      businessTrip: { requestId: 'request-a', orgId: 'org-a', userId: 'traveller-a', destinationTimezone: 'Asia/Tokyo',
+        startAt: '2026-12-08T01:00:00.000Z', endAt: '2026-12-10T10:00:00.000Z' } } })))
+    mount(request('business_trip'), null, 'loading'); await flush()
+    expect(Array.from(root.querySelectorAll('dt')).map(node => node.textContent)).toEqual(['出差员工', '目的地时区', '行程开始', '行程结束'])
+    expect(values()).toEqual(['traveller-a', '+09:00 · 东京', '…', '…'])
   })
 
   it('hides the outdoor secondary value when the punch zone has the company offset', () => {

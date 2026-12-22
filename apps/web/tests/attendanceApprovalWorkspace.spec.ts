@@ -257,7 +257,8 @@ describe('company-zone request times (owner ruling 2026-12-17)', () => {
     requested_in_at: '2026-12-13T01:00:00.000Z', requested_out_at: '2026-12-13T10:00:00.000Z' }
   function context(zone: string) {
     return { resolvedForInstant: '2026-12-13T01:00:00.000Z', effectiveTimezone: zone, timezoneSource: 'system_default',
-      mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, currentLocalDate: '2026-12-13', nextEffectiveBoundary: null }
+      mode: 'default_only', policyVersion: 1, referenceId: 'rule-a', version: 1, nextEffectiveBoundary: null,
+      currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date('2026-12-13T01:00:00.000Z')) }
   }
   function serve(request: object, rulesMe: () => Response) {
     send.mockImplementation(async path => String(path).startsWith('/api/attendance/rules/me') ? rulesMe() : reply({ request }))
@@ -339,6 +340,71 @@ describe('company-zone request times (owner ruling 2026-12-17)', () => {
     expect(text('[data-attendance-request-zone]')).toBe('Request zone: 12/13/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)')
   })
 
+  it('keeps every line in place with a placeholder while the company zone is loading', async () => {
+    deviceZone = 'America/New_York'
+    route.query = { requestId: 'b' }
+    let release!: (value: Response) => void
+    const rulesMe = new Promise<Response>(resolve => { release = resolve })
+    send.mockImplementation(async path => String(path).startsWith('/api/attendance/rules/me') ? rulesMe
+      : reply({ request: { ...timed, metadata: { timezoneContextV1: { timezone: 'Asia/Shanghai' } } } }))
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(root.querySelector('article')).not.toBeNull())
+    const lines = () => Array.from(root.querySelector('article')!.children).map(node => node.tagName)
+    const loading = lines()
+    expect(text('[data-attendance-request-time-hint]')).toBe('…')
+    expect(text('[data-attendance-request-time]')).toBe('申请时间 · … – …')
+    expect(root.querySelector('article')!.textContent).not.toMatch(/北京|纽约/)
+
+    release(reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    await vi.waitFor(() => expect(text('[data-attendance-request-time-hint]')).toBe('以下时间为公司时区 +08:00 · 北京'))
+    expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/13 09:00:00 (+08:00 · 北京) – 2026/12/13 18:00:00 (+08:00 · 北京)')
+    expect(lines()).toEqual(loading)
+  })
+
+  it('the punch time in the details waits for the company zone too', async () => {
+    deviceZone = 'America/New_York'
+    route.query = { requestId: 'b' }
+    let release!: (value: Response) => void
+    const rulesMe = new Promise<Response>(resolve => { release = resolve })
+    const punch = { ...timed, request_type: 'outdoor_punch',
+      metadata: { outdoorPunch: { eventType: 'check_in', occurredAt: '2026-12-13T01:00:00.000Z', timezone: 'Asia/Tokyo', detection: 'marker' } } }
+    send.mockImplementation(async path => String(path).startsWith('/api/attendance/rules/me') ? rulesMe : reply({ request: punch }))
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(text('[data-attendance-zone-primary]')).toBe('…'))
+    release(reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    await vi.waitFor(() => expect(text('[data-attendance-zone-primary]')).toBe('2026/12/13 09:00:00 (+08:00 · 北京)'))
+  })
+
+  it('a default rule saved as UTC is a company zone that is not set: labeled device times, and the page says so', async () => {
+    deviceZone = 'America/New_York'
+    await open({ ...timed, metadata: { timezoneContextV1: { timezone: 'UTC' } } },
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context('UTC') }))
+    await vi.waitFor(() => expect(text('[data-attendance-request-time-hint]')).toBe('公司时区尚未设置，以下时间按本机时区显示'))
+    expect(text('[data-attendance-request-time]')).toBe('申请时间 · 2026/12/12 20:00:00 (-05:00 · 纽约) – 2026/12/13 05:00:00 (-05:00 · 纽约)')
+    expect(root.querySelector('[data-attendance-request-zone]')).toBeNull()
+  })
+
+  it.each([
+    ['New York, spring', 'America/New_York', '2026-03-08T03:00:00.000Z', '2026-03-08T10:00:00.000Z', '以下时间为公司时区 纽约',
+      '2026/3/7 22:00:00 (-05:00 · 纽约) – 2026/3/8 06:00:00 (-04:00 · 纽约)', '申请时区 2026/3/8 08:30:00 – 2026/3/8 15:30:00（+05:30 · 加尔各答）'],
+    ['New York, autumn', 'America/New_York', '2026-11-01T02:00:00.000Z', '2026-11-01T11:00:00.000Z', '以下时间为公司时区 纽约',
+      '2026/10/31 22:00:00 (-04:00 · 纽约) – 2026/11/1 06:00:00 (-05:00 · 纽约)', '申请时区 2026/11/1 07:30:00 – 2026/11/1 16:30:00（+05:30 · 加尔各答）'],
+    ['London, spring', 'Europe/London', '2026-03-28T22:00:00.000Z', '2026-03-29T05:00:00.000Z', '以下时间为公司时区 伦敦',
+      '2026/3/28 22:00:00 (+00:00 · 伦敦) – 2026/3/29 06:00:00 (+01:00 · 伦敦)', '申请时区 2026/3/29 03:30:00 – 2026/3/29 10:30:00（+05:30 · 加尔各答）'],
+    ['London, autumn', 'Europe/London', '2026-10-24T21:00:00.000Z', '2026-10-25T06:00:00.000Z', '以下时间为公司时区 伦敦',
+      '2026/10/24 22:00:00 (+01:00 · 伦敦) – 2026/10/25 06:00:00 (+00:00 · 伦敦)', '申请时区 2026/10/25 02:30:00 – 2026/10/25 11:30:00（+05:30 · 加尔各答）'],
+    ['Kolkata, no change', 'Asia/Kolkata', '2026-10-24T21:00:00.000Z', '2026-10-25T06:00:00.000Z', '以下时间为公司时区 +05:30 · 加尔各答',
+      '2026/10/25 02:30:00 (+05:30 · 加尔各答) – 2026/10/25 11:30:00 (+05:30 · 加尔各答)', null],
+  ])('an overnight request across a clock change of the company zone: %s', async (_name, zone, from, to, sentence, primary, secondary) => {
+    await open({ ...timed, requested_in_at: from, requested_out_at: to, metadata: { timezoneContextV1: { timezone: 'Asia/Kolkata' } } },
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context(zone) }))
+    await vi.waitFor(() => expect(text('[data-attendance-request-time-hint]')).toBe(sentence))
+    expect(text('[data-attendance-request-time]')).toBe(`申请时间 · ${primary}`)
+    expect(text('[data-attendance-request-zone]')).toBe(secondary)
+  })
+
   it('falls back to the labeled device zone, never GMT, when neither zone is known', async () => {
     deviceZone = 'Asia/Tokyo'
     await open(timed, () => reply({ code: 'FORBIDDEN' }, 403))
@@ -361,13 +427,13 @@ describe('cancel-round stamps in the company zone (owner ruling 2026-12-17)', ()
     deliveries: [{ channelType: 'dingtalk_todo', status: 'delivered', attempts: 1, createdAt: '2026-09-29T01:00:00.000Z',
       lastAttemptAt: '2026-09-29T01:00:00.000Z', updatedAt: '2026-09-29T01:00:05.000Z' }] }
   const leave = { ...first, id: 'b', user_id: 'scheduler', request_type: 'leave', status: 'approved', org_id: 'org-a', work_date: '2026-09-30' }
-  function serve(rulesMe: () => Response) {
+  function serve(rulesMe: () => Response | Promise<Response>, total = 0) {
     send.mockImplementation(async path => {
       const url = String(path)
       if (url.startsWith('/api/attendance/rules/me')) return rulesMe()
       if (url.startsWith('/api/attendance/cancel-rounds/pending')) return reply({ items: [pending], total: 1 })
       if (/\/cancel-round$/.test(url)) return reply({ requestId: 'req-1', documentInstanceId: 'apv_1', entryEnabled: false, round })
-      if (url.startsWith('/api/attendance/approval-inbox')) return reply({ items: [], total: 0 })
+      if (url.startsWith('/api/attendance/approval-inbox')) return reply({ items: total ? [first] : [], total })
       return reply({ request: leave })
     })
   }
@@ -394,6 +460,49 @@ describe('cancel-round stamps in the company zone (owner ruling 2026-12-17)', ()
     await vi.waitFor(() => expect(stamp('[data-cancel-round-pending-launched]')).toContain('纽约'))
     expect(stamp('[data-cancel-round-pending-launched]')).toBe('撤销发起于: 2026/9/28 22:00:00 (-04:00 · 纽约)')
     expect(root.textContent).not.toMatch(/gmt|utc/i)
+  })
+
+  it('shows a placeholder for the stamps while the company zone is loading, never the device zone', async () => {
+    deviceZone = 'America/New_York'
+    permissions = ['attendance:approve']
+    let release!: (value: Response) => void
+    serve(() => new Promise<Response>(resolve => { release = resolve }))
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(stamp('[data-cancel-round-pending-launched]')).toBe('撤销发起于: …'))
+    release(reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }))
+    await vi.waitFor(() => expect(stamp('[data-cancel-round-pending-launched]')).toBe('撤销发起于: 2026/9/29 10:00:00 (+08:00 · 北京)'))
+  })
+
+  it('a page change reads the zone again after a failed read, and stops once it is known', async () => {
+    deviceZone = 'America/New_York'
+    permissions = ['attendance:approve']
+    const answers = [
+      () => reply({ code: 'UNAVAILABLE' }, 503),
+      () => reply({ code: 'UNAVAILABLE' }, 503),
+      () => reply({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') }),
+    ]
+    serve(() => answers.shift()!(), 60)
+    const rulesMeCalls = () => send.mock.calls.filter(([path]) => String(path).startsWith('/api/attendance/rules/me')).length
+    const turn = async (label: string) => {
+      button(label)!.click()
+      await nextTick()
+      await rendered()
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+      await nextTick()
+    }
+    mount()
+    await rendered()
+    await vi.waitFor(() => expect(stamp('[data-cancel-round-pending-launched]')).toContain('纽约'))
+    expect(rulesMeCalls()).toBe(1)
+    await turn('下一页')
+    expect(rulesMeCalls()).toBe(2)
+    expect(stamp('[data-cancel-round-pending-launched]')).toContain('纽约')
+    await turn('下一页')
+    expect(rulesMeCalls()).toBe(3)
+    await vi.waitFor(() => expect(stamp('[data-cancel-round-pending-launched]')).toBe('撤销发起于: 2026/9/29 10:00:00 (+08:00 · 北京)'))
+    await turn('上一页')
+    expect(rulesMeCalls()).toBe(3)
   })
 
   it('shows the requester panel delivery stamps in the company zone', async () => {
