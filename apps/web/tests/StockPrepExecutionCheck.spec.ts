@@ -136,12 +136,18 @@ describe('stock preparation quantity checks', () => {
   })
 
   it('shows lost role access for equal quantities and allows the current user to withdraw their check', async () => {
-    const { app, client, root, button, open } = await panel()
+    const { app, client, root, button, open, props } = await panel()
     client.readStockPrepExecutionChecks.mockResolvedValueOnce({ ...initial, status: 'unverified',
       roles: [{ ...initial.roles[0], quantity: 0, canConfirm: false, canWithdraw: true }, initial.roles[1]] })
     await open()
-    expect(root.textContent).toContain('岗位权限已变化，请重新核实')
-    button('撤回我的记录').click()
+    expect(root.textContent).toContain('请联系岗位配置负责人核对经办人名单')
+    expect(root.textContent).toContain('更新名单后，请采购和仓库刷新记录并重新登记')
+    expect(root.querySelector('[data-check-role="warehouse"] button')).toBeNull()
+    props.isZh = false
+    await nextTick()
+    expect(root.textContent).toContain('Ask the person who manages role assignments to check the roster.')
+    expect(root.textContent).toContain('have procurement and warehouse refresh and record their checks again')
+    button('Withdraw my check').click()
     await settle()
     expect(client.updateStockPrepExecutionChecks).toHaveBeenCalledWith('sheet-a', expect.objectContaining({ role: 'procurement', action: 'withdraw' }))
     app.unmount()

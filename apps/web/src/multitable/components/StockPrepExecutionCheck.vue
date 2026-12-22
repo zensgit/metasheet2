@@ -59,7 +59,10 @@ const t = (zh: string, en: string) => props.isZh ? zh : en
 const statusLabel = computed(() => ({
   pending: t('等待岗位核实', 'Awaiting role checks'),
   matched: t('两岗数量相符', 'Role quantities match'),
-  unverified: t('岗位权限已变化，请重新核实', 'Role permissions have changed. Verify again.'),
+  unverified: t(
+    '岗位权限已变化。请联系岗位配置负责人核对经办人名单。如已换人，更新名单后，请采购和仓库刷新记录并重新登记。',
+    'Role access has changed. Ask the person who manages role assignments to check the roster. If someone was replaced, update the roster and have procurement and warehouse refresh and record their checks again.',
+  ),
   conflict: t('两岗数量不一致，请核对', 'Role quantities differ and need review'),
 }))
 const roleLabel = computed(() => ({ procurement: t('采购', 'Procurement'), warehouse: t('仓库', 'Warehouse') }))

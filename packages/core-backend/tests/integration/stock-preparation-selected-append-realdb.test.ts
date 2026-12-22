@@ -3384,13 +3384,14 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
     return { api, procurement, warehouse }
   }
 
-  it.each(['unsplit original', 'mixed models', 'two reduced rows'])(
+  it.each(['unsplit original', 'mixed models', 'two reduced rows', 'matched zero on original'])(
     'applies a registered reduction atomically and compares later pulls against net demand (%s)', async kind => {
       const configRoot = mkdtempSync(join(tmpdir(), 'registered-reduction-'))
       try {
         const mixed = kind === 'mixed models'
         const both = kind === 'two reduced rows'
-        const split = mixed || both
+        const matchedZero = kind === 'matched zero on original'
+        const split = mixed || both || matchedZero
         const project = await firstRegisteredPull(mixed ? 2 : 1, { initialUsage: 4, enableSelectedReductions: true })
         const { tenantId, projectNo, sheetId, registrationId, fieldIdMap: fields, landed, data, post, review, stockRows, receipt } = project
         const original = landed.find(row => row.data[fields.componentCode] === 'PART')
@@ -3440,7 +3441,7 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         if (!target) throw new Error('Missing reduction target')
         const ref = { recordId, recordVersion: target.version }
         const basis = split ? 6 : 4
-        const byRecord = new Map([[original.id, mixed ? 0 : 2]])
+        const byRecord = new Map([[original.id, mixed || matchedZero ? 0 : 2]])
         if (split) byRecord.set(recordId, 1)
         const requestedReduction = [...byRecord.values()].reduce((sum, n) => sum + n, 0)
         const net = basis - requestedReduction
@@ -3453,9 +3454,9 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
           api.post('/api/multitable/sheets/' + sheetId + '/stock-prep-execution-checks')
             .set('x-test-actor', role === 'procurement' ? procurement : warehouse)
             .send({ ...row, registrationId, snapshotBatchId, snapshotVersion: archives.length, role, expectedRevision,
-              ...(withdraw ? { action: 'withdraw' } : { action: 'confirm', quantity: 2 }) }).expect(200)
-        if (both) {
-          const originalRef = { recordId: original.id, recordVersion: original.version + 1 }
+              ...(withdraw ? { action: 'withdraw' } : { action: 'confirm', quantity: matchedZero && row.recordId === original.id ? 0 : 2 }) }).expect(200)
+        const originalRef = { recordId: original.id, recordVersion: original.version + 1 }
+        if (both || matchedZero) {
           await check('procurement', 0, false, originalRef)
           await check('warehouse', 1, false, originalRef)
         }
@@ -3465,8 +3466,9 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         const requestReduction = async () => {
           const { echo, holdId, candidate } = await choice()
           expect(candidate).toMatchObject({ basis, delta: -requestedReduction, effect: 'review_reduction',
-            reduction: { requestedReduction, protectedQuantity: mixed ? 4 : 0, maxReduction: requestedReduction } })
+            reduction: { requestedReduction, protectedQuantity: mixed || matchedZero ? 4 : 0, maxReduction: requestedReduction } })
           const { fingerprint, rows } = candidate.reduction.preflight
+          if (matchedZero) expect(rows).toContainEqual(expect.objectContaining({ ...originalRef, maxReduction: 0 }))
           const allocations: Allocation[] = rows.map(({ recordId: id, recordVersion }: Omit<Allocation, 'reduceBy'>) =>
             ({ recordId: id, recordVersion, reduceBy: byRecord.get(id) }))
           expect(allocations).toHaveLength(byRecord.size)
@@ -3479,9 +3481,10 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         }
         const apply = (body: object) => review('POST', 'change-plans/apply-reduction', body)
         const stale = await requestReduction()
-        await check('procurement', 2, true)
+        const rechecked = matchedZero ? originalRef : ref
+        await check('procurement', 2, true, rechecked)
         expect(await apply(stale)).toMatchObject({ statusCode: 409 })
-        await check('procurement', 3)
+        await check('procurement', 3, false, rechecked)
         expect(await apply(stale)).toMatchObject({ statusCode: 409 })
         const command = await requestReduction()
         const { operationId, disposition: { holdId, comparisonSelection: { demandId, snapshotLineId }, allocations } } = command

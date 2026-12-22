@@ -228,8 +228,10 @@ async function verifyEvidence(query: Query, request: Request, protectedRows: Set
     if (!f || f.tenantId !== tenantId || f.projectNo !== projectNo || f.sheetId !== sheetId || f.registrationId !== registrationId
       || f.snapshotBatchId !== r.sourceBatchId || f.snapshotLineId !== r.sourceLineId || f.snapshotVersion !== r.sourceVersion
       || f.recordVersion !== a.recordVersion || f.demandId !== demandId || f.componentSpec !== a.componentSpec
-      || f.totalQuantity !== a.totalQuantity || f.designUnit !== r.designUnit || f.state !== 'open'
-      || !text(f.determinationId) || !positive(f.determinationVersion) || !positive(f.unexecutedQuantity)
+      || f.totalQuantity !== a.totalQuantity || f.designUnit !== r.designUnit
+      || !text(f.determinationId) || !positive(f.determinationVersion)
+      || (f.state === 'completed' ? f.unexecutedQuantity !== 0 || a.reduceBy !== 0
+        : f.state !== 'open' || !positive(f.unexecutedQuantity))
       || f.determinationId !== a.determinationId || f.determinationVersion !== a.determinationVersion
       || f.unexecutedQuantity !== a.unexecutedQuantity || f.unexecutedQuantity > a.totalQuantity
       || a.reduceBy > f.unexecutedQuantity) conflict()

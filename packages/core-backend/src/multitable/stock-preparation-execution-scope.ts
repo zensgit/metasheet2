@@ -264,10 +264,11 @@ export function projectExecutionReader(q: QueryFn, scope: Project & { actorId: s
       if (!target || !b || (target.originalLine && target.originalLine !== request.snapshotLineId) || b.demandId !== ref.demandId || b.registrationId !== scope.registrationId
         || b.snapshotBatchId !== request.snapshotBatchId || b.snapshotVersion !== request.snapshotVersion) continue
       const state = await readExecutionChecks(q, b, owners, scope.actorId)
-      if (!state.matchedActors || !state.determinationId || !state.unexecutedQuantity) continue
+      if (!state.matchedActors || !state.determinationId || state.unexecutedQuantity === null) continue
       if (!await currentSignersAllowed(q, target, state.matchedActors, config)) continue
       facts.push({ ...b, snapshotLineId: request.snapshotLineId, determinationId: state.determinationId,
-        determinationVersion: state.revision, state: 'open', unexecutedQuantity: state.unexecutedQuantity })
+        determinationVersion: state.revision, state: state.unexecutedQuantity === 0 ? 'completed' : 'open',
+        unexecutedQuantity: state.unexecutedQuantity })
     }
     return facts
   }

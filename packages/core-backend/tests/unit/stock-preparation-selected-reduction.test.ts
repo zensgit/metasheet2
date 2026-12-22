@@ -141,6 +141,28 @@ describe('selected reduction on a single guarded checkout', () => {
     expect(input.writeFence.leaseId).toBe('lease')
   })
 
+  it('retains a directly verified zero without requiring a department checkbox', async () => {
+    const { run, records, allocations, facts, state } = fixture()
+    records[0].data[field('procurementDone')] = false
+    const proof = { determinationId: 'check-A', determinationVersion: 2, unexecutedQuantity: 0 }
+    Object.assign(allocations[0], proof)
+    facts.push({ ...facts[0], ...proof, recordId: 'A', recordVersion: 2, totalQuantity: 4, componentSpec: 'M1', state: 'completed' })
+    const receipt = await run()
+    expect(receipt.allocations[0]).toMatchObject({ reduceBy: 0, afterQuantity: 4, afterVersion: 2 })
+    expect(patchRecord).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(String(state.inserts[0][28]))).toContainEqual({ recordId: 'A', ...proof })
+  })
+
+  it.each([['completed', 0], ['completed', 2], ['open', 0], ['unknown', 2]] as const)(
+    'refuses to deduct from a %s determination of %s', async (status, quantity) => {
+      const { run, allocations, facts, state } = fixture()
+      facts[0].state = status
+      facts[0].unexecutedQuantity = allocations[1].unexecutedQuantity = quantity
+      await expect(run()).rejects.toMatchObject(conflict)
+      expect(patchRecord).not.toHaveBeenCalled()
+      expect(state.inserts).toHaveLength(0)
+    })
+
   it.each(['missing zero', 'stale zero', 'locked', 'duplicate', 'missing sibling', 'wrong target', 'approval trace',
     'stale proof', 'over limit', 'retired', 'withdrawn', 'forged data', 'schema', 'generation', 'wrong quantity'])(
     'refuses %s before any record update', async reason => {
