@@ -676,6 +676,11 @@ const props = defineProps<{
   canPrefillManualRow?: boolean
   canCopyManualSibling?: boolean
   canAddManualChild?: boolean
+  /** Asked only while building the open row's menu. Same decision the click handlers use. Absent ⇒ both stay enabled. */
+  manualRowMenuApplicability?: (recordId: string) => {
+    sibling: { applicable: boolean; reason?: string | null }
+    child: { applicable: boolean; reason?: string | null }
+  }
   /** Rows waiting in the workbench's row clipboard for this sheet; 0 / absent hides 「粘贴为新行」. */
   pasteRowCount?: number
   manualRowFilterAvailable?: boolean
@@ -1904,6 +1909,19 @@ function contextRowIds(recordId: string): string[] {
   return displayRows.value.filter(row => selectedIds.value.has(row.id)).map(row => row.id)
 }
 
+function manualCommandItem(
+  id: string,
+  labelKey: 'entry.copySibling' | 'entry.addChild',
+  decision: { applicable: boolean; reason?: string | null } | undefined,
+): MenuItem {
+  const blocked = decision?.applicable === false
+  return {
+    id,
+    label: manualRowLabel(labelKey, isZh.value),
+    ...(blocked ? { disabled: true, hint: decision?.reason || undefined } : {}),
+  }
+}
+
 function rowContextItems(recordId: string): MenuItem[] {
   const ids = contextRowIds(recordId)
   // With several checked rows only the commands that cover them all are offered; the rest would act on one of them.
@@ -1921,8 +1939,11 @@ function rowContextItems(recordId: string): MenuItem[] {
   }
   if (single) {
     if (props.canCopyAsNewRow) create.push({ id: 'copy-as-new-row', label: manualRowLabel('entry.copy', isZh.value) })
-    if (props.canCopyManualSibling) create.push({ id: 'manual-sibling', label: manualRowLabel('entry.copySibling', isZh.value) })
-    if (props.canAddManualChild) create.push({ id: 'manual-child', label: manualRowLabel('entry.addChild', isZh.value) })
+    const manualMenu = (props.canCopyManualSibling || props.canAddManualChild)
+      ? props.manualRowMenuApplicability?.(recordId)
+      : undefined
+    if (props.canCopyManualSibling) create.push(manualCommandItem('manual-sibling', 'entry.copySibling', manualMenu?.sibling))
+    if (props.canAddManualChild) create.push(manualCommandItem('manual-child', 'entry.addChild', manualMenu?.child))
     if (props.canPrefillManualRow) create.push({ id: 'prefill', label: manualRowLabel('entry.prefill', isZh.value) })
   }
   return [open, clipboard, create, remove].filter(group => group.length)

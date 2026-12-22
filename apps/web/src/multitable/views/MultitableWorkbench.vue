@@ -590,6 +590,7 @@
           :can-copy-as-new-row="gridCopyRoute !== null && !manualRowDialog.visible"
           :can-copy-manual-sibling="manualShortcutsAvailable && gridCopyRoute === 'manual' && !manualRowDialog.visible"
           :can-add-manual-child="manualShortcutsAvailable && !!manualRowComponentFieldIds && gridCopyRoute === 'manual' && !manualRowDialog.visible"
+          :manual-row-menu-applicability="manualRowMenuApplicability"
           :paste-row-count="pasteRowCount"
           :can-prefill-manual-row="manualRowPrefillAvailable"
           :manual-row-filter-available="manualRowsFilterAvailable"
@@ -4343,7 +4344,7 @@ async function onManualCopyRecord(recordId?: string | null, expectedParent?: Man
 // /context names the pair (`parentFieldIds`) only where a manual-row route accepts it AND this actor may write both
 // columns (rule P7); absent ⇒ no picker in the 新增 dialog and no 「修改父组件」 in the drawer. The pair is never a grid
 // cell editor (it is not in `editableFieldIds`; resolveManualRowEditableFieldIds drops it besides). The grid's row
-// menu offers 「复制为同级人工行」 / 「在此组件下新增子件」 under the same condition. 复制为新行 needs nothing here: the server carries the pair (OQ-P1).
+// menu offers 「复制为同级人工行」 / 「在此组件下新增子件」 under the same condition. A row that cannot take one stays in the menu, disabled, with the reason. 复制为新行 needs nothing here: the server carries the pair (OQ-P1).
 const manualRowParentFieldIds = computed(() => (capabilitiesStale.value ? null : manualRowsBlock.value?.parentFieldIds ?? null))
 // The row's own 图号 column (`componentCodeFieldId`): the manual-rows block names it beside the pair, and only to an
 // actor who may READ it. The client-side self-parent check (P5) compares with this column; without it the check is
@@ -4378,23 +4379,44 @@ function manualDestinationOf(recordId: string, ids: MetaManualRowParentFieldIds 
   return { code: '', name }
 }
 
-function onAddManualChild(recordId: string): void {
-  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+type ManualSiblingDecision =
+  | { applicable: true; rowId: string; parent: ManualRowDestination }
+  | { applicable: false; reason: string }
+type ManualChildDecision =
+  | { applicable: true; sheetId: string; destination: ManualRowDestination }
+  | { applicable: false; reason: string }
+
+/** Whether this row can take the two manual commands, and why not. The menu and the click handlers both call it. */
+function manualRowMenuApplicability(recordId: string): { sibling: ManualSiblingDecision; child: ManualChildDecision } {
+  const row = pageRowFor(recordId)
+  const parent = manualDestinationOf(recordId, manualRowParentFieldIds.value)
+  let sibling: ManualSiblingDecision
+  if (!row || !parent || (manualRowCodeFieldId.value && isManualRowSelfParent(parent.code, row.data[manualRowCodeFieldId.value]))) {
+    sibling = { applicable: false, reason: manualRowLabel('reason.menuSibling', isZh.value) }
+  } else {
+    sibling = { applicable: true, rowId: row.id, parent }
+  }
   const destination = manualDestinationOf(recordId, manualRowComponentFieldIds.value)
   const sheetId = workbench.activeSheetId.value
-  if (!destination || !sheetId) return showError(manualRowLabel('parent.selectComponent', isZh.value))
+  const child: ManualChildDecision = !destination || !sheetId
+    ? { applicable: false, reason: manualRowLabel('reason.menuChild', isZh.value) }
+    : { applicable: true, sheetId, destination }
+  return { sibling, child }
+}
+
+function onAddManualChild(recordId: string): void {
+  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  const decision = manualRowMenuApplicability(recordId).child
+  if (!decision.applicable) return showError(manualRowLabel('parent.selectComponent', isZh.value))
   openManualRowDialog()
-  manualRowDialog.value.parent = { sheetId, recordId, destination }
+  manualRowDialog.value.parent = { sheetId: decision.sheetId, recordId, destination: decision.destination }
 }
 
 async function onManualSiblingCopy(recordId: string): Promise<void> {
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  const row = pageRowFor(recordId)
-  const parent = manualDestinationOf(recordId, manualRowParentFieldIds.value)
-  if (!row || !parent || (manualRowCodeFieldId.value && isManualRowSelfParent(parent.code, row.data[manualRowCodeFieldId.value]))) {
-    return showError(manualRowLabel('parent.selectChild', isZh.value))
-  }
-  await onManualCopyRecord(row.id, parent)
+  const decision = manualRowMenuApplicability(recordId).sibling
+  if (!decision.applicable) return showError(manualRowLabel('parent.selectChild', isZh.value))
+  await onManualCopyRecord(decision.rowId, decision.parent)
 }
 
 // The 图号 change warning (ADR §12.7 ①) protects OTHER rows, so it is asked of anyone who edits a manual row's 图号 —
