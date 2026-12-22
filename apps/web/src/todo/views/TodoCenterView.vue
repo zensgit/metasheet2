@@ -308,7 +308,7 @@ import { loadAdditionalTasks, PAGE_SIZE } from '../todoPages'
 import { getTodoItems, getTodoTaskPage, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
-import { onTodoSessionChange } from '../session'
+import { onTodoSessionChange, todoSessionGuard } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
 import QuickApproval from '../QuickApproval.vue'
@@ -481,6 +481,8 @@ function dueAllows(item: PendingItem): boolean {
 // and the company zone once (rules/me), only for a viewer who may read attendance and only while
 // the page holds an attendance item. An item whose organization matches the zone's gets the company
 // zone; any other gets the device zone with the attendance offset label. Other items are unchanged.
+// Both reads carry the page's own session check, so a late 401 from a retired session cannot sign
+// out the new account.
 function isAttendanceTodoItem(item: PendingItem): boolean {
   return item.source === 'approval' && item.workflowKey === ATTENDANCE_WORKFLOW_KEY
 }
@@ -488,8 +490,13 @@ const attendanceTodoIds = computed(() => groups.value
   .flatMap(group => group.status === 'ok' ? group.items : [])
   .filter(isAttendanceTodoItem)
   .map(item => item.id))
-const attendanceTodoEnabled = computed(() => auth.hasPermission('attendance:read') && attendanceTodoIds.value.length > 0)
-const attendanceCompany = useAttendanceCompanyTimezone({ send: apiFetch, enabled: () => attendanceTodoEnabled.value })
+// `hasPermission` reads stored data and is not reactive, so the list is read first: a grant takes
+// effect when the list is replaced, and the page replaces it on a permission change (todo/session.ts).
+const attendanceTodoEnabled = computed(() => attendanceTodoIds.value.length > 0 && auth.hasPermission('attendance:read'))
+const attendanceCompany = useAttendanceCompanyTimezone({
+  send: (path, options) => apiFetch(path, { ...options, assertSession: todoSessionGuard() }),
+  enabled: () => attendanceTodoEnabled.value,
+})
 const attendanceTodoOrgs = ref(new Map<string, string>())
 const attendanceTodoOrgsLoading = ref(false)
 let attendanceTodoOrgsGeneration = 0
@@ -506,7 +513,7 @@ watch(() => attendanceTodoEnabled.value ? attendanceTodoIds.value.filter(id => !
   }
   attendanceTodoOrgsLoading.value = true
   try {
-    const result = await listApprovals({ tab: 'pending', workflowKey: ATTENDANCE_WORKFLOW_KEY, page: 1, pageSize: 100 })
+    const result = await listApprovals({ tab: 'pending', workflowKey: ATTENDANCE_WORKFLOW_KEY, page: 1, pageSize: 100 }, todoSessionGuard())
     if (seq !== attendanceTodoOrgsGeneration) return
     const next = new Map(attendanceTodoOrgs.value)
     for (const row of result.data) {

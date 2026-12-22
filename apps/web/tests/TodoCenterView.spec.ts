@@ -49,11 +49,16 @@ const zoneMocks = vi.hoisted(() => ({
   attendanceRead: true,
   deviceZone: 'America/New_York' as string | null,
   listApprovals: vi.fn(),
+  realListApprovals: undefined as unknown as typeof import('../src/approvals/api').listApprovals,
 }))
-vi.mock('../src/approvals/api', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../src/approvals/api')>(),
-  listApprovals: (...args: unknown[]) => zoneMocks.listApprovals(...args),
-}))
+// `approvals/api.ts` reads this once at load; without it the real `listApprovals` answers from its
+// dev mock data and never reaches `fetch`.
+vi.hoisted(() => { (globalThis as { __APPROVAL_MOCK__?: boolean }).__APPROVAL_MOCK__ = false })
+vi.mock('../src/approvals/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/approvals/api')>()
+  zoneMocks.realListApprovals = actual.listApprovals
+  return { ...actual, listApprovals: (...args: unknown[]) => zoneMocks.listApprovals(...args) }
+})
 vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>(),
   readDeviceTimezone: () => zoneMocks.deviceZone,
@@ -2128,7 +2133,8 @@ describe('todo center view', () => {
       await vi.waitFor(() => expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/5 10:00:00 (+08:00 · 北京)'))
 
       expect(updated(root, '/approvals/apv_native')).toBe(`更新于 ${new Date(UPDATED).toLocaleString('zh-CN')}`)
-      expect(zoneMocks.listApprovals).toHaveBeenCalledWith(expect.objectContaining({ tab: 'pending', workflowKey: 'attendance.request' }))
+      expect(zoneMocks.listApprovals).toHaveBeenCalledWith(
+        expect.objectContaining({ tab: 'pending', workflowKey: 'attendance.request' }), expect.any(Function))
       expect(rulesMeCalls()).toHaveLength(1)
     })
 
@@ -2158,6 +2164,66 @@ describe('todo center view', () => {
       await mountView()
       expect(rulesMeCalls()).toHaveLength(0)
       expect(zoneMocks.listApprovals).not.toHaveBeenCalled()
+    })
+
+    it('attendance read granted after the first render switches the item to the company zone', async () => {
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+      zoneMocks.attendanceRead = false
+      serveZone({ apv_att: 'org-a' })
+      getTodoItemsSpy.mockImplementation(async () => ({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } }))
+      const root = await mountView()
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/4 21:00:00 (-05:00 · 纽约)')
+      expect(rulesMeCalls()).toHaveLength(0)
+
+      zoneMocks.attendanceRead = true
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      await flushUi(12)
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/5 10:00:00 (+08:00 · 北京)')
+      expect(rulesMeCalls()).toHaveLength(1)
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(1)
+    })
+
+    describe('a 401 for one of the two extra reads, both sent through the real clients', () => {
+      const RULES_ME = '/api/attendance/rules/me'
+      const PENDING_LIST = '/api/approvals?'
+      let release: () => void = () => {}
+      beforeEach(() => {
+        // apiFetch ignores further 401s for 3 s after one sign-out; a fake timer ends that window
+        // between cases, so an unguarded 401 is seen in every case.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      })
+      afterEach(() => { vi.runOnlyPendingTimers() })
+
+      async function mountWithHeld401(held: string): Promise<void> {
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+          if (!String(input).includes(held)) return new Response('{}', { status: 404 })
+          await gate
+          return new Response('{}', { status: 401 })
+        })
+        zoneMocks.listApprovals.mockImplementation(zoneMocks.realListApprovals)
+        getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } })
+        localStorage.setItem(TOKEN_KEYS[0], 'viewer-one')
+        await mountView()
+        const sent = fetchSpy.mock.calls.filter(([input]) => String(input).includes(held))
+        expect(sent).toHaveLength(1)
+        expect(new Headers(sent[0]![1]?.headers).get('Authorization')).toBe('Bearer viewer-one')
+      }
+
+      it.each([RULES_ME, PENDING_LIST])('%s: a retired session\'s late 401 does not sign out the new account', async (held) => {
+        await mountWithHeld401(held)
+        localStorage.setItem(TOKEN_KEYS[0], 'viewer-two')
+        release()
+        await flushUi(12)
+        expect(localStorage.getItem(TOKEN_KEYS[0])).toBe('viewer-two')
+      })
+
+      it.each([RULES_ME, PENDING_LIST])('%s: a 401 for the current session still signs it out', async (held) => {
+        await mountWithHeld401(held)
+        release()
+        await flushUi(12)
+        expect(localStorage.getItem(TOKEN_KEYS[0])).toBeNull()
+      })
     })
   })
 })
