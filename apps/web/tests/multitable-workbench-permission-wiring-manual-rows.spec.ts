@@ -525,16 +525,14 @@ describe('W-08 复制为新行', () => {
     await mount('grid', withBlock())
     await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_plm')
     await flushUi()
-    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(true)
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(true)
     type CopyResponse = { record: { id: string; version: number; data: Record<string, unknown> } }
     let resolveCopy!: (response: CopyResponse) => void
     workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise<CopyResponse>(resolve => { resolveCopy = resolve }))
-    const copy = captured.MetaGridTable!.onCopySelectedRecord as (id: string) => Promise<void>
-    await copy('some-other-row')
-    expect(confirmSpy).not.toHaveBeenCalled()
+    const copy = captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>
     const first = copy('rec_wb_plm')
     await flushUi()
-    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(false)
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(false)
     await copy('rec_wb_plm')
     expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
@@ -542,7 +540,7 @@ describe('W-08 复制为新行', () => {
     resolveCopy({ record: { id: 'rec_wb_copy', version: 1, data: {} } })
     await first
     await flushUi()
-    expect(captured.MetaGridTable!['can-copy-selected-record']).toBe(true)
+    expect(captured.MetaGridTable!['can-copy-as-new-row']).toBe(true)
   })
 
   it.each(['success', 'failure'])('ignores a copy %s that arrives after switching sheets', async (outcome) => {
@@ -555,7 +553,7 @@ describe('W-08 复制为新行', () => {
       finishCopy = outcome === 'success' ? () => resolve({ record }) : () => reject(new Error('Copy failed'))
     })
     workbenchMock.client.copyAsManualRow.mockReturnValueOnce(response)
-    const copy = (captured.MetaGridTable!.onCopySelectedRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    const copy = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', { sheetId: 'sheet_wb' })
 
     workbenchMock.activeSheetId.value = 'sheet_other'
@@ -580,7 +578,7 @@ describe('W-08 复制为新行', () => {
     workbenchMock.client.getRecord.mockReturnValueOnce(new Promise(resolve => {
       finishLookup = () => resolve({ record, rowActions: MANUAL_ACTIONS })
     }))
-    const copy = (captured.MetaGridTable!.onCopySelectedRecord as (id: string) => Promise<void>)('rec_wb_plm')
+    const copy = (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
     await flushUi()
     expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_wb_copy', { sheetId: 'sheet_wb', viewId: 'view_wb' })
 
@@ -643,8 +641,6 @@ describe('bringing selected values into a manual supplementary row form', () => 
       [F.name]: 'Synthetic source', [F.total]: 4.5, [F.raw]: 0, [F.notes]: 'Not a core template field', [F.key]: 'old-source-key',
     } })
     workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
-    await prefill('other-row')
-    expect(workbenchMock.client.getManualRowCopyPreview).not.toHaveBeenCalled()
     await prefill('rec_wb_plm')
     await flushUi()
     expect(workbenchMock.client.getManualRowCopyPreview).toHaveBeenCalledWith('sheet_wb', 'rec_wb_plm')
@@ -1925,49 +1921,32 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
   })
 })
 
-// ── W-11 the three in-place entries (fix round 2; R74's footer kept) ─────────────────────────────────────────────────
-// On an ordinary sheet 「+ 新建记录」 sits in three places: the toolbar (top right), the inline row after the last row
-// (grouped: after the last group — on the last page the 「(无值)」 one) and the footer (left of the pager, R74: a long
-// sheet needs no scrolling). On a registered project sheet in state `allowed` each place holds 「+ 新增人工补充行」 and
-// opens the same dialog; in every other state none of them holds any entry.
+// ── W-11 the create entry of the grid view ──────────────────────────────────────────────────────────────────────────
+// Owner 2026-12-22: the grid's footer (R74: always on screen) holds the only entry. 「+ 新建记录」 on an ordinary sheet,
+// 「+ 新增人工补充行」 on a registered project sheet in state `allowed`, nothing in any other state. The other view types
+// have no footer, so the toolbar keeps its entry there.
 
 const TOOLBAR_ENTRY = '[data-testid="toolbar-add-manual-row"]'
-const INLINE_ENTRY = '[data-testid="grid-inline-add-manual-row"]'
 const FOOTER_ENTRY = '[data-testid="grid-footer-add-manual-row"]'
+const FOOTER_GENERIC = '[data-testid="grid-footer-add-record"]'
 const entryText = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
-const buttonsReading = (root: ParentNode, pattern: RegExp) =>
-  Array.from(root.querySelectorAll<HTMLButtonElement>('button')).filter((button) => pattern.test(entryText(button)))
-/** The toolbar's create place: the last item of the toolbar's action group, where 「+ 新建记录」 sits. */
-const isToolbarCreatePlace = (button: Element) => button.parentElement!.lastElementChild === button
-const isLastTbodyRow = (button: Element) => {
-  const tr = button.closest('tr')!
-  return tr.parentElement!.tagName === 'TBODY' && tr.parentElement!.lastElementChild === tr
-}
-const isFooterFirstItem = (button: Element) =>
-  button.closest('.meta-grid__pagination') !== null && button.closest('.meta-grid__table-wrap') === null
-  && button.parentElement!.firstElementChild === button
+const createButtons = (root: ParentNode) =>
+  Array.from(root.querySelectorAll<HTMLButtonElement>('button')).filter((button) => /新建记录|新增人工补充行/.test(entryText(button)))
 
-describe('W-11 the three in-place entries (the real toolbar and grid, fed the workbench\'s own props)', () => {
+describe('W-11 the create entry (the real toolbar and grid, fed the workbench\'s own props)', () => {
   beforeEach(() => useLocale().setLocale('zh-CN'))
 
-  it.each([
-    ['the toolbar (top right)', 'MetaToolbar', TOOLBAR_ENTRY],
-    ['the inline row after the last row', 'MetaGridTable', INLINE_ENTRY],
-    ['the footer (left of the pager)', 'MetaGridTable', FOOTER_ENTRY],
-  ] as const)('allowed — %s: 「+ 新增人工补充行」, a keyboard-reachable button that opens the dialog; no generic create', async (_place, name, selector) => {
+  it.each([['flat', false], ['grouped by 名称', true]])('allowed, %s: only the footer\'s 「+ 新增人工补充行」, which opens the dialog', async (_label, grouped) => {
+    if (grouped) gridMock.groupFields.value = [FIELDS.find((field) => field.id === F.name)!]
     await mount('grid', withBlock())
-    const root = await mountReal(name)
-    const entry = root.querySelector<HTMLButtonElement>(selector)
-    expect(entry, 'the in-place entry').not.toBeNull()
+    const toolbar = await mountReal('MetaToolbar')
+    const gridRoot = await mountReal('MetaGridTable')
+    const entry = gridRoot.querySelector<HTMLButtonElement>(FOOTER_ENTRY)!
+    expect(createButtons(toolbar)).toEqual([])
+    expect(createButtons(gridRoot)).toEqual([entry])
     expect(entryText(entry)).toBe('+ 新增人工补充行')
-    expect(buttonsReading(root, /新建记录/)).toHaveLength(0)
-    expect(entry!.tagName).toBe('BUTTON')
-    expect(entry!.disabled).toBe(false)
-    expect(entry!.tabIndex).toBe(0)
-    entry!.focus()
-    expect(document.activeElement).toBe(entry)
     expect(dialog()).toBeNull()
-    entry!.click()
+    entry.click()
     await flushUi()
     expect(dialog(), 'the same MetaManualRowDialog').not.toBeNull()
     const required = Array.from(document.body.querySelectorAll<HTMLElement>('[data-manual-row-field]'))
@@ -1980,51 +1959,27 @@ describe('W-11 the three in-place entries (the real toolbar and grid, fed the wo
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
-  it('allowed: each entry sits where the generic one sits — the toolbar\'s last action, the tbody\'s last row, the footer\'s first item outside the scroll area', async () => {
-    await mount('grid', withBlock())
+  it('an ordinary sheet: only the footer\'s 「+ 新建记录」, which sends the generic create; import stays in the toolbar', async () => {
+    await mount('grid', { ...WRITER_CAPS })
     const toolbar = await mountReal('MetaToolbar')
     const gridRoot = await mountReal('MetaGridTable')
-    expect(isToolbarCreatePlace(toolbar.querySelector(TOOLBAR_ENTRY)!)).toBe(true)
-    expect(isLastTbodyRow(gridRoot.querySelector(INLINE_ENTRY)!)).toBe(true)
-    expect(isFooterFirstItem(gridRoot.querySelector(FOOTER_ENTRY)!)).toBe(true)
-  })
-
-  it('allowed, grouped by 名称: the inline entry follows the last group (the 「(无值)」 one here) and opens the dialog', async () => {
-    gridMock.rows.value = [...ROWS(), { id: 'rec_wb_blank', version: 1, data: { [F.name]: '', [F.spec]: '', [F.notes]: 'note-of-the-blank-row' } }]
-    gridMock.groupFields.value = [FIELDS.find((field) => field.id === F.name)!]
-    await mount('grid', withBlock())
-    const gridRoot = await mountReal('MetaGridTable')
-    const headers = gridRoot.querySelectorAll('[data-test="group-header"]')
-    expect(headers).toHaveLength(3)
-    expect(entryText(headers[2])).toContain('(无值)')
-    const entry = gridRoot.querySelector<HTMLButtonElement>(INLINE_ENTRY)!
-    expect(isLastTbodyRow(entry)).toBe(true)
-    expect(entry.closest('tr')!.previousElementSibling!.textContent).toContain('note-of-the-blank-row')
+    const entry = gridRoot.querySelector<HTMLButtonElement>(FOOTER_GENERIC)!
+    expect(createButtons(toolbar)).toEqual([])
+    expect(toolbar.querySelector('[aria-label="导入记录"]')).not.toBeNull()
+    expect(createButtons(gridRoot)).toEqual([entry])
     entry.click()
     await flushUi()
-    expect(dialog()).not.toBeNull()
-    expect(gridMock.createRecord).not.toHaveBeenCalled()
+    expect(gridMock.createRecord).toHaveBeenCalledTimes(1)
+    expect(dialog()).toBeNull()
+    expect(note()).toBeNull()
   })
 
-  it('each entry has its generic counterpart\'s element and classes (the same size), place by place', async () => {
-    const shape = (button: Element | null | undefined) => (button ? { tag: button.tagName, cls: button.className } : null)
-    await mount('grid', { ...WRITER_CAPS })
-    let toolbar = await mountReal('MetaToolbar')
-    let gridRoot = await mountReal('MetaGridTable')
-    const generic = [
-      shape(buttonsReading(toolbar, /^\+ 新建记录$/)[0]),
-      shape(gridRoot.querySelector('.meta-grid__add-row-btn')),
-      shape(gridRoot.querySelector('[data-testid="grid-footer-add-record"]')),
-    ]
-    while (realApps.length) realApps.pop()!.unmount()
-    unmount()
-    for (const key of Object.keys(captured)) captured[key] = null
-    await mount('grid', withBlock())
-    toolbar = await mountReal('MetaToolbar')
-    gridRoot = await mountReal('MetaGridTable')
-    const manual = [shape(toolbar.querySelector(TOOLBAR_ENTRY)), shape(gridRoot.querySelector(INLINE_ENTRY)), shape(gridRoot.querySelector(FOOTER_ENTRY))]
-    expect(generic.every((item) => item !== null)).toBe(true)
-    expect(manual).toEqual(generic)
+  it.each([
+    ['ordinary', { ...WRITER_CAPS }, '+ 新建记录'],
+    ['registered', withBlock(), '+ 新增人工补充行'],
+  ] as const)('a kanban view (no footer), %s sheet: the toolbar keeps the entry', async (_label, caps, text) => {
+    await mount('kanban', caps)
+    expect(createButtons(await mountReal('MetaToolbar')).map(entryText)).toEqual([text])
   })
 
   it.each([
@@ -2032,49 +1987,24 @@ describe('W-11 the three in-place entries (the real toolbar and grid, fed the wo
     ['disabled', { state: 'disabled' }, null, false],
     ['lock_missing, grouped by 名称', { state: 'unavailable', reason: 'lock_missing' }, '需管理员修复本表', true],
     ['disabled, grouped by 名称', { state: 'disabled' }, null, true],
-  ] as const)('%s: none of the three places holds any create entry (neither 新增人工补充行 nor 新建记录); the note gives the reason', async (_state, partial, headline, grouped) => {
+  ] as const)('%s: no create entry anywhere; the note gives the reason', async (_state, partial, headline, grouped) => {
     if (grouped) gridMock.groupFields.value = [FIELDS.find((field) => field.id === F.name)!]
     await mount('grid', withBlock({ ...BLOCK, ...partial }))
     const toolbar = await mountReal('MetaToolbar')
     const gridRoot = await mountReal('MetaGridTable')
     if (grouped) expect(gridRoot.querySelectorAll('[data-test="group-header"]').length, 'the grouped render path').toBeGreaterThan(0)
-    for (const selector of [TOOLBAR_ENTRY, INLINE_ENTRY, FOOTER_ENTRY]) expect(document.body.querySelector(selector), selector).toBeNull()
-    expect(gridRoot.querySelector('[data-testid="grid-footer-add-record"]')).toBeNull()
-    expect(gridRoot.querySelector('.meta-grid__add-row-btn')).toBeNull()
-    expect(buttonsReading(toolbar, /新建记录|新增人工补充行/)).toHaveLength(0)
-    expect(buttonsReading(gridRoot, /新建记录|新增人工补充行/)).toHaveLength(0)
+    expect(createButtons(toolbar)).toEqual([])
+    expect(createButtons(gridRoot)).toEqual([])
     expect(container!.querySelector('[data-testid="manual-rows-reason"]')).not.toBeNull()
     const headlineEl = container!.querySelector('[data-testid="manual-rows-reason-headline"]')
     if (headline) expect(headlineEl?.textContent?.trim()).toBe(headline)
     else expect(headlineEl).toBeNull()
     expect(dialog()).toBeNull()
   })
-
-  it('an ordinary sheet (no block): all three places keep 「+ 新建记录」, each sends the generic create; no manual entry, no dialog', async () => {
-    await mount('grid', { ...WRITER_CAPS })
-    const toolbar = await mountReal('MetaToolbar')
-    const gridRoot = await mountReal('MetaGridTable')
-    for (const selector of [TOOLBAR_ENTRY, INLINE_ENTRY, FOOTER_ENTRY]) expect(document.body.querySelector(selector), selector).toBeNull()
-    const toolbarAdd = buttonsReading(toolbar, /^\+ 新建记录$/)
-    expect(toolbarAdd).toHaveLength(1)
-    const inlineAdd = gridRoot.querySelector<HTMLButtonElement>('.meta-grid__add-row-btn')!
-    const footerAdd = gridRoot.querySelector<HTMLButtonElement>('[data-testid="grid-footer-add-record"]')!
-    expect(isToolbarCreatePlace(toolbarAdd[0])).toBe(true)
-    expect(isLastTbodyRow(inlineAdd)).toBe(true)
-    expect(isFooterFirstItem(footerAdd)).toBe(true)
-    for (const button of [toolbarAdd[0], inlineAdd, footerAdd]) {
-      expect(entryText(button)).toBe('+ 新建记录')
-      button.click()
-      await flushUi()
-    }
-    expect(gridMock.createRecord).toHaveBeenCalledTimes(3)
-    expect(dialog()).toBeNull()
-    expect(note()).toBeNull()
-  })
 })
 
-describe('W-11b the entries follow the ACTIVE sheet\'s own /context (proposed MF-2)', () => {
-  it('while the capabilities still belong to the previous sheet: no entry in any place; after the active sheet\'s /context lands: all three', async () => {
+describe('W-11b the entry follows the ACTIVE sheet\'s own /context (proposed MF-2)', () => {
+  it('while the capabilities still belong to the previous sheet: no entry; after the active sheet\'s /context lands: the footer\'s', async () => {
     useLocale().setLocale('zh-CN')
     const capabilitiesSheetId = ref<string | null>('sheet_wb_previous')
     workbenchMock = { ...createWorkbenchMock('grid', withBlock()), capabilitiesSheetId }
@@ -2084,39 +2014,32 @@ describe('W-11b the entries follow the ACTIVE sheet\'s own /context (proposed MF
     await flushUi()
     expect(captured.MetaToolbar!['manual-row-create']).toBe(false)
     expect(captured.MetaGridTable!['manual-row-create']).toBe(false)
-    let toolbar = await mountReal('MetaToolbar')
-    let gridRoot = await mountReal('MetaGridTable')
-    for (const selector of [TOOLBAR_ENTRY, INLINE_ENTRY, FOOTER_ENTRY]) expect(document.body.querySelector(selector), selector).toBeNull()
-    expect(buttonsReading(toolbar, /新建记录|新增人工补充行/)).toHaveLength(0)
-    expect(buttonsReading(gridRoot, /新建记录|新增人工补充行/)).toHaveLength(0)
+    expect(createButtons(await mountReal('MetaToolbar'))).toEqual([])
+    expect(createButtons(await mountReal('MetaGridTable'))).toEqual([])
     while (realApps.length) realApps.pop()!.unmount()
     capabilitiesSheetId.value = 'sheet_wb'
     await flushUi()
     expect(captured.MetaToolbar!['manual-row-create']).toBe(true)
     expect(captured.MetaGridTable!['manual-row-create']).toBe(true)
-    toolbar = await mountReal('MetaToolbar')
-    gridRoot = await mountReal('MetaGridTable')
-    expect(toolbar.querySelector(TOOLBAR_ENTRY)).not.toBeNull()
-    expect(gridRoot.querySelector(INLINE_ENTRY)).not.toBeNull()
-    expect(gridRoot.querySelector(FOOTER_ENTRY)).not.toBeNull()
+    expect((await mountReal('MetaToolbar')).querySelector(TOOLBAR_ENTRY)).toBeNull()
+    expect((await mountReal('MetaGridTable')).querySelector(FOOTER_ENTRY)).not.toBeNull()
   })
 })
 
-describe('manual sibling and child shortcuts on a selected grid row', () => {
+describe('manual sibling and child commands of the row menu', () => {
   const pair = { code: 'parent_code', name: 'parent_name' }
   const block = { ...BLOCK, parentFieldIds: pair, componentCodeFieldId: F.code, componentNameFieldId: F.name }
-  const button = (toolbar: HTMLElement, id: string) => toolbar.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+  // Nothing is ever selected here: each command names its own row.
+  const canCopySibling = () => captured.MetaGridTable!['can-copy-manual-sibling']
+  const canAddChild = () => captured.MetaGridTable!['can-add-manual-child']
+  const copySibling = (id = 'rec_wb_plm') => (captured.MetaGridTable!.onCopyManualSibling as (id: string) => Promise<void>)(id)
+  const addChild = (id = 'rec_wb_plm') => (captured.MetaGridTable!.onAddManualChild as (id: string) => void)(id)
   async function start(caps = withBlock(block), ownCode = 'B-2', parentCode = ' A-1 ') {
     Object.assign(gridMock.rows.value[1].data, {
       [F.code]: ownCode, [F.name]: 'Assembly B', [pair.code]: parentCode, [pair.name]: 'Assembly A',
     })
     useLocale().setLocale('zh-CN')
     await mount('grid', caps)
-    expect(captured.MetaToolbar!['manual-sibling-shortcut']).toBe(false)
-    const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
-    select('rec_wb_plm')
-    await flushUi()
-    return mountReal('MetaToolbar')
   }
   function fill(fieldId: string, value: string) {
     const input = document.body.querySelector<HTMLInputElement>(`[data-manual-row-field="${fieldId}"] input`)!
@@ -2127,16 +2050,16 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
 
   it('confirms the source child’s stored parent, honors cancellation, then copies and opens the new row', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
-    const toolbar = await start()
-    const copy = button(toolbar, 'toolbar-copy-manual-sibling')!
+    await start()
+    expect(canCopySibling()).toBe(true)
     const original = { ...gridMock.rows.value[1].data }
-    copy.click()
+    void copySibling()
     expect(confirm.mock.calls[0][0]).toContain('将添加到：Assembly A ( A-1 )')
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
     const record = { id: 'rec_sibling', version: 1, data: {} }
     workbenchMock.client.copyAsManualRow.mockResolvedValue({ record })
     workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
-    copy.click()
+    void copySibling()
     await flushUi(10)
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', {
       sheetId: 'sheet_wb', expectedParent: { code: ' A-1 ', name: 'Assembly A' },
@@ -2147,8 +2070,8 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
   })
 
   it('adds under the selected component itself, validates self-parent and submits the pair', async () => {
-    const toolbar = await start()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await start()
+    addChild()
     await flushUi()
     expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toBe('将添加到：Assembly B (B-2)')
     fill(F.name, 'Child C')
@@ -2173,12 +2096,27 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
     expect(document.body.querySelector('[data-manual-parent-mode="none"]:checked')).not.toBeNull()
   })
 
-  it('submits the selected drawingless manual material by record id only when its sheet opted in', async () => {
-    const toolbar = await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+  it('keeps the child under the row the menu was opened on, whatever is selected before or during the form', async () => {
+    await start()
     const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
     select('rec_wb_manual')
     await flushUi()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    addChild('rec_wb_plm')
+    await flushUi()
+    select('rec_wb_manual')
+    fill(F.name, 'Child C')
+    fill(F.total, '1')
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb', {
+      [F.name]: 'Child C', [F.total]: 1, [pair.code]: 'B-2', [pair.name]: 'Assembly B',
+    })
+  })
+
+  it('submits the selected drawingless manual material by record id only when its sheet opted in', async () => {
+    await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    addChild('rec_wb_manual')
     await flushUi()
     expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toContain('Synthetic part')
     fill(F.name, '子件')
@@ -2213,9 +2151,9 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
 
   it('asks to reselect if a source has only a parent name or a component lacks a drawing number', async () => {
     const confirm = vi.spyOn(window, 'confirm')
-    const toolbar = await start(withBlock(block), ' ', '')
-    button(toolbar, 'toolbar-copy-manual-sibling')!.click()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await start(withBlock(block), ' ', '')
+    void copySibling()
+    addChild()
     expect(confirm).not.toHaveBeenCalled()
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectComponent', true))
@@ -2225,10 +2163,10 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
 
   it('supports a source with a confirmed parent code and no stored parent name', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const toolbar = await start()
+    await start()
     delete gridMock.rows.value[1].data[pair.name]
     workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
-    button(toolbar, 'toolbar-copy-manual-sibling')!.click()
+    void copySibling()
     await flushUi()
     expect(confirm.mock.calls[0][0]).toContain('将添加到： A-1 ')
     expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledWith('rec_wb_plm', {
@@ -2237,24 +2175,24 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
   })
 
   it('omits the child action if the readable component name column is missing or points at its parent', async () => {
-    const toolbar = await start(withBlock({ ...block, componentNameFieldId: pair.name }))
-    expect(button(toolbar, 'toolbar-add-manual-child')).toBeNull()
-    expect(button(toolbar, 'toolbar-copy-manual-sibling')).not.toBeNull()
+    await start(withBlock({ ...block, componentNameFieldId: pair.name }))
+    expect(canAddChild()).toBe(false)
+    expect(canCopySibling()).toBe(true)
   })
 
   it('shows a localized reselect prompt on server parent mismatch', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const toolbar = await start()
+    await start()
     workbenchMock.client.copyAsManualRow.mockRejectedValue(Object.assign(new Error('Parent changed'), { code: 'STALE_MANUAL_ROW_PARENT' }))
-    button(toolbar, 'toolbar-copy-manual-sibling')!.click()
+    void copySibling()
     await flushUi()
     expect(showErrorSpy).toHaveBeenCalledWith(manualRowLabel('parent.selectChild', true))
     expect(showSuccessSpy).not.toHaveBeenCalled()
   })
 
   it('refuses a child save if the selected component changed while the form was open', async () => {
-    const toolbar = await start()
-    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await start()
+    addChild()
     await flushUi()
     fill(F.name, 'Child C')
     fill(F.total, '1')
@@ -2270,15 +2208,108 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
     ['disabled project', withBlock({ ...block, state: 'disabled' })],
     ['parent pair permission missing', withBlock(BLOCK)],
   ] as const)('%s cannot open either shortcut', async (_label, caps) => {
-    const toolbar = await start(caps)
-    expect(button(toolbar, 'toolbar-copy-manual-sibling')).toBeNull()
-    expect(button(toolbar, 'toolbar-add-manual-child')).toBeNull()
-    const copy = captured.MetaToolbar!.onCopyManualSibling as () => Promise<void>
-    const add = captured.MetaToolbar!.onAddManualChild as () => void
-    await copy()
-    add()
+    await start(caps)
+    expect(canCopySibling()).toBe(false)
+    expect(canAddChild()).toBe(false)
+    await copySibling()
+    addChild()
     expect(dialog()).toBeNull()
     expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+})
+
+describe('row clipboard: 复制此行 / 粘贴为新行', () => {
+  const pasteCount = () => captured.MetaGridTable!['paste-row-count']
+  const copyRows = async (ids: string[]) => { (captured.MetaGridTable!.onCopyRows as (ids: string[]) => void)(ids); await flushUi() }
+  const pasteRows = async (source = 'menu') => { await (captured.MetaGridTable!.onPasteRows as (source: string) => Promise<void>)(source); await flushUi() }
+  beforeEach(() => useLocale().setLocale('zh-CN'))
+
+  it('one row from the menu: no question, the manual-copy route, then the new row opens', async () => {
+    const confirm = vi.spyOn(window, 'confirm')
+    await mount('grid', withBlock())
+    expect(pasteCount()).toBe(0)
+    await copyRows(['rec_wb_plm'])
+    expect(pasteCount()).toBe(1)
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+    const record = { id: 'rec_new', version: 1, data: {} }
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record })
+    workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
+    await pasteRows()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }]])
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_new' })
+    expect(pasteCount()).toBe(1)
+  })
+
+  it('an ordinary sheet uses the duplicate route', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.client.duplicateRecord = vi.fn().mockResolvedValue({ record: null })
+    await copyRows(['rec_wb_plm'])
+    await pasteRows()
+    expect(workbenchMock.client.duplicateRecord.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb' }]])
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  it.each([['several rows', ['rec_wb_plm', 'rec_wb_manual'], 'menu'], ['the keyboard', ['rec_wb_plm'], 'keyboard']])('%s: asks first, and a refusal adds nothing', async (_label, ids, source) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await mount('grid', withBlock())
+    await copyRows(ids)
+    await pasteRows(source)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  it('stops at the first failure and keeps only the rows not added, so pasting again adds none twice', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b', 'c'])
+    workbenchMock.client.copyAsManualRow
+      .mockResolvedValueOnce({ record: { id: 'a2', version: 1, data: {} } })
+      .mockRejectedValueOnce(new Error('源行已删除'))
+    await pasteRows()
+    expect(showErrorSpy).toHaveBeenCalledWith('已新增 1 行，还有 2 行未新增。原因：源行已删除')
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(pasteCount()).toBe(2)
+    workbenchMock.client.copyAsManualRow.mockResolvedValue({ record: null })
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow.mock.calls.map(([id]: [string]) => id)).toEqual(['a', 'b', 'b', 'c'])
+    expect(showSuccessSpy.mock.calls.map((call) => call[0])).toEqual(['已新增 2 行'])
+  })
+
+  it('leaving the sheet mid-paste stops the remaining rows; the clipboard is not offered on another sheet', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['a', 'b'])
+    let finish!: (value: unknown) => void
+    workbenchMock.client.copyAsManualRow.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const running = pasteRows()
+    await flushUi()
+    await pasteRows()
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    finish({ record: { id: 'a2', version: 1, data: {} } })
+    await running
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+    expect(pasteCount()).toBe(0)
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses when adding rows is not allowed', async () => {
+    await mount('grid', withBlock({ ...BLOCK, state: 'disabled' }))
+    await copyRows(['rec_wb_plm'])
+    await pasteRows()
+    expect(workbenchMock.client.copyAsManualRow).not.toHaveBeenCalled()
+  })
+
+  it('deleting from the menu asks first', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    gridMock.deleteRecord = vi.fn().mockResolvedValue(true)
+    await mount('grid', withBlock())
+    const remove = captured.MetaGridTable!.onDeleteRows as (ids: string[]) => Promise<void>
+    await remove(['rec_wb_manual'])
+    expect(confirm).toHaveBeenCalledWith('确定删除 1 行吗？')
+    expect(gridMock.deleteRecord).not.toHaveBeenCalled()
   })
 })
 
