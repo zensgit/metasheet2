@@ -597,7 +597,11 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
     }
   }
 
-  it('holds the canonical fence while a leased dispatch observes the project sheet', async () => {
+  it.each([
+    { archive: 'true', writer: 'true' },
+    { archive: 'false', writer: 'true' },
+    { archive: 'true', writer: ' TRUE ' },
+  ])('holds the canonical fence while a leased dispatch observes the project sheet (archive=$archive writer=$writer)', async ({ archive, writer }) => {
     const { input } = await world('supplement')
     const { db, host } = selectionStores(true)
     const scope = { ...input, actorId: randomUUID() }
@@ -608,8 +612,8 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
       'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired', [canonicalSheetFenceKey(scope.sheetId)],
     )).rows[0].acquired
     try {
-      vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
-      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+      vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', archive)
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', writer)
       await db.transaction(async (tx: object) => {
         await host.lockWriteLeaseWithin(tx, input)
         await host.readProjectWithin(tx, scope, async () => {
@@ -1075,6 +1079,29 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
     }
   }
 
+  // Exercise both the early archive admission and the final writer-only check through the registered HTTP routes.
+  async function expectRecoveryRefusal(sheetId: string, archive: boolean, post: () => Promise<{ statusCode: number; body: unknown }>) {
+    const priorArchive = process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED
+    const priorFence = process.env.MULTITABLE_ENABLE_WRITER_FENCE
+    const blocked = await query(`UPDATE meta_sheets SET recovery_writer_state='applying'
+      WHERE id=$1 AND recovery_writer_state IS NULL RETURNING id`, [sheetId])
+    expect(blocked.rows).toHaveLength(1)
+    try {
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+      vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', String(archive))
+      const response = await post()
+      expect(response.statusCode).toBe(409)
+      expect(response.body).toEqual({ ok: false, error: {
+        code: 'RECOVERY_IN_PROGRESS', message: expect.any(String), details: { partial: false },
+      } })
+      expect(JSON.stringify(response.body)).not.toContain(sheetId)
+    } finally {
+      vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', priorArchive)
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', priorFence)
+      await query("UPDATE meta_sheets SET recovery_writer_state=NULL WHERE id=$1 AND recovery_writer_state='applying'", [sheetId])
+    }
+  }
+
   it('binds advisory name and version levels to each registered order without changing quantity or identity gates', async () => {
     const { assessProposalRecord, proposalPageGuard, proposalFieldLevels } =
       await import('../../../../apps/web/src/services/integration/stockPreparation/proposalDisposition')
@@ -1164,7 +1191,19 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
           } })
         expect((await dispatch(deferred[0], [holdId], { mode: 'independent' })).statusCode).toBe(409)
         expect((await stockRows()).rows).toEqual(landed)
-        const sent = await dispatch(holdId, deferred, { mode: 'supplement', comparisonSelection: candidates[0].selection })
+        const supplement = () => dispatch(holdId, deferred, { mode: 'supplement', comparisonSelection: candidates[0].selection })
+        const evidenceBeforeDispatch = async () => ({
+          rows: (await stockRows()).rows,
+          receipts: (await query(`SELECT xmin::text FROM ${receiptTable} WHERE registration_id=$1`, [registrationId])).rows,
+          holds: (await query(`SELECT id, status, xmin::text FROM ${continuation.REFRESH_STORE_TABLES.hold}
+            WHERE id=ANY($1) ORDER BY id`, [proposal.holdIds])).rows,
+          audits: (await query(`SELECT count(*) FROM ${AUDIT_TABLE} WHERE tenant_id=$1 AND mode='selected_change_plan_applied'`, [tenantId])).rows,
+        })
+        const priorDispatch = await evidenceBeforeDispatch()
+        expect(priorDispatch.holds).toHaveLength(2)
+        await expectRecoveryRefusal(sheetId, configured, supplement)
+        expect(await evidenceBeforeDispatch()).toEqual(priorDispatch)
+        const sent = await supplement()
         expect(sent.statusCode, JSON.stringify(sent.body.error)).toBe(200)
         expect(sent.body.data).toMatchObject({ deferredHoldIds: deferred, receipt: { quantity: 3, mode: 'supplement' } })
         const rows = (await stockRows()).rows
@@ -3560,6 +3599,8 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         })
         const before = await proof()
         expect(before).toMatchObject({ rows: prior, holds: [{ status: 'open' }], receipts: [], audits: [] })
+        await expectRecoveryRefusal(sheetId, split, () => apply(command))
+        expect(await proof()).toEqual(before)
         for (const change of [{ confirmReduction: false }, { confirmReduction: 'true' }, { operationId: 'invalid' }]) {
           expect(await apply({ ...command, ...change })).toMatchObject({ statusCode: 400 })
         }

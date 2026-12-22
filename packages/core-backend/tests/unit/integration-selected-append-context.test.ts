@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
-import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
+import { canonicalSheetFenceKey, SheetWriterBlockedError } from '../../src/multitable/canonical-sheet-fence'
 import { getObjectSheetId } from '../../src/multitable/provisioning'
 import { resolvePluginWriteFence } from '../../src/multitable/plugin-write-fence'
 import type { MultitableRecordsQueryFn } from '../../src/multitable/query-service'
@@ -224,6 +224,25 @@ describe('selected reduction transaction scope', () => {
     })).rejects.toMatchObject(required)
   })
 
+  it('aborts a swallowed fence refusal without exposing host details or accepting lookalike errors', async () => {
+    const { selected, db } = fixture()
+    const blocked = new SheetWriterBlockedError(sheetId, 'applying', 'private state')
+    vi.mocked(reduceStockPreparationSelectedWithin).mockRejectedValueOnce(blocked)
+    await expect(db.transaction(async (tx: object) => {
+      await selected.lockWriteLeaseWithin(tx, input)
+      await expect(selected.reduceWithin(tx, reduction)).rejects.toMatchObject({
+        status: 409, code: 'RECOVERY_IN_PROGRESS', details: { partial: false },
+        message: expect.not.stringContaining('private state'),
+      })
+    })).rejects.toMatchObject(required)
+    const unknown = Object.assign(new Error('other failure'), { name: blocked.name, code: blocked.code })
+    vi.mocked(reduceStockPreparationSelectedWithin).mockRejectedValueOnce(unknown)
+    await expect(db.transaction(async (tx: object) => {
+      await selected.lockWriteLeaseWithin(tx, input)
+      return selected.reduceWithin(tx, reduction)
+    })).rejects.toBe(unknown)
+  })
+
   it('does not let a caller commit a deduction when the final decision is missing', async () => {
     const { selected, db } = fixture()
     vi.mocked(reduceStockPreparationSelectedWithin).mockResolvedValueOnce(proof)
@@ -359,10 +378,10 @@ describe('private selected dispatch runtime', () => {
     return { ...binding, sheetId: getObjectSheetId('tenant:integration-core', objectId) }
   }
 
-  it('rejects a lease for another sheet before acquiring a project fence or reading the target', async () => {
+  it.each(['true', 'false'])('rejects a lease for another sheet before touching the fence or target (archive=%s)', async archive => {
     const { db, port, run } = runtime(['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'])
     const scope = projectScope()
-    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', archive)
     vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
     try {
       await expect(db.transaction(async (tx: object) => {
@@ -379,8 +398,13 @@ describe('private selected dispatch runtime', () => {
     { archive: 'true', fence: 'true', leased: true, state: null, fenced: true },
     { archive: 'true', fence: 'true', leased: true, state: 'archiving', fenced: true },
     { archive: 'true', fence: 'true', leased: false, state: null, fenced: false },
-    { archive: 'false', fence: 'true', leased: true, state: null, fenced: false },
-    { archive: 'true', fence: 'TRUE', leased: true, state: null, fenced: false },
+    { archive: 'false', fence: 'true', leased: true, state: null, fenced: true },
+    { archive: 'false', fence: 'true', leased: false, state: null, fenced: false },
+    { archive: 'TRUE', fence: 'true', leased: true, state: null, fenced: true },
+    { archive: 'false', fence: 'false', leased: true, state: null, fenced: false },
+    { archive: 'true', fence: 'TRUE', leased: true, state: null, fenced: true },
+    { archive: 'true', fence: ' true ', leased: true, state: null, fenced: true },
+    { archive: 'true', fence: 'false', leased: true, state: null, fenced: false },
   ])('orders the sheet fence before the project row lock (archive=$archive fence=$fence leased=$leased state=$state)', async ({
     archive, fence, leased, state, fenced,
   }) => {
@@ -405,17 +429,23 @@ describe('private selected dispatch runtime', () => {
         return port.readProjectWithin(tx, scope, observe)
       })
       if (state) {
-        await expect(result).rejects.toMatchObject({ code: 'SHEET_WRITER_BLOCKED', state })
+        await expect(result).rejects.toMatchObject({
+          status: 409, code: 'RECOVERY_IN_PROGRESS', details: { partial: false },
+        })
         expect(observe).not.toHaveBeenCalled()
       } else {
         await expect(result).resolves.toBe('observed')
       }
       const locks = run.mock.calls.filter(([sql]) => /pg_advisory_xact_lock|SELECT recovery_writer_state|FOR SHARE OF t, r, s/.test(sql))
       expect(locks.map(([sql]) => sql.trim().split('\n')[0])).toEqual([
-        ...(fenced ? ['SELECT pg_advisory_xact_lock(hashtext($1))', 'SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1'] : []),
+        ...(fenced ? ['SELECT pg_advisory_xact_lock(hashtext($1))'] : []),
+        ...(fenced && archive === 'true' && fence === 'true' ? ['SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1'] : []),
         ...(state ? [] : ['SELECT 1 FROM integration_stock_prep_project_target t']),
       ])
       if (fenced) expect(locks[0][1]).toEqual([canonicalSheetFenceKey(scope.sheetId)])
+      if (archive !== 'true' || fence !== 'true' || !fenced) {
+        expect(run.mock.calls.filter(([sql]) => /transaction_isolation|pg_current_xact_id|information_schema|recovery_writer_state/.test(sql))).toEqual([])
+      }
     } finally {
       vi.unstubAllEnvs()
     }

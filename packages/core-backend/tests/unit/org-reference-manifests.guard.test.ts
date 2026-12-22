@@ -262,6 +262,83 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(unbound).toEqual([])
   })
 
+  it('records the stock-preparation audit references for registered deferrals', () => {
+    const audit = 'integration_stock_prep_audit'
+    expect(PERSISTED_REFERENCES[`${audit}.detail`].refs).toContain('$.registrationId')
+    const targets = REFERENCE_COLUMNS[`${audit}.subject_id`].target.split(':')[1].split(',')
+    expect(targets).toEqual(expect.arrayContaining(['integration_stock_prep_refresh_hold', 'integration_stock_prep_project_target']))
+  })
+
+  it('E11: registered deferrals and delegated audit events contribute to the detail digest', () => {
+    const row = PERSISTED_REFERENCES['integration_stock_prep_audit.detail']
+    const file = 'plugins/plugin-integration-core/lib/stock-preparation-refresh-decisions.cjs'
+    const store = 'plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs'
+    const bindings = Array.isArray(row.writer) ? row.writer : [row.writer!]
+    const scratch = copyIntoScratch([...new Set([file, store, ...bindings.map(binding => binding.file)])])
+    try {
+      const digest = () => payloadWriterDigest(scratch, bindings)
+      const before = digest()
+      expect(before).not.toBeNull()
+      for (const [producer, anchor] of [
+        [file, 'registrationId: ctx.registrationId, snapshotVersion: event.snapshotVersion'],
+        [file, 'registrationId: ctx.registrationId, snapshotVersion: parseStrictVersion(snapshotVersion)'],
+        [store, 'selectedHoldCount: selected.selectedHoldIds.length'],
+      ] as const) {
+        const changed = producer === store
+          ? `${anchor}, firstHoldId: selected.selectedHoldIds[0]`
+          : `${anchor}, reviewerUserId: ctx.actorId`
+        patch(scratch, producer, anchor, changed)
+        const after = digest()
+        expect(after, anchor).not.toBeNull()
+        expect(after, anchor).not.toBe(before)
+        patch(scratch, producer, changed, anchor)
+      }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  })
+
+  it('E11: holds bind the row and root records assembled before makeHold', () => {
+    const detail = PERSISTED_REFERENCES['integration_stock_prep_refresh_hold.detail']
+    const subject = PERSISTED_REFERENCES['integration_stock_prep_refresh_hold.subject']
+    const file = 'plugins/plugin-integration-core/lib/stock-preparation-continuation-pairing.cjs'
+    const scratch = copyIntoScratch([file])
+    try {
+      for (const [row, anchor, changed] of [
+        [detail, 'oldRootRecordIds: roots.map', 'linkedRecordIds: roots.map'],
+        [subject, 'return ref ? { recordId: ref.id }', 'return ref ? { linkedRecordId: ref.id }'],
+      ] as const) {
+        const digest = () => payloadWriterDigest(scratch, row.writer!)
+        const before = digest()
+        expect(before).not.toBeNull()
+        patch(scratch, file, anchor, changed)
+        const after = digest()
+        expect(after).not.toBeNull()
+        expect(after, anchor).not.toBe(before)
+        patch(scratch, file, changed, anchor)
+      }
+      expect(detail.refs).toEqual(expect.arrayContaining(['$.recordId', '$.oldRootRecordIds[*]', '$.pairs[*].oldRecordId']))
+      expect(subject.refs).toEqual(expect.arrayContaining(['$.recordId', '$.oldRootRecordId', '$.continuationId']))
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  })
+
+  it('E11: a factory writer binds its own member and refuses missing or ambiguous members', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-factory-'))
+    const file = 'producer.cjs'
+    const digest = () => payloadWriterDigest(scratch, { file, kind: 'method', symbol: 'factory.audit' })
+    const write = (body: string) => fs.writeFileSync(path.join(scratch, file), `function factory() { ${body} }`)
+    try {
+      const handler = 'const handlers = { audit() { return { count: 1 } } }'
+      write(handler)
+      const before = digest()
+      expect(before).not.toBeNull()
+      write(`${handler}; function other() { return { audit() { return { id: 1 } } } }`)
+      expect(digest()).toBe(before)
+      write(`${handler}; function audit() { return {} }`)
+      expect(digest()).toBeNull()
+      write('function other() { return {} }')
+      expect(digest()).toBeNull()
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  })
+
   it('gives every reference row a scan item and case, or a reason it needs none (review round 1)', () => {
     const problems: string[] = []
     const scans = new Set<string>()

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { fenceWriterEntry } from '../multitable/canonical-sheet-fence'
+import { acquireCanonicalSheetFence, fenceWriterEntry, isWriterFenceEnabled, SheetWriterBlockedError } from '../multitable/canonical-sheet-fence'
 import { assertPluginWriteFence, assertStockPreparationReplacementFence, resolvePluginWriteFence } from '../multitable/plugin-write-fence'
 import type { MultitableRecordsQueryFn } from '../multitable/query-service'
 import { projectExecutionReader } from '../multitable/stock-preparation-execution-scope'
@@ -147,6 +147,13 @@ export function createIntegrationSelectedAppendContext(
       return result
     } catch (error) {
       scope.failed = true
+      // Only a host fence refusal inside the leased transaction proves no partial dispatch.
+      // Leave unrelated errors and uncertain commit outcomes to the normal error boundary.
+      if (scope.lease && error instanceof SheetWriterBlockedError) {
+        throw Object.assign(new Error('This table is temporarily unavailable for writes. Retry shortly.'), {
+          status: 409, code: 'RECOVERY_IN_PROGRESS', details: { partial: false },
+        })
+      }
       throw error
     } finally {
       scope.pending--
@@ -164,12 +171,17 @@ export function createIntegrationSelectedAppendContext(
         const objectId = 'plm_stock_preparation_sandbox_p_' + createHash('sha256')
           .update(tenantId + ':' + projectNo).digest('hex').slice(0, 24)
         if (sheetId !== getObjectSheetId(projectId, objectId) || !await authorizeSelectedDispatch(query, scope)) refuse('NOT_ALLOWED')
-        // Dispatch observes the project before appending or reducing on this checkout.
-        // Match archive lock order before FOR SHARE locks the sheet. Keep the final writer rechecks.
-        if (checkout.lease && process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true'
-          && process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true') {
+        // Sheet configuration and archive writers take the canonical fence before the sheet row.
+        // Match that order before FOR SHARE, keeping the final append/reduction checks in both modes.
+        if (checkout.lease && isWriterFenceEnabled()) {
           assertStockPreparationReplacementFence(sheetId, checkout.lease)
-          await fenceWriterEntry(query, sheetId)
+          // Match legacy writers for ordering only. Archive admission still requires both exact literals.
+          if (process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true'
+            && process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true') {
+            await fenceWriterEntry(query, sheetId)
+          } else {
+            await acquireCanonicalSheetFence(query, sheetId)
+          }
         }
         const target = await query(
           `SELECT 1 FROM integration_stock_prep_project_target t
