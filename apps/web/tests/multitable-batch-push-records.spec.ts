@@ -156,16 +156,19 @@ describe('batch push record details', () => {
     await nextTick()
     await chooseColumns('filled')
     expect(headers()).toEqual(['#', 'Owner', 'City', 'Qty'])
-    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('Showing 3 / 4 columns, 1 hidden: Note')
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('Showing 3 / 4 columns, 1 hidden')
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.getAttribute('title')).toBe('Note')
     await chooseColumns('different')
     expect(headers()).toEqual(['#', 'Owner', 'City'])
-    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('Showing 2 / 4 columns, 2 hidden: Note, Qty')
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('Showing 2 / 4 columns, 2 hidden')
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.getAttribute('title')).toBe('Note, Qty')
     setValue(input, '王芳'); await nextTick()
     expect(headers()).toEqual(['#', 'Owner', 'City'])
     const finder = document.querySelector<HTMLInputElement>('[data-testid="batch-push-field-find"]')!
     setValue(finder, 'qty'); await nextTick()
     expect(headers()).toEqual(['#', 'Owner'])
-    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('hidden: City, Note, Qty')
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('3 hidden')
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.getAttribute('title')).toBe('City, Note, Qty')
   })
 
   it('disables row-difference columns for a single record and leaves that mode when the group shrinks to one', async () => {
@@ -240,5 +243,34 @@ describe('batch push record details', () => {
     expect(document.querySelector('[data-record-id="r2"]')?.textContent).toContain('已变化')
     expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('匹配 2 / 共 2 条')
     expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('显示 4 / 共 4 列')
+  })
+
+  it('says so when a search hit sits in a hidden field', async () => {
+    mount([row('r1', { owner: 'user-wang', city: 'North', note: 'same', qty: 1 }), row('r2', { owner: 'user-li', city: 'South', note: 'same', qty: 1 })])
+    await open()
+    const hint = () => document.querySelector('[data-testid="batch-push-hidden-hit"]')
+    setValue(document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!, 'same')
+    await nextTick()
+    expect(hint()).toBeNull()
+    await chooseColumns('different')
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(2)
+    expect(hint()).not.toBeNull()
+  })
+
+  it('Escape clears a filled field finder first, and reaches the dialog only when it is empty', async () => {
+    mount(pair())
+    await open()
+    const finder = document.querySelector<HTMLInputElement>('[data-testid="batch-push-field-find"]')!
+    const seen: string[] = []
+    const listen = (event: KeyboardEvent) => { seen.push(event.key) }
+    document.body.addEventListener('keydown', listen)
+    const escape = () => finder.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    setValue(finder, 'City'); await nextTick()
+    escape(); await nextTick()
+    expect(finder.value).toBe('')
+    expect(seen).toEqual([])
+    escape()
+    expect(seen).toEqual(['Escape'])
+    document.body.removeEventListener('keydown', listen)
   })
 })

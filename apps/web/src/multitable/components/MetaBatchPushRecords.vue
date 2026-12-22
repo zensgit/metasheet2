@@ -43,9 +43,10 @@
         <p class="batch-push-review-note" data-testid="batch-push-review-note">{{ tr('搜索只影响查看，不改变下推范围', 'Search only changes what you see. It does not change what gets pushed.') }}</p>
       </div>
       <p data-testid="batch-push-match-count" role="status">{{ tr(`匹配 ${filteredRecords.length} / 共 ${records.length} 条`, `Matched ${filteredRecords.length} / ${records.length}`) }}</p>
-      <p class="batch-push-column-count" data-testid="batch-push-column-count" role="status" :class="{ 'is-partial': hiddenFields.length > 0 }">{{ columnCountText }}</p>
+      <p class="batch-push-column-count" data-testid="batch-push-column-count" role="status" :class="{ 'is-partial': hiddenFields.length > 0 }" :title="hiddenFieldNames || undefined">{{ columnCountText }}</p>
       <p v-if="records.length < 2" class="batch-push-review-hint">{{ tr('只有 1 条记录，不能比较各行是否不同。', 'Only one record, so differences across rows are unavailable.') }}</p>
       <p v-if="searchQuery.trim() && filteredRecords.length === 0" data-testid="batch-push-no-match" role="status">{{ tr('没有匹配的记录', 'No matching records') }}</p>
+      <p v-if="hiddenHit" data-testid="batch-push-hidden-hit" role="status">{{ tr('部分记录的匹配内容在已隐藏的字段里，选「全部字段」可查看。', 'Some records match in a hidden field. Choose All fields to see it.') }}</p>
       <p v-if="verticalTruncated" data-testid="batch-push-vertical-limit" role="status">{{ tr(`竖排一次最多显示 ${VERTICAL_RECORD_LIMIT} 条，当前匹配 ${filteredRecords.length} 条。请先搜索，缩小范围后再看。`, `Vertical view shows at most ${VERTICAL_RECORD_LIMIT} records. ${filteredRecords.length} match now. Search to narrow the list.`) }}</p>
       <div class="batch-push-scroll" :class="{ 'is-fill': fill }">
         <table v-if="layout === 'horizontal'" class="batch-push-table" data-testid="batch-push-records-table">
@@ -96,6 +97,7 @@ import {
   filterReviewRecords,
   reviewCellMatches,
   reviewCellText,
+  reviewRecordMatches,
   reviewSearchTerms,
   visibleReviewFields,
   type BatchPushColumnMode,
@@ -159,6 +161,12 @@ const filteredRecords = computed(() => filterReviewRecords(
   props.formatValue,
   changedOnly.value,
 ))
+// The search reads every field, so a row can match only through a hidden one. Say so: nothing in it is highlighted.
+const hiddenHit = computed(() => {
+  const terms = reviewSearchTerms(searchQuery.value)
+  return terms.length > 0 && hiddenFields.value.length > 0
+    && filteredRecords.value.some(record => !reviewRecordMatches(record, shownFields.value, terms, props.formatValue))
+})
 const shownRecords = computed(() => layout.value === 'vertical'
   ? filteredRecords.value.slice(0, VERTICAL_RECORD_LIMIT)
   : filteredRecords.value,
@@ -169,12 +177,13 @@ const columnCountText = computed(() => {
   const total = props.fields.length
   const hidden = hiddenFields.value
   if (hidden.length === 0) return tr(`显示 ${shown} / 共 ${total} 列`, `Showing ${shown} / ${total} columns`)
-  const names = hidden.map(field => field.name).join(tr('、', ', '))
   return tr(
-    `显示 ${shown} / 共 ${total} 列，已隐藏 ${hidden.length} 列：${names}`,
-    `Showing ${shown} / ${total} columns, ${hidden.length} hidden: ${names}`,
+    `显示 ${shown} / 共 ${total} 列，已隐藏 ${hidden.length} 列`,
+    `Showing ${shown} / ${total} columns, ${hidden.length} hidden`,
   )
 })
+
+const hiddenFieldNames = computed(() => hiddenFields.value.map(field => field.name).join(tr('、', ', ')))
 
 function cellText(record: BatchPushReviewRecord, field: { id: string; name: string; type: string }) {
   return reviewCellText(record, field, props.formatValue)
@@ -197,7 +206,14 @@ function onSearchKeydown(event: KeyboardEvent) {
   searchQuery.value = ''
 }
 function onFieldKeydown(event: KeyboardEvent) {
-  if (fieldComposing.value || isImeKeyEvent(event)) event.stopPropagation()
+  if (fieldComposing.value || isImeKeyEvent(event)) {
+    event.stopPropagation()
+    return
+  }
+  if (event.key !== 'Escape' || fieldQuery.value === '') return
+  event.preventDefault()
+  event.stopPropagation()
+  fieldQuery.value = ''
 }
 </script>
 
@@ -213,7 +229,7 @@ function onFieldKeydown(event: KeyboardEvent) {
   max-width: 100%;
   margin-top: var(--ms-space-2, 8px);
 }
-.batch-push-records-toolbar input,
+.batch-push-records-toolbar input[type="search"],
 .batch-push-records-toolbar select {
   flex: 1 1 8rem;
   min-width: 0;
@@ -250,7 +266,8 @@ function onFieldKeydown(event: KeyboardEvent) {
   min-width: 0;
   margin: var(--ms-space-2, 8px) 0;
 }
-.batch-push-scroll.is-fill { max-height: calc(100dvh - 120px); }
+/* Leaves room for the dialog's header, footer, group summary and this toolbar, so the body rarely scrolls as well. */
+.batch-push-scroll.is-fill { max-height: max(260px, calc(100dvh - 400px)); }
 .batch-push-table {
   border-collapse: separate;
   border-spacing: 0;

@@ -329,7 +329,7 @@ onBeforeUnmount(() => { disposed = true; ++formGeneration; loadedForm = null; re
 .batch-push-overlay { position: fixed; inset: 0; z-index: 109; background: #0005; padding: 16px; display: grid; place-items: center; }
 .batch-push-overlay.is-maximized { padding: var(--ms-space-2, 8px); place-items: stretch; }
 .batch-push { width: min(960px, 100%); max-width: 100%; max-height: calc(100dvh - 32px); min-width: 0; display: flex; flex-direction: column; background: var(--ms-bg-card, #fff); border-radius: 10px; color: var(--ms-text-1); }
-.batch-push.is-maximized { width: 100%; height: 100%; max-height: none; border-radius: var(--ms-radius-md, 8px); }
+.batch-push.is-maximized { width: 100%; height: calc(100dvh - 2 * var(--ms-space-2, 8px)); max-height: none; border-radius: var(--ms-radius-md, 8px); }
 header, footer { display: flex; align-items: center; gap: 8px; padding: 12px 16px; flex-wrap: wrap; }
 header { justify-content: space-between; border-bottom: 1px solid var(--ms-border); } footer { justify-content: flex-end; border-top: 1px solid var(--ms-border); }
 .batch-push-header-actions { display: flex; align-items: center; gap: var(--ms-space-1, 4px); flex: none; }
