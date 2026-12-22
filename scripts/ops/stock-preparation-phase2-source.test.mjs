@@ -56,6 +56,7 @@ test('offline phase-2 source package', async t => {
     '.github/workflows/stock-prep-browser-verify.yml',
     'apps/web/verification/stock-prep-workbench-harness.html',
     'packages/core-backend/tsconfig.cache.tests.json',
+    'scripts/ops/__tests__/stock-preparation-scheduled-pull.test.mjs',
   ]
   for (const file of verificationInputs) put(repo, file, 'baseline\n')
   const webRunner = 'apps/web/scripts/run-required-web-tests.sh'
@@ -111,7 +112,7 @@ test('offline phase-2 source package', async t => {
     const index = git('write-tree')
     receipt = JSON.parse(build(base, target, 'delivery'))
     assert.equal(git('write-tree'), index)
-    assert.equal(receipt.files, 12)
+    assert.equal(receipt.files, 13)
     const names = JSON.parse(load('manifest.json')).files.map(f => f.file)
     assert.ok(names.includes(flags) && names.includes(flagTest))
     assert.ok(verificationInputs.every(file => names.includes(file)))
@@ -189,6 +190,10 @@ test('offline phase-2 source package', async t => {
     put(repo, extra, 'echo other\n')
     build(base, commit(), 'unrelated', /Unexpected source path/)
     fs.unlinkSync(path.join(repo, extra))
+    const otherOpsTest = 'scripts/ops/__tests__/stock-preparation-unrelated.test.mjs'
+    put(repo, otherOpsTest, 'unrelated\n')
+    build(base, commit(), 'other-ops-test', /Unexpected source path/)
+    fs.unlinkSync(path.join(repo, otherOpsTest))
     const otherWorkflow = '.github/workflows/unrelated.yml'
     put(repo, otherWorkflow, 'unrelated\n')
     build(base, commit(), 'other-workflow', /Unexpected source path/)

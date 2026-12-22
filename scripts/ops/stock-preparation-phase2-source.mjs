@@ -69,11 +69,12 @@ function assertRefs(base, target) {
 }
 
 function validatePath(file, status, before, after) {
-  // These three test inputs predate the feature. Do not admit unrelated workflows,
+  // These verification inputs predate the feature. Do not admit unrelated workflows,
   // HTML entry points, new configuration files or executable-mode changes.
   if (file === '.github/workflows/stock-prep-browser-verify.yml'
     || file === 'apps/web/verification/stock-prep-workbench-harness.html'
-    || file === 'packages/core-backend/tsconfig.cache.tests.json') {
+    || file === 'packages/core-backend/tsconfig.cache.tests.json'
+    || file === 'scripts/ops/__tests__/stock-preparation-scheduled-pull.test.mjs') {
     check(status === 'M' && before === '100644' && after === '100644', 'Expected an existing verification input')
     return
   }
