@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
+import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { getObjectSheetId } from '../../src/multitable/provisioning'
 import { resolvePluginWriteFence } from '../../src/multitable/plugin-write-fence'
 import type { MultitableRecordsQueryFn } from '../../src/multitable/query-service'
@@ -351,6 +352,73 @@ describe('private selected dispatch runtime', () => {
     const write = /\b(?:INSERT\s+INTO|UPDATE\s+[\w.]+\s+SET|DELETE\s+FROM|pg_advisory_xact_lock)\b/i
     expect(run.mock.calls.filter(([sql]) => write.test(sql))).toEqual([])
     expect(host.query).not.toHaveBeenCalled()
+  })
+
+  function projectScope() {
+    const objectId = 'plm_stock_preparation_sandbox_p_' + createHash('sha256').update('tenant:P').digest('hex').slice(0, 24)
+    return { ...binding, sheetId: getObjectSheetId('tenant:integration-core', objectId) }
+  }
+
+  it('rejects a lease for another sheet before acquiring a project fence or reading the target', async () => {
+    const { db, port, run } = runtime(['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'])
+    const scope = projectScope()
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    try {
+      await expect(db.transaction(async (tx: object) => {
+        await port.lockWriteLeaseWithin(tx, input)
+        return port.readProjectWithin(tx, scope, async () => 'unexpected')
+      })).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+      expect(run.mock.calls.filter(([sql]) => /pg_advisory_xact_lock|FROM integration_stock_prep_project_target/.test(sql))).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it.each([
+    { archive: 'true', fence: 'true', leased: true, state: null, fenced: true },
+    { archive: 'true', fence: 'true', leased: true, state: 'archiving', fenced: true },
+    { archive: 'true', fence: 'true', leased: false, state: null, fenced: false },
+    { archive: 'false', fence: 'true', leased: true, state: null, fenced: false },
+    { archive: 'true', fence: 'TRUE', leased: true, state: null, fenced: false },
+  ])('orders the sheet fence before the project row lock (archive=$archive fence=$fence leased=$leased state=$state)', async ({
+    archive, fence, leased, state, fenced,
+  }) => {
+    const { db, port, run } = runtime(['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'])
+    const scope = projectScope()
+    const scopeKey = 'spw2:' + createHash('sha256').update(JSON.stringify(['stock-prep/sheet-write/v2', scope.sheetId])).digest('hex')
+    const { pluginName: _pluginName, ...raw } = writeFence
+    const lease = port.resolveWriteFence({ ...raw, scopeKey })
+    const execute = run.getMockImplementation()!
+    run.mockImplementation(async (sql, params) => {
+      if (sql === 'SHOW transaction_isolation') return [{ transaction_isolation: 'read committed' }]
+      if (sql === 'SELECT pg_current_xact_id()::text AS xid') return [{ xid: '42' }]
+      if (sql.startsWith('SELECT recovery_writer_state')) return [{ recovery_writer_state: state }]
+      return execute(sql, params)
+    })
+    const observe = vi.fn(async () => 'observed')
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', archive)
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', fence)
+    try {
+      const result = db.transaction(async (tx: object) => {
+        if (leased) await port.lockWriteLeaseWithin(tx, { sheetId: scope.sheetId, writeFence: lease })
+        return port.readProjectWithin(tx, scope, observe)
+      })
+      if (state) {
+        await expect(result).rejects.toMatchObject({ code: 'SHEET_WRITER_BLOCKED', state })
+        expect(observe).not.toHaveBeenCalled()
+      } else {
+        await expect(result).resolves.toBe('observed')
+      }
+      const locks = run.mock.calls.filter(([sql]) => /pg_advisory_xact_lock|SELECT recovery_writer_state|FOR SHARE OF t, r, s/.test(sql))
+      expect(locks.map(([sql]) => sql.trim().split('\n')[0])).toEqual([
+        ...(fenced ? ['SELECT pg_advisory_xact_lock(hashtext($1))', 'SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1'] : []),
+        ...(state ? [] : ['SELECT 1 FROM integration_stock_prep_project_target t']),
+      ])
+      if (fenced) expect(locks[0][1]).toEqual([canonicalSheetFenceKey(scope.sheetId)])
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('offers a read-only project records capability that expires with the exact checkout', async () => {

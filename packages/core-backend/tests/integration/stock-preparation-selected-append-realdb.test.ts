@@ -18,6 +18,7 @@ import { down as removeSelectedHoldResolution } from '../../src/db/migrations/zz
 import { down as removeProtectedSpecInvalidation } from '../../src/db/migrations/zzzz20261219193000_stock_prep_protected_spec_invalidation'
 import { down as dropReductionReceipts } from '../../src/db/migrations/zzzz20261221100000_stock_prep_selected_reduction_receipt'
 import type { MultitableProvisioningObjectDescriptor } from '../../src/multitable/contracts'
+import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { claimPluginObjectScope, isSheetOwnedByProject } from '../../src/multitable/plugin-scope'
 import { assertPluginWriteFence, resolvePluginWriteFence } from '../../src/multitable/plugin-write-fence'
 import { ensureObject, ensureObjectDefaultView, ensureView, findObjectSheet, getObjectField, getObjectFieldId, getObjectSheetId, getObjectViewId, patchObjectFieldProperty,
@@ -595,6 +596,36 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
       await query("INSERT INTO user_roles(user_id,role_id) VALUES ($1,'admin')", [operator])
     }
   }
+
+  it('holds the canonical fence while a leased dispatch observes the project sheet', async () => {
+    const { input } = await world('supplement')
+    const { db, host } = selectionStores(true)
+    const scope = { ...input, actorId: randomUUID() }
+    await seedOperator(scope.tenantId, scope.actorId)
+    const other = new Client({ connectionString: isolatedDatabase(), ssl: false, connectionTimeoutMillis: 5000 })
+    await other.connect()
+    const available = async () => (await other.query<{ acquired: boolean }>(
+      'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired', [canonicalSheetFenceKey(scope.sheetId)],
+    )).rows[0].acquired
+    try {
+      vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+      await db.transaction(async (tx: object) => {
+        await host.lockWriteLeaseWithin(tx, input)
+        await host.readProjectWithin(tx, scope, async () => {
+          expect(await available()).toBe(false)
+        })
+        expect(await available()).toBe(false)
+      })
+      expect(await available()).toBe(true)
+      await db.transaction((tx: object) => host.readProjectWithin(tx, scope, async () => {
+        expect(await available()).toBe(true)
+      }))
+    } finally {
+      vi.unstubAllEnvs()
+      await other.end()
+    }
+  })
 
   async function firstRegisteredWrite(layout: 1 | 2 | 3 | 'parent-child',
     { sharedTenantId, initialUsage = 2, enableSelectedReductions = false }: {

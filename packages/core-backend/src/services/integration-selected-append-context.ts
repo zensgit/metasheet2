@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { fenceWriterEntry } from '../multitable/canonical-sheet-fence'
 import { assertPluginWriteFence, assertStockPreparationReplacementFence, resolvePluginWriteFence } from '../multitable/plugin-write-fence'
 import type { MultitableRecordsQueryFn } from '../multitable/query-service'
 import { projectExecutionReader } from '../multitable/stock-preparation-execution-scope'
@@ -163,6 +164,13 @@ export function createIntegrationSelectedAppendContext(
         const objectId = 'plm_stock_preparation_sandbox_p_' + createHash('sha256')
           .update(tenantId + ':' + projectNo).digest('hex').slice(0, 24)
         if (sheetId !== getObjectSheetId(projectId, objectId) || !await authorizeSelectedDispatch(query, scope)) refuse('NOT_ALLOWED')
+        // Dispatch observes the project before appending or reducing on this checkout.
+        // Match archive lock order before FOR SHARE locks the sheet. Keep the final writer rechecks.
+        if (checkout.lease && process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true'
+          && process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true') {
+          assertStockPreparationReplacementFence(sheetId, checkout.lease)
+          await fenceWriterEntry(query, sheetId)
+        }
         const target = await query(
           `SELECT 1 FROM integration_stock_prep_project_target t
             JOIN plugin_multitable_object_registry r ON r.sheet_id = t.sheet_id AND r.object_id = t.object_id

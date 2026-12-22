@@ -185,6 +185,8 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   VIA(NONWRITER('index.ts :: runStockPreparationPersistUnitOfWork :: acquireStockPreparationPersistUnitOfWorkLocks', '22', 'stock-prep unit of work only locks; the writes go through the plugin SDK (rows 2 / 3) on plugin-registered sheets (convert refuses 422).'), ['createRecord','patchRecord']),
   NONWRITER('multitable/stock-preparation-selected-archive.ts :: runStockPreparationPersistUnitOfWork :: acquireStockPreparationPersistUnitOfWorkLocks', '22',
     'Selected archive locks all four registered sheets before enabling the persist callback. Its predeclared record ports use the same query through SDK createRecord / patchRecord (rows 3 / 2).'),
+  NONWRITER('services/integration-selected-append-context.ts :: readProjectWithin :: fenceWriterEntry', '22',
+    'A leased dispatch takes the sheet fence before observing project rows FOR SHARE. Only the later appendAndLink and reduceWithin entries write data.'),
   ENTRY_VIA(NONWRITER('services/integration-selected-append-context.ts :: append :: appendStockPreparationSelectedWithin', 'new',
     'The adapter returns the receipt. The entry takes the sheet fence in lockTarget, checks mapped fields FOR SHARE in lockFields, then delegates new rows to createRecord on that query (row 3).'),
     ['appendStockPreparationSelectedWithin>createRecord']),
