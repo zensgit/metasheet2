@@ -2566,7 +2566,7 @@ describe('Attendance self-service dashboard', () => {
           if (url.includes('/api/attendance/requests?')) return jsonResponse(200, { ok: true, data: { items } })
           if (url.includes('/api/attendance/rules/me')) {
             const clock = rulesClockFixture(url)
-            return jsonResponse(200, { ok: true, data: { ...clock, ...(displayTimezones ? { displayTimezones } : {}),
+            return jsonResponse(200, { ok: true, data: { ...clock, orgId: 'org-a', ...(displayTimezones ? { displayTimezones } : {}),
               attendanceTimeContext: { ...clock.attendanceTimeContext, effectiveTimezone: companyZone } } })
           }
           return base(input, init)
@@ -2603,6 +2603,16 @@ describe('Attendance self-service dashboard', () => {
         expect(plain(row('request-tokyo').querySelector('[data-attendance-request-zone]')?.nextElementSibling)).toBe(line)
         expect(zoneLine('request-plain')).toBeNull()
         expect(plain(row('request-plain').querySelector('[data-attendance-request-in]')?.parentElement?.nextElementSibling)).toBe(line)
+      })
+
+      it('a request of another organization, which the Org ID filter can list, gets no line', async () => {
+        await open([
+          { ...zoned('request-own', null), org_id: 'org-a' },
+          { ...zoned('request-foreign', null), org_id: 'org-b' },
+          zoned('request-unnamed', null),
+        ], ['Europe/London'])
+        const line = 'Other zones: London 2:00 AM – 11:00 AM'
+        expect([otherZones('request-own'), otherZones('request-foreign'), otherZones('request-unnamed')]).toEqual([line, null, line])
       })
 
       it('a New York company: each request is converted at its own instant', async () => {

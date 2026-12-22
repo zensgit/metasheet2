@@ -11329,6 +11329,7 @@ interface MissedPunchReminderCandidate {
 
 interface AttendanceRequest {
   id: string
+  org_id?: string | null
   work_date: string
   request_type: string
   requested_in_at: string | null
@@ -26929,12 +26930,15 @@ const heroClockMinute = computed(() => {
 const heroOtherZones = computed(() => heroClockMinute.value === null ? null
   : otherZoneItems([new Date(heroClockMinute.value * 60_000)], displayTimezones.value, overviewCompanyTimezone.value, isZh.value, 'clock'))
 // Per request id, its requested times in those zones. A map instead of a call in the template,
-// because the template renders again with every tick of the clock.
+// because the template renders again with every tick of the clock. The Org ID filter can list requests
+// of another organization of this user; the zones are not that organization's choice, so no line there.
+const displayTimezonesOrgId = computed(() => selfRulesSnapshot.value?.orgId)
 const requestOtherZones = computed(() => {
   const lines = new Map<string, AttendanceOtherZoneItem[]>()
   const company = overviewCompanyTimezone.value
   if (!company || displayTimezones.value.length === 0) return lines
   for (const item of requests.value) {
+    if (item.org_id && item.org_id !== displayTimezonesOrgId.value) continue
     const items = otherZoneItems([item.requested_in_at, item.requested_out_at], displayTimezones.value, company, isZh.value, 'request')
     if (items) lines.set(item.id, items)
   }
