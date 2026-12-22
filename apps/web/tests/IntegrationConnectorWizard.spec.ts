@@ -310,7 +310,7 @@ describe('IntegrationConnectorWizard', () => {
       if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
         testCalls += 1
         if (testCalls === 1) {
-          return jsonResponse({ ok: false, error: { code: 'TEST_FAILED', message: 'dial tcp 10.0.0.8' } }, 502)
+          return jsonResponse({ ok: true, data: { ok: false, code: 'FETCH_FAILED', message: 'dial tcp 10.0.0.8' } })
         }
         return jsonResponse({ ok: true, data: { ok: true } })
       }
@@ -370,7 +370,7 @@ describe('IntegrationConnectorWizard', () => {
       if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
         testCalls += 1
         if (testCalls === 1) {
-          return jsonResponse({ ok: false, error: { code: 'TEST_FAILED', message: 'dial tcp 10.0.0.8' } }, 502)
+          return jsonResponse({ ok: true, data: { ok: false, code: 'FETCH_FAILED', message: 'dial tcp 10.0.0.8' } })
         }
         return jsonResponse({ ok: true, data: { ok: true } })
       }
@@ -558,7 +558,7 @@ describe('IntegrationConnectorWizard', () => {
       if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
         testCalls += 1
         if (testCalls === 1) {
-          return jsonResponse({ ok: false, error: { code: 'TEST_FAILED', message: 'dial tcp 10.0.0.8' } }, 502)
+          return jsonResponse({ ok: true, data: { ok: false, code: 'FETCH_FAILED', message: 'dial tcp 10.0.0.8' } })
         }
         return jsonResponse({ ok: true, data: { ok: true } })
       }

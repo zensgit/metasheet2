@@ -433,12 +433,14 @@ export async function saveK3Connector(fields: K3ConnectorFields): Promise<Integr
 export async function testSavedK3Connector(system: IntegrationExternalSystem, fields: K3ConnectorFields): Promise<void> {
   const form = buildK3WizardForm(fields)
   try {
-    await testIntegrationSystem(system.id, {
+    const result = await testIntegrationSystem(system.id, {
       tenantId: form.tenantId.trim() || 'default',
       workspaceId: form.workspaceId.trim() || null,
       skipHealth: !form.healthPath.trim(),
     })
-  } catch {
+    if (result.ok === false) throw new ConnectorConnectError('test', system.id)
+  } catch (error) {
+    if (error instanceof ConnectorConnectError) throw error
     throw new ConnectorConnectError('test', system.id)
   }
 }
