@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page, type Response } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Response, type Route } from '@playwright/test'
 import {
   SYN_DISPATCH_FILL_PROGRESS_PATH,
   SYN_DISPATCH_RECORD_ID,
@@ -26,6 +26,23 @@ import {
 //
 // 夹具世界全是合成的(SYN-PROJ-* / SYN-PART-*),每条用例都断言没有漏网的路由。
 // ---------------------------------------------------------------------------
+
+// Keep Vite module requests outside every scenario override. Playwright runs the newest
+// handler first, so unmatched API calls must fall through to the shared fixture's 404 guard.
+function routeStockPrepApi(
+  page: Page,
+  matches: (url: URL) => boolean,
+  handle: (route: Route) => Promise<void> | void,
+  options?: { times: number },
+) {
+  let remaining = options?.times ?? Infinity
+  return page.route(url => url.pathname.startsWith('/api/'), route => {
+    if (!remaining || !matches(new URL(route.request().url()))) return route.fallback()
+    // Count only matching calls, even when unrelated API traffic arrives first.
+    remaining--
+    return handle(route)
+  })
+}
 
 function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
   expect(log.unmocked, `夹具没有覆盖到的路由:\n${log.unmocked.join('\n')}`).toEqual([])
@@ -480,7 +497,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
           let releaseBatchList!: () => void
           const batchListPaused = new Promise<void>(resolve => { releaseBatchList = resolve })
           const isBatchList = (url: URL) => url.pathname === batchListPath && url.search === '?page=0'
-          await page.route(isBatchList, async route => {
+          await routeStockPrepApi(page, isBatchList, async route => {
             await batchListPaused
             await route.fallback()
           }, { times: 1 })
@@ -812,7 +829,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
         actor: 'puller', scenario: 'governedMixedReduction', tab: 'refresh-queue', projectNo: SYN_PROJECT_A,
         routes: { reductionPreflight: true },
       })
-      const root = '**/projects/' + SYN_PROJECT_A + '/refresh/change-plans/'
+      const root = '/api/integration/stock-preparation/projects/' + SYN_PROJECT_A + '/refresh/change-plans/'
       const allocations = [
         { recordId: 'syn-record-0001', recordVersion: 3, reduceBy: 1 },
         { recordId: 'syn-record-0003', recordVersion: 1, reduceBy: 0 },
@@ -835,13 +852,13 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
           allocations: versioned.map((row, i) => ({ ...row, model: i ? 'SYN-M2' : 'SYN-M1', beforeQuantity: i ? 2 : 4 })),
         }],
       })
-      await page.route('**/projects/' + SYN_PROJECT_A + '/refresh/reductions?*', async route => {
+      await routeStockPrepApi(page, url => url.pathname === '/api/integration/stock-preparation/projects/' + SYN_PROJECT_A + '/refresh/reductions' && !!url.search, async route => {
         historyReads++
         expect(route.request().method()).toBe('GET')
         expect(new URL(route.request().url()).searchParams.get('page')).toBe('0')
         await route.fulfill({ json: { ok: true, data: stored() } })
       })
-      await page.route(root + 'preflight-reduction', async route => {
+      await routeStockPrepApi(page, url => url.pathname === root + 'preflight-reduction' && !url.search, async route => {
         const body = route.request().postDataJSON()
         checked = body
         const { holdId, fingerprint, comparisonSelection } = body.disposition
@@ -851,7 +868,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
           fingerprint, requestedReduction: 1, allocations,
         } } })
       })
-      await page.route(root + 'apply-reduction', async route => {
+      await routeStockPrepApi(page, url => url.pathname === root + 'apply-reduction' && !url.search, async route => {
         applied++
         const body = route.request().postDataJSON()
         expect(body).toEqual({ ...checked, operationId: expect.stringMatching(/^[a-f0-9-]{36}$/), confirmReduction: true })
@@ -865,7 +882,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
             operationId, replayed: false, allocations: versioned },
         } } })
       })
-      await page.route(root + 'recover-reduction', async route => {
+      await routeStockPrepApi(page, url => url.pathname === root + 'recover-reduction' && !url.search, async route => {
         recovered++
         const body = route.request().postDataJSON()
         expect(body).toEqual(submitted)
@@ -912,7 +929,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
           })
           const requests: Record<string, unknown>[] = []
           const unknown = '11111111-1111-4111-8111-222222222222'
-          await fresh.route(root + 'recover-my-reductions', async route => {
+          await routeStockPrepApi(fresh, url => url.pathname === root + 'recover-my-reductions' && !url.search, async route => {
             expect(route.request().method()).toBe('POST')
             expect(new URL(route.request().url()).search).toBe('')
             const body = route.request().postDataJSON()
@@ -2323,7 +2340,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     })
     let canAccess = false
     const contexts: Array<{ method: string; sheet: string | null; view: string | null }> = []
-    await page.route(url => url.pathname === contextPath, async route => {
+    await routeStockPrepApi(page, url => url.pathname === contextPath, async route => {
       const url = new URL(route.request().url())
       contexts.push({ method: route.request().method(), sheet: url.searchParams.get('sheetId'), view: url.searchParams.get('viewId') })
       await route.fulfill({ status: 200, json: { ok: true, data: {
@@ -2378,7 +2395,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     let revision = 0
     let procurement: number | null = null
     let warehouse: number | null = null
-    await page.route(url => [SYN_DISPATCH_FILL_PROGRESS_PATH, path, path + '/read'].includes(url.pathname), async route => {
+    await routeStockPrepApi(page, url => [SYN_DISPATCH_FILL_PROGRESS_PATH, path, path + '/read'].includes(url.pathname), async route => {
       const request = route.request()
       const url = new URL(request.url())
       if (request.method() !== 'POST' || url.search) return route.fallback()
@@ -2463,13 +2480,13 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(recheck).toHaveCount(0)
     const reads: Array<[string, string]> = []
     const contexts: Array<[string | null, string | null]> = []
-    await page.route(url => url.pathname === targetPath, route => {
+    await routeStockPrepApi(page, url => url.pathname === targetPath, route => {
       reads.push([route.request().method(), new URL(route.request().url()).pathname])
       return route.fulfill({ json: { ok: true, data: {
         projectNo: SYN_PROJECT_A, status: 'active', ...replacement, may: { create: false, archive: false, restore: false },
       } } })
     })
-    await page.route(url => url.pathname === contextPath, route => {
+    await routeStockPrepApi(page, url => url.pathname === contextPath, route => {
       const url = new URL(route.request().url())
       reads.push([route.request().method(), url.pathname])
       contexts.push([url.searchParams.get('sheetId'), url.searchParams.get('viewId')])
@@ -2526,7 +2543,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
       page.on('request', request => {
         if (new URL(request.url()).pathname === '/api/multitable/context') attemptedContext = true
       })
-      await page.route(url => url.pathname === targetPath, route => {
+      await routeStockPrepApi(page, url => url.pathname === targetPath, route => {
         requests.push(route.request().method())
         if (kind === 'withdrawn') {
           return route.fulfill({ status: 403, json: { ok: false, error: { code: 'FORBIDDEN' } } })
@@ -3819,13 +3836,13 @@ test.describe('BOM 归档快照与实际下发', () => {
     let writes = 0
     let archives = 0
     const batchReads: URL[] = []
-    await page.route(url => url.pathname === batchesPath, async route => {
+    await routeStockPrepApi(page, url => url.pathname === batchesPath, async route => {
       expect(route.request().method()).toBe('GET')
       batchReads.push(new URL(route.request().url()))
       const batches = archives >= 2 ? [registeredBatch, knownBatch] : [knownBatch]
       await route.fulfill({ json: { ok: true, data: { batches, page: { index: 0, next: null } } } })
     })
-    await page.route(url => url.pathname === actionPath + '/dry-run-jobs', async route => {
+    await routeStockPrepApi(page, url => url.pathname === actionPath + '/dry-run-jobs', async route => {
       if (route.request().method() === 'POST') {
         jobs++
         await route.fulfill({ status: 202, json: { ok: true, data: { status: 'running' } } })
@@ -3836,14 +3853,14 @@ test.describe('BOM 归档快照与实际下发', () => {
         } } } })
       }
     })
-    await page.route(url => url.pathname === actionPath + '/apply', async route => {
+    await routeStockPrepApi(page, url => url.pathname === actionPath + '/apply', async route => {
       writes++
       expect(route.request().postDataJSON()).toMatchObject({
         parameters: { projectNo: SYN_PROJECT_A }, confirm: { dryRunToken: `syn-post-write-${writes}` },
       })
       await route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 1 } } } } })
     })
-    await page.route(url => url.pathname === archivePath, async route => {
+    await routeStockPrepApi(page, url => url.pathname === archivePath, async route => {
       archives++
       const data = archives === 1 ? { status: 'created', persisted: true, created: { batch: 1 } }
         : { status: 'skipped_existing', persisted: false, registeredIntakeAvailable: true }
@@ -4640,7 +4657,7 @@ test.describe('批次下发回执与待填写', () => {
     const laterRecordId = 'syn-record:later'
     let laterDispatchLanded = false
     let historyReads = 0
-    await page.route(url => url.pathname === batchPath + '/received-lines' && url.search === '?page=0', route => {
+    await routeStockPrepApi(page, url => url.pathname === batchPath + '/received-lines' && url.search === '?page=0', route => {
       expect(route.request().method()).toBe('GET')
       return route.fulfill({ json: { ok: true, data: {
         ...batch, receivedCount: 3, page: { index: 0, count: 1, next: null }, rows: [
@@ -4651,7 +4668,7 @@ test.describe('批次下发回执与待填写', () => {
         ], selectedDeferrals: [{ snapshotLineId: deferredLineId, deferredAt }],
       } } })
     })
-    await page.route(url => url.pathname === batchPath + '/dispatch-history' && url.search === '', route => {
+    await routeStockPrepApi(page, url => url.pathname === batchPath + '/dispatch-history' && url.search === '', route => {
       expect(route.request().method()).toBe('GET')
       historyReads++
       const rows = [{ ...selectedLine, comparisonQuantity: null, recordId: result.receipt.recordId,
@@ -4663,7 +4680,7 @@ test.describe('批次下发回执与待填写', () => {
       } } })
     })
     const fillRequests: unknown[] = []
-    await page.route(url => url.pathname === SYN_DISPATCH_FILL_PROGRESS_PATH && url.search === '', route => {
+    await routeStockPrepApi(page, url => url.pathname === SYN_DISPATCH_FILL_PROGRESS_PATH && url.search === '', route => {
       expect(route.request().method()).toBe('POST')
       fillRequests.push(route.request().postDataJSON())
       return route.fulfill({ json: { ok: true, data: {
@@ -4908,7 +4925,7 @@ test.describe('批次下发回执与待填写', () => {
     await expect(history.getByRole('row').filter({ hasText: 'SYN-PART-0002' })).toBeVisible()
     const historyPath = '/api/integration/stock-preparation/snapshot-batches/syn-batch-0003/dispatch-history'
     let staleReads = 0
-    await page.route(url => url.pathname === historyPath && !url.search, route => {
+    await routeStockPrepApi(page, url => url.pathname === historyPath && !url.search, route => {
       expect(route.request().method()).toBe('GET')
       staleReads += 1
       return route.fulfill({ json: { ok: true, data: {
@@ -4939,7 +4956,7 @@ test.describe('批次下发回执与待填写', () => {
     await page.getByTestId('stock-prep-received-lines-load').click()
     await expect(received).toContainText('SYN-PART-0001')
     let reads = 0
-    await page.route('**/projects/' + SYN_PROJECT_A + '/refresh/reductions?*', async route => {
+    await routeStockPrepApi(page, url => url.pathname === '/api/integration/stock-preparation/projects/' + SYN_PROJECT_A + '/refresh/reductions' && !!url.search, async route => {
       const params = new URL(route.request().url()).searchParams
       expect(route.request().method()).toBe('GET')
       expect(params.get('snapshotBatchId')).toBe('syn-batch-0003')
@@ -5081,7 +5098,7 @@ test.describe('批次下发回执与待填写', () => {
     const requested = new Promise<void>(resolve => { markRequested = resolve })
     let releaseResponse!: () => void
     const responseGate = new Promise<void>(resolve => { releaseResponse = resolve })
-    await page.route(url => url.pathname === SYN_DISPATCH_FILL_PROGRESS_PATH && !url.search, async route => {
+    await routeStockPrepApi(page, url => url.pathname === SYN_DISPATCH_FILL_PROGRESS_PATH && !url.search, async route => {
       markRequested()
       await responseGate
       await route.fallback()

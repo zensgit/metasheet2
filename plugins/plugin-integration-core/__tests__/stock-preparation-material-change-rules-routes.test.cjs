@@ -48,7 +48,7 @@ function refusal(res, status, code) {
   assert.doesNotMatch(JSON.stringify(res.body), /Synthetic active|Synthetic spare|planted-secret/)
 }
 
-test('the permission gate precedes the feature switch and both precede I/O', async ({ h, get, set }) => {
+async function verifyDisabledSwitch({ h, get, set }) {
   refusal(await get({ user: undefined }), 401)
   refusal(await get({ user: { ...puller, permissions: [STOCK_PREP_PULL] } }), 403)
   refusal(await set({ user: puller }), 403)
@@ -56,7 +56,8 @@ test('the permission gate precedes the feature switch and both precede I/O', asy
   assert.deepEqual(h.db.calls, [])
   assert.deepEqual(h.tenantDirectoryCalls, [])
   assert.deepEqual(h.auditAppends, [])
-}, { switchOn: false })
+}
+test('the permission gate precedes the feature switch and both precede I/O', verifyDisabledSwitch, { switchOn: false })
 
 test('read uses the registered sheet and exposes only this project’s settings with the caller’s rights', async ({ h, get, set, row, sheetId }) => {
   row.note = 'planted-secret'
@@ -347,7 +348,7 @@ test('no client sheet, hidden property, cross-scope query or illegal rule can be
   assert.deepEqual(h.auditAppends, [])
 })
 
-test('archived projects stay readable but immutable', async ({ h, get, set }) => {
+async function verifyArchivedProject({ h, get, set }) {
   const read = await get()
   assert.equal(read.statusCode, 200)
   assert.equal(read.body.data.status, 'archived')
@@ -358,7 +359,8 @@ test('archived projects stay readable but immutable', async ({ h, get, set }) =>
   assert.deepEqual(read.body.data.may, { set: false })
   refusal(await set(), 409, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
   assert.deepEqual(h.auditAppends, [])
-}, { archived: true })
+}
+test('archived projects stay readable but immutable', verifyArchivedProject, { archived: true })
 
 test('an older schema or an unwired store never reports successful persistence', async ({ h, row, get, set }) => {
   delete row.material_change_rules_version

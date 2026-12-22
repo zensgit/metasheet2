@@ -1319,6 +1319,10 @@ async function theFloorOperatorNoLongerPullsAndThePullerDoes() {
       'refresh.deferredSummary',
       // Batch-refresh step 5 PR-8 (R-63): the change plan — its page, its confirm and the review (the puller reviews).
       'refresh.changePlan', 'refresh.changePlanConfirm', 'refresh.changePlanSelectionCheck', 'refresh.reviewComplete',
+      // The puller reviews registered archives, allocates a reduction and recovers committed receipts.
+      'refresh.projectSnapshotBatches', 'refresh.snapshotReceivedLines', 'refresh.snapshotChanges', 'refresh.snapshotDispatchHistory',
+      'refresh.changePlanDispatchSelected', 'refresh.changePlanPreflightReduction', 'refresh.changePlanApplyReduction',
+      'refresh.changePlanRecoverReduction', 'refresh.changePlanRecoverMyReductions', 'refresh.reductionHistory',
       // Batch-refresh step 6a-2 (R-91): the puller lists the executions and recovers one (close-unverified stays ADMIN).
       'refresh.executions', 'refresh.executionConfirmation', 'refresh.recover',
       // 人工补充行 B4 fix round 1 (OQ4; R-68): the puller READS the per-sheet switch and the last pull's reminder (the

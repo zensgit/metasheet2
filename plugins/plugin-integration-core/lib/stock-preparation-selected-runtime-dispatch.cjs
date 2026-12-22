@@ -6,7 +6,7 @@ const { resolveSelectedRuntimeProof, readSelectedHistory, createSelectedAdviceRe
 const { projectSelectedComparisonRows } = require('./stock-preparation-selected-comparison-rows.cjs')
 const { projectSelectedHolds } = require('./stock-preparation-selected-hold-projection.cjs')
 const { recordRefOf, holdFingerprint } = require('./stock-preparation-continuation-pairing.cjs')
-const { observeSelectedDispatchFromArchive, __internals: { readExistingStockPreparationRows } } = require('./stock-preparation-table-actions.cjs')
+const { observeSelectedDispatchFromArchive, __internals: { readSelectedProjectRows } } = require('./stock-preparation-table-actions.cjs')
 
 // Every hold still needs a physical original archive replay. Bound that work
 // under a single state lock even on the largest (200-record) preview page.
@@ -83,7 +83,7 @@ function projectObservedHolds(scope, captured, ledger, holds) {
   return { processed, pending }
 }
 
-function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchive, readExecutionEvidenceWithin } = {}) {
+function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchive, provisioning, readExecutionEvidenceWithin } = {}) {
   if (![db?.transaction, host?.resolveWriteFence, host?.readProjectWithin, host?.readScopes,
     currentArchive?.readWithin, currentArchive?.readHistoryWithin, originalArchive?.readWithin].every(fn => typeof fn === 'function')) return null
 
@@ -108,7 +108,7 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
     if (!capture) return null
     const { scope, captured } = capture
     const existingRows = await host.readProjectWithin(trx, scope, reader =>
-      readExistingStockPreparationRows(reader, ctx.action.target, scope.projectNo))
+      readSelectedProjectRows(reader, provisioning, scope, ctx.action.target))
     const ledger = await host.readScopes(trx, scope)
     if (!Array.isArray(ledger?.receipts) || !Array.isArray(ledger.links)) return null
     return { scope, captured, existingRows, ledger }
@@ -142,7 +142,7 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
         const ledger = await host.readScopes(trx, scope)
         if (!Array.isArray(ledger?.receipts) || !Array.isArray(ledger.links)) return null
         return host.readProjectWithin(trx, scope, async reader => {
-          const existingRows = await readExistingStockPreparationRows(reader, ctx.action.target, scope.projectNo)
+          const existingRows = await readSelectedProjectRows(reader, provisioning, scope, ctx.action.target)
           // A normal row edit can leave the refresh state unchanged. Keep only
           // physical identities and versions between checkouts, never row data.
           if (visible.length > ADVICE_GROUP_SIZE) {
@@ -191,7 +191,7 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
       const ledger = await host.readScopes(trx, hostScope)
       if (!Array.isArray(ledger?.receipts) || (!ledger.receipts.length && !ledger.reductions?.length) || !Array.isArray(ledger.links)) return []
       const unchangedSincePreview = () => host.readProjectWithin(trx, hostScope, async reader => {
-        const rows = await readExistingStockPreparationRows(reader, action.target, scope.projectNo)
+        const rows = await readSelectedProjectRows(reader, provisioning, scope, action.target)
         return compareVersions(intake.existingRows, indexVersions(rows, { requireVersion: true }))
       })
       // projectReview already verified the complete closed partition. A manual
@@ -213,7 +213,7 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
         return { alreadyCoveredByDispatch: true }
       }
       const reviews = await host.readProjectWithin(trx, hostScope, async reader => {
-        const existingRows = await readExistingStockPreparationRows(reader, action.target, scope.projectNo)
+        const existingRows = await readSelectedProjectRows(reader, provisioning, scope, action.target)
         if (intake && !compareVersions(intake.existingRows, indexVersions(existingRows, { requireVersion: true }))) return []
         return readFirstArchiveReviews({ trx, ctx, scope, ledger, existingRows, currentArchive, originalArchive,
           allowIndependentReview: !intake })
@@ -253,7 +253,7 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
       if (!Array.isArray(ledger?.receipts) || !Array.isArray(ledger.links)) return null
       return host.readProjectWithin(trx, scope, async reader => {
         if (typeof reader.readExecutionEvidence !== 'function') return null
-        const existingRows = await readExistingStockPreparationRows(reader, ctx.action.target, scope.projectNo)
+        const existingRows = await readSelectedProjectRows(reader, provisioning, scope, ctx.action.target)
         const lookup = await createSelectedAdviceReader({
           trx, ctx, captured, ledger, existingRows, currentArchive, originalArchive,
           readExecutionEvidenceWithin: (_tx, request) => reader.readExecutionEvidence({ ...request, lockForReview: true }),
@@ -296,7 +296,7 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
         trx, { ...scope, ...expected, actorId }, action, { allowCompleted: true },
       )
       const freshRows = await host.readProjectWithin(trx, { ...scope, actorId }, reader =>
-        readExistingStockPreparationRows(reader, action.target, scope.projectNo))
+        readSelectedProjectRows(reader, provisioning, scope, action.target))
       if (!compareVersions(existingRows, indexVersions(freshRows))) return null
       const ledger = await host.readScopes(trx, { ...scope, actorId })
       if (!Array.isArray(ledger?.receipts) || !Array.isArray(ledger.links) || !Array.isArray(ledger.reductions ?? [])

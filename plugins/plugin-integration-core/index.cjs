@@ -347,7 +347,7 @@ module.exports = {
       : null
     const selectedRuntime = selectedSource
       ? require('./lib/stock-preparation-selected-runtime-dispatch.cjs').createSelectedRuntimeDispatch({
-          db, host: selectedDispatchHost, currentArchive: selectedSource, originalArchive,
+          db, host: selectedDispatchHost, currentArchive: selectedSource, originalArchive, provisioning,
         })
       : null
     const sqlServerQueryExecutor = createK3WiseSqlServerReadOnlyExecutor({ logger })

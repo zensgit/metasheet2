@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { basename, resolve } from 'node:path'
 import type { QueryFn } from './record-write-service'
 import type { CheckBinding } from './stock-preparation-execution-checks'
-import { findObjectSheet, getObjectSheetId, resolveObjectFieldIds } from './provisioning'
+import { findObjectSheet, getObjectFieldId, getObjectSheetId, resolveObjectFieldIds } from './provisioning'
 import { queryRecords } from './records'
 import { readStockPreparationSelectedReductionReceipts } from './stock-preparation-selected-reduction-receipts'
 import { readStockPreparationSelectedAppendReceipts } from './stock-preparation-selected-append-receipts'
@@ -56,6 +56,11 @@ export async function originalExecutionProof(q: QueryFn, scope: Scope, ref: Ref,
       return q(sql, params)
     },
     provisioning: {
+      getFieldId(project: string, objectId: string, fieldId: string) {
+        if (project !== projectId || getObjectSheetId(projectId, objectId) !== sheetId
+          || !['pullBatch', 'firstPullBatch'].includes(fieldId)) return undefined
+        return getObjectFieldId(projectId, objectId, fieldId)
+      },
       findObjectSheet(input: { projectId: string; objectId: string }) {
         if (input.projectId !== projectId || !allow.has(getObjectSheetId(projectId, input.objectId))) return null
         return findObjectSheet(q, projectId, input.objectId)

@@ -216,7 +216,7 @@ test('protected changes are exactly a model or an identity name and model pair',
   ]) assert.equal(allowed(detail), false, JSON.stringify(detail))
 })
 
-for (const withName of [false, true]) test(`a department-completed ordinary specification reopens only its matching confirmation (with name=${withName})`, async () => {
+async function checkOrdinarySpec(withName) {
   const previous = await F.firstPullSheet()
   const original = await F.expand(F.firstPullSource())
   const refOf = pairing.recordRefOf
@@ -255,7 +255,8 @@ for (const withName of [false, true]) test(`a department-completed ordinary spec
   }
   const changedSource = replan(true, true, { ...changePlan, currentSourceContentDigest: SRC_2 })
   assert.equal(changedSource.continuation.changePlan.reason, 'change_set_moved')
-})
+}
+for (const withName of [false, true]) test(`a department-completed ordinary specification reopens only its matching confirmation (with name=${withName})`, checkOrdinarySpec.bind(null, withName))
 
 test('two ordinary specification holds return together only after verifying both targets and the exact confirmation', async () => {
   const previous = await F.firstPullSheet()

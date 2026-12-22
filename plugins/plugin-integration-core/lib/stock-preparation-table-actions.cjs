@@ -1273,6 +1273,15 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
   })
 }
 
+// Archive replay and selected dispatch use the same server-derived batch columns
+// as a live pull. Labels must never enter the material comparison or its digest.
+function readSelectedProjectRows(recordsApi, provisioning, scope, target) {
+  const pullBatchBand = pullBatchLanes.derivePullBatchBand({
+    provisioning, projectId: scope.tenantId + ':integration-core', target,
+  })
+  return readExistingStockPreparationRows(recordsApi, target, scope.projectNo, { pullBatchBand })
+}
+
 // #5860 option A — ONE SHEET = ONE PROJECT, enforced at the table level.
 //
 // `readExistingStockPreparationRows` above is project-scoped by design (its filter is the projectNo
@@ -4339,6 +4348,7 @@ module.exports = {
     addRecordsOfPlan,
     manualPrefixKindOf,
     readExistingStockPreparationRows,
+    readSelectedProjectRows,
     assertTargetSheetHoldsNoForeignActiveRows,
     stockPreparationRowIsActive,
     stableStringify,

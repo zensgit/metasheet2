@@ -781,7 +781,7 @@ async function protectedSpecScenario(withName = false, dual = false) {
   return { w, id, reopen, holds: next.holds, changePlan }
 }
 
-for (const withName of [false, true]) test(`CP-S08a only an unused confirmed specification can return to the same batch, with its original confirmation and audit intact (with name=${withName})`, async () => {
+async function checkUnusedSpec(withName) {
   for (const lane of ['small_preview', 'small_apply']) {
     const { w, id, reopen, holds } = await protectedSpecScenario(withName)
     const [resolved] = rowsOf(w, 'hold')
@@ -811,7 +811,8 @@ for (const withName of [false, true]) test(`CP-S08a only an unused confirmed spe
     assert.equal(tablesSnapshot(w.db), snapshot)
     assert.equal(w.audits.length, 1)
   }
-})
+}
+for (const withName of [false, true]) test(`CP-S08a only an unused confirmed specification can return to the same batch, with its original confirmation and audit intact (with name=${withName})`, checkUnusedSpec.bind(null, withName))
 
 test('CP-S08a dual specifications require a receipt before either hold opens and invalidate exactly one plan in the same transaction', async () => {
   for (const lane of ['small_preview', 'small_apply']) {
@@ -856,7 +857,7 @@ test('CP-S08a dual specifications require a receipt before either hold opens and
   }
 })
 
-for (const [withName, dual] of [[false, false], [true, false], [false, true]]) test(`CP-S08b protected specification recovery rolls back on missing access, drift, audit failure, relationships, executions and pending review (with name=${withName}, dual=${dual})`, async () => {
+async function checkProtectedRecovery(withName, dual) {
   const { w, id, reopen, holds, changePlan } = await protectedSpecScenario(withName, dual)
   const refusal = async (input, status = 409, code) => {
     const snapshot = tablesSnapshot(w.db)
@@ -925,7 +926,8 @@ for (const [withName, dual] of [[false, false], [true, false], [false, true]]) t
   await w.db.updateRow(T.execution, { refresh_binding: { changePlanId: null, continuations: [] }, closed_mode: 'runbook',
     verified_result: 'unknown', runbook_ref: 'synthetic' }, { id: run.id })
   await refusal({}, 409, CODES.CHANGE_PLAN_STALE)
-})
+}
+for (const [withName, dual] of [[false, false], [true, false], [false, true]]) test(`CP-S08b protected specification recovery rolls back on missing access, drift, audit failure, relationships, executions and pending review (with name=${withName}, dual=${dual})`, checkProtectedRecovery.bind(null, withName, dual))
 
 // ── CP-S09 ───────────────────────────────────────────────────────────────────────────────────────
 

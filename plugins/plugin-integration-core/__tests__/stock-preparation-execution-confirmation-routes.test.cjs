@@ -50,7 +50,9 @@ async function seed({ h, sheetId }) {
 }
 
 const tests = []
-tests.push(['puller reads only the original bound changes, one audited private page at a time', async () => {
+const test = (name, fn) => tests.push([name, fn])
+
+test('puller reads only the original bound changes, one audited private page at a time', async () => {
   const st = mount()
   const { h, read } = st
   try {
@@ -89,9 +91,9 @@ tests.push(['puller reads only the original bound changes, one audited private p
     assert.equal(h.refresh.snapshot(), rows)
     assert.equal(h.records.calls.length + h.source.calls.length, 0)
   } finally { h.restore() }
-}])
+})
 
-tests.push(['a missing queue link omits the summary and preserves the private confirmation and its original audit', async () => {
+test('a missing queue link omits the summary and preserves the private confirmation and its original audit', async () => {
   const st = mount()
   const { h, read } = st
   try {
@@ -108,9 +110,9 @@ tests.push(['a missing queue link omits the summary and preserves the private co
     assert.ok(!JSON.stringify([second.body, h.auditAppends]).includes('private-unrelated-id'))
     assert.equal(h.records.calls.length + h.source.calls.length, 0)
   } finally { h.restore() }
-}])
+})
 
-tests.push(['a failed queue lookup withholds the whole page without emitting a successful read audit or driver details', async () => {
+test('a failed queue lookup withholds the whole page without emitting a successful read audit or driver details', async () => {
   const st = mount()
   const { h, read } = st
   try {
@@ -124,9 +126,9 @@ tests.push(['a failed queue lookup withholds the whole page without emitting a s
     assert.deepEqual(h.auditAppends, [])
     assert.equal(h.records.calls.length + h.source.calls.length, 0)
   } finally { h.restore() }
-}])
+})
 
-tests.push(['archived projects still allow audited confirmation history for a verified puller', async () => {
+test('archived projects still allow audited confirmation history for a verified puller', async () => {
   const st = mount()
   try {
     const { h, read } = st
@@ -139,9 +141,9 @@ tests.push(['archived projects still allow audited confirmation history for a ve
     assert.equal(h.auditAppends[0].detail.tenantClaimVerified, false)
     assert.deepEqual(h.tenantDirectoryCalls, [puller, puller].map(({ id }) => ({ userId: id, tenantId })))
   } finally { st.h.restore() }
-}])
+})
 
-tests.push(['refusal at entry does not audit a read that never took place', async () => {
+test('refusal at entry does not audit a read that never took place', async () => {
   const st = mount()
   try {
     await seed(st)
@@ -152,9 +154,9 @@ tests.push(['refusal at entry does not audit a read that never took place', asyn
     assert.equal(res.body.data, undefined)
     assert.deepEqual(st.h.auditAppends, [])
   } finally { st.h.restore() }
-}])
+})
 
-tests.push(['revocation during the audit withholds the page and retains just the server read audit', async () => {
+test('revocation during the audit withholds the page and retains just the server read audit', async () => {
   const st = mount()
   try {
     const { h, read } = st
@@ -185,9 +187,9 @@ tests.push(['revocation during the audit withholds the page and retains just the
     for (const token of [sentinel, '20 mm', '25 mm', planId, executionId, planFingerprint]) assert.ok(!evidence.includes(token))
     assert.equal(h.records.calls.length + h.source.calls.length, 0)
   } finally { st.h.restore() }
-}])
+})
 
-tests.push(['the final check requires the same principal, tenant, pull tier and a working directory', async () => {
+test('the final check requires the same principal, tenant, pull tier and a working directory', async () => {
   for (const [change, status, code] of [
     ['principal', 403, 'OPERATOR_SCOPE_PRINCIPAL_UNKNOWN'],
     ['tenant', 403, 'OPERATOR_SCOPE_TENANT_MISMATCH'],
@@ -224,9 +226,9 @@ tests.push(['the final check requires the same principal, tenant, pull tier and 
       assert.equal(h.auditAppends[0].tenantId, tenantId)
     } finally { st.h.restore() }
   }
-}])
+})
 
-tests.push(['denies permissions, tenant steering and untrusted selectors before any private response', async () => {
+test('denies permissions, tenant steering and untrusted selectors before any private response', async () => {
   const st = mount()
   const { h, read } = st
   try {
@@ -249,9 +251,9 @@ tests.push(['denies permissions, tenant steering and untrusted selectors before 
     }
     assert.equal(h.auditAppends.length + h.records.calls.length + h.source.calls.length, 0)
   } finally { h.restore() }
-}])
+})
 
-tests.push(['foreign execution, missing execution and unbound execution have the same refusal', async () => {
+test('foreign execution, missing execution and unbound execution have the same refusal', async () => {
   let refusal
   for (const mismatch of [
     { tenant_id: 'tenant-ec-b', sheet_id: 'foreign-sheet', project_no: 'other' },
@@ -273,9 +275,9 @@ tests.push(['foreign execution, missing execution and unbound execution have the
       assert.equal(h.auditAppends.length + h.records.calls.length + h.source.calls.length, 0)
     } finally { st.h.restore() }
   }
-}])
+})
 
-tests.push(['a corrupt tenant on the project’s own sheet still closes the whole governance scope', async () => {
+test('a corrupt tenant on the project’s own sheet still closes the whole governance scope', async () => {
   const st = mount()
   try {
     const { executionId } = await seed(st)
@@ -288,9 +290,9 @@ tests.push(['a corrupt tenant on the project’s own sheet still closes the whol
     assert.ok(!JSON.stringify(actual.body).includes(sentinel))
     assert.equal(st.h.auditAppends.length, 0)
   } finally { st.h.restore() }
-}])
+})
 
-tests.push(['audit failure never serves a private value, and unwired governance cannot fall back to the sheet', async () => {
+test('audit failure never serves a private value, and unwired governance cannot fall back to the sheet', async () => {
   const st = mount()
   try {
     await seed(st)
@@ -307,6 +309,6 @@ tests.push(['audit failure never serves a private value, and unwired governance 
     assert.equal((await legacy.read()).statusCode, 501)
     assert.equal(legacy.h.records.calls.length + legacy.h.source.calls.length, 0)
   } finally { legacy.h.restore() }
-}])
+})
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-execution-confirmation-routes.test.cjs', tests)

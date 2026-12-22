@@ -15,7 +15,7 @@ const { mintStockPreparationBatchIdentity, readStockPreparationBatchIdentityMode
 const { BATCH_OBJECT_ID, LINE_OBJECT_ID, RUN_OBJECT_ID, PROJECT_OBJECT_ID } = require('./stock-preparation-sync-run-persist.cjs')
 const { __internals: { queryAllRecords, recordData } } = require('./stock-preparation-snapshot-reads.cjs')
 const { createTargetScopedRecordsApi, stockPreparationSourceContentDigest,
-  __internals: { buildSourceContentRevision, readExistingStockPreparationRows } } = require('./stock-preparation-table-actions.cjs')
+  __internals: { buildSourceContentRevision, readSelectedProjectRows } } = require('./stock-preparation-table-actions.cjs')
 const { indexSelectedDispatchOccurrences, provenRawQuantity } = require('./stock-preparation-selected-dispatch-plan.cjs')
 const { resolveSelectedOriginalReceipt, resolveSelectedOriginalSource } = require('./stock-preparation-selected-original-source.cjs')
 const { isOriginalBomReviewKey } = require('./stock-preparation-bom-review-receipts.cjs')
@@ -181,7 +181,7 @@ function createSelectedOriginalArchive({ recordsApi, provisioning, permission } 
           status: 'succeeded', intent_digest: execution.intent_digest })
         || execution.generation_token !== input.generationToken || !(execution.written > 0)) return refused()
     }
-    const rows = input.existingRows ?? await readExistingStockPreparationRows(recordsApi, action.target, scope.projectNo)
+    const rows = input.existingRows ?? await readSelectedProjectRows(recordsApi, provisioning, scope, action.target)
     if (!Array.isArray(rows) || !hasWrittenReceipt(execution, rows, action, expansion, contentDigest)) return refused()
     const key = receiptKey(scope, state, execution, contentDigest)
     if (await trx.selectOne(TABLE, key)) return refused()

@@ -14,7 +14,7 @@ const { buildProjectTargetBinding, deriveProjectSheetObjectId } = require('./sto
 const { createStockPreparationSourceBindingStore } = require('./stock-preparation-source-binding-store.cjs')
 const { sourceBindingDisagreementOf } = require('./stock-preparation-refresh-lanes.cjs')
 const { createStockPreparationTableActionRegistry,
-  __internals: { readExistingStockPreparationRows } } = require('./stock-preparation-table-actions.cjs')
+  __internals: { readSelectedProjectRows } } = require('./stock-preparation-table-actions.cjs')
 const { createSelectedRuntimeSource } = require('./stock-preparation-selected-runtime-source.cjs')
 const { createSelectedOriginalArchive } = require('./stock-preparation-selected-original-archive.cjs')
 const { readSelectedHistory } = require('./stock-preparation-selected-runtime-proof.cjs')
@@ -53,7 +53,9 @@ async function resolveAction(db, scope, registry, actions, provisioning) {
     }),
   })
   const action = await table.getTableAction({ tenantId, projectNo, targetPurpose: 'read' })
-  if (action.extensionFieldIds?.length || await sourceBindingDisagreementOf({
+  if (action.projectTarget?.projectNo !== projectNo || action.projectTarget.status !== 'active'
+    || action.target.sheetId !== sheetId || action.target.objectId !== registry.object_id
+    || action.extensionFieldIds?.length || await sourceBindingDisagreementOf({
     sourceBindingStore, tenantId, actionId: action.actionId, externalSystemId: action.source.externalSystemId,
   })) return null
   return action
@@ -112,7 +114,7 @@ async function readSelectedOriginalProofWithin(input = {}) {
     const source = captured?.sourcesByKey.get(hold.detail.key)
     if (!source || ledger.receipts.some(r => r.sourceBatchId === source.snapshotBatchId && r.sourceLineId === source.snapshotLineId)) return null
 
-    const existingRows = await readExistingStockPreparationRows(recordsApi, action.target, projectNo)
+    const existingRows = await readSelectedProjectRows(recordsApi, provisioning, scope, action.target)
     const row = existingRows.find(item => recordRefOf(item)?.id === recordId)
     if (!text(row?.lastPlmRefreshRunId) || recordRefOf(row).version !== recordVersion) return null
     const store = createStockPreparationContinuationStore({ db })
