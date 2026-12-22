@@ -7074,15 +7074,29 @@ describe('MultitableWorkbench view wiring', () => {
       expect(hash()).toBe('')
     })
 
+    it('opens a copied hash link without a record prop and preserves the history entry', async () => {
+      const state = { position: 1, back: '/source' }
+      window.history.replaceState(state, '', '#recordId=rec_1')
+      mountWorkbench()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')).not.toBeNull()
+      expect(hash()).toBe('#recordId=rec_1')
+      expect(window.history.state).toEqual(state)
+    })
+
     it('expand-record writes #recordId=<id>; close strips it (selectedRecordId itself survives)', async () => {
+      const routeState = { position: 3, back: '/source', custom: 'preserved' }
+      window.history.replaceState(routeState, '', window.location.href)
       mountWorkbench()
       await flushUi()
       container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
       await flushUi()
       expect(hash()).toBe('#recordId=rec_1')
+      expect(window.history.state).toEqual(routeState)
       container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
       await flushUi()
       expect(hash()).toBe('')
+      expect(window.history.state).toEqual(routeState)
     })
   })
 
