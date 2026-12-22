@@ -2,6 +2,7 @@ import { CompiledQuery, Kysely, PostgresDialect, sql, type Transaction } from 'k
 import { Pool } from 'pg'
 import { describe, expect, it } from 'vitest'
 import { assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
+import * as preview from '../../src/db/migrations/zzzz20261219203000_stock_prep_verified_preview_state_version'
 import * as execution from '../../src/db/migrations/zzzz20261221080000_stock_prep_execution_checks'
 import * as reduction from '../../src/db/migrations/zzzz20261221100000_stock_prep_selected_reduction_receipt'
 
@@ -41,6 +42,39 @@ async function refused(tx: Tx, operation: () => Promise<unknown>, code: string) 
   await sql`ROLLBACK TO SAVEPOINT negative_case`.execute(tx)
   await sql`RELEASE SAVEPOINT negative_case`.execute(tx)
 }
+
+describe.runIf(url)('stock preparation preview rollback on an isolated fully migrated database', () => {
+  it('round-trips empty and legacy archives but preserves every explicit preview state', async () => {
+    await isolated(async tx => {
+      await preview.down(tx)
+      await sql`
+        INSERT INTO public.integration_stock_prep_selected_source (
+          registration_id, tenant_id, project_no, sheet_id, state_id, occurrence_digest,
+          source_content_digest, source_binding, source_batch_id, source_version, payload, payload_digest
+        ) VALUES (
+          'fixture', 'tenant', 'project', 'sheet', 'state', repeat('a', 64),
+          repeat('b', 32), repeat('c', 64), 'batch', 1, '{}', repeat('d', 64)
+        )
+      `.execute(tx)
+      await preview.up(tx)
+      await preview.down(tx)
+      await preview.up(tx)
+      const read = async () => (await sql`
+        SELECT verified_preview_state_version::text AS version, payload
+        FROM public.integration_stock_prep_selected_source WHERE registration_id = 'fixture'
+      `.execute(tx)).rows
+      expect(await read()).toEqual([{ version: null, payload: '{}' }])
+      for (const version of [0, 1, Number.MAX_SAFE_INTEGER]) {
+        await sql`
+          UPDATE public.integration_stock_prep_selected_source SET verified_preview_state_version = ${version}
+          WHERE registration_id = 'fixture'
+        `.execute(tx)
+        await refused(tx, () => preview.down(tx), '55000')
+        expect(await read()).toEqual([{ version: String(version), payload: '{}' }])
+      }
+    })
+  })
+})
 
 const guards = [
   { migration: execution, schema: 'stock_prep_execution_guard', table: 'stock_prep_execution_checks' },

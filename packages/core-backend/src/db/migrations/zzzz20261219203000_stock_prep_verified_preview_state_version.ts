@@ -11,9 +11,19 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
-  // Discard only the future proof of continuity. Retain the original receipt and decision audit.
+  // Re-adding the column would turn even an explicitly unverified (zero) receipt into a legacy NULL.
   await sql`
-    ALTER TABLE public.integration_stock_prep_selected_source
-      DROP COLUMN verified_preview_state_version
+    DO $$
+    BEGIN
+      LOCK TABLE public.integration_stock_prep_selected_source IN ACCESS EXCLUSIVE MODE;
+      IF EXISTS (
+        SELECT 1 FROM public.integration_stock_prep_selected_source
+        WHERE verified_preview_state_version IS NOT NULL
+      ) THEN
+        RAISE EXCEPTION 'STOCK_PREP_VERIFIED_PREVIEW_STATE_PRESENT' USING ERRCODE = '55000';
+      END IF;
+      ALTER TABLE public.integration_stock_prep_selected_source
+        DROP COLUMN verified_preview_state_version;
+    END $$
   `.execute(db)
 }

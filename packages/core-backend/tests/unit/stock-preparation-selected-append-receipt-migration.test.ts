@@ -1,6 +1,7 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { down, up } from '../../src/db/migrations/zzzz20261219061800_stock_prep_selected_append_receipt'
+import * as preview from '../../src/db/migrations/zzzz20261219203000_stock_prep_verified_preview_state_version'
 
 async function statements(run: (db: Kysely<unknown>) => Promise<void>) {
   const result: string[] = []
@@ -47,5 +48,20 @@ describe('stock preparation selected append receipt migration', () => {
     expect(query).toMatch(/LOCK TABLE .* IN ACCESS EXCLUSIVE MODE; IF EXISTS \(SELECT 1 FROM .*\) THEN RAISE EXCEPTION 'STOCK_PREP_SELECTED_APPEND_RECEIPTS_PRESENT'/)
     expect(query.indexOf('RAISE EXCEPTION')).toBeLessThan(query.indexOf('DROP TABLE'))
     expect(query).not.toMatch(/DROP TABLE .* CASCADE/)
+  })
+})
+
+describe('stock preparation verified preview migration', () => {
+  it('locks before checking for both zero and positive versions and dropping the column in one statement', async () => {
+    const table = 'public.integration_stock_prep_selected_source'
+    expect(await statements(preview.down)).toEqual([[
+      'DO $$ BEGIN',
+      `LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE;`,
+      `IF EXISTS ( SELECT 1 FROM ${table} WHERE verified_preview_state_version IS NOT NULL ) THEN`,
+      "RAISE EXCEPTION 'STOCK_PREP_VERIFIED_PREVIEW_STATE_PRESENT' USING ERRCODE = '55000';",
+      'END IF;',
+      `ALTER TABLE ${table} DROP COLUMN verified_preview_state_version;`,
+      'END $$',
+    ].join(' ')])
   })
 })
