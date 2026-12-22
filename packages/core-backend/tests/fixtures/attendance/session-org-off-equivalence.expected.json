@@ -1915,6 +1915,20 @@
   {
    "phase": "reach: approve",
    "scope": "txn#15",
+   "sql": "SELECT user_id,work_date::text AS work_date,timezone FROM attendance_timezone_context_companions WHERE org_id=$1 AND (user_id,work_date) IN (SELECT w.user_id,w.work_date-back FROM unnest($2::text[],$3::date[]) AS w(user_id,work_date),generate_series(0,1) AS back)",
+   "params": [
+    "org-b",
+    [
+     "requester-1"
+    ],
+    [
+     "2026-12-01"
+    ]
+   ]
+  },
+  {
+   "phase": "reach: approve",
+   "scope": "txn#15",
    "sql": "SELECT request_type, COALESCE(SUM(CASE WHEN (metadata->>'minutes') ~ '^[0-9]+' THEN (metadata->>'minutes')::int ELSE 0 END), 0)::int AS total_minutes FROM attendance_requests WHERE user_id = $1 AND org_id = $2 AND work_date = $3 AND status = 'approved' AND request_type IN ('leave', 'overtime') GROUP BY request_type",
    "params": [
     "requester-1",
