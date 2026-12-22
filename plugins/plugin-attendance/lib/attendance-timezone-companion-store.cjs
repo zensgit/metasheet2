@@ -221,18 +221,18 @@ function isCalendarDay(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
 }
 
-// The frozen timezone of each given day and of the day before it, keyed `user:YYYY-MM-DD`; work date
-// attribution also reads the day before. A text that is not a calendar day is not looked up, so it
+// The frozen timezone of each given employee's day and of the day before it, keyed `user:YYYY-MM-DD`; work
+// date attribution also reads the day before. A text that is not a calendar day is not looked up, so it
 // cannot fail here; assertFrozenTimezones still checks the day PostgreSQL would write for it.
 // Database errors pass through unchanged: the importer retries 40001 and 40P01.
-async function readFrozenTimezones(trx, { orgId, userIds, workDates }) {
-  const days = workDates.filter(isCalendarDay)
-  if (userIds.length === 0 || days.length === 0) return new Map()
+async function readFrozenTimezones(trx, { orgId, days }) {
+  const wanted = days.filter(day => isCalendarDay(day.workDate))
+  if (wanted.length === 0) return new Map()
   const rows = await trx.query(`SELECT user_id,work_date::text AS work_date,timezone
     FROM attendance_timezone_context_companions
-    WHERE org_id=$1 AND user_id=ANY($2::text[])
-      AND work_date IN (SELECT day-back FROM unnest($3::date[]) AS day,generate_series(0,1) AS back)`,
-  [orgId,userIds,days])
+    WHERE org_id=$1 AND (user_id,work_date) IN (SELECT w.user_id,w.work_date-back
+      FROM unnest($2::text[],$3::date[]) AS w(user_id,work_date),generate_series(0,1) AS back)`,
+  [orgId,wanted.map(day => day.userId),wanted.map(day => day.workDate)])
   return new Map(rows.map(row => [`${row.user_id}:${row.work_date}`,row.timezone]))
 }
 

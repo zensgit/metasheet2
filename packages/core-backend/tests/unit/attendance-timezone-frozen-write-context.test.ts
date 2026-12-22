@@ -15,7 +15,9 @@ describe('readFrozenTimezones', () => {
       { user_id: 'user-1', work_date: '2026-09-01', timezone: 'UTC' },
       { user_id: 'user-1', work_date: '2026-09-02', timezone: 'Asia/Tokyo' },
     ])
-    const zones = await readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1', 'user-2'], workDates: ['2026-09-02', '2026-09-05'] })
+    const zones = await readFrozenTimezones(trx, {
+      orgId: 'org-1', days: [{ userId: 'user-1', workDate: '2026-09-02' }, { userId: 'user-2', workDate: '2026-09-05' }],
+    })
     expect([...zones]).toEqual([['user-1:2026-09-01', 'UTC'], ['user-1:2026-09-02', 'Asia/Tokyo']])
     expect(trx.query).toHaveBeenCalledTimes(1)
     expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['user-1', 'user-2'], ['2026-09-02', '2026-09-05']])
@@ -23,12 +25,14 @@ describe('readFrozenTimezones', () => {
 
   it('looks up calendar days only, so the text of a row cannot fail the read', async () => {
     const trx = trxWith([])
-    const workDates = ['2026-02-30', '0000-07-24', '2026-7-8', '07/08/2026', '2026-07-08 08:00+08', ' 2026-07-08', '', null, undefined]
-    expect(await readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1'], workDates })).toEqual(new Map())
-    expect(await readFrozenTimezones(trx, { orgId: 'org-1', userIds: [], workDates: ['2026-07-08'] })).toEqual(new Map())
+    const others = ['2026-02-30', '0000-07-24', '2026-7-8', '07/08/2026', '2026-07-08 08:00+08', ' 2026-07-08', '', null, undefined]
+      .map(workDate => ({ userId: 'user-1', workDate }))
+    expect(await readFrozenTimezones(trx, { orgId: 'org-1', days: others })).toEqual(new Map())
+    expect(await readFrozenTimezones(trx, { orgId: 'org-1', days: [] })).toEqual(new Map())
     expect(trx.query).not.toHaveBeenCalled()
-    await readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1'], workDates: [...workDates, '2026-07-08'] })
-    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['user-1'], ['2026-07-08']])
+    // A day that is not looked up takes its employee with it: the two lists stay pairs.
+    await readFrozenTimezones(trx, { orgId: 'org-1', days: [...others, { userId: 'user-2', workDate: '2026-07-08' }] })
+    expect(trx.query.mock.calls[0][1]).toEqual(['org-1', ['user-2'], ['2026-07-08']])
   })
 })
 
@@ -64,7 +68,7 @@ describe.each(['40001', '40P01'])('a frozen-zone query that fails with %s', (cod
   const trx = { query: async () => { throw failure } }
 
   it('passes the error on unchanged', async () => {
-    await expect(readFrozenTimezones(trx, { orgId: 'org-1', userIds: ['user-1'], workDates: ['2026-07-08'] })).rejects.toBe(failure)
+    await expect(readFrozenTimezones(trx, { orgId: 'org-1', days: [{ userId: 'user-1', workDate: '2026-07-08' }] })).rejects.toBe(failure)
     await expect(assertFrozenTimezones(trx, HttpError, { orgId: 'org-1', writes: [{ userId: 'user-1', workDate: '2026-07-08', timezone: 'UTC' }] })).rejects.toBe(failure)
   })
 })
