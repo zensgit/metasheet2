@@ -55,6 +55,7 @@
         :open="wizardOpen"
         :initial-kind="wizardKind"
         @close="closeWizard"
+        @persisted="onWizardPersisted"
         @saved="onWizardSaved"
       />
     </div>
@@ -129,10 +130,12 @@ function openWizard(kind: ConnectorWizardKind | null): void {
 
 function closeWizard(): void {
   wizardOpen.value = false
-  if (route.query.connect == null) return
-  const query = { ...route.query }
-  delete query.connect
-  void router.replace({ path: route.path, query })
+  if (route.query.connect != null) {
+    const query = { ...route.query }
+    delete query.connect
+    void router.replace({ path: route.path, query })
+  }
+  void refresh()
 }
 
 function applyConnectQuery(): void {
@@ -176,7 +179,15 @@ async function testConnection(systemId: string): Promise<void> {
   testingId.value = systemId
   testMessages.value = { ...testMessages.value, [systemId]: '' }
   try {
-    await testExternalSystemConnection(systemId, scope.value)
+    const result = await testExternalSystemConnection(systemId, scope.value)
+    if (result.ok === false) {
+      testMessages.value = {
+        ...testMessages.value,
+        [systemId]: bi('连接测试未通过', 'Connection test failed'),
+      }
+      await refresh()
+      return
+    }
     testMessages.value = {
       ...testMessages.value,
       [systemId]: bi('连接可用', 'Connection succeeded'),
@@ -192,9 +203,12 @@ async function testConnection(systemId: string): Promise<void> {
   }
 }
 
+async function onWizardPersisted(): Promise<void> {
+  await refresh()
+}
+
 async function onWizardSaved(): Promise<void> {
   closeWizard()
-  await refresh()
 }
 
 onMounted(() => {

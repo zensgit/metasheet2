@@ -14,8 +14,8 @@ vi.mock('../src/components/integration/IntegrationConnectorWizard.vue', () => ({
   default: defineComponent({
     name: 'IntegrationConnectorWizard',
     props: ['open', 'initialKind'],
-    emits: ['close', 'saved'],
-    template: '<div v-if="open" data-testid="connector-wizard-stub" :data-kind="initialKind ?? \'\'"><button data-testid="connector-wizard-stub-close" @click="$emit(\'close\')">close</button></div>',
+    emits: ['close', 'persisted', 'saved'],
+    template: '<div v-if="open" data-testid="connector-wizard-stub" :data-kind="initialKind ?? \'\'"><button data-testid="connector-wizard-stub-close" @click="$emit(\'close\')">close</button><button data-testid="connector-wizard-stub-persisted" @click="$emit(\'persisted\')">persisted</button></div>',
   }),
 }))
 
@@ -207,6 +207,57 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(testCall).toBeTruthy()
     expect((testCall?.[1] as RequestInit | undefined)?.method).toBe('POST')
     expect(root.textContent).toContain('连接可用')
+  })
+
+  it('does not say the connection succeeded when the test result is not ok', async () => {
+    defaultFetch()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/integration/hub/overview')) {
+        return jsonResponse(overviewPayload([hubSystem({ status: 'error', hasLastError: true })]))
+      }
+      if (String(url).startsWith('/api/integration/read-source-configs')) {
+        return jsonResponse([approvedConfig()])
+      }
+      if (String(url).includes('/api/integration/external-systems/') && String(url).includes('/test')) {
+        expect(init?.method).toBe('POST')
+        return jsonResponse({ ok: false, code: 'FETCH_FAILED', message: 'dial tcp 10.0.0.8' })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-test-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.textContent).toContain('连接测试未通过')
+    expect(root.textContent).not.toContain('连接可用')
+    expect(root.textContent).not.toContain('10.0.0.8')
+  })
+
+  it('reloads connected systems when the wizard reports a saved system or closes', async () => {
+    let overviewCalls = 0
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (String(url).startsWith('/api/integration/hub/overview')) {
+        overviewCalls += 1
+        const systems = overviewCalls === 1
+          ? []
+          : [hubSystem({ id: 'sys_http_1', name: 'Wizard Validate HTTP', kind: 'http', kindLabel: bilingual('通用 HTTP 接口', 'Generic HTTP endpoint') })]
+        return jsonResponse(overviewPayload(systems))
+      }
+      if (String(url).startsWith('/api/integration/read-source-configs')) {
+        return jsonResponse([])
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-catalog-empty"]')).toBeTruthy()
+    ;(root.querySelector('[data-testid="connector-catalog-add"]') as HTMLElement).click()
+    await flushUi(2)
+    ;(root.querySelector('[data-testid="connector-wizard-stub-persisted"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-sys_http_1"]')).toBeTruthy()
+    expect(root.textContent).toContain('Wizard Validate HTTP')
+    ;(root.querySelector('[data-testid="connector-wizard-stub-close"]') as HTMLElement).click()
+    await flushUi()
+    expect(overviewCalls).toBeGreaterThanOrEqual(3)
   })
 
   it('lists approved operations by object and mode', async () => {

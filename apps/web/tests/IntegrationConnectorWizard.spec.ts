@@ -38,11 +38,13 @@ describe('IntegrationConnectorWizard', () => {
   let app: VueApp | null = null
   let host: HTMLDivElement
   const saved = vi.fn()
+  const persisted = vi.fn()
   const closed = vi.fn()
 
   beforeEach(() => {
     apiFetchMock.mockReset()
     saved.mockReset()
+    persisted.mockReset()
     closed.mockReset()
     useLocale().setLocale('zh-CN')
     host = document.createElement('div')
@@ -59,6 +61,7 @@ describe('IntegrationConnectorWizard', () => {
     app = createApp(IntegrationConnectorWizard, {
       ...props,
       onSaved: saved,
+      onPersisted: persisted,
       onClose: closed,
     })
     app.mount(host)
@@ -326,6 +329,7 @@ describe('IntegrationConnectorWizard', () => {
     expect(error?.textContent).toContain('已保存，连接测试未通过')
     expect(error?.textContent).not.toContain('10.0.0.8')
     expect(saved).not.toHaveBeenCalled()
+    expect(persisted).toHaveBeenCalledTimes(2)
     expect(document.querySelector('[data-testid="connector-wizard-http-submit"]')?.textContent).toContain('再测连接')
 
     ;(document.querySelector('[data-testid="connector-wizard-http-submit"]') as HTMLButtonElement).click()
@@ -390,6 +394,7 @@ describe('IntegrationConnectorWizard', () => {
     expect(error?.textContent).toContain('已保存，连接测试未通过')
     expect(error?.textContent).not.toContain('10.0.0.8')
     expect(saved).not.toHaveBeenCalled()
+    expect(persisted).toHaveBeenCalledTimes(2)
     expect(document.querySelector('[data-testid="connector-wizard-sql-submit"]')?.textContent).toContain('再测连接')
 
     ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
@@ -573,6 +578,7 @@ describe('IntegrationConnectorWizard', () => {
     expect(error?.textContent).toContain('已保存，连接测试未通过')
     expect(error?.textContent).not.toContain('10.0.0.8')
     expect(saved).not.toHaveBeenCalled()
+    expect(persisted).toHaveBeenCalledTimes(2)
     expect(document.querySelector('[data-testid="connector-wizard-k3-submit"]')?.textContent).toContain('再测连接')
 
     ;(document.querySelector('[data-testid="connector-wizard-k3-submit"]') as HTMLButtonElement).click()

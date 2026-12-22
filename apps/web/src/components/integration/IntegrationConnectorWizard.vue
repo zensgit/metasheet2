@@ -310,6 +310,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  persisted: []
   saved: []
 }>()
 
@@ -502,6 +503,7 @@ async function onSqlPrimary(): Promise<void> {
       emit('saved')
     } catch {
       fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
     } finally {
       busy.value = false
     }
@@ -520,12 +522,14 @@ async function onSqlPrimary(): Promise<void> {
       object: sqlObject.value,
     })
     sqlSavedSystemId.value = system.id
+    emit('persisted')
     await testSavedConnectorSystem(system.id)
     connected.value = true
     emit('saved')
   } catch (error) {
     if (connectError(error)?.stage === 'test' || sqlSavedSystemId.value) {
       fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
     } else {
       fail('保存 SQL 只读连接失败。', 'Saving the SQL read-only connection failed.')
     }
@@ -545,6 +549,7 @@ async function onHttpSubmit(): Promise<void> {
       httpForm.apiKey = ''
       httpForm.bearerToken = ''
       httpForm.password = ''
+      emit('persisted')
     }
     await testSavedConnectorSystem(httpSavedSystemId.value)
     connected.value = true
@@ -552,6 +557,7 @@ async function onHttpSubmit(): Promise<void> {
   } catch (error) {
     if (connectError(error)?.stage === 'test' || httpSavedSystemId.value) {
       fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
     } else {
       fail('HTTP 连接保存失败，尚未保存。', 'Saving the HTTP connection failed. Nothing was saved.')
     }
@@ -569,6 +575,7 @@ async function onK3Submit(): Promise<void> {
       k3SavedSystem.value = await saveK3Connector({ ...k3Form })
       k3Form.authorityCode = ''
       k3Form.password = ''
+      emit('persisted')
     }
     await testSavedK3Connector(k3SavedSystem.value, { ...k3Form })
     connected.value = true
@@ -576,6 +583,7 @@ async function onK3Submit(): Promise<void> {
   } catch (error) {
     if (connectError(error)?.stage === 'test' || k3SavedSystem.value) {
       fail('已保存，连接测试未通过。可再测。', 'Saved, but the connection test did not pass. You can test again.')
+      emit('persisted')
     } else {
       fail('K3 WISE 连接保存失败，尚未保存。', 'Saving the K3 WISE connection failed. Nothing was saved.')
     }
