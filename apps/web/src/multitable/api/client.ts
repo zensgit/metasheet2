@@ -8,7 +8,8 @@ import type { BoardQuestionId } from '../../services/integration/stockPreparatio
 import { requireRecoveryArchiveCaptureStatus, requireRecoveryArchiveRequestId,
   type RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 import { setBusinessTimezone } from '../utils/business-timezone'
-import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate } from './stock-prep-row-handoffs'
+import { executionChecksPath, type ExecutionCheck, type ExecutionCheckRecord, type ExecutionCheckUpdate } from './stock-prep-execution-checks'
+import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate, type StockPrepFillProgress } from './stock-prep-row-handoffs'
 export type { RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 
 import type {
@@ -110,7 +111,8 @@ import type {
   MetaRecordApprovalDrift,
 } from '../types'
 import { apiFetch, type ApiFetchOptions } from '../../utils/api'
-import { readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { readStockPrepBrowserScope } from '../../utils/stockPrepBrowserScope'
 import { notifyMultitableBeforeSend } from './beforeSend'
 import { apiCodeOwnedErrorMessage, apiDefaultErrorMessage, apiFieldValidationFallback } from '../utils/meta-api-error-labels'
 import type { ConditionalRuleDTO } from '../utils/conditional-rule-ops'
@@ -4183,12 +4185,76 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  private async requestStockPrepHandoff<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const session = readAuthSessionSignature()
+    const scope = readStockPrepBrowserScope()
+    // Latch an observed switch even if the original account or tenant returns
+    // during backoff. Do not replace the caller's signal or cancel a submitted write.
+    let stale = session === 'invalid' || scope === null
+    const current = () => {
+      if (!stale && (readAuthSessionSignature() !== session || readStockPrepBrowserScope() !== scope)) stale = true
+      return !stale
+    }
+    const assertSession = () => {
+      if (!current()) throw new Error('Handoff session changed')
+    }
+    assertSession()
+    const unsubscribe = onAuthPrincipalChange(() => { void Promise.resolve().then(current) })
+    const events = ['storage', 'focus', 'popstate']
+    if (typeof window !== 'undefined') for (const name of events) window.addEventListener(name, current)
+    try {
+      // apiFetch checks before a retry or auth redirect. Body parsing can outlive that check.
+      const options: ApiFetchOptions = { ...init, assertSession }
+      const response = await this.fetch(path, options)
+      // A current 401 can clear the expired login inside apiFetch. Keep only its status.
+      if (response.status === 401 && !current()) throw Object.assign(new Error('Handoff request refused'), { status: 401 })
+      assertSession()
+      const result = await this.parseJson<T>(response).catch((error: unknown) => {
+        assertSession()
+        // A broken error stream must not turn an explicit refusal into a retryable draft.
+        if (!response.ok && (error as { status?: number } | null)?.status !== response.status) {
+          throw Object.assign(new Error('Handoff request refused'), { status: response.status })
+        }
+        throw error
+      })
+      assertSession()
+      return result
+    } finally {
+      unsubscribe()
+      if (typeof window !== 'undefined') for (const name of events) window.removeEventListener(name, current)
+    }
+  }
+
+  async readStockPrepFillProgress(sheetId: string, recordIds: string[], signal?: AbortSignal): Promise<StockPrepFillProgress> {
+    return this.requestStockPrepHandoff('/api/multitable/sheets/' + encodeURIComponent(sheetId) + '/stock-prep-fill-progress', {
+      method: 'POST', cache: 'no-store', signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordIds }),
+    })
+  }
+
+  async readStockPrepExecutionChecks(sheetId: string, record: ExecutionCheckRecord, signal?: AbortSignal): Promise<ExecutionCheck> {
+    return this.requestStockPrepHandoff(executionChecksPath(sheetId) + '/read', {
+      method: 'POST', cache: 'no-store', signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record),
+    })
+  }
+
+  async updateStockPrepExecutionChecks(sheetId: string, update: ExecutionCheckUpdate): Promise<ExecutionCheck> {
+    return this.requestStockPrepHandoff(executionChecksPath(sheetId), {
+      method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(update),
+    })
+  }
+
   async listStockPrepHandoffs(sheetId: string): Promise<HandoffList> {
-    return this.parseJson(await this.fetch(handoffPath(sheetId)))
+    return this.requestStockPrepHandoff(handoffPath(sheetId))
   }
 
   async getStockPrepHandoff(sheetId: string, batchId: string): Promise<HandoffBatch> {
-    return this.parseJson(await this.fetch(handoffPath(sheetId, batchId)))
+    return this.requestStockPrepHandoff(handoffPath(sheetId, batchId))
   }
 
   async createStockPrepHandoff(sheetId: string, operationId: string, recordIds: string[]): Promise<HandoffBatch> {
@@ -4211,16 +4277,16 @@ export class MultitableApiClient implements CommentsApiClient {
 
   async getStockPrepFlowContext(instanceId: string, signal?: AbortSignal): Promise<HandoffFlowContext | null> {
     const path = '/api/multitable/stock-prep-flow-context/' + encodeURIComponent(instanceId)
-    const context = await this.parseJson<HandoffFlowContext | { data: null }>(await this.fetch(path, { signal }))
+    const context = await this.requestStockPrepHandoff<HandoffFlowContext | { data: null }>(path, { signal })
     return !context || 'data' in context ? null : context
   }
 
   private async postStockPrepHandoff(path: string, body: object): Promise<HandoffBatch> {
-    return this.parseJson(await this.fetch(path, {
+    return this.requestStockPrepHandoff(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    }))
+    })
   }
 
   async getStockPrepDemandDates(sheetId: string, recordIds: string[], signal?: AbortSignal): Promise<StockPrepDemandDateResult> {
@@ -4241,6 +4307,11 @@ export class MultitableApiClient implements CommentsApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data, parentRef }),
     })
+    return this.parseJson(res)
+  }
+
+  async getManualRowCopyPreview(sheetId: string, recordId: string): Promise<{ data: Record<string, unknown> }> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/copy-preview${qs({ recordId })}`)
     return this.parseJson(res)
   }
 

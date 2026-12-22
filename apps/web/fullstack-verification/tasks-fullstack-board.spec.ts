@@ -1,5 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { TASKS_ZH } from '../src/tasks/labels'
+import { addCivilDays } from '../src/shared/date/calendarDate'
 import { account, apiAs, statePath } from './support'
 import { dueDate, showTasksEntry, titleFor } from './walk'
 
@@ -47,7 +48,61 @@ test.describe('task member', () => {
     await page.goto('/tasks')
     await page.getByTestId('tasks-create-title').fill(title)
     await page.getByTestId('tasks-create-assign-self').check()
-    await page.getByTestId('tasks-create-due-date').fill(date)
+    const input = page.getByTestId('tasks-create-due-date')
+    const time = page.getByTestId('tasks-create-due-time')
+    const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+    const creates: Record<string, unknown>[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/tasks') {
+        const body = request.postDataJSON() as Record<string, unknown>
+        creates.push(Object.fromEntries(Object.entries(body).filter(([key]) =>
+          ['dueDate', 'dueTime', 'timeZone', 'remindAt'].includes(key))))
+      }
+    })
+
+    const previous = page.getByTestId('tasks-create-pick-assignees')
+    await expect(previous).toBeEnabled()
+    await previous.press('Tab')
+    await expect(input).toBeFocused()
+    await expect(page.locator('[data-ms-date-popup]')).toHaveCount(0)
+    await expect(time).toBeDisabled()
+    await input.fill(date)
+    await input.click()
+    const calendar = page.locator('[data-ms-date-popup]')
+    await expect(calendar).toBeInViewport({ ratio: 1 })
+    await capture(page, info, 'date-create')
+    await calendar.locator(`[data-date="${date}"]`).click()
+    await expect(input).toBeFocused()
+    await time.fill('09:30')
+    await expect(time).toHaveValue('09:30')
+    await input.clear()
+    await expect(input).toHaveValue('')
+    await expect(time).toHaveValue('')
+    await expect(time).toBeDisabled()
+
+    // Replacing a valid date with an impossible one must neither reuse it nor create an undated task.
+    await input.fill(date)
+    await input.fill('2031-02-30')
+    await input.press('Tab')
+    await page.getByTestId('tasks-create-title').press('Enter')
+    await expect(input).toHaveAttribute('aria-invalid', 'true')
+    await expect(input).toHaveValue('2031-02-30')
+    // WebKit's default keyboard setting includes buttons with Option+Tab.
+    await input.press(info.project.name === 'webkit' ? 'Alt+Tab' : 'Tab')
+    const open = page.locator('[data-ms-date-button]')
+    await expect(open).toBeFocused()
+    await open.press('Enter')
+    await expect(calendar).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Escape')
+    await expect(calendar).toHaveCount(0)
+    expect(creates).toHaveLength(0)
+
+    // One insertion, as for pasted text, without a dependency on system clipboard permissions.
+    await input.selectText()
+    await page.keyboard.insertText(date)
+    await input.press('Tab')
+    await expect(input).toHaveValue(date)
+    await expect(input).not.toHaveAttribute('aria-invalid', 'true')
     await page.getByTestId('tasks-create-submit').click()
     const row = page.getByTestId('tasks-list-item').filter({ hasText: title })
     await expect(row.getByTestId('tasks-list-item-link')).toHaveText(title)
@@ -59,6 +114,143 @@ test.describe('task member', () => {
     await due.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
     await expect(due).toBeInViewport()
     await capture(page, info, 'due-date')
+    expect(creates).toEqual([{ dueDate: date, timeZone }])
+
+    await row.getByTestId('tasks-list-item-link').click()
+    await expect(page.getByTestId('tasks-detail-title')).toHaveText(title)
+    const path = '/api' + new URL(page.url()).pathname
+    const original = await apiAs<{ version: number }>('member_a', 'GET', path)
+    expect(original).toMatchObject({ title, dueDate: date, dueTime: null, timeZone })
+    const editor = page.getByTestId('tasks-detail-editor-due-date')
+    const next = addCivilDays(date, 1)!
+    await expect(editor).toHaveValue(date)
+    await editor.selectText()
+    await page.keyboard.insertText(next.replace(/-/g, ''))
+    await editor.press('Tab')
+    await expect(editor).toHaveValue(next)
+    await expect(page.getByTestId('tasks-detail-editor-remind-hint')).toBeVisible()
+    const [saved] = await Promise.all([
+      page.waitForResponse(res => res.request().method() === 'PATCH' && new URL(res.url()).pathname === path),
+      page.getByTestId('tasks-detail-editor-submit').click(),
+    ])
+    expect(saved.status()).toBe(200)
+    expect(saved.request().postDataJSON()).toEqual({ expectedVersion: original.version, dueDate: next, timeZone })
+    await expect(page.getByTestId('tasks-detail-due')).toContainText(next)
+    await page.reload()
+    await expect(editor).toHaveValue(next)
+    await expect(page.getByTestId('tasks-detail-editor-due-time')).toHaveValue('')
+    expect(await apiAs('member_a', 'GET', path)).toMatchObject({ title, dueDate: next, dueTime: null, timeZone })
+    await editor.evaluate(input => input.scrollIntoView({ block: 'center' }))
+    await expect(editor).toBeInViewport({ ratio: 1 })
+    await capture(page, info, 'due-date-edited')
+  })
+
+  test('a timed deadline and a local reminder keep their distinct time zones', async ({ page }, info) => {
+    const day = dueDate(30)
+    const timeZone = 'America/Los_Angeles'
+    const { id } = await apiAs<{ id: string }>('member_a', 'POST', '/api/tasks', {
+      title: titleFor(info, 'Reminder'), assignees: [account('member_a').id],
+      dueDate: day, dueTime: '17:30', timeZone, remindAt: null,
+    })
+    const path = `/api/tasks/${encodeURIComponent(id)}`
+    const original = await apiAs<{ version: number }>('member_a', 'GET', path)
+    const patches: unknown[] = []
+    page.on('request', request => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === path) patches.push(request.postDataJSON())
+    })
+    await page.goto(`/tasks/${encodeURIComponent(id)}`)
+    const due = page.getByTestId('tasks-detail-editor-due-date')
+    const time = page.getByTestId('tasks-detail-editor-due-time')
+    await expect(time).toHaveValue('17:30')
+    await due.clear()
+    await expect(due).toHaveValue('')
+    await expect(time).toHaveValue('')
+    await due.fill(day)
+    await time.fill('1845')
+    await expect(time).toHaveValue('18:45')
+    await page.getByTestId('tasks-detail-editor-remind-at').check()
+    const reminderDate = page.getByTestId('tasks-detail-editor-remind-at-input')
+    const reminderTime = page.getByTestId('tasks-detail-editor-remind-at-time')
+    await reminderDate.fill(day)
+    await reminderTime.fill('09:15')
+    await reminderDate.fill('20270229')
+    await reminderDate.press('Enter')
+    await expect(reminderDate).toHaveAttribute('aria-invalid', 'true')
+    expect(patches).toHaveLength(0)
+    await reminderDate.press('Escape')
+    await expect(reminderDate).toHaveValue(day)
+    await expect(reminderTime).toHaveValue('09:15')
+    const [saved] = await Promise.all([
+      page.waitForResponse(res => res.request().method() === 'PATCH' && new URL(res.url()).pathname === path),
+      page.getByTestId('tasks-detail-editor-submit').click(),
+    ])
+    expect(saved.status()).toBe(200)
+    // The browser is in Shanghai. Only the task deadline belongs to Los Angeles.
+    const remindAt = `${day}T01:15:00.000Z`
+    expect(patches).toEqual([{ expectedVersion: original.version, dueTime: '18:45', timeZone, remindAt }])
+    await page.reload()
+    await expect(time).toHaveValue('18:45')
+    await expect(reminderDate).toHaveValue(day)
+    await expect(reminderTime).toHaveValue('09:15')
+    expect(await apiAs('member_a', 'GET', path)).toMatchObject({ dueDate: day, timeZone, remindAt, version: original.version + 1 })
+    expect(patches).toHaveLength(1)
+    await reminderDate.evaluate(input => input.scrollIntoView({ block: 'center' }))
+    await expect(reminderTime).toBeInViewport({ ratio: 1 })
+    await capture(page, info, 'date-reminder')
+  })
+
+  test.describe('Pacific reminder boundaries', () => {
+    test.use({ timezoneId: 'America/Los_Angeles' })
+
+    test('a skipped minute is rejected and reverting to a repeated minute keeps the second instant', async ({ page }, info) => {
+      // The original reminder is the second 01:30 on the day clocks go back.
+      const remindAt = '2026-11-01T09:30:45.123Z'
+      const { id } = await apiAs<{ id: string }>('member_a', 'POST', '/api/tasks', {
+        title: titleFor(info, 'Clock change'), assignees: [account('member_a').id], remindAt,
+      })
+      const path = `/api/tasks/${encodeURIComponent(id)}`
+      const patches: unknown[] = []
+      page.on('request', request => {
+        if (request.method() === 'PATCH' && new URL(request.url()).pathname === path) patches.push(request.postDataJSON())
+      })
+      await page.goto(`/tasks/${encodeURIComponent(id)}`)
+      const date = page.getByTestId('tasks-detail-editor-remind-at-input')
+      const time = page.getByTestId('tasks-detail-editor-remind-at-time')
+      const save = page.getByTestId('tasks-detail-editor-submit')
+      await expect(date).toHaveValue('2026-11-01')
+      await expect(time).toHaveValue('01:30')
+      await date.fill('2026-11-02')
+      await expect(save).toBeEnabled()
+      await date.fill('2026-11-01')
+      await expect(save).toBeDisabled()
+
+      await date.fill('2027-03-14')
+      await time.fill('02:30')
+      await time.press('Enter')
+      await expect(time).toHaveValue('02:30')
+      await expect(time).toHaveAttribute('aria-invalid', 'true')
+      await expect(save).toBeDisabled()
+      const message = page.getByTestId('tasks-detail-editor-remind-at-gap')
+      await expect(message).toBeVisible()
+      await expect(time).toHaveAccessibleDescription(/不存在|does not exist/)
+      expect(patches).toHaveLength(0)
+      expect(await apiAs('member_a', 'GET', path)).toMatchObject({ remindAt })
+      await time.press('Escape')
+      await expect(message).toHaveCount(0)
+      await expect(time).toHaveValue('01:30')
+      await expect(date).toHaveValue('2027-03-14')
+      await time.fill('03:30')
+      await expect(save).toBeEnabled()
+      const [saved] = await Promise.all([
+        page.waitForResponse(res => res.request().method() === 'PATCH' && new URL(res.url()).pathname === path),
+        save.click(),
+      ])
+      expect(saved.status()).toBe(200)
+      expect(patches).toEqual([{ expectedVersion: 1, remindAt: '2027-03-14T10:30:00.000Z' }])
+      await page.reload()
+      await expect(date).toHaveValue('2027-03-14')
+      await expect(time).toHaveValue('03:30')
+    })
   })
 
   for (const form of [
@@ -233,6 +425,22 @@ test.describe('task member', () => {
     await expect(placed).toHaveAttribute('href', task.path)
     await page.reload()
     await expect(group.getByTestId('tasks-group-name')).toHaveText(name)
+    await expect(placed).toHaveAttribute('href', task.path)
+    const columns = page.getByTestId('tasks-group-name')
+    const before = await columns.allTextContents()
+    const index = before.indexOf(name)
+    expect(index).toBeGreaterThan(0)
+    const after = [...before]
+    after.splice(index - 1, 2, name, before[index - 1])
+    const [write] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname === '/api/task-groups/order'),
+      group.getByTestId('tasks-group-column-up').press('Enter'),
+    ])
+    expect(write.status()).toBe(200)
+    await expect(columns).toHaveText(after)
+    await page.reload()
+    await expect(columns).toHaveText(after)
     await expect(placed).toHaveAttribute('href', task.path)
     await placed.scrollIntoViewIfNeeded()
     await capture(page, info, 'personal-group')

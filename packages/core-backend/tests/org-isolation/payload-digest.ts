@@ -78,8 +78,14 @@ export function payloadWriterClosure(root: string, writer: PayloadWriter, progra
   const bindings = bindingsOf(writer)
   program ??= createPayloadProgram(root, bindings.map(b => b.file), bindings.some(b => b.kind === 'callers'))
   const checker = program.getTypeChecker()
-  const inRepo = (file: ts.SourceFile) => !file.isDeclarationFile && !file.fileName.includes(`${path.sep}node_modules${path.sep}`)
-    && file.fileName.startsWith(root)
+  // TypeScript uses forward slashes even when the checkout and Node use Windows paths.
+  // Match the repository boundary and hash the same relative names on all platforms.
+  const portable = (name: string) => name.split(path.sep).join('/')
+  const repoPrefix = portable(path.join(root, path.sep))
+  const inRepo = (file: ts.SourceFile) => {
+    const name = portable(file.fileName)
+    return !file.isDeclarationFile && name.startsWith(repoPrefix) && !name.includes('/node_modules/')
+  }
   const declarationsOf = (at: ts.Node): ts.Node[] => {
     // `{ payload }`: the name of a shorthand property resolves to the property; the value is the local it reads.
     let symbol = at.parent && ts.isShorthandPropertyAssignment(at.parent) && at.parent.name === at
@@ -126,7 +132,7 @@ export function payloadWriterClosure(root: string, writer: PayloadWriter, progra
     const node = queue.shift()!
     if (seen.has(node)) continue
     const file = node.getSourceFile()
-    seen.set(node, `${path.relative(root, file.fileName)}#${text(node, file)}`)
+    seen.set(node, `${portable(path.relative(root, file.fileName))}#${text(node, file)}`)
     // An expression-level node (a caller-bound argument, a parameter, an object member): follow every identifier it reads.
     const isArgument = !ts.isStatement(node) && !ts.isDeclarationStatement(node) && !ts.isClassElement(node) && !ts.isTypeElement(node)
     const visit = (child: ts.Node): void => {

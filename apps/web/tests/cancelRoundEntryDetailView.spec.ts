@@ -13,9 +13,10 @@ import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref
 import { __resetResolvedDirectoryNamesForTests } from '../src/approvals/directoryResolve'
 
 const elSuccessSpy = vi.fn()
+const elErrorSpy = vi.fn()
 vi.mock('element-plus', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('element-plus').catch(() => ({}))
-  return { ...actual, ElMessage: { success: elSuccessSpy, warning: vi.fn(), error: vi.fn(), info: vi.fn() } }
+  return { ...actual, ElMessage: { success: elSuccessSpy, warning: vi.fn(), error: elErrorSpy, info: vi.fn() } }
 })
 
 const mockRouteParams = reactive({ id: 'cr_1' })
@@ -144,6 +145,17 @@ const ElInput = defineComponent({
     return h('textarea', { value: this.modelValue as string, onInput: (e: Event) => this.$emit('update:modelValue', (e.target as HTMLTextAreaElement).value) })
   },
 })
+const ElPopconfirm = defineComponent({
+  name: 'ElPopconfirm',
+  props: { title: String, confirmButtonText: String, cancelButtonText: String },
+  emits: ['confirm'],
+  render() {
+    return h('div', { 'data-el-popconfirm': this.title }, [
+      this.$slots.reference?.(),
+      h('button', { 'data-testid': 'popconfirm-confirm-trigger', onClick: () => this.$emit('confirm') }),
+    ])
+  },
+})
 interface ColumnRegistryEntry { key: string; label?: string; defaultSlot?: (scope: { row: any }) => any }
 interface ColumnRegistry { columns: ColumnRegistryEntry[]; register: (entry: ColumnRegistryEntry) => void }
 const COLUMN_REGISTRY_KEY = Symbol('el-table-columns')
@@ -235,11 +247,12 @@ let container: HTMLDivElement | null = null
 async function mountView() {
   const { default: ApprovalDetailView } = await import('../src/views/approval/ApprovalDetailView.vue')
   app = createApp(defineComponent({ setup() { return () => h(ApprovalDetailView as any) } }))
-  for (const name of ['ElDivider', 'ElEmpty', 'ElTimeline', 'ElTimelineItem', 'ElForm', 'ElFormItem', 'ElSelect', 'ElOption', 'ElRadioGroup', 'ElRadio', 'ElIcon', 'ElTag', 'ElPopconfirm']) {
+  for (const name of ['ElDivider', 'ElEmpty', 'ElTimeline', 'ElTimelineItem', 'ElForm', 'ElFormItem', 'ElSelect', 'ElOption', 'ElRadioGroup', 'ElRadio', 'ElIcon', 'ElTag']) {
     app.component(name, stub(name))
   }
   app.component('ElDialog', ElDialog)
   app.component('ElInput', ElInput)
+  app.component('ElPopconfirm', ElPopconfirm)
   app.component('ElTable', ElTable)
   app.component('ElTableColumn', ElTableColumn)
   app.component('ElButton', ElButton)
@@ -331,12 +344,17 @@ describe('ApprovalDetailView — cancel-round approver path (attendance route)',
     apiFetchMock.mock.calls
       .filter((c) => String(c[0]).includes('/cancel-round/actions'))
       .map((c) => [c[0], JSON.parse(String((c[1] as RequestInit).body))])
+  const withdrawCalls = () =>
+    apiFetchMock.mock.calls
+      .filter((c) => String(c[0]).includes('/cancel-round/withdraw'))
+      .map((c) => [c[0], JSON.parse(String((c[1] as RequestInit).body))])
   const dialogErrors = () =>
     Array.from(container!.querySelectorAll('[data-testid="approval-action-dialog-error"]')).map((e) => e.textContent ?? '')
 
   // The leave's latest round as the summary read reports it (the decision route acts on THAT round).
   let summaryRound: Record<string, unknown> | null
   let actionResponse: () => Response
+  let withdrawResponse: () => Response
   const pendingRound = (overrides: Record<string, unknown> = {}) => ({
     roundId: 'apr_1', engineInstanceId: 'cr_1', outcome: 'pending', status: 'cancellation_pending_approval',
     startedAt: 's', endedAt: null, closeReason: null, blockCode: null, closedBySystem: false,
@@ -354,8 +372,11 @@ describe('ApprovalDetailView — cancel-round approver path (attendance route)',
     summaryRound = pendingRound()
     actionResponse = () =>
       jsonResponse(200, { ok: true, data: { requestId: 'req-77', roundId: 'apr_1', outcome: 'applied', status: 'leave_cancelled' } })
+    withdrawResponse = () =>
+      jsonResponse(200, { ok: true, data: { requestId: 'req-77', roundId: 'apr_1', outcome: 'withdrawn', status: 'cancellation_withdrawn' } })
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (String(url).endsWith('/cancel-round/actions') && init?.method === 'POST') return actionResponse()
+      if (String(url).endsWith('/cancel-round/withdraw') && init?.method === 'POST') return withdrawResponse()
       if (String(url).endsWith('/cancel-round') && !init?.method) {
         return jsonResponse(200, { ok: true, data: { requestId: 'req-77', documentInstanceId: 'apv_orig', entryEnabled: false, round: summaryRound } })
       }
@@ -479,6 +500,103 @@ describe('ApprovalDetailView — cancel-round approver path (attendance route)',
     expect(attendanceCalls()).toHaveLength(1)
     expect(dialogErrors().join('|')).toContain('操作已提交,但无法确认它作用于页面上的这条撤销申请')
     expect(elSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it('requester 撤回 uses attendance withdraw for a cancel round and central revoke for an ordinary instance', async () => {
+    mockCurrentUserId.value = 'employee_1'
+    await mountView()
+    loadDetailSpy.mockClear()
+    loadHistorySpy.mockClear()
+    q(container!, 'popconfirm-confirm-trigger')!.click()
+    await flushUi()
+
+    expect(getApprovalMock).toHaveBeenCalledWith('apv_orig')
+    expect(withdrawCalls()).toEqual([['/api/attendance/requests/req-77/cancel-round/withdraw', { expectedRoundId: 'apr_1' }]])
+    expect(executeActionSpy).not.toHaveBeenCalled()
+    expect(elSuccessSpy).toHaveBeenCalledWith('审批已撤回')
+    expect(loadDetailSpy).toHaveBeenCalledTimes(1)
+    expect(loadDetailSpy).toHaveBeenCalledWith('cr_1')
+    expect(loadHistorySpy).toHaveBeenCalledWith('cr_1')
+
+    mockActiveApproval.value = cancelRoundInstance({ workflowKey: 'expense' })
+    await flushUi()
+    q(container!, 'popconfirm-confirm-trigger')!.click()
+    await flushUi()
+
+    expect(executeActionSpy).toHaveBeenCalledTimes(1)
+    expect(executeActionSpy).toHaveBeenCalledWith('cr_1', { action: 'revoke' })
+    expect(withdrawCalls()).toHaveLength(1)
+  })
+
+  it('requester 撤回 sends the round id confirmed by the summary as expectedRoundId', async () => {
+    mockCurrentUserId.value = 'employee_1'
+    summaryRound = pendingRound({ roundId: 'apr_shown' })
+    withdrawResponse = () => jsonResponse(200, { ok: true, data: { requestId: 'req-77', roundId: 'apr_shown', outcome: 'withdrawn', status: 'cancellation_withdrawn' } })
+    await mountView()
+    q(container!, 'popconfirm-confirm-trigger')!.click()
+    await flushUi()
+
+    expect(withdrawCalls()).toEqual([
+      ['/api/attendance/requests/req-77/cancel-round/withdraw', { expectedRoundId: 'apr_shown' }],
+    ])
+  })
+
+  it.each([
+    { label: 'another round', roundId: 'apr_other' },
+    { label: 'no round id', roundId: null },
+  ])('requester 撤回 refuses a success body with $label and shows no success toast', async ({ roundId }) => {
+    mockCurrentUserId.value = 'employee_1'
+    withdrawResponse = () => jsonResponse(200, {
+      ok: true,
+      data: { requestId: 'req-77', outcome: 'withdrawn', status: 'cancellation_withdrawn', ...(roundId === null ? {} : { roundId }) },
+    })
+    await mountView()
+    loadDetailSpy.mockClear()
+    loadHistorySpy.mockClear()
+    q(container!, 'popconfirm-confirm-trigger')!.click()
+    await flushUi()
+
+    expect(withdrawCalls()).toEqual([['/api/attendance/requests/req-77/cancel-round/withdraw', { expectedRoundId: 'apr_1' }]])
+    expect(elSuccessSpy).not.toHaveBeenCalled()
+    expect(elErrorSpy).toHaveBeenCalledWith('操作已提交,但无法确认它作用于页面上的这条撤销申请,请刷新后核对结果')
+    expect(loadDetailSpy).toHaveBeenCalledTimes(1)
+    expect(loadDetailSpy).toHaveBeenCalledWith('cr_1')
+    expect(loadHistorySpy).toHaveBeenCalledTimes(1)
+    expect(loadHistorySpy).toHaveBeenCalledWith('cr_1')
+  })
+
+  it('requester 撤回 sends nothing and re-reads the page when the summary names another engine instance', async () => {
+    mockCurrentUserId.value = 'employee_1'
+    summaryRound = pendingRound({ roundId: 'apr_newer', engineInstanceId: 'cr_newer' })
+    await mountView()
+    loadDetailSpy.mockClear()
+    loadHistorySpy.mockClear()
+    q(container!, 'popconfirm-confirm-trigger')!.click()
+    await flushUi()
+
+    expect(withdrawCalls()).toHaveLength(0)
+    expect(executeActionSpy).not.toHaveBeenCalled()
+    expect(elErrorSpy).toHaveBeenCalledWith('这条撤销申请已不在审批中,或已有更新的撤销申请;未执行任何操作,请刷新后查看')
+    expect(elSuccessSpy).not.toHaveBeenCalled()
+    expect(loadDetailSpy).toHaveBeenCalledTimes(1)
+    expect(loadDetailSpy).toHaveBeenCalledWith('cr_1')
+    expect(loadHistorySpy).toHaveBeenCalledTimes(1)
+    expect(loadHistorySpy).toHaveBeenCalledWith('cr_1')
+  })
+
+  it('cancel-round 撤回 shows the registered zh copy instead of the central refusal message', async () => {
+    const code = 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED'
+    const serverMessage = 'Synthetic central refusal'
+    mockCurrentUserId.value = 'employee_1'
+    withdrawResponse = () => jsonResponse(409, { ok: false, error: { code, message: serverMessage } })
+    executeActionSpy.mockRejectedValueOnce(Object.assign(new Error(serverMessage), { code }))
+    await mountView()
+    q(container!, 'popconfirm-confirm-trigger')!.click()
+    await flushUi()
+
+    expect(elErrorSpy).toHaveBeenCalledWith('请到考勤页面处理这条撤销申请')
+    expect(elErrorSpy).not.toHaveBeenCalledWith(serverMessage)
+    expect(executeActionSpy).not.toHaveBeenCalled()
   })
 
   it('an ordinary instance still decides through store.executeAction', async () => {

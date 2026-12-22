@@ -81,7 +81,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value === undefined ? null : 
 
 // ── the world: the REAL routes over the project-sheet substrate, the REAL governance through a recording consult ──
 
-function world({ switchOn = true, unwired = false, tenantEnv = false } = {}) {
+function world({ switchOn = true, unwired = false, tenantEnv = false, beforeChunkLease } = {}) {
   const lockEnv = kit.createInMemoryProjectWriteLock({ timers: 'real' })
   // Every lock call the ROUTES make (the governance reader reads the raw lock, inside its consult).
   const lockCalls = []
@@ -89,6 +89,13 @@ function world({ switchOn = true, unwired = false, tenantEnv = false } = {}) {
   for (const key of Object.keys(lockEnv.lock)) {
     const value = lockEnv.lock[key]
     lock[key] = typeof value === 'function' ? (...args) => { lockCalls.push(key); return value(...args) } : value
+  }
+  if (beforeChunkLease) {
+    const withLease = lock.withProjectWriteLease
+    lock.withProjectWriteLease = async (scope, options, run) => {
+      if (options.purpose === 'large_apply_chunk') await beforeChunkLease(h)
+      return withLease(scope, options, run)
+    }
   }
   let h = null
   let sets = 0
@@ -676,6 +683,35 @@ test('LL-11 (brief item 2) an expansion planned while NOT governed, then governe
     assert.equal(JSON.stringify(await w.h.context.storage.get(applyKey)), job0, 'the apply job byte-identical (never running)')
     assert.equal(w.h.records.calls.filter(([op]) => op === 'createRecord' || op === 'patchRecord').length, writes0, 'zero writes')
     assert.equal((await w.lockEnv.lock.readState(lockLib.sheetWriteScopeKey(sheetId))).leaseHeld, false, 'the lease was released')
+  } finally { w.restore() }
+})
+
+test('an append landing just before the chunk takes its lease leaves the older job and split untouched', async () => {
+  let sheetId
+  let objectId
+  let inserted
+  const w = world({ beforeChunkLease: async (h) => {
+    const fieldId = (key) => h.provisioning.getFieldId(`${TENANT}:integration-core`, objectId, key)
+    inserted = await h.records.createRecord({ sheetId, data: {
+      [fieldId('projectNo')]: PROJECT,
+      [fieldId('idempotencyKey')]: `split:v1:${'c'.repeat(64)}`,
+      [fieldId('active')]: true,
+    } })
+  } })
+  try {
+    ({ sheetId, objectId } = w.h.seedRegistryRow(PROJECT))
+    const approved = await approvedJob(w)
+    const jobBefore = w.largeBomState()
+    const callsBefore = w.h.records.calls.length
+    const response = await w.chunk(approved.jobId, approved.applyJobId)
+    assert.equal(response.statusCode, 409, JSON.stringify(response.body))
+    assert.equal(errorOf(response).code, 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED')
+    assert.ok(inserted, 'the test inserted a split after the earlier plan was approved')
+    assert.deepEqual(w.h.records.calls.slice(callsBefore).filter(([op]) => op === 'createRecord' || op === 'patchRecord'), [
+      ['createRecord', sheetId],
+    ], 'only the concurrent append wrote to the sheet')
+    assert.equal(w.largeBomState(), jobBefore)
+    assert.equal((await w.lockEnv.lock.readState(lockLib.sheetWriteScopeKey(sheetId))).leaseHeld, false)
   } finally { w.restore() }
 })
 

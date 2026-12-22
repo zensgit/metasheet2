@@ -18,7 +18,7 @@ const board = {
   refresh: { readable: true, status: 'change_pending_review', governed: 'pilot', settled: false, exportAllowed: false, counts: {} },
 } as StockPreparationProjectBoard
 const snapshot = (id: string, version: number): StockPreparationSnapshotBatchSummary => ({
-  snapshotBatchId: id, snapshotVersion: version, snapshotStatus: 'active', incomplete: false, lineCount: 1, createdAtPresent: true, syncRunId: null,
+  snapshotBatchId: id, snapshotVersion: version, snapshotStatus: 'active', incomplete: false, lineCount: 1, createdAtPresent: true, syncRunId: `run-${id}`,
 })
 const archive = (b = board) => readChangeExplanation('archive_changes', b, scope, true, () => true)
 const live = (canReadPlan: boolean) => readChangeExplanation('live_changes', board, scope, canReadPlan, () => true)
@@ -32,7 +32,7 @@ const page = { index: 0, count: 1, size: 100, next: null }
 const planPage = () => ({
   refresh: { readable: true, status: 'change_pending_review', pilot: true },
   proposal: { holdIds: [], candidates: [], recordCount: 4, recordPage: page, records: [] },
-  current: { confirmed: null, written: { id: 'written-id', status: 'written', recordCount: 6, writeRecordCount: 3, recordPage: page, records: [
+  current: { confirmed: null, written: { id: 'written-id', status: 'written', recordCount: 6, writeRecordCount: 3, absorbedChangePlanIds: ['previous-id'], recordPage: page, records: [
     { recordId: 'visible', present: true, fields: { 'private-field': { before: 'private-old' } } },
     { recordId: 'other-project', present: true }, { recordId: 'denied', present: true }, { recordId: 'removed', present: false },
   ] } },
@@ -45,14 +45,32 @@ beforeEach(() => {
 })
 
 describe('authorized project change explanations', () => {
-  it('presents only the archived pair and independent category counts', async () => {
-    list.mockResolvedValue({ projectId: 'p', batchCount: 2, batches: [snapshot('new', 3), snapshot('base', 1)] })
+  it('scopes both reads to the internal project and compares the nearest available version across a gap', async () => {
+    list.mockResolvedValue({ projectId: 'p', batchCount: 3, batches: [snapshot('new', 8), snapshot('base', 3), snapshot('old', 1)] })
     diff.mockResolvedValue({ snapshotBatchId: 'new', baseSnapshotBatchId: 'base', blockingExceptionCount: 0, changeCounts: { ...zero, added: 1, unitChanged: 2, quantityChanged: 2 } })
     const result = await archive()
     expect(list).toHaveBeenCalledWith({ tenantId: 'own-tenant', projectId: 'p' }, { cache: 'no-store' })
-    expect(result.lines.map(l => l.zh)).toEqual(['归档快照第 1 版 → 第 3 版。', '新增 · 1', '用量变化 · 2', '单位变化 · 2', '一条记录可能涉及多类变化，请分别核对各类计数。'])
+    expect(diff).toHaveBeenCalledWith('new', { tenantId: 'own-tenant', projectId: 'p' }, { cache: 'no-store' })
+    expect(result.lines.map(l => l.zh)).toEqual(['归档快照第 3 版 → 第 8 版。', '新增 · 1', '用量变化 · 2', '单位变化 · 2', '一条记录可能涉及多类变化，请分别核对各类计数。'])
     expect(result.evidence).toEqual([])
     expect(plan).not.toHaveBeenCalled()
+  })
+
+  it('reports comparable specification changes without guessing missing counts or showing raw values', async () => {
+    list.mockResolvedValue({ projectId: 'p', batchCount: 2, batches: [snapshot('new', 2), snapshot('base', 1)] })
+    const pair = { snapshotBatchId: 'new', baseSnapshotBatchId: 'base', blockingExceptionCount: 0 }
+    const extra = { specChanged: 2, quantityChanged: 1, spec: 'SYN-PRIVATE-SPEC' }
+    diff.mockResolvedValueOnce({ ...pair, changeCounts: { ...zero, ...extra } })
+    const result = await archive()
+    expect(result.lines.map(l => l.zh)).toContain('规格变化 · 2')
+    expect(result.lines.map(l => l.en)).toContain('Quantity changed · 1')
+    expect(JSON.stringify(result)).toContain('两侧都有规格')
+    expect(JSON.stringify(result)).not.toContain(extra.spec)
+    expect(result.evidence).toEqual([])
+    diff.mockResolvedValueOnce({ ...pair, changeCounts: { ...zero, specChanged: 0 } })
+    expect((await archive()).lines.map(l => l.en)).toContain('All reported change counts are zero.')
+    diff.mockResolvedValueOnce({ ...pair, changeCounts: { ...zero, specChanged: -1 } })
+    await expect(archive()).rejects.toThrow()
   })
 
   it('fails closed on ambiguous latest versions, project mismatch, incomplete batches and mismatched predecessors', async () => {
@@ -69,12 +87,50 @@ describe('authorized project change explanations', () => {
     await expect(archive()).rejects.toThrow()
   })
 
+  it('requires the internal project handle even when the public project number is present', async () => {
+    await expect(archive({ ...board, projectId: null })).rejects.toThrow()
+    expect(list).not.toHaveBeenCalled()
+    expect(diff).not.toHaveBeenCalled()
+  })
+
+  it('rejects an incomplete or tied nearest predecessor and any unranked archive', async () => {
+    const latest = snapshot('new', 8)
+    const nearest = snapshot('base', 3)
+    for (const batches of [
+      [latest, nearest, snapshot('tied', 3), snapshot('older', 1)],
+      [latest, { ...nearest, incomplete: true }, snapshot('older', 1)],
+      [latest, nearest, snapshot('unranked', 0)],
+      [latest, nearest, { ...snapshot('missing-version', 1), snapshotVersion: undefined } as unknown as StockPreparationSnapshotBatchSummary],
+      [snapshot('unranked', 0)],
+    ]) {
+      list.mockResolvedValueOnce({ projectId: 'p', batches, batchCount: batches.length })
+      await expect(archive()).rejects.toThrow()
+    }
+    expect(diff).not.toHaveBeenCalled()
+  })
+
+  it('refuses a diff that skips an existing predecessor, omits it or names another current batch', async () => {
+    const batches = [snapshot('new', 8), snapshot('nearest', 5), snapshot('older', 2)]
+    list.mockResolvedValue({ projectId: 'p', batchCount: batches.length, batches })
+    for (const pair of [
+      { snapshotBatchId: 'new', baseSnapshotBatchId: 'older' },
+      { snapshotBatchId: 'new', baseSnapshotBatchId: null },
+      { snapshotBatchId: 'other', baseSnapshotBatchId: 'nearest' },
+    ]) {
+      diff.mockResolvedValueOnce({ ...pair, changeCounts: zero, blockingExceptionCount: 0 })
+      await expect(archive()).rejects.toThrow()
+    }
+  })
+
   it('distinguishes the first archive and no archive from zero changed rows', async () => {
     expect((await archive({ ...board, archivedSnapshotPresent: false })).lines[0].en).toContain('no archived snapshot')
     expect(list).not.toHaveBeenCalled()
     list.mockResolvedValue({ projectId: 'p', batches: [snapshot('first', 1)], batchCount: 1 })
-    diff.mockResolvedValue({ snapshotBatchId: 'first', baseSnapshotBatchId: null, changeCounts: zero, blockingExceptionCount: 0 })
-    expect((await archive()).lines[0].en).toContain('No previous version')
+    diff.mockResolvedValue({ snapshotBatchId: 'first', baseSnapshotBatchId: null, changeCounts: { ...zero, added: 1 }, blockingExceptionCount: 0 })
+    const result = await archive()
+    expect(result.lines[0].en).toContain('No previous version')
+    expect(result.lines[0].zh).toContain('以空清单为基准')
+    expect(result.lines[0].zh).toContain('“新增”表示首次收录')
   })
 
   it('reports counts from the live plan and verifies current records by project, explicit id and authorized view', async () => {
@@ -92,10 +148,19 @@ describe('authorized project change explanations', () => {
     })
     const result = await live(true)
     expect(plan).toHaveBeenCalledWith('P1')
-    expect(result.lines.map(l => l.zh)).toEqual(expect.arrayContaining(['提议变更涉及 4 行。', '已写入、待复核的计划涉及 6 行。', '计划记载实际写入 3 行。']))
+    expect(result.lines.map(l => l.zh)).toEqual(expect.arrayContaining(['提议变更涉及 4 行。', '待复核的计划涉及 6 行。', '其中计划写入 3 行。实际结果请核对执行历史和当前表值。']))
+    expect(JSON.stringify(result.lines)).not.toMatch(/实际写入|已写入|rows written/)
     expect(JSON.stringify(result)).not.toContain('private-old')
     expect(JSON.stringify(result)).toContain('这一位置的需求')
     expect(result.evidence).toEqual([{ id: 'visible', label: 'synthetic-part', manual: true }])
+  })
+
+  it('refuses inconsistent review counts before looking up any current row', async () => {
+    const inconsistent = planPage()
+    inconsistent.current.written!.writeRecordCount = 7
+    plan.mockResolvedValueOnce(inconsistent)
+    await expect(live(true)).rejects.toThrow()
+    expect(load).not.toHaveBeenCalled()
   })
 
   it('keeps board status available without pull-tier access and never fetches the private plan', async () => {

@@ -28,6 +28,7 @@
 import type { Request, Response } from 'express'
 import { Router } from 'express'
 import { randomUUID } from 'crypto'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { poolManager } from '../integration/db/connection-pool'
 import type { MultitableCapabilities } from '../multitable/access'
 import type { AggregationFunction, ChartConfig, ChartCreateInput, ChartType } from '../multitable/charts'
@@ -215,6 +216,7 @@ async function loadAllowedFieldIds(
   sheetId: string,
   userId: string,
   capabilities: MultitableCapabilities,
+  req: Request,
 ): Promise<Set<string>> {
   const [fields, fieldScopeMap] = await Promise.all([
     loadFieldsForSheet(query, sheetId),
@@ -225,11 +227,21 @@ async function loadAllowedFieldIds(
     hiddenFieldIds: [],
     fieldScopeMap,
   })
-  return new Set(
+  const allowed = new Set(
     visibleFields
       .filter((field) => fieldPermissions[field.id]?.visible !== false)
       .map((field) => field.id),
   )
+  // AOI-16: under enforcement, chart data reads the mirror verdict. A field whose values come from an attendance
+  // mirror the session's organization may not read (resolveAttendanceMirrorWithheldFieldIds) is not allowed, so a
+  // chart over it answers like a chart over a field the caller cannot see. The organization is the verified claim
+  // only (`req.authenticatedTenantId`, trimmed). Switch off: the set above, no import and no statement.
+  if (readAttendanceSessionOrgEnforceFlagV1()) {
+    const { resolveAttendanceMirrorWithheldFieldIds } = await import('./univer-meta')
+    const sessionOrgId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined
+    for (const fieldId of await resolveAttendanceMirrorWithheldFieldIds(query, sheetId, fields, sessionOrgId)) allowed.delete(fieldId)
+  }
+  return allowed
 }
 
 function chartReferencedFieldIds(chart: ChartConfig): string[] {
@@ -449,6 +461,7 @@ export function dashboardRouter() {
         req.params.sheetId,
         auth.userId,
         auth.capabilities,
+        req,
       )
       if (isChartDataRestricted(chart, allowedFieldIds, dashboardFilters)) {
         res.json(restrictedChartData(chart))
@@ -546,6 +559,7 @@ export function dashboardRouter() {
         req.params.sheetId,
         auth.userId,
         auth.capabilities,
+        req,
       )
       if (isChartDataRestricted(chart, allowedFieldIds, dashboardFilters)) {
         res.json(restrictedChartData(chart))
