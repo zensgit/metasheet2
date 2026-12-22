@@ -188,6 +188,7 @@ attendanceDefaultRulePreflight.spec.ts
 attendanceDefaultRulePreflightNotice.spec.ts
 attendanceDefaultRulePreflightSave.spec.ts
 attendanceDefaultRuleTimezonePrefill.spec.ts
+attendanceDisplayTimezonesPanel.spec.ts
 attendanceEmployeeLeaveRequestCard
 attendanceEmployeeMakeupRequestCard
 attendanceEmployeeQuickActionIcons

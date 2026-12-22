@@ -4467,6 +4467,11 @@
                 @recheck="recheckDefaultRulePreflight"
                 @dismiss="dismissDefaultRulePreflight"
               />
+              <AttendanceDisplayTimezonesPanel
+                :tr="tr"
+                :active="shouldShowAdminSection(ATTENDANCE_ADMIN_SECTION_IDS.defaultRule)"
+                :company-timezone="ruleSavedState?.source === 'stored' ? ruleSavedState.timezone : null"
+              />
             </div>
 
             <div
@@ -10628,6 +10633,7 @@ import AttendanceScheduledFeatureStatus from './attendance/AttendanceScheduledFe
 import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicyPanel.vue'
 import AttendanceOtherZonesLine from './attendance/AttendanceOtherZonesLine.vue'
 import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
+import AttendanceDisplayTimezonesPanel from './attendance/AttendanceDisplayTimezonesPanel.vue'
 import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
 import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
 import {

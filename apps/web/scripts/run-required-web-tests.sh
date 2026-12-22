@@ -1727,6 +1727,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # case-insensitive positions, each matches exactly one file under apps/web/tests, and a substring check in BOTH
 # directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Additional display timezones (2026-12-22): ONE token added, a new spec that no CI entry ran before.
+# `attendanceDisplayTimezonesPanel.spec.ts` checks the settings block (reads once when its section is first shown,
+# accepts only a list of at most three with a version, row checks, exact PUT body, one message per refusal, unknown
+# results never called saved, session change); it goes between `attendanceDefaultRuleTimezonePrefill.spec.ts` and
+# `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
+# file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
+# manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1863,6 +1870,7 @@ exec npx vitest run \
   attendanceDefaultRulePreflightNotice.spec.ts \
   attendanceDefaultRulePreflightSave.spec.ts \
   attendanceDefaultRuleTimezonePrefill.spec.ts \
+  attendanceDisplayTimezonesPanel.spec.ts \
   attendanceEmployeeLeaveRequestCard \
   attendanceEmployeeMakeupRequestCard \
   attendanceEmployeeQuickActionIcons \
