@@ -2,7 +2,7 @@
  * MO-S2b, acceptance item E11: a new reference path inside an already registered JSON column must be found, not only
  * a new column. Every json row names its writer(s) (`writer`, one binding or a list):
  *   - `type`: the type the code serializes into the column;
- *   - `function` / `method`: the function or `Class.method` that builds the payload;
+ *   - `function` / `method`: the function, `Class.method` or unique named member of a plugin factory that builds the payload;
  *   - `callers`: every call, anywhere in the backend, of a producer function (`symbol`), taking its argument number
  *     `arg` — for columns many call sites fill through one seam (the automation outbox), where the declared type is
  *     `unknown` and only the call sites know the payload.
@@ -27,13 +27,30 @@ const text = (node: ts.Node, source: ts.SourceFile) => printer.printNode(ts.Emit
 function topLevel(source: ts.SourceFile, name: string, kind: PayloadBinding['kind']): ts.Node | undefined {
   if (kind === 'method' || name.includes('.')) {
     // `Class.method`, or for a caller binding also `Interface.method` (a seam whose implementations are injected).
-    const [owner, member] = name.split('.')
+    const [owner, member, extra] = name.split('.')
+    if (!member || extra !== undefined) return undefined
     for (const node of source.statements) {
       if (ts.isClassDeclaration(node) && node.name?.text === owner) {
         return node.members.find(m => (ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m)) && m.name.getText(source) === member)
       }
       if (ts.isInterfaceDeclaration(node) && node.name.text === owner) {
         return node.members.find(m => (ts.isMethodSignature(m) || ts.isPropertySignature(m)) && m.name.getText(source) === member)
+      }
+      // A plugin factory can declare local functions and return object methods. Bind the named producer
+      // at this function scope without pulling in unrelated handlers or matching a nested callback.
+      if (kind === 'method' && ts.isFunctionDeclaration(node) && node.name?.text === owner && node.body) {
+        const matches: ts.Node[] = []
+        const visit = (child: ts.Node): void => {
+          if (ts.isFunctionLike(child)) {
+            if ((ts.isFunctionDeclaration(child) || ts.isMethodDeclaration(child)) && child.name?.getText(source) === member) {
+              matches.push(child)
+            }
+            return
+          }
+          ts.forEachChild(child, visit)
+        }
+        ts.forEachChild(node.body, visit)
+        return matches.length === 1 ? matches[0] : undefined
       }
     }
     return undefined
