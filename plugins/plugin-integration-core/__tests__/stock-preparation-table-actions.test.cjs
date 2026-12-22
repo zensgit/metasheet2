@@ -1869,6 +1869,7 @@ async function main() {
   await testX6ProductionCleanRowBoundCountsOnlyRowsTheIntakeReallyChanged()
   // #5860 option A — one sheet = one project: foreign ACTIVE rows refuse dry-run and apply before any write.
   await testForeignActiveRowsRefuseDryRunAndApplyBeforeAnyWrite()
+  await testSelectedAppendRefusesLegacyDryRunAndApply()
   await testForeignRowsThatAreAllInactiveDoNotBlockThePull()
   await testSameProjectAndEmptySheetStayAllowed()
   await testForeignScanMirrorsTheExistingRowsTruncationPolicy()
@@ -3727,6 +3728,52 @@ async function testForeignActiveRowsRefuseDryRunAndApplyBeforeAnyWrite() {
     sandboxPolicy: SANDBOX_POLICY,
   })
   assert.equal(applied.status, 'succeeded', 'the token the refusal spared still applies the proven plan')
+}
+
+async function testSelectedAppendRefusesLegacyDryRunAndApply() {
+  const records = createRecordsApi()
+  const storage = createMemoryStorage()
+  const request = {
+    action: baseAction(),
+    parameters: { projectNo: 'P-001' },
+    sourceAdapter: createSourceAdapter().adapter,
+    recordsApi: records.recordsApi,
+    tokenStore: storage,
+  }
+  const preview = await dryRunStockPreparationAction(request)
+  assert.equal(preview.status, 'ready')
+  const splitKey = `split:v1:${'a'.repeat(64)}`
+  records.rows.push({
+    id: 'rec_dispatched_split', sheetId: 'sheet_stock', version: 1,
+    data: { idempotencyKey: splitKey, projectNo: 'P-001', active: true, quantity: 3 },
+  })
+  const before = JSON.stringify(records.rows)
+  const refuse = (error) => {
+    assert.equal(error.status, 409)
+    assert.equal(error.code, 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED')
+    assert.deepEqual(error.details, { reason: 'selected_append_review_required', partial: false })
+    assert.ok(!error.message.includes(splitKey))
+    return true
+  }
+  const apply = () => applyStockPreparationAction({
+    ...request, dryRunToken: preview.dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY,
+  })
+  await assert.rejects(() => dryRunStockPreparationAction(request), refuse)
+  await assert.rejects(apply, refuse)
+  await assert.rejects(apply, refuse)
+  assertNoWrites(records, 'a legacy refresh cannot rewrite a dispatched split')
+  assert.equal(JSON.stringify(records.rows), before)
+
+  records.rows.pop()
+  assert.equal((await apply()).status, 'succeeded', 'the refused apply did not consume the token')
+
+  const fieldIdMap = { idempotencyKey: 'fld_stock_key' }
+  const mixedAliases = createRecordsApi({ existing: [
+    { projectNo: 'P-001', active: false, fld_stock_key: splitKey, idempotencyKey: 'old-alias' },
+  ] })
+  await assert.rejects(() => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+    mixedAliases.recordsApi, { ...request.action.target, fieldIdMap }, 'P-001', { protectSelectedAppends: true },
+  ), refuse, 'a conflicting logical alias or an inactive flag cannot mask the physical marker')
 }
 
 async function testForeignActiveReadsLikeTheFillViewAndProjectNoIsRawEquality() {

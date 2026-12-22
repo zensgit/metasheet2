@@ -117,6 +117,10 @@ function copyItem() {
   return document.querySelector<HTMLButtonElement>('.context-menu [role="menuitem"]')
 }
 
+function rowMenuItems() {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]'))
+}
+
 it('moves context menu focus across enabled items and preserves Escape and outside dismissal', async () => {
   const open = ref(false)
   const select = vi.fn()
@@ -268,5 +272,110 @@ describe('copy selected record from the row header', () => {
     await nextTick()
     expect(copyItem()).toBeNull()
     expect(onCopySelectedRecord).not.toHaveBeenCalled()
+  })
+})
+
+describe('opt-in row context actions', () => {
+  it.each(['flat', 'grouped'])('opens the clicked %s row and only offers comments where allowed', async (variant) => {
+    const onSelectRecord = vi.fn()
+    const onExpandRecord = vi.fn()
+    const onOpenComments = vi.fn()
+    const onCopySelectedRecord = vi.fn()
+    const onCreateRecord = vi.fn()
+    const onPatchCell = vi.fn()
+    const root = mountGrid({
+      contextMenuEnabled: true,
+      canCreate: true,
+      canComment: true,
+      canCopySelectedRecord: true,
+      rowActionOverrides: { r1: { canEdit: true, canDelete: false, canComment: false } },
+      onSelectRecord, onExpandRecord, onOpenComments, onCopySelectedRecord, onCreateRecord, onPatchCell,
+      ...(variant === 'grouped' ? { groupField: KIND_FIELD } : {}),
+    })
+    const [denied, allowed] = dataRows(root)
+
+    expect(rightClick(rowHeader(allowed))).toBe(true)
+    await nextTick()
+    expect(rowMenuItems().map(item => item.textContent?.trim())).toEqual(['Open record', 'Open comments'])
+    expect(onSelectRecord).not.toHaveBeenCalled()
+    expect(onExpandRecord).not.toHaveBeenCalled()
+    expect(onOpenComments).not.toHaveBeenCalled()
+    rowMenuItems()[1].click()
+    expect(onOpenComments.mock.calls).toEqual([['r2']])
+    await nextTick()
+
+    expect(rightClick(rowHeader(denied))).toBe(true)
+    await nextTick()
+    expect(rowMenuItems().map(item => item.textContent?.trim())).toEqual(['Open record'])
+    rowMenuItems()[0].click()
+    expect(onExpandRecord.mock.calls).toEqual([['r1']])
+    expect(onSelectRecord).not.toHaveBeenCalled()
+    expect(onCopySelectedRecord).not.toHaveBeenCalled()
+    expect(onCreateRecord).not.toHaveBeenCalled()
+    expect(onPatchCell).not.toHaveBeenCalled()
+  })
+
+  it('keeps copying and prefilling explicit and scoped to the selected row', async () => {
+    useLocale().setLocale('zh-CN')
+    const onCopySelectedRecord = vi.fn()
+    const onPrefillManualRow = vi.fn()
+    const root = mountGrid({
+      contextMenuEnabled: true, selectedRecordId: 'r2', canComment: true,
+      canCopySelectedRecord: true, canPrefillManualRow: true, onCopySelectedRecord, onPrefillManualRow,
+    })
+    const [, selected] = dataRows(root)
+    const selectedHeader = rowHeader(selected)
+    expect(rightClick(selectedHeader)).toBe(true)
+    await nextTick()
+    expect(rowMenuItems().map(item => item.textContent?.trim())).toEqual(['打开记录', '打开评论', '复制为新行', '带入新增表单'])
+    expect(onCopySelectedRecord).not.toHaveBeenCalled()
+    expect(onPrefillManualRow).not.toHaveBeenCalled()
+    rowMenuItems()[2].click()
+    expect(onCopySelectedRecord.mock.calls).toEqual([['r2']])
+    expect(onPrefillManualRow).not.toHaveBeenCalled()
+    await nextTick()
+
+    expect(rightClick(selectedHeader)).toBe(true)
+    await nextTick()
+    rowMenuItems()[3].click()
+    expect(onPrefillManualRow.mock.calls).toEqual([['r2']])
+    expect(onCopySelectedRecord).toHaveBeenCalledOnce()
+  })
+
+  it('focuses the first action when a second row retargets the open menu', async () => {
+    const onExpandRecord = vi.fn()
+    const onOpenComments = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, canComment: true, onExpandRecord, onOpenComments })
+    const [first, second] = dataRows(root)
+    expect(rightClick(rowHeader(first))).toBe(true)
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(rowMenuItems()[0])
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(rowMenuItems()[1])
+
+    expect(rightClick(rowHeader(second))).toBe(true)
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(rowMenuItems()[0])
+    expect(onExpandRecord).not.toHaveBeenCalled()
+    expect(onOpenComments).not.toHaveBeenCalled()
+    rowMenuItems()[0].click()
+    expect(onExpandRecord.mock.calls).toEqual([['r2']])
+  })
+
+  it('leaves right click on the row header’s existing button to the browser', async () => {
+    const onExpandRecord = vi.fn()
+    const root = mountGrid({ contextMenuEnabled: true, onExpandRecord })
+    const header = rowHeader(dataRows(root)[0])
+    expect(rightClick(header)).toBe(true)
+    await nextTick()
+    expect(rowMenuItems()).not.toHaveLength(0)
+
+    const button = header.querySelector<HTMLButtonElement>('[data-test="grid-open-record"]')!
+    expect(rightClick(button)).toBe(false)
+    await nextTick()
+    expect(rowMenuItems()).toHaveLength(0)
+    expect(onExpandRecord).not.toHaveBeenCalled()
   })
 })

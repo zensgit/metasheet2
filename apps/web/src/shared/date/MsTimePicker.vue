@@ -5,7 +5,8 @@ import { useLocale } from '../../composables/useLocale'
 defineOptions({ inheritAttrs: false })
 
 const props = defineProps<{
-  modelValue: string
+  modelValue?: string | null
+  contextKey?: string | number
   min?: string
   max?: string
   disabled?: boolean
@@ -26,8 +27,8 @@ const input = ref<HTMLInputElement | null>(null)
 const uid = useId()
 const listId = `${uid}-times`
 const errorId = `${uid}-error`
-const accepted = ref(props.modelValue)
-const draft = ref(displayValue(props.modelValue))
+const accepted = ref(props.modelValue ?? '')
+const draft = ref(displayValue(accepted.value))
 const errorKind = ref<ErrorKind | null>(null)
 const suggestions = Array.from({ length: 48 }, (_, index) => {
   const hour = String(Math.floor(index / 2)).padStart(2, '0')
@@ -94,11 +95,10 @@ function validationError(raw: string, stored = false): ErrorKind | null {
   return null
 }
 
-function setError(kind: ErrorKind | null): void {
-  if (errorKind.value === kind) return
+function setError(kind: ErrorKind | null, reportContext = false): void {
   const wasInvalid = errorKind.value !== null
   errorKind.value = kind
-  if (wasInvalid !== (kind !== null)) emit('invalid', kind !== null)
+  if (reportContext || wasInvalid !== (kind !== null)) emit('invalid', kind !== null)
 }
 
 function resetDraft(): void {
@@ -136,6 +136,8 @@ function commit(event: Event): void {
     return
   }
   const raw = target instanceof HTMLInputElement ? target.value : draft.value
+  // Bounds can make an untouched draft valid; blur's native change must not accept it.
+  if (event.type === 'change' && errorKind.value === 'confirm' && raw === draft.value) return
   if (raw === '') {
     const previous = accepted.value
     accepted.value = ''
@@ -160,11 +162,17 @@ function commit(event: Event): void {
   if (previous !== value) emit('update:modelValue', value)
 }
 
-watch(() => props.modelValue, (value) => {
-  accepted.value = value
-  draft.value = displayValue(value)
-  setError(validationError(value, true))
-}, { immediate: true })
+watch(
+  () => [props.contextKey, props.modelValue ?? ''] as const,
+  ([context, next], previous) => {
+    const contextChanged = context !== previous[0]
+    if (!contextChanged && next === accepted.value) return
+    accepted.value = next
+    draft.value = displayValue(next)
+    setError(validationError(next, true), contextChanged)
+  },
+)
+setError(validationError(accepted.value, true))
 
 watch(() => [props.min, props.max], () => {
   const changed = draft.value !== displayValue(accepted.value)

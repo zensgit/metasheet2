@@ -1,7 +1,7 @@
 import { shallowRef, watchEffect } from 'vue'
 import { resolveViewerTimeZone, type TaskListItem } from './tasksApi'
 
-function calendarDay(now: number, timeZone: string): string | null {
+export function calendarDay(now: number, timeZone: string): string | null {
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone, year: 'numeric', month: '2-digit', day: '2-digit',

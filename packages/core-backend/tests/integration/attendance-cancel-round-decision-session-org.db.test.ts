@@ -17,6 +17,8 @@
  * the caller's session org only (A14). A15 pins a known limit as it stands: on a request whose org is
  * neither a UUID nor 'default', an approve at the central or the card door sends neither the instance
  * row lock nor the gate's identification read, is not decided and writes nothing; a reject is refused.
+ * A16 (AOI-14): a round whose row no longer names its engine instance (made by SQL only) is refused
+ * too, with nothing committed; B7 is its switch-off control, decided as before.
  *
  * Enforcement is flipped the way a deployment flips it: the switch plus a re-activation of the plugin
  * (which reads the switch at activation). The core reads it per dispatch. The few rows that change
@@ -414,6 +416,107 @@ async function minimalRound(originalWorkflowKey: string, withRequestRow: boolean
   )
   return engineInstanceId
 }
+
+// AOI-14: a second named approver and a two-step flow, made on first use, for rounds with two seats.
+let secondApprover: FixtureUser | null = null
+let twoStepFlowId = ''
+
+/**
+ * A pending cancel round with two seats (AOI-14): the leave is approved in two steps, by the approver
+ * and then the second approver, and the round seats both of them (approval mode all), so a first
+ * approve is not final.
+ */
+async function twoSeatRound(): Promise<Round & { seated: FixtureUser[] }> {
+  if (!secondApprover) {
+    const second = await fixture.user()
+    await q(
+      'INSERT INTO user_permissions (user_id, permission_code) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING',
+      [second.userId, ['approvals:read', 'approvals:act']],
+    )
+    const flow = await http('POST', attendanceRoute('approval-flows'), admin.token, {
+      orgId,
+      name: `AOI-14 two named approvers ${RUN}`,
+      requestType: 'leave',
+      steps: [{ approverUserIds: [approver.userId] }, { approverUserIds: [second.userId] }],
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    twoStepFlowId = flow.body.data.id as string
+    secondApprover = second
+  }
+  const seated = [approver, secondApprover]
+  const create = await http('POST', attendanceRoute('requests'), employee.token, {
+    workDate: nextWorkDate(),
+    requestType: 'leave',
+    leaveTypeId,
+    minutes: 120,
+    approvalFlowId: twoStepFlowId,
+  })
+  expect(create.status, create.raw).toBe(201)
+  const requestId = create.body.data.request.id as string
+  requestIds.add(requestId)
+  for (const decider of seated) {
+    const step = await http('POST', attendanceRoute(`requests/${requestId}/approve`), decider.token, { comment: 'ok' })
+    expect(step.status, step.raw).toBe(200)
+  }
+  const row = await q('SELECT status, approval_instance_id FROM attendance_requests WHERE id = $1', [requestId])
+  expect(row.rows[0]?.status).toBe('approved')
+  const documentId = row.rows[0].approval_instance_id as string
+  approvalIds.add(documentId)
+  const launch = await http('POST', attendanceRoute(`requests/${requestId}/cancel-round`), employee.token, {})
+  expect(launch.status, launch.raw).toBe(201)
+  const round = launch.body.data.round as { roundId: string; engineInstanceId: string }
+  approvalIds.add(round.engineInstanceId)
+  const seats = await q('SELECT assignee_id FROM approval_assignments WHERE instance_id = $1 AND is_active = TRUE', [round.engineInstanceId])
+  expect(seats.rows.map((seat) => seat.assignee_id as string).sort()).toEqual(seated.map((member) => member.userId).sort())
+  return { requestId, documentId, roundId: round.roundId, engineInstanceId: round.engineInstanceId, seated }
+}
+
+/**
+ * Runs `work` while the round row names no engine instance (AOI-14), a state the application never
+ * writes: only this SQL makes it. The link is put back afterwards.
+ */
+async function withUnlinkedRound<T>(round: Round, work: () => Promise<T>): Promise<T> {
+  const unlinked = await q('UPDATE approval_rounds SET engine_instance_id = NULL WHERE id = $1 AND engine_instance_id = $2', [
+    round.roundId,
+    round.engineInstanceId,
+  ])
+  expect(unlinked.rowCount).toBe(1)
+  try {
+    return await work()
+  } finally {
+    await q('UPDATE approval_rounds SET engine_instance_id = $2 WHERE id = $1', [round.roundId, round.engineInstanceId])
+  }
+}
+
+/** What a decision could change on a round, read by the round row's own id (AOI-14). */
+async function roundRowState(round: Round) {
+  const result = await q(
+    `SELECT (SELECT json_build_object('outcome', outcome, 'engine', engine_instance_id, 'endedAt', ended_at,
+                                      'decisionSnapshot', policy_snapshot_at_decision)
+               FROM approval_rounds WHERE id = $2) AS round_row,
+            (SELECT json_build_object('status', status, 'version', version, 'node', current_node_key, 'updatedAt', updated_at)
+               FROM approval_instances WHERE id = $1) AS engine,
+            (SELECT COUNT(*)::int FROM approval_records WHERE instance_id = $1) AS records,
+            (SELECT COALESCE(json_agg(json_build_object('assignee', assignee_id, 'active', is_active)), '[]'::json)
+               FROM approval_assignments WHERE instance_id = $1) AS seats,
+            (SELECT status FROM attendance_requests WHERE id::text = $3) AS request_status`,
+    [round.engineInstanceId, round.roundId, round.requestId],
+  )
+  const state = result.rows[0] as {
+    round_row: { outcome: string; engine: string | null; endedAt: string | null; decisionSnapshot: unknown }
+    engine: { status: string; version: number; node: string | null; updatedAt: string }
+    records: number
+    seats: Array<{ assignee: string; active: boolean }>
+    request_status: string | null
+  }
+  state.seats.sort((a, b) => (a.assignee < b.assignee ? -1 : a.assignee > b.assignee ? 1 : 0))
+  return state
+}
+
+const seatsOf = (entries: Array<[FixtureUser, boolean]>) =>
+  entries
+    .map(([member, active]) => ({ assignee: member.userId, active }))
+    .sort((a, b) => (a.assignee < b.assignee ? -1 : a.assignee > b.assignee ? 1 : 0))
 
 /** A direct service dispatch of `request`; resolves to the refusal's status and code. */
 async function directReject(engineInstanceId: string, request: Record<string, unknown> = { action: 'reject', comment: 'no' }) {
@@ -1060,18 +1163,55 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
         await q('UPDATE attendance_requests SET org_id = $1 WHERE id = ANY($2::uuid[])', [orgId, moved])
       }
     }, 120_000)
+
+    it('A16 (G2, AOI-14): a round whose row names no engine instance is refused, and nothing is committed', async () => {
+      // Two seats, so an approve that got through would be a non-final approve and would commit. The
+      // round row is unlinked by SQL: the gate's identification finds no original and refuses there.
+      const round = await twoSeatRound()
+      await withUnlinkedRound(round, async () => {
+        const before = await roundRowState(round)
+        expect(before).toMatchObject({
+          round_row: { outcome: 'pending', engine: null, endedAt: null },
+          engine: { status: 'pending' },
+          request_status: 'approved',
+        })
+        expect(before.seats).toEqual(seatsOf(round.seated.map((member) => [member, true])))
+
+        const refused = await recordStatements(() => central(round.engineInstanceId, approver.token, { action: 'approve', comment: 'central' }))
+        expectRefused(refused.result)
+        // After the approve's own re-check of the rollout-lock requirement under the row lock (two
+        // reads, unchanged by AOI-14), the identification is the last read: no classification, no
+        // write, rolled back.
+        expect(dispatchTransaction(refused.byClient, round.engineInstanceId)).toEqual([
+          'BEGIN',
+          ROW_LOCK,
+          "SELECT id, workflow_key FROM approval_instances WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform'",
+          "SELECT document_id FROM approval_rounds WHERE engine_instance_id = $1 AND outcome = 'pending'",
+          IDENTIFICATION,
+          'ROLLBACK',
+        ])
+        expect(await roundRowState(round), 'the refused approve left the round as it was').toEqual(before)
+
+        // Reject and revoke get the same answer in this state.
+        expectRefused(await central(round.engineInstanceId, approver.token, { action: 'reject', comment: 'central' }))
+        expectRefused(await central(round.engineInstanceId, employee.token, { action: 'revoke' }))
+        expect(await roundRowState(round), 'the refused reject and revoke left the round as it was').toEqual(before)
+      })
+    }, 120_000)
   })
 
   describe('enforcement off', () => {
     const rounds = {} as Record<'centralReject' | 'centralRevoke' | 'centralApprove' | 'card' | 'stream' | 'port' | 'recorded' | 'doors', Round>
     let cardDelivery = ''
     let streamDelivery = ''
+    let twoSeats: Awaited<ReturnType<typeof twoSeatRound>>
 
     beforeAll(async () => {
       // Every round is created while enforcement is on; only the decisions below run with it off.
       for (const key of ['centralReject', 'centralRevoke', 'centralApprove', 'card', 'stream', 'port', 'recorded', 'doors'] as const) {
         rounds[key] = await pendingRound()
       }
+      twoSeats = await twoSeatRound()
       cardDelivery = await sentDelivery(rounds.card.engineInstanceId, 'work_notice_action_card')
       streamDelivery = await sentDelivery(rounds.stream.engineInstanceId, 'interactive_card')
       await activateAttendance(false)
@@ -1141,5 +1281,37 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
       expect(answers).toEqual(enforcedClosedDoors)
       expect(await roundState(rounds.doors)).toEqual(before)
     }, 60_000)
+
+    it('B7 (G2, AOI-14 control): a round whose row names no engine instance is decided as before: the seat check applies and a non-final approve commits', async () => {
+      // The state A16 refuses, with the switch off: the gate returns before its read, so the dispatch
+      // runs as it does without the AOI-14 refusal.
+      const round = twoSeats
+      await withUnlinkedRound(round, async () => {
+        const before = await roundRowState(round)
+        expect(before).toMatchObject({ round_row: { outcome: 'pending', engine: null }, engine: { status: 'pending' }, request_status: 'approved' })
+        expect(before.seats).toEqual(seatsOf(round.seated.map((member) => [member, true])))
+
+        // Without a seat: the seat check's answer, and nothing written.
+        const unseated = await recordStatements(() => central(round.engineInstanceId, outsider.token, { action: 'approve' }))
+        expect([unseated.result.status, unseated.result.body?.error?.code], unseated.result.raw).toEqual([403, 'APPROVAL_ASSIGNMENT_REQUIRED'])
+        expect(dispatchTransaction(unseated.byClient, round.engineInstanceId)).not.toContain(IDENTIFICATION)
+        expect(await roundRowState(round), 'the unseated approve left the round as it was').toEqual(before)
+
+        // The first of the two seats approves: committed, and the round is still pending and still unlinked.
+        const [first, second] = round.seated
+        const approved = await recordStatements(() => central(round.engineInstanceId, first.token, { action: 'approve' }))
+        expect(approved.result.status, approved.result.raw).toBe(200)
+        const statements = dispatchTransaction(approved.byClient, round.engineInstanceId)
+        expect(statements.at(-1)).toBe('COMMIT')
+        expect(statements).not.toContain(IDENTIFICATION)
+        const after = await roundRowState(round)
+        expect(after.round_row).toEqual(before.round_row)
+        expect(after.request_status).toBe('approved')
+        expect(after.engine.status).toBe('pending')
+        expect(after.engine.version).toBeGreaterThan(before.engine.version)
+        expect(after.records).toBeGreaterThan(before.records)
+        expect(after.seats).toEqual(seatsOf([[first, false], [second, true]]))
+      })
+    }, 120_000)
   })
 })

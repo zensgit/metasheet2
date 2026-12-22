@@ -862,7 +862,7 @@ describe('material row handoffs', () => {
     steps: [{ stepKey: 'procurement', status: 'pending', result: null }], audit: [],
   })
   const batch = (rows: HandoffRow[]): HandoffBatch => ({
-    id: 'batch-1', projectNo: 'QA', stepKey: 'procurement', version: 3,
+    id: 'batch-1', sheetId: 'sheet', projectNo: 'QA', stepKey: 'procurement', version: 3,
     status: 'open', rows, canComplete: false, notification: { status: 'sent', stepKey: 'procurement' },
   })
   function client(detail: HandoffBatch) {
@@ -929,7 +929,7 @@ describe('material row handoffs', () => {
     detail.canRetryEntryFlow = true
     const api = client(detail)
     await render(api, detail.id)
-    expect(root.textContent).toContain('等待交接流程')
+    expect(root.textContent).toContain('流程受阻')
     expect(root.textContent).not.toContain('保存办理结果')
     expect(root.querySelector('a')?.getAttribute('href')).toBe('/approvals/instance-1')
     button('重试本流程').click(); await flush()
@@ -949,7 +949,7 @@ describe('material row handoffs', () => {
     button('更正').click(); await flush()
     const select = root.querySelector<HTMLSelectElement>('form select')!
     select.value = 'design'; select.dispatchEvent(new Event('change')); await flush()
-    const [result, reason] = root.querySelectorAll('form textarea')
+    const [result, reason] = root.querySelectorAll<HTMLTextAreaElement>('form textarea')
     result.value = '已核对'; result.dispatchEvent(new Event('input'))
     reason.value = '型号修订'; reason.dispatchEvent(new Event('input')); await flush()
     root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true })); await flush()

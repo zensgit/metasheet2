@@ -198,6 +198,13 @@ function derivedState(w, { pilot = { enabled: true }, lock = FREE_LOCK } = {}) {
   })
 }
 
+function selectedResolutionChecks(file = 'zzzz20261221100000_stock_prep_selected_reduction_receipt.ts') {
+  const amendment = require('node:fs').readFileSync(path.join(__dirname, '../../../packages/core-backend/src/db/migrations', file), 'utf8')
+  const resolutions = Array.from(amendment.matchAll(/resolution IN \(([^)]+)\)/g), match =>
+    Array.from(match[1].matchAll(/'([^']+)'/g), value => value[1]))
+  return resolutions
+}
+
 // ── ST-01 migrations ─────────────────────────────────────────────────────────────────────────────
 
 test('ST-01 migrations 102 / 103: tables, vocabularies set-equal to the pure core, unique indexes, claim mirror, no DROP, no audit re-listing, the G10 / Q-B notes', () => {
@@ -226,7 +233,12 @@ test('ST-01 migrations 102 / 103: tables, vocabularies set-equal to the pure cor
   setEqual(enumOf(T.hold, 'shape_token'), pairing.SHAPE_TOKENS, 'hold.shape_token == SHAPE_TOKENS (dropped_other_rule included, errata §23.3)')
   assert.ok(enumOf(T.hold, 'shape_token').includes('dropped_other_rule'))
   setEqual(enumOf(T.hold, 'not_confirmable_reason'), pairing.NOT_CONFIRMABLE_REASONS, 'hold.not_confirmable_reason == NOT_CONFIRMABLE_REASONS')
-  setEqual(enumOf(T.hold, 'resolution'), HOLD_RESOLUTIONS)
+  const resolutions = selectedResolutionChecks()
+  assert.equal(resolutions.length, 2)
+  setEqual(resolutions[0], HOLD_RESOLUTIONS)
+  const append = selectedResolutionChecks('zzzz20261219074100_stock_prep_selected_hold_resolution.ts')
+  setEqual(resolutions[1], append[0])
+  setEqual(append[1], enumOf(T.hold, 'resolution'))
   setEqual(enumOf(T.hold, 'status'), ['open', 'resolved', 'superseded'])
   setEqual(enumOf(T.hold, 'opened_lane'), COMPUTATION_LANES)
   setEqual(enumOf(T.continuation, 'last_verdict'), pairing.CONTINUATION_VERDICTS, 'continuation.last_verdict == CONTINUATION_VERDICTS')
@@ -1405,6 +1417,199 @@ test('ST-21 (M7) a COMMIT-time failure is mapped: an untyped SQLSTATE error => 5
     }
     assert.equal(tablesSnapshot(db), before, `${label}: nothing persisted`)
   }
+})
+
+const settlementFields = ['settled_at', 'settled_execution_id', 'settled_generation_token', 'settled_sheet_machine_digest', 'settled_source_content_digest']
+
+async function selectionWorld({ single = false } = {}) {
+  const F = require('./support/stock-preparation-continuation-fixtures.cjs')
+  const w = await world()
+  // This fixture includes the ALTER CHECK applied after the kit's base schema.
+  w.db.schema[T.hold].enums.find(check => check.column === 'resolution').values = selectedResolutionChecks()[0]
+  const expansion = await F.expand(F.project({
+    orders: [{ part: 'S-001', qty: 10 }],
+    parts: single ? F.PARTS.slice() : F.PARTS.map(part => part.OBJ_ID === 'PART-A' ? { ...part, Material: 'M-TEST' } : part),
+    boms: { ...F.S_BOMS, 'S-001': [{ part: 'PART-A', usage: 2 }, { part: 'PART-B', usage: 4 }] },
+  }))
+  const plan = F.plan(expansion, await F.firstPullSheet(), {
+    continuation: F.continuationInput({ demandEvidence: expansion.demandEvidence }),
+  })
+  await seedHolds(w, [], {
+    computation: computation({ suspended: false, lane: 'small_apply' }),
+    settlement: { executionId: 'prior', generationToken: 'g_prev', sheetMachineDigest: 'prior-sheet', sourceContentDigest: 'src_1' },
+  })
+  await seedHolds(w, plan.holds)
+  const { holds, states: [state] } = await w.store.readGovernanceRows(w.scope)
+  assert.equal(holds.length, single ? 1 : 2)
+  for (const field of settlementFields) assert.ok(w.db.rows(T.state)[0][field], field)
+  const input = {
+    ...w.scope, confirmedBy: PULLER, sourceIdentity: w.sourceIdentity,
+    registrationId: 'registration', snapshotBatchId: 'batch', snapshotVersion: 1,
+    holds: holds.map(({ id, fingerprint }) => ({ id, fingerprint })), decisionVersion: state.decisionVersion,
+    selectedHoldIds: [holds.at(-1).id], deferredHoldIds: single ? [] : [holds[0].id],
+    echo: {
+      holdSetFingerprint: state.holdSetFingerprint, sourceContentDigest: 'src_1',
+      planFingerprint: pairing.changePlanFingerprintOf({ projectNo: w.scope.projectNo,
+        records: pairing.changePlanRecordsFromHolds(holds), sourceContentDigest: 'src_1' }),
+    },
+  }
+  const calls = []
+  const options = {
+    requiresFreshAccess: true,
+    lockWriteLeaseWithin(trx) { calls.push(['lease', trx]) },
+    lockRegistrationWithin(trx) { calls.push(['registration', trx]) },
+    observeWithin(trx, binding) {
+      calls.push(['observe', trx, binding])
+      return { complete: true, generationToken: 'g_prev', sourceContentDigest: 'src_1', plan }
+    },
+    effectWithin(trx, binding) {
+      calls.push(['effect', trx, binding])
+      return { replayed: false, quantity: 3, operationId: 'operation', recordId: 'private', recordVersion: 1 }
+    },
+    verifyEffectWithin(trx, binding, receipt) {
+      calls.push(['verify', trx, binding])
+      const hold = binding.holds.find(h => h.id === binding.selectedHoldIds[0])
+      return {
+        tenantId: binding.tenantId, projectNo: binding.projectNo, sheetId: binding.sheetId, registrationId: binding.registrationId,
+        stateId: binding.stateId, stateVersion: binding.stateVersion, decisionVersion: binding.decisionVersion,
+        generationToken: binding.generationToken, sourceContentDigest: binding.sourceContentDigest,
+        holdSetFingerprint: binding.holdSetFingerprint, planFingerprint: binding.planFingerprint,
+        holdId: hold.id, holdFingerprint: hold.fingerprint, priorRecordId: hold.recordId, priorRecordVersion: hold.recordVersion,
+        sourceBatchId: binding.snapshotBatchId, sourceVersion: binding.snapshotVersion, sourceLineId: 'source-line',
+        operationId: receipt.operationId, recordId: receipt.recordId, recordVersion: receipt.recordVersion,
+      }
+    },
+    auditWithin(trx, event) { calls.push(['audit', trx, event]) },
+  }
+  w.db.log.length = 0
+  return { ...w, input, options, calls }
+}
+
+test('ST-22 private selection resolves only the verified hold under one locked transaction', async () => {
+  const { store, db, input, options, calls } = await selectionWorld()
+  const before = { ...db.rows(T.state)[0] }
+  const deferred = { ...db.rows(T.hold).find(row => row.id === input.deferredHoldIds[0]) }
+  const result = await store.executeSelectedChangePlan(input, options)
+  assert.deepEqual(result, { selectedHoldIds: input.selectedHoldIds, deferredHoldIds: input.deferredHoldIds,
+    decisionVersion: input.decisionVersion + 1, effect: { replayed: false, quantity: 3 } })
+  assert.deepEqual(calls.map(([name]) => name), ['lease', 'registration', 'observe', 'effect', 'verify', 'audit'])
+  assert.ok(calls.every(([, trx]) => trx === db.lastTransactionHandle))
+  assert.deepEqual(db.log.filter(([name]) => !name.startsWith('trx.')).map(([name]) => name), ['transaction', 'commit'])
+  assert.deepEqual(db.log.slice(1, 4).map(([name]) => name),
+    ['trx.setTransactionIsolationLevel', 'trx.setLocalLockTimeout', 'trx.selectOneForUpdate'])
+  assert.equal(db.log[3][1].table, T.state)
+  assert.equal(calls[2][2], calls[3][2])
+  assert.ok(Object.isFrozen(calls[3][2]))
+  assert.equal(calls[3][2].holds.length, 2)
+  assert.equal(calls[4][2], calls[3][2])
+  assert.deepEqual(calls[5][2].deferredHoldIds, input.deferredHoldIds)
+  const resolved = db.rows(T.hold).find(row => row.id === input.selectedHoldIds[0])
+  assert.equal(resolved.status, 'resolved')
+  assert.equal(resolved.resolution, 'selected_append_applied')
+  assert.equal(resolved.resolved_by, PULLER)
+  assert.deepEqual(db.rows(T.hold).filter(row => row.status === 'open'), [deferred])
+  const state = db.rows(T.state)[0]
+  assert.equal(state.version, before.version + 1)
+  assert.equal(state.decision_version, before.decision_version + 1)
+  assert.equal(state.hold_set_fingerprint, storeModule.holdSetFingerprintOf([deferred.fingerprint]))
+  for (const field of settlementFields) assert.equal(state[field], null, field)
+  await expectError(store.executeSelectedChangePlan(input, options), { status: 409, reason: 'hold_set_moved' })
+  assert.equal(calls.filter(([name]) => name === 'effect').length, 1)
+})
+
+test('ST-23 private effects require complete scope, hooks, exact selection and fresh evidence', async () => {
+  const { store, db, input, options, calls } = await selectionWorld()
+  const before = tablesSnapshot(db)
+  for (const key of Object.keys(options)) {
+    await expectError(store.executeSelectedChangePlan(input, { ...options, [key]: undefined }), { status: 501 })
+  }
+  for (const key of ['tenantId', 'sheetId', 'projectNo', 'confirmedBy']) {
+    await expectError(store.executeSelectedChangePlan({ ...input, [key]: '' }, options), { status: 422 })
+  }
+  assert.equal(db.log.length, 0)
+  for (const [patch, reason] of [
+    [{ decisionVersion: 3 }, 'decision_version'], [{ selectedHoldIds: input.deferredHoldIds }, 'selected_set'],
+    [{ deferredHoldIds: [], selectedHoldIds: input.holds.map(hold => hold.id) }, 'selection_effect_count'],
+    [{ registrationId: '' }, 'binding_incomplete'], [{ snapshotBatchId: '' }, 'binding_incomplete'],
+    [{ snapshotVersion: 0 }, 'binding_incomplete'], [{ deferredHoldIds: ['stale'] }, 'deferred_hold_moved'],
+  ]) {
+    await expectError(store.executeSelectedChangePlan({ ...input, ...patch }, options), { status: 409, reason })
+  }
+  await expectError(store.executeSelectedChangePlan(input, { ...options, observeWithin: () => null }),
+    { status: 409, reason: 'computation_moved' })
+  assert.ok(calls.every(([name]) => ['lease', 'registration'].includes(name)))
+  assert.equal(tablesSnapshot(db), before)
+})
+
+test('ST-24 malformed effect receipt or final access denial rolls the transaction back', async () => {
+  const { store, db, input, options } = await selectionWorld()
+  const before = tablesSnapshot(db)
+  const denial = Object.assign(new Error('denied'), { status: 403, code: 'ACCESS_DENIED' })
+  for (const valid of [false, true]) {
+    let audited = false
+    await expectError(store.executeSelectedChangePlan(input, {
+      ...options,
+      async effectWithin(trx, binding) {
+        return valid ? options.effectWithin(trx, binding) : null
+      },
+      async auditWithin(trx) {
+        assert.equal((await trx.selectOne(T.state, { sheet_id: SHEET })).decision_version, input.decisionVersion + 1)
+        assert.equal((await trx.selectOne(T.hold, { id: input.selectedHoldIds[0] })).resolution, 'selected_append_applied')
+        audited = true
+        throw denial
+      },
+    }), valid ? { status: 403, code: denial.code } : { status: 409, reason: 'selection_receipt' })
+    assert.equal(audited, valid)
+    assert.equal(db.log.at(-1)[0], 'rollback')
+    assert.equal(tablesSnapshot(db), before)
+  }
+})
+
+test('ST-25 a missing or mismatched durable link never releases a hold or advances state', async () => {
+  const { store, db, input, options, calls } = await selectionWorld()
+  const before = tablesSnapshot(db)
+  for (const key of [null, 'tenantId', 'sheetId', 'projectNo', 'registrationId', 'holdId', 'holdFingerprint',
+    'priorRecordId', 'priorRecordVersion', 'stateId', 'stateVersion', 'decisionVersion', 'generationToken',
+    'planFingerprint', 'holdSetFingerprint', 'sourceContentDigest', 'sourceBatchId', 'sourceVersion', 'sourceLineId',
+    'operationId', 'recordId', 'recordVersion']) {
+    await expectError(store.executeSelectedChangePlan(input, {
+      ...options,
+      verifyEffectWithin(trx, binding, receipt) {
+        if (!key) return null
+        const link = options.verifyEffectWithin(trx, binding, receipt)
+        return { ...link, [key]: key === 'holdId' ? input.deferredHoldIds[0] : undefined }
+      },
+    }), { status: 409, reason: 'selection_link' })
+    assert.equal(db.log.at(-1)[0], 'rollback')
+    assert.equal(tablesSnapshot(db), before)
+  }
+  assert.ok(!calls.some(([name]) => name === 'audit'))
+  assert.ok(!db.log.some(([name]) => name === 'trx.updateRow'))
+})
+
+test('ST-26 only private execution can resolve the final direct hold and it invalidates prior settlement', async () => {
+  const { store, db, input, options, calls } = await selectionWorld({ single: true })
+  const before = tablesSnapshot(db)
+  await expectError(store.inspectSelectedChangePlan(input, options), { status: 409, reason: 'defer_selection' })
+  await expectError(store.executeSelectedChangePlan(input, { ...options, observeWithin: () => null }),
+    { status: 409, reason: 'computation_moved' })
+  assert.ok(calls.every(([name]) => name === 'registration' || name === 'lease'))
+  await expectError(store.executeSelectedChangePlan(input, { ...options, verifyEffectWithin: () => null }),
+    { status: 409, reason: 'selection_link' })
+  assert.equal(tablesSnapshot(db), before)
+  calls.length = 0
+  const result = await store.executeSelectedChangePlan(input, options)
+  assert.deepEqual(result, { selectedHoldIds: input.selectedHoldIds, deferredHoldIds: [],
+    decisionVersion: input.decisionVersion + 1, effect: { replayed: false, quantity: 3 } })
+  assert.deepEqual(calls.map(([name]) => name), ['lease', 'registration', 'observe', 'effect', 'verify', 'audit'])
+  assert.deepEqual(calls[5][2], { operation: 'selected_change_plan_applied', selectedHoldCount: 1,
+    deferredHoldCount: 0, deferredHoldIds: [] })
+  assert.equal(db.rows(T.hold)[0].resolution, 'selected_append_applied')
+  const state = db.rows(T.state)[0]
+  assert.equal(state.hold_set_fingerprint, storeModule.holdSetFingerprintOf([]))
+  for (const field of settlementFields) assert.equal(state[field], null, field)
+  await expectError(store.executeSelectedChangePlan(input, options), { status: 409, reason: 'hold_set_moved' })
+  assert.equal(calls.filter(([name]) => name === 'effect').length, 1)
 })
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-continuation-store.test.cjs', tests)

@@ -1,0 +1,1547 @@
+{
+  "job-cancel:absent:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:absent:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:cross-sheet-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:cross-sheet-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:other-actor-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:other-actor-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:own-derived:no-org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_derived\",\"cancelled\":false,\"state\":\"queued\"}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived",
+          120
+        ],
+        "sql": "UPDATE multitable_ai_bulk_job SET status = 'rejected', suspend_reason = NULL, commit_claim_id = NULL, updated_at = NOW() WHERE job_id = $1 AND (status IN ('queued', 'running', 'suspended') OR (status = 'committing' AND updated_at < NOW() - ($2::int * INTERVAL '1 second')))"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:own-derived:org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_derived\",\"cancelled\":false,\"state\":\"queued\"}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived",
+          120
+        ],
+        "sql": "UPDATE multitable_ai_bulk_job SET status = 'rejected', suspend_reason = NULL, commit_claim_id = NULL, updated_at = NOW() WHERE job_id = $1 AND (status IN ('queued', 'running', 'suspended') OR (status = 'committing' AND updated_at < NOW() - ($2::int * INTERVAL '1 second')))"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:own-plain:no-org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_plain\",\"cancelled\":false,\"state\":\"queued\"}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain",
+          120
+        ],
+        "sql": "UPDATE multitable_ai_bulk_job SET status = 'rejected', suspend_reason = NULL, commit_claim_id = NULL, updated_at = NOW() WHERE job_id = $1 AND (status IN ('queued', 'running', 'suspended') OR (status = 'committing' AND updated_at < NOW() - ($2::int * INTERVAL '1 second')))"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-cancel:own-plain:org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_plain\",\"cancelled\":false,\"state\":\"queued\"}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain",
+          120
+        ],
+        "sql": "UPDATE multitable_ai_bulk_job SET status = 'rejected', suspend_reason = NULL, commit_claim_id = NULL, updated_at = NOW() WHERE job_id = $1 AND (status IN ('queued', 'running', 'suspended') OR (status = 'committing' AND updated_at < NOW() - ($2::int * INTERVAL '1 second')))"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:absent:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:absent:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:cross-sheet-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:cross-sheet-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:other-actor-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:other-actor-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:own-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"BULK_JOB_NOT_COMMITTABLE\",\"message\":\"Bulk job is not awaiting commit (status: queued).\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 409
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:own-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"BULK_JOB_NOT_COMMITTABLE\",\"message\":\"Bulk job is not awaiting commit (status: queued).\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 409
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:own-plain:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"BULK_JOB_NOT_COMMITTABLE\",\"message\":\"Bulk job is not awaiting commit (status: queued).\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 409
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-commit:own-plain:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"BULK_JOB_NOT_COMMITTABLE\",\"message\":\"Bulk job is not awaiting commit (status: queued).\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 409
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-poll:absent:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-poll:absent:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-poll:cross-sheet-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-poll:cross-sheet-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-poll:other-actor-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-poll:other-actor-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-poll:own-derived:no-org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_derived\",\"state\":\"queued\",\"suspendReason\":null,\"total\":1,\"generated\":0,\"skippedCount\":0,\"failuresCount\":0,\"committedCount\":0,\"pendingNotGeneratedCount\":0,\"settledCost\":0,\"quotaPaused\":false,\"aggregate\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT state, COUNT(*)::int AS n FROM multitable_ai_bulk_job_rows WHERE job_id = $1 GROUP BY state"
+      }
+    ]
+  },
+  "job-poll:own-derived:org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_derived\",\"state\":\"queued\",\"suspendReason\":null,\"total\":1,\"generated\":0,\"skippedCount\":0,\"failuresCount\":0,\"committedCount\":0,\"pendingNotGeneratedCount\":0,\"settledCost\":0,\"quotaPaused\":false,\"aggregate\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT state, COUNT(*)::int AS n FROM multitable_ai_bulk_job_rows WHERE job_id = $1 GROUP BY state"
+      }
+    ]
+  },
+  "job-poll:own-plain:no-org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_plain\",\"state\":\"queued\",\"suspendReason\":null,\"total\":1,\"generated\":0,\"skippedCount\":0,\"failuresCount\":0,\"committedCount\":0,\"pendingNotGeneratedCount\":0,\"settledCost\":0,\"quotaPaused\":false,\"aggregate\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT state, COUNT(*)::int AS n FROM multitable_ai_bulk_job_rows WHERE job_id = $1 GROUP BY state"
+      }
+    ]
+  },
+  "job-poll:own-plain:org": {
+    "result": {
+      "body": "{\"jobId\":\"aibulkjob_aoi15_plain\",\"state\":\"queued\",\"suspendReason\":null,\"total\":1,\"generated\":0,\"skippedCount\":0,\"failuresCount\":0,\"committedCount\":0,\"pendingNotGeneratedCount\":0,\"settledCost\":0,\"quotaPaused\":false,\"aggregate\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT state, COUNT(*)::int AS n FROM multitable_ai_bulk_job_rows WHERE job_id = $1 GROUP BY state"
+      }
+    ]
+  },
+  "job-rows:absent:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-rows:absent:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_absent\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_absent"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-rows:cross-sheet-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-rows:cross-sheet-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_derived\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-rows:other-actor-derived:no-org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-rows:other-actor-derived:org": {
+    "result": {
+      "body": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Bulk job not found: aibulkjob_aoi15_other_actor\"}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 404
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_other_actor"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      }
+    ]
+  },
+  "job-rows:own-derived:no-org": {
+    "result": {
+      "body": "{\"rows\":[{\"recordId\":\"rec_aoi15_identity\",\"ordinal\":1,\"state\":\"pending\",\"currentValue\":\"synthetic current value\",\"proposed\":null,\"masked\":false,\"reason\":null}],\"nextCursor\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived",
+          -1,
+          100
+        ],
+        "sql": "SELECT record_id, ordinal, state, current_value, preview_version, proposed_value, masked, reason, usage_tokens, cost_usd FROM multitable_ai_bulk_job_rows WHERE job_id = $1 AND ordinal > $2 ORDER BY ordinal ASC LIMIT $3"
+      }
+    ]
+  },
+  "job-rows:own-derived:org": {
+    "result": {
+      "body": "{\"rows\":[{\"recordId\":\"rec_aoi15_identity\",\"ordinal\":1,\"state\":\"pending\",\"currentValue\":\"synthetic current value\",\"proposed\":null,\"masked\":false,\"reason\":null}],\"nextCursor\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_derived",
+          -1,
+          100
+        ],
+        "sql": "SELECT record_id, ordinal, state, current_value, preview_version, proposed_value, masked, reason, usage_tokens, cost_usd FROM multitable_ai_bulk_job_rows WHERE job_id = $1 AND ordinal > $2 ORDER BY ordinal ASC LIMIT $3"
+      }
+    ]
+  },
+  "job-rows:own-plain:no-org": {
+    "result": {
+      "body": "{\"rows\":[{\"recordId\":\"rec_aoi15_identity\",\"ordinal\":1,\"state\":\"pending\",\"currentValue\":\"synthetic current value\",\"proposed\":null,\"masked\":false,\"reason\":null}],\"nextCursor\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain",
+          -1,
+          100
+        ],
+        "sql": "SELECT record_id, ordinal, state, current_value, preview_version, proposed_value, masked, reason, usage_tokens, cost_usd FROM multitable_ai_bulk_job_rows WHERE job_id = $1 AND ordinal > $2 ORDER BY ordinal ASC LIMIT $3"
+      }
+    ]
+  },
+  "job-rows:own-plain:org": {
+    "result": {
+      "body": "{\"rows\":[{\"recordId\":\"rec_aoi15_identity\",\"ordinal\":1,\"state\":\"pending\",\"currentValue\":\"synthetic current value\",\"proposed\":null,\"masked\":false,\"reason\":null}],\"nextCursor\":null}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 200
+    },
+    "statements": [
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain"
+        ],
+        "sql": "SELECT * FROM multitable_ai_bulk_job WHERE job_id = $1"
+      },
+      {
+        "channel": "pool",
+        "params": [
+          "aibulkjob_aoi15_plain",
+          -1,
+          100
+        ],
+        "sql": "SELECT record_id, ordinal, state, current_value, preview_version, proposed_value, masked, reason, usage_tokens, cost_usd FROM multitable_ai_bulk_job_rows WHERE job_id = $1 AND ordinal > $2 ORDER BY ordinal ASC LIMIT $3"
+      }
+    ]
+  },
+  "taint-access:admin:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "taint-access:admin:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi13_admin",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "taint-access:writer:no-org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "taint-access:writer:no-org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "taint-access:writer:org:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "taint-access:writer:org:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "taint-actor:derived": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)"
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "plugin-integration-core"
+        ],
+        "sql": "SELECT sheet_id, object_id FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) AND plugin_name = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_derived"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  },
+  "taint-actor:plain": {
+    "result": [
+      {
+        "data": {
+          "fld_aoi15_formula": "synthetic title0",
+          "fld_aoi15_formula_opt_out": "synthetic title0",
+          "fld_aoi15_formula_plain": "synthetic title"
+        },
+        "recordId": "rec_aoi15_identity"
+      }
+    ],
+    "statements": [
+      {
+        "params": [
+          [
+            "fld_aoi15_title"
+          ],
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT DISTINCT field_id FROM formula_dependencies WHERE depends_on_field_id = ANY($1::text[]) AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2) AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)"
+      },
+      {
+        "params": [
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi13_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi15_writer",
+          [
+            "sht_aoi13_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi13_identity_plain"
+          ],
+          "base_apr_projection"
+        ],
+        "sql": "SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2"
+      },
+      {
+        "params": [
+          "{\"fld_aoi15_formula\":\"synthetic title0\",\"fld_aoi15_formula_opt_out\":\"synthetic title0\",\"fld_aoi15_formula_plain\":\"synthetic title\"}",
+          "rec_aoi15_identity",
+          "sht_aoi15_source_plain"
+        ],
+        "sql": "UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = $2 AND sheet_id = $3"
+      }
+    ]
+  }
+}
