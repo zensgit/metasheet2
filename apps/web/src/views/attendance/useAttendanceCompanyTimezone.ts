@@ -1,10 +1,11 @@
 import { onScopeDispose, readonly, ref, watch } from 'vue'
 import type { ApiFetchOptions } from '../../utils/api'
-import { companyZoneFromDefaultRule, companyZoneFromRulesMe } from './attendanceCompanyZoneDisplay'
+import { companyZoneFromDefaultRule, companyZoneFromRulesMe, type AttendanceCompanyTimezoneState } from './attendanceCompanyZoneDisplay'
 import { parseAttendanceCurrentTimeContext } from './attendanceCurrentTimeContext'
+import { isAttendanceDefaultRulePlaceholderTimezone } from './attendanceDefaultRuleSource'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './rulesMeContract'
 
-export type AttendanceCompanyTimezoneState = 'idle' | 'loading' | 'ready' | 'unavailable'
+export type { AttendanceCompanyTimezoneState }
 
 type CompanyZoneFetch = (path: string, options?: ApiFetchOptions) => Promise<Response>
 
@@ -13,7 +14,8 @@ type CompanyZoneFetch = (path: string, options?: ApiFetchOptions) => Promise<Res
  * surface that does not already hold the viewer's rules/me snapshot.
  *
  * 1. `GET /api/attendance/rules/me` (self subject, so the override headers are omitted). A
- *    `system_default` source is the company zone; with the switch OFF that is every viewer.
+ *    `system_default` source is the company zone; with the switch OFF that is every viewer. A
+ *    UTC-like zone there is a default rule nobody chose a zone for: the company zone is `unset`.
  *    When `expectedOrgId` is given, the server-resolved `orgId` must equal it (the record's or
  *    request's organization); a mismatch, or a null/empty expected organization, is unavailable.
  *    An `expectedOrgId` that returns `undefined` means "no record bound yet": no check.
@@ -21,6 +23,8 @@ type CompanyZoneFetch = (path: string, options?: ApiFetchOptions) => Promise<Res
  *    accepted only as this organization's own saved rule with a real zone.
  * 3. Anything else (401/403/404/422, a throw, an org mismatch, a borrowed or built-in rule) is
  *    unavailable. The built-in UTC rule is never presented as the company zone.
+ *
+ * A failed read is repeated only when the page asks: its own refresh calls `retryIfUnavailable`.
  */
 export function useAttendanceCompanyTimezone(input: {
   send: CompanyZoneFetch
@@ -32,6 +36,7 @@ export function useAttendanceCompanyTimezone(input: {
   const serverOrgId = ref<string | null>(null)
   const state = ref<AttendanceCompanyTimezoneState>('idle')
   let generation = 0
+  let reading = false
   const current = (seq: number) => seq === generation && (input.isCurrent ? input.isCurrent() : true)
 
   async function readJson(path: string, options?: ApiFetchOptions): Promise<Record<string, unknown> | null> {
@@ -41,15 +46,26 @@ export function useAttendanceCompanyTimezone(input: {
   }
 
   async function refresh(): Promise<void> {
-    const seq = ++generation
     zone.value = null
     serverOrgId.value = null
-    if (!input.enabled()) {
-      state.value = 'idle'
-      return
-    }
+    state.value = input.enabled() ? 'loading' : 'idle'
+    await read()
+  }
+
+  /**
+   * For a page's own refresh (list reload, tab or page change, retry): reads again only after a
+   * failed read, at most one read at a time. The fallback stays on screen until the answer, so a
+   * read that keeps failing does not blank the times on every reload.
+   */
+  function retryIfUnavailable(): void {
+    if (state.value === 'unavailable' && !reading) void read()
+  }
+
+  async function read(): Promise<void> {
+    const seq = ++generation
+    reading = input.enabled()
+    if (!reading) return
     const expected = input.expectedOrgId ? input.expectedOrgId() : undefined
-    state.value = 'loading'
     try {
       const me = await readJson('/api/attendance/rules/me', { omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS })
       if (!current(seq)) return
@@ -60,6 +76,11 @@ export function useAttendanceCompanyTimezone(input: {
         return
       }
       let resolved = companyZoneFromRulesMe(data, expected)
+      if (resolved && isAttendanceDefaultRulePlaceholderTimezone(resolved)) {
+        serverOrgId.value = orgId
+        state.value = 'unset'
+        return
+      }
       const context = parseAttendanceCurrentTimeContext(data.attendanceTimeContext)
       if (!resolved && context && context.timezoneSource !== 'system_default') {
         const rule = await readJson('/api/attendance/rules/default')
@@ -71,11 +92,13 @@ export function useAttendanceCompanyTimezone(input: {
       state.value = resolved ? 'ready' : 'unavailable'
     } catch {
       if (current(seq)) state.value = 'unavailable'
+    } finally {
+      if (seq === generation) reading = false
     }
   }
 
   const sources = input.expectedOrgId ? [input.enabled, input.expectedOrgId] : [input.enabled]
   watch(sources, () => { void refresh() }, { immediate: true })
   onScopeDispose(() => { generation++ })
-  return { zone: readonly(zone), serverOrgId: readonly(serverOrgId), state: readonly(state), refresh }
+  return { zone: readonly(zone), serverOrgId: readonly(serverOrgId), state: readonly(state), refresh, retryIfUnavailable }
 }

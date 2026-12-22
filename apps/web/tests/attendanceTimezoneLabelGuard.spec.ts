@@ -12,9 +12,12 @@ import {
 } from '../src/views/attendance/attendanceTimezones'
 import { resolveAttendanceWallTime } from '../src/views/attendance/attendanceWallTime'
 import {
+  companyZoneCountHint,
   companyZonePageHint,
   companyZoneStatusHint,
+  companyZoneUnsetHint,
   deviceLocalLine,
+  deviceZonePageHint,
   formatAttendanceRowInstant,
   formatCompanyInstant,
   formatDeviceInstant,
@@ -113,6 +116,9 @@ describe('attendance timezone labels never show the letters UTC or GMT', () => {
             deviceLocalLine(sample.instant, sample.zone, other, isZh),
             companyZonePageHint(sample.zone, sample.instant, isZh),
             companyZoneStatusHint(sample.zone, sample.instant, isZh),
+            companyZoneCountHint(sample.zone, sample.instant, isZh),
+            companyZoneUnsetHint(isZh),
+            deviceZonePageHint(other, sample.instant, isZh),
             formatAttendanceRowInstant(value, locale, 'org-a', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
             formatAttendanceRowInstant(value, locale, 'org-b', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
           ].filter((label): label is string => typeof label === 'string' && label.length > 0))

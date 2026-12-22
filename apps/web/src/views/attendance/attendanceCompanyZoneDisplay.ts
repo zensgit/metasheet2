@@ -8,7 +8,9 @@
  *     the device offset differs from the company offset at that instant (`当地 09:05（东京）`);
  *   - a record or request saved in another zone (a frozen day from before the default rule
  *     changed, or a bypass writer) shows that zone as a labeled secondary value, never silently;
- *   - pages that list times say which zone they use (`以下时间为公司时区 +08:00 · 北京`);
+ *   - pages that list times say which zone they use (`以下时间为公司时区 +08:00 · 北京`). A page can
+ *     list times from both sides of a clock change, so a zone whose offset changes during the year
+ *     is named without one (`以下时间为公司时区 纽约`); each time carries the offset at its own instant;
  *   - labels never carry the letters UTC/GMT: an id without a place shows the offset alone.
  *
  * "Differs" compares offsets at the instant shown, not zone ids: Taipei and Shanghai show the same
@@ -199,6 +201,35 @@ export function deviceLocalLine(
   return isZh ? `当地 ${time}（${place}）` : `Local ${time} (${place})`
 }
 
+const changingOffsetZones = new Map<string, boolean>()
+
+/** True when the zone's offset changes during the year of `at` (daylight saving, Ramadan time). */
+function offsetChangesDuringYear(zone: string, at: Date): boolean {
+  const year = at.getUTCFullYear()
+  const key = `${year} ${zone}`
+  const known = changingOffsetZones.get(key)
+  if (known !== undefined) return known
+  const start = Date.UTC(year, 0, 1)
+  const first = getTimezoneOffsetMinutes(zone, new Date(start))
+  let changes = false
+  // Every two weeks: the shortest change in use, Morocco's Ramadan time, lasts about five.
+  for (let day = 14; day < 366 && !changes; day += 14) {
+    changes = getTimezoneOffsetMinutes(zone, new Date(start + day * 86_400_000)) !== first
+  }
+  changingOffsetZones.set(key, changes)
+  return changes
+}
+
+/**
+ * The zone as named in a page-level sentence: `+08:00 · 北京`, and only `纽约` when the offset
+ * changes during the year, because one offset would contradict the times on the other side of it.
+ */
+function pageZoneLabel(zone: string, at: Date, isZh: boolean): string {
+  const instant = Number.isFinite(at.getTime()) ? at : new Date()
+  return (offsetChangesDuringYear(zone, instant) && attendanceZonePlaceName(zone, isZh))
+    || formatTimezoneOptionLabel(zone, instant, labelLocale(isZh))
+}
+
 /**
  * The page hint above listed times. Null zone gives the "could not be read" copy for lists, whose
  * times then fall back to each record's own attendance zone.
@@ -210,8 +241,19 @@ export function companyZonePageHint(zone: string | null | undefined, at: Date, i
       ? '公司时区未能读取，以下时间按各记录的考勤时区显示'
       : "The company timezone could not be read. Times below use each record's attendance timezone."
   }
-  const label = formatTimezoneOptionLabel(normalized, Number.isFinite(at.getTime()) ? at : new Date(), labelLocale(isZh))
+  const label = pageZoneLabel(normalized, at, isZh)
   return isZh ? `以下时间为公司时区 ${label}` : `Times below are in the company timezone: ${label}`
+}
+
+/**
+ * The hint for a card that counts days or minutes and lists no clock time:
+ * `按公司时区 +08:00 · 北京 统计`. Null without a company zone, so callers keep their own context.
+ */
+export function companyZoneCountHint(zone: string | null | undefined, at: Date, isZh: boolean): string | null {
+  const normalized = normalizeAttendanceTimeZone(zone)
+  if (!normalized) return null
+  const label = pageZoneLabel(normalized, at, isZh)
+  return isZh ? `按公司时区 ${label} 统计` : `Counted in the company timezone: ${label}`
 }
 
 /**
@@ -221,7 +263,7 @@ export function companyZonePageHint(zone: string | null | undefined, at: Date, i
 export function companyZoneStatusHint(zone: string | null | undefined, at: Date, isZh: boolean): string | null {
   const normalized = normalizeAttendanceTimeZone(zone)
   if (!normalized) return null
-  const label = formatTimezoneOptionLabel(normalized, Number.isFinite(at.getTime()) ? at : new Date(), labelLocale(isZh))
+  const label = pageZoneLabel(normalized, at, isZh)
   return isZh ? `时间按公司时区 ${label}` : `Times in the company timezone: ${label}`
 }
 
@@ -237,11 +279,26 @@ export function attendanceSnapshotInstantLabels(isZh: boolean): Readonly<Record<
     : { requestedInAt: 'Start / requested in', requestedOutAt: 'End / requested out' }
 }
 
-/** Approval detail fallback: no company zone, so times use this device's zone (still labeled). */
+/** The company-zone read failed, so times use this device's zone (still labeled). */
 export function companyZoneDegradedHint(isZh: boolean): string {
   return isZh
     ? '公司时区未能读取，以下时间按本机时区显示'
     : "The company timezone could not be read. Times below use this device's timezone."
+}
+
+/** The default rule holds no real zone, so times use this device's zone (still labeled). */
+export function companyZoneUnsetHint(isZh: boolean): string {
+  return isZh
+    ? '公司时区尚未设置，以下时间按本机时区显示'
+    : "The company timezone is not set yet. Times below use this device's timezone."
+}
+
+/** No company-zone read was attempted (no attendance access): only says which zone the times use. */
+export function deviceZonePageHint(deviceZone: string | null | undefined, at: Date, isZh: boolean): string {
+  const normalized = normalizeAttendanceTimeZone(deviceZone)
+  if (!normalized) return isZh ? '以下时间按本机时区显示' : "Times below use this device's timezone."
+  const label = pageZoneLabel(normalized, at, isZh)
+  return isZh ? `以下时间按本机时区 ${label} 显示` : `Times below use this device's timezone: ${label}`
 }
 
 /**
@@ -253,11 +310,17 @@ export function formatDeviceInstant(value: string | null | undefined, locale: st
   return formatAttendanceDecisionInstant(value, locale, normalizeAttendanceTimeZone(deviceZone) ?? undefined)
 }
 
+/**
+ * `idle`: no read attempted. `unset`: read, but the default rule holds no real zone (UTC-like).
+ * `unavailable`: the read failed or answered for another organization.
+ */
+export type AttendanceCompanyTimezoneState = 'idle' | 'loading' | 'ready' | 'unset' | 'unavailable'
+
 export interface AttendanceCompanyZoneSnapshot {
   zone: string | null
   /** The organization the server resolved the company zone for (rules/me `orgId`). */
   orgId: string | null
-  state: 'idle' | 'loading' | 'ready' | 'unavailable'
+  state: AttendanceCompanyTimezoneState
 }
 
 /**
@@ -280,4 +343,10 @@ export function formatAttendanceRowInstant(
     return formatCompanyInstant(value, locale, company.zone)
   }
   return formatDeviceInstant(value, locale, deviceZone)
+}
+
+/** A formatted time split before its zone label, so a narrow cell can break exactly there. */
+export function splitZoneLabel(text: string): { time: string, label: string } {
+  const at = text.lastIndexOf(' (')
+  return at > 0 && text.endsWith(')') ? { time: text.slice(0, at), label: text.slice(at + 1) } : { time: text, label: '' }
 }

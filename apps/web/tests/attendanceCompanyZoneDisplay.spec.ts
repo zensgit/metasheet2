@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   attendanceSnapshotInstantLabels,
+  companyZoneCountHint,
   companyZoneDegradedHint,
   companyZoneDisplayLocale,
   companyZoneFromCurrentContext,
@@ -8,11 +9,14 @@ import {
   companyZoneFromRulesMe,
   companyZonePageHint,
   companyZoneStatusHint,
+  companyZoneUnsetHint,
   deviceLocalLine,
+  deviceZonePageHint,
   formatAttendanceRowInstant,
   formatCompanyInstant,
   formatDeviceInstant,
   offsetsDiffer,
+  splitZoneLabel,
   zoneSecondaryLine,
   zoneSecondaryRangeLine,
 } from '../src/views/attendance/attendanceCompanyZoneDisplay'
@@ -186,6 +190,22 @@ describe('page hints', () => {
     expect(companyZoneDegradedHint(false)).toBe("The company timezone could not be read. Times below use this device's timezone.")
   })
 
+  it('separates a zone that is not set, and a page that read none, from a failed read', () => {
+    expect(companyZoneUnsetHint(true)).toBe('公司时区尚未设置，以下时间按本机时区显示')
+    expect(companyZoneUnsetHint(false)).toBe("The company timezone is not set yet. Times below use this device's timezone.")
+    expect(deviceZonePageHint('Asia/Shanghai', at, true)).toBe('以下时间按本机时区 +08:00 · 北京 显示')
+    expect(deviceZonePageHint('Asia/Shanghai', at, false)).toBe("Times below use this device's timezone: +08:00 · Asia/Shanghai")
+    expect(deviceZonePageHint('UTC', at, true)).toBe('以下时间按本机时区 +00:00 显示')
+    expect(deviceZonePageHint(null, at, true)).toBe('以下时间按本机时区显示')
+    expect(deviceZonePageHint(null, at, false)).toBe("Times below use this device's timezone.")
+  })
+
+  it('has a variant for cards that count days and list no clock time', () => {
+    expect(companyZoneCountHint('Asia/Shanghai', at, true)).toBe('按公司时区 +08:00 · 北京 统计')
+    expect(companyZoneCountHint('Asia/Shanghai', at, false)).toBe('Counted in the company timezone: +08:00 · Asia/Shanghai')
+    expect(companyZoneCountHint(null, at, true)).toBeNull()
+  })
+
   it('has a status-banner variant that reads as a clause, not as "times below"', () => {
     expect(companyZoneStatusHint('Asia/Shanghai', at, true)).toBe('时间按公司时区 +08:00 · 北京')
     expect(companyZoneStatusHint('Asia/Shanghai', at, false)).toBe('Times in the company timezone: +08:00 · Asia/Shanghai')
@@ -207,6 +227,7 @@ describe('attendance rows in mixed approval lists', () => {
     expect(formatAttendanceRowInstant(value, 'zh-CN', null, ready, 'America/New_York')).toBe(device)
     expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: 'org-a', state: 'unavailable' }, 'America/New_York')).toBe(device)
     expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: null, state: 'idle' }, 'America/New_York')).toBe(device)
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: 'org-a', state: 'unset' }, 'America/New_York')).toBe(device)
     expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: null, state: 'idle' }, 'UTC')).toBe('2026/12/13 01:00:00 (+00:00)')
   })
 
@@ -214,6 +235,93 @@ describe('attendance rows in mixed approval lists', () => {
     expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone: null, orgId: null, state: 'loading' }, 'America/New_York')).toBe('…')
     expect(formatAttendanceRowInstant('', 'zh-CN', 'org-a', ready, 'America/New_York')).toBeNull()
     expect(formatAttendanceRowInstant('not-a-date', 'zh-CN', 'org-a', ready, 'America/New_York')).toBeNull()
+  })
+})
+
+// Owner ruling 2026-12-22: each company sets its own zone, daylight saving time included. The 2026
+// changes: New York 03-08 07:00Z and 11-01 06:00Z, London 03-29 01:00Z and 10-25 01:00Z.
+describe('company zones with daylight saving time or a half-hour offset', () => {
+  it.each([
+    ['America/New_York', '2026-03-08T06:59:00.000Z', '2026/3/8 01:59:00 (-05:00 · 纽约)'],
+    ['America/New_York', '2026-03-08T07:00:00.000Z', '2026/3/8 03:00:00 (-04:00 · 纽约)'],
+    ['America/New_York', '2026-11-01T05:30:00.000Z', '2026/11/1 01:30:00 (-04:00 · 纽约)'],
+    ['America/New_York', '2026-11-01T06:30:00.000Z', '2026/11/1 01:30:00 (-05:00 · 纽约)'],
+    ['Europe/London', '2026-03-29T00:59:00.000Z', '2026/3/29 00:59:00 (+00:00 · 伦敦)'],
+    ['Europe/London', '2026-03-29T01:00:00.000Z', '2026/3/29 02:00:00 (+01:00 · 伦敦)'],
+    ['Europe/London', '2026-10-25T00:30:00.000Z', '2026/10/25 01:30:00 (+01:00 · 伦敦)'],
+    ['Europe/London', '2026-10-25T01:30:00.000Z', '2026/10/25 01:30:00 (+00:00 · 伦敦)'],
+    ['Asia/Kolkata', '2026-12-13T01:00:00.000Z', '2026/12/13 06:30:00 (+05:30 · 加尔各答)'],
+  ])('%s: %s carries the offset at its own instant', (zone, value, shown) => {
+    expect(formatCompanyInstant(value, 'zh-CN', zone)).toBe(shown)
+    expect(formatAttendanceRowInstant(value, 'zh-CN', 'org-a', { zone, orgId: 'org-a', state: 'ready' }, 'Asia/Tokyo')).toBe(shown)
+  })
+
+  it.each([
+    ['America/New_York', '纽约'],
+    ['Europe/London', '伦敦'],
+    ['Australia/Sydney', '悉尼'],
+    ['Africa/Casablanca', 'Africa/Casablanca'],
+  ])('a page sentence names %s without an offset, whatever half of the year it is written in', (zone, zh) => {
+    for (const at of [new Date('2026-01-15T12:00:00Z'), new Date('2026-07-15T12:00:00Z')]) {
+      expect(companyZonePageHint(zone, at, true)).toBe(`以下时间为公司时区 ${zh}`)
+      expect(companyZonePageHint(zone, at, false)).toBe(`Times below are in the company timezone: ${zone}`)
+      expect(companyZoneStatusHint(zone, at, true)).toBe(`时间按公司时区 ${zh}`)
+      expect(companyZoneCountHint(zone, at, true)).toBe(`按公司时区 ${zh} 统计`)
+      expect(deviceZonePageHint(zone, at, true)).toBe(`以下时间按本机时区 ${zh} 显示`)
+      expect(deviceZonePageHint(zone, at, false)).toBe(`Times below use this device's timezone: ${zone}`)
+    }
+  })
+
+  it('a page sentence notices a change of a few weeks (Ramadan time in Morocco, 2025)', () => {
+    expect(companyZonePageHint('Africa/Casablanca', new Date('2025-07-15T12:00:00Z'), true)).toBe('以下时间为公司时区 Africa/Casablanca')
+  })
+
+  it('a page sentence keeps the offset of a zone that has one all year, at the given instant', () => {
+    const at = new Date('2026-07-15T12:00:00Z')
+    expect(companyZonePageHint('Asia/Kolkata', at, true)).toBe('以下时间为公司时区 +05:30 · 加尔各答')
+    expect(companyZoneCountHint('Asia/Kolkata', at, false)).toBe('Counted in the company timezone: +05:30 · Asia/Kolkata')
+    // Moscow moved from +04:00 to +03:00 for good in 2014.
+    expect(companyZonePageHint('Europe/Moscow', new Date('2013-07-15T12:00:00Z'), true)).toBe('以下时间为公司时区 +04:00 · 莫斯科')
+    expect(companyZonePageHint('Europe/Moscow', at, true)).toBe('以下时间为公司时区 +03:00 · 莫斯科')
+    expect(companyZonePageHint('Etc/GMT-9', at, true)).toBe('以下时间为公司时区 +09:00')
+  })
+
+  it('the device line follows both London changes and a half-hour company offset', () => {
+    // Lagos stays at +01:00, London's summer offset.
+    expect(deviceLocalLine(new Date('2026-03-29T00:59:00Z'), 'Europe/London', 'Africa/Lagos', true)).toBe('当地 01:59（拉各斯）')
+    expect(deviceLocalLine(new Date('2026-03-29T01:00:00Z'), 'Europe/London', 'Africa/Lagos', true)).toBeNull()
+    expect(deviceLocalLine(new Date('2026-10-25T00:59:00Z'), 'Europe/London', 'Africa/Lagos', true)).toBeNull()
+    expect(deviceLocalLine(new Date('2026-10-25T01:00:00Z'), 'Europe/London', 'Africa/Lagos', true)).toBe('当地 02:00（拉各斯）')
+    expect(deviceLocalLine(new Date('2026-03-08T06:59:00Z'), 'America/New_York', 'Europe/London', true)).toBe('当地 06:59（伦敦）')
+    expect(deviceLocalLine(new Date('2026-03-08T07:00:00Z'), 'America/New_York', 'Europe/London', true)).toBe('当地 07:00（伦敦）')
+    expect(deviceLocalLine(new Date('2026-12-13T01:00:00Z'), 'Asia/Kolkata', 'Asia/Shanghai', true)).toBe('当地 09:00（北京）')
+    expect(deviceLocalLine(new Date('2026-12-13T01:00:00Z'), 'Asia/Kolkata', 'Asia/Colombo', true)).toBeNull()
+    expect(deviceLocalLine(new Date('2026-12-13T01:00:00Z'), 'America/New_York', 'Asia/Kolkata', true)).toBe('当地 12-13 06:30（加尔各答）')
+  })
+
+  it.each([
+    ['New York, spring', '2026-03-08T03:00:00.000Z', '2026-03-08T10:00:00.000Z', 'America/New_York', 'Asia/Kolkata',
+      '申请时区 2026/3/7 22:00:00（-05:00 · 纽约） – 2026/3/8 06:00:00（-04:00 · 纽约）'],
+    ['New York, autumn', '2026-11-01T02:00:00.000Z', '2026-11-01T11:00:00.000Z', 'America/New_York', 'Asia/Kolkata',
+      '申请时区 2026/10/31 22:00:00（-04:00 · 纽约） – 2026/11/1 06:00:00（-05:00 · 纽约）'],
+    ['London, spring', '2026-03-28T22:00:00.000Z', '2026-03-29T05:00:00.000Z', 'Europe/London', 'America/New_York',
+      '申请时区 2026/3/28 22:00:00（+00:00 · 伦敦） – 2026/3/29 06:00:00（+01:00 · 伦敦）'],
+    ['London, autumn', '2026-10-24T21:00:00.000Z', '2026-10-25T06:00:00.000Z', 'Europe/London', 'America/New_York',
+      '申请时区 2026/10/24 22:00:00（+01:00 · 伦敦） – 2026/10/25 06:00:00（+00:00 · 伦敦）'],
+    // The company changes, the request zone does not: Bogota equals New York at the end only.
+    ['company New York, autumn', '2026-11-01T02:00:00.000Z', '2026-11-01T11:00:00.000Z', 'America/Bogota', 'America/New_York',
+      '申请时区 2026/10/31 21:00:00 – 2026/11/1 06:00:00（-05:00 · 波哥大）'],
+    ['Kolkata under New York', '2026-11-01T02:00:00.000Z', '2026-11-01T11:00:00.000Z', 'Asia/Kolkata', 'America/New_York',
+      '申请时区 2026/11/1 07:30:00 – 2026/11/1 16:30:00（+05:30 · 加尔各答）'],
+  ])('an overnight request across the change shows both offsets: %s', (_name, from, to, own, company, line) => {
+    expect(zoneSecondaryRangeLine(from, to, 'zh-CN', own, company, true)).toBe(line)
+  })
+
+  it('splits a formatted time before its label only', () => {
+    expect(splitZoneLabel('2026/12/5 10:00:00 (-03:00 · 布宜诺斯艾利斯)')).toEqual({ time: '2026/12/5 10:00:00', label: '(-03:00 · 布宜诺斯艾利斯)' })
+    expect(splitZoneLabel('12/5/2026, 10:00:00 AM (+00:00)')).toEqual({ time: '12/5/2026, 10:00:00 AM', label: '(+00:00)' })
+    expect(splitZoneLabel('…')).toEqual({ time: '…', label: '' })
+    expect(splitZoneLabel('-')).toEqual({ time: '-', label: '' })
   })
 })
 
@@ -246,6 +354,9 @@ describe('no UTC or GMT letters', () => {
               zoneSecondaryRangeLine(value, null, locale, device, company, isZh) ?? '',
               zoneSecondaryRangeLine(null, value, locale, device, company, isZh) ?? '',
               companyZoneStatusHint(company, new Date(value), isZh) ?? '',
+              companyZoneCountHint(company, new Date(value), isZh) ?? '',
+              deviceZonePageHint(device, new Date(value), isZh),
+              companyZoneUnsetHint(isZh),
               formatAttendanceRowInstant(value, locale, 'org-a', { zone: company, orgId: 'org-a', state: 'ready' }, device) ?? '',
               formatAttendanceRowInstant(value, locale, 'org-b', { zone: company, orgId: 'org-a', state: 'ready' }, device) ?? '',
               deviceLocalLine(new Date(value), company, device, isZh) ?? '',

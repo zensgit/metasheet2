@@ -106,6 +106,97 @@ describe('useAttendanceCompanyTimezone', () => {
     expect(result.state.value).toBe('unavailable')
   })
 
+  it.each(['UTC', 'Etc/UTC', 'GMT'])('with the switch off, a default rule saved as %s means the company zone is not set', async (saved) => {
+    const send = vi.fn(async () => ok({ orgId: 'org-a', attendanceTimeContext: context(saved) }))
+    const result = use(send, { expectedOrgId: () => 'org-a' })
+    await settle()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(result.zone.value).toBeNull()
+    expect(result.serverOrgId.value).toBe('org-a')
+    expect(result.state.value).toBe('unset')
+  })
+
+  it('a real zone at offset zero is the company zone, not an unset one', async () => {
+    const result = use(vi.fn(async () => ok({ orgId: 'org-a', attendanceTimeContext: context('Europe/London') })))
+    await settle()
+    expect(result.zone.value).toBe('Europe/London')
+    expect(result.state.value).toBe('ready')
+  })
+
+  describe('retryIfUnavailable (the page\'s own refresh)', () => {
+    const good = () => ok({ orgId: 'org-a', attendanceTimeContext: context('Asia/Shanghai') })
+
+    it('reads again after a failed read and keeps the fallback on screen until the answer', async () => {
+      let release!: (value: Response) => void
+      const send = vi.fn()
+        .mockResolvedValueOnce(fail(503))
+        .mockReturnValueOnce(new Promise<Response>(resolve => { release = resolve }))
+      const result = use(send)
+      await settle()
+      expect(result.state.value).toBe('unavailable')
+
+      result.retryIfUnavailable()
+      await settle()
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(result.state.value).toBe('unavailable')
+
+      release(good())
+      await settle()
+      expect(result.zone.value).toBe('Asia/Shanghai')
+      expect(result.serverOrgId.value).toBe('org-a')
+      expect(result.state.value).toBe('ready')
+    })
+
+    it('sends one read per refresh while the read keeps failing, and none on its own', async () => {
+      const send = vi.fn(async () => fail(503))
+      const result = use(send)
+      await settle()
+      for (let refreshes = 1; refreshes <= 3; refreshes++) {
+        result.retryIfUnavailable()
+        await settle()
+        await settle()
+        expect(send).toHaveBeenCalledTimes(1 + refreshes)
+      }
+      expect(result.state.value).toBe('unavailable')
+    })
+
+    it('does not start a second read while one is running', async () => {
+      const send = vi.fn().mockResolvedValueOnce(fail(503)).mockReturnValue(new Promise<Response>(() => {}))
+      const result = use(send)
+      await settle()
+      result.retryIfUnavailable()
+      result.retryIfUnavailable()
+      await settle()
+      result.retryIfUnavailable()
+      expect(send).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['ready', good, 'ready', 1],
+      ['not set', () => ok({ orgId: 'org-a', attendanceTimeContext: context('UTC') }), 'unset', 1],
+      ['still loading', () => new Promise<Response>(() => {}), 'loading', 1],
+    ])('sends nothing when the zone is %s', async (_name, answer, state, reads) => {
+      const send = vi.fn(async () => answer())
+      const result = use(send)
+      await settle()
+      expect(result.state.value).toBe(state)
+      result.retryIfUnavailable()
+      await settle()
+      expect(send).toHaveBeenCalledTimes(reads)
+      expect(result.state.value).toBe(state)
+    })
+
+    it('sends nothing while disabled', async () => {
+      const send = vi.fn()
+      const result = use(send, { enabled: () => false })
+      await settle()
+      result.retryIfUnavailable()
+      await settle()
+      expect(send).not.toHaveBeenCalled()
+      expect(result.state.value).toBe('idle')
+    })
+  })
+
   it('drops a stale answer when the expected organization changes mid-read', async () => {
     const org = ref('org-a')
     let release: (() => void) | null = null
