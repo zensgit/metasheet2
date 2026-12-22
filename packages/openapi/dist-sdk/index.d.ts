@@ -4513,7 +4513,7 @@ export interface paths {
                     };
                 };
                 401: components["responses"]["Unauthorized"];
-                /** @description FORBIDDEN without attendance:admin or without a session organization. ATTENDANCE_TIMEZONE_FORBIDDEN without an active membership or a database grant. */
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -4582,7 +4582,7 @@ export interface paths {
                     };
                 };
                 401: components["responses"]["Unauthorized"];
-                /** @description FORBIDDEN without attendance:admin or without a session organization. ATTENDANCE_TIMEZONE_FORBIDDEN without an active membership or a database grant. */
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
                 403: {
                     headers: {
                         [name: string]: unknown;
