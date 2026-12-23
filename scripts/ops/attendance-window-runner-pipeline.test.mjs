@@ -2191,11 +2191,14 @@ IMAGE_OWNER=synthetic DEPLOY_SHA=synthetic override_tmp=deploy soak_override_tmp
 docker() { echo '{}'; }
 rm() { :; }
 fail() { exit 23; }
-python3() { cat >/dev/null; return 1; }
+python3() { cat >/dev/null; echo "can't open file '/home/synthetic/helper.py'" >&2; echo 'Staging learning configuration could not be preserved (check main:1 > verify:2)' >&2; return 1; }
+${extractRunnerFunctions(['learning_refusal_only'])}
 ${validation}
 echo REPLACE_REACHED`)
     assert.equal(blocked.status, 23, action)
     assert.doesNotMatch(blocked.stdout, /REPLACE_REACHED/)
+    // Only the helper's own line reaches the log, never a path.
+    assert.equal(blocked.stderr, 'Staging learning configuration could not be preserved (check main:1 > verify:2)\n', action)
   }
 })
 

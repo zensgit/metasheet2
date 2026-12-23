@@ -341,7 +341,20 @@ test('P42 accepts a web that was updated alone, each service with its own checke
   const borrowed = structuredClone(liveWeb)
   borrowed.Config.Labels[filesLabel] = borrowed.Config.Labels[filesLabel].replace(webPin, pin)
   assert.notEqual(run('verify-deploy', live, rendered, true, borrowed), 0)
-  assert.match(run.stderr, /^Staging learning configuration could not be preserved \(check verify:\d+ > verify_owner:\d+ > verify_pin:\d+\)\n$/)
+  assert.match(run.stderr, /^Staging learning configuration could not be preserved \(check main:\d+ > verify:\d+ > verify_owner:\d+ > verify_pin:\d+\)\n$/)
+  // A web from another repository is not ours, even with a consistent pin of its own.
+  const ours = liveWeb.Config.Image
+  for (const foreign of ['example.invalid/other-web', 'ghcr.io/zensgit/metasheet2-other']) {
+    liveWeb.Config.Image = foreign + ':' + webTag
+    write(() => {})
+    assert.notEqual(run('verify-deploy', live, rendered), 0, foreign)
+  }
+  liveWeb.Config.Image = ours
+  write(() => {})
+  assert.equal(run('verify-deploy', live, rendered), 0)
+  // No input at all still says where.
+  assert.notEqual(run('verify-deploy', live, ''), 0)
+  assert.match(run.stderr, /\(check main:\d+\)/)
   // The backend itself keeps the strict rule.
   const split = structuredClone(live)
   split.Config.Labels[filesLabel] = split.Config.Labels[filesLabel].replace(pin, webPin)
