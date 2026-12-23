@@ -69,10 +69,12 @@ const ADAPTER_RECORDS = 'adapter_records'
 // caller named a plane this source does not have, and answering anyway would misreport where the rows came
 // from. Other kinds keep the raw default. (resolver_lookup / detail_with_lines on a pre-SQL-shape config
 // have no record plane either; they stay on the raw path, which answers RESPONSE_UNRECOGNIZED as before.)
+// Nor does a pre-SQL-shape list with a key column: its request never carries the key, so the default plane
+// would hand back rows of other keys.
 function defaultRowSource(plan) {
-  return isSqlReadonlyKind(plan.requiredKind) && (plan.mode === 'list_page' || plan.mode === 'single_record')
-    ? ADAPTER_RECORDS
-    : RAW_CONTAINERS
+  if (!isSqlReadonlyKind(plan.requiredKind)) return RAW_CONTAINERS
+  const unfilteredList = plan.mode === 'list_page' && plan.readPath !== undefined && Boolean(plan.keyField)
+  return (plan.mode === 'list_page' && !unfilteredList) || plan.mode === 'single_record' ? ADAPTER_RECORDS : RAW_CONTAINERS
 }
 
 // R2 (#1709, owner-authorized 2026-07-03): resolver_lookup is now a supported runtime mode — its multiplicity
@@ -262,14 +264,16 @@ function normalizeTrustedExecution(plan, input) {
   }
 }
 
-function buildExecutionRequest(plan, inputs, execution) {
-  const request = buildReadSourceProbeRequest(plan, inputs)
+function buildExecutionRequest(plan, inputs, execution, system) {
+  const request = buildReadSourceProbeRequest(plan, inputs, system)
   // The probe builder only sets `limit` for the list dialects (list_page / bom_list_by_material), so a
   // single_record / detail_with_lines execution would otherwise carry NO limit and the adapter would fall
   // back to its own default (PLM/SQL 1000, Bridge sampleLimit=3). A page bound the source never sees is
   // fiction — a caller that supplied an explicit rowCap gets it sent. Callers that supply no trusted
   // execution (probe route, composition hops) keep their exact previous request shape.
-  if (execution.rowCapExplicit && request.limit === undefined) {
+  // The SQL record plane is always bounded, also for a config saved in the older shape.
+  const bounded = execution.rowCapExplicit || (isSqlReadonlyKind(plan.requiredKind) && execution.rowSource === ADAPTER_RECORDS)
+  if (bounded && request.limit === undefined) {
     request.limit = plan.rowCap
   }
   if (execution.cursor !== null) {
@@ -407,7 +411,7 @@ async function executeConfiguredRead(
 
   const adapterSystem = applyReadSmokePresetOverlay(system, buildReadSourceProbeOverlayPreset(plan))
   const adapter = createAdapter(adapterSystem)
-  const request = buildExecutionRequest(plan, inputs, execution)
+  const request = buildExecutionRequest(plan, inputs, execution, system)
 
   const TIMEOUT = Symbol('read-source-configured-read-timeout')
   let timer
