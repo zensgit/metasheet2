@@ -294,40 +294,65 @@ function Invoke-Pm2Inspection {
 }
 
 function ConvertFrom-Pm2List {
-  param([string]$Json, [string[]]$SwitchKeys = @())
+  param([string]$Json, [string]$AppName)
 
+  # An unreadable list says nothing about whether the app exists. Callers must
+  # stop on this error and never delete or recreate the definition because of it.
+  $failure = 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 list parse failed'
+  $unchanged = 'the existing PM2 definition was not changed by this check'
+  if (!$Json.StartsWith('[')) { throw "$failure (not a JSON list); $unchanged" }
+  $parsed = $null
   try {
+    # Assign first: PowerShell 5.1 emits the whole array as one pipeline object.
     $parsed = $Json | ConvertFrom-Json -ErrorAction Stop
   } catch {
-    # PM2 7 puts its own username beside Windows USERNAME. PowerShell 5.1
-    # rejects that object before it can inspect any of the service fields.
-    # During verification, Windows can also retain an old spelling of a YiDa
-    # switch after --update-env. Only coalesce identical strings in each view.
+    # PowerShell rejects names that differ only in case, but PM2 keeps every
+    # spelling it has seen (SYSTEMDRIVE beside SystemDrive). Windows treats them
+    # as one variable: merge identical strings, never choose between values.
+    # PM2 7 also puts its own username field beside Windows USERNAME.
+    # Other apps are dropped here so that their settings cannot block this one.
     $normalize = @'
-const apps = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'))
-for (const app of apps) {
-  const env = app.pm2_env
-  if (env && Object.hasOwn(env, 'USERNAME')) delete env.username
-  for (const view of [env, env?.env]) {
-    if (!view) continue
-    for (const key of process.argv.slice(1)) {
-      const names = Object.keys(view).filter(name => name.toUpperCase() === key)
-      if (names.length < 2) continue
-      const value = view[names[0]]
-      if (typeof value !== 'string' || names.some(name => view[name] !== value)) process.exit(1)
-      for (const name of names) delete view[name]
-      view[key] = value
+try {
+  const text = Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8')
+  const target = process.argv[1].toLowerCase()
+  const apps = JSON.parse(text).filter(app => String(app?.name).toLowerCase() === target)
+  const conflicts = new Set()
+  for (const app of apps) {
+    const env = app.pm2_env
+    if (env && Object.hasOwn(env, 'USERNAME')) delete env.username
+    for (const view of [env, env?.env]) {
+      if (!view) continue
+      const seen = new Map()
+      for (const name of Object.keys(view)) {
+        const key = name.toUpperCase()
+        if (!seen.has(key)) seen.set(key, name)
+        else if (typeof view[name] === 'string' && view[name] === view[seen.get(key)]) delete view[name]
+        else conflicts.add(key)
+      }
     }
   }
+  const result = conflicts.size ? [...conflicts].sort().join(', ') : JSON.stringify(apps)
+  process.stdout.write(Buffer.from(result).toString('base64'))
+  process.exitCode = conflicts.size ? 3 : 0
+} catch {
+  process.exitCode = 2
 }
-process.stdout.write(Buffer.from(JSON.stringify(apps)).toString('base64'))
 '@
-    # Keep the jlist (including process settings) off the command line and logs.
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
-    $normalized = $encoded | & node -e $normalize @SwitchKeys 2>$null
-    if ($LASTEXITCODE -ne 0 -or !$normalized) { throw 'Unable to parse PM2 list' }
-    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($normalized))
-    $parsed = $text | ConvertFrom-Json -ErrorAction Stop
+    $exitCode = -1
+    try {
+      # Keep the jlist (including process settings) off the command line and logs.
+      $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+      $reply = $encoded | & node -e $normalize $AppName 2>$null
+      $exitCode = $LASTEXITCODE
+      $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($reply))
+      if ($exitCode -eq 0) { $parsed = $text | ConvertFrom-Json -ErrorAction Stop }
+    } catch {
+      # The original error can quote process settings. Report only the outcome.
+      $exitCode = -1
+    }
+    # Names only: the values can be credentials.
+    if ($exitCode -eq 3) { throw "$failure (different values under names that differ only in case: $text); $unchanged" }
+    if ($exitCode -ne 0) { throw "$failure; $unchanged" }
   }
   return $parsed
 }
@@ -338,23 +363,16 @@ function Get-Pm2AppProcess {
     [string]$AppName
   )
 
-  $inspection = Invoke-Pm2Inspection -Pm2Command $Pm2Command -Arguments @('jlist')
+  # Without --silent, the first call after a reboot prints the daemon banner
+  # before the list, which would make a healthy cold start unreadable.
+  $inspection = Invoke-Pm2Inspection -Pm2Command $Pm2Command -Arguments @('jlist', '--silent')
   if ($inspection.ExitCode -ne 0) {
     return $null
   }
 
   $json = ($inspection.Output | Out-String).Trim()
-  if ([string]::IsNullOrWhiteSpace($json)) {
-    return $null
-  }
-
-  try {
-    $apps = ConvertFrom-Pm2List -Json $json
-    return @($apps) | Where-Object { $_.name -eq $AppName } | Select-Object -First 1
-  }
-  catch {
-    return $null
-  }
+  $apps = ConvertFrom-Pm2List -Json $json -AppName $AppName
+  return @($apps) | Where-Object { $_.name -eq $AppName } | Select-Object -First 1
 }
 
 function Test-Pm2AppMatchesTarget {
@@ -432,13 +450,13 @@ function Get-VerifiedPm2Target {
   try {
     # Suppress PM2's first-run banner so stdout remains a single JSON array.
     $inspection = Invoke-Pm2Inspection -Pm2Command $pm2Command -Arguments @('jlist', '--silent')
+    if ($inspection.ExitCode -ne 0) { throw 'jlist failed' }
     $json = ($inspection.Output | Out-String).Trim()
-    if ($inspection.ExitCode -ne 0 -or !$json.StartsWith('[')) { throw 'invalid jlist' }
-    $apps = @(ConvertFrom-Pm2List -Json $json -SwitchKeys $YidaSwitchKeys | Where-Object { $_.name -eq $Pm2AppName })
   }
   catch {
     throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: unable to inspect the PM2 app'
   }
+  $apps = @(ConvertFrom-Pm2List -Json $json -AppName $Pm2AppName | Where-Object { $_.name -eq $Pm2AppName })
   if (!$apps.Count) { return }
   if ($apps.Count -ne 1 -or $apps[0].name -cne $Pm2AppName -or
       !(Test-Pm2AppMatchesTarget -App $apps[0] -ExpectedScriptPath $expectedScriptPath -ExpectedCwd $resolvedRoot)) {
@@ -681,7 +699,8 @@ New-Item -ItemType Directory -Force -Path (Join-Path $resolvedRoot 'output\logs'
 $pm2Command = Resolve-Pm2Command -BaseDir $resolvedRoot
 $expectedScriptPath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js'
 # Check the binding again before any verified restart or deletion. Ordinary
-# startup retains its recovery path for stale or uninspectable definitions.
+# startup retains its recovery path for stale definitions, but also stops when
+# the PM2 list cannot be parsed.
 $existingApp = if ($YidaActivation) {
   Assert-Pm2UpgradeConfiguration -BeforeActivation -RequireOnline:($YidaActivation -eq 'rollback')
 } elseif ($VerifyStartedConfig) {

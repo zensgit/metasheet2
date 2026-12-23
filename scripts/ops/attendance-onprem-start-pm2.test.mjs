@@ -466,23 +466,60 @@ test(`${shellLabel}: retired sensitive keys absent from synthetic app.env force 
   assert.ok(!run.verbs.includes('restart'))
 })
 
-test(`${shellLabel}: malformed jlist preserves existing sensitive retirement fallback`, { timeout: TEST_TIMEOUT_MS }, (t) => {
-  const fixture = createFixture(t, {
-    jlist: nativeOk('[{ this is not json'),
-    describe: nativeOk(''),
-  })
-  const envText = fs.readFileSync(path.join(fixture.root, 'app.env'), 'utf8')
-  for (const key of retiredSensitiveKeys) {
-    assert.equal(envText.includes(key), false, 'synthetic app.env must not contain retired keys')
+// PowerShell wraps long errors at the console width and can add colour codes.
+function assertListParseFailure(run, detail = '') {
+  assertFailedWithoutReady(run)
+  const plain = run.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '')
+  assert.ok(plain.includes(`PACKAGE_PM2_CONFIG_UNVERIFIED:PM2listparsefailed${detail}`), run.output)
+  assert.deepEqual(run.invocations.map((entry) => entry.args), [['jlist', '--silent']])
+}
+
+test(`${shellLabel}: an unreadable jlist reports a parse failure and never replaces the app`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
+  const fixture = createFixture(t)
+  for (const stdout of ['[{ this is not json', '{"name":"metasheet-backend"}', '']) {
+    fs.rmSync(fixture.logPath, { force: true })
+    writeFakeConfig(fixture, { jlist: nativeOk(stdout) })
+    assertListParseFailure(runStartPm2(fixture))
   }
-  const run = runStartPm2(fixture)
-  assertReady(run)
-  assert.deepEqual(run.verbs, ['jlist', 'describe', 'delete', 'start', 'save'])
-  assert.match(
-    run.output,
-    /pm2 jlist did not return metasheet-backend; deleting existing pm2 app definition to retire sensitive\/test-only env keys/,
-  )
-  assert.ok(!run.verbs.includes('restart'))
+})
+
+const startupModes = [[], ['-VerifyUpgradeConfig'], ['-VerifyStartedConfig']]
+
+function caseVariantFixture(t, top, nested) {
+  const fixture = createFixture(t)
+  const selected = path.join(fixture.root, 'app.env')
+  writeUtf8(selected, 'DATABASE_URL=synthetic\n')
+  const shared = { DATABASE_URL: 'synthetic', METASHEET_ONPREM_ENV_FILE: selected }
+  const apps = matchingApp(fixture.root, { ...shared, ...top, status: 'online', env: { ...shared, ...nested } })
+  // Another app on the same host must not decide whether this one can start.
+  apps.unshift({ name: 'unrelated', pm2_env: { SYSTEMDRIVE: 'other-1', SystemDrive: 'other-2' } })
+  writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(apps)) })
+  return fixture
+}
+
+test(`${shellLabel}: SYSTEMDRIVE and SystemDrive with the same value are merged and the app restarts in place`, { timeout: TEST_TIMEOUT_MS * 3 }, (t) => {
+  const same = { SYSTEMDRIVE: 'C:', SystemDrive: 'C:', username: 'pm2-user', USERNAME: 'windows-user' }
+  const fixture = caseVariantFixture(t, same, { SystemDrive: 'C:', SYSTEMDRIVE: 'C:', Path: 'p', PATH: 'p' })
+  const expected = [['jlist', 'restart', 'save'], ['jlist'], ['jlist', 'restart', 'jlist', 'save']]
+  for (const [index, args] of startupModes.entries()) {
+    fs.rmSync(fixture.logPath, { force: true })
+    const run = runStartPm2(fixture, args)
+    assert.equal(run.status, 0, run.output)
+    assert.deepEqual(run.verbs, expected[index])
+  }
+})
+
+test(`${shellLabel}: SYSTEMDRIVE and SystemDrive with different values stop before any PM2 change`, { timeout: TEST_TIMEOUT_MS * 6 }, (t) => {
+  const different = { SYSTEMDRIVE: 'synthetic-first', SystemDrive: 'synthetic-second' }
+  for (const views of [[different, {}], [{}, different]]) {
+    const fixture = caseVariantFixture(t, ...views)
+    for (const args of startupModes) {
+      fs.rmSync(fixture.logPath, { force: true })
+      const run = runStartPm2(fixture, args)
+      assertListParseFailure(run, '(differentvaluesundernamesthatdifferonlyincase:SYSTEMDRIVE)')
+      assert.doesNotMatch(run.output, /synthetic-(first|second)/)
+    }
+  }
 })
 
 test('a config-only root can plan without PM2, an installed offline backend cannot', t => {
@@ -579,7 +616,7 @@ test('PM2 rollback accepts only missing YiDa keys reset to literal false, never 
     [{ ...db, [key]: false, [alias]: false }, db],
     [db, { ...db, [key]: 'false', [alias]: false }],
     [{ ...db, [key]: 'false' }, { ...db, [alias]: true }],
-    [{ ...db, [key]: 'false', database_url: db.DATABASE_URL }, db],
+    [{ ...db, [key]: 'false', database_url: 'other' }, db],
   ]) {
     const result = verify({ ...db, [key]: 'false' }, top, nested)
     assertFailedWithoutReady(result)
