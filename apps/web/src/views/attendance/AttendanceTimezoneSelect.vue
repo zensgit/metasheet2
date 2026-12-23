@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useAttrs, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useAttrs, useId, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import {
+  attendanceZoneClockChange,
   formatTimezoneOptionLabel,
   isRecognizedAttendanceTimeZone,
+  parseTimezoneOffsetQuery,
+  resolveAttendanceTimezoneText,
   timezoneChoiceMatchesQuery,
   type TimezoneChoice,
 } from './attendanceTimezones'
@@ -27,6 +30,8 @@ const props = defineProps<{
   emptyLabel?: string
   emptyDisabled?: boolean
   tr?: (en: string, zh: string) => string
+  /** Ids of the parent's own messages. They stay in front of the notes of this field. */
+  ariaDescribedby?: string
 }>()
 
 const emit = defineEmits<{
@@ -39,7 +44,10 @@ const open = ref(false)
 const editing = ref(false)
 const query = ref('')
 const activeIndex = ref(0)
+const highlightMoved = ref(false)
+const commitMessage = ref('')
 const root = ref<HTMLElement | null>(null)
+const generatedId = useId()
 
 const searchPlaceholder = computed(() => (isZh.value ? '+8、-5 或城市' : '+8, -5, or a city'))
 const placeholder = computed(() => (!String(props.modelValue || '').trim() && props.emptyLabel) ? props.emptyLabel : searchPlaceholder.value)
@@ -91,31 +99,62 @@ const visibleGroups = computed<VisibleGroup[]>(() => {
 
 const visibleOptions = computed(() => visibleGroups.value.flatMap(group => group.options))
 
+const noteId = computed(() => `${props.id || generatedId}-clock-note`)
+const messageId = computed(() => `${props.id || generatedId}-tz-message`)
+
+const clockChange = computed(() => {
+  const zone = String(props.modelValue || '').trim()
+  if (!zone) return null
+  return attendanceZoneClockChange(zone, new Date().getFullYear())
+})
+
+const clockNote = computed(() => {
+  const change = clockChange.value
+  if (!change) return ''
+  const en = `Clocks change: ${change.winter} in winter, ${change.summer} in summer.`
+  const zh = `有夏令时：冬季 ${change.winter}，夏季 ${change.summer}。`
+  if (props.tr) return props.tr(en, zh)
+  return isZh.value ? zh : en
+})
+
+function unmatchedCopy(): string {
+  const en = 'No unique match. Kept the previous value.'
+  const zh = '没有唯一匹配，已保留原来的值。'
+  if (props.tr) return props.tr(en, zh)
+  return isZh.value ? zh : en
+}
+
+const describedBy = computed(() => {
+  const ids: string[] = props.ariaDescribedby ? [props.ariaDescribedby] : []
+  if (commitMessage.value) ids.push(messageId.value)
+  if (clockNote.value) ids.push(noteId.value)
+  return ids.length > 0 ? ids.join(' ') : undefined
+})
+
 function emitValue(value: string): void {
   emit('update:modelValue', value)
 }
 
-function commitFromText(text: string): void {
+function commitFromText(text: string, live = false): void {
   const trimmed = text.trim()
   if (!trimmed) return
-  const exact = flatOptions.value.find(option => option.value.toLowerCase() === trimmed.toLowerCase())
-  if (exact) {
-    emitValue(exact.value)
+  const resolved = resolveAttendanceTimezoneText(trimmed, flatOptions.value)
+  if (!resolved) {
+    if (!live) commitMessage.value = unmatchedCopy()
     return
   }
-  const hits = flatOptions.value.filter(option => timezoneChoiceMatchesQuery(option, trimmed))
-  if (hits.length === 1) {
-    emitValue(hits[0]!.value)
-    return
-  }
-  if (hits.length === 0) emitValue(trimmed)
+  if (live && resolved.kind !== 'exact') return
+  commitMessage.value = ''
+  emitValue(resolved.id)
 }
 
 function choose(option: TimezoneChoice): void {
+  commitMessage.value = ''
   emitValue(option.value)
   editing.value = false
   query.value = ''
   open.value = false
+  highlightMoved.value = false
 }
 
 function onFocus(): void {
@@ -123,6 +162,8 @@ function onFocus(): void {
   editing.value = true
   query.value = ''
   open.value = true
+  highlightMoved.value = false
+  commitMessage.value = ''
   activeIndex.value = Math.max(0, visibleOptions.value.findIndex(option => option.value === props.modelValue))
 }
 
@@ -132,8 +173,9 @@ function onInput(event: Event): void {
   query.value = text
   open.value = true
   activeIndex.value = 0
-  const exact = flatOptions.value.find(option => option.value.toLowerCase() === text.trim().toLowerCase())
-  if (exact) emitValue(exact.value)
+  highlightMoved.value = false
+  commitMessage.value = ''
+  commitFromText(text, true)
 }
 
 function onChange(event: Event): void {
@@ -141,6 +183,7 @@ function onChange(event: Event): void {
   query.value = text
   editing.value = true
   if (!text.trim()) {
+    commitMessage.value = ''
     emitValue('')
     return
   }
@@ -161,12 +204,14 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     open.value = true
+    highlightMoved.value = true
     activeIndex.value = Math.min(activeIndex.value + 1, Math.max(visibleOptions.value.length - 1, 0))
     return
   }
   if (event.key === 'ArrowUp') {
     event.preventDefault()
     open.value = true
+    highlightMoved.value = true
     activeIndex.value = Math.max(activeIndex.value - 1, 0)
     return
   }
@@ -178,8 +223,10 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (event.key === 'Enter') {
     event.preventDefault()
+    const trimmed = query.value.trim()
     const picked = open.value ? visibleOptions.value[activeIndex.value] : undefined
-    if (picked && query.value.trim()) {
+    const offsetQuery = parseTimezoneOffsetQuery(trimmed) !== null
+    if (picked && trimmed && (highlightMoved.value || offsetQuery)) {
       choose(picked)
       return
     }
@@ -187,6 +234,7 @@ function onKeydown(event: KeyboardEvent): void {
     editing.value = false
     query.value = ''
     open.value = false
+    highlightMoved.value = false
   }
 }
 
@@ -225,12 +273,25 @@ onBeforeUnmount(() => {
       :aria-expanded="open ? 'true' : 'false'"
       aria-autocomplete="list"
       v-bind="attrs"
+      :aria-describedby="describedBy"
       @focus="onFocus"
       @input="onInput"
       @change="onChange"
       @blur="onBlur"
       @keydown="onKeydown"
     />
+    <span
+      v-if="commitMessage"
+      :id="messageId"
+      class="attendance-tz__note"
+      data-attendance-timezone-unmatched
+    >{{ commitMessage }}</span>
+    <span
+      v-if="clockNote"
+      :id="noteId"
+      class="attendance-tz__note"
+      data-attendance-timezone-clock-note
+    >{{ clockNote }}</span>
     <ul v-if="open" class="attendance-tz__menu" role="listbox" data-attendance-timezone-menu>
       <template v-for="group in visibleGroups" :key="group.id">
         <li v-if="group.label" class="attendance-tz__group" data-attendance-timezone-group>{{ group.label }}</li>
@@ -320,5 +381,14 @@ onBeforeUnmount(() => {
   padding: 6px 8px;
   color: #667085;
   font-size: 12px;
+}
+
+.attendance-tz__note {
+  display: block;
+  margin: 0;
+  padding: 0;
+  color: #667085;
+  font-size: 12px;
+  line-height: 16px;
 }
 </style>

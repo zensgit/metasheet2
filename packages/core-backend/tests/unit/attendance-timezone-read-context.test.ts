@@ -215,9 +215,9 @@ describe('attendance readonly timezone context', () => {
     expect(timezoneLabel({ ...punches, timezone: 'Etc/GMT0' })).toBe('+00:00')
     expect(timezoneLabel({ ...punches, timezone: 'Zulu' })).toBe('+00:00')
     expect(timezoneLabel({
-      timezone: 'America/St_Johns', work_date: '2026-01-15',
+      timezone: 'America/Metlakatla', work_date: '2026-01-15',
       first_in_at: '2026-01-15T15:00:00Z', last_out_at: '2026-01-15T23:00:00Z',
-    })).toBe('-03:30 · America/St_Johns')
+    })).toBe('-09:00 · America/Metlakatla')
     expect(timezoneLabel({ ...punches, timezone: '' })).toBeNull()
     expect(timezoneLabel({ ...punches, timezone: 'Not/AZone' })).toBeNull()
     expect(timezoneLabel({ ...punches, timezone: 'Factory' })).toBeNull()
@@ -236,7 +236,7 @@ describe('attendance readonly timezone context', () => {
 
   it('uses the offset at local noon when the row has no punch', () => {
     expect(timezoneLabel({ timezone: 'America/New_York', work_date: '2026-11-01' })).toBe('-05:00 · 纽约')
-    expect(timezoneLabel({ timezone: 'Pacific/Tongatapu', work_date: '2002-01-26' })).toBe('+14:00 · Pacific/Tongatapu')
+    expect(timezoneLabel({ timezone: 'Pacific/Tongatapu', work_date: '2002-01-26' })).toBe('+14:00 · 努库阿洛法')
   })
 
   describe('segment punches in the export timezone label', () => {

@@ -66,7 +66,7 @@ describe('attendance timezone export cells', () => {
     { zone: 'Greenwich', workDate: '2026-11-04', expected: '+00:00' },
     { zone: 'Etc/Greenwich', workDate: '2026-11-04', expected: '+00:00' },
     { zone: 'GMT', workDate: '2026-11-04', expected: '+00:00' },
-    { zone: 'America/St_Johns', workDate: '2026-07-01', expected: '-02:30 · America/St_Johns' },
+    { zone: 'America/St_Johns', workDate: '2026-07-01', expected: '-02:30 · 圣约翰斯' },
     { zone: '', workDate: '2026-11-04', expected: null },
     { zone: 'Not/AZone', workDate: '2026-11-04', expected: null },
   ])('formats $zone on $workDate without punches', ({ zone, workDate, expected }) => {
@@ -123,7 +123,7 @@ describe('attendance timezone export cells', () => {
     {
       zone: 'Pacific/Tongatapu',
       workDate: '2002-01-26',
-      expected: '+14:00 · Pacific/Tongatapu',
+      expected: '+14:00 · 努库阿洛法',
     },
   ])('uses local noon when $zone has no punches', ({ zone, workDate, expected }) => {
     expect(fieldValue({ timezone: zone, work_date: workDate }, 'attendance_timezone')).toBe(expected)

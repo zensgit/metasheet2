@@ -4,16 +4,21 @@ import { useLocale } from '../src/composables/useLocale'
 import AttendanceTimezoneSelect from '../src/views/attendance/AttendanceTimezoneSelect.vue'
 import { formatTimezoneLabel } from '../src/utils/timezones'
 import {
+  attendanceZoneClockChange,
   attendanceZoneDisplayId,
   attendanceZoneHasNoPlace,
+  attendanceZoneSearchTerms,
   buildTimezoneOptionEntries,
   buildTimezoneOptionGroups,
   buildTimezoneOptions,
+  canonicalAttendanceZoneId,
   formatTimezoneOffsetLabel,
   formatTimezoneOptionLabel,
   isAttendanceInternalTimezone,
   parseTimezoneOffsetQuery,
+  resolveAttendanceTimezoneText,
   timezoneChoiceMatchesQuery,
+  timezoneChoiceMatchesWordStart,
 } from '../src/views/attendance/attendanceTimezones'
 
 describe('attendanceTimezones', () => {
@@ -103,12 +108,139 @@ describe('attendanceTimezones', () => {
     expect(formatTimezoneOptionLabel('Asia/Calcutta', at, 'zh')).toBe('+05:30 · 加尔各答')
     expect(formatTimezoneOptionLabel('Asia/Saigon', at, 'zh')).toBe('+07:00 · 胡志明市')
     expect(formatTimezoneOptionLabel('America/Buenos_Aires', at, 'zh')).toBe('-03:00 · 布宜诺斯艾利斯')
-    expect(formatTimezoneOptionLabel('Asia/Calcutta', at, 'en')).toBe('+05:30 · Asia/Calcutta')
-    expect(formatTimezoneOptionLabel('Asia/Katmandu', at, 'zh')).toBe('+05:45 · Asia/Katmandu')
+    expect(formatTimezoneOptionLabel('Asia/Calcutta', at, 'en')).toBe('+05:30 · Asia/Kolkata')
+    expect(formatTimezoneOptionLabel('Asia/Saigon', at, 'en')).toBe('+07:00 · Asia/Ho_Chi_Minh')
+    expect(formatTimezoneOptionLabel('Asia/Katmandu', at, 'en')).toBe('+05:45 · Asia/Kathmandu')
+    expect(formatTimezoneOptionLabel('Asia/Rangoon', at, 'en')).toBe('+06:30 · Asia/Yangon')
+    expect(formatTimezoneOptionLabel('Europe/Kiev', at, 'en')).toBe('+03:00 · Europe/Kyiv')
+    expect(formatTimezoneOptionLabel('America/Buenos_Aires', at, 'en')).toBe('-03:00 · America/Argentina/Buenos_Aires')
+    expect(formatTimezoneOptionLabel('Asia/Katmandu', at, 'zh')).toBe('+05:45 · 加德满都')
     expect(attendanceZoneDisplayId('Asia/Katmandu')).toBe('Asia/Kathmandu')
     expect(attendanceZoneDisplayId('Asia/Rangoon')).toBe('Asia/Yangon')
     expect(attendanceZoneDisplayId('Europe/Kiev')).toBe('Europe/Kyiv')
     expect(formatTimezoneOptionLabel('Asia/Calcutta', at, 'zh')).not.toMatch(/utc|gmt/i)
+  })
+
+  it('names clock-change cities and capitals in Chinese, and keeps the stored id in English', () => {
+    const june = new Date('2026-06-15T12:00:00Z')
+    const january = new Date('2026-01-15T12:00:00Z')
+    expect(formatTimezoneOptionLabel('Europe/Zurich', june, 'zh')).toBe('+02:00 · 苏黎世')
+    expect(formatTimezoneOptionLabel('Europe/Zurich', january, 'zh')).toBe('+01:00 · 苏黎世')
+    expect(formatTimezoneOptionLabel('Europe/Berlin', june, 'zh')).toBe('+02:00 · 柏林')
+    expect(formatTimezoneOptionLabel('America/New_York', june, 'zh')).toBe('-04:00 · 纽约')
+    expect(formatTimezoneOptionLabel('Australia/Sydney', june, 'zh')).toBe('+10:00 · 悉尼')
+    expect(formatTimezoneOptionLabel('Australia/Sydney', january, 'zh')).toBe('+11:00 · 悉尼')
+    expect(formatTimezoneOptionLabel('Australia/Lord_Howe', june, 'zh')).toBe('+10:30 · 豪勋爵岛')
+    expect(formatTimezoneOptionLabel('Australia/Lord_Howe', january, 'zh')).toBe('+11:00 · 豪勋爵岛')
+    expect(formatTimezoneOptionLabel('Asia/Shanghai', june, 'zh')).toBe('+08:00 · 北京')
+    expect(formatTimezoneOptionLabel('Asia/Tehran', june, 'zh')).toBe('+03:30 · 德黑兰')
+    expect(formatTimezoneOptionLabel('Asia/Kolkata', june, 'zh')).toBe('+05:30 · 加尔各答')
+    expect(formatTimezoneOptionLabel('Europe/Zurich', june, 'en')).toBe('+02:00 · Europe/Zurich')
+    expect(formatTimezoneOptionLabel('Asia/Calcutta', june, 'en')).toBe('+05:30 · Asia/Kolkata')
+    expect(formatTimezoneOptionLabel('Europe/Zurich', june, 'zh')).not.toMatch(/utc|gmt/i)
+  })
+
+  it('searches modern names of old ids in both languages and keeps those ids in the list', () => {
+    const listed = buildTimezoneOptions()
+    expect(listed).toContain('Asia/Calcutta')
+    expect(listed).toContain('Asia/Saigon')
+    expect(listed).toContain('Asia/Katmandu')
+    expect(listed).toContain('Asia/Rangoon')
+    expect(listed).toContain('Europe/Kiev')
+    expect(listed).toContain('America/Buenos_Aires')
+    expect(listed).not.toContain('Asia/Kolkata')
+    expect(listed).not.toContain('Europe/Kyiv')
+    const calcutta = { value: 'Asia/Calcutta', label: '+05:30 · Asia/Calcutta' }
+    const saigon = { value: 'Asia/Saigon', label: '+07:00 · Asia/Saigon' }
+    const katmandu = { value: 'Asia/Katmandu', label: '+05:45 · Asia/Katmandu' }
+    const rangoon = { value: 'Asia/Rangoon', label: '+06:30 · Asia/Rangoon' }
+    const kiev = { value: 'Europe/Kiev', label: '+03:00 · Europe/Kiev' }
+    for (const [choice, query] of [
+      [calcutta, 'Kolkata'],
+      [calcutta, '加尔各答'],
+      [saigon, 'Ho Chi Minh'],
+      [saigon, '胡志明市'],
+      [katmandu, 'Kathmandu'],
+      [katmandu, '加德满都'],
+      [rangoon, 'Yangon'],
+      [rangoon, '仰光'],
+      [kiev, 'Kyiv'],
+      [kiev, '基辅'],
+    ] as const) {
+      expect(timezoneChoiceMatchesQuery(choice, query), query).toBe(true)
+      expect(timezoneChoiceMatchesWordStart(choice, query), query).toBe(true)
+    }
+    for (const [oldId, modernId] of [
+      ['Asia/Calcutta', 'Asia/Kolkata'],
+      ['Asia/Saigon', 'Asia/Ho_Chi_Minh'],
+      ['Asia/Katmandu', 'Asia/Kathmandu'],
+      ['Asia/Rangoon', 'Asia/Yangon'],
+      ['Europe/Kiev', 'Europe/Kyiv'],
+      ['America/Buenos_Aires', 'America/Argentina/Buenos_Aires'],
+    ] as const) {
+      expect(canonicalAttendanceZoneId(modernId)).toBe(canonicalAttendanceZoneId(oldId))
+      expect(attendanceZoneSearchTerms(oldId)).toContain(modernId)
+    }
+  })
+
+  it('treats a mid-word hit as no choice and a word start as a choice', () => {
+    const tirane = { value: 'Europe/Tirane', label: '+01:00 · Europe/Tirane' }
+    const tehran = { value: 'Asia/Tehran', label: '+03:30 · 德黑兰' }
+    const berlin = { value: 'Europe/Berlin', label: '+01:00 · Europe/Berlin' }
+    const york = { value: 'America/New_York', label: '-05:00 · America/New_York' }
+    expect(timezoneChoiceMatchesQuery(tirane, 'Iran')).toBe(true)
+    expect(timezoneChoiceMatchesWordStart(tirane, 'Iran')).toBe(false)
+    expect(timezoneChoiceMatchesWordStart(tehran, 'Iran')).toBe(false)
+    expect(timezoneChoiceMatchesWordStart(berlin, 'Ber')).toBe(true)
+    expect(timezoneChoiceMatchesWordStart(york, 'New York')).toBe(true)
+    expect(timezoneChoiceMatchesWordStart(york, 'york')).toBe(true)
+    expect(resolveAttendanceTimezoneText('Iran', [tirane, tehran, berlin])).toEqual({ id: 'Asia/Tehran', kind: 'recognized' })
+    expect(resolveAttendanceTimezoneText('Iran', [tirane, berlin])).toEqual({ id: 'Asia/Tehran', kind: 'recognized' })
+    expect(resolveAttendanceTimezoneText('Ber', [berlin])).toEqual({ id: 'Europe/Berlin', kind: 'word' })
+    expect(resolveAttendanceTimezoneText('Ber', [berlin, { value: 'Atlantic/Bermuda', label: '-04:00 · Atlantic/Bermuda' }])).toBeNull()
+  })
+
+  it('stores a typed zone id in the browser spelling, and stores nothing for no match or several matches', () => {
+    const options = [
+      { value: 'Asia/Calcutta', label: '+05:30 · Asia/Calcutta' },
+      { value: 'Asia/Shanghai', label: '+08:00 · 北京', offsetMinutes: 480 },
+      { value: 'Europe/Berlin', label: '+01:00 · 柏林', offsetMinutes: 60 },
+      { value: 'Europe/Paris', label: '+01:00 · 巴黎', offsetMinutes: 60 },
+    ]
+    expect(resolveAttendanceTimezoneText('asia/kolkata', options)).toEqual({ id: 'Asia/Calcutta', kind: 'recognized' })
+    expect(resolveAttendanceTimezoneText('ASIA/KOLKATA', options)?.id).toBe('Asia/Calcutta')
+    expect(resolveAttendanceTimezoneText('america/new_york', options)).toEqual({ id: 'America/New_York', kind: 'recognized' })
+    expect(resolveAttendanceTimezoneText('zzz-no-such-zone', options)).toBeNull()
+    expect(resolveAttendanceTimezoneText('+1', options)).toBeNull()
+    expect(resolveAttendanceTimezoneText('+8', [options[1]!])).toEqual({ id: 'Asia/Shanghai', kind: 'offset' })
+    expect(resolveAttendanceTimezoneText('  ', options)).toBeNull()
+  })
+
+  it('states winter and summer only when the year has one safe clock change', () => {
+    expect(attendanceZoneClockChange('Europe/Berlin', 2026)).toEqual({ winter: '+01:00', summer: '+02:00' })
+    expect(attendanceZoneClockChange('America/New_York', 2026)).toEqual({ winter: '-05:00', summer: '-04:00' })
+    expect(attendanceZoneClockChange('Australia/Sydney', 2026)).toEqual({ winter: '+10:00', summer: '+11:00' })
+    expect(attendanceZoneClockChange('Australia/Lord_Howe', 2026)).toEqual({ winter: '+10:30', summer: '+11:00' })
+    expect(attendanceZoneClockChange('Pacific/Chatham', 2026)).toEqual({ winter: '+12:45', summer: '+13:45' })
+    expect(attendanceZoneClockChange('America/Santiago', 2026)).toEqual({ winter: '-04:00', summer: '-03:00' })
+    expect(attendanceZoneClockChange('America/St_Johns', 2026)).toEqual({ winter: '-03:30', summer: '-02:30' })
+    expect(attendanceZoneClockChange('Antarctica/McMurdo', 2026)).toEqual({ winter: '+12:00', summer: '+13:00' })
+    expect(attendanceZoneClockChange('Asia/Shanghai', 2026)).toBeNull()
+    expect(attendanceZoneClockChange('Asia/Tehran', 2026)).toBeNull()
+    expect(attendanceZoneClockChange('Asia/Kolkata', 2026)).toBeNull()
+    expect(attendanceZoneClockChange('Africa/Casablanca', 2026)).toBeNull()
+    expect(attendanceZoneClockChange('Africa/Casablanca', 2025)).toBeNull()
+    expect(attendanceZoneClockChange('Antarctica/Troll', 2026)).toBeNull()
+    expect(attendanceZoneClockChange('Not/AZone', 2026)).toBeNull()
+    const note = attendanceZoneClockChange('America/New_York', 2026)
+    expect(note && `${note.winter} ${note.summer}`).not.toMatch(/utc|gmt/i)
+  })
+
+  it('computes a clock-change note once for a zone and year', () => {
+    const first = attendanceZoneClockChange('Australia/Lord_Howe', 2026)
+    const second = attendanceZoneClockChange('Australia/Lord_Howe', 2026)
+    expect(second).toBe(first)
+    expect(attendanceZoneClockChange('Australia/Lord_Howe', 2027)).not.toBe(first)
   })
 
   it('groups timezone options into common and regional buckets', () => {

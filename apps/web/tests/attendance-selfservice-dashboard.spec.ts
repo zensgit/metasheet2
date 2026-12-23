@@ -2481,7 +2481,7 @@ describe('Attendance self-service dashboard', () => {
 
     it.each([
       ['a New York company, without the offset of today', 'America/New_York', '纽约', '入: 2026/4/14 21:00:00 (-04:00 · 纽约)'],
-      ['a company at offset zero all year', 'Africa/Abidjan', '+00:00 · Africa/Abidjan', '入: 2026/4/15 01:00:00 (+00:00 · Africa/Abidjan)'],
+      ['a company at offset zero all year', 'Africa/Abidjan', '+00:00 · 阿比让', '入: 2026/4/15 01:00:00 (+00:00 · 阿比让)'],
     ])('cards and banners name the company zone the same way: %s', async (_name, zone, label, requestedIn) => {
       expect(await overviewZoneTexts(zone)).toEqual({
         cards: Array(3).fill(`按公司时区 ${label} 统计`),
