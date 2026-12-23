@@ -17,9 +17,11 @@
  *   B1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *
  * FIELD CREATE. POST /fields (a generated id, a caller-chosen new id, a caller-chosen id the sheet's config history
- * names) is compared the same way with tests/fixtures/attendance-mirror-fence-off-aoi16-field-create.json, captured
- * with `AOI16_CAPTURE_CREATE_BASELINE=<path>` on the commit that adds those cases, whose src that route is unchanged
- * in (B1c).
+ * names, and an auto-number field without and with an `order`) is compared the same way with
+ * tests/fixtures/attendance-mirror-fence-off-aoi16-field-create.json, captured with
+ * `AOI16_CAPTURE_CREATE_BASELINE=<path>` on the commit that adds those cases, whose src that route is unchanged
+ * in (B1c). The auto-number cases were added later and captured on the src of main before AOI-16; the cases captured
+ * before stayed byte-identical.
  *
  * Mock query, no database.
  */
@@ -102,6 +104,9 @@ const FIELD_REVISIONS_SQL = "SELECT id, entity_id, action, before FROM meta_conf
 const FIELD_ID_HISTORY_SQL = "SELECT 1 FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'field' AND entity_id = $2 LIMIT 1"
 /** The sheet's canonical write fence (canonical-sheet-fence.ts), taken by the field edits under enforcement. */
 const FENCE_SQL = 'SELECT pg_advisory_xact_lock(hashtext($1))'
+/** AOI-17: the field reads lock, one two-int4 key ('AT17', 1) all sheets share, and an un-create's read of the field's type. */
+const FIELD_READS_LOCK = { sql: 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)', params: [0x41543137, 1] }
+const FIELD_TYPE_SQL = 'SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1'
 const isSheetFence = (s: { sql: string; params: unknown[] }) => s.sql === FENCE_SQL
   && (['plain', 'derived', 'mirror', 'broken'] as const).some((foreign) => s.params[0] === canonicalSheetFenceKey(`sht_aoi16_source_${foreign}`))
 /** A second well-formed mirror, of the organization ORG's own attendance project. */
@@ -518,7 +523,20 @@ function createCasesFor(foreign: Foreign, admin: Session): Case[] {
   ]
 }
 
-const CREATE_CASES = (['plain', 'derived'] as const).flatMap((foreign) => createCasesFor(foreign, SESSIONS['admin:no-org']))
+/** POST /fields of an auto-number field on the source sheet, with a generated id, without and with an `order`. */
+function autoNumberCreateCasesFor(foreign: Foreign, admin: Session): Case[] {
+  const sheetId = sourceOf(foreign)
+  const post = (body: Record<string, unknown>) => http(admin, 'post', '/api/multitable/fields', { sheetId, type: 'autoNumber', ...body })
+  return [
+    { key: `field-create:auto-number:${foreign}`, foreign, kind: 'create', run: () => post({ name: 'Created number' }) },
+    { key: `field-create:auto-number-order:${foreign}`, foreign, kind: 'create', run: () => post({ name: 'Created number', order: 1 }) },
+  ]
+}
+const isAutoNumberCreate = (testCase: Case) => testCase.key.startsWith('field-create:auto-number')
+
+const CREATE_CASES = (['plain', 'derived'] as const).flatMap((foreign) => [
+  ...createCasesFor(foreign, SESSIONS['admin:no-org']), ...autoNumberCreateCasesFor(foreign, SESSIONS['admin:no-org']),
+])
 
 async function observe(testCase: Case): Promise<Observation> {
   world = testCase.world ? testCase.world() : worldOf(testCase.foreign)
@@ -643,7 +661,29 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
     const registry = testCase.foreign === 'derived' && testCase.kind !== 'rename'
       ? [{ sql: ATTENDANCE_MIRROR_REGISTRY_SQL, params: [[DERIVED], MIRROR_PLUGIN] }]
       : []
-    return [...own, ...registry]
+    // AOI-17: the source walk reads the field list of the foreign sheet the source's fields read (none for a rename),
+    // and for a re-point also of the sheet the new target is on.
+    const walk = testCase.kind === 'rename' ? [] : [
+      { sql: FIELDS_SQL, params: [FOREIGN_SHEET[testCase.foreign]] },
+      ...(/^field-patch:(link|lookup)-repoint:/.test(testCase.key) ? [{ sql: FIELDS_SQL, params: [OTHER_PLAIN] }] : []),
+    ]
+    // AOI-17: every type or property edit, drop, un-create and undelete here is of a link, lookup, rollup or formula field,
+    // so each takes the field reads lock; an un-create reads the field's type first, without a row lock.
+    const typeRead = testCase.key.startsWith('field-uncreate:') ? [{ sql: FIELD_TYPE_SQL, params: [F.lookup] }] : []
+    const reads = testCase.kind === 'edit' || testCase.kind === 'drop' || testCase.kind === 'undelete' ? [FIELD_READS_LOCK] : []
+    return [...own, ...walk, ...registry, ...typeRead, ...reads]
+  }
+  /** The capture's read of a deleted field's row; a FOR UPDATE on it under enforcement would show as `locked` (AOI-17 round 5c: none). */
+  const DROP_READ_SQL = 'SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1'
+  function withDropReadUnlocked(observed: Observation, isDelete: boolean): { comparable: Observation; locked: boolean } {
+    if (!isDelete) return { comparable: observed, locked: false }
+    let locked = false
+    const statements = observed.statements.map((statement) => {
+      if (statement.sql !== `${DROP_READ_SQL} FOR UPDATE`) return statement
+      locked = true
+      return { ...statement, sql: DROP_READ_SQL }
+    })
+    return { comparable: { ...observed, statements }, locked }
   }
   const sortedJson = (list: unknown[]) => list.map((item) => JSON.stringify(item)).sort()
 
@@ -654,10 +694,11 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
       setSwitch('true')
       const observed = await observe(testCase)
       const sheetId = sourceOf(testCase.foreign)
-      const chosen = !testCase.key.startsWith('field-create:generated-id:')
+      const chosen = !testCase.key.startsWith('field-create:generated-id:') && !isAutoNumberCreate(testCase)
+      // An auto-number create (generated id) adds the field edit fence only.
       const extra = chosen
         ? [{ sql: FENCE_SQL, params: [canonicalSheetFenceKey(sheetId)] }, { sql: FIELD_ID_HISTORY_SQL, params: [sheetId, testCase.key.startsWith('field-create:new-id:') ? 'fld_aoi16_created' : F.formula] }]
-        : []
+        : isAutoNumberCreate(testCase) ? [{ sql: FENCE_SQL, params: [canonicalSheetFenceKey(sheetId)] }] : []
       if (testCase.key.startsWith('field-create:dropped-id:')) {
         const result = observed.result as { status: number; body: string }
         seen[testCase.key] = {
@@ -677,15 +718,15 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
     expect(seen).toEqual(expected)
   }, 240_000)
 
-  it.skipIf(Boolean(CAPTURE_TARGET))('B2 switch on, plain foreign sheets: every result equals the capture; the statements are the capture\'s plus at most the sheet fence and the field list (and for an undelete the field revisions) of the sheet', async () => {
+  it.skipIf(Boolean(CAPTURE_TARGET))('B2 switch on, plain foreign sheets: every result equals the capture; the statements are the capture\'s plus at most the sheet fence and the field list (and for an undelete the field revisions) of the sheet, the field list of each sheet its fields read, and for an edit, drop, un-create or undelete of a link, lookup, rollup or formula field the field reads lock (an un-create reading the field\'s type first); no field row is locked for it (AOI-17)', async () => {
     const seen: Record<string, unknown> = {}
     const expected: Record<string, unknown> = {}
     for (const testCase of CASES.filter((c) => c.foreign === 'plain')) {
       setSwitch('true')
-      const observed = await observe(testCase)
-      const added = addedStatements(baseline[testCase.key], observed)
-      seen[testCase.key] = { result: JSON.stringify(observed.result), added: added && sortedJson(added) }
-      expected[testCase.key] = { result: JSON.stringify(baseline[testCase.key].result), added: sortedJson(expectedAdded(testCase)) }
+      const { comparable, locked } = withDropReadUnlocked(await observe(testCase), testCase.key.startsWith('field-delete:'))
+      const added = addedStatements(baseline[testCase.key], comparable)
+      seen[testCase.key] = { result: JSON.stringify(comparable.result), added: added && sortedJson(added), locked }
+      expected[testCase.key] = { result: JSON.stringify(baseline[testCase.key].result), added: sortedJson(expectedAdded(testCase)), locked: false }
     }
     expect(seen).toEqual(expected)
   }, 240_000)
@@ -695,13 +736,80 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
     const expected: Record<string, unknown> = {}
     for (const testCase of CASES.filter((c) => c.foreign === 'derived')) {
       setSwitch('true')
-      const observed = await observe(testCase)
-      const added = addedStatements(baseline[testCase.key], observed)
-      seen[testCase.key] = { result: JSON.stringify(observed.result), added: added && sortedJson(added) }
-      expected[testCase.key] = { result: JSON.stringify(baseline[testCase.key].result), added: sortedJson(expectedAdded(testCase)) }
+      const { comparable, locked } = withDropReadUnlocked(await observe(testCase), testCase.key.startsWith('field-delete:'))
+      const added = addedStatements(baseline[testCase.key], comparable)
+      seen[testCase.key] = { result: JSON.stringify(comparable.result), added: added && sortedJson(added), locked }
+      expected[testCase.key] = { result: JSON.stringify(baseline[testCase.key].result), added: sortedJson(expectedAdded(testCase)), locked: false }
     }
     expect(seen).toEqual(expected)
   }, 240_000)
+
+  it.skipIf(Boolean(CAPTURE_TARGET) || Boolean(CREATE_CAPTURE_TARGET))('B4 switch on, plain and derived foreign sheets, the writer fence off and on: an edit, drop, un-create, undelete or create of a link, lookup, rollup or formula field (a create with an id or without) takes the field reads lock once, after the sheet\'s fence, with no row locked or written before it (NOWAIT included: with the writer fence on, the link fence plan of a drop, an un-create or a link undelete locks its rows after it) and no fence of a sheet not yet fenced after it; a rename, a reorder, a plain property edit and a create of a plain or auto-number field take none (AOI-17)', async () => {
+    const isReads = (s: { sql: string; params: unknown[] }) => s.sql === FIELD_READS_LOCK.sql && JSON.stringify(s.params) === JSON.stringify(FIELD_READS_LOCK.params)
+    const ROW = /\bFOR (UPDATE|NO KEY UPDATE|SHARE|KEY SHARE)\b|^(UPDATE|INSERT INTO|DELETE FROM) /
+    const readerCreate = (foreign: Foreign, key: string, body: Record<string, unknown>): Case => ({
+      key: `field-create:${key}:${foreign}`, foreign, kind: 'create',
+      run: () => http(SESSIONS['admin:no-org'], 'post', '/api/multitable/fields', { sheetId: sourceOf(foreign), ...body }),
+    })
+    const plainEdit = (foreign: Foreign, key: string, body: Record<string, unknown>): Case => ({
+      key: `field-patch:${key}:${foreign}`, foreign, kind: 'rename',
+      run: () => http(SESSIONS['admin:no-org'], 'patch', `/api/multitable/fields/${F.title}`, body),
+    })
+    const cases: Case[] = [
+      ...CASES.filter((c) => c.kind !== 'chart' && c.kind !== 'sample' && (c.foreign === 'plain' || c.foreign === 'derived')),
+      ...CREATE_CASES.filter((c) => !c.key.startsWith('field-create:dropped-id:')),
+      ...(['plain', 'derived'] as const).flatMap((foreign) => [
+        readerCreate(foreign, 'lookup-generated-id', { name: 'Created lookup', type: 'lookup', property: { linkFieldId: F.link, targetFieldId: FOREIGN_FIELD, foreignSheetId: FOREIGN_SHEET[foreign] } }),
+        readerCreate(foreign, 'lookup-chosen-id', { id: 'fld_aoi16_created_lookup', name: 'Created lookup', type: 'lookup', property: { linkFieldId: F.link, targetFieldId: FOREIGN_FIELD, foreignSheetId: FOREIGN_SHEET[foreign] } }),
+        readerCreate(foreign, 'formula-generated-id', { name: 'Created formula', type: 'formula', property: { expression: `={${F.title}}` } }),
+        readerCreate(foreign, 'link-generated-id', { name: 'Created link', type: 'link', property: { foreignSheetId: FOREIGN_SHEET[foreign] } }),
+        {
+          key: `field-undelete:link:${foreign}`, foreign, kind: 'undelete',
+          run: () => {
+            const link = sourceFields(foreign).find((field) => field.id === F.link)!
+            world.fields = world.fields.filter((field) => field.id !== link.id)
+            world.revisions.push(revision({
+              id: 'rev_aoi17_delete_link', sheet_id: sourceOf(foreign), entity_id: link.id, action: 'delete',
+              before: { name: link.name, type: link.type, property: link.property, order: link.order }, changed_keys: ['name', 'type', 'property', 'order'],
+            }))
+            return configRestore(SESSIONS['admin:no-org'], sourceOf(foreign), 'rev_aoi17_delete_link', 'undelete')
+          },
+        } as Case,
+        plainEdit(foreign, 'title-reorder', { order: 5 }),
+        plainEdit(foreign, 'title-property', { property: {} }),
+      ]),
+    ]
+    const takesIt = (testCase: Case) => testCase.kind === 'edit' || testCase.kind === 'drop' || testCase.kind === 'undelete'
+      || /^field-create:(lookup|formula|link)-/.test(testCase.key)
+    const seen: Record<string, unknown> = {}
+    const expected: Record<string, unknown> = {}
+    const priorWriterFence = process.env.MULTITABLE_ENABLE_WRITER_FENCE
+    try {
+      for (const writerFence of ['off', 'on'] as const) {
+        setEnv('MULTITABLE_ENABLE_WRITER_FENCE', writerFence === 'on' ? 'true' : undefined)
+        for (const testCase of cases) {
+          setSwitch('true')
+          const statements = (await observe(testCase)).statements
+          const at = statements.findIndex(isReads)
+          const fenced = new Set(statements.slice(0, Math.max(at, 0)).filter(isSheetFence).map((s) => String(s.params[0])))
+          const key = `${writerFence}:${testCase.key}`
+          seen[key] = at < 0
+            ? { reads: 0 }
+            : {
+              reads: statements.filter(isReads).length,
+              ownFenceFirst: fenced.has(canonicalSheetFenceKey(sourceOf(testCase.foreign))),
+              rowsBefore: statements.slice(0, at).filter((s) => ROW.test(s.sql) && !/\bNOWAIT\s*$/.test(s.sql)).map((s) => s.sql.replace(/\s+/g, ' ').slice(0, 60)),
+              nowaitBefore: statements.slice(0, at).filter((s) => /\bNOWAIT\s*$/.test(s.sql)).length,
+              newFenceAfter: statements.slice(at + 1).filter((s) => isSheetFence(s) && !fenced.has(String(s.params[0]))).length,
+            }
+          expected[key] = takesIt(testCase) ? { reads: 1, ownFenceFirst: true, rowsBefore: [], nowaitBefore: 0, newFenceAfter: 0 } : { reads: 0 }
+        }
+      }
+    } finally {
+      setEnv('MULTITABLE_ENABLE_WRITER_FENCE', priorWriterFence)
+    }
+    expect(seen).toEqual(expected)
+  }, 600_000)
 })
 
 /** The field values of the source sheet that come from the foreign sheet, as the fixture stores them. */

@@ -698,3 +698,35 @@ describe('exportApprovalsCsv (F3-E1)', () => {
     // `URL.createObjectURL` is the very Blob this function returned).
   })
 })
+
+/**
+ * `listApprovals`'s optional session check (the to-do page passes one). It must reach `apiFetch` on
+ * both request paths the function has, and a call without it must send no check at all.
+ */
+describe('listApprovals session check', () => {
+  async function withListClient(run: (api: typeof import('../src/approvals/api'), fetchMock: ReturnType<typeof vi.fn>) => Promise<void>): Promise<void> {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [], total: 0 }), { status: 200 }))
+    vi.resetModules()
+    vi.stubEnv('DEV', false)
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      await run(await import('../src/approvals/api'), fetchMock)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  }
+
+  it.each([
+    ['the attendance list', { tab: 'pending', workflowKey: 'attendance.request' }],
+    ['any other list', { tab: 'pending' }],
+  ] as const)('refuses a changed session before sending %s, and lets a call without a check through', async (_name, query) => {
+    await withListClient(async (api, fetchMock) => {
+      await expect(api.listApprovals(query, () => { throw new Error('SESSION_CHANGED') })).rejects.toThrow('SESSION_CHANGED')
+      expect(fetchMock).not.toHaveBeenCalled()
+      await expect(api.listApprovals(query)).resolves.toEqual({ data: [], total: 0 })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+  })
+})
