@@ -939,6 +939,17 @@ async function clientWentAway(hit, label) {
   assert.equal(finished, false, `${label}: the client must be gone before the server finishes the response`)
 }
 
+// On a busy machine a deadline can pass before the request has reached the server, which then has no
+// connection to see closing. Such a round proves nothing about the source, so it is run again.
+async function untilItArrives(label, round) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const here = registered.mark()
+    await round()
+    if (here().length > 0) return clientWentAway(here()[0], label)
+  }
+  return assert.fail(`${label}: the request never reached the server`)
+}
+
 test('loopback: the approved read goes out once per call, to the registered origin, and comes back intact', async () => {
   const DEADLINE = 4111
   const here = registered.mark()
@@ -1074,42 +1085,42 @@ test('loopback: a body the source sends one byte at a time comes back intact', a
 })
 
 test('loopback: a source that never answers is aborted at the deadline and sees its connection close', async () => {
-  // Long enough for the request to reach the source on a busy machine.
-  const DEADLINE = 1013
-  const here = registered.mark()
-  const strict = strictFor('/api/no-headers', { deadlineMs: DEADLINE })
-  const started = Date.now()
-  // The adapter reports the wrapper's abort as its own timeout.
-  await adapterError(adapterFor(strict.fetch, '/api/no-headers').read({ object: 'items', limit: 5 }), 'TIMEOUT', 'no headers')
-  assert.ok(Date.now() - started >= DEADLINE - 25, 'the deadline did not fire early')
-  assert.deepEqual(facts(strict), { outbound: 1, refusal: null })
-  assert.equal(unclearedTimers(DEADLINE), 0)
-  await clientWentAway(here()[0], 'no headers')
+  const DEADLINE = 173
+  await untilItArrives('no headers', async () => {
+    const strict = strictFor('/api/no-headers', { deadlineMs: DEADLINE })
+    const started = Date.now()
+    // The adapter reports the wrapper's abort as its own timeout.
+    await adapterError(adapterFor(strict.fetch, '/api/no-headers').read({ object: 'items', limit: 5 }), 'TIMEOUT', 'no headers')
+    assert.ok(Date.now() - started >= DEADLINE - 25, 'the deadline did not fire early')
+    assert.deepEqual(facts(strict), { outbound: 1, refusal: null })
+    assert.equal(unclearedTimers(DEADLINE), 0)
+  })
 
   // The adapter's own, shorter timeout still ends the request through the wrapper. The wrapper's
   // deadline lies beyond the time this case waits, so settling at all means it was not the deadline.
   const WRAPPER_DEADLINE = 9000
-  const patient = strictFor('/api/no-headers', { deadlineMs: WRAPPER_DEADLINE })
-  await adapterError(
-    adapterFor(patient.fetch, '/api/no-headers', { timeoutMs: 900 }).read({ object: 'items', limit: 5 }),
-    'TIMEOUT',
-    'adapter timeout',
-  )
-  assert.equal(unclearedTimers(WRAPPER_DEADLINE), 0)
-  await clientWentAway(here()[1], 'adapter timeout')
+  await untilItArrives('adapter timeout', async () => {
+    const patient = strictFor('/api/no-headers', { deadlineMs: WRAPPER_DEADLINE })
+    await adapterError(
+      adapterFor(patient.fetch, '/api/no-headers', { timeoutMs: 120 }).read({ object: 'items', limit: 5 }),
+      'TIMEOUT',
+      'adapter timeout',
+    )
+    assert.equal(unclearedTimers(WRAPPER_DEADLINE), 0)
+  })
 })
 
 test('loopback: the deadline covers the body - one that stalls after its headers, and one that keeps arriving', async () => {
   // The deadline is for the whole call: a body that never goes quiet does not put it off.
-  for (const [pathname, DEADLINE] of [['/api/stalled-body', 1021], ['/api/drip', 1031]]) {
-    const here = registered.mark()
-    const strict = strictFor(pathname, { deadlineMs: DEADLINE })
-    const started = Date.now()
-    await transportError(strict.fetch(`${registered.origin}${pathname}`), 'aborted', pathname)
-    assert.ok(Date.now() - started >= DEADLINE - 25, `${pathname}: the deadline did not fire early`)
-    assert.deepEqual(facts(strict), { outbound: 1, refusal: null }, pathname)
-    assert.equal(unclearedTimers(DEADLINE), 0, pathname)
-    await clientWentAway(here()[0], pathname)
+  for (const [pathname, DEADLINE] of [['/api/stalled-body', 181], ['/api/drip', 191]]) {
+    await untilItArrives(pathname, async () => {
+      const strict = strictFor(pathname, { deadlineMs: DEADLINE })
+      const started = Date.now()
+      await transportError(strict.fetch(`${registered.origin}${pathname}`), 'aborted', pathname)
+      assert.ok(Date.now() - started >= DEADLINE - 25, `${pathname}: the deadline did not fire early`)
+      assert.deepEqual(facts(strict), { outbound: 1, refusal: null }, pathname)
+      assert.equal(unclearedTimers(DEADLINE), 0, pathname)
+    })
   }
 })
 
