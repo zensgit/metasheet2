@@ -270,6 +270,7 @@ node __tests__/data-source-sql-readonly-source-adapter.test.cjs
 node __tests__/data-source-sql-write-gated-target-adapter.test.cjs
 node __tests__/external-write-dry-run.test.cjs
 node __tests__/read-source-config.test.cjs
+node __tests__/read-source-config-completeness.test.cjs
 node __tests__/read-source-probe-contract.test.cjs
 node __tests__/read-source-probe-runtime.test.cjs
 node __tests__/read-source-config-store.test.cjs

@@ -163,6 +163,8 @@ function buildReadSourceProbeOverlayPreset(plan) {
     readPath: plan.readPath,
     readMethod: plan.readMethod,
   }
+  if (plan.nextCursorPath !== undefined) objectOverlay.nextCursorPath = plan.nextCursorPath
+  if (plan.donePath !== undefined) objectOverlay.donePath = plan.donePath
   if (plan.mode === 'list_page') {
     objectOverlay.readMode = 'list'
     objectOverlay.maxListLimit = plan.rowCap
