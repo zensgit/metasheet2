@@ -2,8 +2,10 @@ import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetResolvedDirectoryNamesForTests, resolvedUserNames } from '../src/approvals/directoryResolve'
 import { useLocale } from '../src/composables/useLocale'
+import type { MetaField } from '../src/multitable/types'
 import type { MultitableApiClient } from '../src/multitable/api/client'
 import type { BatchPushPage, BatchPushPlan, BatchPushSummary } from '../src/multitable/api/batch-push'
+import { resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
 
 const dialogState = vi.hoisted(() => ({ props: null as Record<string, Function> | null }))
 vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () => ({ default: defineComponent({
@@ -149,6 +151,30 @@ describe('batch push selection and recovery', () => {
     client.previewBatchPush.mockRejectedValueOnce(new Error('Network'))
     await click('Push selected records (2)'); await click('Preview batches'); await click('Preview batches')
     expect(client.previewBatchPush.mock.calls[0]).toEqual(client.previewBatchPush.mock.calls[1])
+  })
+  it('refuses a preview of more than 500 records before calling the server', async () => {
+    const { client, props } = setup()
+    props.selectedIds = Array.from({ length: 501 }, (_, index) => `row-${index}`)
+    await nextTick()
+    await click('Push selected records (501)')
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('At most 500 records at a time. Close this window and tick fewer rows.')
+    expect(button('Preview batches').disabled).toBe(true)
+    button('Preview batches').click()
+    await flush()
+    expect(client.previewBatchPush).not.toHaveBeenCalled()
+    useLocale().setLocale('zh')
+    await nextTick()
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('一次最多 500 条记录，请关闭窗口后减少勾选。')
+    await click('关闭')
+    props.selectedIds = Array.from({ length: 500 }, (_, index) => `row-${index}`)
+    useLocale().setLocale('en')
+    await nextTick()
+    await click('Push selected records (500)')
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(button('Preview batches').disabled).toBe(false)
+    await click('Preview batches')
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+    expect(client.previewBatchPush.mock.calls[0]?.[1].recordIds).toHaveLength(500)
   })
   it('does not send changed groups until explicit refresh', async () => {
     const { client, setSaved } = setup(); const saved = plan(); saved.groups[0].records[0].changed = true; setSaved(saved)
@@ -423,6 +449,82 @@ describe('batch push record review', () => {
     await click('Choose workflow and push (2 groups)'); await click('Send form')
     const request = { templateId: 'template', formData: { note: 'Shared' }, definitionId: 'published-definition' }
     expect(client.sendBatchPushGroup.mock.calls.map(call => [call[1], call[2]])).toEqual([['A', request], ['B', request]])
+  })
+
+  const WHEN = { city: { id: 'city', name: 'City', type: 'string' }, when: { id: 'when', name: 'When' } }
+  const EARLY = '2026-12-24T00:00:30.000Z'
+  const LATE = '2026-12-24T00:00:45.000Z'
+  function timedPlan(groups: string[][], groupFieldIds: string[], type = 'dateTime'): BatchPushPlan {
+    return { id: 'plan', sheetId: 'sheet', groupFieldIds, fields: [WHEN.city, { ...WHEN.when, type }, { id: 'by', name: 'By', type: 'created_by' }], groups: groups.map((times, position) => ({
+      id: 'G' + position, position, values: groupFieldIds.length ? [times[0]] : [],
+      records: times.map((when, index) => ({ id: `r${position}${index}`, label: '', data: { city: 'North', when }, changed: false })),
+      instanceId: null, status: 'draft', errorCode: null, hasRequest: false,
+    })) }
+  }
+  function sheetFields(property?: Record<string, unknown>) {
+    return [{ ...WHEN.city }, { ...WHEN.when, type: 'dateTime', property }, { id: 'by', name: 'By', type: 'createdBy' }] as MetaField[]
+  }
+
+  it('shows a date-time as the grid does in the cells and the search, also for an older type name', async () => {
+    resetBusinessTimezone()
+    const { props, setSaved } = setup()
+    Object.assign(props, { sheetFields: sheetFields() })
+    setSaved(timedPlan([[EARLY, LATE]], [], 'date_time'))
+    await click('Push selected records (2)')
+    await click('Preview batches')
+    await openDetails('G0')
+    const cells = (id: string) => [...document.querySelectorAll(`[data-record-id="${id}"] td`)].map(node => node.textContent)
+    expect(cells('r00')).toEqual(['North', '2026-12-24 08:00'])
+    expect(cells('r01')).toEqual(['North', '2026-12-24 08:00'])
+    expect(document.querySelector('[data-testid="batch-push-unavailable-fields"]')?.textContent).toBe('See these fields in the table: By')
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, '2026-12-24 08:00')
+    await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 2 / 2')
+    setValue(input, '00:00:30')
+    await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-no-match"]')).not.toBeNull()
+    setValue(input, '')
+    await nextTick()
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="batch-push-column-mode"]')!
+    select.value = 'different'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    const head = [...document.querySelectorAll('thead th')].map(node => node.textContent?.replace(/\s+/g, ' ').trim())
+    expect(head).toEqual(['#', 'City', 'When'])
+  })
+
+  it('titles tell apart two groups in the same minute and use the time zone of the field', async () => {
+    resetBusinessTimezone()
+    const { props, setSaved } = setup()
+    Object.assign(props, { sheetFields: sheetFields({ timezone: 'Asia/Tokyo' }) })
+    setSaved(timedPlan([[EARLY], [LATE], ['2026-12-24T00:01:00.000Z']], ['when']))
+    await click('Push selected records (2)')
+    await click('Preview batches')
+    const titles = [...document.querySelectorAll('[data-group-id] strong')].map(node => node.textContent)
+    expect(titles).toEqual(['When：2026-12-24 09:00:30', 'When：2026-12-24 09:00:45', 'When：2026-12-24 09:01'])
+    await openDetails('G0')
+    expect(document.querySelector('[data-record-id="r00"]')?.textContent).toContain('2026-12-24 09:00')
+  })
+
+  it('puts focus back on the record search after Clear so Escape still closes the window', async () => {
+    setup()
+    await click('Push selected records (2)')
+    await click('Preview batches')
+    await openDetails()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(input, 'A')
+    await nextTick()
+    const clear = document.querySelector<HTMLButtonElement>('[data-testid="batch-push-clear-search"]')!
+    clear.focus()
+    clear.click()
+    await flush()
+    expect(input.value).toBe('')
+    expect(document.querySelector('[data-testid="batch-push-clear-search"]')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('uses the Chinese maximize label', async () => {
