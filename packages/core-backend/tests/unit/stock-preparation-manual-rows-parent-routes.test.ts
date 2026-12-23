@@ -111,8 +111,8 @@ const http = () => {
 }
 const TOKEN = { authorization: 'Bearer mst_synthetic_token' }
 const createRow = (sheet: FakeSheet, data: Record<string, unknown>) => http().post(`/api/multitable/sheets/${sheet.sheetId}/manual-rows`).send({ data })
-const copyRow = (recordId: string, expectedParent?: { code: string; name: string | null }) =>
-  http().post(`/api/multitable/records/${recordId}/manual-copy`).send({ expectedParent })
+const copyRow = (recordId: string, expectedParent?: { code: string; name: string | null } | null, expectedVersion?: number) =>
+  http().post(`/api/multitable/records/${recordId}/manual-copy`).send({ expectedParent, expectedVersion })
 const editRow = (recordId: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   http().patch(`/api/multitable/records/${recordId}/manual-fields`).send({ data, ...extra })
 const context = (sheet: FakeSheet) => http().get('/api/multitable/context').query({ sheetId: sheet.sheetId })
@@ -448,6 +448,60 @@ describe('YP — 复制为新行: the parent pair is carried whole or not at all
     expect(id).not.toBe(source.id)
     expectCarried(fake.records.get(id)!, S.PREG, expected.code, expected.name)
     expect(fake.records.get(source.id)).toEqual(before)
+  })
+
+  it('a row copied while it had no parent is not added under one it got since', async () => {
+    const source = manualRow(S.PREG, 'orphan-source', SOURCE)
+    const alone = await copyRow(source.id, null)
+    expect(alone.status, JSON.stringify(alone.body)).toBe(200)
+    expectNeither(fake.records.get(alone.body.data.record.id)!, S.PREG)
+    fake.pool.transaction.mockClear()
+    const count = recordsOf(S.PREG).length
+    Object.assign(source.data, parent(S.PREG, 'SYN-LATER', null))
+    const res = await copyRow(source.id, null)
+    expect(res.status).toBe(409)
+    expect(res.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+    expect(JSON.stringify(res.body)).not.toContain('SYN-LATER')
+    expectNoTransaction()
+    expect(recordsOf(S.PREG)).toHaveLength(count)
+    // A client that says nothing about the parent is served as before.
+    expect((await copyRow(source.id)).status).toBe(200)
+  })
+
+  describe('the row version as the user saw it', () => {
+    const PAIR = { code: 'SYN-PARENT', name: 'Synthetic parent' }
+    const paired = { ...SOURCE, parentComponentCode: PAIR.code, parentComponentName: PAIR.name }
+    const seen = (record: FakeRecord) => Number(record.version)
+    it('unchanged: copied, also when the client could not name the parent; not when it saw empty cells', async () => {
+      const source = plmRow(S.PREG, 'version-same', paired)
+      expect((await copyRow(source.id, null, seen(source))).status).toBe(409)
+      for (const said of [PAIR, undefined]) {
+        const res = await copyRow(source.id, said, seen(source))
+        expect(res.status, JSON.stringify([said, res.body])).toBe(200)
+        expectCarried(fake.records.get(res.body.data.record.id)!, S.PREG, PAIR.code, PAIR.name)
+      }
+    })
+    it.each([
+      ['a PLM row, same pair: its parent is the pair', plmRow, paired, PAIR, 200],
+      ['a manual row, same pair, on a sheet that links no parents (linked: real-database cases)', manualRow, paired, PAIR, 200],
+      ['no parent then or now', manualRow, SOURCE, null, 200],
+      ['no parent then, one now', plmRow, paired, null, 409],
+      ['a parent the client could not name', plmRow, paired, undefined, 409],
+    ] as const)('changed since, %s', async (_label, make, cells, said, status) => {
+      const source = make(S.PREG, 'version-changed', cells)
+      const count = recordsOf(S.PREG).length
+      const res = await copyRow(source.id, said, seen(source) - 1)
+      expect(res.status, JSON.stringify(res.body)).toBe(status)
+      expect(recordsOf(S.PREG)).toHaveLength(count + (status === 200 ? 1 : 0))
+      if (status === 409) expect(res.body.error.code).toBe('STALE_MANUAL_ROW_PARENT')
+    })
+  })
+
+  it('a row that is its own parent is copied without one, also when the client says it saw none', async () => {
+    const source = plmRow(S.PREG, 'self-parent-source', { ...SOURCE, parentComponentCode: 'SYN-CHILD' })
+    const res = await copyRow(source.id, null)
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    expectNeither(fake.records.get(res.body.data.record.id)!, S.PREG)
   })
 
   it('refuses a sibling copy when permission to carry the pair was lost after confirmation', async () => {

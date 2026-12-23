@@ -4323,12 +4323,14 @@ export class MultitableApiClient implements CommentsApiClient {
   // 复制为新行: a NEW manual row from the whitelisted columns of `recordId` (the server picks the columns).
   async copyAsManualRow(recordId: string, params?: {
     sheetId?: string
-    expectedParent?: { code: string; name: string | null }
+    /** The parent the user saw on the source row; null: none. The server refuses the copy when it has changed. */
+    expectedParent?: { code: string; name: string | null } | null
+    expectedVersion?: number
   }, assertSession?: () => void): Promise<{ record: MetaRecord }> {
     const init: ApiFetchOptions = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent }),
+      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent, expectedVersion: params?.expectedVersion }),
       ...(assertSession ? { assertSession } : {}),
     }
     const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, init)
