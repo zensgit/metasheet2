@@ -35,7 +35,9 @@ function authMaterial(config) {
     if (name === 'headers' || name === 'apiKeyHeader' || name === 'query') {
       if (isFilled(value)) found.set(JSON.stringify(at), value)
     } else if (typeof value === 'string') {
-      if (/path$/i.test(name) && value.includes('?')) found.set(JSON.stringify(at), value)
+      // `objects: { orders: '/orders' }` is short for a `path`.
+      const isPath = /path$/i.test(name) || (at.length === 2 && at[0] === 'objects')
+      if (isPath && value.includes('?')) found.set(JSON.stringify(at), value)
     } else if (value !== null && typeof value === 'object') {
       for (const [key, child] of Object.entries(value)) walk(key, child, [...at, key])
     }

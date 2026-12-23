@@ -114,6 +114,9 @@ async function secretsInTheConfigCountToo() {
     await s.refused({ config: { baseUrl: TWO } }, ['objects'])
     await s.update({ config: { baseUrl: TWO, objects: { orders: { path: '/orders' } } } })
   }
+  const short = await stored({ baseUrl: ONE, objects: { orders: '/orders?sig=topsecret', items: '/items' } })
+  await short.refused({ config: { baseUrl: TWO } }, ['objects'])
+  await short.update({ config: { baseUrl: TWO, objects: { orders: '/orders' } } })
 }
 
 async function aPrototypeKeyDoesNotStandInForTheAddress() {

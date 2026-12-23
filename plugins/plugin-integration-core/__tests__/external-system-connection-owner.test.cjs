@@ -74,6 +74,7 @@ async function givingMaterialOrAnAddressMakesItYours() {
     { config: { apiKeyHeader: 'X-Key' } },
     { config: { objects: { o: { path: '/o', query: { sig: 'two' } } } } },
     { config: { objects: { o: { path: '/o?sig=two', query: { sig: 'one' } } } } },
+    { config: { objects: { o: '/o?sig=two' } } },
   ]) {
     const s = await withHeaders()
     await s.by('bob', change)

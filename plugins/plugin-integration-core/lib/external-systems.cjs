@@ -458,6 +458,8 @@ function withConnectionOwner(config, storedConfig, input) {
     credentialsSent: input.credentials !== undefined,
     principal: input.principal,
   })
+  // Untouched when nothing changes, so that an equal config still compares equal as text.
+  if (config && owner === config.connectionOwnerId) return config
   return owner === undefined ? rest : { ...rest, connectionOwnerId: owner }
 }
 
